@@ -401,6 +401,19 @@ impl Hub {
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
         }
+        if thread.interrupted {
+            // Its transcript, read once it is opened, ends with a turn that
+            // never finished: the window says why.
+            let text = "H7's server stopped while this thread was working or waiting \
+                        for an answer: that turn was cut short. Send a message to go on.";
+            self.publish(
+                &id,
+                vec![Event::Notice {
+                    text: text.into(),
+                    level: h7_protocol::Level::Warn,
+                }],
+            );
+        }
         Ok(Some(id))
     }
 
@@ -541,28 +554,52 @@ impl Hub {
     /// record and transcript; live events follow the reply. False if there
     /// is no such session.
     pub fn attach(&self, session_id: &str, conn: &Conn, id: u64) -> bool {
-        // A dormant session's chat is read again first, outside the lock:
-        // the window gets its whole transcript.
-        let unloaded = (self.state().sessions.get(session_id)).map(|live| live.unloaded);
-        match unloaded {
-            None => return false,
-            Some(true) => {
-                if let Some(session) = self.session(session_id)
-                    && let Err(e) = session.wake()
-                {
+        let mut tries = 0;
+        let mut state = loop {
+            // Used from now: the idle sweep leaves it while it is read.
+            let unloaded = {
+                let mut state = self.state();
+                let Some(live) = state.sessions.get_mut(session_id) else {
+                    return false;
+                };
+                live.active = Instant::now();
+                (live.unloaded, live.session.clone())
+            };
+            // A dormant session's chat is read again first, outside the
+            // lock: the window gets its whole transcript.
+            if unloaded.0 {
+                if let Err(e) = unloaded.1.wake() {
                     log::write(format!("session {session_id}: cannot read its chat: {e}"));
                 }
                 self.reload(session_id);
                 self.refresh(session_id);
             }
-            Some(false) => {}
-        }
-        let mut state = self.state();
+            let state = self.state();
+            // It went dormant again before the window was on it: read again.
+            let again = (state.sessions.get(session_id)).is_some_and(|live| live.unloaded);
+            tries += 1;
+            if !again || tries >= 3 {
+                break state;
+            }
+        };
         let Some(live) = state.sessions.get_mut(session_id) else {
             return false;
         };
-        live.clients.insert(conn.id, conn.clone());
         live.active = Instant::now();
+        if live.clients.contains_key(&conn.id) {
+            // Already on it (the window opened its own thread again): its
+            // record and seq, nothing it has already, and scripts hear of
+            // no new window.
+            conn.attach(Attach {
+                id,
+                session_id: session_id.into(),
+                session: update(session_id, live, Some(conn.id)),
+                transcript: Vec::new(),
+                seq: live.seq,
+            });
+            return true;
+        }
+        live.clients.insert(conn.id, conn.clone());
         // Queued under the lock, so live events come after it; the
         // connection turns it into lines.
         conn.attach(Attach {
@@ -1074,13 +1111,14 @@ impl Hub {
                 .filter_map(|sleeping| sleeping.join().ok().flatten())
                 .collect()
         });
-        for (id, session) in &slept {
+        let mut dormant = Vec::new();
+        for (id, session) in slept {
             log::write(format!("session {id}: idle, dormant"));
-            self.keeps_bypass(id, session);
+            self.keeps_bypass(&id, &session);
             {
                 let mut state = self.state();
                 // A window that came meanwhile keeps the log it was given.
-                if let Some(live) = state.sessions.get_mut(id)
+                if let Some(live) = state.sessions.get_mut(&id)
                     && live.clients.is_empty()
                 {
                     live.log = Vec::new();
@@ -1088,11 +1126,19 @@ impl Hub {
                     live.unloaded = true;
                 }
             }
-            self.refresh(id);
+            // A message may have woken it meanwhile, before the log was
+            // let go: its chat is read into the log again.
+            if !session.snapshot().dormant {
+                self.reload(&id);
+                self.refresh(&id);
+                continue;
+            }
+            self.refresh(&id);
+            dormant.push((id, session));
         }
-        // Scripts hear they went dormant as `dropped`.
-        for (id, session) in slept {
-            self.plugins.told(&id, session, "dropped");
+        // Scripts hear they went dormant (they stay listed).
+        for (id, session) in dormant {
+            self.plugins.told(&id, session, "dormant");
         }
     }
 
@@ -1170,10 +1216,14 @@ impl Hub {
                     self.publish(session_id, nested.into_iter().collect());
                     continue;
                 }
-                // Its chat was read again: the log gets it, before what follows.
+                // Its chat was read again: the log gets it, before what
+                // follows, and scripts hear it is awake.
                 Update::Woke => {
                     self.reload(session_id);
                     self.refresh(session_id);
+                    if let Some(session) = session {
+                        self.plugins.told(session_id, session, "woke");
+                    }
                     continue;
                 }
             };
@@ -1306,6 +1356,7 @@ fn kept_of(live: &Live) -> Option<Kept> {
         background: live.background.as_ref().map(kept::background),
         title: (live.naming.claude_title.clone()).or_else(|| live.first_user.clone()),
         plugin_bypass: live.plugin_bypass,
+        interrupted: status.busy || live.snapshot.waiting,
         rules: live.snapshot.rules.clone(),
     })
 }

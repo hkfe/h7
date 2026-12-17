@@ -395,3 +395,42 @@ async fn bypass_survives_a_restart_only_for_a_plugin_that_may_still_use_it() {
     };
     assert_ne!(kept["mode"], "bypassPermissions", "{kept}");
 }
+
+// A thread that waited for an answer (or ran a turn) when the server
+// stopped came back with the turn simply gone: nothing said why.
+#[tokio::test]
+async fn a_turn_cut_short_by_a_restart_says_so() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    a.events_until("approval_needed").await;
+    let chat = a.request(json!({"type":"sessions.list"})).await.unwrap()["sessions"][0]["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    stored_chat_as(&server, &dir, &chat);
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = server.client().await;
+    let again = listed(&mut b, &chat).await;
+    let attached = b
+        .request(json!({"type":"session.attach","session_id":again["session_id"]}))
+        .await
+        .unwrap();
+    let last = attached["transcript"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["kind"], "notice", "{attached}");
+    assert!(last["text"].as_str().unwrap().contains("cut short"));
+}

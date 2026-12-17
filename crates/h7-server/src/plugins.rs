@@ -426,9 +426,10 @@ impl Plugins {
     /// events (`{kind, cwd}`): `opened`; `attached` and `detached` (a
     /// window came or went: it shows another thread, or closed); `closed`
     /// (a window or plugin ended it with `session.close`: `h7.sessions()`
-    /// no longer lists it) and `dropped` (it was idle: it went dormant, its
-    /// `claude` stopped, and is still listed with `dormant`, or, with no
-    /// chat yet, it is gone).
+    /// no longer lists it), `dropped` (it was idle with no chat yet: it is
+    /// gone), `dormant` (it was idle: its `claude` stopped, and it is still
+    /// listed with `dormant`) and `woke` (a dormant one read its chat
+    /// again: a window opened it or a message came).
     pub fn told(&self, session_id: &str, session: Session, kind: &str) {
         let cwd = session.status().cwd.to_string_lossy().into_owned();
         let event = serde_json::json!({"kind": kind, "cwd": cwd});

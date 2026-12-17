@@ -140,8 +140,10 @@ end)
   `turn_ended`, `status`, `ended`, ...; `opened` when a chat opens,
   before its first message; `attached` and `detached` when a window
   starts or stops showing it (a switch is both); `closed` when a window
-  closes it (`session.close`) and `dropped` when H7 lets an idle one go:
-  either way `h7.sessions()` no longer lists it; `*` for all).
+  closes it (`session.close`) and `dropped` when H7 lets an idle one
+  with no chat yet go: either way `h7.sessions()` no longer lists it;
+  `dormant` when an idle one with a chat stops its `claude` but stays
+  listed, and `woke` when it reads its chat again; `*` for all).
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)` (`bypassPermissions` needs the `bypass` permission, see
   below), `:set_effort(e)` (from the next message), `:status()`,

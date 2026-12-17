@@ -607,3 +607,34 @@ async fn model_now(client: &mut support::Client, id: &Value) -> (Value, Value) {
         .clone();
     (session["model"].clone(), session["mode"].clone())
 }
+
+// A window that opened the thread it already shows got its whole
+// transcript again (many MB for a long chat) and scripts heard a second
+// `attached` from a window that never left.
+#[tokio::test]
+async fn attaching_the_thread_a_window_is_on_sends_no_transcript_again() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open_new(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let again = client
+        .request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    assert_eq!(again["transcript"], json!([]));
+    assert_eq!(again["session"]["attached_clients"], 1);
+    assert!(again["seq"].as_u64().unwrap() > 0);
+    // Another window still gets all of it.
+    let mut other = server.client().await;
+    let theirs = other
+        .request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    assert!(!theirs["transcript"].as_array().unwrap().is_empty());
+}

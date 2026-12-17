@@ -37,6 +37,8 @@ local HEARD = {
   "detached",
   "closed",
   "dropped",
+  "dormant",
+  "woke",
   "user",
   "status",
   "tool_call",
