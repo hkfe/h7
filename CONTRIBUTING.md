@@ -1,0 +1,189 @@
+# Contributing to H7
+
+## Setup
+
+- Rust 1.95 or newer.
+- Node.js with npm. The TUI's Bun and TypeScript come from npm:
+  `cd tui` then `npm ci`.
+- Python: 3.9 or newer runs the plugin install handler (`tools/h7pkg`);
+  3.11 or newer runs `scripts/registry.py`. Both use the standard library
+  only.
+
+`scripts/build` (or `scripts\build.cmd`) builds everything into `dist/`;
+see the [README](README.md#install).
+
+## Keep builds light
+
+A full Rust build is heavy. On a machine you are also using, limit it, and
+keep each worktree's build in its own target folder:
+
+```
+set CARGO_BUILD_JOBS=3
+set CARGO_INCREMENTAL=0
+set CARGO_TARGET_DIR=C:\path\to\target
+```
+
+(`export ...` in bash.) Run one build at a time, and don't run `bun` while
+`cargo` is busy.
+
+## Layout
+
+```
+crates/
+  h7-protocol/   messages between the TUI and the server; generates tui/src/protocol.ts
+  h7-server/     the server: connections, sessions, plugins, builtin.luau
+                 (H7's own commands), plugins/ (the defaults), seed.rs, pkg.rs
+  h7-core/       sessions and the core API
+  h7-claude/     drives the `claude` CLI in stream-json mode
+  h7-history/    reads Claude Code's files: chats, transcripts, commands
+  h7-lua/        the Luau runtime for plugins
+  fake-claude/   a stand-in for `claude` in tests
+tui/             the terminal UI (Bun, OpenTUI, Solid)
+registry/        plugins to install: <name>/ and index.json
+tools/h7pkg/     the plugin install handler (Python)
+scripts/         build, registry.py, pr-label.sh
+docs/            design specs, plans and the README's images
+```
+
+`tui/src/protocol.ts` is generated from `h7-protocol`; don't edit it by
+hand. The design is
+[`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
+
+## Tests
+
+From the repo root:
+
+```
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cd tui
+npm ci
+node_modules\.bin\tsc --noEmit -p .
+node_modules\.bin\bun test
+cd ..
+python scripts\registry.py check
+python -m unittest discover -s tools
+```
+
+Tests never run the real `claude`: they use `fake-claude`, which replays
+recorded output from `crates/h7-claude/tests/fixtures`. Run the Rust tests
+with `--workspace` so that binary is built. The TUI's end-to-end test runs
+against the real server when `H7_SERVER` names a built `h7-server` with
+`fake-claude` next to it:
+
+```
+cargo build -p h7-server -p fake-claude
+set H7_SERVER=%CD%\target\debug\h7-server.exe
+cd tui
+node_modules\.bin\bun test
+```
+
+CI runs the registry checks (`.github/workflows/registry.yml`); run the
+rest yourself before you open a pull request.
+
+### The README's images
+
+`docs/images/*.svg` are frames of the real TUI, drawn by OpenTUI's test
+renderer against the real server and `fake-claude` playing a made-up
+session; no terminal or window opens. After a change to how the TUI looks,
+build as for the end-to-end test above, then:
+
+```
+cd tui
+node_modules\.bin\bun scripts\render-readme-images.tsx
+```
+
+## Pull requests
+
+- Keep them small: one change each.
+- Iteration 02 work targets `preview-iteration02`. Releases go from
+  `staging` to `master`.
+- Labels: one `type:` (`type:feature`, `type:fix`, `type:docs`,
+  `type:chore`, `type:release`), the `area:` labels it touches
+  (`area:tui`, `area:server`, `area:plugins`, `area:protocol`,
+  `area:core`, `area:ci`, ...), and `ui-preview` when it changes what the
+  TUI shows, with an image of it in the description.
+  `scripts/pr-label.sh <number>` adds them from the title and the changed
+  paths; the `PR hygiene` workflow runs it on pull requests into `staging`
+  and `master`.
+- Merge with a rebase (`gh pr merge --rebase`), not a merge commit or a
+  squash.
+
+## Writing a plugin
+
+A plugin is a Luau file, `<name>.luau`, or a folder, `<name>/init.luau`
+plus any other files. The server loads them from `~/.h7/scripts` (or
+`$H7_HOME/scripts`) and from `.h7/scripts` in a chat's folder, and reloads
+them when a file changes. In one folder a loose script replaces a plugin
+folder of the same name, and a chat folder's replaces yours. An error
+shows in the chat; it never stops H7.
+
+```lua
+-- ~/.h7/scripts/standup.luau
+h7.command("standup", "Summarize what changed today", function(args, ctx)
+  ctx.session:send("Summarize today's commits in this repo. " .. args)
+end)
+
+h7.on("turn_ended", function(event, ctx)
+  ctx.status(string.format("turn %.1fs", event.duration_ms / 1000))
+end)
+```
+
+- `h7.command(name, description, fn(args, ctx))` adds a `/` command.
+- `h7.on(kind, fn(event, ctx))` hears events by their `kind` (`user`,
+  `text`, `tool_call`, `tool_result`, `approval_needed`, `question`,
+  `turn_ended`, `status`, `ended`, ...; `*` for all).
+- `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
+  `:set_mode(m)`, `:status()`, `:history()`, `:agents()`, `:todos()`.
+- `ctx.notify(text, level?)` shows a line in the chat;
+  `ctx.status(text_or_spans, style?)` sets this plugin's segment of the
+  status line; `ctx.panel(key, title, lines)` shows a block above the
+  input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick;
+  `ctx.action(name, arg?)` runs `resume`, `help`, `quit`, `clear_screen`
+  or `open_agent`.
+- `h7.theme(name, colors)` sets the palette; `h7.key(key, description,
+  fn(ctx), {after_ms})` binds a key (`idle` fires after a quiet spell);
+  `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box
+  that takes keys; `ctx.label(id, text)` names a transcript item;
+  `h7.config(key)` reads `config.toml`; `h7.sessions()` lists sessions.
+- `h7.require(name)` returns another plugin's module (what its file
+  returns), loading it first: `local motion = h7.require("motion")`.
+  Inside a plugin folder, `h7.require("sparkle/palette")` loads
+  `sparkle/palette.luau`.
+- Things that move are declared, not drawn frame by frame: a span's `anim`
+  (`motion.span("⠋", "agent", "spinner")`, a pulse, a sweep, a fade) and a
+  screen's or popup's `transition` (`motion.transition("dissolve",
+  "generation")`). The TUI runs them on its own frame clock.
+
+The defaults in `crates/h7-server/src/plugins/` are full examples, and the
+spec's "Plugins" and "Plugin UI pieces" sections have the details.
+
+## Publishing a plugin
+
+Plugins reach the registry by pull request to this repo:
+
+1. Add `registry/<name>/` with `init.luau`, any other files, and a
+   `plugin.toml`:
+
+   ```toml
+   name = "celebrate"          # the folder's name: a-z, 0-9 and -
+   version = "0.1.0"           # raise it with every change
+   description = "/celebrate <what>: a small popup that sparkles"
+   author = "you"
+   requires = ["motion", "sparkle"]   # registry or default plugins
+   min_h7 = "0.2.0"            # the oldest H7 it works with
+   ```
+
+2. Run `python scripts/registry.py build` to update `registry/index.json`,
+   and commit it with the plugin.
+3. Check it: `python scripts/registry.py check` (the index is up to date,
+   names are unique and not a default's, dependencies resolve without
+   cycles) and `cargo test -p h7-server --test registry` (every Luau file
+   loads next to the defaults, and its commands run). CI runs both.
+
+To try it before it is merged, point H7 at your copy:
+`h7 plugin install <name> --registry path/to/h7/registry`.
+
+`registry/sparkle` (a module for other plugins) and `registry/celebrate`
+(a command that uses it) are small examples.
