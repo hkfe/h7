@@ -10,7 +10,7 @@
 
 import { RGBA, StyledText, TextAttributes, type TextChunk } from "@opentui/core"
 
-import type { Line, Style } from "../view/text"
+import { type Line, oneRow, type Style } from "../view/text"
 
 /** Colour names to `#rrggbb`. */
 export type Palette = Record<string, string>
@@ -126,10 +126,42 @@ export function color(name: string, palette: Palette = FALLBACK): RGBA {
   return value ? rgba(value) : DEFAULT_FG
 }
 
+/** `#rgb` or `#rrggbb` as `#rrggbb`, or undefined for anything else. */
+function fullHex(value: string): string | undefined {
+  if (/^#[0-9a-fA-F]{6}$/.test(value)) return value
+  if (/^#[0-9a-fA-F]{3}$/.test(value)) return `#${[...value.slice(1)].map((c) => c + c).join("")}`.toLowerCase()
+  return undefined
+}
+
+/**
+ * A theme's colours as the palette takes them: `#rgb` grows to `#rrggbb`,
+ * a palette name or alias (`user_mark = "accent"`) becomes that colour,
+ * and anything else is left out, so the built-in one is used. `bad` names
+ * what was left out.
+ */
+export function themeColors(colors: Record<string, unknown>): { palette: Palette; bad: string[] } {
+  const own: Palette = {}
+  const bad: string[] = []
+  const named: [string, string][] = []
+  for (const [key, value] of Object.entries(colors)) {
+    const full = typeof value === "string" ? fullHex(value) : undefined
+    if (full) own[key] = full
+    else if (typeof value === "string") named.push([key, value])
+    else bad.push(key)
+  }
+  for (const [key, value] of named) {
+    const name = ALIASES[value] ?? value
+    const found = own[name] ?? FALLBACK[name]
+    if (found && value !== "fg") own[key] = found
+    else bad.push(`${key} = ${value}`)
+  }
+  return { palette: { ...FALLBACK, ...own }, bad }
+}
+
 /** `a` mixed towards `b` by `t` (0 to 1); colours by name or value. */
 export function mix(a: string, b: string, t: number, palette: Palette = FALLBACK): string {
-  const ca = hex(a, palette) ?? FALLBACK.fg!
-  const cb = hex(b, palette) ?? FALLBACK.fg!
+  const ca = fullHex(hex(a, palette) ?? "") ?? FALLBACK.fg!
+  const cb = fullHex(hex(b, palette) ?? "") ?? FALLBACK.fg!
   if (ca === cb || t <= 0) return ca
   if (t >= 1) return cb
   const part = (c: string, i: number) => Number.parseInt(c.slice(1 + 2 * i, 3 + 2 * i), 16)
@@ -158,7 +190,7 @@ export function chunk(text: string, style: Style | undefined, palette: Palette =
   const fg = style?.fg ? color(style.fg, palette) : style?.dim ? color("t3", palette) : DEFAULT_FG
   const bg = style?.bg ? color(style.bg, palette) : DEFAULT_BG
   const out: TextChunk = { __isChunk: true, text, fg, bg: bg === DEFAULT_FG ? DEFAULT_BG : bg }
-  if (style?.link) out.link = { url: style.link }
+  if (style?.link) out.link = { url: oneRow(style.link) }
   if (style) out.attributes = attributes(style)
   return out
 }
@@ -168,7 +200,11 @@ export function styledText(lines: Line[], palette: Palette = FALLBACK): StyledTe
   const chunks: TextChunk[] = []
   lines.forEach((line, i) => {
     if (i > 0) chunks.push(chunk("\n", undefined, palette))
-    for (const s of line) if (s.text) chunks.push(chunk(s.text, s.style, palette))
+    // Whatever path made a row, nothing in it reaches the terminal as a command or a line break.
+    for (const s of line) {
+      const text = oneRow(s.text)
+      if (text) chunks.push(chunk(text, s.style, palette))
+    }
   })
   return new StyledText(chunks)
 }

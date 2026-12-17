@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import type { Event } from "../src/protocol"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
-import { type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
+import { clip, cutTo, type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
 import { stripAnsi, toolSummary, toolVerb } from "../src/view/tools"
 import { Transcript } from "../src/view/transcript"
 
@@ -150,6 +153,43 @@ describe("transcript", () => {
     expect(lines[0]!.find((s) => /^…+$/.test(s.text))?.style?.fg).toBe("t4")
   })
 
+  test("cargo's counts add up over its test binaries and doc-tests, and a failure in any shows", () => {
+    const cargo = [
+      "     Running unittests src/lib.rs",
+      "test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s",
+      "     Running tests/e2e.rs",
+      "test result: FAILED. 7 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.20s",
+      "   Doc-tests h7_core",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+    ].join("\n")
+    const ok = new Transcript()
+    ok.apply(bash("1", "cargo test"), 1000)
+    ok.apply(result("1", cargo.replace("7 passed; 2 failed", "9 passed; 0 failed")), 2000)
+    expect(plain(ok.rows(80).lines[0]!)).toContain("49 passed")
+    const bad = new Transcript()
+    bad.apply(bash("1", "cargo test"), 1000)
+    bad.apply(result("1", `${cargo}\nerror: test failed, to rerun pass \`--test e2e\`\nExit code 101`, true), 2000)
+    expect(plain(bad.rows(80).lines[0]!)).toContain("exit 101 · 2 failed, 47 passed")
+  })
+
+  test("a Read from an offset keeps the file's line numbers; Grep's own header and footer are not files", () => {
+    const t = new Transcript("/work")
+    t.apply({ kind: "tool_call", id: "r", name: "Read", input: { file_path: "/work/x.rs", offset: 120 } } as Event)
+    t.apply(result("r", "   120\tfn a() {}\n   121\t}\n"))
+    t.apply({ kind: "text", text: "then" })
+    t.apply({ kind: "tool_call", id: "g", name: "Grep", input: { pattern: "fn" } } as Event)
+    t.apply(result("g", "Found 2 files\nsrc/a.rs\nsrc/b.rs"))
+    t.apply({ kind: "text", text: "and" })
+    t.apply({ kind: "tool_call", id: "c", name: "Grep", input: { pattern: "fn", output_mode: "count" } } as Event)
+    t.apply(result("c", "src/a.rs:3\nsrc/b.rs:1\n\nFound 4 total occurrences across 2 files."))
+    const all = strings(t.rows(80, { expanded: () => true }).lines)
+    expect(all).toContain("   │ 120  fn a() {}")
+    expect(all).toContain("   │ 121  }")
+    expect(all.map(squeeze)).toContain(" ● Search 'fn' … 2 files  −")
+    expect(all.filter((l) => l.includes("Found"))).toEqual([])
+    expect(all.filter((l) => /Search 'fn' …+ 2 files/.test(l))).toHaveLength(2)
+  })
+
   test("a turn that ends closes its tools", () => {
     expect(texts([bash("1", "sleep 9"), ended])).toEqual([" ● Run sleep 9 … interrupted"])
   })
@@ -214,6 +254,28 @@ describe("transcript", () => {
       result("e", "ok"),
     ]
     expect(texts(events).slice(1)).toEqual(["   │  1 -  a", "   │  1 +  A", "   │  2 -  b", "   │  2 +  B"])
+  })
+
+  test("an edit's start is found once, when its result comes: a live one from the file, a stored one never", () => {
+    const dir = mkdtempSync(join(tmpdir(), "h7-starts-"))
+    try {
+      writeFileSync(join(dir, "a.py"), "x\ny\nz\nA\n")
+      const edit: Event = { kind: "tool_call", id: "e", name: "Edit", input: { file_path: "a.py", old_string: "a", new_string: "A" } }
+      const live = new Transcript(dir)
+      live.apply(edit, 1000)
+      live.apply(result("e", "ok"), 1100)
+      expect(strings(live.rows(60).lines).filter(Boolean).slice(1).map(squeeze)).toEqual(["   │  4 -  a", "   │  4 +  A"])
+      // The file changes; drawing again, at another width, does not look at it.
+      writeFileSync(join(dir, "a.py"), "A\n")
+      expect(strings(live.rows(70).lines).filter(Boolean).slice(1).map(squeeze)).toEqual(["   │  4 -  a", "   │  4 +  A"])
+      // A stored chat's file is not what it was: no number from it.
+      const stored = new Transcript(dir)
+      stored.apply(edit)
+      stored.apply(result("e", "ok"))
+      expect(strings(stored.rows(60).lines).filter(Boolean).slice(1).map(squeeze)).toEqual(["   │  1 -  a", "   │  1 +  A"])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test("a diff over eight lines shows only +N −M, and opens", () => {
@@ -293,6 +355,16 @@ describe("transcript", () => {
 
   test("escape sequences are stripped from output", () => {
     expect(stripAnsi("\x1b[31mred\x1b[0m \x1b]0;title\x07ok")).toBe("red ok")
+  })
+
+  test("tput sgr0's ESC ( B, ESC 7 and 8 and a C1 CSI are stripped too", () => {
+    expect(stripAnsi("\x1b[1mbold\x1b(B\x1b[m \x1b7saved\x1b8 \x9b31mred")).toBe("bold saved red")
+  })
+
+  test("single-row helpers drop newlines and control characters, and tabs become spaces", () => {
+    expect(plain(clip([span("a\nb"), span("\tc\x07\x08\u202e")], 20))).toBe("ab    c")
+    expect(cutTo("one\ntwo\rthree\x0c", 40)).toBe("onetwothree")
+    expect(cutTo("x\ny".repeat(10), 5)).toBe("xyxy…")
   })
 })
 

@@ -101,6 +101,26 @@ describe("what a paste is", () => {
     expect(pastedPath(url)?.kind).toBe("image")
   })
 
+  test("a file:// paste with a bad escape stays text and does not throw", () => {
+    expect(pastedPath("file://100%")).toBeUndefined()
+    expect(pastedPath("file:///tmp/a%zzb.png")).toBeUndefined()
+  })
+
+  test("a shell-escaped dropped path is attached", () => {
+    const spaced = join(dir, "my shots", "screen 1.png")
+    expect(pastedPath(spaced.replace("screen 1", "screen\\ 1"))).toEqual({ kind: "image", path: spaced })
+    if (process.platform === "win32") return
+    const own = mkdtempSync(join(tmpdir(), "h7-escaped-"))
+    try {
+      const odd = join(own, "it's (a) & b.png")
+      writeFileSync(odd, PNG)
+      const escaped = odd.replace(/([ '()&])/g, "\\$1")
+      expect(pastedPath(escaped)).toEqual({ kind: "image", path: odd })
+    } finally {
+      rmSync(own, { recursive: true, force: true })
+    }
+  })
+
   test("text, a folder, several lines or a missing path stay text", () => {
     expect(pastedPath("hello world")).toBeUndefined()
     expect(pastedPath(join(dir, "src"))).toBeUndefined()

@@ -39,6 +39,8 @@ export interface Tool {
   finished?: number
   /** Output while it runs, line by line. */
   live?: string[]
+  /** An Edit's or MultiEdit's first line, per edit: found once, when its result came. */
+  starts?: number[]
 }
 
 type Input = Record<string, unknown>
@@ -148,8 +150,25 @@ const lines = (value: unknown): string[] =>
 
 /** `14 passed` from test output, with the failures first. */
 function testCount(output: string): Line | undefined {
-  const passed = [...output.matchAll(/(\d+) passed/g)].pop()?.[1]
-  const failed = [...output.matchAll(/(\d+) failed/g)].pop()?.[1]
+  const all = (re: RegExp, text: string) => [...text.matchAll(re)].map((m) => Number(m[1]))
+  let passed: string | undefined
+  let failed: string | undefined
+  // cargo prints a `test result:` per test binary (and the doc-tests): they add up.
+  const results = output.split("\n").filter((l) => /^\s*test result:/.test(l)).join("\n")
+  if (results) {
+    const sum = (re: RegExp) => {
+      const found = all(re, results)
+      return found.length > 0 ? String(found.reduce((a, b) => a + b, 0)) : undefined
+    }
+    passed = sum(/(\d+) passed/g)
+    failed = sum(/(\d+) failed/g)
+  } else {
+    // Other runners print one summary: the last count, but a failure anywhere shows.
+    passed = all(/(\d+) passed/g, output).pop()?.toString()
+    const fails = all(/(\d+) failed/g, output)
+    const last = fails[fails.length - 1]
+    failed = last !== undefined && last > 0 ? String(last) : fails.some((n) => n > 0) ? String(Math.max(...fails)) : last?.toString()
+  }
   if (failed && Number(failed) > 0) return [span(`${failed} failed${passed ? `, ${passed} passed` : ""}`, ERR)]
   if (passed) return [span(`${passed} passed`, { fg: "ok" })]
   return undefined
@@ -181,10 +200,11 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
       let added = 0
       let removed = 0
       const diff: Line[] = []
-      for (const edit of edits) {
+      for (const [i, edit] of edits.entries()) {
         added += lines(edit.new_string).length
         removed += lines(edit.old_string).length
-        const start = startLine(absolute(field(input, "file_path"), cwd), field(edit, "new_string"), output)
+        // Never a file read while drawing: the start found when the result came, else the output's.
+        const start = tool.starts?.[i] ?? startLine("", field(edit, "new_string"), output)
         diff.push(...diffRows(edit.old_string, edit.new_string, start, columns))
       }
       const right: Line = [span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" })]
@@ -199,13 +219,21 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
       return {
         right: [span(plural(outLines.length, "line"), T2)],
         shown: [],
-        open: numbered(outLines.map((l) => l.replace(/^\s*\d+[\t→]/, ""))),
+        open: fileRows(outLines),
       }
     case "Grep":
     case "Glob": {
       if (outLines.length === 0 || /^no (files|matches) found/i.test(output)) return { right: [span("0 hits", T2)], shown: [], open: [] }
+      // The CLI's own header and footer lines are not files or hits.
+      const found = outLines.filter(
+        (l, i) =>
+          !(i === 0 && /^Found \d+ files?\b/.test(l)) &&
+          !/^Found \d+ total occurrences? across \d+ files?\.?$/.test(l) &&
+          !/^\(Results are truncated/.test(l),
+      )
+      while (found.length > 0 && !found[found.length - 1]!.trim()) found.pop()
       const files = name === "Glob" || field(input, "output_mode") !== "content"
-      return { right: [span(plural(outLines.length, files ? "file" : "hit"), T2)], shown: [], open: text(outLines) }
+      return { right: [span(plural(found.length, files ? "file" : "hit"), T2)], shown: [], open: text(found) }
     }
     case "TodoWrite":
       return { right: [], shown: [], open: [] }
@@ -230,6 +258,22 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
       return { right: said, time, shown: [], open: text(outLines) }
     }
   }
+}
+
+/**
+ * A Read's rows with the line numbers the CLI gave them (`   N\t` or
+ * `N→`), so a read from an offset shows the file's own numbers; a row
+ * without one follows on from the row before.
+ */
+function fileRows(rows: string[]): Line[] {
+  let n = 0
+  const parsed = rows.slice(0, OPEN_LINES).map((l) => {
+    const m = /^\s*(\d+)[\t→]/.exec(l)
+    n = m ? Number(m[1]) : n + 1
+    return { n, text: m ? l.slice(m[0].length) : l }
+  })
+  const w = Math.max(1, ...parsed.map((r) => String(r.n).length))
+  return parsed.map((r) => [span(`${String(r.n).padStart(w)}  `, { fg: "lnum" }), span(r.text, T2)])
 }
 
 /** Rows numbered from 1, the numbers dim. */
@@ -344,6 +388,20 @@ export function occurrences(path: string, text: string): number | undefined {
 }
 
 /**
+ * Where each edit of a finished Edit or MultiEdit starts. `live`: the
+ * edit was just made, so the file as it is now may be looked in; a stored
+ * chat's file has changed since, so only the output's numbers are used.
+ */
+export function editStarts(tool: Tool, cwd: string, live: boolean): number[] | undefined {
+  if (tool.name !== "Edit" && tool.name !== "MultiEdit") return undefined
+  const input = (tool.input ?? {}) as Input
+  const edits = tool.name === "Edit" ? [input] : Array.isArray(input.edits) ? (input.edits as Input[]) : []
+  const output = stripAnsi(tool.result?.output ?? "").replace(/\r/g, "")
+  const path = live ? absolute(field(input, "file_path"), cwd) : ""
+  return edits.map((edit) => startLine(path, field(edit, "new_string"), output))
+}
+
+/**
  * The line an edit starts on: from the `cat -n` snippet Claude returns
  * after an edit, else where the new text is in the file now, else 1.
  */
@@ -430,7 +488,15 @@ export function absolute(path: string, cwd: string): string {
 
 /** Text without terminal escape sequences. */
 export function stripAnsi(t: string): string {
-  return t.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "")
+  return (
+    t
+      // CSI, as ESC [ or C1, and OSC.
+      .replace(/(\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, "")
+      .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, "")
+      // Character set choices (ESC ( B, as `tput sgr0` prints) and ESC 7, 8, =, >.
+      .replace(/\x1b[()*+][0-~]/g, "")
+      .replace(/\x1b[78=>]/g, "")
+  )
 }
 
 /** A Task's result: the agent's answer, and the time and tokens the CLI's

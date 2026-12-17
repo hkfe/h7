@@ -82,8 +82,11 @@ export function pastedPath(text: string): { kind: "image" | "file"; path: string
     }
   }
   if (networkPath(t) || !isAbsolute(t)) return undefined
-  // A shell-escaped space, as some terminals drop it.
-  if (!existsSync(t)) t = t.replace(/\\ /g, " ")
+  // A shell-escaped name, as terminals drop it: macOS and Linux terminals
+  // escape spaces and every shell metacharacter (`\(`, `\'`, `\&`). On
+  // Windows a backslash is a separator, so only `\ ` is undone there.
+  if (!existsSync(t)) t = process.platform === "win32" ? t.replace(/\\ /g, " ") : t.replace(/\\(.)/g, "$1")
+  if (networkPath(t)) return undefined
   try {
     if (!statSync(t).isFile()) return undefined
   } catch {

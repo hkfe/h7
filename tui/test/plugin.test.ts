@@ -262,3 +262,33 @@ test("switching chats closes the popups of the chat left, and tells their script
   const close = w.server.keys.find((k) => k.view === "tasks" && k.key === "close")
   expect(close?.session_id).toBe(left)
 })
+
+/** Hands the window a script's piece, as the server would. */
+const draw = (w: World, piece: UiPiece) => (w.app as unknown as { ui(m: { type: "ui"; piece: UiPiece }): void }).ui({ type: "ui", piece })
+
+test("a paste while a script's popup or screen is on top does not go into the composer", async () => {
+  w = await world(script)
+  type(w.app, "hi")
+  draw(w, tasks)
+  expect(w.app.popupOnTop()).toBe("tasks")
+  w.app.pasted("pasted")
+  expect(w.app.composer.text()).toBe("hi")
+  draw(w, dash)
+  w.app.pasted("pasted")
+  expect(w.app.composer.text()).toBe("hi")
+})
+
+test("redrawing a popup keeps it under a newer one", async () => {
+  w = await world(script)
+  draw(w, tasks)
+  draw(w, { ...tasks, key: "newer", title: "newer" })
+  expect(w.app.popupOnTop()).toBe("newer")
+  draw(w, { ...tasks, right: "2/3" })
+  expect(w.app.popupOnTop()).toBe("newer")
+  expect(w.app.popups.get("tasks")?.right).toBe("2/3")
+  // A screen redrawn stays under a newer screen too.
+  draw(w, dash)
+  draw(w, { ...dash, key: "other" })
+  draw(w, { ...dash, tick_ms: 500 })
+  expect(w.app.pluginOnTop()).toBe("other")
+})

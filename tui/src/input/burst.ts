@@ -22,17 +22,24 @@ export class Burst {
   private first: Key | undefined
   private last: number | undefined
   private paste = false
+  /**
+   * When `tick` last handed on a paste. The next chunk of a long console
+   * paste can come after that (the timer runs first when the loop was
+   * busy): an Enter that starts it is the paste going on, not a send.
+   */
+  private pastedAt: number | undefined
 
   /** Takes a key pressed at `now` (ms); returns what to hand on now. */
   key(key: Key, now: number): Input[] {
     const since = this.last === undefined ? undefined : now - this.last
     const close = since !== undefined && since <= GAP_MS
     const joins = this.held.length > 0 && (close || (this.paste && since !== undefined && since <= WINDOW_MS))
+    const goesOn = this.held.length === 0 && this.pastedAt !== undefined && now - this.pastedAt <= WINDOW_MS
     const plain = !key.ctrl && !key.alt
     const bare = plain && !key.shift
     let c: string
     if (key.name === "char" && plain && key.char) c = key.char
-    else if (key.name === "enter" && bare && joins) c = "\r"
+    else if (key.name === "enter" && bare && (joins || goesOn)) c = "\r"
     else if (key.name === "tab" && bare && joins) c = "\t"
     else return [...this.flush(), { key }]
     const out = joins ? [] : this.flush()
@@ -52,7 +59,10 @@ export class Burst {
   /** Hands on held characters once no more came for a moment. */
   tick(now: number): Input[] {
     const due = this.deadline()
-    return due !== undefined && now >= due ? this.flush() : []
+    if (due === undefined || now < due) return []
+    const out = this.flush()
+    if (out.some((input) => "paste" in input)) this.pastedAt = now
+    return out
   }
 
   /** Hands on held characters now: one or two typed keys stay keys; a paste is a paste. */

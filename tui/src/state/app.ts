@@ -9,7 +9,7 @@ import type { Key } from "../input/key"
 import type { Agent, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
-import { FALLBACK, type Palette } from "../ui/theme"
+import { FALLBACK, type Palette, themeColors } from "../ui/theme"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../ui/motion"
 import { Blends } from "../ui/blend"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
@@ -886,6 +886,12 @@ export class App {
       if (!session.waiting) this.cards = this.cards.filter((card) => card.agentId !== undefined)
       this.transcript.close()
     }
+    // Another thread's turn has its own clock: a busy one starts a fresh one.
+    if (before?.session_id !== session.session_id) {
+      this.turnStarted = undefined
+      this.turnTokens = 0
+      this.sentAt = undefined
+    }
     this.setBusy(session.busy)
     this.worked = undefined
     this.refreshCommands()
@@ -1091,15 +1097,18 @@ export class App {
       case "action":
         this.action(piece.name, piece.arg)
         break
-      case "theme":
-        this.palette = { ...FALLBACK, ...piece.colors }
+      case "theme": {
+        const { palette, bad } = themeColors(piece.colors)
+        this.palette = palette
+        if (bad.length > 0) this.showToast(`Theme ${piece.name}: not a colour, the built-in one is used: ${bad.join(", ")}`)
         break
+      }
       case "keys":
         this.bindings = piece.bindings
         break
       case "screen": {
         const lines = piece.lines.map(pluginLine)
-        this.screens.delete(piece.key)
+        // A redraw keeps the screen's place; only a new one goes on top.
         this.screens.set(piece.key, {
           key: piece.key,
           lines,
@@ -1112,7 +1121,7 @@ export class App {
         break
       }
       case "popup":
-        this.popups.delete(piece.key)
+        // A redraw keeps the popup's place; only a new one goes on top.
         this.popups.set(piece.key, { ...piece, lines: piece.lines.map(pluginLine) })
         break
       case "close":
@@ -1261,6 +1270,9 @@ export class App {
   }
 
   paste(text: string) {
+    // A paste goes where keys go. A script's screen or popup and a
+    // subagent's view have no text field: it is dropped.
+    if (this.pluginOnTop() !== undefined || this.viewing !== undefined) return
     // Fast typing comes as a paste: a pick-list in its guard takes none of it.
     if (this.picker?.kind === "pick" && this.guardLeft() > 0) return this.typed()
     if (this.picker) {
@@ -1268,6 +1280,15 @@ export class App {
       return
     }
     this.typed()
+    // A card hides the composer: a paste goes into an `Other` answer being
+    // typed, as one line, and is dropped otherwise.
+    const card = this.cards[0]
+    if (this.editing === undefined && card) {
+      if (card.kind === "questions" && card.questions.typing !== undefined) {
+        card.questions.typing += text.replace(/\r\n?|\n/g, " ").replace(/\p{Cc}/gu, "")
+      }
+      return
+    }
     this.menuSelected = 0
     // A pasted or dropped file: an image becomes a chip, another file `@path`.
     const file = pastedPath(text)
@@ -1747,6 +1768,9 @@ export class App {
       if (state.kind === "pick") this.reply(state.uiId, null)
     } else if (this.editing !== undefined) this.endEdit()
     else if (this.session?.busy) this.interrupt()
+    // A card hides the composer: its draft is not cleared, and Ctrl+C does
+    // not quit with the card unanswered.
+    else if (this.cards.length > 0) this.showToast("Answer the card first, or Esc to dismiss it")
     else if (!this.composer.isEmpty()) this.composer.clear()
     else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
     else {

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
@@ -9,6 +9,7 @@ import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
 import { Client, type EventMessage, ServerError } from "../src/connection/client"
 import { encode } from "../src/connection/lines"
 import { connectOrStart } from "../src/connection/start"
+import { stopServer } from "../src/connection/stop"
 import { demo, freshAddress, waitFor } from "./helpers"
 
 async function mock() {
@@ -343,4 +344,53 @@ test("h7 stop reaches a server of another version by speaking its protocol", asy
   } finally {
     server.close()
   }
+})
+
+describe("h7 stop", () => {
+  test("nothing listening is not running, and a success", async () => {
+    expect(await stopServer(freshAddress())).toEqual({ code: 0, text: "h7-server is not running" })
+  })
+
+  test("a running server is asked to stop", async () => {
+    const { address, server } = await mock()
+    let stopped = false
+    server.onStop = () => void (stopped = true)
+    expect(await stopServer(address)).toEqual({ code: 0, text: "" })
+    await waitFor(() => stopped, "the stop")
+  })
+
+  test("a server that cannot be reached or refuses to stop is an error, not 'not running'", async () => {
+    const address = freshAddress()
+    // It says hello, then refuses server.stop.
+    const server = createServer((socket) => {
+      let buffer = ""
+      socket.on("data", (chunk) => {
+        buffer += chunk.toString()
+        const lines = buffer.split("\n")
+        buffer = lines.pop() ?? ""
+        for (const line of lines) {
+          const message = JSON.parse(line)
+          if (message.type === "hello") socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", epoch: 1 }))
+          else socket.write(encode({ type: "error", id: message.id, code: "forbidden", message: "not allowed" }))
+        }
+      })
+    })
+    await new Promise<void>((r) => server.listen(address, () => r()))
+    try {
+      expect(await stopServer(address)).toEqual({ code: 1, text: "h7: h7-server did not stop: not allowed" })
+    } finally {
+      server.close()
+    }
+    // One that hangs up on hello is not reachable.
+    const rude = createServer((socket) => socket.on("data", () => socket.destroy()))
+    const other = freshAddress()
+    await new Promise<void>((r) => rude.listen(other, () => r()))
+    try {
+      const result = await stopServer(other)
+      expect(result.code).toBe(1)
+      expect(result.text).toStartWith("h7: cannot reach h7-server:")
+    } finally {
+      rude.close()
+    }
+  })
 })
