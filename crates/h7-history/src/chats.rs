@@ -71,9 +71,10 @@ fn summarize(path: &Path, here: bool) -> Option<ChatSummary> {
     {
         titles.read(&line, &mut cwd);
     }
+    let title = titles.best(&id)?;
     Some(ChatSummary {
         id,
-        title: titles.best(&id)?,
+        title,
         cwd,
         modified,
         path: path.to_path_buf(),
