@@ -47,17 +47,34 @@ impl Fake {
     }
 }
 
+/// Answers a control request with success, and the model or mode, as the
+/// real CLI does. `fake-claude.control.json` in the folder can change that:
+/// `{"models": {"haiku": "claude-haiku-full-id"}}` resolves a name, and
+/// `{"refuse": "why"}` answers with an error.
 fn answer_control(request: &Value) {
+    let setup: Value = std::fs::read_to_string("fake-claude.control.json")
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let id = &request["request_id"];
+    if let Some(why) = setup["refuse"].as_str() {
+        let line = json!({
+            "type": "control_response",
+            "response": {"subtype": "error", "request_id": id, "error": why}
+        });
+        return emit(&line.to_string());
+    }
     let mut response = json!({});
     if let Some(model) = request["request"]["model"].as_str() {
-        response["model"] = json!(model);
+        let resolved = setup["models"][model].as_str().unwrap_or(model);
+        response["model"] = json!(resolved);
     }
     if let Some(mode) = request["request"]["mode"].as_str() {
         response["mode"] = json!(mode);
     }
     let line = json!({
         "type": "control_response",
-        "response": {"subtype": "success", "request_id": request["request_id"], "response": response}
+        "response": {"subtype": "success", "request_id": id, "response": response}
     });
     emit(&line.to_string());
 }

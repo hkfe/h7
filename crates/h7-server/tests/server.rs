@@ -416,3 +416,76 @@ async fn a_chat_resumed_under_a_new_id_keeps_its_name_pin_and_session() {
         assert_eq!(again["session"]["session_id"], id);
     }
 }
+
+// The model and mode were set before Claude answered: a refused /model
+// still showed the new model, and a name Claude resolves to a full id
+// showed the name.
+#[tokio::test]
+async fn the_model_and_mode_change_only_when_claude_confirms() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"models": {"haiku": "claude-haiku-4-5-20251001"}}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let (before, _) = model_now(&mut client, &id).await;
+
+    client
+        .request(json!({"type":"session.set_model","session_id":id,"model":"haiku"}))
+        .await
+        .unwrap();
+    // The model Claude resolved the name to, not the name.
+    while client.events_until("status").await.last().unwrap()["event"]["model"]
+        != "claude-haiku-4-5-20251001"
+    {}
+    assert_eq!(
+        model_now(&mut client, &id).await.0,
+        "claude-haiku-4-5-20251001"
+    );
+    assert_ne!(before, "claude-haiku-4-5-20251001");
+
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"refuse": "no such model"}"#,
+    )
+    .unwrap();
+    client
+        .request(json!({"type":"session.set_model","session_id":id,"model":"nope"}))
+        .await
+        .unwrap();
+    let seen = client.events_until("notice").await;
+    let notice = seen.last().unwrap()["event"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(notice.contains("no such model"), "{notice}");
+    client
+        .request(json!({"type":"session.set_mode","session_id":id,"mode":"plan"}))
+        .await
+        .unwrap();
+    client.events_until("notice").await;
+    let (model, mode) = model_now(&mut client, &id).await;
+    assert_eq!(model, "claude-haiku-4-5-20251001");
+    assert_eq!(mode, "default");
+}
+
+/// A session's model and mode, from `sessions.list`.
+async fn model_now(client: &mut support::Client, id: &Value) -> (Value, Value) {
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let session = (listed["sessions"].as_array().unwrap().iter())
+        .find(|s| s["session_id"] == *id)
+        .unwrap()
+        .clone();
+    (session["model"].clone(), session["mode"].clone())
+}

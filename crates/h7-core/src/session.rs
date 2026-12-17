@@ -239,10 +239,12 @@ impl Session {
     /// Switches the model now, or for the launch if `claude` is not running.
     pub fn set_model(&self, model: &str) -> io::Result<()> {
         let mut state = self.state();
-        state.status.model = Some(model.into());
         match state.claude.as_mut() {
+            // It changes when Claude says so, to the model it resolved the
+            // name to; a refusal leaves it as it was.
             Some(claude) => claude.set_model(model),
             None => {
+                state.status.model = Some(model.into());
                 state.broadcast(Event::ModelChanged {
                     model: model.into(),
                 });
@@ -254,10 +256,11 @@ impl Session {
     /// Switches the permission mode now, or for the launch.
     pub fn set_mode(&self, mode: &str) -> io::Result<()> {
         let mut state = self.state();
-        state.status.mode = mode.into();
         match state.claude.as_mut() {
+            // It changes when Claude confirms it.
             Some(claude) => claude.set_mode(mode),
             None => {
+                state.status.mode = mode.into();
                 state.broadcast(Event::ModeChanged { mode: mode.into() });
                 Ok(())
             }
