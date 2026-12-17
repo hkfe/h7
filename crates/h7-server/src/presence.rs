@@ -13,7 +13,7 @@ use h7_core::Core;
 use h7_discord::{Options, Presence};
 use h7_lua::{PluginId, PresenceAccess};
 
-use crate::log;
+use crate::plugins::Grants;
 
 /// Where to look for Discord instead of its own pipes or sockets: paths
 /// separated as in `PATH`. For tests, which must never reach a real
@@ -40,29 +40,12 @@ pub fn start(core: &Arc<Core>) -> Arc<Presence> {
     Arc::new(Presence::start(options))
 }
 
-/// What folder `cwd`'s plugins get: H7's default plugins may show an
-/// activity; others once the user said so (`[plugins.allowed]` in
-/// config.toml).
-pub fn access(core: &Arc<Core>, presence: &Arc<Presence>, cwd: &Path) -> PresenceAccess {
-    let allowed = {
-        let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
-        move |id: &PluginId| {
-            let plugin = id.name.as_str();
-            crate::plugins::default_plugin(&core, &cwd, plugin)
-                || core.plugin_allowed(plugin, "presence")
-        }
-    };
-    let allow = {
-        let core = Arc::clone(core);
-        move |id: &PluginId| {
-            let plugin = id.name.as_str();
-            if let Err(e) = core.allow_plugin(plugin, "presence") {
-                log::write(format!(
-                    "could not record that {plugin} may show a Discord activity: {e}"
-                ));
-            }
-        }
-    };
+/// What plugins get: H7's default plugins may show an activity; others
+/// once the user said so.
+pub fn access(grants: &Grants, presence: &Arc<Presence>) -> PresenceAccess {
+    let (a, b) = (grants.clone(), grants.clone());
+    let allowed = move |id: &PluginId| a.allowed(id, "presence");
+    let allow = move |id: &PluginId| b.allow(id, "presence", "show a Discord activity");
     let p = Arc::clone(presence);
     let set = move |activity: Option<h7_discord::Activity>| match activity {
         Some(activity) => p.set(activity),

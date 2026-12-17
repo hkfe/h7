@@ -46,10 +46,12 @@
 
 mod api;
 mod budget;
+mod consent;
 mod env;
 mod ui;
 
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
+pub use consent::{Consent, Settled};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -184,6 +186,10 @@ pub struct Setup {
     /// Each plugin's faults, kept across reloads (and shared by every
     /// runtime H7 has). Without one, the runtime keeps its own.
     pub faults: Option<FaultBook>,
+    /// The user's answers and open questions about permissions, kept
+    /// across reloads (and shared by every runtime H7 has). Without one,
+    /// the runtime keeps its own.
+    pub consent: Option<Consent>,
     /// Where overruns are logged, with the plugin, so budgets can be tuned.
     pub log: Option<Log>,
 }
@@ -231,8 +237,13 @@ pub struct AgentStart {
     pub mode: Option<String>,
 }
 
+/// The permission modes a session may have: `session:set_mode` takes
+/// only these ([`BYPASS_MODE`] only for a plugin with the `bypass`
+/// permission).
+pub const SESSION_MODES: [&str; 4] = ["default", "acceptEdits", "plan", BYPASS_MODE];
+
 /// The permission modes a plugin may start a session in.
-pub const AGENT_MODES: [&str; 4] = ["default", "acceptEdits", "plan", BYPASS_MODE];
+pub const AGENT_MODES: [&str; 4] = SESSION_MODES;
 
 /// The permission mode in which Claude runs every tool without asking:
 /// only a plugin with the `bypass` permission may set it.
@@ -378,13 +389,9 @@ struct Registry {
     next_completion: u64,
     /// Plugins the user is being asked about, and the calls that wait.
     asking: BTreeMap<String, Vec<(Completion, Pick)>>,
-    /// Plugins the user did not let use the model, until the next load.
-    denied: BTreeSet<String>,
     /// Plugins the user is being asked about for `presence`, and the
     /// latest activity they asked for (`None`: a clear).
     presence_asking: BTreeMap<String, Option<Activity>>,
-    /// Plugins the user did not let show an activity, until the next load.
-    presence_denied: BTreeSet<String>,
     /// A plugin showed an activity: a reload without one clears it.
     presence_used: bool,
     /// The programs each plugin declared it runs (`--! run: gh, git`).
@@ -394,20 +401,16 @@ struct Registry {
     next_run: u64,
     /// Plugins the user is being asked about for `run`, and the runs that wait.
     run_asking: BTreeMap<String, Vec<(Run, Pick)>>,
-    /// Plugins the user did not let run programs, until the next load.
-    run_denied: BTreeSet<String>,
     /// Plugins the user is being asked about for `agents`, and the starts
     /// that wait.
     agents_asking: BTreeMap<String, Vec<(AgentStart, Pick)>>,
-    /// Plugins the user did not let start sessions, until the next load.
-    agents_denied: BTreeSet<String>,
     /// Who may turn approvals off.
     bypass: Option<BypassAccess>,
     /// Plugins the user is being asked about for `bypass`, and the
     /// sessions that wait to have approvals turned off.
     bypass_asking: BTreeMap<String, Vec<Session>>,
-    /// Plugins the user did not let turn approvals off, until the next load.
-    bypass_denied: BTreeSet<String>,
+    /// What the user said no to, and the questions open, across reloads.
+    consent: Consent,
     /// Plugins turned off after repeated faults.
     off: BTreeSet<PluginId>,
     /// Plugins turned off since [`Scripts::take_dropped`] last ran.
@@ -672,6 +675,7 @@ pub struct Scripts {
     /// The deadline of the entry point that runs.
     gate: Rc<Gate>,
     faults: FaultBook,
+    consent: Consent,
 }
 
 /// Which kind of entry point runs, for its budget.
@@ -693,6 +697,7 @@ impl Scripts {
 
     pub fn load_with(setup: Setup) -> Scripts {
         let faults = setup.faults.clone().unwrap_or_default();
+        let consent = setup.consent.clone().unwrap_or_default();
         let mut scripts = Scripts {
             setup: Rc::new(setup),
             lua: Lua::new(),
@@ -701,6 +706,7 @@ impl Scripts {
             plugin_stamps: BTreeMap::new(),
             gate: Rc::default(),
             faults,
+            consent,
         };
         scripts.reload();
         scripts
@@ -737,6 +743,7 @@ impl Scripts {
             output,
             setup: Rc::clone(&self.setup),
             bypass: self.setup.bypass.clone(),
+            consent: self.consent.clone(),
             ..Registry::default()
         }));
         let found = scan(&self.dirs());

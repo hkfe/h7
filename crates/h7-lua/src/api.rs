@@ -12,8 +12,8 @@ use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods,
 
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, ModelAccess,
-    Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, ScriptCommand, Setup, Size, Source,
-    View, plugin_of, require, to_lua, ui,
+    Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScriptCommand, Setup,
+    Size, Source, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -557,6 +557,12 @@ impl UserData for LuaSession {
             if mode == BYPASS_MODE {
                 return set_bypass(lua, &this.registry, &this.owner, &this.session);
             }
+            if !SESSION_MODES.contains(&mode.as_str()) {
+                return Err(mlua::Error::runtime(format!(
+                    "session:set_mode: mode is one of {}",
+                    SESSION_MODES.join(", ")
+                )));
+            }
             this.session.set_mode(&mode).map_err(mlua::Error::external)
         });
         methods.add_method("set_effort", |_, this, effort: String| {
@@ -632,9 +638,10 @@ fn set_bypass(
         drop(r);
         return session.set_mode(BYPASS_MODE).map_err(mlua::Error::external);
     }
-    if r.bypass_denied.contains(&plugin) {
+    if r.consent.denied(owner, "bypass") {
         return Err(mlua::Error::runtime(format!(
-            "session:set_mode: you did not let the {plugin} plugin turn approvals off (until H7 restarts)"
+            "session:set_mode: you did not let the {} plugin turn approvals off (until H7 restarts)",
+            owner.label()
         )));
     }
     if let Some(waiting) = r.bypass_asking.get_mut(&plugin) {
@@ -643,7 +650,7 @@ fn set_bypass(
     }
     let title = format!(
         "Let the {} plugin turn approvals off? Claude would run any tool without asking you.",
-        owner.name
+        owner.label()
     );
     let options = vec![
         PickOption {
@@ -659,13 +666,21 @@ fn set_bypass(
     ];
     r.bypass_asking
         .insert(plugin.clone(), vec![session.clone()]);
-    let ui_id = r.show(UiPiece::Pick { title, options });
-    let (reg, id) = (Rc::clone(registry), Rc::clone(owner));
+    let ui_id = ask(
+        &mut r,
+        owner,
+        "bypass",
+        vec!["bypass".into()],
+        title,
+        options,
+    );
+    let (reg, id, asked) = (Rc::clone(registry), Rc::clone(owner), ui_id.clone());
     let answered = lua.create_function(move |_, (index, _ctx): (Option<u64>, Table)| {
         let mut r = reg.borrow_mut();
+        r.consent.settle(&asked);
         let waiting = r.bypass_asking.remove(&plugin).unwrap_or_default();
         if index != Some(1) {
-            r.bypass_denied.insert(plugin.clone());
+            r.consent.deny(&id, "bypass");
             return Ok(());
         }
         (access.allow)(&id);
@@ -688,6 +703,25 @@ fn set_bypass(
         },
     );
     Ok(())
+}
+
+/// Asks the user whether `id` may have `kind` (Allow grants `grants`),
+/// once: a question still open, even one asked before a reload, is not
+/// asked again. Its `ui_id`.
+fn ask(
+    r: &mut Registry,
+    id: &PluginId,
+    kind: &str,
+    grants: Vec<String>,
+    title: String,
+    options: Vec<PickOption>,
+) -> String {
+    if let Some(ui_id) = r.consent.asking(id, kind) {
+        return ui_id;
+    }
+    let ui_id = r.show(UiPiece::Pick { title, options });
+    r.consent.ask(id, kind, &ui_id, grants);
+    ui_id
 }
 
 /// Files a script reads: `h7.fs.read(path)` (the text, at most 1 MiB, or
@@ -770,7 +804,7 @@ fn complete(
         start(&mut r, &model, completion, waiting);
         return Ok(());
     }
-    if r.denied.contains(&plugin) {
+    if r.consent.denied(id, "model") {
         drop(r);
         let answer = lua.create_table()?;
         answer.set("error", "not allowed to use the model")?;
@@ -783,7 +817,8 @@ fn complete(
     // Ask the user, once; the calls wait for the answer.
     let title = format!(
         "Let the {} plugin ask {} with your Claude account?",
-        id.name, completion.model
+        id.label(),
+        completion.model
     );
     let options = vec![
         PickOption {
@@ -799,9 +834,10 @@ fn complete(
     ];
     r.asking
         .insert(plugin.clone(), vec![(completion, waiting.clone())]);
-    let ui_id = r.show(UiPiece::Pick { title, options });
-    let (reg, owner) = (Rc::clone(registry), Rc::clone(id));
+    let ui_id = ask(&mut r, id, "model", vec!["model".into()], title, options);
+    let (reg, owner, asked) = (Rc::clone(registry), Rc::clone(id), ui_id.clone());
     let answered = lua.create_function(move |lua, (index, ctx): (Option<u64>, Table)| {
+        reg.borrow().consent.settle(&asked);
         let queue = reg.borrow_mut().asking.remove(&plugin).unwrap_or_default();
         if index == Some(1) {
             (model.allow)(&owner);
@@ -811,7 +847,7 @@ fn complete(
             }
             return Ok(());
         }
-        reg.borrow_mut().denied.insert(plugin.clone());
+        reg.borrow().consent.deny(&owner, "model");
         for (_, waiting) in queue {
             let answer = lua.create_table()?;
             answer.set("error", "not allowed to use the model")?;
@@ -949,7 +985,7 @@ fn presence_request(
         show_presence(&mut r, access, wanted);
         return Ok(());
     }
-    if r.presence_denied.contains(&plugin) {
+    if r.consent.denied(id, "presence") {
         return Ok(());
     }
     if let Some(latest) = r.presence_asking.get_mut(&plugin) {
@@ -963,7 +999,7 @@ fn presence_request(
     // Ask the user, once; the latest activity waits for the answer.
     let title = format!(
         "Let the {} plugin show what you do in H7 on your Discord profile?",
-        id.name
+        id.label()
     );
     let options = vec![
         PickOption {
@@ -980,13 +1016,21 @@ fn presence_request(
         },
     ];
     r.presence_asking.insert(plugin.clone(), wanted);
-    let ui_id = r.show(UiPiece::Pick { title, options });
+    let ui_id = ask(
+        &mut r,
+        id,
+        "presence",
+        vec!["presence".into()],
+        title,
+        options,
+    );
     let session = r.session.clone();
     let script = script_of(&r, id);
-    let (reg, owner) = (Rc::clone(registry), Rc::clone(id));
+    let (reg, owner, asked) = (Rc::clone(registry), Rc::clone(id), ui_id.clone());
     let access = access.clone();
     let answered = lua.create_function(move |_, (index, _ctx): (Option<u64>, Table)| {
         let mut r = reg.borrow_mut();
+        r.consent.settle(&asked);
         let latest = r.presence_asking.remove(&plugin).flatten();
         if index == Some(1) {
             (access.allow)(&owner);
@@ -994,7 +1038,7 @@ fn presence_request(
                 show_presence(&mut r, &access, latest);
             }
         } else {
-            r.presence_denied.insert(plugin.clone());
+            r.consent.deny(&owner, "presence");
         }
         Ok(())
     })?;
@@ -1094,7 +1138,7 @@ fn run(
         start_run(&mut r, &access, request, waiting);
         return Ok(());
     }
-    if r.run_denied.contains(&plugin) {
+    if r.consent.denied(id, "run") {
         drop(r);
         return refuse_run(lua, registry, waiting, &cmd);
     }
@@ -1106,7 +1150,7 @@ fn run(
     let list: Vec<String> = programs.into_iter().collect();
     let title = format!(
         "Let the {} plugin run {} on this computer?",
-        id.name,
+        id.label(),
         and_list(&list)
     );
     let options = vec![
@@ -1125,9 +1169,11 @@ fn run(
     ];
     r.run_asking
         .insert(plugin.clone(), vec![(request, waiting.clone())]);
-    let ui_id = r.show(UiPiece::Pick { title, options });
-    let (reg, owner) = (Rc::clone(registry), Rc::clone(id));
+    let grants = list.iter().map(|cmd| format!("run:{cmd}")).collect();
+    let ui_id = ask(&mut r, id, "run", grants, title, options);
+    let (reg, owner, asked) = (Rc::clone(registry), Rc::clone(id), ui_id.clone());
     let answered = lua.create_function(move |lua, (index, _ctx): (Option<u64>, Table)| {
+        reg.borrow().consent.settle(&asked);
         let queue = reg
             .borrow_mut()
             .run_asking
@@ -1141,7 +1187,7 @@ fn run(
             }
             return Ok(());
         }
-        reg.borrow_mut().run_denied.insert(plugin.clone());
+        reg.borrow().consent.deny(&owner, "run");
         for (request, waiting) in queue {
             refuse_run(lua, &reg, waiting, &request.cmd)?;
         }
@@ -1271,9 +1317,9 @@ fn start_agent(
         drop(r);
         return started(lua, registry, &access, id, start, waiting);
     }
-    let denied = if r.agents_denied.contains(&plugin) {
+    let denied = if r.consent.denied(id, "agents") {
         Some("not allowed to start sessions".to_string())
-    } else if bypass && r.bypass_denied.contains(&plugin) {
+    } else if bypass && r.consent.denied(id, "bypass") {
         Some(format!("not allowed to turn approvals off ({BYPASS_MODE})"))
     } else {
         None
@@ -1293,7 +1339,7 @@ fn start_agent(
     };
     let title = format!(
         "Let the {} plugin start Claude sessions in the background with your Claude account?{unattended}",
-        id.name
+        id.label()
     );
     let options = vec![
         PickOption {
@@ -1312,9 +1358,16 @@ fn start_agent(
     ];
     r.agents_asking
         .insert(plugin.clone(), vec![(start, waiting.clone())]);
-    let ui_id = r.show(UiPiece::Pick { title, options });
-    let (reg, owner) = (Rc::clone(registry), Rc::clone(id));
+    // What is missing: Allow grants it; Don't allow denies the first.
+    let kind = if agents_ok { "bypass" } else { "agents" };
+    let mut grants = vec!["agents".to_string()];
+    if bypass {
+        grants.push("bypass".into());
+    }
+    let ui_id = ask(&mut r, id, kind, grants, title, options);
+    let (reg, owner, asked) = (Rc::clone(registry), Rc::clone(id), ui_id.clone());
     let answered = lua.create_function(move |lua, (index, _ctx): (Option<u64>, Table)| {
+        reg.borrow().consent.settle(&asked);
         let queue = reg
             .borrow_mut()
             .agents_asking
@@ -1335,11 +1388,7 @@ fn start_agent(
         }
         // The question was about approvals only: the plugin may still
         // start sessions that keep them.
-        if agents_ok {
-            reg.borrow_mut().bypass_denied.insert(plugin.clone());
-        } else {
-            reg.borrow_mut().agents_denied.insert(plugin.clone());
-        }
+        reg.borrow().consent.deny(&owner, kind);
         for (start, waiting) in queue {
             if agents_ok && start.mode.as_deref() != Some(BYPASS_MODE) {
                 started(lua, &reg, &access, &owner, start, waiting)?;
