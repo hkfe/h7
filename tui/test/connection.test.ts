@@ -23,7 +23,7 @@ test("the handshake, then requests answered by id", async () => {
       client.request({ type: "session.open", cwd: "/work/demo" }),
       client.request({ type: "chats.list", cwd: "/work/demo", scope: "all" }),
     ])
-    expect(opened.session.session_id).toMatch(/^s\d+$/)
+    expect(opened.session.session_id).toMatch(/^s\d+-\d+$/)
     expect(opened.transcript).toEqual([])
     expect(chats.chats.map((c) => c.id)).toEqual(["chat-1", "chat-2"])
     expect(server.received.map((m) => [m.type, m.id])).toEqual([

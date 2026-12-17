@@ -192,8 +192,7 @@ async fn plugins_hear_windows_come_and_go_and_the_card_follows() {
            h7.on("detached", draw)"#,
     )
     .unwrap();
-    let dir = server.temp.path().join("work");
-    fs::create_dir_all(&dir).unwrap();
+    let dir = server.folder("work", "text.jsonl");
     let mut client = server.client().await;
     let opened = client
         .request(json!({"type":"session.open","cwd":dir}))
@@ -206,6 +205,12 @@ async fn plugins_hear_windows_come_and_go_and_the_card_follows() {
         activities(&log)[0],
         json!({"details": "attached", "state": "timed"})
     );
+    // Written in: it stays when its window leaves.
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
 
     client
         .request(json!({"type":"session.detach","session_id":id}))

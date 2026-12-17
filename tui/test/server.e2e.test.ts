@@ -321,7 +321,6 @@ test.skipIf(!SERVER)(
       // Shown by B: not A's to answer.
       await until(() => appA.threads.get(waiting)?.waiting === true, "A to see it wait")
       expect(appA.needYou()).toBe(0)
-      await appB.detach()
       b.close()
       await until(() => appA.needYou() === 1, "A to count it")
       press(appA, ctrl("n"))

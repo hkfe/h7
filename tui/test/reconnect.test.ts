@@ -283,12 +283,18 @@ test("a rejoin keeps the plugin pieces that come with its reply", async () => {
   const w = await linked()
   try {
     await w.app.open()
+    // Written in: it outlives the drop (a fresh one would end with it).
+    type(w.app, "Reply with exactly: pong")
+    press(w.app, "enter")
+    await waitFor(() => !w.app.session!.busy && hasText(w.app, "pong"), "the turn")
     type(w.app, "/status")
     press(w.app, "enter")
     await waitFor(() => w.app.segments.has("demo"), "the segment")
+    const id = w.app.session!.session_id
     w.server().drop()
     await waitFor(() => w.lost() === 1, "the drop")
     await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.app.session!.session_id).toBe(id)
     expect(w.app.segments.has("demo")).toBe(true)
   } finally {
     await w.close()

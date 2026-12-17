@@ -3,7 +3,7 @@
 // letting a window go that stopped reading). The app's handlers stay on
 // the link, so they hear every connection.
 
-import type { ChatsChangedMessage, Client, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "./client"
+import type { Attached, ChatsChangedMessage, Client, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "./client"
 
 /** How long the link tries to get a connection back before it gives up. */
 export const RECONNECT_MS = 10_000
@@ -72,9 +72,9 @@ export class Link {
     return this.client?.serverInstance ?? ""
   }
 
-  request<R extends Request>(request: R): Promise<Results[R["type"]]> {
+  request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
     if (!this.client) return Promise.reject(new Error("reconnecting to h7-server"))
-    return this.client.request(request)
+    return this.client.request(request, attached)
   }
 
   onEvent(handler: (message: EventMessage) => void) {

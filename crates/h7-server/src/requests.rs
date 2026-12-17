@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use h7_core::{Approval, Image, Open, Scope as CoreScope, Session};
+use h7_core::{Approval, Image, Scope as CoreScope, Session};
 use h7_lua::{Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
     AgentResult, Attachment, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
@@ -18,7 +18,7 @@ use serde_json::json;
 use crate::commands;
 use crate::conn::Conn;
 use crate::events;
-use crate::hub::Hub;
+use crate::hub::{Failure, Hub, Target};
 use crate::log;
 use crate::pkg;
 use crate::plugins;
@@ -30,9 +30,6 @@ pub enum Flow {
     Stop,
 }
 
-/// A failed request: its error code and message.
-type Failure = (ErrorCode, String);
-
 pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) -> Flow {
     let id = message.id();
     let result = match message {
@@ -40,27 +37,33 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         ClientMessage::Hello { .. } => Ok(json!({})),
         ClientMessage::ChatsList { cwd, scope, .. } => Ok(json!(chats(hub, cwd, scope))),
         ClientMessage::SessionOpen { chat_id, cwd, .. } => {
-            return reply_attach(conn, id, open(hub, chat_id, cwd), hub);
+            let target = match chat_id {
+                Some(chat_id) => Target::Chat(chat_id),
+                None => Target::New(PathBuf::from(cwd)),
+            };
+            return attach(hub, conn, id, target);
         }
         ClientMessage::SessionAttach { session_id, .. } => {
-            return reply_attach(conn, id, Ok(session_id), hub);
+            return attach(hub, conn, id, Target::Thread(session_id));
         }
         ClientMessage::SessionDetach { session_id, .. } => hub
             .detach(&session_id, conn.id)
-            .then(|| json!({}))
+            .map(|_| json!({}))
             .ok_or_else(|| no_session(&session_id)),
+        // A window leaving a thread: it ends if it was empty, the same
+        // as a detach.
         ClientMessage::SessionClose {
             session_id,
-            if_unused,
+            if_unused: true,
             ..
-        } => match hub.close(&session_id, if_unused.then_some(conn.id)) {
-            Some(true) => Ok(json!(SessionCloseResult { closed: true })),
-            // Used: this window only lets it go.
-            Some(false) if hub.detach(&session_id, conn.id) => {
-                Ok(json!(SessionCloseResult { closed: false }))
-            }
-            _ => Err(no_session(&session_id)),
-        },
+        } => hub
+            .detach(&session_id, conn.id)
+            .map(|closed| json!(SessionCloseResult { closed }))
+            .ok_or_else(|| no_session(&session_id)),
+        ClientMessage::SessionClose { session_id, .. } => hub
+            .close(&session_id)
+            .then(|| json!(SessionCloseResult { closed: true }))
+            .ok_or_else(|| no_session(&session_id)),
         ClientMessage::SessionSend {
             session_id,
             text,
@@ -239,40 +242,11 @@ pub(crate) fn chat(c: h7_core::ChatSummary, extra: h7_core::ChatExtras) -> Chat 
     }
 }
 
-/// The session to attach for `session.open`.
-fn open(
-    hub: &std::sync::Arc<Hub>,
-    chat_id: Option<String>,
-    cwd: String,
-) -> Result<String, Failure> {
-    match chat_id {
-        Some(chat_id) => hub.open_chat(&chat_id).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => (ErrorCode::NotFound, e.to_string()),
-            _ => (ErrorCode::Internal, e.to_string()),
-        }),
-        None => {
-            let cwd = PathBuf::from(cwd);
-            if !cwd.is_dir() {
-                let why = format!("{} is not a folder", cwd.display());
-                return Err((ErrorCode::BadRequest, why));
-            }
-            let session = hub
-                .core
-                .open(Open::New(cwd))
-                .map_err(|e| (ErrorCode::Internal, e.to_string()))?;
-            Ok(hub.add(session))
-        }
-    }
-}
-
-fn reply_attach(conn: &Conn, id: u64, session: Result<String, Failure>, hub: &Hub) -> Flow {
-    match session {
-        Ok(session_id) if hub.attach(&session_id, conn, id) => {}
-        Ok(session_id) => {
-            let (code, message) = no_session(&session_id);
-            conn.error(Some(id), code, message);
-        }
-        Err((code, message)) => conn.error(Some(id), code, message),
+/// `session.open` and `session.attach`: the reply, with the transcript,
+/// is sent by the hub.
+fn attach(hub: &std::sync::Arc<Hub>, conn: &Conn, id: u64, target: Target) -> Flow {
+    if let Err((code, message)) = hub.attach(conn, target, id) {
+        conn.error(Some(id), code, message);
     }
     Flow::Continue
 }
