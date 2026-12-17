@@ -111,6 +111,12 @@ impl Core {
         home::folder_allow(&self.h7_home, dir, plugin, permission)
     }
 
+    /// Whether folder `dir` has Claude settings of its own (`.claude/`
+    /// settings, `.mcp.json`) that load only once the user trusts it.
+    pub fn brings_claude_config(&self, dir: &Path) -> bool {
+        home::brings_claude_config(&self.claude_dir, dir)
+    }
+
     /// Records that the user trusts folder `dir`'s `.h7/scripts`.
     pub fn trust_folder(&self, dir: &Path) -> io::Result<()> {
         home::trust(&self.h7_home, dir)
@@ -180,7 +186,8 @@ impl Core {
             // it sleeps.
             Open::New(dir) => Ok(Session::new(program, dir, None, model, mode, Vec::new(), 0)
                 .with_effort(self.config.effort.clone())
-                .with_store(self.claude_dir.clone())),
+                .with_store(self.claude_dir.clone())
+                .with_trust(self.h7_home.clone(), self.claude_dir.clone())),
             Open::Chat(id) => {
                 let stored = load_chat(&self.claude_dir, &id)?;
                 // Never another folder: `claude` would resume there, with
@@ -206,7 +213,8 @@ impl Core {
                     stored.context,
                 )
                 .with_effort(self.config.effort.clone())
-                .with_store(self.claude_dir.clone()))
+                .with_store(self.claude_dir.clone())
+                .with_trust(self.h7_home.clone(), self.claude_dir.clone()))
             }
         }
     }
@@ -226,7 +234,8 @@ impl Core {
             0,
         )
         .with_effort(self.config.effort.clone())
-        .with_store(self.claude_dir.clone());
+        .with_store(self.claude_dir.clone())
+        .with_trust(self.h7_home.clone(), self.claude_dir.clone());
         session.doze();
         session
     }

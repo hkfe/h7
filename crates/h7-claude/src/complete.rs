@@ -1,6 +1,7 @@
 //! A one-off question to a model through the user's own `claude`, for
 //! plugins (`h7.complete`): headless (`-p`), with no tools, no MCP
-//! servers, no hooks, nothing saved, a cost cap and a time limit.
+//! servers, no hooks, only the user's own settings (a folder's `.claude`
+//! settings never load), nothing saved, a cost cap and a time limit.
 //!
 //! Hooks are off (`disableAllHooks`): a plugin may call this once per
 //! thinking block, and the user's `Stop` or `SessionStart` hooks (a sound,
@@ -78,6 +79,8 @@ pub fn args(completion: &Completion) -> Vec<String> {
         "--tools",
         "",
         "--strict-mcp-config",
+        "--setting-sources",
+        "user",
         "--no-session-persistence",
         "--max-budget-usd",
         BUDGET_USD,
@@ -224,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn a_call_has_no_tools_no_mcp_no_hooks_saves_nothing_and_has_a_cost_cap() {
+    fn a_call_has_no_tools_no_mcp_no_hooks_no_folder_settings_saves_nothing_and_has_a_cost_cap() {
         let args = args(&Completion {
             model: "haiku".into(),
             prompt: "p".into(),
@@ -241,6 +244,8 @@ mod tests {
                 "--tools",
                 "",
                 "--strict-mcp-config",
+                "--setting-sources",
+                "user",
                 "--no-session-persistence",
                 "--max-budget-usd",
                 "0.05",

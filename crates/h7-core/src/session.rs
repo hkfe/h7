@@ -172,6 +172,9 @@ struct State {
     life: Life,
     /// Claude's folder, where a sleeping session reads its chat again.
     store: Option<PathBuf>,
+    /// H7's folder and Claude's: the folder's own Claude settings load
+    /// only if the user trusted it (see [`Launch::project_settings`]).
+    trust: Option<(PathBuf, PathBuf)>,
 }
 
 impl Session {
@@ -229,6 +232,7 @@ impl Session {
             version: 0,
             life: Life::Awake,
             store: None,
+            trust: None,
         };
         Session {
             inner: Arc::new(Inner {
@@ -260,6 +264,13 @@ impl Session {
     /// Where its chat is stored, to read it again after it slept.
     pub(crate) fn with_store(self, claude_dir: PathBuf) -> Session {
         self.state().store = Some(claude_dir);
+        self
+    }
+
+    /// Where the user's trust in folders is kept, and the user's Claude
+    /// folder: see [`Launch::project_settings`].
+    pub(crate) fn with_trust(self, h7_home: PathBuf, claude_dir: PathBuf) -> Session {
+        self.state().trust = Some((h7_home, claude_dir));
         self
     }
 
@@ -642,6 +653,11 @@ impl Session {
             permission_mode: state.mode_known.then(|| state.status.mode.clone()),
             effort: state.status.effort.clone(),
             context_tokens: state.status.context_tokens,
+            project_settings: state.trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
+                let cwd = &state.status.cwd;
+                crate::home::trusted(h7_home, cwd)
+                    || !crate::home::brings_claude_config(claude_dir, cwd)
+            }),
         };
         let (claude, events) = Claude::spawn(&launch)?;
         state.claude = Some(claude);

@@ -35,6 +35,12 @@ H7 is a preview (iteration 02). See [Status](#status).
   Claude Code's `/resume` sees H7's. Because the real CLI runs underneath,
   your settings, `CLAUDE.md`, MCP servers, slash commands and skills
   apply; the `/` menu lists your commands and skills next to H7's.
+  H7 runs Claude non-interactively (`-p`), which skips Claude Code's own
+  "Do you trust this folder?" check, so H7 asks instead: a folder with its
+  own `.claude/settings.json`, `.claude/settings.local.json` or `.mcp.json`
+  (hooks, permissions, MCP servers) runs Claude with only your user
+  settings and no MCP servers (`--setting-sources user
+  --strict-mcp-config`) until you trust it.
 - **Subagents you can watch.** The status line counts agents by state.
   `ctrl+b` opens a dashboard of every agent (state, tool calls, tokens,
   the selected agent's transcript); Enter switches into one, full-screen
@@ -218,8 +224,10 @@ as typed.
 The server loads plugins from `~/.h7/scripts` and from `.h7/scripts` in a
 chat's folder, and reloads them when a file changes. A folder's own
 scripts came with the folder, so H7 asks once whether you trust it before
-loading them (kept in `~/.h7/trusted.json`). A script error shows in the
-chat; it never stops H7.
+loading them (kept in `~/.h7/trusted.json`); the same question covers the
+folder's own Claude settings and `.mcp.json`. A script error shows in the
+chat; it never stops H7. A plugin's model call (`h7.complete`) never loads
+a folder's Claude settings, trusted or not.
 
 ### The defaults
 

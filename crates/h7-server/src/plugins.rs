@@ -1102,22 +1102,37 @@ impl Host {
         })
     }
 
-    /// The question whether to trust `cwd`'s `.h7/scripts`, if it has
-    /// scripts the user has not trusted and has not answered about yet. A
-    /// question that went unanswered (its window closed, or replaced it)
-    /// is asked again.
+    /// The question whether to trust `cwd`'s `.h7/scripts` and its own
+    /// Claude settings, if it has some the user has not trusted and has not
+    /// answered about yet. A question that went unanswered (its window
+    /// closed, or replaced it) is asked again.
     fn ask_trust(&mut self, cwd: &Path) -> Option<Ui> {
         if !needs_trust(&self.core, cwd) || self.trust_asked.contains(&folder_of(cwd)) {
             return None;
         }
         let folder = cwd.join(".h7").join("scripts");
+        let scripts = folder_scripts(&self.core, cwd).is_some();
+        let claude = self.core.brings_claude_config(cwd);
+        let title = match (scripts, claude) {
+            (true, false) => format!(
+                "Trust the scripts in {}? They would run as H7 plugins, with your account.",
+                folder.display()
+            ),
+            (false, _) => format!(
+                "Trust {}? Its Claude settings (.claude/settings, .mcp.json) can run hooks \
+                 and MCP servers, with your account; until then Claude runs there without them.",
+                cwd.display()
+            ),
+            (true, true) => format!(
+                "Trust {}? Its .h7/scripts would run as H7 plugins, and its Claude settings \
+                 (.claude/settings, .mcp.json) can run hooks and MCP servers, with your account.",
+                cwd.display()
+            ),
+        };
         let ui = Ui {
             ui_id: next_ui_id(),
             piece: UiPiece::Pick {
-                title: format!(
-                    "Trust the scripts in {}? They would run as H7 plugins, with your account.",
-                    folder.display()
-                ),
+                title,
                 options: vec![
                     h7_protocol::PickOption {
                         label: "Trust this folder".into(),
@@ -1152,7 +1167,11 @@ impl Host {
         };
         let folder = cwd.join(".h7").join("scripts");
         if !trusted {
-            let text = format!("not loading {} until H7 restarts", folder.display());
+            let what = match folder_scripts(&self.core, cwd) {
+                Some(_) => folder.clone(),
+                None => cwd.join(".claude"),
+            };
+            let text = format!("not loading {} until H7 restarts", what.display());
             return Shown {
                 session_id: None,
                 ui: vec![notice(text, Level::Info)],
@@ -1174,7 +1193,14 @@ impl Host {
             self.to_folder(&folder_of(cwd), lasting.clone());
             ui.extend(lasting);
         }
-        ui.push(notice(format!("loaded {}", folder.display()), Level::Info));
+        let text = match folder_scripts(&self.core, cwd) {
+            Some(_) => format!("loaded {}", folder.display()),
+            None => format!(
+                "trusted {}: its Claude settings load when Claude next starts there",
+                cwd.display()
+            ),
+        };
+        ui.push(notice(text, Level::Info));
         Shown {
             session_id: None,
             ui,
@@ -1526,7 +1552,9 @@ fn folder_scripts(core: &Core, cwd: &Path) -> Option<PathBuf> {
     has.then_some(folder)
 }
 
-/// Whether `cwd` has scripts the user has not trusted yet.
+/// Whether `cwd` has scripts, or Claude settings of its own (hooks, MCP
+/// servers), the user has not trusted yet.
 fn needs_trust(core: &Core, cwd: &Path) -> bool {
-    folder_scripts(core, cwd).is_some() && !core.folder_trusted(cwd)
+    (folder_scripts(core, cwd).is_some() || core.brings_claude_config(cwd))
+        && !core.folder_trusted(cwd)
 }

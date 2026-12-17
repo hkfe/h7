@@ -97,6 +97,19 @@ fn args_ask_for_stream_json_and_add_options() {
 }
 
 #[test]
+fn an_untrusted_folder_loads_only_the_users_own_settings_and_no_mcp_servers() {
+    let mut launch = Launch::new("claude", ".");
+    assert!(!launch.args().contains(&"--setting-sources".to_string()));
+    launch.project_settings = false;
+    assert!(
+        launch
+            .args()
+            .join(" ")
+            .ends_with("--setting-sources user --strict-mcp-config")
+    );
+}
+
+#[test]
 fn a_text_turn_streams_events_and_writes_the_user_message() {
     let dir = chat_dir("text.jsonl");
     let (mut claude, events) = start(dir.path());
