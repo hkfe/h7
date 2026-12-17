@@ -731,8 +731,9 @@ runs the handler in the terminal; `/plugin <command>` (server, `pkg.rs`)
 runs it off the connection's thread and sends its output as notices
 (`error: ...` lines as `error`), after which the change to
 `<h7-home>/scripts` reloads the scripts. Both find Python the same way:
-`py -3`, `python3`, then `python` on `PATH`, skipping `WindowsApps` (the
-Store aliases open the Store), taking the first that is 3.9 or later, and
+`py -3`, `python3`, then `python` on `PATH`, trying `WindowsApps` aliases
+last (Store Python and the install manager live there; the Store stubs
+fail when run), taking the first that runs and is 3.9 or later, and
 start it with no console window; the handler is `$H7_PKG`, else `h7pkg`
 next to the executable, else the repo's `tools/h7pkg`. Without Python
 they say so and point to python.org. Both pass `H7_HOME`, `H7_SERVER`
