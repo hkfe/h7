@@ -33,9 +33,11 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   const cwd = process.cwd()
   const address = serverAddress(h7Home())
   // A dropped connection comes back the way the first came: the server is
-  // started (hidden) if none listens.
+  // started (hidden) if none listens. After `h7 stop` none is started: the
+  // window waits for one (an upgrade), or leaves.
   const connect = () => connectOrStart({ address })
-  const client = new Link(await connect(), { connect })
+  const find = () => Client.connect(address)
+  const client = new Link(await connect(), { connect, find })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir() })
   const chatId = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
   await app.open(chatId)
@@ -55,14 +57,17 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     if (leaving) return
     leaving = true
     await app.detach()
+    // A message not sent yet is not lost with the window.
+    const draft = code === 0 ? "" : app.draft()
     await shutdown(renderer)
     client.close()
     if (message) process.stderr.write(`${message}\n`)
+    if (draft) process.stderr.write(`h7: your unsent message was:\n${draft}\n`)
     const id = app.session?.chat_id
     if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
     process.exit(code)
   }
-  client.onLost(() => app.lost())
+  client.onLost((stopped) => app.lost(stopped))
   client.onBack(() => void app.reconnected())
   client.onGone((error) => void leave(1, `h7: lost the connection to h7-server and could not get it back: ${error.message}`))
   renderer.keyInput.on("keypress", (event) => {

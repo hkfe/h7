@@ -175,6 +175,8 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ui_key(hub, conn, session_id, cwd, key, view, size)
         }
         ClientMessage::ServerStop { .. } => {
+            // Every window hears it is on purpose: none starts a new server.
+            hub.stopping();
             conn.ok(id, json!({}));
             return Flow::Stop;
         }

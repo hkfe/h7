@@ -8,6 +8,12 @@ import type { ChatsChangedMessage, Client, EventMessage, Request, Results, Sessi
 /** How long the link tries to get a connection back before it gives up. */
 export const RECONNECT_MS = 10_000
 
+/**
+ * How long a window whose server was stopped on purpose (`h7 stop`) waits
+ * for one to appear (an upgrade starts it again) before it leaves.
+ */
+export const STOPPED_WAIT_MS = 5 * 60_000
+
 /** The first wait between tries; it doubles up to `RETRY_MAX_MS`. */
 const RETRY_MS = 100
 const RETRY_MAX_MS = 2000
@@ -15,8 +21,12 @@ const RETRY_MAX_MS = 2000
 export interface LinkOptions {
   /** Opens a new connection, starting the server if none listens (as at startup). */
   connect: () => Promise<Client>
+  /** Opens a new connection to a server already running, never starting one; `connect` by default. */
+  find?: () => Promise<Client>
   /** How long to try; `RECONNECT_MS` by default. */
   windowMs?: number
+  /** How long to wait for a server that was stopped on purpose; `STOPPED_WAIT_MS` by default. */
+  stoppedMs?: number
   sleep?: (ms: number) => Promise<void>
   now?: () => number
 }
@@ -30,7 +40,9 @@ export class Link {
   private uiHandlers: ((message: UiMessage) => void)[] = []
   private chatsHandlers: ((message: ChatsChangedMessage) => void)[] = []
   private sessionsHandlers: ((message: SessionsChangedMessage) => void)[] = []
-  private lostHandlers: (() => void)[] = []
+  /** What was said of the sessions before anyone listened (the list that follows hello). */
+  private sessionsHeld: SessionsChangedMessage[] = []
+  private lostHandlers: ((stopped: boolean) => void)[] = []
   private backHandlers: (() => void)[] = []
   private goneHandlers: ((error: Error) => void)[] = []
   private closing = false
@@ -55,6 +67,11 @@ export class Link {
     return this.client?.serverVersion ?? ""
   }
 
+  /** The server process connected to; empty while down or from an older server. */
+  get instance(): string {
+    return this.client?.serverInstance ?? ""
+  }
+
   request<R extends Request>(request: R): Promise<Results[R["type"]]> {
     if (!this.client) return Promise.reject(new Error("reconnecting to h7-server"))
     return this.client.request(request)
@@ -72,12 +89,19 @@ export class Link {
     this.chatsHandlers.push(handler)
   }
 
+  /** Sessions added, changed or removed; what came before anyone listened is handed on at once. */
   onSessions(handler: (message: SessionsChangedMessage) => void) {
     this.sessionsHandlers.push(handler)
+    const held = this.sessionsHeld
+    this.sessionsHeld = []
+    held.forEach((message) => handler(message))
   }
 
-  /** The connection dropped: the link tries to get one back. */
-  onLost(handler: () => void) {
+  /**
+   * The connection dropped: the link tries to get one back. `stopped`: the
+   * server was stopped on purpose, so it only waits for one to appear.
+   */
+  onLost(handler: (stopped: boolean) => void) {
     this.lostHandlers.push(handler)
   }
 
@@ -104,31 +128,41 @@ export class Link {
     client.onEvent((m) => this.eventHandlers.forEach((h) => h(m)))
     client.onUi((m) => this.uiHandlers.forEach((h) => h(m)))
     client.onChats((m) => this.chatsHandlers.forEach((h) => h(m)))
-    client.onSessions((m) => this.sessionsHandlers.forEach((h) => h(m)))
+    client.onSessions((m) => {
+      if (this.sessionsHandlers.length === 0) return void this.sessionsHeld.push(m)
+      this.sessionsHandlers.forEach((h) => h(m))
+    })
     client.onClose(() => {
       if (this.client !== client) return
       this.client = undefined
       if (this.closing) return
-      this.lostHandlers.forEach((h) => h())
-      void this.reconnect()
+      const stopped = client.stopping
+      this.lostHandlers.forEach((h) => h(stopped))
+      void this.reconnect(stopped)
     })
   }
 
-  /** Tries for `windowMs`, waiting longer between tries, then gives up. */
-  private async reconnect() {
-    const deadline = this.now() + (this.options.windowMs ?? RECONNECT_MS)
+  /**
+   * Tries for `windowMs`, waiting longer between tries, then gives up. After
+   * a stop on purpose it never starts a server: it waits `stoppedMs` for one.
+   */
+  private async reconnect(stopped: boolean) {
+    const deadline = this.now() + (stopped ? (this.options.stoppedMs ?? STOPPED_WAIT_MS) : (this.options.windowMs ?? RECONNECT_MS))
+    const connect = stopped ? (this.options.find ?? this.options.connect) : this.options.connect
     let wait = RETRY_MS
-    let last: Error = new Error("the server closed the connection")
+    let last: Error = stopped
+      ? new Error("h7-server was stopped (h7 stop) and no server started again")
+      : new Error("the server closed the connection")
     for (;;) {
       if (this.closing) return
       try {
-        const client = await this.options.connect()
+        const client = await connect()
         if (this.closing) return client.close()
         this.use(client)
         this.backHandlers.forEach((h) => h())
         return
       } catch (error) {
-        last = error as Error
+        if (!stopped || hopeless(error as Error)) last = error as Error
         if (hopeless(last)) break
       }
       const left = deadline - this.now()

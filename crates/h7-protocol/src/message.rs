@@ -192,6 +192,12 @@ pub enum ServerMessage {
         id: u64,
         protocol: u32,
         server_version: String,
+        /// This server process, unique to it: a client that connects again
+        /// tells a restarted server (whose session ids start over) from
+        /// the same one.
+        #[serde(default)]
+        #[cfg_attr(test, ts(as = "Option<String>", optional))]
+        instance: String,
     },
     /// A request succeeded; `result` has the request's result shape.
     Ok {
@@ -236,6 +242,11 @@ pub enum ServerMessage {
         #[cfg_attr(test, ts(as = "Option<bool>", optional))]
         full: bool,
     },
+    /// The server stops because a client asked (`server.stop`, as `h7
+    /// stop` does), not because it failed: sent to every client before it
+    /// goes. A window then does not start a new server; it waits for one
+    /// to appear (an upgrade), or leaves.
+    ServerStopping {},
     /// Part of the transcript of a `session.open` or `session.attach`
     /// reply with `more` (see [`SessionResult`]); `id` is the request's.
     Transcript {

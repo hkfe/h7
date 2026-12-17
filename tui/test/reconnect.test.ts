@@ -158,3 +158,158 @@ test("closing the link never reconnects", async () => {
     await w.close()
   }
 })
+
+// Link forwarded the list the server sends after hello to nobody: the app
+// registered a moment later, and started with no threads.
+test("the thread list that comes with hello reaches the app", async () => {
+  const address = freshAddress()
+  const server = new MockServer(demo)
+  await server.listen(address)
+  try {
+    const other = await Client.connect(address)
+    await other.request({ type: "session.open", cwd: "/work/demo" })
+    const connect = () => Client.connect(address)
+    const link = new Link(await connect(), { connect })
+    // The list came with hello_ok, before anyone listened.
+    await Bun.sleep(50)
+    const app = new App(link, { cwd: "/work/demo", version: "0.1.0", clipboard: async () => undefined })
+    expect(app.threads.size).toBe(1)
+    link.close()
+    other.close()
+  } finally {
+    await server.close()
+  }
+})
+
+// After `h7 stop` every open window started the server again at once, so
+// the server never stayed stopped and an upgrade found its file in use.
+test("after h7 stop a window waits for a server to appear instead of starting one", async () => {
+  let address = freshAddress()
+  let server = new MockServer(demo)
+  await server.listen(address)
+  let started = 0
+  const connect = () => {
+    started++
+    return Client.connect(address)
+  }
+  const find = () => Client.connect(address)
+  const link = new Link(await Client.connect(address), { connect, find, stoppedMs: 10_000 })
+  const app = new App(link, { cwd: "/work/demo", version: "0.1.0", clipboard: async () => undefined })
+  link.onLost((stopped) => app.lost(stopped))
+  link.onBack(() => void app.reconnected())
+  let gone: Error | undefined
+  link.onGone((error) => (gone = error))
+  try {
+    await app.open()
+    const stopper = await Client.connect(address)
+    await stopper.request({ type: "server.stop" }).catch(() => {})
+    await waitFor(() => app.reconnecting, "the drop")
+    expect(app.serverStopped).toBe(true)
+    expect(plain(statusLine(app, 100))).toContain("h7-server stopped, waiting")
+    await Bun.sleep(400)
+    expect(started).toBe(0)
+    expect(gone).toBeUndefined()
+    // An upgrade starts the new server: the window finds it.
+    address = freshAddress()
+    server = new MockServer(demo)
+    await server.listen(address)
+    await waitFor(() => !app.reconnecting, "the reconnect")
+    expect(app.serverStopped).toBe(false)
+    expect(started).toBe(0)
+  } finally {
+    link.close()
+    await server.close()
+  }
+})
+
+test("a window whose stopped server never comes back leaves, saying why", async () => {
+  const address = freshAddress()
+  const server = new MockServer(demo)
+  await server.listen(address)
+  const connect = () => Client.connect(address)
+  const link = new Link(await connect(), { connect, find: connect, stoppedMs: 300 })
+  let gone: Error | undefined
+  link.onGone((error) => (gone = error))
+  try {
+    const stopper = await Client.connect(address)
+    await stopper.request({ type: "server.stop" }).catch(() => {})
+    await waitFor(() => gone !== undefined, "the window to give up")
+    expect(gone!.message).toContain("stopped")
+  } finally {
+    link.close()
+    await server.close()
+  }
+})
+
+// Session ids start over on a new server. A window on a chat nobody wrote
+// in found another window's new chat under its old id, and joined it.
+test("after a restart a window on a fresh chat never joins another window's by its old id", async () => {
+  let address = freshAddress()
+  let server = new MockServer(demo)
+  await server.listen(address)
+  const window = async (delayMs: number) => {
+    const connect = async () => {
+      await Bun.sleep(delayMs)
+      return Client.connect(address)
+    }
+    const link = new Link(await Client.connect(address), { connect })
+    const app = new App(link, { cwd: "/work/demo", version: "0.1.0", clipboard: async () => undefined })
+    const w = { link, app, back: 0 }
+    link.onLost((stopped) => app.lost(stopped))
+    link.onBack(() => void app.reconnected().then(() => w.back++))
+    return w
+  }
+  const b = await window(1500)
+  const a = await window(0)
+  try {
+    await b.app.open()
+    await a.app.open()
+    await server.close()
+    address = freshAddress()
+    server = new MockServer(demo)
+    await server.listen(address)
+    await waitFor(() => a.back === 1 && b.back === 1, "both back")
+    expect(b.app.session!.session_id).not.toBe(a.app.session!.session_id)
+  } finally {
+    a.link.close()
+    b.link.close()
+    await server.close()
+  }
+})
+
+// On a rejoin of the same session, what came in the reply's chunk (plugin
+// pieces, live events) was applied to the old view and then wiped.
+test("a rejoin keeps the plugin pieces that come with its reply", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    type(w.app, "/status")
+    press(w.app, "enter")
+    await waitFor(() => w.app.segments.has("demo"), "the segment")
+    w.server().drop()
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.app.segments.has("demo")).toBe(true)
+  } finally {
+    await w.close()
+  }
+})
+
+// A message whose send failed with the connection was gone, images too.
+test("a message the dropped connection did not send waits in the input, images too", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    w.app.composer.attach({ media_type: "image/png", data: "iVBORw0KGgo=" })
+    type(w.app, " look")
+    w.server().slow.set("session.send", 300)
+    press(w.app, "enter")
+    expect(w.app.composer.isEmpty()).toBe(true)
+    w.server().drop()
+    await waitFor(() => !w.app.composer.isEmpty(), "the message back")
+    expect(w.app.composer.text()).toBe("[Image #1] look")
+    expect(w.app.composer.images()).toHaveLength(1)
+  } finally {
+    await w.close()
+  }
+})

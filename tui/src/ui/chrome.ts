@@ -119,7 +119,7 @@ export function modeName(mode: string | undefined): string {
 export function statusLine(app: App, columns: number, own?: Line): Line {
   const toast = app.toastText()
   const left: Line = app.reconnecting
-    ? [span("  "), span("reconnecting to h7-server…", T2)]
+    ? [span("  "), span(app.serverStopped ? "h7-server stopped, waiting for it to start again…" : "reconnecting to h7-server…", T2)]
     : toast
       ? [span("  "), span(toast, T1)]
       : [span("  "), ...(own ?? [span(modeName(app.session?.mode), ACCB)])]

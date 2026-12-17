@@ -174,7 +174,7 @@ test.skipIf(!SERVER)(
 )
 
 test.skipIf(!SERVER)(
-  "a window outlives h7 stop: it starts the server again and its chat resumes",
+  "a window outlives h7 stop: it waits for a server instead of starting one, and its chat resumes on the next",
   async () => {
     const server = SERVER!
     const fake = join(dirname(server), `fake-claude${exe}`)
@@ -210,12 +210,13 @@ test.skipIf(!SERVER)(
           )
         },
       })
-    const link = new Link(await connect(), { connect })
+    const find = () => Client.connect(address)
+    const link = new Link(await connect(), { connect, find })
     const app = new App(link, { cwd, version: "0.1.0" })
     let lost = 0
-    link.onLost(() => {
+    link.onLost((stopped) => {
       lost++
-      app.lost()
+      app.lost(stopped)
     })
     link.onBack(() => void app.reconnected())
     try {
@@ -228,6 +229,14 @@ test.skipIf(!SERVER)(
       other.close()
       expect(await children[0]!.exited).toBe(0)
       await until(() => lost === 1, "the window to see the drop")
+      expect(app.serverStopped).toBe(true)
+      // Stopped on purpose: the window starts no server (an upgrade can
+      // replace its executable).
+      await Bun.sleep(1000)
+      expect(children).toHaveLength(1)
+      expect(app.reconnecting).toBe(true)
+      // The upgraded server starts: the window finds it.
+      ;(await connect()).close()
       await until(() => children.length === 2 && !app.reconnecting, "the reconnect")
       expect(app.session!.chat_id).toBe(chat)
       expect(hasText(app, "earlier answer")).toBe(true)

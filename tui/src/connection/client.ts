@@ -85,6 +85,10 @@ export class Client {
   private closeHandlers: ((error?: Error) => void)[] = []
   private closed = false
   serverVersion = ""
+  /** The server process: a new one (a restart) has another. Empty from an older server. */
+  serverInstance = ""
+  /** The server said it stops on purpose (`h7 stop`), not because it failed. */
+  stopping = false
 
   private constructor(private socket: Socket) {
     socket.on("data", (chunk: Buffer) => this.data(chunk))
@@ -141,8 +145,9 @@ export class Client {
       protocol,
       client: "h7-tui",
       version: CLIENT_VERSION,
-    })) as { server_version: string }
+    })) as { server_version: string; instance?: string }
     this.serverVersion = reply.server_version
+    this.serverInstance = reply.instance ?? ""
   }
 
   request<R extends Request>(request: R): Promise<Results[R["type"]]> {
@@ -218,6 +223,9 @@ export class Client {
       case "sessions_changed":
         if (this.sessionsHandlers.length === 0) return void this.sessionsHeld.push(message)
         return this.sessionsHandlers.forEach((handler) => handler(message))
+      case "server_stopping":
+        this.stopping = true
+        return
       case "hello_ok":
         return this.settle(message.id, (p) => p.resolve(message))
       case "ok": {
