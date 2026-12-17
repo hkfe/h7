@@ -57,6 +57,19 @@ local function model_words(text: string): string
   return table.concat(out, " ")
 end
 
+-- At most `most` bytes from the start, never half a UTF-8 character.
+local function head(text: string, most: number): string
+  local stop = most
+  while stop > 0 do
+    local byte = string.byte(text, stop + 1)
+    if byte == nil or byte < 0x80 or byte >= 0xC0 then
+      break
+    end
+    stop -= 1
+  end
+  return string.sub(text, 1, stop)
+end
+
 h7.on("thinking", function(event, ctx)
   local mode = h7.config("thinking.summary") or "visible"
   if mode == "off" or not event.text or event.text == "" then
@@ -65,7 +78,7 @@ h7.on("thinking", function(event, ctx)
   if mode == "model" then
     local prompt = "In 2 to 6 lowercase words, say what this reasoning is about."
       .. " Reply with the words only, no punctuation.\n\n"
-      .. string.sub(event.text, 1, 4000)
+      .. head(event.text, 4000)
     local model = h7.config("thinking.model") or "haiku"
     h7.complete({ model = model, prompt = prompt, max_tokens = 20 }, function(answer, ctx)
       local summary = answer.text and model_words(answer.text) or ""
