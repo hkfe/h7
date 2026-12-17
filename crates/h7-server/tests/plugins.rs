@@ -373,7 +373,7 @@ async fn event_handlers_show_status_to_every_client_and_late_ones_get_it() {
         .await
         .unwrap()["session"]["session_id"]
         .clone();
-    b.request(json!({"type":"session.attach","session_id":id}))
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
@@ -388,7 +388,7 @@ async fn event_handlers_show_status_to_every_client_and_late_ones_get_it() {
     }
 
     let mut late = server.client().await;
-    late.request(json!({"type":"session.attach","session_id":id}))
+    late.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     assert_eq!(next_ui(&mut late).await["piece"], expected);
@@ -650,7 +650,7 @@ async fn a_rename_or_pin_reaches_every_window_and_every_list() {
         .unwrap();
     let id = opened["session"]["session_id"].clone();
     assert_eq!(opened["session"]["title"], "");
-    b.request(json!({"type":"session.attach","session_id":id}))
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     a.request(json!({"type":"session.send","session_id":id,"text":"fix the build\nplease"}))
@@ -681,7 +681,7 @@ async fn a_rename_or_pin_reaches_every_window_and_every_list() {
     // A window that attaches later gets the record in the reply.
     let mut late = server.client().await;
     let attached = late
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     assert_eq!(attached["session"]["title"], "Release prep");
@@ -748,7 +748,7 @@ async fn a_removed_script_takes_its_segment_theme_and_screen_with_it() {
 
     // A window that attaches now is not sent the old segment.
     let mut late = server.client().await;
-    late.request(json!({"type":"session.attach","session_id":id}))
+    late.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     late.request(json!({"type":"sessions.list"})).await.unwrap();

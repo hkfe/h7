@@ -89,8 +89,6 @@ export class MockServer {
    */
   readonly after: Event[][] = []
   onStop: (() => void) | undefined
-  /** This server process, as `hello_ok` says: a new mock is another. */
-  readonly instance = `mock-${Math.random().toString(36).slice(2)}`
 
   constructor(
     private script: Script,
@@ -202,7 +200,7 @@ export class MockServer {
     if (m.type === "hello") {
       if (m.protocol !== PROTOCOL) return this.error(c, m.id, "protocol_mismatch", `protocol ${m.protocol} is not ${PROTOCOL}`)
       c.helloDone = true
-      this.write(c, { type: "hello_ok", id: m.id, protocol: PROTOCOL, server_version: "0.1.0-mock", instance: this.instance })
+      this.write(c, { type: "hello_ok", id: m.id, protocol: PROTOCOL, server_version: "0.1.0-mock", epoch: this.epoch })
       return this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
     }
     if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")
@@ -219,6 +217,8 @@ export class MockServer {
         return this.ok(c, m.id, { chats })
       }
       case "session.open": {
+        // As the server does: the thread by id, else the chat's, else a new one.
+        if (session) return this.attach(c, m.id, session)
         const held = m.chat_id ? [...this.sessions.values()].find((x) => x.info.chat_id === m.chat_id) : undefined
         if (held) return this.attach(c, m.id, held)
         const stored = m.chat_id ? this.chats(m.cwd).find((chat) => chat.id === m.chat_id) : undefined
@@ -250,9 +250,6 @@ export class MockServer {
         this.sessions.set(id, s)
         return this.attach(c, m.id, s)
       }
-      case "session.attach":
-        if (!needSession()) return
-        return this.attach(c, m.id, session!)
       case "session.detach":
         if (!needSession()) return
         if (c.on === m.session_id) this.leave(c)
@@ -260,14 +257,9 @@ export class MockServer {
       case "session.close": {
         if (!needSession()) return
         const s = session!
-        // As the server does: `if_unused` is a detach; `closed` says whether the thread ended.
-        if (m.if_unused) {
-          const closed = c.on === m.session_id && this.leave(c)
-          return this.ok(c, m.id, { closed })
-        }
         this.sessions.delete(m.session_id)
         for (const x of this.connections) if (x.on === m.session_id) x.on = undefined
-        this.ok(c, m.id, { closed: true })
+        this.ok(c, m.id)
         // As the server does: the windows still on it hear it ended.
         s.seq++
         const ended: Event = { kind: "ended", reason: "the thread was closed" }

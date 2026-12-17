@@ -74,7 +74,7 @@ function home(env: Record<string, string> = {}) {
   const links: Link[] = []
   /** A window that reconnects as the real one does. */
   const window = async (cwd: string) => {
-    const link = new Link(await connect(), { connect })
+    const link = new Link(await connect(), { connect, find: () => Client.connect(address) })
     links.push(link)
     const app = new App(link, { cwd, version: "0.1.0" })
     link.onLost((stopped) => app.lost(stopped))
@@ -92,7 +92,16 @@ function home(env: Record<string, string> = {}) {
     }
     rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
-  return { h7, address, children, folder, stored, window, close }
+  /** `h7 stop`: the server ends, and windows wait for the next one. */
+  const stop = async () => {
+    const stopper = await Client.connect(address)
+    await stopper.request({ type: "server.stop" }).catch(() => {})
+    stopper.close()
+    for (const child of [...children]) await child.exited
+  }
+  /** The next server, as the next `h7` starts it. */
+  const start = async () => (await connect()).close()
+  return { h7, address, children, folder, stored, window, stop, start, close }
 }
 
 test.skipIf(!SERVER)(
@@ -207,6 +216,82 @@ test.skipIf(!SERVER)(
       expect(launches).toHaveLength(2)
       expect(launches[1]).toContain("--resume")
       expect(launches[1]).toContain(CHAT)
+    } finally {
+      await h.close()
+    }
+  },
+  30_000,
+)
+
+const users = (app: App) => app.transcript.items.filter((i) => i.kind === "user").length
+
+test.skipIf(!SERVER)(
+  "two windows on two threads each come back to their own thread after h7 stop, and a message in one shows in a third window on the same thread",
+  async () => {
+    const h = home()
+    try {
+      const one = h.folder("one", "resume.jsonl")
+      const two = h.folder("two", "resume.jsonl")
+      const other = "11111111-1111-1111-1111-111111111111"
+      h.stored(one, CHAT)
+      h.stored(two, other)
+      const a = await h.window(one)
+      const b = await h.window(two)
+      await a.open(CHAT)
+      await b.open(other)
+      const ids = [a.session!.session_id, b.session!.session_id]
+      await until(() => readFileSync(join(h.h7, "threads.json"), "utf8").includes(other), "both kept")
+      await until(() => readFileSync(join(h.h7, "threads.json"), "utf8").includes(CHAT), "both kept")
+
+      await h.stop()
+      await until(() => a.reconnecting && b.reconnecting, "the stop")
+      await h.start()
+      await until(() => !a.reconnecting && !b.reconnecting, "the reconnect")
+      // The same threads, by the same ids: a thread id outlives its server.
+      expect([a.session!.session_id, b.session!.session_id]).toEqual(ids)
+      expect(a.session!.chat_id).toBe(CHAT)
+      expect(b.session!.chat_id).toBe(other)
+
+      const c = await h.window(one)
+      await c.openSession(ids[0]!)
+      await Bun.sleep(GUARD_MS + 50)
+      type(a, "after the stop")
+      press(a, "enter")
+      await until(() => hasText(c, "after the stop") && !c.session!.busy, "C to see the turn")
+      expect(hasText(b, "after the stop")).toBe(false)
+    } finally {
+      await h.close()
+    }
+  },
+  40_000,
+)
+
+test.skipIf(!SERVER)(
+  "a window rejoined after a restart shows its transcript once and the next turn live",
+  async () => {
+    const h = home()
+    try {
+      const cwd = h.folder("chat", "resume.jsonl")
+      h.stored(cwd, CHAT)
+      const a = await h.window(cwd)
+      await a.open(CHAT)
+      await until(() => readFileSync(join(h.h7, "threads.json"), "utf8").includes(CHAT), "the thread kept")
+      const before = a.transcript.items.length
+      expect(users(a)).toBe(1)
+
+      await h.stop()
+      await until(() => a.reconnecting, "the stop")
+      await h.start()
+      await until(() => !a.reconnecting, "the reconnect")
+      expect(users(a)).toBe(1)
+      expect(a.transcript.items.length).toBe(before)
+
+      await Bun.sleep(GUARD_MS + 50)
+      type(a, "live after the restart")
+      press(a, "enter")
+      await until(() => hasText(a, "live after the restart") && !a.session!.busy, "the next turn")
+      expect(users(a)).toBe(2)
+      expect(JSON.stringify(a.transcript.items).split("live after the restart").length).toBe(2)
     } finally {
       await h.close()
     }

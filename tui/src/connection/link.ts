@@ -67,9 +67,9 @@ export class Link {
     return this.client?.serverVersion ?? ""
   }
 
-  /** The server process connected to; empty while down or from an older server. */
-  get instance(): string {
-    return this.client?.serverInstance ?? ""
+  /** The epoch of the server connected to; 0 while down. */
+  get epoch(): number {
+    return this.client?.serverEpoch ?? 0
   }
 
   request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {

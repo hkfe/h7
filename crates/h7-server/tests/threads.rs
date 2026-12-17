@@ -1,6 +1,6 @@
 //! Every window hears of every thread: `sessions_changed` goes to all
-//! clients, attached or not, and `session.close` with `if_unused` leaves a
-//! thread another window uses.
+//! clients, attached or not, and an empty thread another window is on
+//! stays when one window leaves it.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -125,7 +125,7 @@ async fn streamed_text_sends_no_news_and_changes_come_together() {
 }
 
 #[tokio::test]
-async fn closing_if_unused_leaves_a_thread_another_window_is_on() {
+async fn an_empty_thread_another_window_is_on_is_kept() {
     let server = Server::start();
     let dir = server.folder("chat", "text.jsonl");
     let mut a = server.client().await;
@@ -136,42 +136,37 @@ async fn closing_if_unused_leaves_a_thread_another_window_is_on() {
         .unwrap();
     let id = opened["session"]["session_id"].clone();
     assert_eq!(opened["seq"], 0);
-    b.request(json!({"type":"session.attach","session_id":id}))
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
 
-    // A leaves its fresh thread, but B is on it: it stays, A is off it.
-    let kept = a
-        .request(json!({"type":"session.close","session_id":id,"if_unused":true}))
-        .await
-        .unwrap();
-    assert_eq!(kept["closed"], false);
-    let listed = a.request(json!({"type":"sessions.list"})).await.unwrap();
-    assert_eq!(listed["sessions"][0]["attached_clients"], 1);
-
-    // Once B wrote in it, it is used.
-    b.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
-        .await
-        .unwrap();
-    let kept = b
-        .request(json!({"type":"session.close","session_id":id,"if_unused":true}))
-        .await
-        .unwrap();
-    assert_eq!(kept["closed"], false);
-    let listed = a.request(json!({"type":"sessions.list"})).await.unwrap();
-    assert_eq!(listed["sessions"].as_array().unwrap().len(), 1);
-
-    // A fresh thread only one window is on goes.
-    let fresh = a
+    // A leaves its fresh thread for another, but B is on it: it stays.
+    let other = a
         .request(json!({"type":"session.open","cwd":dir}))
         .await
         .unwrap();
-    let fresh_id = fresh["session"]["session_id"].clone();
-    let closed = a
-        .request(json!({"type":"session.close","session_id":fresh_id,"if_unused":true}))
+    let other_id = other["session"]["session_id"].clone();
+    let listed = a.request(json!({"type":"sessions.list"})).await.unwrap();
+    let on = |id: &Value| {
+        (listed["sessions"].as_array().unwrap().iter())
+            .find(|s| &s["session_id"] == id)
+            .map(|s| s["attached_clients"].clone())
+    };
+    assert_eq!(on(&id), Some(json!(1)));
+    assert_eq!(on(&other_id), Some(json!(1)));
+
+    // B writes in it, then leaves: written in, it stays.
+    b.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
         .await
         .unwrap();
-    assert_eq!(closed["closed"], true);
+    b.events_until("turn_ended").await;
+    b.request(json!({"type":"session.detach","session_id":id}))
+        .await
+        .unwrap();
+    // A leaves its own fresh one: nobody else on it, nothing in it, it ends.
+    a.request(json!({"type":"session.detach","session_id":other_id}))
+        .await
+        .unwrap();
     let listed = a.request(json!({"type":"sessions.list"})).await.unwrap();
     let ids: Vec<&Value> = (listed["sessions"].as_array().unwrap().iter())
         .map(|s| &s["session_id"])
@@ -197,7 +192,7 @@ async fn a_reply_carries_the_seq_live_events_follow() {
     a.events_until("text_delta").await;
     let mut b = server.client().await;
     let attached = b
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     let seq = attached["seq"].as_u64().unwrap();

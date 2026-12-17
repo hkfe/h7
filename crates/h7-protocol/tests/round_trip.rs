@@ -38,6 +38,7 @@ fn client_messages() {
     check(
         C::SessionOpen {
             id: 3,
+            session_id: None,
             chat_id: None,
             cwd: "/w".into(),
         },
@@ -46,17 +47,27 @@ fn client_messages() {
     check(
         C::SessionOpen {
             id: 3,
+            session_id: None,
             chat_id: Some("c1".into()),
             cwd: "/w".into(),
         },
         json!({"type":"session.open","id":3,"chat_id":"c1","cwd":"/w"}),
     );
     check(
-        C::SessionAttach {
+        C::SessionOpen {
             id: 4,
-            session_id: "s1".into(),
+            session_id: Some("s2-1".into()),
+            chat_id: Some("c1".into()),
+            cwd: "/w".into(),
         },
-        json!({"type":"session.attach","id":4,"session_id":"s1"}),
+        json!({"type":"session.open","id":4,"session_id":"s2-1","chat_id":"c1","cwd":"/w"}),
+    );
+    // Gone in protocol 5: one `session.open` moves the window.
+    assert!(
+        serde_json::from_value::<ClientMessage>(
+            json!({"type":"session.attach","id":4,"session_id":"s1"})
+        )
+        .is_err()
     );
     check(
         C::SessionDetach {
@@ -69,17 +80,8 @@ fn client_messages() {
         C::SessionClose {
             id: 5,
             session_id: "s1".into(),
-            if_unused: false,
         },
         json!({"type":"session.close","id":5,"session_id":"s1"}),
-    );
-    check(
-        C::SessionClose {
-            id: 5,
-            session_id: "s1".into(),
-            if_unused: true,
-        },
-        json!({"type":"session.close","id":5,"session_id":"s1","if_unused":true}),
     );
     check(
         C::SessionSend {
@@ -225,16 +227,10 @@ fn server_messages() {
             id: 1,
             protocol: 2,
             server_version: "0.1.0".into(),
-            instance: "42-7".into(),
+            epoch: 7,
         },
-        json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0","instance":"42-7"}),
+        json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0","epoch":7}),
     );
-    // An older server says no instance.
-    let old: S = serde_json::from_value(
-        json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0"}),
-    )
-    .unwrap();
-    assert!(matches!(old, S::HelloOk { instance, .. } if instance.is_empty()));
     check(S::ServerStopping {}, json!({"type":"server_stopping"}));
     check(
         S::Ok {

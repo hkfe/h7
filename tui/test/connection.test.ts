@@ -80,7 +80,7 @@ test("a second client attaches to a live session and sees it", async () => {
   second.onEvent((m) => seen.push(m.event.kind))
   try {
     const { session } = await first.request({ type: "session.open", cwd: "/work/demo" })
-    const attached = await second.request({ type: "session.attach", session_id: session.session_id })
+    const attached = await second.request({ type: "session.open", session_id: session.session_id, cwd: "/work/demo" })
     expect(attached.session.attached_clients).toBe(2)
     await first.request({ type: "session.send", session_id: session.session_id, text: "pong" })
     await waitFor(() => seen.includes("turn_ended"), "the second client to see the turn")
@@ -122,7 +122,7 @@ test("a long transcript comes in parts and is put together before the reply reso
       for (const line of lines) {
         const message = JSON.parse(line)
         if (message.type === "hello") {
-          socket.write(encode({ type: "hello_ok", id: message.id, protocol: 2, server_version: "x" }))
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: 2, server_version: "x", epoch: 1 }))
         } else {
           // The latest events in the reply, then the earlier ones, oldest first, then a live event.
           socket.write(encode({ type: "ok", id: message.id, result: { session, transcript: [user("e")], more: true } }))
@@ -139,7 +139,7 @@ test("a long transcript comes in parts and is put together before the reply reso
   let resolved = false
   client.onEvent((m) => live.push(`${m.event.kind === "user" ? m.event.text : ""}:${resolved}`))
   try {
-    const opened = await client.request({ type: "session.attach", session_id: "s1" }).then((r) => {
+    const opened = await client.request({ type: "session.open", session_id: "s1", cwd: "/w" }).then((r) => {
       resolved = true
       return r
     })

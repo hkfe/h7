@@ -11,7 +11,7 @@ use h7_lua::{Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
     AgentResult, Attachment, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
     CommandsListResult, Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope,
-    SessionCloseResult, SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
+    SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
 };
 use serde_json::json;
 
@@ -36,33 +36,29 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         // The connection answers `hello` itself; nothing gets here.
         ClientMessage::Hello { .. } => Ok(json!({})),
         ClientMessage::ChatsList { cwd, scope, .. } => Ok(json!(chats(hub, cwd, scope))),
-        ClientMessage::SessionOpen { chat_id, cwd, .. } => {
-            let target = match chat_id {
-                Some(chat_id) => Target::Chat(chat_id),
-                None => Target::New(PathBuf::from(cwd)),
+        ClientMessage::SessionOpen {
+            session_id,
+            chat_id,
+            cwd,
+            ..
+        } => {
+            let target = Target {
+                session_id,
+                chat_id,
+                cwd: PathBuf::from(cwd),
             };
-            return attach(hub, conn, id, target);
-        }
-        ClientMessage::SessionAttach { session_id, .. } => {
-            return attach(hub, conn, id, Target::Thread(session_id));
+            if let Err((code, message)) = hub.attach(conn, target, id) {
+                conn.error(Some(id), code, message);
+            }
+            return Flow::Continue;
         }
         ClientMessage::SessionDetach { session_id, .. } => hub
             .detach(&session_id, conn.id)
             .map(|_| json!({}))
             .ok_or_else(|| no_session(&session_id)),
-        // A window leaving a thread: it ends if it was empty, the same
-        // as a detach.
-        ClientMessage::SessionClose {
-            session_id,
-            if_unused: true,
-            ..
-        } => hub
-            .detach(&session_id, conn.id)
-            .map(|closed| json!(SessionCloseResult { closed }))
-            .ok_or_else(|| no_session(&session_id)),
         ClientMessage::SessionClose { session_id, .. } => hub
             .close(&session_id)
-            .then(|| json!(SessionCloseResult { closed: true }))
+            .then(|| json!({}))
             .ok_or_else(|| no_session(&session_id)),
         ClientMessage::SessionSend {
             session_id,
@@ -240,15 +236,6 @@ pub(crate) fn chat(c: h7_core::ChatSummary, extra: h7_core::ChatExtras) -> Chat 
         pinned: extra.pinned,
         name: extra.name,
     }
-}
-
-/// `session.open` and `session.attach`: the reply, with the transcript,
-/// is sent by the hub.
-fn attach(hub: &std::sync::Arc<Hub>, conn: &Conn, id: u64, target: Target) -> Flow {
-    if let Err((code, message)) = hub.attach(conn, target, id) {
-        conn.error(Some(id), code, message);
-    }
-    Flow::Continue
 }
 
 fn with_session(

@@ -146,7 +146,7 @@ async fn rule1_a_thread_outlives_its_windows() {
     })
     .await;
     let attached = b
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     let kinds: Vec<&str> = (attached["transcript"].as_array().unwrap().iter())
@@ -167,7 +167,7 @@ async fn rule1_only_close_ends_a_thread() {
     let mut a = server.client().await;
     let mut b = server.client().await;
     let id = open(&mut a, json!({"chat_id":CHAT,"cwd":dir})).await;
-    b.request(json!({"type":"session.attach","session_id":id}))
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     kept(&server, CHAT).await;
@@ -200,7 +200,7 @@ async fn rule1_an_empty_thread_ends_when_its_last_window_leaves() {
     let mut b = server.client().await;
     let mut c = server.client().await;
     let fresh = open(&mut a, json!({"cwd":dir})).await;
-    b.request(json!({"type":"session.attach","session_id":fresh}))
+    b.request(json!({"type":"session.open","session_id":fresh,"cwd":""}))
         .await
         .unwrap();
     // A leaves, B is still on it: it stays.
@@ -269,7 +269,7 @@ async fn rule2_attach_gets_history_then_everything_new_in_order() {
     a.events_until("text_delta").await;
     let mut b = server.client().await;
     let attached = b
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     let seq = attached["seq"].as_u64().unwrap();
@@ -317,7 +317,7 @@ async fn rule2_attaching_elsewhere_moves_the_window() {
 
     // What happens on the first now reaches B, not A.
     let attached = b
-        .request(json!({"type":"session.attach","session_id":first}))
+        .request(json!({"type":"session.open","session_id":first,"cwd":""}))
         .await
         .unwrap();
     let from = attached["seq"].as_u64().unwrap();
@@ -341,7 +341,7 @@ async fn rule3_what_one_window_does_every_window_sees() {
     let mut a = server.client().await;
     let mut b = server.client().await;
     let id = open(&mut a, json!({"cwd":dir})).await;
-    b.request(json!({"type":"session.attach","session_id":id}))
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
 
@@ -398,7 +398,7 @@ async fn rule4_an_idle_thread_sleeps_and_a_send_wakes_it_with_resume() {
     // A message wakes it: the same thread, its claude resumed.
     send(&mut a, &id, "more").await;
     let attached = a
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     assert_eq!(attached["transcript"][0]["text"], "earlier question");
@@ -422,7 +422,7 @@ async fn rule4_attach_and_sleep_racing_never_lose_the_transcript() {
         // Around the moment the sweep puts it to sleep.
         tokio::time::sleep(Duration::from_millis(IDLE_MS + (n % 8) * 5)).await;
         let attached = a
-            .request(json!({"type":"session.attach","session_id":id}))
+            .request(json!({"type":"session.open","session_id":id,"cwd":""}))
             .await
             .unwrap();
         assert_eq!(
@@ -489,18 +489,45 @@ async fn rule5_two_windows_come_back_to_their_own_threads_after_a_real_restart()
     // Each window attaches to its thread by id again, and finds its chat.
     for (client, id, chat) in [(&mut a, &on_a, CHAT), (&mut b, &on_b, second_chat)] {
         let attached = client
-            .request(json!({"type":"session.attach","session_id":id}))
+            .request(json!({"type":"session.open","session_id":id,"cwd":""}))
             .await
             .unwrap();
         assert_eq!(attached["session"]["chat_id"], chat);
         assert_eq!(attached["transcript"][0]["text"], "earlier question");
     }
-    // The window whose thread had no chat finds no other's thread.
-    let refused = c
-        .request(json!({"type":"session.attach","session_id":fresh}))
-        .await
-        .unwrap_err();
-    assert_eq!(refused["code"], "not_found");
-    let new = open(&mut c, json!({"cwd":dir})).await;
+    // The window whose thread had no chat finds no other's thread: it
+    // gets a new one in its folder.
+    let new = open(&mut c, json!({"session_id":fresh,"cwd":dir})).await;
     assert!(new != on_a && new != on_b && new != fresh, "{new}");
+}
+
+#[tokio::test]
+async fn rule5_ids_and_seqs_are_ordered_across_a_real_restart() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    let mut a = Client::connect(&server.endpoint).await;
+    let before = a.hello().await["epoch"].as_u64().unwrap();
+    let id = open(&mut a, json!({"chat_id":CHAT,"cwd":dir})).await;
+    send(&mut a, &id, "hi").await;
+    let seen = a.events_until("turn_ended").await;
+    let last = seen.last().unwrap()["seq"].as_u64().unwrap();
+    kept(&server, CHAT).await;
+
+    server.restart();
+    let mut a = Client::connect(&server.endpoint).await;
+    let after = a.hello().await["epoch"].as_u64().unwrap();
+    assert!(after > before, "{before} then {after}");
+    let opened = a
+        .request(json!({"type":"session.open","session_id":id,"cwd":dir}))
+        .await
+        .unwrap();
+    // The same thread, and its cursor after the restart is past any
+    // before it, though its seq started again.
+    assert_eq!(opened["session"]["session_id"], id);
+    let seq = opened["seq"].as_u64().unwrap();
+    assert!(
+        (after, seq) > (before, last),
+        "({before}, {last}) then ({after}, {seq})"
+    );
 }

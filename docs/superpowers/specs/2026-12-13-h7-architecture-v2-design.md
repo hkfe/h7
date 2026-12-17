@@ -80,9 +80,11 @@ scripts/registry.py  builds and checks plugin-registry/index.json
 
 ## Protocol
 
-Version `4` (version 1 had no `always`; version 2 sent a transcript in
+Version `5` (version 1 had no `always`; version 2 sent a transcript in
 one reply and had no `session.close` or `cut`; version 3 had no
-`sessions_changed`, no `seq` in session replies and no `if_unused`). A TUI that meets a server
+`sessions_changed` and no `seq` in session replies; version 4 had
+`session.attach`, `session.close` with `if_unused`, `instance` in
+`hello_ok`, and ids that started over with each server). A TUI that meets a server
 of another version says to run `h7 stop`; a server that meets an older
 TUI tells it to update H7, so an old window never shows a long chat cut
 short. Every message has a `type`. Requests carry an `id` (a
@@ -91,14 +93,14 @@ client-chosen integer); the reply has the same `id`.
 ### Handshake
 
 ```json
-{"type":"hello","id":1,"protocol":4,"client":"h7-tui","version":"0.1.0"}
-{"type":"hello_ok","id":1,"protocol":4,"server_version":"0.1.0","instance":"4242-1797000000000"}
+{"type":"hello","id":1,"protocol":5,"client":"h7-tui","version":"0.1.0"}
+{"type":"hello_ok","id":1,"protocol":5,"server_version":"0.1.0","epoch":3}
 {"type":"error","id":1,"code":"protocol_mismatch","message":"..."}
 ```
 
-`instance` names the server process (pid and start time): a client that
-connects again tells a restarted server, whose session ids start over,
-from the same one. A client hears nothing else before its `hello_ok`.
+`epoch` is this server's: each server of the home has a higher one than
+the last, and thread ids (`s{epoch}-{n}`) are kept across restarts, so an
+id names one thread for good. A client hears nothing else before its `hello_ok`.
 When a client asks `server.stop`, every client first gets
 `{"type":"server_stopping"}`: the server goes on purpose.
 
@@ -119,10 +121,9 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 | `type` | Fields | `result` |
 |---|---|---|
 | `chats.list` | `cwd`, `scope: "here" \| "all"` | `{chats: [Chat]}` |
-| `session.open` | `chat_id?` (omit for new), `cwd` | `{session: SessionInfo, transcript: [Event], more: bool, seq}` |
-| `session.attach` | `session_id` | `{session: SessionInfo, transcript: [Event], more: bool, seq}` |
-| `session.detach` | `session_id` | `{}` |
-| `session.close` | `session_id`, `if_unused?` | `{closed: bool}` (ends it for good: its `claude` stops, its windows get `ended`; with `if_unused`, only a session nobody used, else this window is only detached and `closed` is false) |
+| `session.open` | `session_id?`, `chat_id?`, `cwd` | `{session: SessionInfo, transcript: [Event], more: bool, seq}` (puts the window on thread `session_id` if the server holds it, else on chat `chat_id`'s thread, reopened if need be, else on a new thread in `cwd`; the window leaves the thread it was on. Only a `chat_id` that names no chat is `not_found`) |
+| `session.detach` | `session_id` | `{}` (the window leaves the thread; it is on none) |
+| `session.close` | `session_id` | `{}` (ends it for good: its `claude` stops, its windows get `ended`) |
 | `session.send` | `session_id`, `text` | `{}` |
 | `session.approve` | `session_id`, `request_id`, `decision: "allow" \| "always" \| "deny"`, `input?`, `reason?` | `{}` |
 | `session.answer` | `session_id`, `request_id`, `answers: {question: label}` | `{}` |
@@ -138,8 +139,11 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 | `ui.key` | `session_id?`, `cwd`, `key`, `view?`, `columns`, `rows` | `{handled: bool}` (a key scripts bound, or one for their screen or popup `view`) |
 | `server.stop` | | `{}` then the server exits |
 
-A client receives `event` messages for every session it opened or
-attached, until it detaches or disconnects. A client that stops reading is
+A client is on one thread at a time, the one it last opened, and receives
+`event` messages for it until it opens another, detaches or disconnects.
+A thread nobody used (no chat yet, nothing in its transcript, not busy,
+waiting or background) ends when its last window leaves it, as by
+`session.close`; a mode or model change alone does not count as use. A client that stops reading is
 disconnected: when more than 4 MiB of messages (each counted as its line
 plus 64 bytes, until it is written) have waited for it for 30 s, or 64 MiB
 at once (`conn.rs`; tests set `H7_OUTBOX_STALL_MS`, and
@@ -198,11 +202,10 @@ encoded once and the line shared.
   each server start writes it one higher before it holds anything. A new
   thread's id is `s{epoch}-{n}`, and a kept thread keeps its id, so an id
   names one thread across restarts and is never another's.
-- `session.close` ends a session at once. The TUI leaves a session
-  (switching or quitting) with `if_unused` when nobody wrote in it: the
-  server closes it only if it has no chat yet, nothing in its transcript,
-  is not busy, waiting or background, and no other window is on it, all
-  checked at once; otherwise it only detaches the window.
+- `session.close` ends a session at once. The TUI never closes or
+  detaches a thread it leaves (switching or quitting): the server ends
+  one nobody used when its last window goes, checked under the same lock
+  as the move.
 - A dropped, dormant or closed session's `claude` stops even if a plugin still
   holds a handle to it, and that handle cannot start it again. A new
   session for the same chat starts only once the old `claude` has
@@ -240,12 +243,13 @@ encoded once and the line shared.
 {"type":"event","session_id":"…","seq":42,"event":{"kind":"text_delta","text":"…"}}
 ```
 
-`seq` increases per session; a transcript returned by open/attach ends at
-the seq the live stream continues from, which the reply gives as `seq`: a
-client drops a live event whose `seq` is not above it (a
-`session_updated` takes no seq of its own; `rev` orders records). The server sends the open/attach
-reply before any live event of that session, so a client can apply the
-transcript and then every `event` in order. A transcript over about 4 MiB
+`seq` increases per session; a transcript returned by `session.open` ends
+at the seq the live stream continues from, which the reply gives as `seq`
+(a `session_updated` takes no seq of its own; `rev` orders records). The
+server moves the window and sends the reply under one lock, so nothing of
+the thread it left follows the reply and every live event of the new one
+does: a client applies the transcript and then every `event` in order,
+with nothing to drop. A transcript over about 4 MiB
 comes in parts: the reply holds its latest events and `more: true`, then
 `{"type":"transcript","id":<the request's>,"session_id":…,"events":[…],"last":bool}`
 messages carry the earlier events, oldest first, before any live event. The
@@ -345,7 +349,7 @@ session.
 - `action {name: "resume"|"help"|"quit"|"clear_screen"|"open_agent"|
   "open_session"|"compose", arg?}`: built-in UI actions; `open_agent`
   switches to the transcript of subagent `arg`, `open_session` to session
-  `arg` (the TUI attaches to it and detaches from the one it showed);
+  `arg` (the TUI opens it, and the server moves the window there);
   `compose` puts `arg` in the input for the user to edit and send.
 - `theme {name, colors: {name: "#rrggbb"}}`: the palette. The TUI paints
   with it (its own built-in palette until one comes) and never paints the
@@ -433,8 +437,8 @@ Who gets a piece:
   reply. Its `session_id` is the command's session, if any.
 - From a `ui.key`: the client that sent it, before the reply.
 - `status`, `panel` and `label` pieces of a session go to all its clients
-  instead, and the server keeps the latest per key: a client that attaches
-  later gets them right after the attach reply.
+  instead, and the server keeps the latest per key: a client that opens
+  the thread later gets them right after the `session.open` reply.
 - `theme` and `keys` come in the `ui.load` reply, and again to a folder's
   sessions when its scripts reload.
 - From an event handler: all clients of the session.
@@ -444,7 +448,7 @@ Who gets a piece:
 ### Built-in commands
 
 `builtin.luau` (in `h7-server`): `/clear` sends `action clear_screen` (the
-TUI clears its screen, detaches, and opens a new session in its folder);
+TUI clears its screen and opens a new session in its folder);
 `/resume`, `/help` and `/quit` send their actions; `/model` and `/mode`
 set the session's model or mode, or with no argument show it in a notice;
 `/rename <name>`, `/pin` and `/unpin` change H7's extras for the chat and
@@ -825,28 +829,23 @@ terminal says). Every glyph is one Cascadia Mono has.
 - The TUI keeps every thread the server holds, fed by `sessions_changed`
   (the newest `rev` of each); the shown session's record comes from the
   same store.
-- Switching chats: switches run one after another and the last asked for
-  wins. One replaced before its request went out never sends it; one
-  replaced while its reply came lets go of the session it opened
-  (`session.close` with `if_unused`). Re-opening the shown chat changes
-  nothing shown. Live events at or under the newest `seq` the window took
-  in are dropped; events of other sessions are kept only while a switch
-  is on its way, for the session it opens.
+- Switching chats: each switch is one `session.open`, and the last asked
+  for wins: a reply a later switch overtook is not shown, nor are its
+  thread's events. The client hands a reply to the app as soon as it is
+  read, so what follows it on the wire comes after its transcript.
+  Re-opening the shown chat changes nothing shown.
 - When the connection drops (a server restart or crash, or the server
   letting a window go that stopped reading), the window stays:
   the hint line says `reconnecting to h7-server…`, sends and answers wait
   (the draft stays), and it tries again for about 10 s, starting the
   server (hidden) if none listens, as at startup. Once back it opens its
-  thread again: the same session if the server still has it, else its
-  chat by id (`session.open`, which resumes it), else a new chat in its
-  folder for one nobody wrote in. The thread is drawn again from its
-  transcript, so what came meanwhile shows, once. A chat that cannot be
-  opened leaves a new one with a notice; no connection within the time
-  ends the window with a message (and the unsent draft). It rejoins its
-  session by id only on the same server (`instance`); after a restart it
-  finds its thread by chat id, and one nobody wrote in is a new chat.
-  Messages that come with a rejoin's reply wait for it, so plugin pieces
-  and events in that chunk are kept.
+  thread again with one `session.open` (its id, chat and folder): the same
+  thread if the server holds it (ids outlive a restart), else its chat
+  (resumed), else a new chat in its folder for one nobody wrote in. The
+  thread is drawn again from its transcript, so what came meanwhile
+  shows, once. A chat that cannot be opened leaves a new one with a
+  notice; no connection within the time ends the window with a message
+  (and the unsent draft).
 - After `h7 stop` (`server_stopping`), windows do not start a server: the
   hint line says `h7-server stopped, waiting for it to start again…`, and
   they reconnect only to a server that appears (after an upgrade, say),

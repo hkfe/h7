@@ -42,7 +42,7 @@ async fn a_window_that_stops_reading_is_disconnected_and_others_go_on() {
     let id = opened["session"]["session_id"].clone();
     // A attaches, then reads nothing more.
     let mut a = server.client().await;
-    a.request(json!({"type":"session.attach","session_id":id}))
+    a.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
 
@@ -95,7 +95,7 @@ async fn a_window_that_pauses_during_a_burst_is_not_disconnected() {
         .unwrap();
     let id = opened["session"]["session_id"].clone();
     let mut a = server.client().await;
-    a.request(json!({"type":"session.attach","session_id":id}))
+    a.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
 

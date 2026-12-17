@@ -122,7 +122,7 @@ enum Outgoing {
     /// A message, already a line (so what waits is what it costs); shared
     /// by every client it goes to.
     Line(Arc<str>),
-    /// A `session.open` or `session.attach` reply, cut into lines that fit.
+    /// A `session.open` reply, cut into lines that fit.
     Attach(Box<Attach>),
     /// Answered once everything queued before it is written.
     Flush(oneshot::Sender<()>),
@@ -140,7 +140,7 @@ impl Outgoing {
     }
 }
 
-/// The reply to `session.open` or `session.attach`: request `id`, the
+/// The reply to `session.open`: request `id`, the
 /// session's record and its whole transcript.
 pub struct Attach {
     pub id: u64,
@@ -325,7 +325,7 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>) -> 
                 id,
                 protocol: PROTOCOL,
                 server_version: env!("CARGO_PKG_VERSION").into(),
-                instance: instance().into(),
+                epoch: hub.epoch(),
             });
             // Every thread there is, before anything about one of them.
             let (hub, greeted_conn) = (Arc::clone(hub), conn.clone());
@@ -419,18 +419,6 @@ async fn write_all(
         }
     }
     let _ = write.flush().await;
-}
-
-/// This server process: its pid and when it started, in ms.
-fn instance() -> &'static str {
-    static INSTANCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    INSTANCE.get_or_init(|| {
-        let started = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        format!("{}-{started}", std::process::id())
-    })
 }
 
 /// [`STALL`], or the test override.

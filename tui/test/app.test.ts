@@ -831,7 +831,7 @@ describe("every thread, from any window", () => {
     const other = await Client.connect(w.address)
     try {
       const first = w.app.session!.session_id
-      await other.request({ type: "session.attach", session_id: first })
+      await other.request({ type: "session.open", session_id: first, cwd: "/work/demo" })
       await w.app.open()
       expect(sent(w, "session.close")).toEqual([])
       // Still there, for the other window.

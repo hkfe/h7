@@ -104,7 +104,7 @@ test("rapid switches end on the last thread, and the window never sends detach o
   const one = await otherWindow(w)
   const two = await otherWindow(w)
   const three = await otherWindow(w)
-  w.server.slow.set("session.attach", 20)
+  w.server.slow.set("session.open", 20)
   await Promise.all([w.app.openSession(one.id), w.app.openSession(two.id), w.app.openSession(three.id)])
   expect(w.app.session!.session_id).toBe(three.id)
   expect(sent(w, "session.detach")).toEqual([])
@@ -119,7 +119,7 @@ test("rapid switches end on the last thread, and the window never sends detach o
   expect(assistants(w.app)).toBe(1)
 })
 
-/** An app on a server whose `session.open` and `session.attach` replies the test gives. */
+/** An app on a server whose `session.open` replies the test gives. */
 function held() {
   let toEvent: (m: EventMessage) => void = () => {}
   let toUi: (m: UiMessage) => void = () => {}
@@ -129,7 +129,7 @@ function held() {
   const server: Server = {
     request: ((r: { type: string }, attached?: Attached) => {
       requests.push(r)
-      if (r.type === "session.open" || r.type === "session.attach") {
+      if (r.type === "session.open") {
         // As the client does: the reply is taken in as it is read, then the promise settles.
         return new Promise((resolve) =>
           replies.push((result) => {
@@ -165,7 +165,6 @@ test("a rejoin of the same id after a restart shows the new transcript and the e
   const first = h.app.open("c-s1")
   await h.reply("s1", [user("one"), user("two"), user("three")], 3)
   await first
-  h.answers["sessions.list"] = { sessions: [h.info("s1")] }
   h.app.lost()
   const back = h.app.reconnected()
   // The restarted server holds the thread with what its chat has.
@@ -226,10 +225,11 @@ test("opening a thread keeps the approvals and questions its subagents still wai
 test("two switches to the same fresh thread end on it, never closing it", async () => {
   w = await world()
   const { client, id } = await otherWindow(w)
-  w.server.slow.set("session.attach", 150)
+  w.server.slow.set("session.open", 150)
+  const opens = sent(w, "session.open").length
   const first = w.app.openSession(id)
   // The first's request is out when the second comes.
-  await waitFor(() => sent(w!, "session.attach").length === 1, "the first attach")
+  await waitFor(() => sent(w!, "session.open").length === opens + 1, "the first attach")
   const second = w.app.openSession(id)
   await Promise.all([first, second])
   expect(w.app.session!.session_id).toBe(id)

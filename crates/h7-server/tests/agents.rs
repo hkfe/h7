@@ -91,7 +91,7 @@ async fn subagents_are_followed_and_their_events_kept_apart() {
     );
     let mut other = server.client().await;
     let attached = other
-        .request(json!({"type":"session.attach","session_id":id}))
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
     let transcript: Vec<Value> = attached["transcript"]
