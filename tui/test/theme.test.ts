@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import type { Script } from "../mock/server"
-import { chunk, color, FALLBACK, hex, mix } from "../src/ui/theme"
+import { chunk, color, FALLBACK, hex, mix, styledText, themeColors } from "../src/ui/theme"
 import { demo, world } from "./helpers"
 
 test("without a theme from the server, the built-in ember palette", () => {
@@ -37,6 +37,24 @@ test("the server's theme piece sets the palette", async () => {
   } finally {
     await w.close()
   }
+})
+
+test("a theme's #rgb grows to #rrggbb, a palette name is that colour, and anything else is left out", () => {
+  const { palette, bad } = themeColors({ accent: "#fff", user_mark: "accent", ok: "green", err: "orange", t3: "#12345" })
+  expect(palette.accent).toBe("#ffffff")
+  expect(palette.user_mark).toBe("#ffffff")
+  expect(palette.ok).toBe(FALLBACK.ok)
+  expect(palette.err).toBe(FALLBACK.err)
+  expect(palette.t3).toBe(FALLBACK.t3)
+  expect(bad).toEqual(["err = orange", "t3 = #12345"])
+  // Every blend of it is a colour.
+  expect(mix("accent", "#000000", 0.5, palette)).toBe("#808080")
+})
+
+test("a row's spans reach the terminal with no line breaks or control characters", () => {
+  const text = styledText([[{ text: "a\nb\x1b(B", style: { link: "https://x.dev/\x1b]8;;" } }], [{ text: "c" }]])
+  expect(text.chunks.map((c) => c.text).join("")).toBe("ab(B\nc")
+  expect(text.chunks[0]!.link?.url).toBe("https://x.dev/]8;;")
 })
 
 test("no colour is named outside the theme module", () => {

@@ -56,14 +56,25 @@ export function fill(line: Line, columns: number, style?: Style): Line {
   return used >= columns ? line : [...line, span(" ".repeat(columns - used), style)]
 }
 
-/** `line` cut to at most `columns`. */
+/** Control characters, and the bidi controls that reorder what follows. */
+const CONTROLS = /[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu
+
+/**
+ * `text` safe to draw on one row: tabs become spaces (as `wrap` does)
+ * and other control characters, newlines included, are dropped.
+ */
+export function oneRow(text: string): string {
+  return text.replace(/\t/g, "    ").replace(CONTROLS, "")
+}
+
+/** `line` cut to at most `columns`, with no control characters. */
 export function clip(line: Line, columns: number): Line {
   const out: Line = []
   let used = 0
   for (const s of line) {
     if (used >= columns) break
     let text = ""
-    for (const c of s.text) {
+    for (const c of oneRow(s.text)) {
       const w = width(c)
       if (used + w > columns) break
       text += c
@@ -86,8 +97,9 @@ export function cut(text: string, max: number): string {
   return chars.slice(0, Math.max(0, max - 1)).join("") + "…"
 }
 
-/** `text` cut to `columns`, with `…` when cut. */
+/** `text` cut to `columns`, with `…` when cut, and no control characters. */
 export function cutTo(text: string, columns: number): string {
+  text = oneRow(text)
   if (width(text) <= columns) return text
   let out = ""
   let used = 0

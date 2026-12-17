@@ -469,6 +469,36 @@ function serverSays(w: World, event: import("../src/protocol").Event) {
   app.event({ type: "event", session_id: w.app.session!.session_id, seq: ++madeUp, event })
 }
 
+test("Ctrl+C on a card keeps the hidden draft, and a second press does not quit", async () => {
+  w = await world()
+  type(w.app, "my draft")
+  serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "ls" } })
+  press(w.app, ctrl("c"))
+  press(w.app, ctrl("c"))
+  expect(w.app.composer.text()).toBe("my draft")
+  expect(w.app.quit).toBe(false)
+  expect(w.app.cards).toHaveLength(1)
+})
+
+test("a paste goes into a question's Other answer being typed, as one line", async () => {
+  w = await world()
+  type(w.app, "draft")
+  serverSays(w, {
+    kind: "question",
+    request_id: "q9",
+    questions: [{ question: "Which?", header: "Pick", multi_select: false, options: [{ label: "A", description: "" }] }],
+  })
+  w.advance(GUARD_MS)
+  press(w.app, "down")
+  press(w.app, "enter")
+  const card = w.app.cards[0]!
+  if (card.kind !== "questions") throw new Error("not a question card")
+  expect(card.questions.typing).toBe("")
+  w.app.pasted("two\nlines\x07")
+  expect(card.questions.typing).toBe("two lines")
+  expect(w.app.composer.text()).toBe("draft")
+})
+
 // An approval answered in another window stayed open in this one.
 test("an approval answered elsewhere leaves this window", async () => {
   w = await world()
@@ -590,8 +620,9 @@ describe("the approval guard", () => {
     w = await world()
     serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "ls" } })
     w.advance(500)
-    // A paste goes to the composer under the card.
+    // A paste is typing, but it does not go into the composer the card hides.
     w.app.pasted("more")
+    expect(w.app.composer.isEmpty()).toBe(true)
     w.advance(600)
     press(w.app, char("y"))
     expect(w.app.cards).toHaveLength(1)

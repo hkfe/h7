@@ -2,6 +2,7 @@
 
 import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
 import { Client } from "./client"
@@ -17,7 +18,8 @@ export function serverPath(env: NodeJS.ProcessEnv = process.env, exe = process.e
   return join(dirname(exe), name)
 }
 
-function nothingListens(error: unknown): boolean {
+/** True when the error says nothing listens at the address: no server runs. */
+export function nothingListens(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException).code
   return code === "ENOENT" || code === "ECONNREFUSED"
 }
@@ -34,7 +36,11 @@ export interface StartOptions {
 
 function startDetached(path: string) {
   if (!existsSync(path)) throw new Error(`h7-server not found at ${path} (set H7_SERVER)`)
-  const child = spawn(path, [], { detached: true, stdio: "ignore", windowsHide: true })
+  // The machine's one server runs in the home folder, not in the folder of
+  // the window that happened to start it: it would keep that folder locked
+  // on Windows for as long as it lives, and a chat whose folder is gone
+  // would fall back to it.
+  const child = spawn(path, [], { cwd: homedir(), detached: true, stdio: "ignore", windowsHide: true })
   child.unref()
 }
 

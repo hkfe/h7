@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 
-import { Burst, GAP_MS } from "../src/input/burst"
+import { Burst, GAP_MS, WINDOW_MS } from "../src/input/burst"
 import { Composer } from "../src/input/composer"
 import { char, ctrl, key } from "../src/input/key"
 
@@ -191,6 +191,19 @@ describe("paste detection", () => {
     for (const [at, k] of run) expect(burst.key(k, at)).toEqual([])
     expect(burst.tick(60)).toEqual([])
     expect(burst.tick(200)).toEqual([{ paste: "abc\rd\r" }])
+  })
+
+  // The console's next chunk came after the first was handed on (the
+  // timer ran first): its leading Enter sent half the paste.
+  test("an Enter right after a paste was handed on goes on with the paste; later it sends", () => {
+    const burst = new Burst()
+    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+    const flushed = 2 + WINDOW_MS + 30
+    expect(burst.tick(flushed)).toEqual([{ paste: "abc" }])
+    expect(burst.key(key("enter"), flushed + 5)).toEqual([])
+    burst.key(char("d"), flushed + 6)
+    expect(burst.tick(flushed + 500)).toEqual([{ paste: "\rd" }])
+    expect(burst.key(key("enter"), flushed + 5000)).toEqual([{ key: key("enter") }])
   })
 
   test("a held character waits for its moment and other keys flush it", () => {

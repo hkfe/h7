@@ -9,6 +9,7 @@ import { h7Home, serverAddress, serverKey } from "./connection/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
 import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
+import { stopServer } from "./connection/stop"
 import { runPlugin } from "./plugin"
 import { runUpdate } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
@@ -84,11 +85,13 @@ async function run(args: Extract<Args, { kind: "run" }>) {
 }
 
 async function stop() {
-  // A server of another version is stopped too: that is what the mismatch message asks for.
-  const client = await Client.connectAny(serverAddress(h7Home())).catch(() => undefined)
-  if (!client) return console.log("h7-server is not running")
-  await client.request({ type: "server.stop" }).catch(() => {})
-  client.close()
+  const { code, text } = await stopServer(serverAddress(h7Home()))
+  if (code === 0) {
+    if (text) console.log(text)
+    return
+  }
+  process.stderr.write(`${text}\n`)
+  process.exit(code)
 }
 
 async function main() {

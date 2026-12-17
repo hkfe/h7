@@ -21,7 +21,7 @@
 import type { Event } from "../protocol"
 import { markdownLines } from "./markdown"
 import { type Line, type Style, clip, fill, span, wrap, wrapHanging } from "./text"
-import { type Tool, dur, outcome, running, toolLine, toolRows } from "./tools"
+import { type Tool, dur, editStarts, outcome, running, toolLine, toolRows } from "./tools"
 
 export type Item =
   | { kind: "user"; text: string }
@@ -167,6 +167,8 @@ export class Transcript {
         if (tool) {
           tool.result = { output: event.output, isError: event.is_error }
           tool.finished = now
+          // Found once here, never while drawing; the file is only looked in for a live edit.
+          if (!event.is_error) tool.starts = editStarts(tool, this.cwd, now !== undefined)
         }
         break
       }

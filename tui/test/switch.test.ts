@@ -120,7 +120,7 @@ test("rapid switches end on the last thread, and the window never sends detach o
 })
 
 /** An app on a server whose `session.open` replies the test gives. */
-function held() {
+function held(now = () => 1_000_000) {
   let toEvent: (m: EventMessage) => void = () => {}
   let toUi: (m: UiMessage) => void = () => {}
   const replies: ((result: SessionResult) => void)[] = []
@@ -143,7 +143,7 @@ function held() {
     onEvent: (h) => void (toEvent = h),
     onUi: (h) => void (toUi = h),
   }
-  const app = new App(server, { cwd: "/w", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
+  const app = new App(server, { cwd: "/w", version: "0.1.0", now, clipboard: async () => undefined })
   const info = (id: string, change: Partial<SessionInfo> = {}): SessionInfo => ({ session_id: id, rev: 1, title: "", pinned: false, cwd: "/w", mode: "default", busy: true, waiting: false, attached_clients: 1, chat_id: `c-${id}`, ...change })
   const event = (session_id: string, seq: number, event: Event) => toEvent({ type: "event", session_id, seq, event })
   const piece = (session_id: string, key: string) => toUi({ type: "ui", ui_id: key, session_id, piece: { kind: "status", key, text: key } })
@@ -217,6 +217,24 @@ test("opening a thread keeps the approvals and questions its subagents still wai
   await h.reply("s2", [user("hi"), { kind: "approval_needed", request_id: "r3", tool: "Bash", input: {} }], 2, { busy: false, waiting: false })
   await other
   expect(h.app.cards).toEqual([])
+})
+
+test("switching from a busy thread to another busy one starts a fresh clock and token count", async () => {
+  let t = 1_000_000
+  const h = held(() => t)
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  h.event("s1", 2, { kind: "usage", output_tokens: 500 })
+  expect(h.app.turnTokens).toBe(500)
+  t += 60_000
+  expect(h.app.workingFor()).toBe(60_000)
+  const second = h.app.openSession("s2")
+  await h.reply("s2", [user("two")], 1)
+  await second
+  expect(h.app.session!.session_id).toBe("s2")
+  expect(h.app.workingFor()).toBe(0)
+  expect(h.app.turnTokens).toBe(0)
 })
 
 // T4a-10: the first of two switches to the same fresh thread was replaced
