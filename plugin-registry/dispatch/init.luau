@@ -136,13 +136,15 @@ local function describe(event): string?
   return nil
 end
 
-local function details(ctx, base: string): string
+local function details(ctx, base: string?): string
   local about = h7.about()
   local lines = {
     "- H7: " .. about.version .. (if about.ref ~= "" then " (built from `" .. about.ref .. "`)" else ""),
     "- System: " .. about.os .. " " .. about.arch,
-    "- Base: " .. base,
   }
+  if base then
+    table.insert(lines, "- Base: " .. base)
+  end
   local session = ctx.session
   if session then
     local s = session:status()
@@ -980,20 +982,22 @@ h7.command("dispatch", "Report a problem: files an issue and has an agent fix it
     return
   end
   local repo = setting("repo", "hkfe/h7") :: string
-  find_base(repo, ctx, function(base, ctx)
-    local check = sanitize.scrub(base.line)
-    local info = sanitize.scrub(details(ctx, check))
-    local model = setting("model", "haiku")
-    h7.complete({ model = model, prompt = prompt.summary(clean, info), max_tokens = 300 }, function(answer, ctx)
-      local title, summary, kind = prompt.parse(answer.text)
-      title = sanitize.scrub(title or one_line(clean, 70))
-      if summary then
-        summary = sanitize.scrub(summary)
-      else
-        summary = "(no summary: " .. sanitize.scrub(answer.error or "the model gave none") .. ")"
-      end
-      record.title = title
-      local issue = { repo = repo, title = title, kind = kind, body = prompt.body(clean, summary, info),
+  -- The model sees the details without the base; the issue gets both.
+  local info = sanitize.scrub(details(ctx))
+  local model = setting("model", "haiku")
+  h7.complete({ model = model, prompt = prompt.summary(clean, info), max_tokens = 300 }, function(answer, ctx)
+    local title, summary, kind = prompt.parse(answer.text)
+    title = sanitize.scrub(title or one_line(clean, 70))
+    if summary then
+      summary = sanitize.scrub(summary)
+    else
+      summary = "(no summary: " .. sanitize.scrub(answer.error or "the model gave none") .. ")"
+    end
+    record.title = title
+    find_base(repo, ctx, function(base, ctx)
+      local check = sanitize.scrub(base.line)
+      local full = sanitize.scrub(details(ctx, check))
+      local issue = { repo = repo, title = title, kind = kind, body = prompt.body(clean, summary, full),
         base = base.branch, check = check }
       confirm(record, issue, "/dispatch " .. message, ctx)
     end)
