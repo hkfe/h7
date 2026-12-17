@@ -984,11 +984,17 @@ impl Host {
         ));
         self.listen();
         // What its scripts showed as they loaded goes to the folder's
-        // threads.
-        let ui = (self.runtime(&key))
-            .map(Scripts::take_output)
-            .unwrap_or_default();
-        self.to_folder(&folder, ui);
+        // threads, its questions noted so they can be answered. With no
+        // thread there it waits in the runtime for the next one.
+        let threads =
+            (self.hub.upgrade()).is_some_and(|hub| !hub.sessions_in_folder(&folder).is_empty());
+        if threads {
+            let ui = (self.runtime(&key))
+                .map(Scripts::take_output)
+                .unwrap_or_default();
+            let ui = self.shown(&key, None, ui).ui;
+            self.to_folder(&folder, ui);
+        }
         Some(key)
     }
 
@@ -1449,12 +1455,20 @@ impl Host {
             // An edited default plugin is no longer H7's own.
             self.defaults.clear();
             log::write(format!("scripts reloaded ({key:?})"));
+            let threads = Host::threads_of(&hub, &key);
+            if threads.is_empty() {
+                // Nobody to show it to: what the scripts showed (a question
+                // they asked as they loaded) waits in the runtime.
+                continue;
+            }
             let Some(scripts) = self.runtime(&key) else {
                 continue;
             };
             let loaded = scripts.loaded();
             let ui = scripts.take_output();
-            for session_id in Host::threads_of(&hub, &key) {
+            // A question the scripts asked as they loaded can be answered.
+            let ui = self.shown(&key, None, ui).ui;
+            for session_id in threads {
                 // What a script that is gone showed leaves every window.
                 hub.forget_scripts(&session_id, &loaded);
                 let cwd = hub.session(&session_id).map(|s| s.status().cwd);

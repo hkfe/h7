@@ -901,6 +901,51 @@ async fn a_plugin_asks_the_model_once_the_user_lets_it() {
     );
 }
 
+// A question a script asked as it loaded again (after a change) was never
+// noted: the answer did nothing, and the script's call waited for ever.
+#[tokio::test]
+async fn a_question_asked_as_scripts_reload_is_answered() {
+    let server = Server::start();
+    without_bundled(&server);
+    let dir = server.folder("chat", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"complete":"Fixing the build"}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    // Added while the folder's scripts run: they reload.
+    script(
+        &server,
+        "asker.luau",
+        r#"--! permissions: model
+           h7.complete({ model = "haiku", prompt = "hi", max_tokens = 30 }, function(answer, ctx)
+             ctx.notify(answer.text or ("no: " .. answer.error))
+           end)"#,
+    );
+    let pick = loop {
+        let message = next_ui(&mut client).await;
+        if message["piece"]["kind"] == "pick" {
+            break message;
+        }
+    };
+    assert_eq!(
+        pick["piece"]["title"],
+        "Let the asker plugin ask haiku with your Claude account?"
+    );
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    client.request(reply).await.unwrap();
+    ui_until(&mut client, |p| p["text"] == "Fixing the build").await;
+}
+
 // Item 8 end to end: after the first exchange the autotitle default asks
 // a small model (fake-claude headless) and names the chat; every window
 // hears it. H7's defaults are not asked about.
