@@ -225,7 +225,7 @@ end)
   `h7.presence.status()` is `{state, text}` (`connected`, `waiting`,
   ...). Only a plugin with a `--! permissions: presence` line may, once
   the user allows it, as for `model`. H7 keeps one connection to the
-  local Discord: it sends at most one update every 4 s (the latest),
+  local Discord: it sends at most one update every 5 s (the latest),
   retries quietly every 30 s when Discord is not running, and clears the
   activity when H7 exits. The app id is `[discord] client_id` in
   `config.toml`, else H7's own.
