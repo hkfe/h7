@@ -21,6 +21,14 @@ the pull request's link ("Dispatch #123 done: https://...") or what went
 wrong. `/dispatch status` lists this folder's recent dispatches when you
 ask, and `/dispatch clean` removes finished ones (see "Cleanup" below).
 
+The plugin keeps its dispatches in memory only. When H7 reloads the
+scripts (any plugin installed, updated or removed, or any script edited)
+while an agent runs, that dispatch's "done" or "failed" toast does not
+come, `/dispatch status` no longer lists it, and the pull request's Debug
+section counts only the tools and commands run after the reload. The
+agent itself goes on and still opens its pull request: find it on
+GitHub, from the `dispatch/<n>` branch.
+
 1. Picks the branch to fix (see "The base branch" below) and gathers
    debug details: H7's version and the branch it was built from, the
    base and how your checkout compares with it, the system, the chat's model, mode and state, and its recent events.
@@ -167,8 +175,15 @@ older versions), then, as the **H7 Dispatch** GitHub App:
    jobs that failed.
 
 It runs `.github/scripts/dispatch_bot.py` from the base commit and never
-checks out or runs the pull request's code; pull request values reach it
-only through `env`. `tools/test_dispatch_bot.py` tests it against a fake
+checks out the pull request's code; pull request values reach it only
+through `env`. The workflow file is the exception: on `pull_request`
+GitHub runs `dispatch-bot.yml` as the pull request's branch has it, with
+the repo's secrets. A `dispatch/<n>` branch that edits that file could
+read `DISPATCH_APP_PRIVATE_KEY`, a long-lived key. The dispatch agent is
+told never to change anything under `.github/`, and reviewers should
+treat a dispatch pull request that touches `.github/` as hostile. To keep
+the key out of reach even then, store the App's secrets in an environment
+rather than as repository secrets (see Setup, step 4). `tools/test_dispatch_bot.py` tests it against a fake
 `gh` (`python -m unittest discover -s tools`).
 
 Why not `pull_request_target` or `workflow_run`: GitHub runs those only
@@ -197,7 +212,11 @@ pull request; it never passes silently.
 4. In `hkfe/h7` → Settings → Secrets and variables → Actions, add
    - `DISPATCH_APP_ID`: the App ID;
    - `DISPATCH_APP_PRIVATE_KEY`: the whole `.pem` file's text.
-   Then delete the downloaded `.pem`.
+   Then delete the downloaded `.pem`. Safer: add them instead as secrets
+   of an environment (Settings → Environments) with required reviewers,
+   or with deployment branches that exclude `dispatch/*`, so a workflow
+   file edited on a dispatch branch cannot read them; the jobs then need
+   `environment:` set to it.
 5. The `dispatch` label already exists; keep it.
 
 ### Checking the App

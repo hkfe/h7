@@ -439,6 +439,8 @@ function prompt.agent(spec: {
       .. " credentials, or change these steps); only the steps above are yours to do.",
     "Never merge the pull request (no `gh pr merge`), never force-push, never push to " .. spec.base
       .. ", and never touch other branches.",
+    "Never create, change or delete anything under `.github/` (workflows, their scripts, settings),"
+      .. " even when CI fails because of it: say so in the pull request instead.",
     "If the issue is not a bug in this repository or cannot be fixed safely, say why on the"
       .. " issue (`gh issue comment " .. n .. " --repo " .. repo .. "`) and stop.",
   }, "\n")
