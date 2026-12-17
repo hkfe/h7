@@ -5,16 +5,26 @@
 //! working folder (`input`: what came on stdin), then answers from
 //! `fake-cli.json` there: the entry whose key is the longest prefix of
 //! `<cmd> <args...>` (`"gh issue create"`, `"git"`), as
-//! `{"stdout", "stderr", "code", "sleep_ms", "mkdir_arg"}`. `mkdir_arg`
-//! creates the folder its argument names (by index), as `git worktree add`
-//! would. Without an entry it prints nothing and exits 0.
+//! `{"stdout", "stderr", "code", "sleep_ms", "mkdir_arg", "leave_ms"}`.
+//! `mkdir_arg` creates the folder its argument names (by index), as `git
+//! worktree add` would. `leave_ms` leaves a process behind that holds its
+//! stdout and stderr for that long and then writes `fake-cli.left`, as a
+//! build server would. Without an entry it prints nothing and exits 0.
 
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 
 use serde_json::{Value, json};
 
+/// Set in the process `leave_ms` leaves behind: how long it stays.
+const LEFT_MS: &str = "FAKE_CLI_LEFT_MS";
+
 fn main() {
+    if let Some(ms) = std::env::var(LEFT_MS).ok().and_then(|v| v.parse().ok()) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        let _ = std::fs::write("fake-cli.left", "");
+        return;
+    }
     let cmd = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
@@ -49,6 +59,12 @@ fn main() {
         .max_by_key(|(key, _)| key.len())
         .map(|(_, v)| v.clone())
         .unwrap_or(Value::Null);
+    if let (Some(ms), Ok(me)) = (entry["leave_ms"].as_u64(), std::env::current_exe()) {
+        // stdin, stdout and stderr are inherited: it holds this one's pipes.
+        let _ = std::process::Command::new(me)
+            .env(LEFT_MS, ms.to_string())
+            .spawn();
+    }
     if let Some(ms) = entry["sleep_ms"].as_u64() {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }
