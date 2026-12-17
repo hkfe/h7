@@ -14,6 +14,21 @@ export interface Image {
 
 /** The largest image a message takes (the server checks it too). */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+/** The most images a message takes (the server checks it too). */
+export const MAX_IMAGES = 10
+/**
+ * The most base64 a message's images take together, so the message stays
+ * well under the 16 MiB line the server reads.
+ */
+export const MAX_IMAGES_BASE64 = 12 * 1024 * 1024
+
+/** Why `image` cannot join `images` in one message, or undefined when it fits. */
+export function tooMany(images: Image[], image: Image): string | undefined {
+  if (images.length >= MAX_IMAGES) return `a message takes at most ${MAX_IMAGES} images`
+  const total = images.reduce((sum, i) => sum + i.data.length, image.data.length)
+  if (total > MAX_IMAGES_BASE64) return "that image does not fit: the message's images can be at most 9 MB together"
+  return undefined
+}
 
 const IMAGE_TYPES: Record<string, string> = {
   ".png": "image/png",

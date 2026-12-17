@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { fuzzy, imageOf, mention, mentionAt, pastedPath, sniff } from "../src/input/attach"
+import { fuzzy, imageOf, MAX_IMAGES, mention, mentionAt, pastedPath, sniff, tooMany } from "../src/input/attach"
 import { Composer } from "../src/input/composer"
 import { char, ctrl, key } from "../src/input/key"
 import type { ClientMessage } from "../src/protocol"
@@ -120,6 +120,15 @@ describe("what a paste is", () => {
     expect(imageOf(PNG)).toEqual(png)
   })
 
+  test("a message takes at most 10 images and 12 MiB of them, so it fits in one line", () => {
+    expect(tooMany([], png)).toBeUndefined()
+    expect(tooMany(Array(MAX_IMAGES - 1).fill(png), png)).toBeUndefined()
+    expect(tooMany(Array(MAX_IMAGES).fill(png), png)).toBe("a message takes at most 10 images")
+    const shot = { media_type: "image/png", data: "A".repeat(5_600_000) }
+    expect(tooMany([shot], shot)).toBeUndefined()
+    expect(tooMany([shot, shot], shot)).toBe("that image does not fit: the message's images can be at most 9 MB together")
+  })
+
   test("@path is relative inside the folder, with / and quotes for spaces", () => {
     expect(mention(join(dir, "src", "main.ts"), dir)).toBe("@src/main.ts")
     expect(mention(join(dir, "my shots", "screen 1.png"), dir)).toBe('@"my shots/screen 1.png"')
@@ -161,6 +170,20 @@ describe("the app", () => {
     await waitFor(() => w!.app.toastText() === "No image on the clipboard", "the toast")
     expect(asked).toBe(3)
     expect(w.app.composer.text()).toBe("see [Image #1][Image #2]")
+  })
+
+  test("a third 4 MB screenshot is refused with a toast; the two before it stay", async () => {
+    const shot = new Uint8Array(4 * 1024 * 1024)
+    shot.set(PNG)
+    w = await world(undefined, dir, { clipboard: async () => shot })
+    press(w.app, ctrl("v"))
+    await waitFor(() => w!.app.composer.text() === "[Image #1]", "the first chip")
+    press(w.app, ctrl("v"))
+    await waitFor(() => w!.app.composer.text() === "[Image #1][Image #2]", "the second chip")
+    press(w.app, ctrl("v"))
+    await waitFor(() => w!.app.toastText() === "that image does not fit: the message's images can be at most 9 MB together", "the toast")
+    expect(w.app.composer.text()).toBe("[Image #1][Image #2]")
+    expect(w.app.composer.images()).toHaveLength(2)
   })
 
   test("a message with images goes as session.send attachments; recalled, it sends them again", async () => {

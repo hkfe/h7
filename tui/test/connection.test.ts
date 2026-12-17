@@ -50,6 +50,24 @@ test("error replies reject with their code", async () => {
   }
 })
 
+test("a request over one line is refused before it is written; the connection stays", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  try {
+    const text = "x".repeat(16 * 1024 * 1024)
+    const error = await client.request({ type: "session.send", session_id: "s1", text }).catch((e) => e)
+    expect(error).toBeInstanceOf(ServerError)
+    expect((error as ServerError).code).toBe("bad_request")
+    expect((error as ServerError).message).toBe("the message is 16.0 MB: at most 16 MB goes in one message")
+    expect(server.received.map((m) => m.type)).toEqual(["hello"])
+    const chats = await client.request({ type: "chats.list", cwd: "/work/demo", scope: "all" })
+    expect(chats.chats.length).toBeGreaterThan(0)
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
 test("events stream for an opened session, in seq order", async () => {
   const { address, server } = await mock()
   const client = await Client.connect(address)

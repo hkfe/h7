@@ -3,7 +3,7 @@
 
 import type { ChatsChangedMessage, EventMessage, Opened, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
-import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, pastedPath, readImage } from "../input/attach"
+import { clipboardImage, filesIn, fuzzy, type Image, imageOf, mention, mentionAt, pastedPath, readImage, tooMany } from "../input/attach"
 import { Composer, type Draft } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Agent, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
@@ -1353,7 +1353,7 @@ export class App {
     if (file?.kind === "image") {
       const image = readImage(file.path)
       if (typeof image === "string") this.showToast(image)
-      else this.composer.attach(image)
+      else this.attachImage(image)
       return
     }
     if (file) return this.composer.insert(`${mention(file.path, this.session?.cwd || this.cwd)} `)
@@ -1367,10 +1367,17 @@ export class App {
         if (!bytes || bytes.length === 0) return this.showToast("No image on the clipboard")
         const image = imageOf(bytes)
         if (typeof image === "string") this.showToast(image)
-        else this.composer.attach(image)
+        else this.attachImage(image)
         this.changed()
       })
       .catch((error) => this.fail("could not read the clipboard", error))
+  }
+
+  /** `image` as a chip, unless the message has no room for it. */
+  private attachImage(image: Image) {
+    const why = tooMany(this.composer.images(), image)
+    if (why) this.showToast(why)
+    else this.composer.attach(image)
   }
 
   /** The files `@` completes to, while the cursor ends an `@query`. */

@@ -17,7 +17,7 @@ import {
   type UiKeyResult,
   type UiLoadResult,
 } from "../protocol"
-import { encode, LineReader } from "./lines"
+import { encode, LineReader, MAX_LINE } from "./lines"
 
 /**
  * The H7 version. scripts/build.ts sets it from the workspace Cargo.toml;
@@ -187,9 +187,16 @@ export class Client {
 
   private send(message: ClientMessage): Promise<unknown> {
     if (this.closed) return Promise.reject(new Error("the server connection is closed"))
+    const line = encode(message)
+    // The server closes the connection on a longer line, and the message is lost.
+    const size = Buffer.byteLength(line)
+    if (size > MAX_LINE) {
+      const mb = (size / 1024 / 1024).toFixed(1)
+      return Promise.reject(new ServerError("bad_request", `the message is ${mb} MB: at most 16 MB goes in one message`))
+    }
     return new Promise((resolve, reject) => {
       this.pending.set(message.id, { resolve, reject })
-      this.socket.write(encode(message))
+      this.socket.write(line)
     })
   }
 
