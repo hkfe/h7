@@ -192,21 +192,63 @@ impl Default {
         }
     }
 
-    /// Replaces its folder with the shipped files.
+    /// Replaces its folder with the shipped files. They are written into
+    /// `<home>/.seeding` first and the folder is swapped in whole, so a
+    /// failure or a kill midway leaves the old folder as it was, never a
+    /// half one that later reads as edited by the user.
     fn install(&self, home: &Path) -> io::Result<()> {
         let dir = plugins_dir(home).join(self.name);
-        if dir.exists() {
-            fs::remove_dir_all(&dir)?;
-        }
-        fs::create_dir_all(&dir)?;
-        for (path, bytes) in self.files() {
-            let path = dir.join(path);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
+        let seeding = home.join(".seeding");
+        let pid = std::process::id();
+        let staged = seeding.join(format!("{}-{pid}", self.name));
+        let old = seeding.join(format!("old-{}-{pid}", self.name));
+        let _ = fs::remove_dir_all(&staged);
+        let _ = fs::remove_dir_all(&old);
+        let written = (|| {
+            fs::create_dir_all(&staged)?;
+            for (path, bytes) in self.files() {
+                let path = staged.join(path);
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(path, bytes)?;
             }
-            fs::write(path, bytes)?;
+            fs::create_dir_all(plugins_dir(home))
+        })();
+        let swapped = written.and_then(|()| {
+            if dir.exists() {
+                rename(&dir, &old)?;
+            }
+            rename(&staged, &dir).inspect_err(|_| {
+                if old.exists() {
+                    let _ = rename(&old, &dir);
+                }
+            })
+        });
+        let _ = fs::remove_dir_all(&staged);
+        if swapped.is_ok() {
+            let _ = fs::remove_dir_all(&old);
         }
-        Ok(())
+        let _ = fs::remove_dir(&seeding);
+        swapped
+    }
+}
+
+/// Renames `from` to `to`, trying again for a moment on Windows while
+/// another program (a scanner, an indexer) has a file open.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20 * tries));
+            }
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -235,6 +277,7 @@ pub fn seed(home: &Path) -> io::Result<Report> {
     let mut lock = read_lock(home)?;
     let mut report = Vec::new();
     let mut changed = !lock_path(home).exists();
+    let mut failed = None;
     for plugin in DEFAULTS {
         let name = plugin.name.to_string();
         if lock.removed.contains(&name) {
@@ -247,7 +290,10 @@ pub fn seed(home: &Path) -> io::Result<Report> {
                 // The user's own plugin of that name: theirs to keep.
             }
             None => {
-                plugin.install(home)?;
+                if let Err(e) = plugin.install(home) {
+                    failed = Some(e);
+                    break;
+                }
                 lock.plugins.insert(name.clone(), shipped);
                 report.push(format!("installed {name}"));
                 changed = true;
@@ -261,12 +307,21 @@ pub fn seed(home: &Path) -> io::Result<Report> {
                 changed = true;
             }
             Some(entry) => {
-                let on_disk = hash_dir(&dir)?;
+                let on_disk = match hash_dir(&dir) {
+                    Ok(hash) => hash,
+                    Err(e) => {
+                        failed = Some(e);
+                        break;
+                    }
+                };
                 if on_disk != entry.hash {
                     continue;
                 }
                 if on_disk != shipped.hash {
-                    plugin.install(home)?;
+                    if let Err(e) = plugin.install(home) {
+                        failed = Some(e);
+                        break;
+                    }
                     lock.plugins.insert(name.clone(), shipped);
                     report.push(format!("updated {name}"));
                     changed = true;
@@ -274,10 +329,15 @@ pub fn seed(home: &Path) -> io::Result<Report> {
             }
         }
     }
+    // What was installed is recorded even when a later one failed:
+    // otherwise its new files would read as edited by the user.
     if changed {
         write_lock(home, &lock)?;
     }
-    Ok(report)
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(report),
+    }
 }
 
 /// Brings the defaults named (all with none) back as shipped: removed ones
@@ -448,6 +508,29 @@ mod tests {
         assert!(!lock.plugins.contains_key("saver"));
         assert_eq!(seed(home.path()).unwrap(), Report::new());
         assert!(!plugins.join("saver").exists());
+    }
+
+    // An update deleted the folder, then wrote file by file: a failure
+    // midway left a half folder that every later start took for an edit.
+    #[test]
+    fn a_failed_update_leaves_the_old_folder_whole() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let all = installed(home.path());
+        let plugins = plugins_dir(home.path());
+        let mut lock = read_lock(home.path()).unwrap();
+        fs::write(plugins.join("motion/init.luau"), "-- old\n").unwrap();
+        let old = hash_dir(&plugins.join("motion")).unwrap();
+        lock.plugins.get_mut("motion").unwrap().hash = old.clone();
+        write_lock(home.path(), &lock).unwrap();
+        // Nothing can be staged: the update fails before the swap.
+        fs::write(home.path().join(".seeding"), "").unwrap();
+        seed(home.path()).unwrap_err();
+        assert_eq!(hash_dir(&plugins.join("motion")).unwrap(), old);
+        fs::remove_file(home.path().join(".seeding")).unwrap();
+        assert_eq!(seed(home.path()).unwrap(), ["updated motion"]);
+        assert_eq!(installed(home.path()), all);
+        assert!(!home.path().join(".seeding").exists());
     }
 
     #[test]
