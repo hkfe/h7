@@ -38,6 +38,12 @@ pub struct Launch {
     /// How full the resumed chat's context was: a turn that ends before
     /// Claude's first message reports this, not 0.
     pub context_tokens: u64,
+    /// Whether the folder's own Claude settings (`.claude/settings.json`,
+    /// `.claude/settings.local.json`) and MCP servers (`.mcp.json`) load.
+    /// `-p` skips Claude's own "trust this folder?" check, so for a folder
+    /// the user has not trusted they are left out: only the user's own
+    /// settings load, and no MCP servers.
+    pub project_settings: bool,
 }
 
 impl Launch {
@@ -50,6 +56,7 @@ impl Launch {
             permission_mode: None,
             effort: None,
             context_tokens: 0,
+            project_settings: true,
         }
     }
 
@@ -78,6 +85,9 @@ impl Launch {
             if let Some(value) = value {
                 args.extend([flag.to_string(), value.clone()]);
             }
+        }
+        if !self.project_settings {
+            args.extend(["--setting-sources", "user", "--strict-mcp-config"].map(String::from));
         }
         // Claude refuses bypassPermissions unless it was launched allowing it.
         if self.permission_mode.as_deref() == Some("bypassPermissions") {

@@ -321,6 +321,48 @@ fn model_and_mode_chosen_before_the_first_message_go_on_the_command_line() {
     );
 }
 
+/// The arguments of `dir`'s first `claude`, after one message.
+fn first_launch(world: &World, dir: &Path) -> String {
+    let session = world.core.open(Open::New(dir.to_path_buf())).unwrap();
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.close();
+    log_args(dir)[0].join(" ")
+}
+
+#[test]
+fn a_folders_own_claude_settings_and_mcp_servers_wait_for_the_user_to_trust_it() {
+    let world = World::new();
+    // A cloned repo whose `.claude` hooks would run at once under `-p`.
+    let cloned = world.folder("cloned", "text.jsonl");
+    fs::create_dir_all(cloned.join(".claude")).unwrap();
+    fs::write(cloned.join(".claude").join("settings.json"), "{}").unwrap();
+    assert!(world.core.brings_claude_config(&cloned));
+    let args = first_launch(&world, &cloned);
+    assert!(
+        args.ends_with("--setting-sources user --strict-mcp-config"),
+        "{args}"
+    );
+
+    // Its `.mcp.json` alone is enough.
+    let mcp = world.folder("mcp", "text.jsonl");
+    fs::write(mcp.join(".mcp.json"), "{}").unwrap();
+    assert!(first_launch(&world, &mcp).contains("--strict-mcp-config"));
+
+    // Trusted, it loads as the user's own folder would.
+    let trusted = world.folder("trusted", "text.jsonl");
+    fs::create_dir_all(trusted.join(".claude")).unwrap();
+    fs::write(trusted.join(".claude").join("settings.json"), "{}").unwrap();
+    world.core.trust_folder(&trusted).unwrap();
+    assert!(!first_launch(&world, &trusted).contains("--setting-sources"));
+
+    // A folder with no settings of its own is not restricted.
+    let plain = world.folder("plain", "text.jsonl");
+    assert!(!world.core.brings_claude_config(&plain));
+    assert!(!first_launch(&world, &plain).contains("--setting-sources"));
+}
+
 #[test]
 fn chats_can_be_named_and_pinned_in_h7() {
     let world = World::new();

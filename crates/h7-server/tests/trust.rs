@@ -138,3 +138,28 @@ async fn a_trusted_folders_scripts_load_when_they_appear_later() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
+
+#[tokio::test]
+async fn a_folders_own_claude_settings_are_asked_about_too() {
+    let server = Server::start();
+    let dir = server.temp.path().join("hooks");
+    fs::create_dir_all(dir.join(".claude")).unwrap();
+    fs::write(
+        dir.join(".claude").join("settings.json"),
+        r#"{"hooks":{"SessionStart":[]}}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let pick = question(&mut client, &dir).await.expect("asked");
+    let title = pick["piece"]["title"].as_str().unwrap();
+    assert!(title.contains("Claude settings"), "{title}");
+    // Not answered yet: asked again.
+    assert!(question(&mut client, &dir).await.is_some());
+
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    client.request(reply).await.unwrap();
+    let trusted = fs::read_to_string(server.home.join("trusted.json")).unwrap();
+    assert!(trusted.contains("hooks"), "{trusted}");
+    // Answered: not asked again.
+    assert!(question(&mut client, &dir).await.is_none());
+}
