@@ -32,11 +32,35 @@ type State = {
 }
 local sessions: { [number]: State } = {}
 
+-- Whether byte `at` of `text` is inside a UTF-8 character, not its start.
+local function inside(text: string, at: number): boolean
+  local byte = string.byte(text, at)
+  return byte ~= nil and byte >= 0x80 and byte < 0xC0
+end
+
+-- At most `most` bytes from the start, never half a character.
+local function head(text: string, most: number): string
+  local stop = most
+  while stop > 0 and inside(text, stop + 1) do
+    stop -= 1
+  end
+  return string.sub(text, 1, stop)
+end
+
+-- At most `most` bytes from the end, never half a character.
+local function tail(text: string, most: number): string
+  local start = math.max(1, #text - most + 1)
+  while inside(text, start) do
+    start += 1
+  end
+  return string.sub(text, start)
+end
+
 local function cut(text: string, most: number): string
   if #text <= most then
     return text
   end
-  return string.sub(text, 1, most) .. " ..."
+  return head(text, most) .. " ..."
 end
 
 local function add(state: State, who: string, text: string)
@@ -81,7 +105,7 @@ local function since(state: State, from: number): string
   end
   local text = table.concat(out, "\n\n")
   if #text > 4 * MAX_TEXT then
-    text = "... " .. string.sub(text, -4 * MAX_TEXT)
+    text = "... " .. tail(text, 4 * MAX_TEXT)
   end
   return text
 end
@@ -167,7 +191,7 @@ h7.on("turn_ended", function(_, ctx)
   state.asking = true
   local turns = state.turns
   local model = h7.config("autotitle.model") or "haiku"
-  h7.complete({ model = model, prompt = prompt, max_tokens = 24 }, function(answer, _)
+  local ok, err = pcall(h7.complete, { model = model, prompt = prompt, max_tokens = 24 }, function(answer, _)
     state.asking = false
     local title = clean(answer.text)
     if not title then
@@ -183,6 +207,11 @@ h7.on("turn_ended", function(_, ctx)
       state.named = h7.rename_chat(chat, title)
     end
   end)
+  if not ok then
+    -- No call went out, so no answer will reset `asking`: ask again next turn.
+    state.asking = false
+    error(err, 0)
+  end
 end)
 
 return { clean = clean }
