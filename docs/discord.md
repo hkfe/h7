@@ -22,7 +22,7 @@ Inside H7 the command is `/plugin install discord`. The first time the plugin sh
 `/plugin info discord` shows the connection, for example `connected to Discord` or `Discord is not running; trying every 30 s`.
 
 - **Retries:** when Discord is not running, H7 tries again every 30 s without any notice, and finds Discord again after a restart.
-- **Rate:** it sends at most one update every 4 s (Discord allows 5 in 20 s), always the latest one.
+- **Rate:** it sends at most one update every 5 s, and at most 4 in any 20 s, even across a reconnect (Discord allows 5 in 20 s). It always sends the latest one.
 - **At exit:** it clears the activity when H7 stops.
 
 ## Privacy
