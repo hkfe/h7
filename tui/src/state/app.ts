@@ -764,7 +764,10 @@ export class App {
     this.recentSelected = undefined
     for (const event of transcript) this.follow(event, false)
     if (!session.busy) {
-      this.cards = []
+      // A subagent may still ask after the main turn ends, as on
+      // `turn_ended`: its cards stay, and all of them while the server
+      // says the session waits for an answer.
+      if (!session.waiting) this.cards = this.cards.filter((card) => card.agentId !== undefined)
       this.transcript.close()
     }
     this.setBusy(session.busy)
