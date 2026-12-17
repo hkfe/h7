@@ -1,7 +1,7 @@
 // Connecting at startup: start h7-server if nothing listens yet.
 
 import { spawn } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -22,10 +22,27 @@ export function serverPath(env: NodeJS.ProcessEnv = process.env, exe = process.e
   return join(dirname(exe), name)
 }
 
+const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code
+
 /** True when the error says nothing listens at the address: no server runs. */
 export function nothingListens(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException).code
+  const code = codeOf(error)
   return code === "ENOENT" || code === "ECONNREFUSED"
+}
+
+/**
+ * A connect error, said plainly: a pipe the window may not open belongs to
+ * a server started as administrator (or by another user).
+ */
+export function connectError(error: unknown, address: string): Error {
+  const code = codeOf(error)
+  if (code === "EPERM" || code === "EACCES") {
+    return new Error(
+      `cannot open ${address} (${code}): an h7-server started as administrator, or by another user, holds it; ` +
+        "stop it with `h7 stop` from an elevated terminal (or as that user), then start h7 again",
+    )
+  }
+  return error as Error
 }
 
 export interface StartOptions {
@@ -33,6 +50,8 @@ export interface StartOptions {
   /** The home's server key: only a server that proves it knows it is used. */
   key?: string
   server?: string
+  /** The server's log (`<home>/server.log`): its last line says why a server that exited did. */
+  log?: string
   timeoutMs?: number
   /**
    * Starts the server; by default a detached process. It may return how to
@@ -46,8 +65,9 @@ export interface Started {
   exited(): string | undefined
 }
 
-function startDetached(path: string): Started {
-  if (!existsSync(path)) throw new Error(`h7-server not found at ${path} (set H7_SERVER)`)
+/** Starts `path` hidden and detached. A bare name (no folder) is looked up on PATH. */
+export function startDetached(path: string): Started {
+  if (/[\\/]/.test(path) && !existsSync(path)) throw new Error(`h7-server not found at ${path} (set H7_SERVER)`)
   // The machine's one server runs in the home folder, not in the folder of
   // the window that happened to start it: it would keep that folder locked
   // on Windows for as long as it lives, and a chat whose folder is gone
@@ -55,9 +75,22 @@ function startDetached(path: string): Started {
   const child = spawn(path, [], { cwd: homedir(), detached: true, stdio: "ignore", windowsHide: true })
   let exit: string | undefined
   child.on("exit", (code, signal) => (exit = signal ? `it was stopped (${signal})` : `it exited with code ${code}`))
-  child.on("error", (error) => (exit = error.message))
+  child.on("error", (error) => (exit = `cannot start ${path}: ${error.message}`))
   child.unref()
   return { exited: () => exit }
+}
+
+/** The last line of the server's log, without its time, if it was written since `since`. */
+function lastLogLine(log: string | undefined, since: number): string | undefined {
+  if (!log) return undefined
+  try {
+    // An older line is an earlier server's: this one exited before it wrote.
+    if (statSync(log).mtimeMs < since - 1000) return undefined
+    const last = readFileSync(log, "utf8").trimEnd().split("\n").pop()?.trim()
+    return last ? last.replace(/^\d+ /, "") : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** Connects, starting the server first when nothing listens. */
@@ -65,8 +98,9 @@ export async function connectOrStart(options: StartOptions): Promise<Client> {
   try {
     return await Client.connect(options.address, undefined, options.key)
   } catch (error) {
-    if (!nothingListens(error)) throw error
+    if (!nothingListens(error)) throw connectError(error, options.address)
   }
+  const since = Date.now()
   const started = (options.start ?? startDetached)(options.server ?? serverPath())
   const deadline = Date.now() + (options.timeoutMs ?? START_TIMEOUT_MS)
   for (;;) {
@@ -76,8 +110,16 @@ export async function connectOrStart(options: StartOptions): Promise<Client> {
     try {
       return await Client.connect(options.address, undefined, options.key)
     } catch (error) {
+      const denied = connectError(error, options.address)
+      if (denied !== error) throw denied
       if (!nothingListens(error)) throw new Error(`could not reach h7-server at ${options.address}: ${(error as Error).message}`)
-      if (exited !== undefined) throw new Error(`h7-server stopped before it listened at ${options.address}: ${exited}`)
+      if (exited !== undefined) {
+        // Why it exited is in its log: a config.toml that does not parse, a lock another holds.
+        const line = lastLogLine(options.log, since)
+        const said = line ? `: ${line}` : ""
+        const see = options.log ? ` (see ${options.log})` : ""
+        throw new Error(`h7-server stopped before it listened at ${options.address}: ${exited}${said}${see}`)
+      }
       if (Date.now() >= deadline) {
         throw new Error(`could not reach h7-server at ${options.address}: ${(error as Error).message}`)
       }

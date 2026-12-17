@@ -89,6 +89,31 @@ test("a dropped window reconnects and keeps its session, and what it missed show
   }
 })
 
+// A rejoin rebuilt every card from the replay: the answer typed so far
+// was lost, though the server still waited on the same question.
+test("a rejoin keeps what was done on a card the server still waits on", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    type(w.app, "ask me")
+    press(w.app, "enter")
+    await waitFor(() => w.app.cards.length > 0, "the question")
+    const card = w.app.cards[0]!
+    if (card.kind !== "questions") throw new Error("not a question")
+    card.questions.cursor = 2
+    card.questions.choose()
+    card.questions.typing = "teal"
+    w.server().drop()
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.app.cards).toHaveLength(1)
+    const back = w.app.cards[0]!
+    expect(back.kind === "questions" && back.questions.typing).toBe("teal")
+  } finally {
+    await w.close()
+  }
+})
+
 test("after a server restart the window opens its chat again by id", async () => {
   const w = await linked()
   try {

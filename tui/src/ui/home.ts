@@ -2,7 +2,7 @@
 // half-block pixel font, an ember gradient from top to bottom, and every
 // six seconds a soft light sweeping across it. Under it one meta line, then
 // two quiet columns: this folder's recent chats (numbered, dot leaders;
-// 1-4 or Up/Down and Enter open one) and the keys to start with; then a
+// alt+1-4, or Up/Down then 1-4 or Enter, open one) and the keys to start with; then a
 // tip. A short window drops the wordmark, then the columns.
 //
 //                    ▄▄                      ▄▄
@@ -12,7 +12,7 @@
 //
 //                       v0.1.0   ·   opus 5.5   ·   ~\work\demo
 //
-//      recent                                  1-4 to open          start
+//      recent                              alt+1-4 to open          start
 //      ──────────────────────────────────────────────          ──────────────────────────
 //      1   add a --shout flag ··················· 2h            enter  type a message
 //      ...
@@ -180,12 +180,14 @@ export function homeScreen(app: App, columns: number, height: number, now: numbe
   const recent = recentRows(app, wide ? LEFT : narrowWidth, now)
   const keys = keyRows()
   const lists: Line[] = []
-  const opener = (n: number): Line => [span(`1-${n}`, T2), span(" to open", T3)]
+  // A plain digit starts a message: only alt+digit opens a chat from here.
+  const opener = (n: number): Line => [span(`alt+1-${n}`, T2), span(" to open", T3)]
+  const openerWidth = (n: number) => width(plain(opener(n)))
   if (wide) {
     lists.push(
       placed([
         [left, [span("recent", T3)]],
-        ...(recent.length > 0 ? ([[left + LEFT - 11, opener(recent.length)]] as [number, Line][]) : []),
+        ...(recent.length > 0 ? ([[left + LEFT - openerWidth(recent.length), opener(recent.length)]] as [number, Line][]) : []),
         [right, [span("start", T3)]],
       ]),
       placed([
@@ -205,7 +207,7 @@ export function homeScreen(app: App, columns: number, height: number, now: numbe
     lists.push(
       placed([
         [at, [span("recent", T3)]],
-        [at + narrowWidth - 11, opener(recent.length)],
+        [at + narrowWidth - openerWidth(recent.length), opener(recent.length)],
       ]),
       placed([[at, [span("─".repeat(narrowWidth), HAIR)]]]),
     )

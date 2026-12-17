@@ -174,6 +174,28 @@ function testCount(output: string): Line | undefined {
   return undefined
 }
 
+/**
+ * A Read or Grep result without what the CLI adds to it: its
+ * `<system-reminder>` blocks, Grep's `Found N files` header and count
+ * footer, and its `(Results are truncated…)` line. `found` is the CLI's
+ * own count, when it said one.
+ */
+export function cliOutput(output: string): { lines: string[]; found?: number } {
+  const text = output.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").replace(/^\n+/, "").trimEnd()
+  let found: number | undefined
+  const lines = (text ? text.split("\n") : []).filter((line, i) => {
+    // Only the first line is the CLI's header: a later one is a hit.
+    const header = i === 0 ? /^Found (\d+) (?:files?|lines?|matches?)\b/.exec(line.trim()) : null
+    if (header) {
+      found ??= Number(header[1])
+      return false
+    }
+    return !/^Found \d+ total occurrences? across \d+ files?\.?$/.test(line.trim()) && !/^\(Results are truncated/.test(line.trim())
+  })
+  while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop()
+  return { lines, found }
+}
+
 /** What came of a finished tool. */
 export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
   const input = (tool.input ?? {}) as Input
@@ -215,25 +237,20 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
       const content = lines(input.content)
       return { right: [span(plural(content.length, "line"), T2)], shown: [], open: numbered(content) }
     }
-    case "Read":
+    case "Read": {
+      const read = cliOutput(output).lines
       return {
-        right: [span(plural(outLines.length, "line"), T2)],
+        right: [span(plural(read.length, "line"), T2)],
         shown: [],
-        open: fileRows(outLines),
+        open: fileRows(read),
       }
+    }
     case "Grep":
     case "Glob": {
-      if (outLines.length === 0 || /^no (files|matches) found/i.test(output)) return { right: [span("0 hits", T2)], shown: [], open: [] }
-      // The CLI's own header and footer lines are not files or hits.
-      const found = outLines.filter(
-        (l, i) =>
-          !(i === 0 && /^Found \d+ files?\b/.test(l)) &&
-          !/^Found \d+ total occurrences? across \d+ files?\.?$/.test(l) &&
-          !/^\(Results are truncated/.test(l),
-      )
-      while (found.length > 0 && !found[found.length - 1]!.trim()) found.pop()
+      const { lines: hits, found } = cliOutput(output)
+      if (hits.length === 0 || /^no (files|matches) found/i.test(output.trim())) return { right: [span("0 hits", T2)], shown: [], open: [] }
       const files = name === "Glob" || field(input, "output_mode") !== "content"
-      return { right: [span(plural(found.length, files ? "file" : "hit"), T2)], shown: [], open: text(found) }
+      return { right: [span(plural(found ?? hits.length, files ? "file" : "hit"), T2)], shown: [], open: text(hits) }
     }
     case "TodoWrite":
       return { right: [], shown: [], open: [] }

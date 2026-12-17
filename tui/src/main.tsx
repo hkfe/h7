@@ -3,6 +3,7 @@
 import { createCliRenderer, type CliRenderer, type PasteEvent } from "@opentui/core"
 import { render } from "@opentui/solid"
 import { homedir } from "node:os"
+import { join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
 import { h7Home, serverAddress, serverKey } from "./connection/address"
@@ -18,8 +19,8 @@ import { App } from "./state/app"
 import { Window } from "./ui/window"
 
 /** Leaves the alternate screen: the terminal shows what it showed before `h7`. */
-async function shutdown(renderer: CliRenderer) {
-  if (renderer.isDestroyed) return
+async function shutdown(renderer: CliRenderer | undefined) {
+  if (!renderer || renderer.isDestroyed) return
   renderer.destroy()
   await renderer.closed.catch(() => {})
 }
@@ -38,23 +39,12 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   // A dropped connection comes back the way the first came: the server is
   // started (hidden) if none listens. After `h7 stop` none is started: the
   // window waits for one (an upgrade), or leaves.
-  const connect = () => connectOrStart({ address, key })
+  const connect = () => connectOrStart({ address, key, log: join(h7Home(), "server.log") })
   const find = () => Client.connect(address, undefined, key)
   const client = new Link(await connect(), { connect, find })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir() })
-  const chatId = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
-  await app.open(chatId)
-  if (args.pick) await app.openChatPicker()
-
-  const renderer = await createCliRenderer({
-    screenMode: "alternate-screen",
-    consoleMode: "disabled",
-    exitOnCtrlC: false,
-    useMouse: true,
-    autoFocus: false,
-    targetFps: 60,
-    useKittyKeyboard: { events: process.platform === "win32" },
-  })
+  // The window is drawn later: until then leaving has no screen to put back.
+  let renderer: CliRenderer | undefined
   let leaving = false
   const leave = async (code: number, message?: string) => {
     if (leaving) return
@@ -70,9 +60,25 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
     process.exit(code)
   }
+  // Before anything is awaited: a drop while the chat opens or the window
+  // starts is heard, and the window opens its thread again or leaves.
   client.onLost((stopped) => app.lost(stopped))
   client.onBack(() => void app.reconnected())
   client.onGone((error) => void leave(1, `h7: lost the connection to h7-server and could not get it back: ${error.message}`))
+  const chatId = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
+  await app.open(chatId)
+  if (args.pick) await app.openChatPicker()
+  if (leaving) return
+
+  renderer = await createCliRenderer({
+    screenMode: "alternate-screen",
+    consoleMode: "disabled",
+    exitOnCtrlC: false,
+    useMouse: true,
+    autoFocus: false,
+    targetFps: 60,
+    useKittyKeyboard: { events: process.platform === "win32" },
+  })
   renderer.keyInput.on("keypress", (event) => {
     if (event.eventType === "release") return
     app.input(fromTerminal(event))

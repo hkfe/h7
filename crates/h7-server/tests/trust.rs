@@ -63,6 +63,9 @@ async fn a_folders_scripts_wait_for_the_user_to_trust_it() {
     assert!(title.starts_with("Trust the scripts in "), "{title}");
     assert!(title.contains("scripts?"), "{title}");
     assert_eq!(pick["piece"]["options"][0]["label"], "Trust this folder");
+    // The list opens on not trusting them.
+    assert_eq!(pick["piece"]["options"][1]["current"], true);
+    assert!(pick["piece"]["options"][0].get("current").is_none());
     // Not answered yet: asked again, and the first question still counts.
     assert!(question(&mut client, &dir).await.is_some());
 

@@ -36,6 +36,59 @@ export function sniff(bytes: Uint8Array): string | undefined {
   return undefined
 }
 
+/** The most pixels an image may have on a side: the API refuses a larger one. */
+export const MAX_IMAGE_SIDE = 8000
+
+/** An image's width and height from its header, or undefined when it cannot tell. */
+export function dimensions(bytes: Uint8Array, media_type: string): [number, number] | undefined {
+  const at = (i: number) => bytes[i] ?? 0
+  const be16 = (i: number) => (at(i) << 8) | at(i + 1)
+  const le16 = (i: number) => at(i) | (at(i + 1) << 8)
+  const be32 = (i: number) => ((at(i) << 24) >>> 0) + (at(i + 1) << 16) + (at(i + 2) << 8) + at(i + 3)
+  const le24 = (i: number) => at(i) | (at(i + 1) << 8) | (at(i + 2) << 16)
+  switch (media_type) {
+    case "image/png":
+      // The IHDR chunk comes first: width and height at 16 and 20.
+      return bytes.length >= 24 ? [be32(16), be32(20)] : undefined
+    case "image/gif":
+      return bytes.length >= 10 ? [le16(6), le16(8)] : undefined
+    case "image/webp": {
+      const kind = String.fromCharCode(at(12), at(13), at(14), at(15))
+      if (kind === "VP8 " && bytes.length >= 30) return [le16(26) & 0x3fff, le16(28) & 0x3fff]
+      if (kind === "VP8L" && bytes.length >= 25) {
+        const b = (at(21) | (at(22) << 8) | (at(23) << 16) | (at(24) << 24)) >>> 0
+        return [(b & 0x3fff) + 1, ((b >>> 14) & 0x3fff) + 1]
+      }
+      if (kind === "VP8X" && bytes.length >= 30) return [le24(24) + 1, le24(27) + 1]
+      return undefined
+    }
+    case "image/jpeg": {
+      // Markers to the first start of frame (SOF0-SOF15 but DHT, JPG and DAC).
+      let i = 2
+      while (i + 9 < bytes.length) {
+        if (at(i) !== 0xff) return undefined
+        const marker = at(i + 1)
+        if (marker === 0xff) {
+          i++
+          continue
+        }
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          return [be16(i + 7), be16(i + 5)]
+        }
+        // Markers without a length.
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
+          i += 2
+          continue
+        }
+        i += 2 + be16(i + 2)
+      }
+      return undefined
+    }
+    default:
+      return undefined
+  }
+}
+
 /** The most images a message takes (the server checks it too). */
 export const MAX_IMAGES = 10
 
@@ -59,6 +112,10 @@ export function imageOf(bytes: Uint8Array): Image | string {
   if (!media_type) return "that is not a PNG, JPEG, GIF or WebP image"
   if (Math.ceil(bytes.length / 3) * 4 > MAX_IMAGE_BYTES) {
     return `that image is ${(bytes.length / 1024 / 1024).toFixed(1)} MB: images can be at most ${(MAX_IMAGE_BYTES / 4) * 3 / 1024 / 1024} MB`
+  }
+  const size = dimensions(bytes, media_type)
+  if (size && Math.max(...size) > MAX_IMAGE_SIDE) {
+    return `that image is ${size[0]}x${size[1]} pixels: images can be at most ${MAX_IMAGE_SIDE} pixels on a side`
   }
   return { media_type, data: Buffer.from(bytes).toString("base64") }
 }

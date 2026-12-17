@@ -50,6 +50,19 @@ export function width(text: string): number {
   return Bun.stringWidth(text)
 }
 
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
+/**
+ * `text` as graphemes, what a terminal draws as one character: an emoji
+ * with its variation selector, skin tone or joiners, a letter with its
+ * marks. Measured and cut whole, so none is split across rows.
+ */
+export function graphemes(text: string): string[] {
+  // Nothing that joins (all below the combining marks): one code point each, faster.
+  if (/^[\u0000-\u02ff]*$/.test(text)) return Array.from(text)
+  return Array.from(segmenter.segment(text), (s) => s.segment)
+}
+
 /** `line` padded with spaces in `style` to `columns`. */
 export function fill(line: Line, columns: number, style?: Style): Line {
   const used = width(plain(line))
@@ -74,7 +87,7 @@ export function clip(line: Line, columns: number): Line {
   for (const s of line) {
     if (used >= columns) break
     let text = ""
-    for (const c of oneRow(s.text)) {
+    for (const c of graphemes(oneRow(s.text))) {
       const w = width(c)
       if (used + w > columns) break
       text += c
@@ -103,7 +116,7 @@ export function cutTo(text: string, columns: number): string {
   if (width(text) <= columns) return text
   let out = ""
   let used = 0
-  for (const c of text) {
+  for (const c of graphemes(text)) {
     const w = width(c)
     if (used + w + 1 > columns) break
     out += c
@@ -133,7 +146,7 @@ function wrapIndented(line: Line, columns: number, hang: number): Line[] {
   columns = Math.max(1, columns)
   const cells: Cell[] = []
   for (const s of line) {
-    for (const ch of s.text) {
+    for (const ch of graphemes(s.text)) {
       if (ch === "\t") for (let i = 0; i < 4; i++) cells.push({ c: " ", style: s.style })
       else if (!/\p{Cc}/u.test(ch)) cells.push({ c: ch, style: s.style })
     }

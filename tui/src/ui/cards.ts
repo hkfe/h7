@@ -281,29 +281,65 @@ export function questionBox(
   } else {
     const question = q.current()
     if (!question) return undefined
-    content.push(...wrap([span(question.question, T0B)], inner), [])
+    // Room for the options: the steps and the question always show, so
+    // the options and their descriptions are what is cut to fit.
+    const room = Math.max(1, rows - 2) - (queue?.next ? 2 : 0)
+    const asked = wrap([span(question.question, T0B)], inner)
+    content.push(...cap(asked, Math.max(1, room - content.length - 2)), [])
     const multi = question.multi_select
-    question.options.forEach((o, i) => {
-      const on = i === q.cursor
-      const tick = multi ? [span(q.ticked.has(i) ? "[✓] " : "[ ] ", q.ticked.has(i) ? { fg: "ok" } : T3)] : []
-      content.push(option(i + 1, [...tick, span(o.label, T1)], on, dim))
-      if (o.description) content.push(...wrap([span(`       ${o.description}`, T3)], inner))
-    })
     const other = question.options.length
     const typing = q.typing !== undefined
+    // The end of what is typed, as much as fits with the cursor after it; `…` when its start is cut.
+    const lead = width(plain(option(other + 1, [], true)))
+    const typedShown = typing ? tailTo(q.typing!, Math.max(2, inner - lead - 1)) : ""
+    /** The options' rows, with their descriptions or not, and the row of the highlighted one. */
+    const optionRows = (described: boolean): { rows: Line[]; at: number; cursorRow?: number } => {
+      const out: Line[] = []
+      let at = 0
+      let cursorRow: number | undefined
+      question.options.forEach((o, i) => {
+        const on = i === q.cursor
+        if (on) at = out.length
+        const tick = multi ? [span(q.ticked.has(i) ? "[✓] " : "[ ] ", q.ticked.has(i) ? { fg: "ok" } : T3)] : []
+        out.push(option(i + 1, [...tick, span(o.label, T1)], on, dim))
+        if (o.description && described) out.push(...wrap([span(`       ${o.description}`, T3)], inner))
+      })
+      if (typing) {
+        at = out.length
+        cursorRow = out.length
+        out.push(option(other + 1, [span(typedShown, T0B)], true))
+      } else if (!q.cut) {
+        if (q.cursor === other) at = out.length
+        out.push(option(other + 1, [span(q.typed(q.index) ?? "Other", T1)], q.cursor === other, dim))
+        if (described) out.push([span("       type your own answer", T3)])
+      }
+      return { rows: out, at, cursorRow }
+    }
+    const left = Math.max(1, room - content.length)
+    let shown = optionRows(true)
+    if (shown.rows.length > left) shown = optionRows(false)
+    // Still too many: a window around the highlighted one, saying how many more.
+    let first = 0
+    let rowsShown = shown.rows
+    if (rowsShown.length > left) {
+      const fit = Math.max(1, left - 2)
+      first = Math.min(Math.max(0, shown.at - Math.floor(fit / 2)), rowsShown.length - fit)
+      const above = first
+      const below = rowsShown.length - first - fit
+      rowsShown = [
+        ...(above > 0 ? [[span(`  … ${above} more`, T3)]] : []),
+        ...rowsShown.slice(first, first + fit),
+        ...(below > 0 ? [[span(`  … ${below} more`, T3)]] : []),
+      ]
+      if (above > 0) first -= 1
+    }
+    const top = content.length
+    content.push(...rowsShown)
     if (typing) {
-      // The end of what is typed, as much as fits with the cursor after it; `…` when its start is cut.
-      const lead = width(plain(option(other + 1, [], true)))
-      const room = Math.max(2, inner - lead - 1)
-      const shown = tailTo(q.typing!, room)
-      content.push(option(other + 1, [span(shown, T0B)], true))
-      cursor = [2 + lead + width(shown), content.length]
+      // One row down for the top edge.
+      cursor = [2 + lead + width(typedShown), top + (shown.cursorRow ?? 0) - first + 1]
       hint = [span("enter", T2), span(" save · ", T3), span("esc", T2), span(" back", T3)]
     } else {
-      if (!q.cut) {
-        content.push(option(other + 1, [span(q.typed(q.index) ?? "Other", T1)], q.cursor === other, dim))
-        content.push([span("       type your own answer", T3)])
-      }
       const count = q.choices()
       hint = [
         span(`1-${count}`, T2),

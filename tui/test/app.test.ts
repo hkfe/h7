@@ -647,6 +647,23 @@ describe("the approval guard", () => {
     expect(w.app.cards).toEqual([])
   })
 
+  // A paste went into the hidden composer, never into the question's Other.
+  test("a paste goes into a question's Other while it is typed, as one line", async () => {
+    w = await world()
+    type(w.app, "ask me")
+    press(w.app, "enter")
+    await waitFor(() => w.app.cards.length > 0, "the question")
+    w.advance(GUARD_MS)
+    press(w.app, "down")
+    press(w.app, "down")
+    press(w.app, "enter")
+    const card = w.app.cards[0]!
+    expect(card.kind === "questions" && card.questions.typing).toBe("")
+    w.app.pasted("deep\r\nblue\x1b")
+    expect(card.kind === "questions" && card.questions.typing).toBe("deep blue")
+    expect(w.app.composer.text()).toBe("")
+  })
+
   // G1: a card under the picker was past its guard when the picker closed.
   test("a card that arrives under the picker waits out its guard once the picker closes", async () => {
     w = await world()

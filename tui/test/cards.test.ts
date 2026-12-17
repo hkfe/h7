@@ -1,4 +1,5 @@
-// What the approval box shows of a tool's input.
+// What the approval box shows of a tool's input, and what the question
+// box keeps in a short window.
 
 import { expect, test } from "bun:test"
 import { mkdtempSync, writeFileSync } from "node:fs"
@@ -8,7 +9,7 @@ import { join } from "node:path"
 import type { Card } from "../src/state/app"
 import { Questions } from "../src/state/questions"
 import { approvalBox, questionBox } from "../src/ui/cards"
-import { plain, width } from "../src/view/text"
+import { plain, span, width } from "../src/view/text"
 import { diffRows, outcome } from "../src/view/tools"
 
 type Approval = Extract<Card, { kind: "approval" }>
@@ -90,4 +91,43 @@ test("a long command capped to its first rows says e shows it all, unless its in
   const card = { kind: "approval" as const, requestId: "a", tool: "Bash", input: { command } }
   expect(approvalBox(card, 0, 80, "", 24).map(plain).at(-1)).toContain("e see all, edit")
   expect(approvalBox({ ...card, cut: true }, 0, 80, "", 24).map(plain).at(-1)).not.toContain("see all")
+})
+
+const many = () =>
+  new Questions("q1", [
+    {
+      question: "Which colour should the banner use?",
+      header: "Colour",
+      multi_select: false,
+      options: Array.from({ length: 8 }, (_, i) => ({ label: `Colour ${i + 1}`, description: `a long description of colour ${i + 1}` })),
+    },
+  ])
+
+// The box dropped rows from the top: the question itself went first.
+test("a question too tall for the room keeps its question and cuts the options", () => {
+  const q = many()
+  q.cursor = 6
+  const box = questionBox(q, 60, 12)!
+  const rows = box.lines.map(plain)
+  expect(rows.length).toBeLessThanOrEqual(12)
+  expect(rows.some((r) => r.includes("Which colour should the banner use?"))).toBe(true)
+  expect(rows.some((r) => r.includes("7. Colour 7"))).toBe(true)
+  expect(rows.some((r) => r.includes("more"))).toBe(true)
+})
+
+// The cursor fix-up ignored the waiting card's two rows: it sat two rows low.
+test("the typing cursor sits on the Other row, with another card waiting", () => {
+  const q = many()
+  q.cursor = 8
+  q.choose()
+  q.typing = "teal"
+  for (const queue of [undefined, { tag: "1 of 2", next: [span("next: Bash command")] }]) {
+    const box = questionBox(q, 60, 12, undefined, queue)!
+    const rows = box.lines.map(plain)
+    expect(rows.length).toBeLessThanOrEqual(12)
+    expect(rows.some((r) => r.includes("Which colour should the banner use?"))).toBe(true)
+    const [x, y] = box.cursor!
+    expect(rows[y]).toContain("9. teal")
+    expect(rows[y]!.slice(0, x).endsWith("teal")).toBe(true)
+  }
 })

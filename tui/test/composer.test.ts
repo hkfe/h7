@@ -84,6 +84,52 @@ describe("composer", () => {
     expect(c.text()).toBe("")
   })
 
+  // The cursor could sit inside `[Pasted 12 lines]`: a key typed there
+  // broke the label, and the paste was dropped without a word.
+  test("the cursor steps over a chip, and an edit at it takes it whole", () => {
+    const c = new Composer()
+    const big = Array.from({ length: 12 }, (_, i) => `line ${i + 1}\n`).join("")
+    c.insert("a ")
+    c.paste(big)
+    c.insert(" b")
+    c.home()
+    c.right()
+    c.right()
+    expect(c.beforeCursor()).toBe("a ")
+    c.right()
+    expect(c.beforeCursor()).toBe("a [Pasted 12 lines]")
+    c.left()
+    expect(c.beforeCursor()).toBe("a ")
+    // Typing at its edge goes beside it; the paste is still sent.
+    c.insert("x")
+    expect(c.take()).toBe(`a x${big} b`)
+    // Delete at its start, and Backspace at its end, take it whole.
+    c.insert("a ")
+    c.paste(big)
+    c.home()
+    c.right()
+    c.right()
+    c.delete()
+    expect(c.text()).toBe("a ")
+    c.paste(big)
+    c.backspace()
+    expect(c.text()).toBe("a ")
+  })
+
+  // Pasted ESC, BEL and backspace went to the renderer as they were, and
+  // a tab took no column, so the cursor sat left of where it showed.
+  test("control characters go; a tab shows as spaces and the cursor counts them", () => {
+    const c = new Composer()
+    c.paste("x\x1b[31my\x07\b\x7f")
+    expect(c.text()).toBe("x[31my")
+    c.clear()
+    c.insert("a\tb")
+    expect(c.layout(20)).toEqual({ rows: ["a    b"], cursor: [0, 6] })
+    c.left()
+    expect(c.layout(20).cursor).toEqual([0, 5])
+    expect(c.take()).toBe("a\tb")
+  })
+
   test("layout wraps and places the cursor", () => {
     const c = new Composer()
     c.insert("abcdef\ngh")
