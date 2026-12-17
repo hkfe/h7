@@ -294,3 +294,89 @@ async fn a_dormant_thread_wakes_in_the_config_mode_not_bypass() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// The next `ui` message (events in between are skipped).
+async fn next_ui(client: &mut Client) -> Value {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        if message["type"] == "ui" {
+            return message;
+        }
+    }
+}
+
+// Scripts heard `dropped` both for a thread that went dormant (still
+// listed) and for one that was gone, and nothing when it woke.
+#[tokio::test]
+async fn scripts_hear_dormant_and_woke_and_not_dropped_for_a_thread_still_listed() {
+    let server = idle_server();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("heard.luau"),
+        r#"local heard = {}
+           for _, kind in {"dormant", "woke", "dropped", "closed"} do
+             h7.on(kind, function(event) table.insert(heard, event.kind) end)
+           end
+           h7.command("heard", "What was heard", function(_, ctx)
+             ctx.notify(table.concat(heard, ","))
+           end)"#,
+    )
+    .unwrap();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.detach","session_id":id}))
+        .await
+        .unwrap();
+    wait_dormant(&mut a, &id).await;
+    a.request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let run = json!({"type":"command.run","cwd":dir,"name":"heard","args":""});
+        assert!(a.request(run).await.unwrap()["handled"] == true);
+        let heard = next_ui(&mut a).await["piece"]["text"].clone();
+        if heard == "dormant,woke" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "heard {heard}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+// A window that attached just as its thread went dormant could get an
+// empty transcript: the log was let go between its check and its attach.
+#[tokio::test]
+async fn an_attach_racing_the_idle_sweep_always_gets_the_whole_transcript() {
+    let server = idle_server();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    for n in 0..12u64 {
+        a.request(json!({"type":"session.detach","session_id":id}))
+            .await
+            .unwrap();
+        // Around the moment it goes dormant.
+        tokio::time::sleep(Duration::from_millis(IDLE_MS + (n % 4) * 20)).await;
+        let attached = a
+            .request(json!({"type":"session.attach","session_id":id}))
+            .await
+            .unwrap();
+        assert_eq!(
+            attached["transcript"][0]["text"], "earlier question",
+            "try {n}: {attached}"
+        );
+    }
+}

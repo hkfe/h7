@@ -50,6 +50,10 @@ pub struct Kept {
     /// kept, and only while the plugin may still use it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plugin_bypass: bool,
+    /// A turn ran, or an answer was awaited, when it was last written: if
+    /// the server stops then, the next one says the turn was cut short.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
     /// Its "don't ask again" rules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<Rule>,
@@ -191,6 +195,7 @@ mod tests {
                 background: None,
                 title: Some("fix the build".into()),
                 plugin_bypass: false,
+                interrupted: false,
                 rules: vec![
                     Rule::Tool("Edit".into()),
                     Rule::Command {
@@ -213,6 +218,7 @@ mod tests {
                 }),
                 title: None,
                 plugin_bypass: true,
+                interrupted: true,
                 rules: Vec::new(),
             },
         ];
@@ -259,6 +265,7 @@ mod tests {
             background: None,
             title: Some("x".repeat(10_000)),
             plugin_bypass: false,
+            interrupted: false,
             rules: Vec::new(),
         };
         std::thread::scope(|scope| {
