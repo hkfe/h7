@@ -395,17 +395,24 @@ async fn rule4_an_idle_thread_sleeps_and_a_send_wakes_it_with_resume() {
     })
     .await;
 
-    // A message wakes it: the same thread, its claude resumed.
+    // A message wakes it: the same thread, its claude resumed. No window
+    // is on it, so the turn is seen in fake-claude's log (it may end, and
+    // the thread sleep again, before a window could attach).
     send(&mut a, &id, "more").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while launches(&dir).len() < 2 {
+        assert!(Instant::now() < deadline, "no second launch");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let launched = launches(&dir);
+    assert_eq!(launched.len(), 2, "{launched:?}");
+    assert!(launched[1].contains("--resume") && launched[1].contains(CHAT));
     let attached = a
         .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
+    assert_eq!(attached["session"]["session_id"], id);
     assert_eq!(attached["transcript"][0]["text"], "earlier question");
-    a.events_until("turn_ended").await;
-    let launched = launches(&dir);
-    assert_eq!(launched.len(), 2, "{launched:?}");
-    assert!(launched[1].contains("--resume") && launched[1].contains(CHAT));
 }
 
 #[tokio::test]
