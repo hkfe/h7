@@ -57,9 +57,13 @@ fn main() {
                 (name.to_string(), json!(value))
             })
             .collect();
-        let line = json!({"cmd": cmd, "args": args, "input": input, "cwd": cwd,
-                          "env": prompts});
-        let _ = writeln!(log, "{line}");
+        // One write for the whole line: a reader polling the log never sees
+        // half of one, and two calls in the same folder never interleave.
+        let mut line = json!({"cmd": cmd, "args": args, "input": input, "cwd": cwd,
+                          "env": prompts})
+        .to_string();
+        line.push('\n');
+        let _ = log.write_all(line.as_bytes());
     }
     let setup: Value = std::fs::read_to_string("fake-cli.json")
         .ok()

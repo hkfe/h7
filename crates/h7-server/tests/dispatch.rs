@@ -200,8 +200,10 @@ async fn notice(client: &mut Client) -> String {
 }
 
 fn log(dir: &Path) -> Vec<Value> {
-    fs::read_to_string(dir.join("fake-cli.log"))
-        .unwrap_or_default()
+    let text = fs::read_to_string(dir.join("fake-cli.log")).unwrap_or_default();
+    // A line still being written (no newline yet) is left for the next read.
+    let done = text.rfind('\n').map_or(0, |i| i + 1);
+    text[..done]
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
@@ -430,6 +432,27 @@ async fn an_edited_issue_is_filed_as_written_and_a_refused_label_is_dropped() {
     );
 }
 
+// The title has no home path, but the body's gives the name away.
+#[tokio::test]
+async fn an_edited_title_loses_the_name_its_body_shows() {
+    let w = world(json!({
+        "gh issue create": { "stdout": "https://github.com/hkfe/h7/issues/13\n" }
+    }));
+    let mut client = w.server.client().await;
+    let edited = "edit\nFails for John Smith\n\nAt C:\\Users\\John Smith\\proj.";
+    let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":edited});
+    client.request(run).await.unwrap();
+    let line = "File \"[Dispatch] Fails for <user>\" on hkfe/h7?";
+    answer(&mut client, &w.here, None, line, "enter", 0).await;
+    let mut seen = Vec::new();
+    toast(&mut client, "Dispatched", &mut seen).await;
+    let gh = &log(&w.here)[0];
+    assert!(
+        gh["input"].as_str().unwrap().ends_with("At ~\\proj."),
+        "{gh}"
+    );
+}
+
 #[tokio::test]
 async fn a_failure_is_one_toast_with_the_error() {
     let w = world(json!({
@@ -443,6 +466,31 @@ async fn a_failure_is_one_toast_with_the_error() {
     let (text, _) = next_toast(&mut client, &mut seen).await;
     assert_eq!(text, "Dispatch failed: gh issue create: exit 1: HTTP 503");
     toast_only(&seen);
+}
+
+// A `gh` that cannot look up the pull request is not "no pull request".
+#[tokio::test]
+async fn a_failed_pull_request_lookup_says_why_not_that_none_was_opened() {
+    let w = world(json!({
+        "gh issue create": { "stdout": "https://github.com/hkfe/h7/issues/12\n" },
+        "gh pr list": { "stderr": "HTTP 503", "code": 1 }
+    }));
+    let mut client = w.server.client().await;
+    let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
+    client.request(run).await.unwrap();
+    answer(&mut client, &w.here, None, FILE_12, "enter", 0).await;
+    let mut seen = Vec::new();
+    toast(&mut client, "Dispatched", &mut seen).await;
+    let text = loop {
+        let (text, _) = next_toast(&mut client, &mut seen).await;
+        if text.starts_with("Dispatch #12") {
+            break text;
+        }
+    };
+    assert_eq!(
+        text,
+        "Dispatch #12 failed: could not check its pull request: exit 1: HTTP 503"
+    );
 }
 
 async fn open(client: &mut Client, dir: &Path) -> Value {
