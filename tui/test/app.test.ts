@@ -448,9 +448,12 @@ test("Up and Down keep moving through history past a recalled /command", async (
 })
 
 /** Hands the app an event as if the server sent it. */
+/** Numbers for events a test makes up: after any the mock sends. */
+let madeUp = 1_000_000
+
 function serverSays(w: World, event: import("../src/protocol").Event) {
   const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
-  app.event({ type: "event", session_id: w.app.session!.session_id, seq: 0, event })
+  app.event({ type: "event", session_id: w.app.session!.session_id, seq: ++madeUp, event })
 }
 
 // An approval answered in another window stayed open in this one.
