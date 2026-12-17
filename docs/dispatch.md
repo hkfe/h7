@@ -5,8 +5,17 @@ It is a registry plugin, not a default: `h7 plugin install dispatch`.
 
 ## What it does
 
-`/dispatch <text>` files the issue, starts the agent, shows one toast
-("Dispatched #123") and gets out of the way. There is nothing to watch:
+`/dispatch <text>` asks once, in one line, before anything goes to the
+public repo:
+
+```
+File "[Dispatch] <title>" on hkfe/h7?  Enter file · Esc cancel
+```
+
+Enter files the issue, starts the agent, shows one toast ("Dispatched
+#123") and gets out of the way. Esc files nothing: one toast ("Dispatch
+cancelled") and the command goes back in the input, to edit or send
+again. There is nothing to watch:
 no box, panel or sidebar. When the agent is done, one more toast gives
 the pull request's link ("Dispatch #123 done: https://...") or what went
 wrong. `/dispatch status` lists this folder's recent dispatches when you
@@ -22,10 +31,11 @@ ask.
 3. Files `[Dispatch] <title>` on `hkfe/h7` with your own `gh`, labelled
    `dispatch` (without the label if you may not add labels). Its body
    opens with `<!-- h7-dispatch v2 -->` and the line "Automated Internal
-   Dispatch, filed from H7 by /dispatch". It is filed at once, without a
-   preview, so only send what may be public; the scrubbing above still
+   Dispatch, filed from H7 by /dispatch". It is filed once you press
+   Enter on the one-line ask (its title and repo; there is no preview of
+   the body), so only send what may be public; the scrubbing above still
    applies. To file your own text instead, send `/dispatch edit`, the
-   title, a blank line, then the body.
+   title, a blank line, then the body; it gets the same ask.
 4. Starts a Claude session of yours in the background, in a fresh git
    worktree `<h7-home>/dispatch/worktrees/<n>` on branch `dispatch/<n>`
    (`<n>` is the issue number). The agent reads the issue and the code,
@@ -48,7 +58,8 @@ ask.
    left out. The agent adds its own test results under `### Tests`.
 
 Each chat files one dispatch at a time ("A dispatch from this chat is
-still being filed"). The toasts go to the chat that sent it; a chat that
+still being filed"), from the command until the ask is answered and the
+issue filed. The toasts go to the chat that sent it; a chat that
 went dormant keeps its dispatch, and closing the chat lets it go.
 
 The agent runs in `bypassPermissions` mode: it edits files and runs
