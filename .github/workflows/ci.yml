@@ -5,11 +5,14 @@ name: CI
 # Tests use fake-claude and a fake Discord pipe; nothing here runs the real
 # `claude`.
 
+# Runs on every pull request, whatever its base, and on pushes to the long
+# lived branches. Release and back-merge branches are pushed with
+# GITHUB_TOKEN, which starts no pull_request runs, so the release workflows
+# start this one with `gh workflow run` (workflow_dispatch).
 on:
   push:
-    branches: [preview-iteration02]
+    branches: [staging, master, preview-iteration02]
   pull_request:
-    branches: [preview-iteration02]
   workflow_dispatch:
 
 permissions:
@@ -143,3 +146,19 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m unittest discover -s tools -v
+
+  # Lints the workflow files themselves (and their shell, with shellcheck).
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install actionlint
+        run: |
+          set -euo pipefail
+          url="https://raw.githubusercontent.com/rhysd/actionlint/v${ACTIONLINT_VERSION}/scripts/download-actionlint.bash"
+          bash <(curl -fsSL "$url") "$ACTIONLINT_VERSION"
+      - name: Run actionlint
+        run: ./actionlint -color
