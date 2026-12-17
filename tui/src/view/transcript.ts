@@ -21,7 +21,7 @@
 import type { Event } from "../protocol"
 import { markdownLines } from "./markdown"
 import { type Line, type Style, clip, fill, span, wrap, wrapHanging } from "./text"
-import { type Tool, dur, outcome, running, toolLine, toolRows, toolVerb } from "./tools"
+import { type Tool, dur, outcome, running, toolLine, toolRows } from "./tools"
 
 export type Item =
   | { kind: "user"; text: string }
@@ -315,31 +315,20 @@ export class Transcript {
     return cached.lines
   }
 
-  /** A folded batch: `● 3 tools  read 1 file · edited 2 files ……… 14 passed · 4.2s  ▸`. */
+  /** A folded batch: `● 3 tools · 2 Edit · 1 Bash ……… 14 passed · 4.2s  ▸`. */
   private batchLine(first: number, last: number, columns: number, open: boolean): Line {
     const tools: Tool[] = []
     for (let i = first; i <= last; i++) {
       const item = this.items[i]!
       if (item.kind === "tool") tools.push(item.tool)
     }
+    // By kind, the most first: `6 Task · 3 Read · 1 Bash`.
     const counts = new Map<string, number>()
     for (const tool of tools) {
-      const { verb } = toolVerb(tool.name, tool.input, this.cwd)
-      counts.set(verb, (counts.get(verb) ?? 0) + 1)
+      const kind = tool.name.startsWith("mcp__") ? tool.name.split("__").pop()! : tool.name
+      counts.set(kind, (counts.get(kind) ?? 0) + 1)
     }
-    const words: string[] = []
-    const say = (verb: string, one: string, many: (n: number) => string) => {
-      const n = counts.get(verb)
-      if (n) words.push(n === 1 ? one : many(n))
-      counts.delete(verb)
-    }
-    say("Read", "read 1 file", (n) => `read ${n} files`)
-    say("Search", "searched 1 pattern", (n) => `searched ${n}`)
-    say("Edit", "edited 1 file", (n) => `edited ${n} files`)
-    say("Write", "wrote 1 file", (n) => `wrote ${n} files`)
-    say("Run", "ran 1 command", (n) => `ran ${n} commands`)
-    const others = [...counts.values()].reduce((a, b) => a + b, 0)
-    if (others > 0) words.push(others === 1 ? "1 other" : `${others} others`)
+    const words = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([kind, n]) => `${n} ${kind}`)
     const lastTool = tools[tools.length - 1]!
     const right: Line = []
     if (lastTool.name === "Bash" || lastTool.name === "PowerShell") {
@@ -355,7 +344,7 @@ export class Transcript {
     return toolLine(
       [span("●", T2)],
       [span(`${tools.length} tools`, { fg: "t0b", bold: true })],
-      [span(" ", T1), span(words.join(" · "), T2)],
+      [span("· ", T4), span(words.join(" · "), T2)],
       right,
       columns,
       true,
