@@ -1,0 +1,77 @@
+name: Dispatch bot
+
+# Pull requests that /dispatch opened (from a `dispatch/<n>-<slug>` branch,
+# in this repo or a fork) get the `dispatch` label and a comment, as the
+# H7 Dispatch GitHub App: "Linked to /dispatch from #<n>".
+#
+# pull_request_target runs with this repo's secrets even for forks, so this
+# workflow never checks out or runs the pull request's code: it only calls
+# the GitHub API with the App's token. Every value from the pull request
+# reaches the shell through `env`, never inside the script.
+#
+# Setup (the App, its secrets): docs/dispatch.md. Without the secrets the
+# job does nothing.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited]
+
+permissions: {}
+
+concurrency:
+  group: dispatch-bot-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  link:
+    if: startsWith(github.event.pull_request.head.ref, 'dispatch/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HAS_APP: ${{ secrets.DISPATCH_APP_ID != '' && secrets.DISPATCH_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Without the App's secrets, nothing to do
+        if: env.HAS_APP != 'true'
+        run: echo "DISPATCH_APP_ID or DISPATCH_APP_PRIVATE_KEY is not set; see docs/dispatch.md"
+
+      - name: The App's token
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.DISPATCH_APP_ID }}
+          private-key: ${{ secrets.DISPATCH_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Label and link the pull request
+        if: env.HAS_APP == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          # dispatch/<n>-<slug>: the issue's number.
+          if [[ ! "$BRANCH" =~ ^dispatch/([0-9]+)(-|$) ]]; then
+            echo "no issue number in the branch name"; exit 0
+          fi
+          ISSUE="${BASH_REMATCH[1]}"
+          # Only an issue /dispatch filed: its body starts with the marker.
+          BODY="$(gh api "repos/$REPO/issues/$ISSUE" --jq '.body // ""' 2>/dev/null || true)"
+          if [[ "$BODY" != "<!-- h7-dispatch v1 -->"* ]]; then
+            echo "#$ISSUE is not an issue /dispatch filed"; exit 0
+          fi
+          gh api --method POST "repos/$REPO/issues/$PR/labels" -f "labels[]=dispatch" > /dev/null
+          MARK="<!-- h7-dispatch-bot -->"
+          # One comment, even when the pull request is edited or reopened.
+          SEEN="$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq ".[] | select(.performed_via_github_app != null) | select(.body | contains(\"$MARK\")) | .id" \
+            | wc -l)"
+          if [ "$SEEN" -eq 0 ]; then
+            gh api --method POST "repos/$REPO/issues/$PR/comments" \
+              -f "body=Linked to /dispatch from #$ISSUE
+          $MARK" > /dev/null
+          fi
