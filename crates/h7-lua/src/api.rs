@@ -1182,9 +1182,19 @@ fn run(
             .unwrap_or_default();
         if index == Some(1) {
             (access.allow)(&owner, &list);
-            let mut r = reg.borrow_mut();
-            for (request, waiting) in queue {
-                start_run(&mut r, &access, request, waiting);
+            // Only the programs the question named: one declared by a
+            // module that loaded after it went up was never asked about.
+            let (asked, unasked): (Vec<_>, Vec<_>) = queue
+                .into_iter()
+                .partition(|(request, _)| list.contains(&request.cmd));
+            {
+                let mut r = reg.borrow_mut();
+                for (request, waiting) in asked {
+                    start_run(&mut r, &access, request, waiting);
+                }
+            }
+            for (request, waiting) in unasked {
+                refuse_run(lua, &reg, waiting, &request.cmd)?;
             }
             return Ok(());
         }
