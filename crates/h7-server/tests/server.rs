@@ -23,7 +23,7 @@ async fn the_handshake_checks_the_protocol_and_bad_lines_get_errors() {
     let early = client.request(json!({"type":"sessions.list"})).await;
     assert_eq!(early.unwrap_err()["code"], "bad_request");
     let hello = client.hello().await;
-    assert_eq!(hello["protocol"], 3);
+    assert_eq!(hello["protocol"], 4);
     assert!(hello["server_version"].is_string());
 
     client.send_line("not json\n").await;
@@ -42,10 +42,11 @@ async fn the_handshake_checks_the_protocol_and_bad_lines_get_errors() {
     assert_eq!(mismatch["code"], "protocol_mismatch");
     assert!(other.next().await.is_none(), "the connection is closed");
 
-    // A window from before transcripts came in parts is told to update.
+    // A window from before every thread was told to every window is told
+    // to update.
     let mut old = support::Client::connect(&server.endpoint).await;
     let mismatch = old
-        .request(json!({"type":"hello","protocol":2,"client":"h7-tui","version":"0"}))
+        .request(json!({"type":"hello","protocol":3,"client":"h7-tui","version":"0"}))
         .await
         .unwrap_err();
     assert_eq!(mismatch["code"], "protocol_mismatch");

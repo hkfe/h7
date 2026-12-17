@@ -16,8 +16,8 @@ mod ui;
 pub use event::{Event, Level, Question, QuestionOption};
 pub use message::{
     AgentResult, Attachment, ChatsListResult, ClientMessage, CommandRunResult, CommandsListResult,
-    Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope, ServerMessage, SessionResult,
-    SessionsListResult, UiItem, UiKeyResult, UiLoadResult,
+    Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope, ServerMessage, SessionCloseResult,
+    SessionResult, SessionsListResult, UiItem, UiKeyResult, UiLoadResult,
 };
 pub use shapes::{Agent, AgentState, Background, Chat, Command, SessionInfo, Source, Todo};
 pub use ui::{
@@ -26,5 +26,7 @@ pub use ui::{
 };
 
 /// The protocol version both sides send in the handshake. 3: transcripts
-/// come in parts (`more`, `transcript`), `session.close`, `cut` asks.
-pub const PROTOCOL: u32 = 3;
+/// come in parts (`more`, `transcript`), `session.close`, `cut` asks. 4:
+/// `sessions_changed` to every client, `seq` in session replies,
+/// `session.close` with `if_unused`.
+pub const PROTOCOL: u32 = 4;

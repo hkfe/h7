@@ -11,7 +11,7 @@ use h7_lua::{Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
     AgentResult, Attachment, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
     CommandsListResult, Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope,
-    SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
+    SessionCloseResult, SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
 };
 use serde_json::json;
 
@@ -49,10 +49,18 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             .detach(&session_id, conn.id)
             .then(|| json!({}))
             .ok_or_else(|| no_session(&session_id)),
-        ClientMessage::SessionClose { session_id, .. } => hub
-            .close(&session_id)
-            .then(|| json!({}))
-            .ok_or_else(|| no_session(&session_id)),
+        ClientMessage::SessionClose {
+            session_id,
+            if_unused,
+            ..
+        } => match hub.close(&session_id, if_unused.then_some(conn.id)) {
+            Some(true) => Ok(json!(SessionCloseResult { closed: true })),
+            // Used: this window only lets it go.
+            Some(false) if hub.detach(&session_id, conn.id) => {
+                Ok(json!(SessionCloseResult { closed: false }))
+            }
+            _ => Err(no_session(&session_id)),
+        },
         ClientMessage::SessionSend {
             session_id,
             text,

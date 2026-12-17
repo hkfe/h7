@@ -5,10 +5,14 @@
 //! The hub's lock is held only for quick work: never across file I/O, and
 //! never while taking a session's lock. What the hub knows of a session's
 //! status is a [`Snapshot`] read outside the lock after each of its events.
+//!
+//! Every client hears of every session: when one is added, changes or is
+//! removed, `sessions_changed` goes to all of them, changes close together
+//! in one message (see [`COALESCE`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,6 +34,10 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Overrides [`IDLE_TIMEOUT`], in milliseconds; for tests.
 pub const IDLE_TIMEOUT_ENV: &str = "H7_IDLE_TIMEOUT_MS";
 
+/// How long changes to sessions gather before every client hears of them
+/// in one `sessions_changed`.
+pub const COALESCE: Duration = Duration::from_millis(50);
+
 pub struct Hub {
     pub core: Arc<Core>,
     pub plugins: Plugins,
@@ -40,14 +48,31 @@ pub struct Hub {
     /// and while a session ends, so its chat never has two `claude`s: a
     /// new session for it starts once the old `claude` has stopped.
     opening: Mutex<()>,
+    /// Wakes the thread that tells every client what changed.
+    news: News,
+}
+
+/// Wakes the news thread; wakes that come while it waits are one.
+#[derive(Clone)]
+struct News(SyncSender<()>);
+
+impl News {
+    fn wake(&self) {
+        match self.0.try_send(()) {
+            Ok(()) | Err(TrySendError::Full(())) | Err(TrySendError::Disconnected(())) => {}
+        }
+    }
 }
 
 #[derive(Default)]
 struct State {
     sessions: BTreeMap<String, Live>,
     next: u64,
-    /// Every connected client, attached or not, for news about chats.
+    /// Every connected client, attached or not, for news about chats and
+    /// sessions.
     conns: BTreeMap<u64, Conn>,
+    /// Sessions removed since every client last heard.
+    removed: Vec<String>,
 }
 
 struct Live {
@@ -82,6 +107,9 @@ struct Live {
     action: Option<String>,
     /// Open approvals whose input was cut to send: they cannot be edited.
     cut: BTreeSet<String>,
+    /// Its record changed since every client last heard.
+    announce: bool,
+    news: News,
 }
 
 /// What the record's title comes from, besides the transcript.
@@ -96,9 +124,12 @@ struct Naming {
 impl Hub {
     pub fn new(core: Core) -> Arc<Hub> {
         let core = Arc::new(core);
+        let (wake, woken) = sync_channel(1);
         Arc::new_cyclic(|hub| {
             let sweeper = hub.clone();
             thread::spawn(move || sweep(sweeper, idle_timeout()));
+            let teller = hub.clone();
+            thread::spawn(move || tell(teller, woken));
             let presence = crate::presence::start(&core);
             Hub {
                 plugins: Plugins::start(hub.clone(), Arc::clone(&core), Arc::clone(&presence)),
@@ -106,6 +137,7 @@ impl Hub {
                 core,
                 state: Mutex::default(),
                 opening: Mutex::default(),
+                news: News(wake),
             }
         })
     }
@@ -170,6 +202,8 @@ impl Hub {
             background,
             action: None,
             cut: BTreeSet::new(),
+            announce: false,
+            news: self.news.clone(),
         };
         state.sessions.insert(id.clone(), live);
         drop(state);
@@ -231,13 +265,27 @@ impl Hub {
         Some(id)
     }
 
-    /// Ends session `session_id` for good (see `session.close`). False if
-    /// there is no such session.
-    pub fn close(&self, session_id: &str) -> bool {
+    /// Ends session `session_id` for good (see `session.close`): `None`
+    /// if there is no such session. With `unused_by`, only if nobody but
+    /// that client used it (see [`unused`]): `Some(false)` if it was used,
+    /// and it is left as it is.
+    pub fn close(&self, session_id: &str, unused_by: Option<u64>) -> Option<bool> {
         let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(mut live) = self.state().sessions.remove(session_id) else {
-            return false;
-        };
+        // Its status now, read outside the hub's lock: a message may have
+        // just been sent.
+        let now = self.session(session_id)?.snapshot();
+        let mut state = self.state();
+        let live = state.sessions.get_mut(session_id)?;
+        if now.version >= live.snapshot.version {
+            live.snapshot = now;
+        }
+        if unused_by.is_some_and(|conn| !unused(live, conn)) {
+            return Some(false);
+        }
+        let mut live = state.sessions.remove(session_id)?;
+        state.removed.push(session_id.into());
+        drop(state);
+        self.news.wake();
         live.seq += 1;
         for conn in live.clients.values() {
             conn.send(ServerMessage::Event {
@@ -255,7 +303,7 @@ impl Hub {
         // it again.
         session.close();
         self.plugins.told(session_id, session, "closed");
-        true
+        Some(true)
     }
 
     /// Attaches `conn` and replies to request `id` with the session's
@@ -275,6 +323,7 @@ impl Hub {
             session_id: session_id.into(),
             session: update(session_id, live, Some(conn.id)),
             transcript: live.log.clone(),
+            seq: live.seq,
         });
         for ui in live.ui.values() {
             conn.send(ui_message(session_id, ui));
@@ -305,6 +354,42 @@ impl Hub {
     /// A client connected: it hears about chats from now on.
     pub fn connect(&self, conn: &Conn) {
         self.state().conns.insert(conn.id, conn.clone());
+    }
+
+    /// A client said hello: it gets every session there is, and hears of
+    /// each change from now on.
+    pub fn greet(&self, conn: &Conn) {
+        let mut state = self.state();
+        let sessions = (state.sessions.iter_mut())
+            .map(|(id, live)| update(id, live, None))
+            .collect();
+        // Under the lock, so news sent later comes after it.
+        conn.send(ServerMessage::SessionsChanged {
+            sessions,
+            removed: Vec::new(),
+            full: true,
+        });
+    }
+
+    /// Tells every client of the sessions changed or removed since it
+    /// last did.
+    fn tell(&self) {
+        let mut state = self.state();
+        let removed = std::mem::take(&mut state.removed);
+        let sessions: Vec<SessionInfo> = (state.sessions.values_mut())
+            .filter_map(|live| std::mem::take(&mut live.announce).then(|| live.sent.clone()))
+            .collect();
+        if sessions.is_empty() && removed.is_empty() {
+            return;
+        }
+        let message = ServerMessage::SessionsChanged {
+            sessions,
+            removed,
+            full: false,
+        };
+        for conn in state.conns.values() {
+            conn.send(message.clone());
+        }
     }
 
     /// A client went away: it is attached nowhere any more.
@@ -686,10 +771,14 @@ impl Hub {
             if state.sessions.get(&id).is_some_and(|l| idle(l, &snapshot))
                 && let Some(live) = state.sessions.remove(&id)
             {
+                state.removed.push(id.clone());
                 dropped.push((id, live));
             }
         }
         drop(state);
+        if !dropped.is_empty() {
+            self.news.wake();
+        }
         // Side by side, as each may take a moment to exit: the opening
         // lock is held about one grace period, however many there are.
         let closed: Vec<(String, Session)> = thread::scope(|scope| {
@@ -792,6 +881,33 @@ fn idle_timeout() -> Duration {
         .unwrap_or(IDLE_TIMEOUT)
 }
 
+/// Tells every client what changed in the sessions, at most once each
+/// [`COALESCE`], until the hub is gone.
+fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
+    // The hub holds the sender: once it is gone, this ends.
+    while woken.recv().is_ok() {
+        thread::sleep(COALESCE);
+        match hub.upgrade() {
+            Some(hub) => hub.tell(),
+            None => return,
+        }
+    }
+}
+
+/// True if nobody but client `conn` used the session: no chat yet,
+/// nothing in its transcript, not busy, waiting or in the background, and
+/// no other client on it.
+fn unused(live: &Live, conn: u64) -> bool {
+    live.clients.keys().all(|id| *id == conn)
+        && live.naming.chat_id.is_none()
+        && live.snapshot.status.session_id.is_none()
+        && live.log.is_empty()
+        && live.first_user.is_none()
+        && !live.snapshot.status.busy
+        && !live.snapshot.waiting
+        && live.background.is_none()
+}
+
 /// Drops idle sessions now and then, until the hub is gone.
 fn sweep(hub: Weak<Hub>, timeout: Duration) {
     let every = (timeout / 4).clamp(Duration::from_millis(10), Duration::from_secs(60));
@@ -846,6 +962,9 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         rev: live.sent.rev + 1,
         ..now
     };
+    // Every client hears of it, soon and with what else changes meanwhile.
+    live.announce = true;
+    live.news.wake();
     // It takes no seq of its own: the transcript's events stay numbered
     // one after another, and `rev` orders records.
     for (id, conn) in &live.clients {
