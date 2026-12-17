@@ -25,8 +25,10 @@ test("Enter sends the message and the reply streams in", async () => {
   expect(w.app.context).toEqual({ used: 8000, window: 200000 })
 })
 
-test("Shift+Enter makes a new line and Ctrl+C clears, then quits", async () => {
+test("Shift+Enter makes a new line and Ctrl+C clears, then quits on a second press", async () => {
   w = await world()
+  let now = 1_000_000
+  Object.assign(w.app, { now: () => now })
   type(w.app, "a")
   press(w.app, key("enter", { shift: true }))
   type(w.app, "b")
@@ -35,7 +37,67 @@ test("Shift+Enter makes a new line and Ctrl+C clears, then quits", async () => {
   expect(w.app.composer.isEmpty()).toBe(true)
   expect(w.app.quit).toBe(false)
   press(w.app, ctrl("c"))
+  expect(w.app.quit).toBe(false)
+  expect(w.app.toastText()).toBe("Press Ctrl+C again to quit")
+  now += 1000
+  press(w.app, ctrl("c"))
   expect(w.app.quit).toBe(true)
+})
+
+/** A selection the window would have, with what it copied. */
+function fakeSelection(text: string) {
+  const state = { text, copied: [] as string[] }
+  return {
+    state,
+    selection: {
+      text: () => state.text,
+      clear: () => void (state.text = ""),
+      copy: (t: string) => (state.copied.push(t), true),
+    },
+  }
+}
+
+// The owner: Ctrl+C with text selected quit H7 instead of copying it.
+test("Ctrl+C with text selected copies it, clears the selection and does not quit", async () => {
+  w = await world()
+  const fake = fakeSelection("cargo test --workspace")
+  w.app.selection = fake.selection
+  press(w.app, ctrl("c"))
+  expect(fake.state.copied).toEqual(["cargo test --workspace"])
+  expect(fake.state.text).toBe("")
+  expect(w.app.quit).toBe(false)
+  expect(w.app.toastText()).toBe("Copied to the clipboard")
+  // A second press, with nothing selected now, does not quit either: it only warns.
+  press(w.app, ctrl("c"))
+  expect(w.app.quit).toBe(false)
+  expect(fake.state.copied).toHaveLength(1)
+})
+
+test("a second Ctrl+C after more than 1.5 s warns again instead of quitting", async () => {
+  w = await world()
+  let now = 1_000_000
+  Object.assign(w.app, { now: () => now })
+  press(w.app, ctrl("c"))
+  now += 1600
+  press(w.app, ctrl("c"))
+  expect(w.app.quit).toBe(false)
+  // Another key in between starts over too.
+  now += 100
+  press(w.app, "left")
+  press(w.app, ctrl("c"))
+  expect(w.app.quit).toBe(false)
+  now += 100
+  press(w.app, ctrl("c"))
+  expect(w.app.quit).toBe(true)
+})
+
+test("while Claude works, the first Ctrl+C stops the turn and does not quit", async () => {
+  w = await world()
+  // As the server says while a turn runs.
+  w.app.session!.busy = true
+  press(w.app, ctrl("c"))
+  await waitFor(() => sent(w, "session.interrupt").length === 1, "the interrupt")
+  expect(w.app.quit).toBe(false)
 })
 
 test("composer keys make new lines and recall sent messages", async () => {

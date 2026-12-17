@@ -197,7 +197,7 @@ const SHORTCUTS: [string, string][] = [
   ["ctrl+o", "expand tools"],
   ["esc", "stop the turn"],
   ["pgup pgdn", "scroll"],
-  ["ctrl+c", "clear or quit"],
+  ["ctrl+c", "copy, stop or quit"],
   ["drag", "select and copy"],
   ["shift+drag", "terminal select"],
   ["ctrl+d", "quit"],

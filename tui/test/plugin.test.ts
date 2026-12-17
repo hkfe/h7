@@ -157,3 +157,16 @@ test("a status segment's spin span turns", async () => {
 })
 
 const shown = (w: World, columns = 60, rows = 16) => frameText(screen(w.app, columns, rows))
+
+test("Ctrl+C closes a script's screen, even with chat text selected, and does not quit", async () => {
+  w = await world(script)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  const copied: string[] = []
+  w.app.selection = { text: () => "selected", clear: () => {}, copy: (t) => (copied.push(t), true) }
+  press(w.app, ctrl("b"))
+  await waitFor(() => w!.app.screens.size > 0, "the screen")
+  press(w.app, ctrl("c"))
+  expect(w.app.screens.size).toBe(0)
+  expect(w.app.quit).toBe(false)
+  expect(copied).toEqual([])
+})
