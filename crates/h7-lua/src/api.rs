@@ -776,7 +776,7 @@ fn complete(
             .get::<Option<String>>("model")?
             .unwrap_or_else(|| "haiku".into()),
         // Lossy: a plugin that cut its text mid-character still gets an answer.
-        prompt: spec.get::<mlua::String>("prompt")?.to_string_lossy(),
+        prompt: spec.get::<mlua::LuaString>("prompt")?.to_string_lossy(),
         max_tokens: spec.get::<Option<u32>>("max_tokens")?.unwrap_or(200),
     };
     let (script, session) = {
