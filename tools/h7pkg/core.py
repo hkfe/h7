@@ -156,7 +156,8 @@ def read_lock(home: Path) -> dict:
 def write_lock(home: Path, lock: dict) -> None:
     path = lock_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(".json.tmp")
+    # Each writer its own temp file: h7-server may be saving it too.
+    temp = path.with_suffix(f".json.{os.getpid()}.tmp")
     temp.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
     os.replace(temp, path)
 

@@ -13,6 +13,7 @@ use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 
 use crate::seed;
 
@@ -43,8 +44,13 @@ impl Output {
 /// registry unless told otherwise (`build.rs`; `master` without one).
 pub const REGISTRY_REF: &str = env!("H7_REGISTRY_REF");
 
-/// Runs `/plugin <args>` for the H7 home `home`.
+/// Held while a `/plugin` command runs: each reads the whole lockfile
+/// first and writes it back last, so two at once would lose one's change.
+static RUNNING: Mutex<()> = Mutex::new(());
+
+/// Runs `/plugin <args>` for the H7 home `home`, after any other running.
 pub fn run(home: &Path, args: &str) -> Output {
+    let _one_at_a_time = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
     let words: Vec<String> = args.split_whitespace().map(String::from).collect();
     if words.first().map(String::as_str) == Some("reset-defaults") {
         return reset_defaults(home, &words[1..]);
