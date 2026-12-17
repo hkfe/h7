@@ -1,0 +1,7 @@
+name = "discord"
+version = "0.1.0"
+description = "Discord Rich Presence: what you do in H7 on your Discord profile"
+author = "h7"
+requires = []
+min_h7 = "0.2.0"
+permissions = ["presence"]
