@@ -90,11 +90,22 @@ impl Hub {
     /// Takes in a session and starts passing its events on. Its id.
     pub fn add(self: &Arc<Self>, session: Session) -> String {
         let events = session.listen();
-        let log: Vec<Event> = session
+        let mut log: Vec<Event> = session
             .history()
             .iter()
             .filter_map(events::convert)
             .collect();
+        // The subagents and todos a stored chat had, as live ones are kept.
+        log.extend(session.agents().iter().map(|agent| Event::Agent {
+            agent: events::agent(agent),
+        }));
+        let todos = session.todos();
+        if !todos.is_empty() {
+            log.push(Event::Todos {
+                todos: events::todos(&todos),
+            });
+        }
+        let reopened = !log.is_empty();
         let status = session.status();
         let naming = self.naming(status.session_id.clone());
         let status = Status {
@@ -119,6 +130,20 @@ impl Hub {
         state.sessions.insert(id.clone(), live);
         drop(state);
         self.refresh(&id);
+        if reopened {
+            // Scripts draw what a reopened chat has (its context, todos and
+            // agents) without waiting for its next turn.
+            let session = self.session(&id);
+            if let Some(session) = session {
+                let status = session.status();
+                let event = Event::Status {
+                    model: status.model,
+                    mode: status.mode,
+                    busy: status.busy,
+                };
+                self.plugins.event(&id, session, event);
+            }
+        }
         let (hub, session_id) = (Arc::clone(self), id.clone());
         thread::spawn(move || hub.forward(&session_id, events, status));
         id

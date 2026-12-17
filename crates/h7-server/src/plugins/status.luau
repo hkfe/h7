@@ -106,6 +106,9 @@ local function show(ctx)
     local part = meter(percent, 6)
     table.insert(part, s(" " .. percent .. "%", "t2"))
     table.insert(parts, part)
+  elseif (status.context_tokens or 0) > 0 then
+    -- a reopened chat: its files say how much, not of how much
+    table.insert(parts, { s(string.format("%dk context", math.floor(status.context_tokens / 1000 + 0.5)), "t2") })
   end
   if (status.cost_usd or 0) > 0 then
     table.insert(parts, { s(string.format("$%.2f", status.cost_usd), "t2") })
