@@ -106,6 +106,41 @@ export function topLine(app: App, columns: number, now: number): Line {
   return clip([...left, span(" ".repeat(gap)), ...right], columns)
 }
 
+/** What joins the parts of a segment, and segments. */
+const PART_GAP = " · "
+const SEGMENT_GAP = "   │   "
+
+/**
+ * The segments joined by a bar, in `room` columns. When they do not fit,
+ * parts go one at a time, the first ones first (a part is what lies
+ * between ` · ` or the bar): the model before the agents waiting on you.
+ * The last part left is cut with `…` rather than lost.
+ */
+export function fitParts(segments: Line[], room: number): Line {
+  // Parts, each with the gap before it.
+  const parts: { gap?: Span; part: Line }[] = []
+  segments.forEach((segment, i) => {
+    let part: Line = []
+    let gap: Span | undefined = i > 0 ? span(SEGMENT_GAP, T4) : undefined
+    for (const s of segment) {
+      if (s.text === PART_GAP || s.text === SEGMENT_GAP) {
+        if (part.length > 0) parts.push({ gap, part })
+        part = []
+        gap = s
+      } else part.push(s)
+    }
+    if (part.length > 0) parts.push({ gap, part })
+  })
+  const join = (from: number): Line => parts.slice(from).flatMap(({ gap, part }, i) => [...(i > 0 && gap ? [gap] : []), ...part])
+  for (let from = 0; from < parts.length; from++) {
+    const line = join(from)
+    if (width(plain(line)) <= room) return line
+  }
+  if (parts.length === 0 || room < 2) return []
+  // One part, still too wide: its start, and `…`.
+  return [...clip(parts[parts.length - 1]!.part, room - 1), span("…", T3)]
+}
+
 /** Names for the permission modes. */
 export function modeName(mode: string | undefined): string {
   const names: Record<string, string> = {
@@ -125,12 +160,7 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
   const left: Line = toast ? [span("  "), span(toast, T1)] : [span("  "), ...(own ?? [span(modeName(app.session?.mode), ACCB)])]
   const segments = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s.spans)
   const room = Math.max(0, columns - width(plain(left)) - 4)
-  let right: Line = []
-  // Segments that do not fit go, the first ones first.
-  for (let from = 0; from <= segments.length; from++) {
-    right = segments.slice(from).flatMap((s, i) => [...(i > 0 ? [span("   │   ", T4)] : []), ...s])
-    if (width(plain(right)) <= room) break
-  }
+  const right = fitParts(segments, room)
   if (right.length === 0) return clip(left, columns)
   const gap = Math.max(1, columns - 2 - width(plain(left)) - width(plain(right)))
   return clip([...left, span(" ".repeat(gap)), ...right], columns)

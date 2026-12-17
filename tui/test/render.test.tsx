@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Questions } from "../src/state/questions"
-import { gitBranch, shortModel } from "../src/ui/chrome"
+import { fitParts, gitBranch, shortModel } from "../src/ui/chrome"
 import { wordmark } from "../src/ui/home"
 import { spinnerFrame } from "../src/ui/spinner"
 import { selectionColors } from "../src/ui/theme"
@@ -97,6 +97,11 @@ test("script segments go on the right of the status line, in order of their keys
   const narrow = shown(w, 50, 20)[19]!
   expect(narrow).toEndWith("opus 5.5 · $0.04   │   3 agents")
   expect(narrow).not.toContain("git")
+  // Narrower: a segment loses its first parts, not all of it.
+  const narrower = shown(w, 40, 20)[19]!
+  expect(narrower).toMatch(/^  default +\$0\.04   │   3 agents$/)
+  // The last part left is cut, not lost.
+  expect(fitParts([[span("12 running · 3 waiting")]], 8)).toEqual([span("12 runn"), span("…", { fg: "t3" })])
   // The scripts' own styles; the mode bold in the accent.
   const spans = frame(screen(w.app, 80, 20))[19]!
   expect(spans.find((s) => s.text === "default")?.style).toEqual({ fg: "accent", bold: true })
