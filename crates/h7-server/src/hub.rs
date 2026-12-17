@@ -678,6 +678,11 @@ impl Hub {
         if !state.sessions.contains_key(&session_id) {
             return Err(not_found());
         }
+        if !state.conns.contains_key(&conn.id) {
+            // The window was disconnected while this request ran (it was
+            // dropped for not reading): nothing would ever take it off.
+            return Err((ErrorCode::NotFound, "the window is gone".into()));
+        }
         let before = state.attached.insert(conn.id, session_id.clone());
         let again = before.as_deref() == Some(session_id.as_str());
         let left = match before {
