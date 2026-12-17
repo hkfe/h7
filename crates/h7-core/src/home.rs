@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -40,16 +41,32 @@ impl Config {
 }
 
 /// A value of `config.toml` by its dotted key (`thinking.summary`), read
-/// now so edits apply without a restart. `None` when missing or unreadable.
+/// now so edits apply without a restart. `None` when missing or the file
+/// is. While the file does not parse (an edit half done), the values of
+/// the last time it did: a typo must not switch settings back to their
+/// defaults.
 pub fn setting(home: &Path, key: &str) -> Option<toml::Value> {
-    let text = fs::read_to_string(home.join("config.toml")).ok()?;
-    let table: toml::Table = toml::from_str(&text).ok()?;
+    let table = config_table(home)?;
     let mut parts = key.split('.');
     let mut value = table.get(parts.next()?)?;
     for part in parts {
         value = value.get(part)?;
     }
     Some(value.clone())
+}
+
+/// `config.toml` as a table: the last one that parsed while it does not.
+fn config_table(home: &Path) -> Option<toml::Table> {
+    static LAST: Mutex<BTreeMap<PathBuf, toml::Table>> = Mutex::new(BTreeMap::new());
+    let text = fs::read_to_string(home.join("config.toml")).ok()?;
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    match toml::from_str::<toml::Table>(&text) {
+        Ok(table) => {
+            last.insert(home.to_path_buf(), table.clone());
+            Some(table)
+        }
+        Err(_) => last.get(home).cloned(),
+    }
 }
 
 /// Whether config.toml's `[plugins.allowed]` lets `plugin` have `permission`.
@@ -326,6 +343,33 @@ pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_config_that_does_not_parse_keeps_the_last_values_that_did() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        fs::write(
+            &config,
+            "[discord]\nclient_id = \"123\"\nshow_title = true\n",
+        )
+        .unwrap();
+        let id = || setting(home.path(), "discord.client_id");
+        assert_eq!(id(), Some(toml::Value::String("123".into())));
+        // Half an edit: the old values stand.
+        fs::write(&config, "[discord\nclient_id = \"456\"\n").unwrap();
+        assert_eq!(id(), Some(toml::Value::String("123".into())));
+        assert_eq!(
+            setting(home.path(), "discord.show_title"),
+            Some(toml::Value::Boolean(true))
+        );
+        // Fixed: the new ones.
+        fs::write(&config, "[discord]\nclient_id = \"456\"\n").unwrap();
+        assert_eq!(id(), Some(toml::Value::String("456".into())));
+        assert_eq!(setting(home.path(), "discord.show_title"), None);
+        // Gone: nothing.
+        fs::remove_file(&config).unwrap();
+        assert_eq!(id(), None);
+    }
 
     #[test]
     fn folder_allowances_are_kept_per_folder_and_old_files_still_read() {
