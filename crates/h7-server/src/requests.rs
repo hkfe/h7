@@ -352,6 +352,7 @@ fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args:
                 Ui {
                     ui_id: next_ui_id(),
                     piece: UiPiece::Notice { text, level },
+                    script: String::new(),
                 }
             })
             .collect();

@@ -62,6 +62,9 @@ use serde::Serialize;
 pub struct Ui {
     pub ui_id: String,
     pub piece: UiPiece,
+    /// The script that showed it (its file, e.g. `status.luau` or
+    /// `agents/init.luau`); empty for H7's own.
+    pub script: String,
 }
 
 /// A `/` command a script added.
@@ -132,6 +135,8 @@ struct Pick {
 struct Registry {
     /// The script being loaded.
     loading: String,
+    /// The script whose callback runs.
+    running: String,
     commands: Vec<(ScriptCommand, Function)>,
     handlers: Vec<(String, String, Function)>,
     picks: BTreeMap<String, Pick>,
@@ -271,9 +276,15 @@ fn clean(error: &mlua::Error) -> String {
 impl Registry {
     fn show(&mut self, piece: UiPiece) -> String {
         let ui_id = next_ui_id();
+        let script = if self.running.is_empty() {
+            self.loading.clone()
+        } else {
+            self.running.clone()
+        };
         self.output.push(Ui {
             ui_id: ui_id.clone(),
             piece,
+            script,
         });
         ui_id
     }
@@ -333,7 +344,21 @@ impl Scripts {
     }
 
     fn reload(&mut self) {
-        let output = std::mem::take(&mut self.registry.borrow_mut().output);
+        let (mut output, views) = {
+            let mut old = self.registry.borrow_mut();
+            (
+                std::mem::take(&mut old.output),
+                std::mem::take(&mut old.views),
+            )
+        };
+        // Open screens and popups belonged to the old scripts: they close.
+        for (key, view) in views {
+            output.push(Ui {
+                ui_id: next_ui_id(),
+                piece: UiPiece::Close { key },
+                script: view.script,
+            });
+        }
         self.lua = Lua::new();
         self.registry = Rc::new(RefCell::new(Registry {
             output,
@@ -442,19 +467,41 @@ impl Scripts {
     }
 
     /// The theme and the motion scripts set and the keys they bound, for
-    /// clients to keep.
+    /// clients to keep. Without a theme or motion script, empty ones: the
+    /// client's own, so one a removed script set does not stay.
     pub fn lasting(&self) -> Vec<Ui> {
         let registry = self.registry.borrow();
         let bindings = registry.keys.iter().map(|(b, ..)| b.clone()).collect();
-        registry
-            .theme
-            .iter()
-            .chain(&registry.motion)
-            .cloned()
-            .chain([UiPiece::Keys { bindings }])
+        let theme = registry.theme.clone().unwrap_or(UiPiece::Theme {
+            name: String::new(),
+            colors: BTreeMap::new(),
+        });
+        let motion = registry.motion.clone().unwrap_or(UiPiece::Motion {
+            tokens: BTreeMap::new(),
+            easings: BTreeMap::new(),
+            presets: BTreeMap::new(),
+            reduced: false,
+            fps: None,
+        });
+        [theme, motion, UiPiece::Keys { bindings }]
+            .into_iter()
             .map(|piece| Ui {
                 ui_id: next_ui_id(),
                 piece,
+                script: String::new(),
+            })
+            .collect()
+    }
+
+    /// The files of the scripts loaded now, as [`Ui::script`] names them.
+    pub fn loaded(&self) -> BTreeSet<String> {
+        let registry = self.registry.borrow();
+        registry
+            .modules
+            .keys()
+            .filter_map(|name| match registry.sources.get(name) {
+                Some(Source::Code(file, _)) => Some(file.clone()),
+                _ => None,
             })
             .collect()
     }
@@ -572,7 +619,9 @@ impl Scripts {
         size: Option<Size>,
         f: impl FnOnce(mlua::Table) -> mlua::Result<()>,
     ) {
+        let outer = std::mem::replace(&mut self.registry.borrow_mut().running, script.into());
         let result = api::context(&self.lua, &self.registry, script, session, size).and_then(f);
+        self.registry.borrow_mut().running = outer;
         if let Err(e) = result {
             self.error(script, &e);
         }
