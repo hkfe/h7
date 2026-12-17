@@ -4,7 +4,7 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -63,9 +63,12 @@ pub fn complete(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     hide_console(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("could not start {}: {e}", program.display()))?;
+    let mut child = Reaped(
+        command
+            .spawn()
+            .map_err(|e| format!("could not start {}: {e}", program.display()))?,
+    );
+    let child = &mut child.0;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(completion.prompt.as_bytes());
     }
@@ -80,11 +83,8 @@ pub fn complete(
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("no answer in {}s", timeout.as_secs()));
-            }
+            // Stopped and reaped as `Reaped` drops.
+            _ => return Err(format!("no answer in {}s", timeout.as_secs())),
         }
     }
     let out = reader.join().unwrap_or_default();
@@ -106,6 +106,19 @@ pub fn complete(
     }
     let most = (completion.max_tokens as usize).saturating_mul(4).max(1);
     Ok(text.chars().take(most).collect())
+}
+
+/// A child that is stopped and reaped however the call ends: an answer,
+/// a time-out, an error or a panic.
+struct Reaped(Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        if let Ok(None) = self.0.try_wait() {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
 }
 
 #[cfg(test)]
