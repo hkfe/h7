@@ -27,6 +27,7 @@ mod seed;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use h7_core::Core;
 use h7_protocol::transport;
@@ -131,10 +132,12 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     let reopening = Arc::clone(&hub);
     let _ = tokio::task::spawn_blocking(move || reopening.reopen(held.threads)).await;
     let stop = Arc::new(Notify::new());
+    let mut failing = Failing::default();
     loop {
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok(stream) => {
+                    failing.succeeded();
                     tokio::spawn(conn::serve(
                         stream,
                         Arc::clone(&hub),
@@ -142,7 +145,18 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
                         Arc::clone(&key),
                     ));
                 }
-                Err(e) => log::write(format!("accept failed: {e}")),
+                Err(e) => {
+                    // One that keeps failing (too many open files) would
+                    // spin and fill the log: wait, and log it now and then.
+                    let (wait, line) = failing.failed(&e.to_string(), Instant::now());
+                    if let Some(line) = line {
+                        log::write(line);
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        _ = stop.notified() => break,
+                    }
+                }
             },
             _ = stop.notified() => break,
         }
@@ -152,6 +166,50 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
     bound.cleanup();
     ExitCode::SUCCESS
+}
+
+/// Accept errors in a row: each waits longer (up to [`Failing::MAX`]), and
+/// the same error is logged at most once a [`Failing::LOG_EVERY`].
+#[derive(Default)]
+struct Failing {
+    /// The next wait; none after a success.
+    wait: Option<Duration>,
+    /// The error last logged, and when.
+    logged: Option<(String, Instant)>,
+    /// How often it came since.
+    repeats: u64,
+}
+
+impl Failing {
+    const FIRST: Duration = Duration::from_millis(50);
+    const MAX: Duration = Duration::from_secs(1);
+    const LOG_EVERY: Duration = Duration::from_secs(60);
+
+    /// An accept failed with `error`: how long to wait, and a line to log.
+    fn failed(&mut self, error: &str, now: Instant) -> (Duration, Option<String>) {
+        let wait = self.wait.unwrap_or(Self::FIRST);
+        self.wait = Some((wait * 2).min(Self::MAX));
+        let line = match &self.logged {
+            Some((last, at)) if last == error && now.duration_since(*at) < Self::LOG_EVERY => {
+                self.repeats += 1;
+                None
+            }
+            _ => {
+                let again = match self.repeats {
+                    0 => String::new(),
+                    n => format!(" (the last error came {n} more times)"),
+                };
+                self.logged = Some((error.to_string(), now));
+                self.repeats = 0;
+                Some(format!("accept failed: {error}{again}"))
+            }
+        };
+        (wait, line)
+    }
+
+    fn succeeded(&mut self) {
+        self.wait = None;
+    }
 }
 
 /// `h7-server seed [--reset] [--force] [name...]`: installs the default
@@ -221,4 +279,36 @@ fn private_home(home: &Path) {
     }
     #[cfg(not(unix))]
     let _ = home;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // An accept that kept failing was retried at once, forever, with a log
+    // line each time.
+    #[test]
+    fn accept_errors_wait_longer_and_are_logged_now_and_then() {
+        let mut failing = Failing::default();
+        let start = Instant::now();
+        let mut waits = Vec::new();
+        let mut lines = Vec::new();
+        for n in 0..7 {
+            let (wait, line) =
+                failing.failed("too many open files", start + Duration::from_secs(n));
+            waits.push(wait.as_millis());
+            lines.extend(line);
+        }
+        assert_eq!(waits, [50, 100, 200, 400, 800, 1000, 1000]);
+        assert_eq!(lines, ["accept failed: too many open files"]);
+        let (_, line) = failing.failed("too many open files", start + Duration::from_secs(70));
+        assert_eq!(
+            line.as_deref(),
+            Some("accept failed: too many open files (the last error came 6 more times)")
+        );
+        let (_, line) = failing.failed("another", start + Duration::from_secs(71));
+        assert_eq!(line.as_deref(), Some("accept failed: another"));
+        failing.succeeded();
+        assert_eq!(failing.failed("again", start).0, Failing::FIRST);
+    }
 }

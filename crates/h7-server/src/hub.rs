@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
@@ -67,6 +68,8 @@ pub struct Hub {
     /// This server's epoch (see [`kept`]): its new threads' ids are
     /// `s{epoch}-{n}`.
     epoch: u64,
+    /// A client asked the server to stop: no other request is served.
+    stopping: AtomicBool,
 }
 
 /// What the hub keeps of its threads (see [`kept`]).
@@ -240,6 +243,7 @@ impl Hub {
                 news: News(wake),
                 memory: Mutex::new(memory),
                 epoch: held.epoch,
+                stopping: AtomicBool::new(false),
             }
         })
     }
@@ -852,12 +856,21 @@ impl Hub {
         }
     }
 
-    /// The server stops because a client asked: every client hears it.
+    /// The server stops because a client asked: every client hears it,
+    /// and no other request is served (see [`Hub::is_stopping`]).
     pub fn stopping(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
         let state = self.state();
         for conn in state.conns.values() {
             conn.send(ServerMessage::ServerStopping {});
         }
+    }
+
+    /// The server is stopping: a request now would meet threads being
+    /// closed and look as if its thread was gone, so its connection ends
+    /// instead (the window waits for a server, as after `h7 stop`).
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
     }
 
     /// A client went away: it is on no thread any more.
