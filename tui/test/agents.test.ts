@@ -3,7 +3,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { frame, frameText, screen } from "../src/ui/screen"
-import { GUARD_MS } from "../src/state/app"
+import { GUARD_MS, TOAST_MS } from "../src/state/app"
 import { type World, press, type, waitFor, world } from "./helpers"
 
 let w: World | undefined
@@ -129,6 +129,16 @@ test("compose puts a plugin's text in the input to edit and send", async () => {
   w = await world()
   w.server.ui({ kind: "action", name: "compose", arg: "/dispatch edit\nTitle\n\nBody" })
   await waitFor(() => w!.app.composer.text() === "/dispatch edit\nTitle\n\nBody", "the text in the input")
+})
+
+test("toast shows a plugin's text for a moment, outside the transcript", async () => {
+  w = await world()
+  const items = w.app.transcript.items.length
+  w.server.ui({ kind: "action", name: "toast", arg: "Dispatched #12" })
+  await waitFor(() => w!.app.toastText() === "Dispatched #12", "the toast")
+  expect(w.app.transcript.items.length).toBe(items)
+  w.advance(TOAST_MS + 1)
+  expect(w.app.toastText()).toBeUndefined()
 })
 
 // G1: the guard ran while the subagent's view hid the card.

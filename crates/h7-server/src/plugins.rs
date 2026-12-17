@@ -211,9 +211,9 @@ fn agents_access(core: &Arc<Core>, hub: &Weak<Hub>, cwd: &Path) -> AgentsAccess 
     };
     let start = {
         let (hub, cwd) = (hub.clone(), cwd.to_path_buf());
-        move |plugin: &str, start: AgentStart, session: Option<&Session>| {
+        move |plugin: &str, start: AgentStart, origin: Option<&Session>| {
             let hub = hub.upgrade().ok_or("H7 is stopping")?;
-            let base = session
+            let base = origin
                 .map(|s| s.status().cwd)
                 .unwrap_or_else(|| cwd.clone());
             let folder = base.join(&start.cwd);
@@ -235,7 +235,12 @@ fn agents_access(core: &Arc<Core>, hub: &Weak<Hub>, cwd: &Path) -> AgentsAccess 
                 started_at: now_ms(),
                 ..Default::default()
             };
-            let id = hub.add_background(session.clone(), background);
+            // The chat that started it hears when it is done.
+            let origin = crate::hub::Origin {
+                cwd: cwd.clone(),
+                session_id: origin.and_then(|s| hub.id_of(s)),
+            };
+            let id = hub.add_background(session.clone(), background, origin);
             log::write(format!(
                 "session {id}: started in the background by {plugin}"
             ));
@@ -293,6 +298,13 @@ enum Job {
         session_id: String,
         session: Session,
         /// A protocol event, or one only scripts see (`opened`).
+        event: serde_json::Value,
+    },
+    /// Something only scripts see, for a folder's scripts and maybe one of
+    /// its sessions (`background_ended`).
+    About {
+        cwd: PathBuf,
+        session: Option<(String, Session)>,
         event: serde_json::Value,
     },
     Reply {
@@ -423,6 +435,22 @@ impl Plugins {
         });
     }
 
+    /// Tells a folder's scripts something only they see, as about
+    /// `session` if there is one: `background_ended` (see
+    /// [`Hub::background_ended`]).
+    pub fn about(
+        &self,
+        cwd: PathBuf,
+        session: Option<(String, Session)>,
+        event: serde_json::Value,
+    ) {
+        let _ = (self.jobs).send(Job::About {
+            cwd,
+            session,
+            event,
+        });
+    }
+
     /// The folder's theme and keys.
     pub fn load(&self, cwd: PathBuf) -> Vec<Ui> {
         let (reply, answer) = mpsc::channel();
@@ -539,6 +567,22 @@ impl Host {
                 let ui = scripts.take_output();
                 if !ui.is_empty() {
                     let shown = self.shown(&cwd, Some(session_id), ui);
+                    if let Some(hub) = self.hub.upgrade() {
+                        hub.deliver(None, shown);
+                    }
+                }
+            }
+            Job::About {
+                cwd,
+                session,
+                event,
+            } => {
+                let (session_id, session) = session.unzip();
+                let scripts = self.scripts(&cwd);
+                scripts.dispatch(&event, session.as_ref());
+                let ui = scripts.take_output();
+                if !ui.is_empty() {
+                    let shown = self.shown(&cwd, session_id, ui);
                     if let Some(hub) = self.hub.upgrade() {
                         hub.deliver(None, shown);
                     }

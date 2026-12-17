@@ -154,8 +154,9 @@ end)
   input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick
   (an option is a string or `{label, description, current}`);
   `ctx.action(name, arg?)` runs `resume`, `help`, `quit`, `clear_screen`,
-  `open_agent`, `open_session` (a session id) or `compose` (puts `arg` in
-  the input for the user to edit and send).
+  `open_agent`, `open_session` (a session id), `compose` (puts `arg` in
+  the input for the user to edit and send) or `toast` (shows `arg` for a
+  moment, outside the transcript).
 - `h7.about()` is `{version, ref, os, arch, home}`: H7's version, the
   branch it was built from, the system, and the H7 home.
 - `h7.theme(name, colors)` sets the palette; `h7.key(key, description,
@@ -206,7 +207,11 @@ end)
   starts a Claude session in the background in `cwd` (from the chat's
   folder) with `prompt` as its first message; `result` is `{session_id}`
   or `{error}`. It runs with no window attached and the agents dashboard
-  lists it under `name`. `mode` is `default`, `acceptEdits`, `plan` or,
+  lists it under `name`. When its turn ends (or its `claude` does), the
+  plugins of the folder that started it hear `background_ended`, as about
+  the chat that started it: `{session_id, name, by, started_at, tools,
+  reason}`, with `cost_usd`, `duration_ms` and `usage` for `reason =
+  "turn_ended"` and `text` for `"ended"`. `mode` is `default`, `acceptEdits`, `plan` or,
   with the `bypass` permission, `bypassPermissions`. Only a plugin with
   `--! permissions: agents` may, once the user allows it (`agents` under
   `[plugins.allowed]`).

@@ -14,7 +14,7 @@
 //! the next server holds them again.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
@@ -122,6 +122,9 @@ struct Live {
     aliases: Vec<String>,
     /// A plugin started it in the background, and what it does now.
     background: Option<Background>,
+    /// For a background session: where it was started from, told when its
+    /// turn ends (see [`Hub::background_ended`]).
+    origin: Option<Origin>,
     /// What the turn does now, from its latest tool call.
     action: Option<String>,
     /// Open approvals whose input was cut to send: they cannot be edited.
@@ -132,6 +135,14 @@ struct Live {
     /// until its chat was read again (see [`Hub::reload`]).
     unloaded: bool,
     news: News,
+}
+
+/// Where a plugin started a background session: the folder whose scripts
+/// started it and the session they ran for, if any.
+#[derive(Debug, Clone)]
+pub struct Origin {
+    pub cwd: PathBuf,
+    pub session_id: Option<String>,
 }
 
 /// What the record's title comes from, besides the transcript.
@@ -178,9 +189,53 @@ impl Hub {
     }
 
     /// Takes in a session a plugin started in the background: the agents
-    /// dashboard lists it. Its id.
-    pub fn add_background(self: &Arc<Self>, session: Session, background: Background) -> String {
-        self.add_with(session, Some(background), None)
+    /// dashboard lists it, and the scripts of `origin` hear when its turn
+    /// ends. Its id.
+    pub fn add_background(
+        self: &Arc<Self>,
+        session: Session,
+        background: Background,
+        origin: Origin,
+    ) -> String {
+        let id = self.add_with(session, Some(background), None);
+        if let Some(live) = self.state().sessions.get_mut(&id) {
+            live.origin = Some(origin);
+        }
+        id
+    }
+
+    /// A background session's turn ended, or its `claude` did: the
+    /// scripts of the folder that started it hear `background_ended`
+    /// (`{session_id, name, by, started_at, tools, reason, ...}`, `reason`
+    /// `turn_ended` with `cost_usd`, `duration_ms` and `usage`, or `ended`
+    /// with `text`), as about the session they started it from if it is
+    /// still held.
+    fn background_ended(&self, session_id: &str, ends: Vec<serde_json::Value>) {
+        let found = {
+            let state = self.state();
+            (state.sessions.get(session_id))
+                .and_then(|live| Some((live.origin.clone()?, live.background.clone()?)))
+        };
+        let Some((origin, background)) = found else {
+            return;
+        };
+        let from =
+            (origin.session_id).and_then(|id| self.session(&id).map(|session| (id, session)));
+        for end in ends {
+            let mut event = serde_json::json!({
+                "kind": "background_ended",
+                "cwd": origin.cwd.to_string_lossy(),
+                "session_id": session_id,
+                "name": background.name,
+                "by": background.by,
+                "started_at": background.started_at,
+                "tools": background.tools,
+            });
+            if let (Some(event), serde_json::Value::Object(end)) = (event.as_object_mut(), end) {
+                event.extend(end);
+            }
+            (self.plugins).about(origin.cwd.clone(), from.clone(), event);
+        }
     }
 
     /// Takes in a session; `title` is its first message, for one whose
@@ -222,6 +277,7 @@ impl Hub {
             naming,
             aliases: Vec::new(),
             background,
+            origin: None,
             action: None,
             cut: BTreeSet::new(),
             announce: false,
@@ -1055,10 +1111,33 @@ impl Hub {
             if out.iter().any(|e| !streams(e)) {
                 self.refresh(session_id);
             }
+            let ends: Vec<serde_json::Value> = (out.iter())
+                .filter_map(|event| match event {
+                    Event::TurnEnded {
+                        usage,
+                        cost_usd,
+                        duration_ms,
+                        ..
+                    } => Some(serde_json::json!({
+                        "reason": "turn_ended",
+                        "cost_usd": cost_usd,
+                        "duration_ms": duration_ms,
+                        "usage": usage,
+                    })),
+                    Event::Ended { reason } => Some(serde_json::json!({
+                        "reason": "ended",
+                        "text": reason,
+                    })),
+                    _ => None,
+                })
+                .collect();
             if let Some(session) = session {
                 for event in out {
                     self.plugins.event(session_id, session.clone(), event);
                 }
+            }
+            if !ends.is_empty() {
+                self.background_ended(session_id, ends);
             }
         }
     }
