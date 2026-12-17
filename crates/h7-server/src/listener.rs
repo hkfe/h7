@@ -15,17 +15,28 @@ mod windows {
     use super::*;
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
+    use self::security::Descriptor;
+
     pub struct Listener {
         name: String,
         next: NamedPipeServer,
+        /// Who may open the pipe: this user and SYSTEM, nobody else.
+        descriptor: Descriptor,
     }
 
     impl Listener {
         /// Creates the pipe. `None` if another server has it.
         pub fn bind(endpoint: &Path) -> io::Result<Option<Listener>> {
             let name = endpoint.to_string_lossy().into_owned();
-            match ServerOptions::new().first_pipe_instance(true).create(&name) {
-                Ok(next) => Ok(Some(Listener { name, next })),
+            let descriptor = Descriptor::owner_only()?;
+            let mut options = ServerOptions::new();
+            options.first_pipe_instance(true);
+            match create(&options, &name, &descriptor) {
+                Ok(next) => Ok(Some(Listener {
+                    name,
+                    next,
+                    descriptor,
+                })),
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(None),
                 Err(e) => Err(e),
             }
@@ -34,8 +45,130 @@ mod windows {
         /// Waits for a client, then readies the pipe for the next one.
         pub async fn accept(&mut self) -> io::Result<NamedPipeServer> {
             self.next.connect().await?;
-            let fresh = ServerOptions::new().create(&self.name)?;
+            let fresh = create(&ServerOptions::new(), &self.name, &self.descriptor)?;
             Ok(std::mem::replace(&mut self.next, fresh))
+        }
+    }
+
+    /// Every instance gets the same descriptor: without one, Windows lets
+    /// Everyone and Anonymous open the pipe for reading.
+    fn create(
+        options: &ServerOptions,
+        name: &str,
+        descriptor: &Descriptor,
+    ) -> io::Result<NamedPipeServer> {
+        let mut attributes = descriptor.attributes();
+        // SAFETY: `attributes` is a valid SECURITY_ATTRIBUTES whose
+        // descriptor lives in `descriptor`, which outlives this call.
+        unsafe { options.create_with_security_attributes_raw(name, (&raw mut attributes).cast()) }
+    }
+
+    mod security {
+        use std::io;
+        use std::ptr;
+
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{
+            GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+            TOKEN_USER, TokenUser,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        /// A security descriptor made by Windows, freed with it.
+        pub struct Descriptor(PSECURITY_DESCRIPTOR);
+
+        // SAFETY: the descriptor is self-relative, owned by this value
+        // alone and never written after it is made.
+        unsafe impl Send for Descriptor {}
+        // SAFETY: as above; it is only read.
+        unsafe impl Sync for Descriptor {}
+
+        impl Descriptor {
+            /// Full access for the user this process runs as and for
+            /// SYSTEM; no one else, and nothing inherited.
+            pub fn owner_only() -> io::Result<Descriptor> {
+                let sddl = owner_only_sddl(&current_user_sid()?);
+                let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+                let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+                // SAFETY: `wide` is NUL-terminated; on success Windows
+                // hands over `descriptor`, freed in `drop`.
+                let made = unsafe {
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        wide.as_ptr(),
+                        SDDL_REVISION_1,
+                        &mut descriptor,
+                        ptr::null_mut(),
+                    )
+                };
+                if made == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(Descriptor(descriptor))
+            }
+
+            pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
+                SECURITY_ATTRIBUTES {
+                    nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                    lpSecurityDescriptor: self.0,
+                    bInheritHandle: 0,
+                }
+            }
+        }
+
+        impl Drop for Descriptor {
+            fn drop(&mut self) {
+                // SAFETY: made by Windows with LocalAlloc, freed once.
+                unsafe { LocalFree(self.0) };
+            }
+        }
+
+        /// A protected DACL with two entries: `sid` and SYSTEM.
+        pub fn owner_only_sddl(sid: &str) -> String {
+            format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)")
+        }
+
+        /// The SID of the user this process runs as, as `S-1-5-...`.
+        pub fn current_user_sid() -> io::Result<String> {
+            // SAFETY: plain Win32 calls; the token is closed, the buffer
+            // is 8-byte aligned and as long as Windows asked for, and the
+            // SID string is freed once copied.
+            unsafe {
+                let mut token: HANDLE = ptr::null_mut();
+                if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut len = 0u32;
+                GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut len);
+                let mut buffer = vec![0u64; (len as usize).div_ceil(8).max(1)];
+                let got = GetTokenInformation(
+                    token,
+                    TokenUser,
+                    buffer.as_mut_ptr().cast(),
+                    len,
+                    &mut len,
+                );
+                let error = io::Error::last_os_error();
+                CloseHandle(token);
+                if got == 0 {
+                    return Err(error);
+                }
+                let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
+                let mut text: *mut u16 = ptr::null_mut();
+                if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut n = 0;
+                while *text.add(n) != 0 {
+                    n += 1;
+                }
+                let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+                LocalFree(text.cast());
+                Ok(sid)
+            }
         }
     }
 
@@ -92,6 +225,70 @@ mod windows {
                 "no client was accepted after the one that left"
             );
             next.abort();
+        }
+
+        #[tokio::test]
+        async fn only_this_user_and_system_may_open_the_pipe() {
+            use std::os::windows::fs::OpenOptionsExt;
+            use std::os::windows::io::AsRawHandle;
+
+            use windows_sys::Win32::Foundation::LocalFree;
+            use windows_sys::Win32::Security::Authorization::{
+                ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo,
+                SDDL_REVISION_1, SE_KERNEL_OBJECT,
+            };
+            use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+
+            const READ_CONTROL: u32 = 0x0002_0000;
+
+            let name = format!(r"\\.\pipe\h7-test-dacl-{}", std::process::id());
+            let _listener = Listener::bind(Path::new(&name)).unwrap().unwrap();
+            let client = std::fs::OpenOptions::new()
+                .access_mode(READ_CONTROL)
+                .open(&name)
+                .unwrap();
+            // SAFETY: the handle is open for READ_CONTROL; what Windows
+            // allocates is freed once read.
+            let sddl = unsafe {
+                let mut descriptor = std::ptr::null_mut();
+                let got = GetSecurityInfo(
+                    client.as_raw_handle(),
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut descriptor,
+                );
+                assert_eq!(got, 0, "GetSecurityInfo failed: {got}");
+                let mut text: *mut u16 = std::ptr::null_mut();
+                let converted = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    std::ptr::null_mut(),
+                );
+                assert_ne!(converted, 0, "{}", io::Error::last_os_error());
+                let mut n = 0;
+                while *text.add(n) != 0 {
+                    n += 1;
+                }
+                let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+                LocalFree(text.cast());
+                LocalFree(descriptor);
+                sddl
+            };
+            let sid = security::current_user_sid().unwrap();
+            // Everyone (WD) and Anonymous (AN) can read a pipe made with
+            // the default descriptor.
+            assert!(sddl.starts_with("D:P"), "{sddl}");
+            assert!(!sddl.contains(";WD)"), "{sddl}");
+            assert!(!sddl.contains(";AN)"), "{sddl}");
+            assert_eq!(sddl.matches("(A;").count(), 2, "{sddl}");
+            assert!(sddl.contains(&format!(";{sid})")), "{sddl}");
+            assert!(sddl.contains(";SY)"), "{sddl}");
         }
     }
 }
