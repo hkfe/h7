@@ -83,8 +83,8 @@ const byPin = (chats: Chat[]) => [...chats].sort((a, b) => Number(b.pinned) - Nu
 /** The request a card answers. */
 const cardId = (card: Card) => (card.kind === "approval" ? card.requestId : card.questions.requestId)
 
-/** A card or a popup in front waits out the guard before it takes its keys. */
-const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:")
+/** A card, a popup or a script's pick-list in front waits out the guard before it takes its keys. */
+const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:")
 
 /** True if character `c` answers `card` (or moves its choice): a number, y, n or e; a space ticks a question's option. */
 const answers = (card: Card, c: string) => (card.kind === "approval" ? /^[1-9yne]$/.test(c) : /^[1-9 ]$/.test(c))
@@ -92,7 +92,7 @@ const answers = (card: Card, c: string) => (card.kind === "approval" ? /^[1-9yne
 type PickOption = Extract<UiPiece, { kind: "pick" }>["options"][number]
 export type PickerState =
   | { kind: "chats"; picker: Picker<Chat> }
-  | { kind: "pick"; uiId: string; title: string; picker: Picker<PickOption>; sessionId?: string }
+  | { kind: "pick"; uiId: string; title: string; picker: Picker<PickOption>; sessionId?: string; asked?: string }
 
 /** A status line segment from a script: styled spans. */
 export interface Segment {
@@ -321,7 +321,7 @@ export class App {
     const popup = this.popupOnTop()
     if (popup !== undefined) return `popup:${popup}`
     if (this.viewing !== undefined) return "view"
-    if (this.picker) return "picker"
+    if (this.picker) return this.picker.kind === "pick" ? `pick:${this.picker.uiId}` : "picker"
     if (this.editing !== undefined) return "edit"
     const card = this.cards[0]
     return card ? `card:${cardId(card)}` : "input"
@@ -1124,10 +1124,12 @@ export class App {
 
   /** A pick about another thread than the shown one has that thread's title after its own. */
   private titled(state: Extract<PickerState, { kind: "pick" }>): PickerState {
+    // `asked` is the script's own title, so a pick shown again is not named twice.
+    const asked = state.asked ?? state.title
     const id = state.sessionId
-    if (id === undefined || id === this.session?.session_id) return state
+    if (id === undefined || id === this.session?.session_id) return { ...state, title: asked, asked }
     const about = this.threads.get(id)?.title || "another chat"
-    return { ...state, title: `${state.title} · ${about}` }
+    return { ...state, title: `${asked} · ${about}`, asked }
   }
 
   /** A pick was answered (in any window) or withdrawn: it closes, shown or waiting, without a reply. */
@@ -1171,6 +1173,8 @@ export class App {
   async openChatPicker() {
     try {
       const { chats } = await this.server.request({ type: "chats.list", cwd: this.cwd, scope: "all" })
+      // An open pick-list is not dropped unanswered: it waits, first, until the chat picker closes.
+      if (this.picker?.kind === "pick") this.picks.unshift(this.picker)
       this.picker = { kind: "chats", picker: chatPicker(chats) }
     } catch (error) {
       this.fail("could not list chats", error)
@@ -1247,6 +1251,8 @@ export class App {
   }
 
   paste(text: string) {
+    // Fast typing comes as a paste: a pick-list in its guard takes none of it.
+    if (this.picker?.kind === "pick" && this.guardLeft() > 0) return this.typed()
     if (this.picker) {
       for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
       return
@@ -1334,6 +1340,13 @@ export class App {
     if (!CORE_KEYS.has(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
     if (key.ctrl && key.name === "char" && key.char === "c") return this.cancel()
     if (this.scrollKey(key)) return
+    if (this.picker?.kind === "pick") {
+      // A pick-list just come into sight, or one the user is typing at, takes no Enter, Esc or characters yet:
+      // a reflex Enter or the rest of a sentence must not answer it (its first option is often Allow).
+      const editKey = key.name === "backspace" || key.name === "delete"
+      if (guarded && (plainChar || editKey)) this.typed()
+      if (guarded && (key.name === "enter" || key.name === "escape" || key.name === "char" || editKey)) return
+    }
     if (this.picker) return this.pickerKey(key)
     const card = this.cards[0]
     if (this.editing === undefined && card) {
