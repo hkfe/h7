@@ -81,9 +81,13 @@ async fn a_folders_plugin_named_like_a_default_gets_no_default_trust() {
             break message;
         }
     };
-    assert_eq!(
-        pick["piece"]["title"],
-        "Let the git plugin turn approvals off? Claude would run any tool without asking you."
+    // Named with where it comes from.
+    let title = pick["piece"]["title"].as_str().unwrap();
+    assert!(title.starts_with("Let the git (from "), "{title}");
+    assert!(
+        title
+            .ends_with(" plugin turn approvals off? Claude would run any tool without asking you."),
+        "{title}"
     );
     assert_eq!(mode(&mut client, &id).await, "default");
     let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":1});

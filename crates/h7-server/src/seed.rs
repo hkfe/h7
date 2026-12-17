@@ -209,6 +209,22 @@ impl Default {
     }
 }
 
+/// Whether `<home>/scripts/<name>` is H7's default plugin `name` as this
+/// H7 ships it: `lock.json` says it came from the defaults, and its files
+/// hash as shipped. An edited one, or one of that name from a registry,
+/// is not.
+pub fn default_intact(home: &Path, name: &str) -> bool {
+    let Some(shipped) = DEFAULTS.iter().find(|d| d.name == name) else {
+        return false;
+    };
+    let Ok(lock) = read_lock(home) else {
+        return false;
+    };
+    let from_defaults = (lock.plugins.get(name)).is_some_and(|e| e.source == FROM_DEFAULTS);
+    from_defaults
+        && hash_dir(&plugins_dir(home).join(name)).is_ok_and(|h| h == hash_files(&shipped.files()))
+}
+
 /// What seeding did, one line per plugin it touched.
 pub type Report = Vec<String>;
 
