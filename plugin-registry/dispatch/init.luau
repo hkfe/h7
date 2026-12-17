@@ -198,12 +198,13 @@ local function show(ctx, key: string)
       drafts[key] = nil
       post(draft, ctx)
     elseif k == "e" then
+      -- the edit comes back as a new draft
       ctx.close(name)
+      drafts[key] = nil
       ctx.action("compose", "/dispatch edit\n" .. draft.title .. "\n\n" .. draft.body)
     elseif k == "esc" or k == "q" or k == "close" then
-      if k ~= "close" then
-        ctx.close(name)
-      end
+      -- on "close" too, so every other window showing the box drops it
+      ctx.close(name)
       drafts[key] = nil
       ctx.notify("dispatch: cancelled; nothing was posted")
     elseif k == "down" then
@@ -221,6 +222,21 @@ local function show(ctx, key: string)
     end
   end)
 end
+
+-- A chat that is gone (closed, or dropped as idle) takes its draft, its
+-- box and its recent events with it. One whose `claude` only ended keeps
+-- them: that may be the very problem being reported.
+h7.on("dropped", function(_, ctx)
+  if not ctx.session then
+    return
+  end
+  recent[ctx.session:key()] = nil
+  local key = chat_key(ctx)
+  if drafts[key] then
+    drafts[key] = nil
+    ctx.close(view(key))
+  end
+end)
 
 -- ---------------------------------------------------------------- filing and fixing
 

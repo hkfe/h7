@@ -508,10 +508,25 @@ impl Hub {
     /// Sends what a script showed. Footer segments and panels of a session
     /// go to all its clients and are kept for later ones; the rest goes to
     /// `conn`, the client that ran the command, or without one to all of
-    /// the session's clients.
+    /// the session's clients. A `close` goes to every client of every
+    /// session in the session's folder as well: the folder's scripts share
+    /// their views, so a view one window closed is gone for all of them,
+    /// and none may keep a box that no longer takes keys.
     pub fn deliver(&self, conn: Option<&Conn>, shown: Shown) {
         let mut state = self.state();
         let conns: Vec<Conn> = state.conns.values().cloned().collect();
+        let closes = (shown.ui.iter()).any(|ui| matches!(ui.piece, UiPiece::Close { .. }));
+        let folder: BTreeMap<u64, Conn> = match shown.session_id.as_deref() {
+            Some(id) if closes => {
+                let cwd = (state.sessions.get(id)).map(|live| live.snapshot.status.cwd.clone());
+                (state.sessions.values())
+                    .filter(|live| Some(&live.snapshot.status.cwd) == cwd.as_ref())
+                    .flat_map(|live| live.clients.iter().map(|(id, c)| (*id, c.clone())))
+                    .chain(conn.map(|c| (c.id, c.clone())))
+                    .collect()
+            }
+            _ => BTreeMap::new(),
+        };
         let live = shown
             .session_id
             .as_deref()
@@ -535,6 +550,18 @@ impl Hub {
             return;
         };
         for ui in shown.ui {
+            if matches!(ui.piece, UiPiece::Close { .. }) {
+                // About no session: a window on another chat of the folder
+                // takes it as about the chat it shows.
+                for client in folder.values() {
+                    client.send(ServerMessage::Ui {
+                        ui_id: ui.ui_id.clone(),
+                        session_id: None,
+                        piece: ui.piece.clone(),
+                    });
+                }
+                continue;
+            }
             let lasting = remember(&mut live.ui, &ui);
             match conn {
                 Some(conn) if !lasting => conn.send(ui_message(session_id, &ui)),
