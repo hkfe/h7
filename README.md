@@ -109,7 +109,6 @@ on its own clones h7 into `~/.h7/src` first, and when run again
 fast-forwards that clone (refusing, as `h7 update` does, uncommitted
 changes or unpushed commits; `--branch` must name the branch it is on).
 Stop a running H7 (`h7 stop`) before installing over it.
-)
 
 ### Update
 

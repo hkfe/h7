@@ -401,11 +401,36 @@ class UpdateTest(Case):
         self.assertIn("only fast-forwards", w.text())
         self.assertEqual(w.head(), before)
 
+    def test_a_rewritten_upstream_is_not_called_the_users_commits(self):
+        w = self.w
+        # The maintainers rewrite the branch the clone follows.
+        (w.work / "marker.txt").write_text("rewritten\n")
+        git("commit", "-q", "-a", "--amend", "-m", "one, again", cwd=w.work, env=w.env)
+        git("push", "-q", "--force", cwd=w.work, env=w.env)
+        before = w.head()
+        self.assertEqual(w.run("update"), 1)
+        self.assertIn("origin/main was rewritten (force-pushed)", w.text())
+        self.assertIn("none of them yours", w.text())
+        self.assertIn("reset --keep origin/main", w.text())
+        self.assertNotIn("Push them", w.text())
+        self.assertEqual(w.head(), before)
+
     def test_no_upstream(self):
         w = self.w
-        git("checkout", "-q", "-b", "solo", cwd=w.clone, env=w.env)
+        git("branch", "-q", "--unset-upstream", cwd=w.clone, env=w.env)
         self.assertEqual(w.run("update"), 1)
         self.assertIn("tracks no remote branch", w.text())
+
+    def test_follows_the_branch_it_was_installed_from(self):
+        w = self.w
+        git("checkout", "-q", "-b", "experiment", "--track", "origin/main", cwd=w.clone, env=w.env)
+        w.push("two")
+        self.assertEqual(w.run("update"), 1)
+        self.assertIn("is on experiment, and H7 was installed from main", w.text())
+        self.assertEqual(w.in_use(), self.first)
+        self.assertEqual(w.log_lines(), [])
+        git("checkout", "-q", "main", cwd=w.clone, env=w.env)
+        self.assertEqual(w.run("update"), 0, w.text())
 
     def test_a_server_that_will_not_stop(self):
         w = self.w
