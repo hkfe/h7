@@ -300,8 +300,12 @@ Event `kind`s, matching `h7-claude`'s events:
   only the latest). A subagent's are in its `Agent.todos`.
 - `approval_needed.always`: what "Yes, and don't ask again this session"
   would allow: a shell command's program, plus its subcommand for tools
-  that have one (`cargo test`, `git push`, `psql`), or another tool's name
-  (`Edit`); absent for a compound command (`&&`, `;`, `|`, redirects).
+  that have one (`cargo test`, `git push`, `psql`); for a file tool, the
+  folder of the approved file and below (`Edit in C:\code\src`, never
+  inside `.git`, `.h7`, `.claude` or `.ssh`, never with `..`); for
+  WebFetch, the URL's host (`WebFetch of docs.rs`); otherwise the tool's
+  name (`Glob`); absent for a compound command (`&&`, `;`, `|`,
+  redirects) and for MCP tools.
   `session.approve` with `decision: "always"` allows the request and adds
   the rule to the session (`h7_core::Rule`): later requests it covers are
   allowed by the server and never reach a client.
