@@ -60,15 +60,37 @@ agent_mode = "acceptEdits"  # the agent's permission mode; default: bypassPermis
 
 ## The dispatch bot (maintainers)
 
-`.github/workflows/dispatch-bot.yml` runs on `pull_request_target` for pull
-requests from `dispatch/<n>-<slug>` branches, forks included. If issue
-`#<n>` was filed by /dispatch (its body starts with
-`<!-- h7-dispatch v1 -->`), it adds the `dispatch` label to the pull
-request and comments, once, as the **H7 Dispatch** GitHub App: "Linked to
-/dispatch from #<n>". It never checks out or runs the pull request's code;
-it only calls the GitHub API. Without the App's secrets it does nothing.
+`.github/workflows/dispatch-bot.yml` runs on `pull_request` (opened,
+reopened, synchronize, edited) for pull requests from `dispatch/<n>`
+branches of `hkfe/h7` itself; forks are skipped. If issue `#<n>` was filed
+by /dispatch (its body starts with `<!-- h7-dispatch v2 -->`, or `v1` from
+older versions), then, as the **H7 Dispatch** GitHub App:
 
-Setup, once, by the repo owner:
+1. `dispatch-link` adds the `dispatch` label and posts one status comment:
+   the issue, the branch, the agent's run (the `- Agent:`, `- Time:`,
+   `- Tests:` ... lines of the pull request's `## Debug` section) and
+   "CI: running". Later events update the same comment.
+2. `dispatch-ci` waits for the pull request's other checks (at most an
+   hour), then updates the comment: passed, or failed with links to the
+   jobs that failed.
+
+It runs `.github/scripts/dispatch_bot.py` from the base commit and never
+checks out or runs the pull request's code; pull request values reach it
+only through `env`. `tools/test_dispatch_bot.py` tests it against a fake
+`gh` (`python -m unittest discover -s tools`).
+
+Why not `pull_request_target` or `workflow_run`: GitHub runs those only
+from the default branch (`staging`), so the bot never ran while it lived on
+`preview-iteration02`. A `pull_request` workflow runs from the pull
+request's branch and gets the repo's secrets when that branch is in this
+repo, which is where /dispatch pushes; the CI wait is a job of the same
+workflow instead of a `workflow_run` follow-up.
+
+If the App's secrets are not set, `dispatch-link` fails with "the H7
+Dispatch App's secrets are not set: DISPATCH_APP_ID ..." on every dispatch
+pull request; it never passes silently.
+
+### Setup, once, by the repo owner
 
 1. Create the App from `.github/dispatch-app.json`: on GitHub, Settings →
    Developer settings → GitHub Apps → New GitHub App, with
@@ -86,6 +108,18 @@ Setup, once, by the repo owner:
    Then delete the downloaded `.pem`.
 5. The `dispatch` label already exists; keep it.
 
-To check it: push a branch `dispatch/<n>-test` for an issue /dispatch
-filed, open a draft pull request, and the label and comment appear within
-a minute (Actions → Dispatch bot shows the run).
+### Checking the App
+
+- **Installed on the repo**: `hkfe/h7` → Settings → Integrations → GitHub
+  Apps lists **H7 Dispatch**, with access to `hkfe/h7` (Configure shows
+  "Only select repositories: hkfe/h7" or all). If it is missing,
+  `dispatch-link` fails at "The App's token".
+- **Secrets set**: `gh secret list --repo hkfe/h7` lists
+  `DISPATCH_APP_ID` and `DISPATCH_APP_PRIVATE_KEY` (names only; values are
+  never shown). If one is missing, `dispatch-link` fails at "The App's
+  secrets are set", naming it.
+- **End to end**: run a real `/dispatch` (or push a `dispatch/<n>` branch
+  for an issue /dispatch filed and open a draft pull request). Within a
+  minute, Actions → Dispatch bot shows a run, the pull request has the
+  `dispatch` label and a comment by `h7-dispatch[bot]` with "CI: running";
+  when CI ends, the comment says passed or failed.
