@@ -428,9 +428,15 @@ export class App {
 
   /** Ctrl+O: unfolds every tool and thought, or folds them all if all are open. */
   toggleAll() {
-    const foldable = [...this.transcript.foldedBatches(), ...this.transcript.items.flatMap((item, i) => (folds(item) ? [i] : []))]
-    const allOpen = foldable.length > 0 && foldable.every((i) => this.expanded.has(i))
-    this.expanded = allOpen ? new Set() : new Set(foldable)
+    // In a subagent's view: its transcript, not the main chat hidden under it.
+    const agent = this.viewing
+    const transcript = agent !== undefined ? this.agentTranscript(agent) : this.transcript
+    const expanded = agent !== undefined ? this.agentExpanded : this.expanded
+    const foldable = [...transcript.foldedBatches(), ...transcript.items.flatMap((item, i) => (folds(item) ? [i] : []))]
+    const allOpen = foldable.length > 0 && foldable.every((i) => expanded.has(i))
+    const next = allOpen ? new Set<number>() : new Set(foldable)
+    if (agent !== undefined) this.agentExpanded = next
+    else this.expanded = next
   }
 
   /** The mouse wheel over the chat: it eases over a few frames. */
@@ -906,11 +912,16 @@ export class App {
         this.sendKey("close", key, before.session_id)
       }
     }
+    // The same thread again (back after a drop): its cards still waiting
+    // keep what the user did on them (an answer half given, an input
+    // being edited), as the server still waits on the same requests.
+    const rejoin = before?.session_id === session.session_id
+    const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
     this.session = session
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
-    this.endEdit()
+    if (!rejoin) this.endEdit()
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.corner.clear()
@@ -936,6 +947,9 @@ export class App {
       if (!session.waiting) this.cards = this.cards.filter((card) => card.agentId !== undefined)
       this.transcript.close()
     }
+    this.cards = this.cards.map((card) => kept.get(cardId(card)) ?? card)
+    // The approval being edited is gone: the composer gets its draft back.
+    if (this.editing !== undefined && !this.cards.some((card) => cardId(card) === this.editing)) this.endEdit()
     // Another thread's turn has its own clock: a busy one starts a fresh one.
     if (before?.session_id !== session.session_id) {
       this.turnStarted = undefined
@@ -1433,7 +1447,11 @@ export class App {
     }
     // Ctrl+C with chat text selected copies it, and does nothing else.
     if (ctrlC && this.copySelection()) return
-    if (this.viewing !== undefined && !this.scrollKey(key)) return this.viewKey(key)
+    // In a subagent's view: its scroll and fold keys once, the rest are the view's.
+    if (this.viewing !== undefined) {
+      if (!this.scrollKey(key)) this.viewKey(key)
+      return
+    }
     // A key a script bound, which H7 does not use.
     const name = keyName(key)
     if (!keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
@@ -1582,12 +1600,17 @@ export class App {
     return true
   }
 
-  /** Up, Down, Enter and Esc on the home screen's recent chats. False if not one. */
+  /**
+   * Up, Down, Enter and Esc on the home screen's recent chats, and a digit:
+   * alt+digit opens that chat, a plain one only once Up or Down chose the
+   * list (else it starts a message, as `3 bugs to fix`). False if not one.
+   */
   private recentKey(key: Key): boolean {
     if (!this.isHome() || !this.composer.isEmpty() || this.editing !== undefined || this.recent.length === 0) return false
     const last = this.recent.length - 1
     const at = this.recentSelected
-    const digit = key.name === "char" && !key.ctrl && !key.alt && /^[1-9]$/.test(key.char ?? "") ? Number(key.char) - 1 : undefined
+    const opens = key.name === "char" && !key.ctrl && (key.alt || at !== undefined) && /^[1-9]$/.test(key.char ?? "")
+    const digit = opens ? Number(key.char) - 1 : undefined
     if (digit !== undefined && digit <= last) {
       const chat = this.recent[digit]!
       this.recentSelected = undefined

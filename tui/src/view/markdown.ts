@@ -29,6 +29,8 @@ export function markdownLines(text: string, columns: number): Line[] {
   columns = Math.max(8, columns)
   const out: Line[] = []
   let fence: string | undefined
+  /** The open fence's run (`` ``` ``, `~~~~`): only as long a run of it, alone, closes it. */
+  let closer = ""
   let blank = false
   /** A fence just opened: its first row comes after a blank row. */
   let opened = false
@@ -41,16 +43,20 @@ export function markdownLines(text: string, columns: number): Line[] {
   for (let at = 0; at < sources.length; at++) {
     const source = sources[at]!
     const trimmed = source.trimStart()
-    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-      if (fence === undefined) {
-        fence = trimmed.replace(/^[`~]+/, "").trim().toLowerCase()
-        // A code block starts on a row of its own, a blank row apart.
-        blank = out.length > 0
-        opened = true
-      } else {
-        fence = undefined
-        blank = true
-      }
+    // As CommonMark has it: a fence closes on a run of its own character at
+    // least as long, with nothing after it; other fence-like lines are code.
+    const run = /^(`{3,}|~{3,})(.*)$/.exec(trimmed)
+    if (run && fence === undefined && !(run[1]![0] === "`" && run[2]!.includes("`"))) {
+      fence = run[2]!.trim().toLowerCase()
+      closer = run[1]!
+      // A code block starts on a row of its own, a blank row apart.
+      blank = out.length > 0
+      opened = true
+      continue
+    }
+    if (run && fence !== undefined && run[1]![0] === closer[0] && run[1]!.length >= closer.length && run[2]!.trim() === "") {
+      fence = undefined
+      blank = true
       continue
     }
     if (fence !== undefined) {

@@ -1121,10 +1121,12 @@ impl Host {
                         ),
                         current: None,
                     },
+                    // What holds now, and so what the list opens on: an
+                    // Enter meant for something else does not trust them.
                     h7_protocol::PickOption {
                         label: "Don't load them".into(),
                         description: Some("until H7 restarts".into()),
-                        current: None,
+                        current: Some(true),
                     },
                 ],
             },

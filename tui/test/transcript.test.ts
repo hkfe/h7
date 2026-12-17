@@ -5,8 +5,9 @@ import { join } from "node:path"
 
 import type { Event } from "../src/protocol"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
-import { clip, cutTo, type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
-import { stripAnsi, toolSummary, toolVerb } from "../src/view/tools"
+import { clip, cutTo, graphemes, type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
+import { cellsOf } from "../src/ui/blend"
+import { outcome, stripAnsi, toolSummary, toolVerb } from "../src/view/tools"
 import { Transcript } from "../src/view/transcript"
 
 const strings = (lines: Line[]) => lines.map((l) => plain(l).trimEnd())
@@ -220,6 +221,24 @@ describe("transcript", () => {
     expect(open.slice(-2)).toEqual(["   │ Exit code 101", "   │ test result: FAILED. 13 passed; 1 failed"])
   })
 
+  // The counts took the CLI's own lines for content: Grep's `Found 3
+  // files` header, and a Read's system reminders.
+  test("reads and searches count what the CLI found, not its header or reminders", () => {
+    const done = (name: string, input: unknown, output: string) =>
+      outcome({ id: "t", name, input, result: { output, isError: false }, ended: false }, "/work", 80)
+    const grep = done("Grep", { pattern: "fn" }, "Found 3 files\na.rs\nb.rs\nc.rs")
+    expect(plain(grep.right)).toBe("3 files")
+    expect(grep.open.map(plain)).toEqual(["a.rs", "b.rs", "c.rs"])
+    expect(plain(done("Grep", { pattern: "x" }, "Found 0 files").right)).toBe("0 hits")
+    const counted = done("Grep", { pattern: "fn", output_mode: "count" }, "a.rs:2\nb.rs:1\n\nFound 3 total occurrences across 2 files.")
+    expect(plain(counted.right)).toBe("2 files")
+    const empty = done("Read", { file_path: "/work/e.rs" }, "<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>")
+    expect(plain(empty.right)).toBe("0 lines")
+    const read = done("Read", { file_path: "/work/x.rs" }, "     1\u2192a\n     2\u2192b\n\n<system-reminder>\nconsider it\n</system-reminder>\n")
+    expect(plain(read.right)).toBe("2 lines")
+    expect(read.open.map(plain).join("\n")).not.toContain("consider it")
+  })
+
   test("an open tool shows its output on a rail; − says it is open", () => {
     const events = [bash("1", "seq 3"), result("1", "1\n2\n3\n")]
     expect(texts(events, "", 80, true)).toEqual([" ● Run seq 3 … 3  −", "   │ 1", "   │ 2", "   │ 3"])
@@ -368,6 +387,22 @@ describe("transcript", () => {
   })
 })
 
+// Text was measured one code point at a time: a skin-toned emoji was
+// split across rows, and VS16 emoji counted one column short.
+describe("graphemes", () => {
+  test("an emoji with a skin tone or a variation selector is measured and cut whole", () => {
+    const thumb = "\u{1F44D}\u{1F3FD}"
+    expect(graphemes(`a${thumb}e\u0301`)).toEqual(["a", thumb, "e\u0301"])
+    expect(wrap([span(thumb.repeat(3))], 2).map(plain)).toEqual([thumb, thumb, thumb])
+    const warn = "\u26A0\uFE0F"
+    for (const cut of [plain(clip([span(`${warn}xyz`)], 3)), cutTo(`${warn}xyz`, 3)]) {
+      expect(width(cut)).toBeLessThanOrEqual(3)
+      expect(cut.startsWith(warn)).toBe(true)
+    }
+    expect(cellsOf([span(thumb)]).map((c) => c.ch)).toEqual([thumb, ""])
+  })
+})
+
 describe("markdown", () => {
   test("blocks render with markers replaced; headings are bold, lists plain", () => {
     const lines = markdownLines("# Title\n## Sub\n- one\n2. two\n> quoted\n\n---\nplain", 20)
@@ -382,6 +417,13 @@ describe("markdown", () => {
     const lines = markdownLines("Look:\n```rust\nlet x = 1;\n```\nafter", 20)
     expect(strings(lines)).toEqual(["Look:", "", "  let x = 1;", "", "after"])
     for (const row of lines) expect(row.every((s) => s.style?.bg === undefined)).toBe(true)
+  })
+
+  // Any ``` or ~~~ line closed the block, so an example of a fence turned
+  // the rest of the answer inside out.
+  test("a fence closes only on a run of its own character as long, alone", () => {
+    const text = "````md\n```bash\nls\n```\n~~~\n````\n# Title"
+    expect(strings(markdownLines(text, 30))).toEqual(["  ```bash", "  ls", "  ```", "  ~~~", "", "Title"])
   })
 
   test("a half-streamed fence is still a code block", () => {

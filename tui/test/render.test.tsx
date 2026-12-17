@@ -213,7 +213,7 @@ test("an empty chat is the home screen: the h7.dev wordmark, a meta line, recent
   expect(mark).toBe(8)
   expect(rows.slice(mark, mark + 4).map((r) => r.trimEnd())).toEqual(wordmark().map((r) => `${" ".repeat(Math.floor((120 - r.length) / 2))}${r}`.trimEnd()))
   expect(rows[mark + 7]).toMatch(/^ +v0\.1\.0 {3}· {3}fable 5\.2 {3}· {3}\/work\/demo$/)
-  expect(rows[mark + 11]).toMatch(/^ {19}recent {29}1-1 to open {10}start$/)
+  expect(rows[mark + 11]).toMatch(/^ {19}recent {25}alt\+1-1 to open {10}start$/)
   expect(rows[mark + 12]).toBe(` ${" ".repeat(18)}${"─".repeat(46)}${" ".repeat(10)}${"─".repeat(26)}`)
   expect(rows[mark + 13]).toMatch(/^ {19}1 {3}Earlier question ·+ {2}(\d+[mhdw]|now|yesterday) {11}enter {2}type a message$/)
   expect(rows[mark + 14]).toMatch(/ctrl\+r {2}recent chats$/)
@@ -247,8 +247,13 @@ test("an empty chat is the home screen: the h7.dev wordmark, a meta line, recent
   expect(w.app.recentSelected).toBeUndefined()
   expect(w.app.composer.text()).toBe("x")
   w.app.composer.clear()
-  // A number opens that chat.
-  type(w.app, "1")
+  // A plain number starts a message ("1 more thing"): it never opens a chat.
+  type(w.app, "1 more")
+  expect(w.app.composer.text()).toBe("1 more")
+  expect(w.app.session?.chat_id).not.toBe("chat-1")
+  w.app.composer.clear()
+  // Alt and a number opens that chat.
+  press(w.app, { name: "char", char: "1", alt: true })
   await waitFor(() => w.app.session?.chat_id === "chat-1", "the chat")
   expect(w.app.isHome()).toBe(false)
   expect(shown(w, 80, 24).join("\n")).toContain("What is in this folder?")

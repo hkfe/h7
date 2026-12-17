@@ -10,7 +10,7 @@
 // or going to blank fades over the whole time.
 
 import type { Transition } from "../protocol"
-import { type Line, type Span, type Style, width } from "../view/text"
+import { type Line, type Span, type Style, graphemes, width } from "../view/text"
 import { type Motion, colour, ease, fgOf } from "./motion"
 import { type Palette, mix } from "./theme"
 
@@ -26,7 +26,7 @@ const BLANK: Cell = { ch: " " }
 export function cellsOf(line: Line): Cell[] {
   const out: Cell[] = []
   for (const s of line) {
-    for (const ch of s.text) {
+    for (const ch of graphemes(s.text)) {
       out.push({ ch, style: s.style })
       if (width(ch) === 2) out.push({ ch: "", style: s.style })
     }

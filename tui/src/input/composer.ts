@@ -1,7 +1,7 @@
 // The multi-line input at the bottom. A large paste and an image are
 // chips: one placeholder (`[Pasted 12 lines]`, `[Image #1]`) that the
-// cursor goes past and Backspace removes whole, kept when a sent message
-// is recalled with Up.
+// cursor never stops inside, and that Backspace and Delete remove whole,
+// kept when a sent message is recalled with Up.
 
 import { width } from "../view/text"
 import type { Image } from "./attach"
@@ -29,7 +29,20 @@ const PASTE_CHARS = 1000
 /** Splits text into what the user sees as one character: an emoji with its modifiers, a letter with its accents. */
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 
-const normalize = (text: string) => text.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+/**
+ * Line ends as `\n`; no control character but `\n` and a tab, so nothing
+ * typed or pasted (ESC, BEL, backspace) reaches the terminal as a command.
+ */
+const normalize = (text: string) =>
+  text
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/\p{Cc}/gu, (c) => (c === "\n" || c === "\t" ? c : ""))
+
+/** Columns a tab takes: it is drawn as that many spaces. */
+const TAB = 4
+/** Columns `text` takes as drawn, a tab as `TAB` spaces. */
+const columnsOf = (text: string) => width(text.replace(/\t/g, " ".repeat(TAB)))
 const lineCount = (text: string) => (text.length === 0 ? 0 : text.replace(/\n$/, "").split("\n").length)
 
 /** A character of a line, where it is, and whether a row may end after it. */
@@ -44,7 +57,7 @@ function row(units: Unit[], from: number, to: number, end: number, soft: boolean
   let used = 0
   for (const u of units.slice(from, to)) {
     if (used + u.w > columns) break
-    text += u.c
+    text += u.c === "\t" ? " ".repeat(TAB) : u.c
     used += u.w
   }
   return { start: units[from]?.at ?? end, end, text, width: used, soft, columns }
@@ -191,18 +204,20 @@ export class Composer {
   insert(raw: string) {
     const text = normalize(raw)
     this.recall = undefined
+    // Never into a chip: that would break its label, and lose what it stands for.
+    this.settle()
     this._text = this._text.slice(0, this.cursor) + text + this._text.slice(this.cursor)
     this.cursor += text.length
   }
 
   backspace() {
     this.recall = undefined
-    const before = this._text.slice(0, this.cursor)
-    const i = this.pastes.findIndex((p) => before.endsWith(p.label))
-    if (i !== -1) {
-      const { label } = this.pastes.splice(i, 1)[0]!
-      this.removeRange(this.cursor - label.length, this.cursor)
-      this.cursor -= label.length
+    // A chip the cursor ends, or is inside, goes whole.
+    const chip = this.chipAt((a, b) => this.cursor > a && this.cursor <= b)
+    if (chip) {
+      this.pastes.splice(chip.index, 1)
+      this.removeRange(chip.from, chip.to)
+      this.cursor = chip.from
       return
     }
     const prev = this.prevBoundary()
@@ -214,11 +229,13 @@ export class Composer {
 
   delete() {
     this.recall = undefined
-    const after = this._text.slice(this.cursor)
-    const i = this.pastes.findIndex((p) => after.startsWith(p.label))
-    if (i !== -1) {
-      const { label } = this.pastes.splice(i, 1)[0]!
-      return this.removeRange(this.cursor, this.cursor + label.length)
+    // A chip the cursor starts, or is inside, goes whole.
+    const chip = this.chipAt((a, b) => this.cursor >= a && this.cursor < b)
+    if (chip) {
+      this.pastes.splice(chip.index, 1)
+      this.removeRange(chip.from, chip.to)
+      this.cursor = chip.from
+      return
     }
     const next = this.nextBoundary()
     if (next !== undefined) this.removeRange(this.cursor, next)
@@ -226,19 +243,23 @@ export class Composer {
 
   left() {
     this.cursor = this.prevBoundary() ?? this.cursor
+    this.settle("start")
   }
 
   right() {
     this.cursor = this.nextBoundary() ?? this.cursor
+    this.settle("end")
   }
 
   home() {
     this.cursor = this.lineStart()
+    this.settle("start")
   }
 
   end() {
     const nl = this._text.indexOf("\n", this.cursor)
     this.cursor = nl === -1 ? this._text.length : nl
+    this.settle("end")
   }
 
   /** Up: the row above (wrapped rows count once the composer was laid
@@ -249,13 +270,14 @@ export class Composer {
       const [row, column] = this.place(rows)
       if (row === 0) return this.recallStep(-1)
       this.cursor = this.atColumn(rows[row - 1]!, column)
-      return
+      return this.settle()
     }
     const start = this.lineStart()
     if (start === 0) return this.recallStep(-1)
     const column = [...this._text.slice(start, this.cursor)].length
     const above = start < 2 ? 0 : this._text.lastIndexOf("\n", start - 2) + 1
     this.cursor = columnOffset(this._text, above, column)
+    this.settle()
   }
 
   /** Down: the row below, or the next sent message on the last row. */
@@ -265,12 +287,13 @@ export class Composer {
       const [row, column] = this.place(rows)
       if (row === rows.length - 1) return this.recallStep(1)
       this.cursor = this.atColumn(rows[row + 1]!, column)
-      return
+      return this.settle()
     }
     const nl = this._text.indexOf("\n", this.cursor)
     if (nl === -1) return this.recallStep(1)
     const column = [...this._text.slice(this.lineStart(), this.cursor)].length
     this.cursor = columnOffset(this._text, nl + 1, column)
+    this.settle()
   }
 
   private recallStep(step: number) {
@@ -310,7 +333,7 @@ export class Composer {
       const units: Unit[] = []
       let offset = start
       for (const { segment: c } of graphemes.segment(line)) {
-        units.push({ at: offset, c, w: width(c), breaks: c === " " && !keep(offset) })
+        units.push({ at: offset, c, w: columnsOf(c), breaks: c === " " && !keep(offset) })
         offset += c.length
       }
       const end = offset
@@ -352,7 +375,7 @@ export class Composer {
         if (row.soft) continue
         return [r + 1, 0]
       }
-      return [r, width(this._text.slice(row.start, this.cursor))]
+      return [r, columnsOf(this._text.slice(row.start, this.cursor))]
     }
     return [rows.length - 1, rows[rows.length - 1]?.width ?? 0]
   }
@@ -363,8 +386,8 @@ export class Composer {
     let used = 0
     let last = 0
     for (const { segment: c } of graphemes.segment(this._text.slice(row.start, row.end))) {
-      if (used + width(c) > column) return offset
-      used += width(c)
+      if (used + columnsOf(c) > column) return offset
+      used += columnsOf(c)
       offset += c.length
       last = c.length
     }
@@ -372,14 +395,33 @@ export class Composer {
     return row.soft ? Math.max(row.start, offset - last) : offset
   }
 
+  /** Where each chip's placeholder is in the text: from, to, and its index in `pastes`. */
+  private chips(): { from: number; to: number; index: number }[] {
+    const spans: { from: number; to: number; index: number }[] = []
+    this.pastes.forEach(({ label }, index) => {
+      const at = this._text.indexOf(label)
+      if (at !== -1) spans.push({ from: at, to: at + label.length, index })
+    })
+    return spans
+  }
+
+  /** The chip whose span `[from, to)` passes `test`. */
+  private chipAt(test: (from: number, to: number) => boolean) {
+    return this.chips().find((c) => test(c.from, c.to))
+  }
+
+  /** A cursor inside a chip moves to its `start` or `end` (by default the nearer). */
+  private settle(to?: "start" | "end") {
+    const chip = this.chipAt((a, b) => this.cursor > a && this.cursor < b)
+    if (!chip) return
+    const side = to ?? (this.cursor - chip.from < chip.to - this.cursor ? "start" : "end")
+    this.cursor = side === "start" ? chip.from : chip.to
+  }
+
   /** True for an offset inside a paste's placeholder. */
   private unbreakable(): (offset: number) => boolean {
-    const spans: [number, number][] = []
-    for (const { label } of this.pastes) {
-      const at = this._text.indexOf(label)
-      if (at !== -1) spans.push([at, at + label.length])
-    }
-    return (offset) => spans.some(([a, b]) => offset >= a && offset < b)
+    const spans = this.chips()
+    return (offset) => spans.some(({ from, to }) => offset >= from && offset < to)
   }
 
   private removeRange(from: number, to: number) {

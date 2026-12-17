@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { fuzzy, imageOf, MAX_MESSAGE, mention, mentionAt, messageTooBig, pastedPath, sniff } from "../src/input/attach"
+import { dimensions, fuzzy, imageOf, MAX_MESSAGE, mention, mentionAt, messageTooBig, pastedPath, sniff } from "../src/input/attach"
 import { Composer } from "../src/input/composer"
 import { char, ctrl, key } from "../src/input/key"
 import type { ClientMessage } from "../src/protocol"
@@ -69,9 +69,12 @@ describe("chips in the composer", () => {
     expect(c.text()).toBe("[Image #1] what is this?")
     expect(c.images()).toEqual([png])
     // Still one chip: the cursor at the end, Backspace takes the text, then the chip whole.
+    // The cursor steps over the chip, never into it.
     c.home()
     c.right()
-    expect(c.beforeCursor()).toBe("[")
+    expect(c.beforeCursor()).toBe("[Image #1]")
+    c.left()
+    expect(c.beforeCursor()).toBe("")
     c.end()
     for (let i = 0; i < " what is this?".length; i++) c.backspace()
     c.backspace()
@@ -156,6 +159,27 @@ describe("what a paste is", () => {
     expect(typeof imageOf(most)).toBe("object")
     expect((imageOf(most) as { data: string }).data.length).toBe(5 * 1024 * 1024)
     expect(imageOf(PNG)).toEqual(png)
+  })
+
+  // Only the bytes were checked: an image over the API's 8000 px a side got through.
+  test("an image wider or taller than 8000 pixels is refused", () => {
+    const png = (w: number, h: number) => {
+      const b = new Uint8Array(33)
+      b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])
+      new DataView(b.buffer).setUint32(16, w)
+      new DataView(b.buffer).setUint32(20, h)
+      return b
+    }
+    expect(dimensions(png(9000, 10), "image/png")).toEqual([9000, 10])
+    expect(imageOf(png(9000, 10))).toBe("that image is 9000x10 pixels: images can be at most 8000 pixels on a side")
+    expect(typeof imageOf(png(8000, 8000))).toBe("object")
+    const gif = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x50, 0x1f, 0x02, 0x00])
+    expect(dimensions(gif, "image/gif")).toEqual([8016, 2])
+    // A JPEG: SOI, an APP0 segment, then SOF0 with height 9001 and width 20.
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0, 0, 0xff, 0xc0, 0x00, 0x11, 8, 0x23, 0x29, 0x00, 0x14, 3, 0, 0])
+    expect(dimensions(jpeg, "image/jpeg")).toEqual([20, 9001])
+    expect(typeof imageOf(jpeg)).toBe("string")
+    expect(dimensions(PNG, "image/png")).toBeUndefined()
   })
 
   test("@path is relative inside the folder, with / and quotes for spaces", () => {

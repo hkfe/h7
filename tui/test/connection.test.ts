@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs"
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -8,7 +8,7 @@ import { MockServer } from "../mock/server"
 import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
 import { Client, type EventMessage, ServerError } from "../src/connection/client"
 import { encode } from "../src/connection/lines"
-import { connectOrStart, START_TIMEOUT_MS } from "../src/connection/start"
+import { connectError, connectOrStart, START_TIMEOUT_MS, startDetached } from "../src/connection/start"
 import { stopServer } from "../src/connection/stop"
 import { demo, freshAddress, waitFor } from "./helpers"
 
@@ -438,4 +438,40 @@ test("an error with no id ends the one request waiting", async () => {
     client.close()
     server.close()
   }
+})
+
+describe("starting the server", () => {
+  // A server that failed at once (a bad config.toml) was only seen as
+  // `connect ENOENT` after the whole wait, its reason in a log nobody read.
+  test("a server that exits says so at once, with its log's last line", async () => {
+    const log = join(mkdtempSync(join(tmpdir(), "h7-test-")), "server.log")
+    writeFileSync(log, "1700000000 h7-server 0.1 listening\n1700000001 cannot read the config: bad toml\n")
+    const began = Date.now()
+    const error = await connectOrStart({
+      address: freshAddress(),
+      log,
+      timeoutMs: 10_000,
+      start: () => ({ exited: () => "it exited with code 1" }),
+    }).catch((e) => e)
+    expect(String(error)).toContain("it exited with code 1: cannot read the config: bad toml")
+    expect(String(error)).toContain(log)
+    expect(Date.now() - began).toBeLessThan(5000)
+  })
+
+  // A spawn error was an 'error' event nobody listened to: an uncaught
+  // exception. A bare name was refused though PATH has it.
+  test("a server that cannot be spawned is a failed start, not a crash; a bare name is looked up", async () => {
+    const started = startDetached("h7-no-such-server-for-tests")
+    await waitFor(() => started.exited() !== undefined, "the failed start")
+    expect(started.exited()).toMatch(/cannot start h7-no-such-server-for-tests|exited/)
+    expect(() => startDetached(join(tmpdir(), "h7-missing", "h7-server"))).toThrow("not found")
+  })
+
+  // A pipe held by an elevated server gave a bare EPERM.
+  test("a pipe the window may not open says an elevated server holds it", () => {
+    const denied = Object.assign(new Error("connect EPERM"), { code: "EPERM" })
+    expect(connectError(denied, "\\\\.\\pipe\\h7-x").message).toContain("started as administrator")
+    const other = Object.assign(new Error("boom"), { code: "EPIPE" })
+    expect(connectError(other, "x")).toBe(other)
+  })
 })
