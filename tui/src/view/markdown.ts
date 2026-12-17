@@ -264,10 +264,16 @@ export function codeLine(raw: string, lang: string): Line {
   let i = 0
   while (i < chars.length) {
     const c = chars[i]!
-    const rest = chars.slice(i).join("")
-    if (rest.startsWith("//") || (HASH_COMMENTS.has(lang) && c === "#") || (DASH_COMMENTS.has(lang) && rest.startsWith("--"))) {
+    const next = chars[i + 1]
+    if (
+      (c === "/" && next === "/") ||
+      (HASH_COMMENTS.has(lang) && c === "#") ||
+      (DASH_COMMENTS.has(lang) && c === "-" && next === "-")
+    ) {
       flush(undefined)
-      spans.push(span(rest, COMMENT))
+      // The rest of the line is copied only here, once: copying it for every
+      // character made long lines quadratic.
+      spans.push(span(chars.slice(i).join(""), COMMENT))
       break
     }
     if (c === '"' || (c === "'" && lang !== "rust" && lang !== "rs") || c === "`") {
