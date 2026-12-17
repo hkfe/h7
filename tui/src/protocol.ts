@@ -96,6 +96,8 @@ export type SessionInfo = {
   effort?: string,
   busy: boolean,
   waiting: boolean,
+  since_ms?: number,
+  action?: string,
   attached_clients: number,
   background?: Background,
 };

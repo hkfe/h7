@@ -359,8 +359,17 @@ impl Plugins {
     /// or reopened, before its first message: a script can draw what it
     /// knows of the folder at once.
     pub fn opened(&self, session_id: &str, session: Session) {
+        self.told(session_id, session, "opened");
+    }
+
+    /// Tells the scripts something about a session that is not one of its
+    /// events (`{kind, cwd}`): `opened`; `attached` and `detached` (a
+    /// window came or went: it shows another thread, or closed); `dropped`
+    /// (H7 let it go after it was idle; `h7.sessions()` no longer lists
+    /// it).
+    pub fn told(&self, session_id: &str, session: Session, kind: &str) {
         let cwd = session.status().cwd.to_string_lossy().into_owned();
-        let event = serde_json::json!({"kind": "opened", "cwd": cwd});
+        let event = serde_json::json!({"kind": kind, "cwd": cwd});
         let session_id = session_id.into();
         let _ = (self.jobs).send(Job::Event {
             session_id,
