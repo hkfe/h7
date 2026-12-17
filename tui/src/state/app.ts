@@ -71,7 +71,7 @@ export interface Server {
 }
 
 export type Card =
-  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; agentId?: string; toolUseId?: string }
+  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; agentId?: string; toolUseId?: string; cut?: boolean }
   | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string }
 
 /** Pinned chats first, then the newest. */
@@ -742,6 +742,7 @@ export class App {
           always: event.always,
           agentId: event.agent_id,
           toolUseId: event.tool_use_id,
+          cut: event.cut,
         })
         break
       case "question":
@@ -1313,8 +1314,11 @@ export class App {
     else if (n !== undefined && n <= last) answer = options[n]!.answer
     else if (key.name === "char" && !key.ctrl && key.char === "y") answer = "yes"
     else if (key.name === "char" && !key.ctrl && key.char === "n") answer = "no"
-    else if (key.name === "char" && !key.ctrl && key.char === "e") answer = "edit"
-    else if (key.name === "escape") answer = "no"
+    else if (key.name === "char" && !key.ctrl && key.char === "e") {
+      // Its input was cut to fit: editing it would send the cut text back.
+      if (card.cut) return this.showToast("This input is too large to edit here: allow or deny it as it is")
+      answer = "edit"
+    } else if (key.name === "escape") answer = "no"
     else return
     this.cardChoice = 0
     const agent = this.agentOf(card.agentId)

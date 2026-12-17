@@ -366,6 +366,7 @@ fn events() {
             always: None,
             agent_id: None,
             tool_use_id: None,
+            cut: false,
         },
         json!({"kind":"approval_needed","request_id":"r1","tool":"Write","input":{}}),
     );
@@ -377,10 +378,11 @@ fn events() {
             always: Some("psql".into()),
             agent_id: Some("toolu_t".into()),
             tool_use_id: Some("toolu_b".into()),
+            cut: true,
         },
         json!({"kind":"approval_needed","request_id":"r1","tool":"Bash",
                "input":{"command":"psql -f x.sql"},"always":"psql","agent_id":"toolu_t",
-               "tool_use_id":"toolu_b"}),
+               "tool_use_id":"toolu_b","cut":true}),
     );
     check(
         Event::Question {

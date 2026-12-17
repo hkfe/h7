@@ -65,8 +65,10 @@ scripts/registry.py  builds and checks plugin-registry/index.json
 - Framing: one JSON object per line (UTF-8, `\n`). Lines over 16 MiB are an
   error and close the connection. The server never sends one: an event over
   1 MiB (8 MiB for an approval or question) has each long text cut to its
-  first 64 KiB with a note of what was cut, and a long transcript comes in
-  parts (below).
+  first 64 KiB with a note of what was cut (harder, down to 256 bytes, if
+  that is not enough), and a long transcript comes in parts (below). An
+  approval or question is never left out: one still too large shows a stub
+  input (or a question that can only be skipped).
 - Startup: the TUI tries to connect. If nothing listens, it starts
   `h7-server` detached, then retries for up to 5 s. The server writes
   `<h7-home>/server.log`.
@@ -185,7 +187,7 @@ Event `kind`s, matching `h7-claude`'s events:
 `text {text}`, `thinking {id, text, duration_ms?}`, `usage {output_tokens}`,
 `tool_call {id, name, input}`, `tool_output {id, text}`,
 `tool_result {id, output, is_error}`,
-`approval_needed {request_id, tool, input, always?, agent_id?}`,
+`approval_needed {request_id, tool, input, always?, agent_id?, cut?}`,
 `question {request_id, questions, agent_id?}`,
 `approval_cancelled {request_id}`,
 `turn_ended {usage, cost_usd, duration_ms, context_used, context_window}`,
@@ -228,6 +230,10 @@ Event `kind`s, matching `h7-claude`'s events:
   `session.approve` with `decision: "always"` allows the request and adds
   the rule to the session (`h7_core::Rule`): later requests it covers are
   allowed by the server and never reach a client.
+- `approval_needed.cut`: its input was cut to send. It can be allowed
+  (Claude gets the whole input the server kept) or denied, not edited:
+  `session.approve` with an `input` for it is a `bad_request`, and the TUI
+  does not offer `e`.
 - `approval_cancelled`: Claude withdrew an approval or question (after an
   interrupt, say); the client drops its card.
 - `turn_ended.usage`: the CLI's own `usage` object for the turn, as is.
