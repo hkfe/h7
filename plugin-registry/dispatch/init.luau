@@ -314,7 +314,8 @@ h7.on("*", function(event, ctx)
   if not plain then
     return
   end
-  local line = { plain = plain, full = prompt.event(event, true) :: string }
+  -- Scrubbed before it is cut: a cut key fails the scrubber's length check.
+  local line = { plain = plain, full = prompt.event(event, true, redact) :: string }
   local key = ctx.session:key()
   local list = recent[key] or {}
   table.insert(list, line)
