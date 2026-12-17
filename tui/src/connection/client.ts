@@ -19,7 +19,11 @@ import {
 } from "../protocol"
 import { encode, LineReader } from "./lines"
 
-export const CLIENT_VERSION = "0.1.0"
+/**
+ * The H7 version. scripts/build.ts sets it from the workspace Cargo.toml;
+ * an unbuilt TUI (bun src/main.tsx, the tests) says "dev".
+ */
+export const CLIENT_VERSION: string = process.env.H7_BUILD_VERSION ?? "dev"
 
 type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
 
