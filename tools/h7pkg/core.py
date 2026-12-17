@@ -25,7 +25,7 @@ from pathlib import Path, PurePosixPath
 
 #: The defaults h7-server ships and seeds. ``scripts/registry.py check``
 #: keeps this in step with ``seed.rs``.
-DEFAULT_NAMES = ("motion", "themes", "status", "agents", "thinking", "git", "chats", "models", "working", "saver")
+DEFAULT_NAMES = ("motion", "themes", "status", "agents", "thinking", "git", "chats", "models", "working", "saver", "autotitle")
 
 #: Where the registry is: ``registry/`` of this repo, at a branch or tag.
 DEFAULT_REPO = "hkfe/h7"

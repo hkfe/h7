@@ -40,8 +40,8 @@ H7 is a preview (iteration 02). See [Status](#status).
 - **Plugins for the parts you look at.** Plugins are Luau scripts run by
   the server. They add commands, hear events, bind keys, and show status
   segments, panels, popups and full-window screens. H7's own palette,
-  status line, agents dashboard, thinking summaries, screensaver and
-  animation timings are plugins you can edit, turn off or replace. More
+  status line, agents dashboard, thinking summaries, chat titles,
+  screensaver and animation timings are plugins you can edit, turn off or replace. More
   come from a registry in this repo.
 - **Animation on a frame clock.** Spinners, fades and transitions are
   declared by plugins and run by the TUI at up to 60 frames a second, only
@@ -126,8 +126,17 @@ disabled = ["saver"]                # plugins to leave off
 reduced = true                      # no movement
 
 [thinking]
-summary = "visible"                 # or "off"
+summary = "visible"                 # or "model" (Haiku writes it), "off"
+
+[autotitle]
+every = 6                           # turns between topic checks
+model = "haiku"                     # the model that names chats
 ```
+
+A plugin that asks a model (`autotitle`, `thinking` with
+`summary = "model"`) runs your own `claude` headless: no tools, at most
+$0.05 and 60 seconds a call. A plugin you install asks you once before it
+may, and your answer is kept under `[plugins.allowed]`.
 
 ### Keys
 
@@ -165,7 +174,7 @@ in the chat; it never stops H7.
 
 ### The defaults
 
-H7's own look is six plugins, in `crates/h7-server/src/plugins/`. They
+H7's own look is eleven plugins, in `crates/h7-server/src/plugins/`. They
 ship inside `h7-server`, which installs them on first run into
 `~/.h7/scripts/<name>/`, where you can edit or remove them:
 
@@ -176,7 +185,12 @@ ship inside `h7-server`, which installs them on first run into
 | `status` | the status line's right side: model, context used, cost, `2/5 tasks`, agents by state |
 | `agents` | `ctrl+b` the agents dashboard, `ctrl+t` the todo list |
 | `thinking` | a few words about each thinking block |
+| `git` | the folder's git branch at the top right |
+| `chats` | `/clear`, `/resume`, `/rename`, `/pin`, `/unpin` |
+| `models` | `/model` and `/mode`, with lists to choose from |
+| `working` | playful words on the working line while Claude thinks |
 | `saver` | the Game of Life screensaver after five idle minutes |
+| `autotitle` | names each chat from what it is about (Haiku), after the first exchange and when the topic moves; a name you give is kept |
 
 H7 never overwrites your edits: a new H7 updates only the defaults you
 have not changed. `h7 plugin remove saver` removes one for good;
@@ -225,15 +239,12 @@ Works: chats through Claude Code with streaming, tools, diffs, approvals
 and questions; resuming any Claude Code chat; the server, with several
 windows on one chat; subagents (dashboard, switching in, their approvals
 in the main chat) and todos; the `/` menu with Claude's commands and
-skills; Luau plugins, the six defaults, and the registry with
+skills; Luau plugins, the eleven defaults, and the registry with
 `h7 plugin` and `/plugin`.
 
 Missing:
 
 - prebuilt downloads and an installer;
-- plugin permissions;
-- `thinking.summary = "model"` (a short model-written topic per thought;
-  today it does what `"visible"` does);
 - backends other than Claude Code.
 
 ## Contributing

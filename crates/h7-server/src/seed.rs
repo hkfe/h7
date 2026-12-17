@@ -96,6 +96,12 @@ pub const DEFAULTS: &[Default] = &[
         requires: &["motion"],
         code: include_str!("plugins/saver.luau"),
     },
+    Default {
+        name: "autotitle",
+        description: "Names each chat from what it is about, with a small model",
+        requires: &[],
+        code: include_str!("plugins/autotitle.luau"),
+    },
 ];
 
 /// Where a lockfile entry came from.

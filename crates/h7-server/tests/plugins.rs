@@ -17,8 +17,17 @@ fn script(server: &Server, name: &str, code: &str) {
 }
 
 const DEFAULTS: &[&str] = &[
-    "motion", "themes", "status", "agents", "thinking", "git", "chats", "models", "working",
+    "motion",
+    "themes",
+    "status",
+    "agents",
+    "thinking",
+    "git",
+    "chats",
+    "models",
+    "working",
     "saver",
+    "autotitle",
 ];
 
 /// Turns H7's bundled plugins off, for tests of scripts alone.
@@ -756,4 +765,55 @@ async fn a_plugin_asks_the_model_once_the_user_lets_it() {
         next_ui(&mut client).await["piece"]["text"],
         "Fixing the build"
     );
+}
+
+// Item 8 end to end: after the first exchange the autotitle default asks
+// a small model (fake-claude headless) and names the chat; every window
+// hears it. H7's defaults are not asked about.
+#[tokio::test]
+async fn autotitle_names_a_chat_after_its_first_exchange() {
+    let server = Server::start();
+    only_bundled(&server, &["autotitle"]);
+    let dir = server.folder("chat", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"complete":"\"Checking the ping test.\""}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let id = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"is ping ok?"}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let chat = loop {
+        assert!(Instant::now() < deadline, "the chat was not named");
+        let message = client.next().await.expect("connection closed");
+        assert_ne!(message["piece"]["kind"], "pick", "{message}");
+        if message["type"] == "chats_changed" {
+            break message["chat"].clone();
+        }
+    };
+    assert_eq!(chat["name"], "Checking the ping test");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let headless = log
+        .lines()
+        .find(|l| l.contains(r#""--output-format","json""#))
+        .expect("a headless call");
+    let args: Vec<String> = serde_json::from_str(headless).unwrap();
+    assert_eq!(args[..3], ["-p", "--model", "haiku"]);
+    let prompt = log.lines().find(|l| l.starts_with(r#"{"prompt""#)).unwrap();
+    let prompt: Value = serde_json::from_str(prompt).unwrap();
+    let prompt = prompt["prompt"].as_str().unwrap();
+    assert!(
+        prompt.ends_with("User: is ping ok?\n\nAssistant: pong"),
+        "{prompt}"
+    );
+    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
+    assert!(!config.contains("[plugins.allowed]"), "{config}");
 }
