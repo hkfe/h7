@@ -497,7 +497,9 @@ bytes>\n`, with CRLF read as LF. `seed.rs`, `tools/h7pkg` and
 `python scripts/registry.py check` fails when the index is stale, a
 manifest has a missing or unknown key, a bad version or a name that is not
 its folder's, a name is taken (case-insensitively), a dependency is not
-in the registry, a default requires a plugin that is not a default,
+in the registry, a default requires a plugin that is not a default, a
+default's `version` is not H7's (the workspace version in `Cargo.toml`;
+`registry.py bump` sets the defaults' `version` and `min_h7` to it),
 dependencies form a cycle, a hidden file is in a plugin, or `h7-server`
 does not embed the defaults from the manifests (`build.rs`, `seed.rs`
 including its output, no plugin embedded by hand but `builtin.luau`).

@@ -11,6 +11,7 @@ on:
       - "plugin-registry/**"
       - "tools/h7pkg/**"
       - "scripts/registry.py"
+      - "Cargo.toml"
       - "crates/h7-server/src/seed.rs"
       - "crates/h7-server/build.rs"
       - "crates/h7-server/tests/registry.rs"

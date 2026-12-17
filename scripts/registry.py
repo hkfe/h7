@@ -3,6 +3,7 @@
 
     python scripts/registry.py build   # write plugin-registry/index.json
     python scripts/registry.py check   # fail if anything is off (CI)
+    python scripts/registry.py bump    # the defaults' versions to H7's, then build
 
 Every plugin lives here, H7's defaults too. Each ``plugin-registry/<name>/`` holds ``init.luau``, any other files, and a
 ``plugin.toml``::
@@ -16,8 +17,11 @@ Every plugin lives here, H7's defaults too. Each ``plugin-registry/<name>/`` hol
     default = true       # optional: H7 ships it and seeds it
 
 ``check`` fails when the index is stale, a manifest is wrong, a name is
-taken, dependencies do not resolve or form a cycle, or a default needs a
-plugin that is not a default. h7-server embeds and seeds exactly the
+taken, dependencies do not resolve or form a cycle, a default needs a
+plugin that is not a default, or a default's ``version`` is not H7's (the
+workspace version in ``Cargo.toml``): the defaults ship with H7, so they
+follow its version. ``bump`` sets the defaults' ``version`` and ``min_h7``
+to H7's and rebuilds the index. h7-server embeds and seeds exactly the
 ``default = true`` plugins (its ``build.rs`` reads these manifests);
 ``cargo test -p h7-server --test registry`` checks that, and that every
 Luau file loads.
@@ -187,16 +191,68 @@ def embedding_problems(root: Path) -> list[str]:
     return problems
 
 
+def h7_version(root: Path) -> str | None:
+    """The workspace version in ``Cargo.toml``: H7's version."""
+    import tomllib
+
+    try:
+        cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    version = cargo.get("workspace", {}).get("package", {}).get("version")
+    return version if isinstance(version, str) else None
+
+
+def version_problems(root: Path, index: dict) -> list[str]:
+    """A default ships with H7, so its version is H7's."""
+    version = h7_version(root)
+    if version is None:
+        return ["Cargo.toml: no [workspace.package] version"]
+    return [
+        f"{REGISTRY}/{name}/plugin.toml: a default, version {entry['version']} is not"
+        f" H7's {version} (Cargo.toml): run python scripts/registry.py bump"
+        for name, entry in sorted(index["plugins"].items())
+        if entry.get("default") and entry["version"] != version
+    ]
+
+
+VERSION_LINE = re.compile(r'^(\s*(?:version|min_h7)\s*=\s*)"[^"]*"', re.MULTILINE)
+
+
+def bump(root: Path) -> list[str]:
+    """Sets every default's ``version`` and ``min_h7`` to H7's; what changed."""
+    version = h7_version(root)
+    if version is None:
+        sys.exit("Cargo.toml: no [workspace.package] version")
+    index, _ = load(root)
+    changed = []
+    for name, entry in sorted(index["plugins"].items()):
+        if not entry.get("default"):
+            continue
+        path = root / REGISTRY / name / "plugin.toml"
+        text = path.read_text(encoding="utf-8")
+        new = VERSION_LINE.sub(lambda m: f'{m.group(1)}"{version}"', text)
+        if new != text:
+            path.write_text(new, encoding="utf-8", newline="\n")
+            changed.append(f"{name} {entry['version']} -> {version}")
+    return changed
+
+
 def render(index: dict) -> str:
     return json.dumps(index, indent=2, sort_keys=True) + "\n"
 
 
 def main(argv: list[str], root: Path = ROOT) -> int:
-    if argv not in (["build"], ["check"]):
-        print("usage: python scripts/registry.py build|check", file=sys.stderr)
+    if argv not in (["build"], ["check"], ["bump"]):
+        print("usage: python scripts/registry.py build|check|bump", file=sys.stderr)
         return 2
+    if argv == ["bump"]:
+        for line in bump(root):
+            print(f"bumped {line}")
+        argv = ["build"]
     index, problems = load(root)
     problems += embedding_problems(root)
+    problems += version_problems(root, index)
     path = root / REGISTRY / "index.json"
     if argv == ["build"]:
         if problems:
