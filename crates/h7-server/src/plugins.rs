@@ -310,6 +310,7 @@ impl Host {
                 continue;
             }
             log::write(format!("scripts reloaded for {}", cwd.display()));
+            let loaded = scripts.loaded();
             let mut ui = scripts.take_output();
             ui.extend(scripts.lasting());
             ui.push(Ui {
@@ -318,8 +319,11 @@ impl Host {
                     text: "scripts reloaded".into(),
                     level: Level::Info,
                 },
+                script: String::new(),
             });
             for session_id in hub.sessions_in(cwd) {
+                // What a script that is gone showed leaves every window.
+                hub.forget_scripts(&session_id, &loaded);
                 hub.deliver(
                     None,
                     Shown {

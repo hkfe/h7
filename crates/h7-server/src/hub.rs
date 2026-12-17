@@ -341,6 +341,39 @@ impl Hub {
         }
     }
 
+    /// Takes away the status segments, panels and labels of scripts that
+    /// are no longer loaded: every window drops them, and later ones never
+    /// get them.
+    pub fn forget_scripts(&self, session_id: &str, loaded: &std::collections::BTreeSet<String>) {
+        let mut state = self.state();
+        let Some(live) = state.sessions.get_mut(session_id) else {
+            return;
+        };
+        let gone: Vec<_> = (live.ui.iter())
+            .filter(|(_, ui)| !ui.script.is_empty() && !loaded.contains(&ui.script))
+            .map(|(slot, _)| slot.clone())
+            .collect();
+        for slot in gone {
+            let Some(ui) = live.ui.remove(&slot) else {
+                continue;
+            };
+            let Some(piece) = emptied(ui.piece) else {
+                continue;
+            };
+            let message = ui_message(
+                session_id,
+                &Ui {
+                    ui_id: h7_lua::next_ui_id(),
+                    piece,
+                    script: ui.script,
+                },
+            );
+            for client in live.clients.values() {
+                client.send(message.clone());
+            }
+        }
+    }
+
     /// Ends every session (their `claude` processes stop).
     pub fn shutdown(&self) {
         let sessions = std::mem::take(&mut self.state().sessions);
@@ -571,6 +604,30 @@ fn remember(kept: &mut BTreeMap<(&'static str, String), Ui>, ui: &Ui) -> bool {
         kept.insert(slot, ui.clone());
     }
     true
+}
+
+/// A status segment, panel or label with nothing in it: it removes the one
+/// with its key.
+fn emptied(piece: UiPiece) -> Option<UiPiece> {
+    Some(match piece {
+        UiPiece::Status { key, .. } => UiPiece::Status {
+            key,
+            text: String::new(),
+            style: None,
+            spans: None,
+        },
+        UiPiece::Panel { key, title, .. } => UiPiece::Panel {
+            key,
+            title,
+            lines: Vec::new(),
+        },
+        UiPiece::Label { target, .. } => UiPiece::Label {
+            target,
+            text: String::new(),
+            style: None,
+        },
+        _ => return None,
+    })
 }
 
 /// An approval or question with this request id.

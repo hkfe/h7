@@ -365,8 +365,12 @@ fn a_theme_and_keys_last_and_a_bound_key_runs_its_script() {
     assert_eq!(name, "ember");
     assert_eq!(colors["accent"], "#ff8f40");
     assert_eq!(colors["user_bg"], "#2a1d13");
+    // No motion script: an empty motion, the client's own.
+    assert!(
+        matches!(&lasting[1], UiPiece::Motion { tokens, presets, .. } if tokens.is_empty() && presets.is_empty())
+    );
     assert_eq!(
-        lasting[1],
+        lasting[2],
         UiPiece::Keys {
             bindings: vec![
                 KeyBinding {
@@ -713,8 +717,16 @@ fn motion_is_kept_with_the_theme_and_its_spans_animate() {
         strength: Some(0.5),
         ..Anim::default()
     };
+    // No theme script: an empty theme, the client's own.
     assert_eq!(
         lasting[0],
+        UiPiece::Theme {
+            name: String::new(),
+            colors: Default::default(),
+        }
+    );
+    assert_eq!(
+        lasting[1],
         UiPiece::Motion {
             tokens: [("fast".into(), 100), ("normal".into(), 200)].into(),
             easings: [("standard".into(), [0.4, 0.0, 0.2, 1.0])].into(),
@@ -723,7 +735,7 @@ fn motion_is_kept_with_the_theme_and_its_spans_animate() {
             fps: None,
         }
     );
-    assert!(matches!(lasting[1], UiPiece::Keys { .. }));
+    assert!(matches!(lasting[2], UiPiece::Keys { .. }));
     scripts.run_command("glow", "", None);
     let UiPiece::Status { spans, .. } = &pieces(&mut scripts)[0] else {
         panic!("no status")

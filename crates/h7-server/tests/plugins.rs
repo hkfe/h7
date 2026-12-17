@@ -265,7 +265,9 @@ async fn ui_load_gives_the_theme_and_keys_and_ui_key_runs_them() {
         .collect();
     assert_eq!(pieces[0]["kind"], "theme");
     assert_eq!(pieces[0]["colors"]["accent"], "#ff8f40");
-    assert_eq!(pieces[1]["bindings"][0]["key"], "ctrl+b");
+    // No motion script: an empty one, the client's own.
+    assert_eq!(pieces[1]["kind"], "motion");
+    assert_eq!(pieces[2]["bindings"][0]["key"], "ctrl+b");
 
     let key = |key: &str, view: Option<&str>| json!({"type":"ui.key","cwd":dir,"key":key,"view":view,"columns":100,"rows":30});
     let reply = client.request(key("ctrl+b", None)).await.unwrap();
@@ -484,4 +486,73 @@ async fn a_rename_or_pin_reaches_every_window_and_every_list() {
     assert_eq!(attached["session"]["pinned"], true);
     let listed = late.request(json!({"type":"sessions.list"})).await.unwrap();
     assert_eq!(listed["sessions"][0]["name"], "Release prep");
+}
+
+/// The next `ui` piece that `wanted` accepts (others are skipped).
+async fn ui_until(client: &mut Client, wanted: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let message = next_ui(client).await;
+        if wanted(&message["piece"]) {
+            return message["piece"].clone();
+        }
+    }
+}
+
+// Removing a script left its status segment on screen (and the hub sent
+// it to every window that attached later), its theme stayed, and its open
+// screen stayed up with a dead key handler.
+#[tokio::test]
+async fn a_removed_script_takes_its_segment_theme_and_screen_with_it() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "gone.luau",
+        r##"h7.theme("pink", { accent = "#ff00ff" })
+           h7.command("show", "Show things", function(_, ctx)
+             ctx.status("here for now")
+             ctx.screen("gone_screen", { "hi" })
+           end)"##,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let loaded = client
+        .request(json!({"type":"ui.load","cwd":dir}))
+        .await
+        .unwrap();
+    assert!(loaded.to_string().contains("#ff00ff"), "{loaded}");
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert!(run(&mut client, &id, &dir, "show").await);
+    let shown = ui_until(&mut client, |p| {
+        p["kind"] == "status" && p["text"] == "here for now"
+    })
+    .await;
+
+    fs::remove_file(server.home.join("scripts/gone.luau")).unwrap();
+    // The segment goes, the screen closes and the theme is the client's own.
+    let removed = ui_until(&mut client, |p| p["kind"] == "status").await;
+    assert_eq!(removed["text"], "");
+    assert_eq!(removed["key"], shown["key"]);
+    ui_until(&mut client, |p| {
+        p["kind"] == "close" && p["key"] == "gone_screen"
+    })
+    .await;
+    let theme = ui_until(&mut client, |p| p["kind"] == "theme").await;
+    assert_eq!(theme["colors"], json!({}));
+
+    // A window that attaches now is not sent the old segment.
+    let mut late = server.client().await;
+    late.request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    late.request(json!({"type":"sessions.list"})).await.unwrap();
+    let sent: Vec<Value> = late.queued();
+    assert!(
+        !sent.iter().any(|m| m["piece"]["key"] == shown["key"]),
+        "{sent:?}"
+    );
 }
