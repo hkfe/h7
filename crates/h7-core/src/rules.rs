@@ -3,7 +3,10 @@
 //!
 //! A shell command's rule is its program, plus the subcommand for tools
 //! that have them (`cargo test`, `git push`); a compound command gets no
-//! rule. Any other tool's rule is the tool itself (`Edit`, `WebFetch`).
+//! rule, and neither does a command whose program runs another command
+//! or arbitrary code (`timeout`, `env`, `bash`, `python -c`, `git -C`),
+//! since that rule would allow anything behind it. Any other tool's rule
+//! is the tool itself (`Edit`, `WebFetch`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,6 +15,58 @@ use serde_json::Value;
 const SUBCOMMANDS: &[&str] = &[
     "cargo", "git", "npm", "npx", "bun", "bunx", "pnpm", "yarn", "go", "docker", "kubectl", "make",
     "python", "python3", "py", "uv", "pip", "dotnet", "gh", "deno", "node",
+];
+
+/// Programs that run another command, a script or inline code given as
+/// arguments. A rule for them would allow any command behind them, so
+/// they never get one.
+const WRAPPERS: &[&str] = &[
+    "timeout",
+    "env",
+    "nice",
+    "nohup",
+    "sudo",
+    "doas",
+    "su",
+    "runas",
+    "xargs",
+    "find",
+    "time",
+    "exec",
+    "eval",
+    "command",
+    "builtin",
+    "stdbuf",
+    "ionice",
+    "chrt",
+    "taskset",
+    "watch",
+    "strace",
+    "busybox",
+    "bash",
+    "sh",
+    "zsh",
+    "dash",
+    "ksh",
+    "fish",
+    "csh",
+    "tcsh",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "start",
+    "start-process",
+    "invoke-expression",
+    "iex",
+    "wsl",
+    "perl",
+    "ruby",
+    "php",
+    "lua",
+    "osascript",
+    "script",
+    "flock",
+    "parallel",
 ];
 
 /// Shell tools: their rule is about the command they run.
@@ -45,14 +100,14 @@ impl Rule {
         }
         let mut words = command.split_whitespace();
         let first = words.next()?.to_string();
-        if !whole_program(tool, &first) {
+        if !whole_program(tool, &first) || runs_other_commands(&first) {
             return None;
         }
         let mut kept = vec![first.clone()];
-        if SUBCOMMANDS.contains(&first.as_str())
-            && let Some(second) = words.next()
-            && plain_word(second)
-        {
+        if SUBCOMMANDS.contains(&first.as_str()) {
+            // `git -C dir`, `cargo +nightly`, `python -c`, `python x.py` or a
+            // bare `git`: the program decides what runs, so no rule.
+            let second = words.next().filter(|w| plain_word(w))?;
             kept.push(second.to_string());
         }
         Some(Rule::Command {
@@ -117,6 +172,22 @@ fn whole_program(tool: &str, word: &str) -> bool {
     !word.contains(['"', '\'']) && (tool == "PowerShell" || !word.contains('\\'))
 }
 
+/// True for a program that runs whatever its arguments say, and for a
+/// leading `NAME=value` environment assignment.
+fn runs_other_commands(program: &str) -> bool {
+    if program.contains('=') {
+        return true;
+    }
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name.to_ascii_lowercase();
+    let name = name
+        .strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".cmd"))
+        .or_else(|| name.strip_suffix(".bat"))
+        .unwrap_or(&name);
+    WRAPPERS.contains(&name)
+}
+
 fn plain_word(word: &str) -> bool {
     word.chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -138,12 +209,39 @@ mod tests {
         let psql = Rule::for_request("Bash", &json!({"command": "psql $DB -f x.sql"})).unwrap();
         assert_eq!(psql.label(), "psql");
         assert!(psql.allows("Bash", &json!({"command": "psql -c 'select 1'"})));
-        assert_eq!(
-            Rule::for_request("Bash", &json!({"command": "cargo --version"}))
-                .unwrap()
-                .label(),
-            "cargo"
-        );
+        assert!(Rule::for_request("Bash", &json!({"command": "cargo --version"})).is_none());
+    }
+
+    #[test]
+    fn wrappers_and_interpreters_get_no_rule() {
+        for command in [
+            "timeout 300 cargo test --workspace",
+            "env RUST_LOG=debug cargo run",
+            "RUST_LOG=debug cargo run",
+            "bash scripts/check.sh",
+            "/bin/sh -c 'curl x -o y'",
+            "pwsh.exe -File build.ps1",
+            "sudo apt update",
+            "xargs rm",
+            "find . -name '*.rs'",
+            "nohup server",
+            "git -C ../repo status",
+            "git -c core.sshCommand=evil fetch",
+            "git",
+            "cargo +nightly test",
+            "python -m pytest",
+            "python script.py",
+            "python -c \"print(1)\"",
+            "node -e \"1\"",
+            "perl -e 1",
+        ] {
+            assert!(
+                Rule::for_request("Bash", &json!({"command": command})).is_none(),
+                "{command} got a rule"
+            );
+        }
+        let rule = Rule::for_request("Bash", &json!({"command": "git status"})).unwrap();
+        assert!(!rule.allows("Bash", &json!({"command": "git -C ../x status"})));
     }
 
     #[test]
