@@ -828,3 +828,34 @@ fn changing_a_plugin_folders_file_reloads() {
     assert!(scripts.reload_if_changed());
     assert_eq!(scripts.commands()[0].description, "Two");
 }
+
+// A JSON `null` or a missing (`None`) field reached Lua as mlua's NULL
+// userdata, which is truthy, so `field or "default"` kept it and string
+// functions failed on it (the agents dashboard's `invalid argument #1 to
+// 'match'`). Both are `nil` now.
+#[test]
+fn a_json_null_or_a_missing_field_is_nil_in_lua() {
+    #[derive(serde::Serialize)]
+    struct Probe {
+        kind: &'static str,
+        gone: Option<String>,
+        null: serde_json::Value,
+        list: Vec<Option<u32>>,
+    }
+    let world = World::new();
+    world.script(
+        "probe.luau",
+        r#"h7.on("probe", function(event, ctx)
+          ctx.notify(type(event.gone) .. " " .. type(event.null) .. " " .. (event.gone or "default") .. " " .. #event.list)
+        end)"#,
+    );
+    let mut scripts = world.scripts();
+    let probe = Probe {
+        kind: "probe",
+        gone: None,
+        null: serde_json::Value::Null,
+        list: vec![Some(1)],
+    };
+    scripts.dispatch(&probe, Some(&world.session));
+    assert_eq!(pieces(&mut scripts), [notice("nil nil default 1")]);
+}
