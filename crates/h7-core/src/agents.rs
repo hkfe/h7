@@ -107,6 +107,11 @@ impl Agents {
         }
     }
 
+    /// No subagent and no todos seen.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.todos.is_empty()
+    }
+
     pub fn list(&self) -> Vec<Agent> {
         self.entries.iter().map(|e| e.agent.clone()).collect()
     }
