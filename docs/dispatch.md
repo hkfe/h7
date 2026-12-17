@@ -46,3 +46,35 @@ clone = "D:/src/h7"   # a clone of the repo for the worktrees
 model = "haiku"       # writes the summary
 agent_model = "opus"  # the agent's model; default: yours
 ```
+
+## The dispatch bot (maintainers)
+
+`.github/workflows/dispatch-bot.yml` runs on `pull_request_target` for pull
+requests from `dispatch/<n>-<slug>` branches, forks included. If issue
+`#<n>` was filed by /dispatch (its body starts with
+`<!-- h7-dispatch v1 -->`), it adds the `dispatch` label to the pull
+request and comments, once, as the **H7 Dispatch** GitHub App: "Linked to
+/dispatch from #<n>". It never checks out or runs the pull request's code;
+it only calls the GitHub API. Without the App's secrets it does nothing.
+
+Setup, once, by the repo owner:
+
+1. Create the App from `.github/dispatch-app.json`: on GitHub, Settings →
+   Developer settings → GitHub Apps → New GitHub App, with
+   - name `H7 Dispatch` (or any free name), homepage the repo's URL;
+   - Webhook: **off** (uncheck Active);
+   - Repository permissions: Issues **Read and write**, Pull requests
+     **Read and write** (Metadata read is automatic); nothing else;
+   - no events; "Only on this account".
+2. On the App's page: note its **App ID**, then Generate a private key
+   (a `.pem` file downloads).
+3. Install App → install it on `hkfe/h7` only.
+4. In `hkfe/h7` → Settings → Secrets and variables → Actions, add
+   - `DISPATCH_APP_ID`: the App ID;
+   - `DISPATCH_APP_PRIVATE_KEY`: the whole `.pem` file's text.
+   Then delete the downloaded `.pem`.
+5. The `dispatch` label already exists; keep it.
+
+To check it: push a branch `dispatch/<n>-test` for an issue /dispatch
+filed, open a draft pull request, and the label and comment appear within
+a minute (Actions → Dispatch bot shows the run).

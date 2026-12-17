@@ -9,9 +9,11 @@ on:
   pull_request:
     paths:
       - "plugin-registry/**"
-      - "tools/h7pkg/**"
+      - "tools/**"
       - "scripts/registry.py"
       - "Cargo.toml"
+      - ".github/workflows/dispatch-bot.yml"
+      - ".github/dispatch-app.json"
       - "crates/h7-server/src/seed.rs"
       - "crates/h7-server/build.rs"
       - "crates/h7-server/tests/registry.rs"
@@ -44,7 +46,7 @@ jobs:
           python-version: "3.12"
       - name: Registry index, names and dependencies
         run: python scripts/registry.py check
-      - name: Install handler tests
+      - name: Install handler and dispatch bot tests
         run: python -m unittest discover -s tools -v
 
   luau:
