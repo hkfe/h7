@@ -40,7 +40,13 @@ fn bundled() -> Vec<(&'static str, &'static str)> {
 
 fn fake_claude() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
-    let dir = exe.parent().and_then(|d| d.parent()).unwrap();
+    let dir = exe
+        .ancestors()
+        .find(|d| {
+            d.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX))
+                .exists()
+        })
+        .expect("fake-claude is not built: run `cargo build -p fake-claude`");
     dir.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX))
 }
 

@@ -15,7 +15,13 @@ use serde_json::json;
 
 fn fake_claude() -> PathBuf {
     let exe = std::env::current_exe().expect("test exe path");
-    let dir = exe.parent().and_then(|d| d.parent()).expect("target dir");
+    let dir = exe
+        .ancestors()
+        .find(|d| {
+            d.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX))
+                .exists()
+        })
+        .expect("fake-claude is not built: run `cargo build -p fake-claude`");
     let path = dir.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
     assert!(
         path.exists(),
