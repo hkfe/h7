@@ -769,6 +769,17 @@ terminal says). Every glyph is one Cascadia Mono has.
   nothing shown. Live events at or under the newest `seq` the window took
   in are dropped; events of other sessions are kept only while a switch
   is on its way, for the session it opens.
+- When the connection drops (a server restart or crash, `h7 stop`, or
+  the server letting a window go that stopped reading), the window stays:
+  the hint line says `reconnecting to h7-server…`, sends and answers wait
+  (the draft stays), and it tries again for about 10 s, starting the
+  server (hidden) if none listens, as at startup. Once back it opens its
+  thread again: the same session if the server still has it, else its
+  chat by id (`session.open`, which resumes it), else a new chat in its
+  folder for one nobody wrote in. The thread is drawn again from its
+  transcript, so what came meanwhile shows, once. A chat that cannot be
+  opened leaves a new one with a notice; no connection within the time
+  ends the window with a message.
 - Opening a session whose turn has ended keeps the cards its subagents
   still wait on (and every card while its record says `waiting`), as
   `turn_ended` does live.

@@ -111,14 +111,18 @@ export function modeName(mode: string | undefined): string {
 }
 
 /**
- * The status line: the permission mode (or a toast) on the left; the
- * scripts' segments on the right, in order of their keys, joined by `│`,
- * then `◆ 2 need you` while other threads wait for an answer (it goes
- * last when room is short).
+ * The status line: the permission mode (or a toast, or that the window
+ * reconnects) on the left; the scripts' segments on the right, in order
+ * of their keys, joined by `│`, then `◆ 2 need you` while other threads
+ * wait for an answer (it goes last when room is short).
  */
 export function statusLine(app: App, columns: number, own?: Line): Line {
   const toast = app.toastText()
-  const left: Line = toast ? [span("  "), span(toast, T1)] : [span("  "), ...(own ?? [span(modeName(app.session?.mode), ACCB)])]
+  const left: Line = app.reconnecting
+    ? [span("  "), span("reconnecting to h7-server…", T2)]
+    : toast
+      ? [span("  "), span(toast, T1)]
+      : [span("  "), ...(own ?? [span(modeName(app.session?.mode), ACCB)])]
   const segments = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s.spans)
   const waiting = app.needYou()
   if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1)])

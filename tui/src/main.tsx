@@ -7,6 +7,7 @@ import { homedir } from "node:os"
 import { type Args, parseArgs, USAGE } from "./args"
 import { h7Home, serverAddress } from "./connection/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
+import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
 import { runPlugin } from "./plugin"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
@@ -21,7 +22,7 @@ async function shutdown(renderer: CliRenderer) {
   await renderer.closed.catch(() => {})
 }
 
-async function newestChatHere(client: Client, cwd: string): Promise<string | undefined> {
+async function newestChatHere(client: Link, cwd: string): Promise<string | undefined> {
   const { chats } = await client.request({ type: "chats.list", cwd, scope: "here" })
   const newest = [...chats].sort((a, b) => b.updated_at - a.updated_at)[0]
   return newest?.id
@@ -29,7 +30,11 @@ async function newestChatHere(client: Client, cwd: string): Promise<string | und
 
 async function run(args: Extract<Args, { kind: "run" }>) {
   const cwd = process.cwd()
-  const client = await connectOrStart({ address: serverAddress(h7Home()) })
+  const address = serverAddress(h7Home())
+  // A dropped connection comes back the way the first came: the server is
+  // started (hidden) if none listens.
+  const connect = () => connectOrStart({ address })
+  const client = new Link(await connect(), { connect })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir() })
   const chatId = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
   await app.open(chatId)
@@ -56,7 +61,9 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
     process.exit(code)
   }
-  client.onClose(() => void leave(1, "h7: lost the connection to h7-server"))
+  client.onLost(() => app.lost())
+  client.onBack(() => void app.reconnected())
+  client.onGone((error) => void leave(1, `h7: lost the connection to h7-server and could not get it back: ${error.message}`))
   renderer.keyInput.on("keypress", (event) => {
     if (event.eventType === "release") return
     app.input(fromTerminal(event))

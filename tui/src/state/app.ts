@@ -279,6 +279,10 @@ export class App {
   private switching: Promise<unknown> = Promise.resolve()
   /** A switch's request is out and its reply not yet taken in. */
   private opening = false
+  /** The connection dropped and is not back, or the thread is not open again yet. */
+  reconnecting = false
+  /** How many times the connection dropped. */
+  private drops = 0
   private listeners: (() => void)[] = []
   readonly now: () => number
 
@@ -679,6 +683,58 @@ export class App {
     await this.switchTo(() => this.server.request({ type: "session.attach", session_id: sessionId }), sessionId)
   }
 
+  /** The connection dropped: the window says so and waits for it to come back. */
+  lost() {
+    this.drops++
+    this.reconnecting = true
+    this.opening = false
+    this.early.clear()
+    this.earlyUi.clear()
+    this.changed()
+  }
+
+  /**
+   * The connection is back (the same server, or a new one after a
+   * restart): the window opens its thread again. The session it was on,
+   * if the server still has it; else its chat, by id (the server reopens
+   * it, with `--resume` once it runs); else, for a chat nobody wrote in
+   * yet, a new one in its folder. What the window missed meanwhile comes
+   * with the transcript; nothing shows twice. A chat that cannot be
+   * opened again leaves a new one, with a notice.
+   */
+  async reconnected() {
+    const drop = this.drops
+    const before = this.session
+    const cwd = before?.cwd || this.cwd
+    try {
+      await this.loadUi()
+      const { sessions } = await this.server.request({ type: "sessions.list" })
+      const chat = before?.chat_id
+      const hasChat = (s: SessionInfo) => chat !== undefined && (s.chat_id === chat || (s.aliases ?? []).includes(chat))
+      const same = before
+        ? sessions.find((s) => s.session_id === before.session_id && (chat !== undefined ? hasChat(s) : s.chat_id === undefined && s.cwd === before.cwd))
+        : undefined
+      const held = same ?? sessions.find(hasChat)
+      const request: () => Promise<Opened> = held
+        ? () => this.server.request({ type: "session.attach", session_id: held.session_id })
+        : () => this.server.request({ type: "session.open", cwd, ...(chat ? { chat_id: chat } : {}) })
+      try {
+        await this.switchTo(request, undefined, true)
+      } catch (error) {
+        if (drop !== this.drops) return
+        await this.switchTo(() => this.server.request({ type: "session.open", cwd }), undefined, true)
+        this.notice(`could not open the chat again (${(error as Error).message}): this is a new chat`, "warn")
+      }
+    } catch (error) {
+      // Dropped again: the next connection tries again.
+      if (drop !== this.drops) return
+      this.fail("could not open a chat on h7-server", error)
+    }
+    if (drop !== this.drops) return
+    this.reconnecting = false
+    this.changed()
+  }
+
   /**
    * Switches to the session `request` opens (`target`, when known). The
    * last switch asked for wins: one replaced before its request went out
@@ -686,11 +742,11 @@ export class App {
    * the session it opened. Re-opening the shown session changes nothing
    * shown: its transcript, live events and plugin pieces stay.
    */
-  private switchTo(request: () => Promise<Opened>, target?: string): Promise<void> {
+  private switchTo(request: () => Promise<Opened>, target?: string, rejoin = false): Promise<void> {
     const token = ++this.switches
     const run = async () => {
       if (token !== this.switches) return
-      if (target !== undefined && target === this.session?.session_id) return
+      if (!rejoin && target !== undefined && target === this.session?.session_id) return
       this.opening = true
       let opened: Opened
       try {
@@ -703,7 +759,10 @@ export class App {
         this.opening = false
       }
       const id = opened.session.session_id
-      if (id === this.session?.session_id) return this.kept(opened)
+      // A rejoin draws the session again, even the one shown: the window
+      // may have missed events while the connection was down, and after
+      // a restart the same id may number them anew.
+      if (!rejoin && id === this.session?.session_id) return this.kept(opened)
       if (token !== this.switches) {
         // Replaced: the window was never on it, so it lets it go (the
         // server closes it if nobody used it).
@@ -714,7 +773,9 @@ export class App {
         return
       }
       const previous = this.session
-      if (previous) void this.leave(previous)
+      // A rejoin left nothing behind: the old connection's attachment went with it.
+      if (previous && !rejoin) void this.leave(previous)
+      if (rejoin) this.dropViews(opened.session.session_id)
       this.show(opened.session, opened.transcript, opened.seq)
     }
     const done = this.switching.then(run)
@@ -730,6 +791,18 @@ export class App {
     this.early.clear()
     this.earlyUi.clear()
     this.changed()
+  }
+
+  /**
+   * After the connection came back: the scripts' screens and popups go
+   * (a server that restarted no longer has them), and the scripts on
+   * `sessionId` hear they closed.
+   */
+  private dropViews(sessionId: string) {
+    for (const key of new Set([...this.screens.keys(), ...this.popups.keys()])) {
+      this.dropView(key)
+      this.sendKey("close", key, sessionId)
+    }
   }
 
   /** Shows an opened session: its transcript goes to history once; `seq` is its newest event's. */
@@ -807,7 +880,8 @@ export class App {
       this.commands = commands
       this.changed()
     } catch (error) {
-      this.fail("could not list commands", error)
+      // Lost with the connection: the list comes again once it is back.
+      if (!this.reconnecting) this.fail("could not list commands", error)
     }
   }
 
@@ -1462,6 +1536,7 @@ export class App {
   }
 
   private approve(requestId: string, answer: { decision: Decision; input?: unknown; reason?: string }) {
+    if (this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
     this.cards = this.cards.filter((c) => cardId(c) !== requestId)
     const session = this.session
     if (!session) return
@@ -1500,6 +1575,7 @@ export class App {
   private questionStep(step: Step, questions: Questions) {
     if (step === "cancel") return this.approve(questions.requestId, { decision: "deny", reason: "The user dismissed the questions." })
     if (step !== "submit") return
+    if (this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
     const card = this.cards.find((c) => cardId(c) === questions.requestId)
     const agent = this.agentOf(card?.agentId)
     if (agent) {
@@ -1605,6 +1681,8 @@ export class App {
 
   private submit() {
     if (this.composer.text().trim().length === 0) return
+    // The draft stays until the thread is open again.
+    if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
     const taken = this.composer.takeMessage()
     const text = taken.text.trimEnd()
     const images = taken.images

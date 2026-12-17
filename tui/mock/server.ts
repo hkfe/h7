@@ -97,6 +97,17 @@ export class MockServer {
     return new Promise((resolve) => (this.server ? this.server.close(() => resolve()) : resolve()))
   }
 
+  /** Cuts every client off and keeps listening, sessions and all: as when the server lets a window go. */
+  drop() {
+    for (const c of this.connections) c.socket.destroy()
+  }
+
+  /** Plays one event in session `sessionId`, to its clients and its transcript. */
+  play(sessionId: string, event: Event) {
+    const s = this.sessions.get(sessionId)
+    if (s) this.emit(s, event)
+  }
+
   /** Changes a session's record, as a rename or pin on the server does. */
   record(sessionId: string, change: Partial<SessionInfo>) {
     const s = this.sessions.get(sessionId)
