@@ -88,6 +88,16 @@ pub fn control_request(request_id: &str, request: Value) -> String {
     json!({"type": "control_request", "request_id": request_id, "request": request}).to_string()
 }
 
+/// An error answer to control request `request_id` of the CLI: the CLI
+/// fails what it asked for and goes on.
+pub fn control_error(request_id: &str, error: &str) -> String {
+    json!({
+        "type": "control_response",
+        "response": {"subtype": "error", "request_id": request_id, "error": error}
+    })
+    .to_string()
+}
+
 fn control_response(request_id: &str, decision: Value) -> String {
     json!({
         "type": "control_response",

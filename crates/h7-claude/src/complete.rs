@@ -9,6 +9,7 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,12 +28,41 @@ pub struct Completion {
     pub max_tokens: u32,
 }
 
-/// The most one call may spend, in US dollars (`--max-budget-usd`).
+/// The CLI's cost cap for one call, in US dollars (`--max-budget-usd`).
+/// The CLI checks it after each model response, so it cannot stop a
+/// one-shot call (one response): a call that cost more ends as an error
+/// after the money is spent. It bounds retries, not the first answer.
 pub const BUDGET_USD: &str = "0.05";
 /// Settings layered on top for every call: no hooks run.
 pub const NO_HOOKS: &str = r#"{"disableAllHooks":true}"#;
-/// How long one call may take.
+/// How long one call may take, writing the prompt included.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
+/// How many calls may run at once, for all plugins together. A call
+/// beyond that is refused at once, before any `claude` starts.
+pub const MAX_IN_FLIGHT: usize = 4;
+
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+/// One of the [`MAX_IN_FLIGHT`] places for a running call, given back
+/// when it drops.
+struct Slot;
+
+impl Slot {
+    fn take() -> Option<Slot> {
+        IN_FLIGHT
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < MAX_IN_FLIGHT).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Slot)
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// The arguments for `completion`.
 pub fn args(completion: &Completion) -> Vec<String> {
@@ -63,6 +93,10 @@ pub fn complete(
     completion: &Completion,
     timeout: Duration,
 ) -> Result<String, String> {
+    let _slot = Slot::take().ok_or_else(|| {
+        format!("too many model calls at once (at most {MAX_IN_FLIGHT}); try again later")
+    })?;
+    let deadline = Instant::now() + timeout;
     let mut command = Command::new(program);
     command
         .args(args(completion))
@@ -77,8 +111,13 @@ pub fn complete(
             .map_err(|e| format!("could not start {}: {e}", program.display()))?,
     );
     let child = &mut child.0;
+    // The prompt is written on a thread of its own: a `claude` that does
+    // not read its stdin must not hold this call past its deadline.
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(completion.prompt.as_bytes());
+        let prompt = completion.prompt.clone();
+        thread::spawn(move || {
+            let _ = stdin.write_all(prompt.as_bytes());
+        });
     }
     let mut stdout = child.stdout.take().ok_or("no stdout")?;
     let reader = thread::spawn(move || {
@@ -86,7 +125,6 @@ pub fn complete(
         let _ = stdout.read_to_string(&mut out);
         out
     });
-    let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -96,24 +134,42 @@ pub fn complete(
         }
     }
     let out = reader.join().unwrap_or_default();
+    let text = answer(&out)?;
+    let most = (completion.max_tokens as usize).saturating_mul(4).max(1);
+    Ok(text.chars().take(most).collect())
+}
+
+/// The answer in the CLI's output: the text of its `result`, or why
+/// there is none. The output is one result object, or (when the user's
+/// settings turn on `verbose`) an array of every message, the result
+/// last. A result that is not a success, or has no text, is an error.
+fn answer(out: &str) -> Result<String, String> {
     let line = out
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
         .unwrap_or("");
-    let result: Value =
+    let value: Value =
         serde_json::from_str(line).map_err(|_| "the model gave no answer".to_string())?;
-    let text = result["result"].as_str().unwrap_or("").trim().to_string();
-    if result["is_error"].as_bool().unwrap_or(false) {
-        let why = if text.is_empty() {
-            result["subtype"].as_str().unwrap_or("error").to_string()
-        } else {
-            text
-        };
-        return Err(why);
+    let result = match &value {
+        Value::Array(messages) => messages
+            .iter()
+            .rev()
+            .find(|m| m["type"] == "result")
+            .ok_or("the model gave no answer")?,
+        other => other,
+    };
+    let text = result["result"].as_str().map(|t| t.trim().to_string());
+    let subtype = result["subtype"].as_str().unwrap_or_default();
+    let failed = result["is_error"].as_bool().unwrap_or(false)
+        || result["type"] != "result"
+        || subtype != "success";
+    match text {
+        Some(text) if failed && !text.is_empty() => Err(text),
+        Some(text) if !failed => Ok(text),
+        _ if !subtype.is_empty() && subtype != "success" => Err(subtype.to_string()),
+        _ => Err("the model gave no answer".to_string()),
     }
-    let most = (completion.max_tokens as usize).saturating_mul(4).max(1);
-    Ok(text.chars().take(most).collect())
 }
 
 /// A child that is stopped and reaped however the call ends: an answer,
@@ -132,6 +188,37 @@ impl Drop for Reaped {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_is_the_text_of_a_successful_result() {
+        let one = r#"{"type":"result","subtype":"success","is_error":false,"result":" Hi "}"#;
+        assert_eq!(answer(one), Ok("Hi".to_string()));
+        // `verbose` in the user's settings prints every message as an array.
+        let all = r#"[{"type":"system","subtype":"init"},{"type":"assistant"},{"type":"result","subtype":"success","is_error":false,"result":"Hi"}]"#;
+        assert_eq!(answer(all), Ok("Hi".to_string()));
+    }
+
+    #[test]
+    fn a_result_that_is_not_a_success_or_has_no_text_is_an_error() {
+        let budget = r#"{"type":"result","subtype":"error_max_budget_usd","is_error":false}"#;
+        assert_eq!(answer(budget), Err("error_max_budget_usd".to_string()));
+        let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#;
+        assert_eq!(answer(failed), Err("boom".to_string()));
+        let no_text = r#"{"type":"result","subtype":"success","is_error":false}"#;
+        assert!(answer(no_text).is_err());
+        assert!(answer(r#"[{"type":"assistant"}]"#).is_err());
+        assert!(answer(r#"{"type":"assistant","result":"x"}"#).is_err());
+        assert!(answer("").is_err());
+    }
+
+    #[test]
+    fn at_most_max_in_flight_calls_run_at_once() {
+        let slots: Vec<Slot> = (0..MAX_IN_FLIGHT).map_while(|_| Slot::take()).collect();
+        assert_eq!(slots.len(), MAX_IN_FLIGHT);
+        assert!(Slot::take().is_none());
+        drop(slots);
+        assert!(Slot::take().is_some());
+    }
 
     #[test]
     fn a_call_has_no_tools_no_mcp_no_hooks_saves_nothing_and_has_a_cost_cap() {

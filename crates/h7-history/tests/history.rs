@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use h7_history::{
-    Entry, Kind, Source, chat_ids, find_chat, find_commands, list_chats, list_folder_chats,
-    load_transcript, one_line, project_key, with_cli_commands,
+    Entry, Kind, Source, chat_ids, find_chat, find_commands, last_context, list_chats,
+    list_folder_chats, load_transcript, one_line, project_key, with_cli_commands,
 };
 use serde_json::json;
 
@@ -368,10 +368,14 @@ fn chat_ids_lists_every_stored_chat_without_reading_it() {
     let claude = temp.path().join("claude");
     add_chat(&claude, Path::new("/a"), "tools.jsonl", "id-a", 0);
     add_chat(&claude, Path::new("/b"), "tools.jsonl", "id-b", 0);
-    let ids = chat_ids(&claude);
+    let ids = chat_ids(&claude).unwrap();
     assert_eq!(ids.len(), 2);
     assert!(ids.contains("id-a") && ids.contains("id-b"));
-    assert!(chat_ids(&temp.path().join("nothing")).is_empty());
+    // No projects folder (a wrong Claude folder, say) is an error, not
+    // "no chats": the server would drop every thread it keeps.
+    assert!(chat_ids(&temp.path().join("nothing")).is_err());
+    fs::create_dir_all(temp.path().join("empty/projects")).unwrap();
+    assert!(chat_ids(&temp.path().join("empty")).unwrap().is_empty());
 }
 
 /// Writes `lines` as chat `id` of project `dir`.
@@ -450,4 +454,173 @@ fn a_message_that_starts_with_a_tag_is_kept_and_cli_wrappers_are_not() {
     assert_eq!(chat.cwd, Some(PathBuf::from("/work/demo")));
     let ids: Vec<_> = list_chats(&claude, dir).into_iter().map(|c| c.id).collect();
     assert_eq!(ids.len(), 3);
+}
+
+// A message that only quotes Claude Code's command tags was shown, and
+// titled, as that command.
+#[test]
+fn a_message_that_quotes_command_tags_is_the_user_s() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    let quoted = "why does the log say <command-name>/x</command-name> here?";
+    let path = write_chat(
+        &claude,
+        Path::new("/work/demo"),
+        "quoted",
+        &[
+            user(json!(quoted)),
+            user(json!(
+                "<command-message>x</command-message>\n<command-name>/x</command-name>\n<command-args>a</command-args>"
+            )),
+        ],
+    );
+    assert_eq!(
+        load_transcript(&path).unwrap(),
+        vec![Entry::User(quoted.into()), Entry::User("/x a".into())]
+    );
+    assert_eq!(find_chat(&claude, "quoted").unwrap().title, quoted);
+}
+
+// Claude Code's note of an interrupted turn came back as a typed message.
+#[test]
+fn the_interrupted_note_is_not_a_user_message() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    let path = write_chat(
+        &claude,
+        Path::new("/work/demo"),
+        "stopped",
+        &[
+            user(json!("do it")),
+            user(json!([{"type":"text","text":"[Request interrupted by user]"}])),
+            user(json!([{"type":"text","text":"[Request interrupted by user for tool use]"}])),
+        ],
+    );
+    assert_eq!(
+        load_transcript(&path).unwrap(),
+        vec![Entry::User("do it".into())]
+    );
+}
+
+// A string cut in the middle of an emoji holds a lone `\ud83d` escape,
+// which serde_json refuses: the whole line was lost on reopen.
+#[test]
+fn a_line_with_a_lone_surrogate_escape_is_kept() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("projects").join("p");
+    fs::create_dir_all(&project).unwrap();
+    let path = project.join("cut.jsonl");
+    fs::write(
+        &path,
+        concat!(
+            r#"{"type":"user","message":{"role":"user","content":"cut \ud83d"}}"#,
+            "\n",
+            r#"{"type":"user","message":{"role":"user","content":"whole \ud83d\ude00"}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        load_transcript(&path).unwrap(),
+        vec![
+            Entry::User("cut \u{fffd}".into()),
+            Entry::User("whole \u{1F600}".into())
+        ]
+    );
+}
+
+// The context shown after a compaction was the size before it.
+#[test]
+fn the_context_after_a_compaction_is_what_it_left() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    let dir = Path::new("/work/demo");
+    let answer = json!({"type":"assistant","message":{"role":"assistant","content":[],
+        "usage":{"input_tokens":10,"cache_creation_input_tokens":0,"cache_read_input_tokens":90000}}});
+    let boundary = |meta: serde_json::Value| json!({"type":"system","subtype":"compact_boundary","compactMetadata":meta});
+    let path = write_chat(&claude, dir, "a", &[user(json!("hi")), answer.clone()]);
+    assert_eq!(last_context(&path), Some(90010));
+    let path = write_chat(
+        &claude,
+        dir,
+        "b",
+        &[
+            user(json!("hi")),
+            answer.clone(),
+            boundary(json!({"trigger":"auto","preTokens":90010,"postTokens":4000})),
+        ],
+    );
+    assert_eq!(last_context(&path), Some(4000));
+    let path = write_chat(
+        &claude,
+        dir,
+        "c",
+        &[
+            user(json!("hi")),
+            answer.clone(),
+            boundary(json!({"trigger":"manual","preTokens":90010})),
+        ],
+    );
+    assert_eq!(last_context(&path), None);
+    // An answer after the compaction says again.
+    let path = write_chat(
+        &claude,
+        dir,
+        "d",
+        &[
+            user(json!("hi")),
+            answer.clone(),
+            boundary(json!({"trigger":"manual","preTokens":90010})),
+            answer,
+        ],
+    );
+    assert_eq!(last_context(&path), Some(90010));
+}
+
+// Windows and macOS ignore case: Claude Code reuses the project folder
+// made first (`C--x`) for a session started from `c:\x`.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_folder_s_chats_are_found_whatever_case_its_project_folder_has() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    let cwd = temp.path().join("Work").join("App");
+    let key = project_key(&cwd);
+    let project = claude.join("projects").join(key.to_lowercase());
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join("lower.jsonl"),
+        format!("{}\n", user(json!("hello"))),
+    )
+    .unwrap();
+    let here: Vec<_> = list_folder_chats(&claude, &cwd)
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(here, ["lower"]);
+    assert!(list_chats(&claude, &cwd)[0].here);
+}
+
+// Claude Code cuts a project folder name over 200 characters and adds a
+// hash; such a folder's chats are this folder's.
+#[test]
+fn a_long_folder_s_chats_are_found_in_its_cut_project_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    let cwd = temp.path().join("d".repeat(240));
+    let key = project_key(&cwd);
+    let project = claude
+        .join("projects")
+        .join(format!("{}-abc123", &key[..200]));
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join("long.jsonl"),
+        format!("{}\n", user(json!("hi"))),
+    )
+    .unwrap();
+    let here: Vec<_> = list_folder_chats(&claude, &cwd)
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(here, ["long"]);
 }

@@ -27,11 +27,21 @@ pub struct Parser {
     /// is recorded here first, so its assistant lines, which carry only the
     /// early usage snapshot, count nothing; its `message_delta` counts.
     nested_messages: HashMap<String, String>,
+    /// Lines to write back to the CLI's stdin: the answers to control
+    /// requests H7 does not handle (see [`Parser::take_replies`]).
+    replies: Vec<String>,
 }
 
 impl Parser {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Lines the CLI must be sent, in order, since the last call: each
+    /// control request H7 does not handle gets an error answer, so the CLI
+    /// does not wait for one forever.
+    pub fn take_replies(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.replies)
     }
 
     /// The events in one stdout line.
@@ -58,13 +68,13 @@ impl Parser {
             },
             "assistant" => self.assistant(&value),
             "user" => nest(&value, tool_results(&value)),
-            "control_request" => control_request(&value),
+            "control_request" => self.control_request(&value),
             "control_cancel_request" => vec![Event::ApprovalCancelled {
                 request_id: string(&value["request_id"]),
             }],
             "control_response" => self.control_response(&value["response"]),
             "tool_progress" => nest(&value, tool_progress(&value)),
-            "result" => vec![self.result(&value)],
+            "result" => self.result(&value),
             _ => Vec::new(),
         }
     }
@@ -142,8 +152,12 @@ impl Parser {
             return self.nested_assistant(parent, value);
         }
         let usage = &value["message"]["usage"];
-        if usage.is_object() {
-            self.context_tokens = [
+        // A message the CLI makes itself (an API error, "Prompt is too
+        // long") has model `<synthetic>` and a zeroed usage: it says
+        // nothing about the context.
+        let synthetic = value["message"]["model"] == "<synthetic>";
+        if usage.is_object() && !synthetic {
+            let tokens: u64 = [
                 "input_tokens",
                 "cache_creation_input_tokens",
                 "cache_read_input_tokens",
@@ -151,6 +165,9 @@ impl Parser {
             .iter()
             .map(|k| usage[k].as_u64().unwrap_or(0))
             .sum();
+            if tokens > 0 {
+                self.context_tokens = tokens;
+            }
         }
         assistant_blocks(value)
     }
@@ -188,19 +205,68 @@ impl Parser {
         nest(value, events)
     }
 
-    fn result(&mut self, value: &Value) -> Event {
+    /// A `result` line: `TurnEnded`, after a notice with the reason when
+    /// the turn failed.
+    fn result(&mut self, value: &Value) -> Vec<Event> {
+        let is_error = value["is_error"].as_bool().unwrap_or(false);
+        let mut events = Vec::new();
+        if is_error {
+            events.push(Event::Notice {
+                text: format!("the turn failed: {}", error_reason(value)),
+            });
+        }
         let context_window = value["modelUsage"]
             .as_object()
             .and_then(|models| models.values().find_map(|m| m["contextWindow"].as_u64()))
             .unwrap_or(0);
-        Event::TurnEnded {
+        events.push(Event::TurnEnded {
             usage: value["usage"].clone(),
             context_tokens: self.context_tokens,
             context_window,
             cost_usd: value["total_cost_usd"].as_f64().unwrap_or(0.0),
             duration_ms: value["duration_ms"].as_u64().unwrap_or(0),
-            is_error: value["is_error"].as_bool().unwrap_or(false),
+            is_error,
+        });
+        events
+    }
+
+    /// A control request from the CLI. Only `can_use_tool` is handled;
+    /// any other gets an error answer (the CLI waits for one) and a
+    /// notice saying what was refused.
+    fn control_request(&mut self, value: &Value) -> Vec<Event> {
+        let subtype = value["request"]["subtype"].as_str().unwrap_or_default();
+        if subtype == "can_use_tool" {
+            return control_request(value);
         }
+        let request_id = string(&value["request_id"]);
+        let why = format!("H7 does not support the {subtype} request");
+        self.replies
+            .push(crate::wire::control_error(&request_id, &why));
+        vec![Event::Notice {
+            text: format!("claude asked for something H7 cannot answer: {subtype}"),
+        }]
+    }
+}
+
+/// Why a failed turn ended: the CLI's `errors`, else its `result` text,
+/// else the subtype (`error_max_turns`, ...).
+fn error_reason(value: &Value) -> String {
+    let errors: Vec<&str> = value["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|e| !e.trim().is_empty())
+        .collect();
+    if !errors.is_empty() {
+        return cut(&errors.join("; "), 500);
+    }
+    if let Some(text) = value["result"].as_str().filter(|t| !t.trim().is_empty()) {
+        return cut(text.trim(), 500);
+    }
+    match value["subtype"].as_str().filter(|s| !s.is_empty()) {
+        Some(subtype) => subtype.to_string(),
+        None => "no reason given".to_string(),
     }
 }
 
@@ -310,11 +376,9 @@ fn nest(value: &Value, events: Vec<Event>) -> Vec<Event> {
     }
 }
 
+/// A `can_use_tool` request: an approval or a question.
 fn control_request(value: &Value) -> Vec<Event> {
     let request = &value["request"];
-    if request["subtype"] != "can_use_tool" {
-        return Vec::new();
-    }
     let request_id = string(&value["request_id"]);
     let tool = string(&request["tool_name"]);
     let input = request["input"].clone();

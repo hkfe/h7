@@ -91,7 +91,7 @@ fn commands_in(dir: &Path, folder: Option<&str>, source: Source, found: &mut Vec
             };
             commands_in(&path, Some(&inner), source, found);
         } else if path.extension().is_some_and(|e| e == "md") {
-            let text = fs::read_to_string(&path).unwrap_or_default();
+            let text = read_text(&path).unwrap_or_default();
             found.push(SlashCommand {
                 name: stem,
                 description: description(&text),
@@ -108,9 +108,13 @@ fn skills_in(dir: &Path, source: Source, found: &mut Vec<SlashCommand>) {
         return;
     };
     for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
-        let Ok(text) = fs::read_to_string(path.join("SKILL.md")) else {
+        let Some(text) = read_text(&path.join("SKILL.md")) else {
             continue;
         };
+        // A skill only the model may use is not a slash command.
+        if frontmatter(&text, "user-invocable").is_some_and(|v| v.eq_ignore_ascii_case("false")) {
+            continue;
+        }
         let folder = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -137,17 +141,68 @@ fn description(text: &str) -> String {
     })
 }
 
-/// A `key: value` line from the `---` block at the top, unquoted.
+/// A file's text: UTF-8, or UTF-16 when it starts with that byte order
+/// mark (what Windows PowerShell 5.1 writes with `>`), bad bytes replaced
+/// and a byte order mark left out. `None` if it cannot be read.
+fn read_text(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| unit([pair[0], pair[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    let text = match bytes.as_slice() {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    Some(without_bom(&text).to_string())
+}
+
+fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// A `key: value` line from the `---` block at the top, unquoted. A YAML
+/// block scalar (`key: >` or `key: |`, with `-` or `+`) is the indented
+/// lines that follow, joined by spaces.
 fn frontmatter(text: &str, key: &str) -> Option<String> {
-    let block = text.trim_start().strip_prefix("---")?;
+    let block = without_bom(text).trim_start().strip_prefix("---")?;
     let block = &block[..block.find("\n---")?];
-    block.lines().find_map(|line| {
-        let (k, v) = line.split_once(':')?;
-        (k.trim() == key).then(|| v.trim().trim_matches(['"', '\'']).to_string())
-    })
+    let mut lines = block.lines();
+    while let Some(line) = lines.next() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        if k.trim() != key {
+            continue;
+        }
+        let v = v.trim();
+        if !is_block_scalar(v) {
+            return Some(v.trim_matches(['"', '\'']).to_string());
+        }
+        let parts: Vec<&str> = lines
+            .by_ref()
+            .take_while(|l| l.trim().is_empty() || l.starts_with([' ', '\t']))
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        return Some(parts.join(" "));
+    }
+    None
+}
+
+/// `>` or `|`, with an optional chomping (`-`, `+`) or indent digit.
+fn is_block_scalar(value: &str) -> bool {
+    let mut chars = value.chars();
+    matches!(chars.next(), Some('>' | '|'))
+        && chars.all(|c| c == '-' || c == '+' || c.is_ascii_digit())
 }
 
 fn body(text: &str) -> &str {
+    let text = without_bom(text);
     let trimmed = text.trim_start();
     if let Some(rest) = trimmed.strip_prefix("---")
         && let Some(end) = rest.find("\n---")
@@ -155,4 +210,54 @@ fn body(text: &str) -> &str {
         return rest[end + 4..].trim_start_matches(['-', '\r', '\n']);
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A BOM hid the frontmatter: the description was `---`.
+    #[test]
+    fn frontmatter_after_a_byte_order_mark_is_read() {
+        let text = "\u{feff}---\nname: tidy-up\ndescription: Tidy\n---\nbody";
+        assert_eq!(frontmatter(text, "name").as_deref(), Some("tidy-up"));
+        assert_eq!(description(text), "Tidy");
+        assert_eq!(description("\u{feff}# Heading\nmore"), "Heading");
+    }
+
+    #[test]
+    fn a_block_scalar_is_its_indented_lines() {
+        let text = "---\ndescription: >-\n  Tidy up\n  the imports\nname: x\n---\n";
+        assert_eq!(description(text), "Tidy up the imports");
+        assert_eq!(frontmatter(text, "name").as_deref(), Some("x"));
+        let text = "---\ndescription: |\n  one\n\n  two\n---\n";
+        assert_eq!(description(text), "one two");
+    }
+
+    #[test]
+    fn a_utf16_file_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in "---\ndescription: Wide\n---\n".encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(description(&read_text(&path).unwrap()), "Wide");
+    }
+
+    #[test]
+    fn a_skill_users_may_not_invoke_is_not_a_command() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, extra) in [("shown", ""), ("hidden", "user-invocable: false\n")] {
+            let skill = dir.path().join("skills").join(name);
+            fs::create_dir_all(&skill).unwrap();
+            let text = format!("---\nname: {name}\n{extra}description: d\n---\n");
+            fs::write(skill.join("SKILL.md"), text).unwrap();
+        }
+        let mut found = Vec::new();
+        skills_in(&dir.path().join("skills"), Source::User, &mut found);
+        let names: Vec<_> = found.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["shown"]);
+    }
 }

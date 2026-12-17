@@ -285,6 +285,21 @@ async fn a_thread_whose_chat_or_folder_is_gone_is_not_held_again() {
     assert!(log.contains("c-moved: its folder"), "{log}");
 }
 
+// When Claude's chats could not be listed (no projects folder: another
+// Claude folder, say), every kept thread was taken for deleted, and
+// threads.json was written over with none of them.
+#[tokio::test]
+async fn kept_threads_are_held_when_claude_s_chats_cannot_be_listed() {
+    let mut server = Server::start();
+    let here = server.folder("here", "resume.jsonl");
+    let _ = fs::remove_dir_all(server.claude_dir().join("projects"));
+    restart_with(&mut server, json!([{"chat_id":"c-unlisted","cwd":here}]));
+    let mut client = server.client().await;
+    listed(&mut client, "c-unlisted").await;
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("cannot list Claude's chats"), "{log}");
+}
+
 // Every kept thread's chat was read on start just for its title. Now the
 // title kept is listed as it is, and nothing is read until it is used.
 #[tokio::test]

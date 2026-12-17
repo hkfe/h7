@@ -155,8 +155,8 @@ impl Core {
     }
 
     /// The ids of every chat Claude has stored, in any folder. Nothing is
-    /// read but the folders' listings.
-    pub fn chat_ids(&self) -> std::collections::HashSet<String> {
+    /// read but the folders' listings. An error if they cannot be listed.
+    pub fn chat_ids(&self) -> io::Result<std::collections::HashSet<String>> {
         h7_history::chat_ids(&self.claude_dir)
     }
 

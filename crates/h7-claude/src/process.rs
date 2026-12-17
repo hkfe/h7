@@ -89,13 +89,24 @@ pub const STDIN_QUEUE: usize = 64;
 /// How long a `claude` whose stdin closed gets to exit before it is killed.
 const GRACE: Duration = Duration::from_secs(1);
 
+/// The queue to the stdin writer thread, while stdin is open.
+type Stdin = Arc<Mutex<Option<SyncSender<String>>>>;
+
+/// Closes stdin (once the lines queued before are written).
+fn close_stdin(stdin: &Stdin) {
+    *stdin.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// A running `claude`. Dropping it closes stdin and stops the process, on
 /// a thread of its own; [`Claude::stop`] waits for that.
 pub struct Claude {
     /// Taken when it stops.
     child: Option<Child>,
-    /// Lines for the writer thread; `None` once stdin is closed.
-    stdin: Option<SyncSender<String>>,
+    /// Lines for the writer thread; `None` once stdin is closed. Shared
+    /// with the stdout reader, which answers the control requests H7 does
+    /// not handle; it is the only sender, so setting it to `None` closes
+    /// stdin.
+    stdin: Stdin,
     next_request: u64,
 }
 
@@ -117,7 +128,7 @@ impl Claude {
                 format!("could not start {}: {e}", launch.program.display()),
             )
         })?;
-        let stdin = child.stdin.take().map(writer);
+        let stdin: Stdin = Arc::new(Mutex::new(child.stdin.take().map(writer)));
         let stdout = child
             .stdout
             .take()
@@ -129,7 +140,8 @@ impl Claude {
         let (events, receiver) = mpsc::channel();
         let errors = Arc::new(Mutex::new(String::new()));
         let stderr_thread = drain_stderr(stderr, Arc::clone(&errors));
-        thread::spawn(move || read_stdout(stdout, events, stderr_thread, errors));
+        let replies = Arc::clone(&stdin);
+        thread::spawn(move || read_stdout(stdout, events, replies, stderr_thread, errors));
         Ok((
             Claude {
                 child: Some(child),
@@ -189,7 +201,7 @@ impl Claude {
 
     /// Closes stdin: the CLI finishes its turn and exits.
     pub fn close(&mut self) {
-        self.stdin = None;
+        close_stdin(&self.stdin);
     }
 
     pub fn interrupt(&mut self) -> io::Result<()> {
@@ -219,8 +231,12 @@ impl Claude {
         if !matches!(child.try_wait(), Ok(None)) {
             return Err(exited());
         }
-        let stdin = self.stdin.as_ref().ok_or_else(exited)?;
-        match stdin.try_send(format!("{line}\n")) {
+        let sent = {
+            let stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
+            let stdin = stdin.as_ref().ok_or_else(exited)?;
+            stdin.try_send(format!("{line}\n"))
+        };
+        match sent {
             Ok(()) => Ok(()),
             Err(TrySendError::Disconnected(_)) => Err(exited()),
             Err(TrySendError::Full(_)) => {
@@ -243,7 +259,7 @@ impl Claude {
     /// finish writing its chat), then stops it. True if it had to be
     /// killed.
     pub fn stop_within(mut self, grace: Duration) -> bool {
-        self.stdin = None;
+        close_stdin(&self.stdin);
         match self.child.take() {
             Some(child) => reap(child, grace),
             None => false,
@@ -255,7 +271,7 @@ impl Drop for Claude {
     /// Closes stdin; the process gets a moment to exit on its own, then is
     /// stopped, on a thread of its own so that nobody waits for it.
     fn drop(&mut self) {
-        self.stdin = None;
+        close_stdin(&self.stdin);
         if let Some(child) = self.child.take() {
             thread::spawn(move || reap(child, GRACE));
         }
@@ -293,16 +309,34 @@ fn writer(mut stdin: ChildStdin) -> SyncSender<String> {
     lines
 }
 
+/// Turns stdout into events until it closes. A line that is not valid
+/// UTF-8 is read with the bad bytes replaced, so it never stops the
+/// reader. Answers the parser has for the CLI go to its stdin.
 fn read_stdout(
     stdout: impl Read,
     events: Sender<Event>,
+    stdin: Stdin,
     stderr_thread: thread::JoinHandle<()>,
     errors: Arc<Mutex<String>>,
 ) {
     let mut parser = Parser::new();
-    for line in BufReader::new(stdout).lines() {
-        let Ok(line) = line else { break };
-        for event in parser.line(&line) {
+    let mut reader = BufReader::new(stdout);
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        match reader.read_until(b'\n', &mut bytes) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(&bytes);
+        let line_events = parser.line(&line);
+        for reply in parser.take_replies() {
+            let stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(stdin) = stdin.as_ref() {
+                let _ = stdin.try_send(format!("{reply}\n"));
+            }
+        }
+        for event in line_events {
             if events.send(event).is_err() {
                 return;
             }
@@ -349,3 +383,41 @@ pub(crate) fn hide_console(command: &mut Command) {
 
 #[cfg(not(windows))]
 pub(crate) fn hide_console(_command: &mut Command) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A line that is not valid UTF-8 used to end the reader: no more
+    // events until claude exited.
+    #[test]
+    fn a_line_that_is_not_utf8_does_not_stop_the_reader() {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"bad \xff byte\"}]}}\n");
+        out.extend_from_slice(b"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"after\"}]}}\n");
+        let (events, received) = mpsc::channel();
+        let stdin: Stdin = Arc::new(Mutex::new(None));
+        read_stdout(
+            io::Cursor::new(out),
+            events,
+            stdin,
+            thread::spawn(|| {}),
+            Arc::new(Mutex::new(String::new())),
+        );
+        let seen: Vec<Event> = received.try_iter().collect();
+        assert_eq!(
+            seen,
+            [
+                Event::Text {
+                    text: "bad \u{fffd} byte".into()
+                },
+                Event::Text {
+                    text: "after".into()
+                },
+                Event::Ended {
+                    reason: "claude exited".into()
+                },
+            ]
+        );
+    }
+}
