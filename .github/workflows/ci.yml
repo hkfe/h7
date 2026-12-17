@@ -38,6 +38,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The tests start fake-claude, which `cargo test` doesn't build for
+      # other packages.
+      - run: cargo build -p fake-claude
       - run: cargo test --workspace
 
   tui:
