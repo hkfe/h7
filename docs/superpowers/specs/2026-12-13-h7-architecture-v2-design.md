@@ -335,7 +335,14 @@ built-ins. See "Plugin registry" below.
 One Luau runtime per folder, on the server: `builtin.luau`, then
 `<h7-home>/scripts` (the user's plugin folder, where the default plugins
 are seeded) and
-`<folder>/.h7/scripts`, reloaded when a file changes. Each of those
+`<folder>/.h7/scripts`, reloaded when a file changes. A folder's
+`.h7/scripts` came with the folder (a cloned repo), so they load only once
+the user trusts the folder: the first `ui.load` for a folder that has
+scripts carries a `pick` ("Trust the scripts in ...?"), once per folder
+while the server runs; "Trust this folder" records it in
+`<h7-home>/trusted.json` (`{"version": 1, "folders": [...]}`, resolved
+paths, lowercased on Windows) and loads them at once; "Don't load them"
+lasts until the server restarts. Each of those
 folders holds loose scripts (`hello.luau`) and plugin folders
 (`motion/init.luau` plus any other files). A plugin folder's other
 `*.luau` files are its modules, loaded only when required

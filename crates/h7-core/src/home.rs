@@ -127,6 +127,60 @@ pub fn allow(home: &Path, plugin: &str, permission: &str) -> io::Result<()> {
     fs::write(&path, out)
 }
 
+/// A folder as `trusted.json` keys it: resolved, without Windows' `\\?\`
+/// prefix, lowercased on Windows (where case does not matter).
+pub fn folder_key(dir: &Path) -> String {
+    let resolved = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let text = resolved.to_string_lossy().into_owned();
+    let text = match text.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_string(),
+    };
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+/// The folders whose `.h7/scripts` the user trusted, in `trusted.json`.
+fn trusted_folders(home: &Path) -> Vec<String> {
+    fs::read_to_string(home.join("trusted.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["folders"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .collect()
+}
+
+/// Whether the user trusted `dir`'s `.h7/scripts`.
+pub fn trusted(home: &Path, dir: &Path) -> bool {
+    let key = folder_key(dir);
+    trusted_folders(home).contains(&key)
+}
+
+/// Records that the user trusts `dir`'s `.h7/scripts`, in `trusted.json`
+/// (`{"version": 1, "folders": [...]}`); other keys are kept.
+pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
+    let path = home.join("trusted.json");
+    let mut value: serde_json::Value = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({"version": 1}));
+    let key = folder_key(dir);
+    let mut folders = trusted_folders(home);
+    if !folders.contains(&key) {
+        folders.push(key);
+    }
+    value["folders"] = serde_json::json!(folders);
+    fs::create_dir_all(home)?;
+    let text = serde_json::to_string_pretty(&value).map_err(io::Error::other)?;
+    fs::write(path, text + "\n")
+}
+
 /// What H7 keeps about a chat, keyed by Claude's session id in `chats.json`.
 /// Fields this version does not know are kept as they are: the folder may
 /// be shared with a newer H7.

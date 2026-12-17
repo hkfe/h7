@@ -2,8 +2,13 @@
 //! threads). There is one runtime per folder: the built-ins, the user's
 //! scripts and installed plugins in `<home>/scripts` (the defaults are
 //! seeded there, see [`crate::seed`]) and the folder's `.h7/scripts`.
+//!
+//! A folder's `.h7/scripts` came with the folder (a cloned repo), not from
+//! the user: they load only once the user trusts the folder. The first
+//! `ui.load` for a folder that has some asks, once per folder; the answer
+//! is kept in `<home>/trusted.json`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
@@ -291,6 +296,8 @@ impl Plugins {
                 jobs: later,
                 runtimes: HashMap::new(),
                 picks: HashMap::new(),
+                trust_picks: HashMap::new(),
+                trust_asked: HashSet::new(),
             };
             let mut checked = Instant::now();
             loop {
@@ -404,6 +411,10 @@ struct Host {
     runtimes: HashMap<PathBuf, Scripts>,
     /// Open pick-lists: the folder whose runtime has it, and its session.
     picks: HashMap<String, (PathBuf, Option<String>)>,
+    /// Open "trust this folder?" questions, by `ui_id`.
+    trust_picks: HashMap<String, PathBuf>,
+    /// Folders asked about since the server started.
+    trust_asked: HashSet<PathBuf>,
 }
 
 impl Host {
@@ -483,6 +494,14 @@ impl Host {
                 ui_id,
                 value,
                 reply,
+            } if self.trust_picks.contains_key(&ui_id) => {
+                let cwd = self.trust_picks.remove(&ui_id).unwrap_or_default();
+                let _ = reply.send(Some(self.trust_answer(&cwd, value == Some(0))));
+            }
+            Job::Reply {
+                ui_id,
+                value,
+                reply,
             } => {
                 let answered = self.picks.remove(&ui_id).and_then(|(cwd, session_id)| {
                     let scripts = self.runtimes.get_mut(&cwd)?;
@@ -493,7 +512,9 @@ impl Host {
                 let _ = reply.send(shown);
             }
             Job::Load { cwd, reply } => {
-                let _ = reply.send(self.scripts(&cwd).lasting());
+                let mut pieces = self.scripts(&cwd).lasting();
+                pieces.extend(self.ask_trust(&cwd));
+                let _ = reply.send(pieces);
             }
             Job::Key {
                 cwd,
@@ -514,6 +535,89 @@ impl Host {
                     .map(|ui| self.shown(&cwd, session_id, ui));
                 let _ = reply.send(shown);
             }
+        }
+    }
+
+    /// The question whether to trust `cwd`'s `.h7/scripts`, if it has
+    /// scripts the user has not trusted and was not asked about yet.
+    fn ask_trust(&mut self, cwd: &Path) -> Option<Ui> {
+        if !needs_trust(&self.core, cwd) || !self.trust_asked.insert(cwd.to_path_buf()) {
+            return None;
+        }
+        let folder = cwd.join(".h7").join("scripts");
+        let ui = Ui {
+            ui_id: next_ui_id(),
+            piece: UiPiece::Pick {
+                title: format!(
+                    "Trust the scripts in {}? They would run as H7 plugins, with your account.",
+                    folder.display()
+                ),
+                options: vec![
+                    h7_protocol::PickOption {
+                        label: "Trust this folder".into(),
+                        description: Some(
+                            "load them now and from now on (saved in trusted.json)".into(),
+                        ),
+                        current: None,
+                    },
+                    h7_protocol::PickOption {
+                        label: "Don't load them".into(),
+                        description: Some("until H7 restarts".into()),
+                        current: None,
+                    },
+                ],
+            },
+            script: String::new(),
+        };
+        self.trust_picks.insert(ui.ui_id.clone(), cwd.to_path_buf());
+        Some(ui)
+    }
+
+    /// The user answered whether to trust `cwd`: trusted, its runtime
+    /// loads again with the folder's scripts, and every session there
+    /// gets what they show.
+    fn trust_answer(&mut self, cwd: &Path, trusted: bool) -> Shown {
+        let notice = |text: String, level| Ui {
+            ui_id: next_ui_id(),
+            piece: UiPiece::Notice { text, level },
+            script: String::new(),
+        };
+        let folder = cwd.join(".h7").join("scripts");
+        if !trusted {
+            let text = format!("not loading {} until H7 restarts", folder.display());
+            return Shown {
+                session_id: None,
+                ui: vec![notice(text, Level::Info)],
+            };
+        }
+        if let Err(e) = self.core.trust_folder(cwd) {
+            log::write(format!("could not record trust in {}: {e}", cwd.display()));
+            let text = format!("could not save that you trust {}: {e}", cwd.display());
+            return Shown {
+                session_id: None,
+                ui: vec![notice(text, Level::Error)],
+            };
+        }
+        log::write(format!("trusted {}", cwd.display()));
+        self.runtimes.remove(cwd);
+        let scripts = self.scripts(cwd);
+        let mut ui = scripts.take_output();
+        ui.extend(scripts.lasting());
+        if let Some(hub) = self.hub.upgrade() {
+            for session_id in hub.sessions_in(cwd) {
+                hub.deliver(
+                    None,
+                    Shown {
+                        session_id: Some(session_id),
+                        ui: ui.clone(),
+                    },
+                );
+            }
+        }
+        ui.push(notice(format!("loaded {}", folder.display()), Level::Info));
+        Shown {
+            session_id: None,
+            ui,
         }
     }
 
@@ -543,11 +647,12 @@ impl Host {
                 .iter()
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect();
+            let mut dirs = vec![core.h7_home().join("scripts")];
+            if folder_scripts(core, cwd).is_some() && core.folder_trusted(cwd) {
+                dirs.push(cwd.join(".h7").join("scripts"));
+            }
             Scripts::load_with(Setup {
-                dirs: vec![
-                    core.h7_home().join("scripts"),
-                    cwd.join(".h7").join("scripts"),
-                ],
+                dirs,
                 builtin: Some(BUILTIN),
                 disabled,
                 core: Some(Arc::clone(core)),
@@ -603,4 +708,28 @@ impl Host {
             }
         }
     }
+}
+
+/// `cwd`'s `.h7/scripts` when it holds scripts (a `*.luau` file or a
+/// plugin folder) and is not the user's own folder (`<home>/scripts`).
+fn folder_scripts(core: &Core, cwd: &Path) -> Option<PathBuf> {
+    let folder = cwd.join(".h7").join("scripts");
+    let own = core.h7_home().join("scripts");
+    if h7_core::folder_key(&folder) == h7_core::folder_key(&own) {
+        return None;
+    }
+    let has = std::fs::read_dir(&folder)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .any(|p| {
+            (p.is_file() && p.extension().is_some_and(|e| e == "luau"))
+                || p.join("init.luau").is_file()
+        });
+    has.then_some(folder)
+}
+
+/// Whether `cwd` has scripts the user has not trusted yet.
+fn needs_trust(core: &Core, cwd: &Path) -> bool {
+    folder_scripts(core, cwd).is_some() && !core.folder_trusted(cwd)
 }

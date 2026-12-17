@@ -169,8 +169,10 @@ as typed.
 ## Plugins
 
 The server loads plugins from `~/.h7/scripts` and from `.h7/scripts` in a
-chat's folder, and reloads them when a file changes. A script error shows
-in the chat; it never stops H7.
+chat's folder, and reloads them when a file changes. A folder's own
+scripts came with the folder, so H7 asks once whether you trust it before
+loading them (kept in `~/.h7/trusted.json`). A script error shows in the
+chat; it never stops H7.
 
 ### The defaults
 
