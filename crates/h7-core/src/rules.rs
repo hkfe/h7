@@ -17,6 +17,10 @@ const SUBCOMMANDS: &[&str] = &[
 /// Shell tools: their rule is about the command they run.
 const SHELLS: &[&str] = &["Bash", "PowerShell"];
 
+/// Tools that exist to ask the user something (approve a plan, answer a
+/// question): they never get a rule, and a kept rule never answers them.
+const CHECKPOINTS: &[&str] = &["ExitPlanMode", "AskUserQuestion"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rule {
@@ -29,6 +33,9 @@ pub enum Rule {
 impl Rule {
     /// The rule "don't ask again" would add for this request, if any.
     pub fn for_request(tool: &str, input: &Value) -> Option<Rule> {
+        if CHECKPOINTS.contains(&tool) {
+            return None;
+        }
         if !SHELLS.contains(&tool) {
             return (!tool.is_empty()).then(|| Rule::Tool(tool.to_string()));
         }
@@ -64,6 +71,9 @@ impl Rule {
 
     /// True if this rule allows the request.
     pub fn allows(&self, tool: &str, input: &Value) -> bool {
+        if CHECKPOINTS.contains(&tool) {
+            return false;
+        }
         match self {
             Rule::Tool(t) => t == tool,
             Rule::Command { tool: t, words } => {
@@ -213,5 +223,14 @@ mod tests {
         assert_eq!(rule.label(), "Edit");
         assert!(rule.allows("Edit", &json!({"file_path": "b.rs"})));
         assert!(!rule.allows("Write", &json!({})));
+    }
+
+    #[test]
+    fn plan_approvals_and_questions_never_get_a_rule() {
+        for tool in ["ExitPlanMode", "AskUserQuestion"] {
+            assert!(Rule::for_request(tool, &json!({"plan": "do it"})).is_none());
+            let kept = Rule::Tool(tool.to_string());
+            assert!(!kept.allows(tool, &json!({"plan": "do it"})));
+        }
     }
 }
