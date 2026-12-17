@@ -1,10 +1,16 @@
 //! One client connection: the handshake, then requests one at a time.
 //! Everything the server sends goes through the connection's outbox, so
 //! replies and events leave in the order they were queued.
+//!
+//! The outbox is bounded: a client that stops reading (a suspended or stuck
+//! window) while messages keep coming is disconnected, rather than growing
+//! the server's memory. A client that reads, if slower than a burst, has
+//! [`STALL`] to catch up.
 
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use h7_protocol::framing::{MAX_LINE, encode, too_long};
 use h7_protocol::{ClientMessage, ErrorCode, Event, PROTOCOL, ServerMessage, SessionInfo};
@@ -18,6 +24,73 @@ use crate::log;
 use crate::requests::{self, Flow};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Past this many messages waiting for the client, it has [`STALL`] to get
+/// back under it.
+pub const BACKLOG: usize = 1024;
+
+/// How long a client may stay over [`BACKLOG`].
+pub const STALL: Duration = Duration::from_secs(5);
+
+/// A client with this many messages waiting is disconnected at once.
+pub const MAX_BACKLOG: usize = 64 * 1024;
+
+/// What waits in a connection's outbox.
+struct Backlog {
+    /// Messages queued and not yet written.
+    waiting: AtomicUsize,
+    /// When `waiting` went over [`BACKLOG`], in ms from `start`; 0 if it
+    /// is under.
+    over_since: AtomicU64,
+    start: Instant,
+    /// Told when the client must go.
+    stalled: Notify,
+}
+
+impl Backlog {
+    fn now(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64 + 1
+    }
+
+    fn queued(&self) {
+        let waiting = self.waiting.fetch_add(1, Ordering::Relaxed) + 1;
+        if waiting > MAX_BACKLOG {
+            self.stalled.notify_one();
+        } else if waiting > BACKLOG {
+            let _ = (self.over_since).compare_exchange(
+                0,
+                self.now(),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    fn written(&self) {
+        let waiting = self
+            .waiting
+            .fetch_sub(1, Ordering::Relaxed)
+            .saturating_sub(1);
+        if waiting <= BACKLOG {
+            self.over_since.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// Returns once the client has been over [`BACKLOG`] for [`STALL`], or
+    /// over [`MAX_BACKLOG`].
+    async fn stalled(&self) {
+        loop {
+            tokio::select! {
+                _ = self.stalled.notified() => return,
+                _ = tokio::time::sleep(STALL / 10) => {}
+            }
+            let since = self.over_since.load(Ordering::Relaxed);
+            if since != 0 && self.now().saturating_sub(since) >= STALL.as_millis() as u64 {
+                return;
+            }
+        }
+    }
+}
 
 enum Outgoing {
     Message(Box<ServerMessage>),
@@ -46,17 +119,27 @@ const PART: usize = 4 * 1024 * 1024;
 pub struct Conn {
     pub id: u64,
     outbox: mpsc::UnboundedSender<Outgoing>,
+    backlog: Arc<Backlog>,
 }
 
 impl Conn {
     pub fn send(&self, message: ServerMessage) {
-        let _ = self.outbox.send(Outgoing::Message(Box::new(message)));
+        self.queue(Outgoing::Message(Box::new(message)));
     }
 
     /// Replies with a session's record and transcript: the transcript is
     /// turned into lines by the connection's writer, not by the caller.
     pub fn attach(&self, attach: Attach) {
-        let _ = self.outbox.send(Outgoing::Attach(Box::new(attach)));
+        self.queue(Outgoing::Attach(Box::new(attach)));
+    }
+
+    /// Queues without waiting (see [`Backlog`]).
+    fn queue(&self, outgoing: Outgoing) {
+        // Counted before the writer can take it.
+        self.backlog.queued();
+        if self.outbox.send(outgoing).is_err() {
+            self.backlog.written();
+        }
     }
 
     pub fn ok(&self, id: u64, result: impl Serialize) {
@@ -74,6 +157,7 @@ impl Conn {
 
     async fn flush(&self) {
         let (done, wait) = oneshot::channel();
+        self.backlog.queued();
         if self.outbox.send(Outgoing::Flush(done)).is_ok() {
             let _ = wait.await;
         }
@@ -87,15 +171,37 @@ where
 {
     let (read, write) = tokio::io::split(stream);
     let (outbox, queue) = mpsc::unbounded_channel();
+    let backlog = Arc::new(Backlog {
+        waiting: AtomicUsize::new(0),
+        over_since: AtomicU64::new(0),
+        start: Instant::now(),
+        stalled: Notify::new(),
+    });
     let conn = Conn {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         outbox,
+        backlog: Arc::clone(&backlog),
     };
-    let writer = tokio::spawn(write_all(write, queue));
+    let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     hub.connect(&conn);
     log::write(format!("client {} connected", conn.id));
-    let stopping = read_all(read, &conn, &hub).await;
-    conn.flush().await;
+    let stopping = tokio::select! {
+        stopping = read_all(read, &conn, &hub) => Some(stopping),
+        _ = backlog.stalled() => None,
+    };
+    match stopping {
+        Some(_) => conn.flush().await,
+        None => {
+            let waiting = backlog.waiting.load(Ordering::Relaxed);
+            log::write(format!(
+                "client {}: stopped reading ({waiting} messages waiting), disconnected",
+                conn.id
+            ));
+            // What waits is dropped, and the pipe with it.
+            writer.abort();
+        }
+    }
+    let stopping = stopping.unwrap_or(false);
     let hub_for_disconnect = Arc::clone(&hub);
     let id = conn.id;
     let _ = tokio::task::spawn_blocking(move || hub_for_disconnect.disconnect(id)).await;
@@ -194,8 +300,10 @@ async fn read_line(
 async fn write_all(
     mut write: impl AsyncWrite + Unpin,
     mut queue: mpsc::UnboundedReceiver<Outgoing>,
+    backlog: Arc<Backlog>,
 ) {
     while let Some(outgoing) = queue.recv().await {
+        backlog.written();
         match outgoing {
             Outgoing::Message(message) => {
                 let line = fitting(&message);

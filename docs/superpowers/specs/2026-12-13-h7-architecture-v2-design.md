@@ -122,7 +122,9 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 | `server.stop` | | `{}` then the server exits |
 
 A client receives `event` messages for every session it opened or
-attached, until it detaches or disconnects.
+attached, until it detaches or disconnects. A client that stops reading is
+disconnected: when more than 1024 messages have waited for it for 5 s, or
+65536 at once (`conn.rs`).
 
 ### Sessions in the server
 
