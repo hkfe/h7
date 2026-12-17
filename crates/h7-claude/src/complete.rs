@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::process::hide_console;
+use crate::process::{hide_console, start_error};
+use crate::tree::{self, Tree};
 
 /// What a plugin asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,11 +108,10 @@ pub fn complete(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     hide_console(&mut command);
-    let mut child = Reaped(
-        command
-            .spawn()
-            .map_err(|e| format!("could not start {}: {e}", program.display()))?,
-    );
+    tree::own_group(&mut command);
+    let child = (command.spawn()).map_err(|e| start_error(program, e).to_string())?;
+    let tree = Tree::of(&child);
+    let mut child = Reaped(child, tree);
     let child = &mut child.0;
     // The prompt is written on a thread of its own: a `claude` that does
     // not read its stdin must not hold this call past its deadline.
@@ -175,14 +175,15 @@ fn answer(out: &str) -> Result<String, String> {
 }
 
 /// A child that is stopped and reaped however the call ends: an answer,
-/// a time-out, an error or a panic.
-struct Reaped(Child);
+/// a time-out, an error or a panic. What it started goes with it.
+struct Reaped(Child, Tree);
 
 impl Drop for Reaped {
     fn drop(&mut self) {
         if let Ok(None) = self.0.try_wait() {
             let _ = self.0.kill();
         }
+        self.1.kill();
         let _ = self.0.wait();
     }
 }

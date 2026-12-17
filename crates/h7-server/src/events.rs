@@ -323,7 +323,11 @@ impl Blocks {
     /// Follows `event`; the `thinking` or `usage` event it makes, if any.
     pub fn follow(&mut self, event: &Core) -> Option<Event> {
         match event {
-            Core::ThinkingStarted | Core::ThinkingDelta { .. } => {
+            Core::ThinkingStarted => {
+                self.started = Some(Instant::now());
+                None
+            }
+            Core::ThinkingDelta { .. } => {
                 self.started.get_or_insert_with(Instant::now);
                 None
             }
@@ -338,6 +342,13 @@ impl Blocks {
             }
             Core::UserMessage { .. } => {
                 self.tokens = 0;
+                self.started = None;
+                None
+            }
+            // A thought cut short never finishes: the next one is timed
+            // from its own start.
+            Core::TurnEnded { .. } | Core::Ended { .. } => {
+                self.started = None;
                 None
             }
             Core::Usage { output_tokens } => {
@@ -428,6 +439,23 @@ mod tests {
             blocks.follow(&usage(1)),
             Some(Event::Usage { output_tokens: 1 })
         );
+    }
+
+    #[test]
+    fn a_thought_cut_short_does_not_time_the_next() {
+        let mut blocks = Blocks::default();
+        blocks.follow(&Core::ThinkingDelta { text: "a".into() });
+        blocks.follow(&Core::Ended {
+            reason: "claude exited".into(),
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        blocks.follow(&Core::ThinkingStarted);
+        let Some(Event::Thinking { duration_ms, .. }) =
+            blocks.follow(&Core::Thinking { text: "b".into() })
+        else {
+            panic!("no thinking event");
+        };
+        assert!(duration_ms.unwrap() < 300, "{duration_ms:?}");
     }
 
     #[test]

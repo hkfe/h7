@@ -40,6 +40,16 @@ impl Parser {
         Self::default()
     }
 
+    /// A parser for a process that resumes a chat whose context held
+    /// `context_tokens`: a turn that ends before Claude's first message
+    /// (an interrupt, an early error, a local command) reports that, not 0.
+    pub fn with_context(context_tokens: u64) -> Self {
+        Parser {
+            context_tokens,
+            ..Self::default()
+        }
+    }
+
     /// Lines the CLI must be sent, in order, since the last call: each
     /// control request H7 does not handle gets an error answer, so the CLI
     /// does not wait for one forever.
@@ -70,7 +80,7 @@ impl Parser {
                 None => stream_event(&value),
             },
             "assistant" => self.assistant(&value),
-            "user" => nest(&value, tool_results(&value)),
+            "user" => nest(&value, user_line(&value)),
             "control_request" => self.control_request(&value),
             "control_cancel_request" => vec![Event::ApprovalCancelled {
                 request_id: string(&value["request_id"]),
@@ -108,9 +118,15 @@ impl Parser {
             }
             "compact_boundary" => {
                 let meta = &value["compact_metadata"];
+                let post_tokens = meta["post_tokens"].as_u64();
+                // The context is what is left: `/compact`'s turn has no
+                // assistant message to say so.
+                if let Some(post_tokens) = post_tokens {
+                    self.context_tokens = post_tokens;
+                }
                 vec![Event::Compacted {
                     pre_tokens: meta["pre_tokens"].as_u64().unwrap_or(0),
-                    post_tokens: meta["post_tokens"].as_u64().unwrap_or(0),
+                    post_tokens: post_tokens.unwrap_or(0),
                 }]
             }
             "task_notification" => vec![Event::TaskEnded {
@@ -372,6 +388,38 @@ fn tool_progress(value: &Value) -> Vec<Event> {
         }],
         _ => Vec::new(),
     }
+}
+
+/// A `user` line: its tool results, or what a local command (`/context`,
+/// `/cost`, ...) printed, which the CLI sends back as a user message
+/// wrapped in `<local-command-stdout>` (or `-stderr`).
+fn user_line(value: &Value) -> Vec<Event> {
+    let content = &value["message"]["content"];
+    let text = match content {
+        Value::String(text) => Some(text.as_str()),
+        Value::Array(blocks) => match &blocks[..] {
+            [block] if block["type"] == "text" => block["text"].as_str(),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(output) = text.and_then(local_command_output) {
+        return vec![Event::Notice { text: output }];
+    }
+    tool_results(value)
+}
+
+/// The text inside `<local-command-stdout>` or `<local-command-stderr>`,
+/// if `text` is one; `None` for anything else or an empty one.
+fn local_command_output(text: &str) -> Option<String> {
+    let text = text.trim();
+    ["stdout", "stderr"].iter().find_map(|stream| {
+        let inner = text
+            .strip_prefix(&format!("<local-command-{stream}>"))?
+            .strip_suffix(&format!("</local-command-{stream}>"))?
+            .trim();
+        (!inner.is_empty()).then(|| inner.to_string())
+    })
 }
 
 fn tool_results(value: &Value) -> Vec<Event> {

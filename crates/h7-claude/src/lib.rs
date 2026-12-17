@@ -5,10 +5,11 @@ pub mod complete;
 mod event;
 mod parse;
 mod process;
+mod tree;
 mod wire;
 
 pub use complete::Completion;
 pub use event::{Event, Question, QuestionOption};
 pub use parse::{Parser, QUESTION_TOOL, content_text};
-pub use process::{Claude, Launch, STDIN_QUEUE};
+pub use process::{Claude, Launch, STALL, STDIN_QUEUE};
 pub use wire::{Approval, Image};

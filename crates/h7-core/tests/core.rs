@@ -269,6 +269,29 @@ fn after_claude_exits_the_next_message_restarts_it_with_resume() {
     assert!(args[1].contains(&"4dc73d39-8383-4de2-9a29-ae27cf1d62c5".to_string()));
 }
 
+// The CLI counts each process's cost from 0: a chat's cost goes on
+// across a relaunch.
+#[test]
+fn the_chat_cost_adds_up_across_claude_processes() {
+    let world = World::new();
+    let dir = world.folder("cost", "text.jsonl");
+    fs::write(dir.join("fake-claude.exit"), "1").unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    let cost = |seen: Vec<Event>| match seen.last() {
+        Some(Event::TurnEnded { cost_usd, .. }) => *cost_usd,
+        other => panic!("{other:?}"),
+    };
+    session.send("one").unwrap();
+    let first = cost(until(&events, |e| matches!(e, Event::TurnEnded { .. })));
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    session.send("two").unwrap();
+    let second = cost(until(&events, |e| matches!(e, Event::TurnEnded { .. })));
+    assert!(first > 0.0);
+    assert!((second - 2.0 * first).abs() < 1e-9, "{first} then {second}");
+    assert!((session.status().cost_usd - second).abs() < 1e-9);
+}
+
 #[test]
 fn model_and_mode_chosen_before_the_first_message_go_on_the_command_line() {
     let world = World::new();

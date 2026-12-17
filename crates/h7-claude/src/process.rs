@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::event::Event;
 use crate::parse::Parser;
+use crate::tree::{self, Tree};
 use crate::wire::{self, Approval};
 
 /// How to start `claude`.
@@ -34,6 +35,9 @@ pub struct Launch {
     /// How hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max`.
     /// The CLI takes it only at launch.
     pub effort: Option<String>,
+    /// How full the resumed chat's context was: a turn that ends before
+    /// Claude's first message reports this, not 0.
+    pub context_tokens: u64,
 }
 
 impl Launch {
@@ -45,6 +49,7 @@ impl Launch {
             model: None,
             permission_mode: None,
             effort: None,
+            context_tokens: 0,
         }
     }
 
@@ -89,6 +94,10 @@ pub const STDIN_QUEUE: usize = 64;
 /// How long a `claude` whose stdin closed gets to exit before it is killed.
 const GRACE: Duration = Duration::from_secs(1);
 
+/// How long one line may wait for `claude` to read it. A `claude` that
+/// reads nothing for longer has stopped reading: it is stopped.
+pub const STALL: Duration = Duration::from_secs(30);
+
 /// The queue to the stdin writer thread, while stdin is open.
 type Stdin = Arc<Mutex<Option<SyncSender<String>>>>;
 
@@ -100,13 +109,18 @@ fn close_stdin(stdin: &Stdin) {
 /// A running `claude`. Dropping it closes stdin and stops the process, on
 /// a thread of its own; [`Claude::stop`] waits for that.
 pub struct Claude {
-    /// Taken when it stops.
-    child: Option<Child>,
+    /// Taken when it stops, with what it started.
+    child: Option<(Child, Tree)>,
     /// Lines for the writer thread; `None` once stdin is closed. Shared
     /// with the stdout reader, which answers the control requests H7 does
     /// not handle; it is the only sender, so setting it to `None` closes
     /// stdin.
     stdin: Stdin,
+    /// When the writer thread began the line it is writing, if it is
+    /// writing one: `claude` has not read it yet.
+    writing: Arc<Mutex<Option<Instant>>>,
+    /// See [`STALL`].
+    stall: Duration,
     next_request: u64,
 }
 
@@ -122,13 +136,14 @@ impl Claude {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         hide_console(&mut command);
-        let mut child = command.spawn().map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!("could not start {}: {e}", launch.program.display()),
-            )
-        })?;
-        let stdin: Stdin = Arc::new(Mutex::new(child.stdin.take().map(writer)));
+        tree::own_group(&mut command);
+        let mut child = command
+            .spawn()
+            .map_err(|e| start_error(&launch.program, e))?;
+        let tree = Tree::of(&child);
+        let writing = Arc::new(Mutex::new(None));
+        let queue = (child.stdin.take()).map(|stdin| writer(stdin, Arc::clone(&writing)));
+        let stdin: Stdin = Arc::new(Mutex::new(queue));
         let stdout = child
             .stdout
             .take()
@@ -141,15 +156,23 @@ impl Claude {
         let errors = Arc::new(Mutex::new(String::new()));
         let stderr_thread = drain_stderr(stderr, Arc::clone(&errors));
         let replies = Arc::clone(&stdin);
-        thread::spawn(move || read_stdout(stdout, events, replies, stderr_thread, errors));
+        let parser = Parser::with_context(launch.context_tokens);
+        thread::spawn(move || read_stdout(stdout, parser, events, replies, stderr_thread, errors));
         Ok((
             Claude {
-                child: Some(child),
+                child: Some((child, tree)),
                 stdin,
+                writing,
+                stall: STALL,
                 next_request: 0,
             },
             receiver,
         ))
+    }
+
+    /// How long a line may wait for `claude` to read it (see [`STALL`]).
+    pub fn set_stall_timeout(&mut self, stall: Duration) {
+        self.stall = stall;
     }
 
     pub fn send(&mut self, text: &str) -> io::Result<()> {
@@ -223,13 +246,26 @@ impl Claude {
     }
 
     /// Queues a line for stdin; it never waits for `claude` to read. An
-    /// error if it has exited, or if it stopped reading (then it is
+    /// error if it has exited, or if it stopped reading: a line waited
+    /// longer than the stall timeout, or the queue is full (then it is
     /// killed: its events end with [`Event::Ended`]).
     fn write(&mut self, line: &str) -> io::Result<()> {
         let exited = || io::Error::new(io::ErrorKind::BrokenPipe, "claude has exited");
-        let child = self.child.as_mut().ok_or_else(exited)?;
+        let (child, tree) = self.child.as_mut().ok_or_else(exited)?;
         if !matches!(child.try_wait(), Ok(None)) {
             return Err(exited());
+        }
+        let stalled = || {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "claude stopped reading its input and was stopped",
+            )
+        };
+        let waiting = *self.writing.lock().unwrap_or_else(|p| p.into_inner());
+        if waiting.is_some_and(|since| since.elapsed() > self.stall) {
+            let _ = child.kill();
+            tree.kill();
+            return Err(stalled());
         }
         let sent = {
             let stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
@@ -241,10 +277,8 @@ impl Claude {
             Err(TrySendError::Disconnected(_)) => Err(exited()),
             Err(TrySendError::Full(_)) => {
                 let _ = child.kill();
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "claude stopped reading its input and was stopped",
-                ))
+                tree.kill();
+                Err(stalled())
             }
         }
     }
@@ -261,7 +295,7 @@ impl Claude {
     pub fn stop_within(mut self, grace: Duration) -> bool {
         close_stdin(&self.stdin);
         match self.child.take() {
-            Some(child) => reap(child, grace),
+            Some((child, tree)) => reap(child, &tree, grace),
             None => false,
         }
     }
@@ -272,15 +306,16 @@ impl Drop for Claude {
     /// stopped, on a thread of its own so that nobody waits for it.
     fn drop(&mut self) {
         close_stdin(&self.stdin);
-        if let Some(child) = self.child.take() {
-            thread::spawn(move || reap(child, GRACE));
+        if let Some((child, tree)) = self.child.take() {
+            thread::spawn(move || reap(child, &tree, GRACE));
         }
     }
 }
 
-/// Waits up to `grace` for `child` to exit, then kills it. True if it
-/// was killed.
-fn reap(mut child: Child, grace: Duration) -> bool {
+/// Waits up to `grace` for `child` to exit, then kills it. Either way,
+/// what it started and left running (tool commands, background shells,
+/// MCP servers) is killed too. True if `child` itself was killed.
+fn reap(mut child: Child, tree: &Tree, grace: Duration) -> bool {
     let deadline = Instant::now() + grace;
     let mut killed = false;
     while let Ok(None) = child.try_wait() {
@@ -290,20 +325,39 @@ fn reap(mut child: Child, grace: Duration) -> bool {
         }
         thread::sleep(Duration::from_millis(10));
     }
+    tree.kill();
     let _ = child.wait();
     killed
+}
+
+/// Why `program` did not start. On Windows a bare name runs only as an
+/// `.exe`: an npm install of Claude Code has only a `claude.cmd`.
+pub(crate) fn start_error(program: &Path, e: io::Error) -> io::Error {
+    let mut why = format!("could not start {}: {e}", program.display());
+    if cfg!(windows) && e.kind() == io::ErrorKind::NotFound && program.extension().is_none() {
+        why.push_str(&format!(
+            " ({}.exe is not on PATH; for an npm install, which has only {0}.cmd, \
+             set `claude` in H7's config.toml to its full path)",
+            program.display()
+        ));
+    }
+    io::Error::new(e.kind(), why)
 }
 
 /// Starts the thread that writes queued lines to `stdin`. Stdin closes
 /// when the queue's sender is dropped and the lines before are written,
 /// or when a write fails.
-fn writer(mut stdin: ChildStdin) -> SyncSender<String> {
+/// `writing` holds when the line being written was begun.
+fn writer(mut stdin: ChildStdin, writing: Arc<Mutex<Option<Instant>>>) -> SyncSender<String> {
     let (lines, queue) = mpsc::sync_channel::<String>(STDIN_QUEUE);
     thread::spawn(move || {
+        let mark = |at: Option<Instant>| *writing.lock().unwrap_or_else(|p| p.into_inner()) = at;
         for line in queue {
+            mark(Some(Instant::now()));
             if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
                 return;
             }
+            mark(None);
         }
     });
     lines
@@ -314,12 +368,12 @@ fn writer(mut stdin: ChildStdin) -> SyncSender<String> {
 /// reader. Answers the parser has for the CLI go to its stdin.
 fn read_stdout(
     stdout: impl Read,
+    mut parser: Parser,
     events: Sender<Event>,
     stdin: Stdin,
     stderr_thread: thread::JoinHandle<()>,
     errors: Arc<Mutex<String>>,
 ) {
-    let mut parser = Parser::new();
     let mut reader = BufReader::new(stdout);
     let mut bytes = Vec::new();
     loop {
@@ -399,6 +453,7 @@ mod tests {
         let stdin: Stdin = Arc::new(Mutex::new(None));
         read_stdout(
             io::Cursor::new(out),
+            Parser::new(),
             events,
             stdin,
             thread::spawn(|| {}),

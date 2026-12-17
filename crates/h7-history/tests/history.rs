@@ -624,3 +624,101 @@ fn a_long_folder_s_chats_are_found_in_its_cut_project_folder() {
         .collect();
     assert_eq!(here, ["long"]);
 }
+
+// The title reader stopped at the first line that was not UTF-8: a later
+// rename was lost, and a bad line before the first message hid the chat.
+#[test]
+fn a_bad_line_does_not_hide_a_chat_or_its_later_title() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    let dir = Path::new("/work/demo");
+    let path = write_chat(&claude, dir, "bad-first", &[]);
+    let mut bytes = b"{\"type\":\"system\",\"x\":\"\xe2\x82\"}\n".to_vec();
+    bytes.extend_from_slice(format!("{}\n", user(json!("hello"))).as_bytes());
+    let title = json!({"type":"custom-title","customTitle":"Renamed later"});
+    bytes.extend_from_slice(format!("{title}\n").as_bytes());
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        find_chat(&claude, "bad-first").unwrap().title,
+        "Renamed later"
+    );
+    let listed = list_chats(&claude, dir);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].title, "Renamed later");
+}
+
+// A chat with no user message has nothing to title it by: lists leave it
+// out, but it is still found, so a thread on it is not told it is gone.
+#[test]
+fn a_chat_with_no_user_message_is_found_but_not_listed() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    let dir = Path::new("/work/demo");
+    let reply = json!({"type":"assistant","message":{"role":"assistant",
+                       "content":[{"type":"text","text":"hi"}]}});
+    write_chat(&claude, dir, "no-user", &[reply]);
+    let chat = find_chat(&claude, "no-user").unwrap();
+    assert_eq!((chat.title.as_str(), chat.cwd), ("no-user", None));
+    assert!(list_chats(&claude, dir).is_empty());
+}
+
+fn command(dir: &Path, name: &str) {
+    let commands = dir.join(".claude/commands");
+    fs::create_dir_all(&commands).unwrap();
+    let from = dir.file_name().unwrap().to_string_lossy();
+    let text = format!("Run {name} from {from}\n");
+    fs::write(commands.join(format!("{name}.md")), text).unwrap();
+}
+
+fn found(claude: &Path, repo: &Path) -> Vec<(String, Source)> {
+    find_commands(claude, repo)
+        .into_iter()
+        .map(|c| (c.name, c.source))
+        .collect()
+}
+
+// Opened in the home folder, `~/.claude` is the user's folder, not also a
+// project's: each command was listed twice.
+#[test]
+fn the_home_folder_lists_the_user_commands_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    fs::create_dir_all(home.join(".git")).unwrap();
+    command(&home, "mine");
+    assert_eq!(
+        found(&home.join(".claude"), &home),
+        [("mine".to_string(), Source::User)]
+    );
+}
+
+// Claude Code reads project commands from the folders above too, up to the
+// repository's root; the nearer one wins a shared name.
+#[test]
+fn project_commands_come_from_the_folders_up_to_the_repository_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let claude = temp.path().join("claude");
+    let outside = temp.path().join("outside");
+    let repo = outside.join("repo");
+    let sub = repo.join("sub");
+    let deeper = sub.join("deeper");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(&deeper).unwrap();
+    command(&outside, "beyond");
+    command(&repo, "top");
+    command(&repo, "shared");
+    command(&sub, "near");
+    command(&sub, "shared");
+    let all = find_commands(&claude, &deeper);
+    let names: Vec<_> = all.iter().map(|c| (c.name.as_str(), c.source)).collect();
+    assert_eq!(
+        names,
+        [
+            ("near", Source::Project),
+            ("shared", Source::Project),
+            ("top", Source::Project)
+        ]
+    );
+    let shared = all.iter().find(|c| c.name == "shared").unwrap();
+    assert_eq!(shared.description, "Run shared from sub");
+    assert_eq!(found(&claude, &sub).len(), 3);
+}

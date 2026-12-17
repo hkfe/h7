@@ -155,6 +155,9 @@ struct State {
     agents: Agents,
     /// Counts processes, so events of an old one are ignored.
     generation: u64,
+    /// The chat's cost before the running `claude` started: the CLI
+    /// counts each process's cost from 0.
+    cost_base: f64,
     /// The effort changed while `claude` ran: the next message restarts it
     /// with `--resume` and the new `--effort`.
     relaunch: bool,
@@ -215,6 +218,7 @@ impl Session {
             listeners: Vec::new(),
             agents,
             generation: 0,
+            cost_base: 0.0,
             relaunch: false,
             relaunch_told: false,
             version: 0,
@@ -330,6 +334,12 @@ impl Session {
     /// reopened after a restart.
     pub fn set_rules(&self, rules: Vec<Rule>) {
         self.state().rules = rules;
+    }
+
+    /// What the chat had cost, as it was kept: for a session reopened
+    /// after a restart, whose next `claude` counts from 0 again.
+    pub fn set_cost(&self, cost_usd: f64) {
+        self.state().status.cost_usd = cost_usd;
     }
 
     /// The stored transcript of the chat this session was opened from.
@@ -487,9 +497,12 @@ impl Session {
         if state.claude.is_none() {
             self.start(&mut state)?;
         }
+        // Shown as sent only once it is on its way: a message `claude`
+        // could not take is not in the chat (the window gives it back).
+        state.claude_mut()?.send_with(text, images)?;
         state.broadcast(Event::UserMessage { text: text.into() });
         state.status.busy = true;
-        state.claude_mut()?.send_with(text, images)
+        Ok(())
     }
 
     /// Answers an approval. An error if it is not open (answered already,
@@ -620,9 +633,11 @@ impl Session {
             model: state.status.model.clone(),
             permission_mode: Some(state.status.mode.clone()).filter(|m| m != "default"),
             effort: state.status.effort.clone(),
+            context_tokens: state.status.context_tokens,
         };
         let (claude, events) = Claude::spawn(&launch)?;
         state.claude = Some(claude);
+        state.cost_base = state.status.cost_usd;
         state.status.running = true;
         state.generation += 1;
         let generation = state.generation;
@@ -641,7 +656,7 @@ impl Session {
 
 /// Folds one process's events into the session and passes them on.
 fn pump(inner: Weak<Inner>, generation: u64, events: Receiver<Event>) {
-    for event in events {
+    for mut event in events {
         let Some(inner) = inner.upgrade() else { return };
         let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.generation != generation {
@@ -649,6 +664,11 @@ fn pump(inner: Weak<Inner>, generation: u64, events: Receiver<Event>) {
         }
         if state.allowed_by_rule(&event) {
             continue;
+        }
+        // The chat's cost: what the processes before this one spent, and
+        // this one's own total.
+        if let Event::TurnEnded { cost_usd, .. } = &mut event {
+            *cost_usd += state.cost_base;
         }
         state.fold(&event);
         let changes = state.agents.fold(&event, now_ms());
@@ -860,8 +880,6 @@ impl State {
         let Some((text, images)) = self.queued.pop_front() else {
             return;
         };
-        self.broadcast(Event::UserMessage { text: text.clone() });
-        self.status.busy = true;
         let sent = match self.claude.as_mut() {
             Some(claude) => claude.send_with(&text, &images),
             None => Err(io::Error::new(
@@ -869,12 +887,17 @@ impl State {
                 "claude is not running",
             )),
         };
-        if let Err(error) = sent {
-            self.status.busy = false;
-            self.queued.clear();
-            self.broadcast(Event::Notice {
-                text: format!("The queued message was not sent: {error}"),
-            });
+        match sent {
+            Ok(()) => {
+                self.broadcast(Event::UserMessage { text: text.clone() });
+                self.status.busy = true;
+            }
+            Err(error) => {
+                self.queued.clear();
+                self.broadcast(Event::Notice {
+                    text: format!("The queued message was not sent: {error}"),
+                });
+            }
         }
     }
 

@@ -259,6 +259,45 @@ fn the_context_window_is_the_main_models() {
     assert_eq!(windows, [400_000]);
 }
 
+// What a local command printed came back as a user line, and was dropped.
+#[test]
+fn a_local_commands_output_is_a_notice() {
+    let events = parse_all(COMPACT);
+    assert!(events.contains(&Event::Notice {
+        text: "Compacted".into()
+    }));
+    let mut parser = Parser::new();
+    let line = json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+        "content": [{"type": "text", "text": "<local-command-stderr>no such thing</local-command-stderr>"}]}});
+    assert_eq!(
+        parser.line(&line.to_string()),
+        [Event::Notice {
+            text: "no such thing".into()
+        }]
+    );
+}
+
+// `/compact`'s turn has no assistant message: its context is what the
+// compaction left, not the count from before it.
+#[test]
+fn a_compaction_sets_the_context_and_a_resumed_chat_starts_from_its_own() {
+    let events = parse_all(COMPACT);
+    let first = events.iter().find_map(|e| match e {
+        Event::TurnEnded { context_tokens, .. } => Some(*context_tokens),
+        _ => None,
+    });
+    assert_eq!(first, Some(10990));
+    let mut parser = Parser::with_context(4321);
+    let result = json!({"type": "result", "total_cost_usd": 0.0});
+    assert!(matches!(
+        &parser.line(&result.to_string())[..],
+        [Event::TurnEnded {
+            context_tokens: 4321,
+            ..
+        }]
+    ));
+}
+
 #[test]
 fn an_expanded_slash_command_replies_like_any_turn() {
     let events = parse_all(SLASH);

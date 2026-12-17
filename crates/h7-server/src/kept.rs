@@ -66,6 +66,18 @@ pub struct Kept {
     /// Its "don't ask again" rules.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<Rule>,
+    /// The ids the chat had before Claude resumed it under a new one: a
+    /// window that opens one of them after a restart finds this thread,
+    /// not a stale copy of the chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    /// What the chat has cost so far: the next `claude` counts from 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cost_usd: f64,
+}
+
+fn is_zero(cost: &f64) -> bool {
+    *cost <= 0.0
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -278,6 +290,8 @@ mod tests {
                         words: vec!["cargo".into(), "test".into()],
                     },
                 ],
+                aliases: vec!["c0".into()],
+                cost_usd: 1.25,
             },
             Kept {
                 id: None,
@@ -296,6 +310,8 @@ mod tests {
                 plugin_bypass: true,
                 interrupted: true,
                 rules: Vec::new(),
+                aliases: Vec::new(),
+                cost_usd: 0.0,
             },
         ];
         write(home.path(), 3, &threads).unwrap();
@@ -369,6 +385,8 @@ mod tests {
             plugin_bypass: false,
             interrupted: false,
             rules: Vec::new(),
+            aliases: Vec::new(),
+            cost_usd: 0.0,
         };
         std::thread::scope(|scope| {
             for n in 0..8 {

@@ -2,14 +2,14 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use serde_json::Value;
 
-use crate::transcript::user_text;
+use crate::transcript::{each_line, user_text};
 use crate::{is_project_folder, project_key};
 
 /// What the chat list shows about one chat.
@@ -37,7 +37,7 @@ pub fn list_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
             .file_name()
             .is_some_and(|n| is_project_folder(&n.to_string_lossy(), &here_key));
         for file in jsonl_files(&project) {
-            chats.extend(summarize(&file, here));
+            chats.extend(summarize(&file, here, false));
         }
     }
     chats.sort_by(|a, b| b.here.cmp(&a.here).then(b.modified.cmp(&a.modified)));
@@ -53,19 +53,21 @@ pub fn list_folder_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
             (project.file_name()).is_some_and(|n| is_project_folder(&n.to_string_lossy(), &key))
         })
         .flat_map(|project| jsonl_files(&project).collect::<Vec<_>>())
-        .filter_map(|file| summarize(&file, true))
+        .filter_map(|file| summarize(&file, true, false))
         .collect();
     chats.sort_by_key(|c| std::cmp::Reverse(c.modified));
     chats
 }
 
-/// The chat with session id `id`, in any project.
+/// The chat with session id `id`, in any project. Found even with no user
+/// message to title it (the lists leave such a chat out): it is titled by
+/// its id, and its folder is unknown.
 pub fn find_chat(claude_dir: &Path, id: &str) -> Option<ChatSummary> {
     let name = format!("{id}.jsonl");
     subdirs(&claude_dir.join("projects"))
         .map(|project| project.join(&name))
         .find(|path| path.is_file())
-        .and_then(|path| summarize(&path, false))
+        .and_then(|path| summarize(&path, false, true))
 }
 
 /// The ids of every chat stored in Claude's folder, in any folder: one
@@ -92,18 +94,25 @@ pub fn chat_ids(claude_dir: &Path) -> io::Result<std::collections::HashSet<Strin
     Ok(ids)
 }
 
-fn summarize(path: &Path, here: bool) -> Option<ChatSummary> {
+/// A chat file's summary. One with no user message is `None`, unless
+/// `untitled` asks for it anyway.
+fn summarize(path: &Path, here: bool, untitled: bool) -> Option<ChatSummary> {
     let id = path.file_stem()?.to_string_lossy().into_owned();
     let metadata = fs::metadata(path).ok()?;
     let modified = metadata.modified().ok()?;
     let stamp = (modified, metadata.len());
-    let (title, cwd) = match cached(path, stamp) {
-        Some(read) => read?,
+    let titled = match cached(path, stamp) {
+        Some(read) => read,
         None => {
             let read = read_title(path, &id)?;
             remember(path, stamp, read.clone());
-            read?
+            read
         }
+    };
+    let (title, cwd) = match titled {
+        Some(titled) => titled,
+        None if untitled => (id.clone(), None),
+        None => return None,
     };
     Some(ChatSummary {
         id,
@@ -148,12 +157,11 @@ fn remember(path: &Path, stamp: Stamp, title: Titled) {
 fn read_title(path: &Path, id: &str) -> Option<Titled> {
     let mut titles = Titles::default();
     let mut cwd = None;
-    for line in BufReader::new(File::open(path).ok()?)
-        .lines()
-        .map_while(Result::ok)
-    {
-        titles.read(&line, &mut cwd);
-    }
+    // A line that is not UTF-8 skips only itself; a read error keeps what
+    // was read before it.
+    let _ = each_line(BufReader::new(File::open(path).ok()?), |line| {
+        titles.read(line, &mut cwd);
+    });
     Some(titles.best(id).map(|title| (title, cwd)))
 }
 
