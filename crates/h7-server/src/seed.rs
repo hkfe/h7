@@ -1,4 +1,5 @@
-//! The default plugins. They ship inside `h7-server`, but H7 does not load
+//! The default plugins: the `default = true` plugins of `plugin-registry/`
+//! (see `build.rs`). They ship inside `h7-server`, but H7 does not load
 //! them from there: the server installs them into the user's plugin
 //! folder, `<home>/scripts`, as ordinary plugins the user can edit or
 //! remove (`<home>/scripts/<name>/`), and records them in the lockfile,
@@ -27,82 +28,19 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// A default plugin: its name, what it does, what it needs, and its code.
+/// A default plugin, as `plugin-registry/<name>/` has it: its name,
+/// version, what it needs, and every file (`init.luau`, `plugin.toml`, any
+/// others), byte for byte.
 pub struct Default {
     pub name: &'static str,
-    pub description: &'static str,
+    pub version: &'static str,
     pub requires: &'static [&'static str],
-    pub code: &'static str,
+    pub files: &'static [(&'static str, &'static [u8])],
 }
 
-pub const DEFAULTS: &[Default] = &[
-    Default {
-        name: "motion",
-        description: "How H7 moves: timings, easings and named animations",
-        requires: &[],
-        code: include_str!("plugins/motion.luau"),
-    },
-    Default {
-        name: "themes",
-        description: "The ember palette",
-        requires: &[],
-        code: include_str!("plugins/themes.luau"),
-    },
-    Default {
-        name: "status",
-        description: "The status line: model, context, cost, tasks and agents",
-        requires: &["motion"],
-        code: include_str!("plugins/status.luau"),
-    },
-    Default {
-        name: "agents",
-        description: "The agents screen (ctrl+b) and the tasks popup (ctrl+t)",
-        requires: &["motion"],
-        code: include_str!("plugins/agents.luau"),
-    },
-    Default {
-        name: "thinking",
-        description: "A few words about each finished thinking block",
-        requires: &["motion"],
-        code: include_str!("plugins/thinking.luau"),
-    },
-    Default {
-        name: "git",
-        description: "The folder's git branch at the top right",
-        requires: &[],
-        code: include_str!("plugins/git.luau"),
-    },
-    Default {
-        name: "chats",
-        description: "The chat commands: /clear, /resume, /rename, /pin, /unpin",
-        requires: &[],
-        code: include_str!("plugins/chats.luau"),
-    },
-    Default {
-        name: "models",
-        description: "/model and /mode, with lists to choose from",
-        requires: &[],
-        code: include_str!("plugins/models.luau"),
-    },
-    Default {
-        name: "working",
-        description: "Playful words on the working line while Claude thinks",
-        requires: &["motion"],
-        code: include_str!("plugins/working.luau"),
-    },
-    Default {
-        name: "saver",
-        description: "The Game of Life screensaver",
-        requires: &["motion"],
-        code: include_str!("plugins/saver.luau"),
-    },
-    Default {
-        name: "autotitle",
-        description: "Names each chat from what it is about, with a small model",
-        requires: &[],
-        code: include_str!("plugins/autotitle.luau"),
-    },
-];
+// `DEFAULTS`: every registry plugin whose `plugin.toml` says
+// `default = true`, embedded by `build.rs`.
+include!(concat!(env!("OUT_DIR"), "/defaults.rs"));
 
 /// Where a lockfile entry came from.
 pub const FROM_DEFAULTS: &str = "default";
@@ -235,26 +173,17 @@ fn collect(dir: &Path, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) -> io::
 }
 
 impl Default {
-    /// The files H7 installs for it: `init.luau` and `plugin.toml`.
+    /// The files H7 installs for it, as the registry has them.
     pub fn files(&self) -> Vec<(String, Vec<u8>)> {
-        let requires: Vec<String> = self.requires.iter().map(|r| format!("{r:?}")).collect();
-        let manifest = format!(
-            "name = {:?}\nversion = {:?}\ndescription = {:?}\nauthor = \"h7\"\nrequires = [{}]\nmin_h7 = {:?}\n",
-            self.name,
-            env!("CARGO_PKG_VERSION"),
-            self.description,
-            requires.join(", "),
-            env!("CARGO_PKG_VERSION"),
-        );
-        vec![
-            ("init.luau".into(), self.code.as_bytes().to_vec()),
-            ("plugin.toml".into(), manifest.into_bytes()),
-        ]
+        self.files
+            .iter()
+            .map(|(path, bytes)| (path.to_string(), bytes.to_vec()))
+            .collect()
     }
 
     fn entry(&self) -> Entry {
         Entry {
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: self.version.into(),
             hash: hash_files(&self.files()),
             source: FROM_DEFAULTS.into(),
             requires: self.requires.iter().map(|r| r.to_string()).collect(),
@@ -270,7 +199,11 @@ impl Default {
         }
         fs::create_dir_all(&dir)?;
         for (path, bytes) in self.files() {
-            fs::write(dir.join(path), bytes)?;
+            let path = dir.join(path);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, bytes)?;
         }
         Ok(())
     }
@@ -389,6 +322,17 @@ mod tests {
         tempfile::tempdir().unwrap()
     }
 
+    /// A default's `init.luau`, as shipped.
+    fn code(name: &str) -> String {
+        let plugin = DEFAULTS.iter().find(|d| d.name == name).unwrap();
+        let (_, bytes) = plugin
+            .files
+            .iter()
+            .find(|(p, _)| *p == "init.luau")
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
     fn installed(home: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(plugins_dir(home))
             .unwrap()
@@ -474,7 +418,7 @@ mod tests {
         fs::write(plugins.join("agents/init.luau"), "-- old, and mine\n").unwrap();
         assert_eq!(seed(home.path()).unwrap(), ["updated motion"]);
         let motion = fs::read_to_string(plugins.join("motion/init.luau")).unwrap();
-        assert_eq!(motion, DEFAULTS[0].code);
+        assert_eq!(motion, code("motion"));
         assert_eq!(
             fs::read_to_string(plugins.join("agents/init.luau")).unwrap(),
             "-- old, and mine\n"
@@ -527,8 +471,8 @@ mod tests {
         assert_eq!(
             report,
             [
-                "kept themes: its files were changed (--force replaces them)",
-                "restored saver"
+                "restored saver",
+                "kept themes: its files were changed (--force replaces them)"
             ]
         );
         let lock = read_lock(home.path()).unwrap();
@@ -539,7 +483,7 @@ mod tests {
         assert_eq!(report, ["restored themes"]);
         assert_eq!(
             fs::read_to_string(plugins.join("themes/init.luau")).unwrap(),
-            DEFAULTS[1].code
+            code("themes")
         );
         assert!(reset(home.path(), &["nope".into()], false).is_err());
         assert_eq!(

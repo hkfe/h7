@@ -1,6 +1,8 @@
-//! Every plugin in `registry/` loads next to the default plugins, every
-//! Luau file in it loads, and its commands run without an error.
-//! (`scripts/registry.py check` checks the index, names and dependencies.)
+//! Every plugin in `plugin-registry/` loads, the defaults among them,
+//! every Luau file in it loads, and its commands run without an error; and
+//! the server seeds exactly the `default = true` ones, as the index has
+//! them. (`scripts/registry.py check` checks the index, names and
+//! dependencies.)
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -41,22 +43,14 @@ fn errors(scripts: &mut Scripts) -> Vec<String> {
 }
 
 #[test]
-fn every_registry_plugin_loads_with_the_defaults() {
+fn every_registry_plugin_loads() {
     let temp = tempfile::tempdir().unwrap();
     let scripts_dir = temp.path().join("scripts");
-    // The defaults, as the seed installs them.
-    let defaults = repo().join("crates/h7-server/src/plugins");
-    for entry in fs::read_dir(&defaults).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-        fs::create_dir_all(scripts_dir.join(&name)).unwrap();
-        fs::copy(&path, scripts_dir.join(&name).join("init.luau")).unwrap();
-    }
-    // Every registry plugin, and a probe that requires each of their
+    // Every registry plugin (the defaults too), and a probe that requires each of their
     // modules, so files that `init.luau` does not load are checked too.
     let mut plugins = Vec::new();
     let mut probe = String::new();
-    for entry in fs::read_dir(repo().join("registry")).unwrap() {
+    for entry in fs::read_dir(repo().join("plugin-registry")).unwrap() {
         let dir = entry.unwrap().path();
         if !dir.is_dir() {
             continue;
@@ -72,7 +66,7 @@ fn every_registry_plugin_loads_with_the_defaults() {
         }
         plugins.push(name);
     }
-    assert!(!plugins.is_empty(), "registry/ has no plugins");
+    assert!(!plugins.is_empty(), "plugin-registry/ has no plugins");
     fs::write(scripts_dir.join("zz_probe.luau"), probe).unwrap();
 
     let mut scripts = Scripts::load_with(Setup {
@@ -110,4 +104,59 @@ fn every_registry_plugin_loads_with_the_defaults() {
             .any(|ui| matches!(&ui.piece, UiPiece::Popup { key, .. } if key == "celebrate")),
         "{shown:?}"
     );
+}
+
+/// The registry plugins whose `plugin.toml` says `default = true`.
+fn defaults_in_registry() -> Vec<String> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(repo().join("plugin-registry")).unwrap() {
+        let dir = entry.unwrap().path();
+        let Ok(manifest) = fs::read_to_string(dir.join("plugin.toml")) else {
+            continue;
+        };
+        if manifest
+            .lines()
+            .any(|line| line.replace(' ', "") == "default=true")
+        {
+            names.push(dir.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    names.sort();
+    names
+}
+
+#[test]
+fn the_server_seeds_exactly_the_registry_defaults_as_the_index_has_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("h7");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_h7-server"))
+        .arg("seed")
+        .env("H7_HOME", &home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let lock: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.join("scripts/lock.json")).unwrap()).unwrap();
+    let index: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(repo().join("plugin-registry/index.json")).unwrap(),
+    )
+    .unwrap();
+    let seeded: Vec<String> = lock["plugins"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let defaults = defaults_in_registry();
+    assert!(!defaults.is_empty());
+    assert_eq!(
+        seeded, defaults,
+        "seeded vs default = true in plugin-registry/"
+    );
+    for name in &defaults {
+        let entry = &index["plugins"][name];
+        assert_eq!(entry["default"], true, "{name} in index.json");
+        assert_eq!(lock["plugins"][name]["hash"], entry["hash"], "{name}");
+        assert_eq!(lock["plugins"][name]["version"], entry["version"], "{name}");
+    }
 }

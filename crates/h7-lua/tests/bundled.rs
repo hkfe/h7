@@ -1,4 +1,5 @@
-//! H7's bundled scripts (`h7-server/src/plugins`), loaded from their files.
+//! H7's default plugins (`plugin-registry/<name>/init.luau`), loaded from
+//! their files.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -26,11 +27,12 @@ const NAMES: &[&str] = &[
 ];
 
 fn bundled() -> Vec<(&'static str, &'static str)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-server/src/plugins");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
     NAMES
         .iter()
         .map(|name| {
-            let code = fs::read_to_string(dir.join(name)).unwrap();
+            let plugin = name.trim_end_matches(".luau");
+            let code = fs::read_to_string(dir.join(plugin).join("init.luau")).unwrap();
             (*name, &*Box::leak(code.into_boxed_str()))
         })
         .collect()

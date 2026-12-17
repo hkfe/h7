@@ -174,9 +174,10 @@ in the chat; it never stops H7.
 
 ### The defaults
 
-H7's own look is eleven plugins, in `crates/h7-server/src/plugins/`. They
-ship inside `h7-server`, which installs them on first run into
-`~/.h7/scripts/<name>/`, where you can edit or remove them:
+H7's own look is eleven plugins. They live in
+[`plugin-registry/`](plugin-registry/) with every other plugin, marked
+`default = true`; they ship inside `h7-server`, which installs them on
+first run into `~/.h7/scripts/<name>/`, where you can edit or remove them:
 
 | Plugin | What it does |
 |---|---|
@@ -199,12 +200,12 @@ have not changed. `h7 plugin remove saver` removes one for good;
 
 ### The registry
 
-More plugins live in [`registry/`](registry/) in this repo. Install them
+More plugins live in [`plugin-registry/`](plugin-registry/) in this repo. Install them
 from the shell or from inside H7; both run the same Python install
 handler:
 
 ```
-h7 plugin search [text]           list the registry's plugins
+h7 plugin search [text]           list the registry's plugins ([default] marks H7's own)
 h7 plugin info <name>             a plugin's details
 h7 plugin install <name>          install it and what it needs
 h7 plugin update [name...]        update installed plugins
@@ -220,7 +221,7 @@ and records what it installed in `~/.h7/scripts/lock.json`. It will not
 replace or remove a plugin whose files you changed, or one it did not
 install, without `--force`.
 
-The registry is read from GitHub (`registry/` of `hkfe/h7` at `master`).
+The registry is read from GitHub (`plugin-registry/` of `hkfe/h7` at `master`).
 To use another branch or a local copy, set `plugins.registry_ref` or
 `plugins.registry` in `config.toml` (or pass `--ref` / `--registry`).
 

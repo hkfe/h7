@@ -41,9 +41,9 @@ crates/
 tui/             the TypeScript app (Bun + OpenTUI)
   src/protocol.ts   generated from h7-protocol; never edited by hand
 scripts/build    builds h7-server and the TUI into dist/, with tools/h7pkg
-registry/        plugins to install: <name>/ and index.json
+plugin-registry/ every plugin, the defaults too: <name>/ and index.json
 tools/h7pkg/     the plugin install handler (Python, standard library)
-scripts/registry.py  builds and checks registry/index.json
+scripts/registry.py  builds and checks plugin-registry/index.json
 ```
 
 `h7.exe` (the TUI) finds `h7-server.exe` next to itself, or via
@@ -388,10 +388,11 @@ part of a cycle stops the script that needs it with one `error` notice
 (`script saver.luau: needs the motion plugin, which is turned off
 (plugins.disabled in config.toml)`); the other scripts still load.
 
-Default plugins (`h7-server/src/plugins/*.luau`, built into the server,
-tested by `h7-lua`'s `bundled` tests). The server does not load them
-from the binary. At every start it seeds them (`h7-server/src/seed.rs`)
-into `<h7-home>/scripts/<name>/` (`init.luau` and `plugin.toml`) as
+Default plugins (the `default = true` plugins of `plugin-registry/`,
+embedded by `h7-server/build.rs` with all their files, tested by
+`h7-lua`'s `bundled` tests). The server does not load them from the
+binary. At every start it seeds them (`h7-server/src/seed.rs`) into
+`<h7-home>/scripts/<name>/` (their files, as the registry has them) as
 ordinary plugins the user can edit or remove, and records each in
 `<h7-home>/scripts/lock.json` with `source = "default"` and its content
 hash. Seeding again installs only defaults the lockfile does not know,
@@ -449,8 +450,12 @@ Owner's decisions (2026-12-16): the registry lives in this repo; plugins
 are added and changed by PR; `/plugin ...` inside H7 and `h7 plugin ...`
 in the shell use the same install engine, written in Python; the default
 plugins stay out of the registry and are seeded from the binary.
+Changed (2026-12-17): every plugin lives in `plugin-registry/`, the
+defaults too, marked `default = true`; the binary still embeds and seeds
+them, now from there. `builtin.luau` (`/help`, `/quit`, `/plugin`) is
+core, not a plugin, and stays in `h7-server`.
 
-**Layout.** `registry/<name>/` holds `init.luau`, any other files, and
+**Layout.** `plugin-registry/<name>/` holds `init.luau`, any other files, and
 `plugin.toml`:
 
 ```toml
@@ -458,11 +463,13 @@ name = "celebrate"        # the folder's name: [a-z][a-z0-9-]{0,39}
 version = "0.1.0"         # MAJOR.MINOR.PATCH
 description = "..."
 author = "..."
-requires = ["motion", "sparkle"]   # registry plugins or defaults
+requires = ["motion", "sparkle"]   # registry plugins
 min_h7 = "0.2.0"          # the oldest h7-server it works with
+permissions = ["model"]   # optional; matches init.luau's `--! permissions:`
+default = true            # optional; H7 ships and seeds it
 ```
 
-`registry/index.json` is generated from them by `python
+`plugin-registry/index.json` is generated from them by `python
 scripts/registry.py build` (standard library, Python 3.11+):
 
 ```json
@@ -472,6 +479,12 @@ scripts/registry.py build` (standard library, Python 3.11+):
   "hash": "<content hash>"}}}
 ```
 
+A default's entry also has `"default": true`. One list of defaults: the
+manifests. `build.rs` embeds every `default = true` plugin into
+`h7-server` (`$OUT_DIR/defaults.rs`, `include_bytes!` of each file), and
+`seed.rs` seeds that list, so a seeded default's hash is its index
+hash.
+
 The content hash is SHA-256 over the plugin's files sorted by their
 `/`-separated relative path; each file adds `<path>\0<sha256 of its
 bytes>\n`, with CRLF read as LF. `seed.rs`, `tools/h7pkg` and
@@ -479,17 +492,21 @@ bytes>\n`, with CRLF read as LF. `seed.rs`, `tools/h7pkg` and
 
 `python scripts/registry.py check` fails when the index is stale, a
 manifest has a missing or unknown key, a bad version or a name that is not
-its folder's, a name is taken (case-insensitively, or by a default), a
-dependency is neither a registry plugin nor a default, dependencies form
-a cycle, a hidden file is in a plugin, or `tools/h7pkg`'s list of defaults
-differs from `seed.rs`. `cargo test -p h7-server --test registry` loads
-every registry plugin next to the defaults, requires every module file,
-and runs every command they add; an `error` notice fails it. The `Plugin
-registry` workflow runs both and the handler's tests. `registry/sparkle`
-(a module on `motion`, with a module file) and `registry/celebrate` (a
+its folder's, a name is taken (case-insensitively), a dependency is not
+in the registry, a default requires a plugin that is not a default,
+dependencies form a cycle, a hidden file is in a plugin, or `h7-server`
+does not embed the defaults from the manifests (`build.rs`, `seed.rs`
+including its output, no plugin embedded by hand but `builtin.luau`).
+`cargo test -p h7-server --test registry` loads every registry plugin,
+requires every module file, and runs every command they add (an `error`
+notice fails it), and runs `h7-server seed` on an empty home to check it
+seeds exactly the `default = true` plugins with their index hashes. The
+`Plugin registry` workflow runs both and the handler's tests.
+`plugin-registry/sparkle` (a module on `motion`, with a module file) and
+`plugin-registry/celebrate` (a
 `/celebrate` popup on `sparkle` and `motion`) are the examples.
 
-Publishing: a PR adding or changing `registry/<name>/`, with the version
+Publishing: a PR adding or changing `plugin-registry/<name>/`, with the version
 raised and `index.json` rebuilt.
 
 **The user's plugin folder** is `<h7-home>/scripts`: loose scripts and
@@ -513,26 +530,33 @@ are kept.
 **The install handler** (`tools/h7pkg`, standard library, Python 3.9+),
 run as `python -I -B <h7pkg> <command> [--registry PATH|URL] [--ref REF]
 [--force]`:
-- `search [text]`, `info <name>`, `list`.
+- `search [text]`, `info <name>`, `list`; defaults are marked
+  `[default]` (from the index, or the lockfile's `source = "default"` or
+  `default: true`).
 - `install <name>...`: resolves dependencies (dependencies first; a cycle
-  or a dependency in neither the registry nor the defaults is an error),
+  or a dependency not in the registry is an error),
   checks `min_h7` against `H7_VERSION`, downloads every file the index
   lists (paths that could leave the plugin folder are refused) and checks
   each plugin against the index's hash before writing anything, writes
   each into `<h7-home>/.installing/<name>` and swaps it into place, and
   records it in the lockfile (`source = "registry"`). A dependency already
-  installed is kept as is. A default the user removed that a plugin needs
-  is restored by `$H7_SERVER seed --reset <name>`.
+  installed is kept as is. A default (`"default": true` in the index)
+  the user removed is restored by `$H7_SERVER seed --reset <name>`.
+  Installing a seeded default is a no-op when its hash matches the
+  index's; otherwise, unless edited, it is replaced from the registry and
+  recorded as `source = "registry"` with `default: true` (seeding then
+  leaves it alone; removing it still adds it to `removed`).
 - `update [name...]`: registry plugins whose hash differs from the
   index's; defaults update with H7.
 - `remove <name>...`: refused while another installed plugin requires it.
   A removed default is added to `removed`.
-- `reset-defaults [--force] [name...]`: `$H7_SERVER seed --reset`.
+- `reset-defaults [--force] [name...]`: `$H7_SERVER seed --reset`, whose
+  list of defaults is the `default = true` manifests.
 - `install`, `update` and `remove` refuse, changing nothing, when a
   plugin's files no longer match the lockfile's hash (the user edited
   them) or the folder is not one h7 installed; `--force` overrides.
 
-The index comes from `https://raw.githubusercontent.com/hkfe/h7/<ref>/registry`,
+The index comes from `https://raw.githubusercontent.com/hkfe/h7/<ref>/plugin-registry`,
 `ref` from `--ref`, `H7_REGISTRY_REF` or `plugins.registry_ref` in
 `config.toml`, else `master`; or from `--registry`, `H7_REGISTRY` or
 `plugins.registry` (a folder or URL).
