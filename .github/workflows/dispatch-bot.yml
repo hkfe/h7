@@ -1,42 +1,71 @@
 name: Dispatch bot
 
-# Pull requests that /dispatch opened (from a `dispatch/<n>-<slug>` branch,
-# in this repo or a fork) get the `dispatch` label and a comment, as the
-# H7 Dispatch GitHub App: "Linked to /dispatch from #<n>".
+# Pull requests that /dispatch opened, from a `dispatch/<n>` branch of this
+# repo for an issue /dispatch filed, get the `dispatch` label and one status
+# comment by the H7 Dispatch GitHub App: the issue, the branch, the agent's
+# run (from the pull request's Debug section) and the CI result. The comment
+# is updated when the pull request's CI finishes, with links to the jobs
+# that failed (.github/scripts/dispatch_bot.py).
 #
-# pull_request_target runs with this repo's secrets even for forks, so this
-# workflow never checks out or runs the pull request's code: it only calls
-# the GitHub API with the App's token. Every value from the pull request
-# reaches the shell through `env`, never inside the script.
+# Why `pull_request`: GitHub runs `pull_request_target` and `workflow_run`
+# workflows only from the default branch, so they never ran here. A
+# `pull_request` workflow runs from the pull request's branch and gets this
+# repo's secrets when the branch is in this repo, which is where /dispatch
+# pushes. Forks are skipped. Waiting for CI is the second job: it watches
+# the other checks with the workflow's read-only token and asks for the
+# App's token only after (App tokens last an hour).
 #
-# Setup (the App, its secrets): docs/dispatch.md. Without the secrets the
-# job does nothing.
+# Safety: no job checks out or runs the pull request's code. The script is
+# taken from the base commit; every value from the pull request reaches it
+# through `env`. Without the App's secrets the job fails, saying which.
+#
+# Setup and how to check it: docs/dispatch.md.
 
 on:
-  pull_request_target:
-    types: [opened, reopened, edited]
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
 
 permissions: {}
 
 concurrency:
   group: dispatch-bot-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   link:
-    if: startsWith(github.event.pull_request.head.ref, 'dispatch/')
+    name: dispatch-link
+    if: >-
+      startsWith(github.event.pull_request.head.ref, 'dispatch/') &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    env:
-      HAS_APP: ${{ secrets.DISPATCH_APP_ID != '' && secrets.DISPATCH_APP_PRIVATE_KEY != '' }}
+    permissions:
+      contents: read
+    outputs:
+      issue: ${{ steps.link.outputs.issue }}
     steps:
-      - name: Without the App's secrets, nothing to do
-        if: env.HAS_APP != 'true'
-        run: echo "DISPATCH_APP_ID or DISPATCH_APP_PRIVATE_KEY is not set; see docs/dispatch.md"
+      - name: The App's secrets are set
+        env:
+          APP_ID: ${{ secrets.DISPATCH_APP_ID }}
+          APP_KEY: ${{ secrets.DISPATCH_APP_PRIVATE_KEY }}
+        run: |
+          missing=""
+          [ -n "$APP_ID" ] || missing="$missing DISPATCH_APP_ID"
+          [ -n "$APP_KEY" ] || missing="$missing DISPATCH_APP_PRIVATE_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error title=Dispatch bot::the H7 Dispatch App's secrets are not set:$missing (docs/dispatch.md, The dispatch bot)"
+            exit 1
+          fi
+
+      - name: The bot's script, from the base commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
 
       - name: The App's token
         id: app
-        if: env.HAS_APP == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.DISPATCH_APP_ID }}
@@ -45,33 +74,60 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
 
-      - name: Label and link the pull request
-        if: env.HAS_APP == 'true'
+      - name: Label the pull request and post its status
+        id: link
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
-        run: |
-          set -euo pipefail
-          # dispatch/<n>-<slug>: the issue's number.
-          if [[ ! "$BRANCH" =~ ^dispatch/([0-9]+)(-|$) ]]; then
-            echo "no issue number in the branch name"; exit 0
-          fi
-          ISSUE="${BASH_REMATCH[1]}"
-          # Only an issue /dispatch filed: its body starts with the marker.
-          BODY="$(gh api "repos/$REPO/issues/$ISSUE" --jq '.body // ""' 2>/dev/null || true)"
-          if [[ "$BODY" != "<!-- h7-dispatch v1 -->"* ]]; then
-            echo "#$ISSUE is not an issue /dispatch filed"; exit 0
-          fi
-          gh api --method POST "repos/$REPO/issues/$PR/labels" -f "labels[]=dispatch" > /dev/null
-          MARK="<!-- h7-dispatch-bot -->"
-          # One comment, even when the pull request is edited or reopened.
-          SEEN="$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-            --jq ".[] | select(.performed_via_github_app != null) | select(.body | contains(\"$MARK\")) | .id" \
-            | wc -l)"
-          if [ "$SEEN" -eq 0 ]; then
-            gh api --method POST "repos/$REPO/issues/$PR/comments" \
-              -f "body=Linked to /dispatch from #$ISSUE
-          $MARK" > /dev/null
-          fi
+        run: python3 .github/scripts/dispatch_bot.py link
+
+  ci:
+    name: dispatch-ci
+    needs: link
+    if: needs.link.outputs.issue != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      checks: read
+      statuses: read
+      actions: read
+      pull-requests: read
+    steps:
+      - name: The bot's script, from the base commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Wait for the pull request's CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          SELF: ${{ github.workflow }}
+          RESULT: ${{ runner.temp }}/ci.json
+        run: python3 .github/scripts/dispatch_bot.py wait
+
+      - name: The App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.DISPATCH_APP_ID }}
+          private-key: ${{ secrets.DISPATCH_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Post the CI result
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          ISSUE: ${{ needs.link.outputs.issue }}
+          RESULT: ${{ runner.temp }}/ci.json
+        run: python3 .github/scripts/dispatch_bot.py report
