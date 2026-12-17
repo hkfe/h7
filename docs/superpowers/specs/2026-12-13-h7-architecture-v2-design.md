@@ -270,12 +270,15 @@ Event `kind`s, matching `h7-claude`'s events:
   over the chat at the right; keys go to it as to a screen. Ctrl+C closes a screen
   or popup in the TUI whatever the script does with keys, so none can
   trap the user; the TUI then sends it the key `close`, the server drops
-  the view first, and the script forgets it (or it would draw it again).
+  the view first, and the script forgets it (or it would draw it again)
+  and calls `ctx.close`, so other windows drop it too.
   A popup takes keys only while it shows: not under a subagent's view,
   the picker, the `/` or `@` list, or an approval or question waiting
   (it hides until that is answered). Like a card, a popup that comes
   into sight takes no Enter or characters for 1 s.
-- `close {key}`: closes the screen or popup.
+- `close {key}`: closes the screen or popup. A folder's scripts share
+  their views, so the server sends a `close` to every window on a chat
+  in that folder, not only the one whose key closed it.
 - `label {target, text, style?}`: a few words for a transcript item, e.g.
   the topic of thinking block `target` (its id); empty text removes it.
   `style` may carry an `anim` (the thinking plugin fades its labels in).

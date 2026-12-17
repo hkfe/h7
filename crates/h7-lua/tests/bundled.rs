@@ -676,6 +676,13 @@ fn a_tasks_popup_the_window_closed_stays_closed_and_takes_no_keys() {
     assert!(scripts.view_key("tasks", h7_lua::CLOSED_KEY, Some(&session), tall));
     let output = scripts.take_output();
     assert!(errors(&output).is_empty(), "{:?}", errors(&output));
+    // A close goes out, for the other windows that show it (P3).
+    assert!(
+        output
+            .iter()
+            .any(|u| matches!(&u.piece, UiPiece::Close { key } if key == "tasks")),
+        "{output:?}"
+    );
     // The view is gone: keys no longer reach it.
     assert!(!scripts.view_key("tasks", "down", Some(&session), tall));
     let todos = serde_json::json!({"kind": "todos", "todos": []});

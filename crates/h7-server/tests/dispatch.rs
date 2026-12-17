@@ -340,3 +340,50 @@ async fn a_box_the_window_closed_posts_nothing() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(log(&w.here).is_empty());
 }
+
+// P3: two windows on one chat both show the box; the one that closes it
+// closes it in the other too, so no dead box is left taking its keys.
+#[tokio::test]
+async fn a_box_one_window_closes_closes_in_the_other() {
+    let w = world(json!({}));
+    let mut a = w.server.client().await;
+    let mut b = w.server.client().await;
+    let id = open(&mut a, &w.here).await;
+    b.request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    let run = json!({"type":"command.run","session_id":id,"cwd":w.here,"name":"dispatch","args":"it broke"});
+    a.request(run).await.unwrap();
+    let popup = next_ui(&mut a, "popup").await;
+    let view = popup["piece"]["key"].clone();
+    assert_eq!(next_ui(&mut b, "popup").await["piece"]["key"], view);
+    let close = json!({"type":"ui.key","session_id":id,"cwd":w.here,"key":"close","view":view,"columns":100,"rows":40});
+    a.request(close).await.unwrap();
+    notice(&mut a, "dispatch: cancelled").await;
+    assert_eq!(next_ui(&mut b, "close").await["piece"]["key"], view);
+    assert!(log(&w.here).is_empty());
+}
+
+// X1: a chat closed with its box open takes the box with it.
+#[tokio::test]
+async fn a_closed_chat_takes_its_box_with_it() {
+    let w = world(json!({}));
+    let mut a = w.server.client().await;
+    let mut b = w.server.client().await;
+    let id = open(&mut a, &w.here).await;
+    let other = open(&mut b, &w.here).await;
+    let run = json!({"type":"command.run","session_id":id,"cwd":w.here,"name":"dispatch","args":"it broke"});
+    a.request(run).await.unwrap();
+    let view = next_ui(&mut a, "popup").await["piece"]["key"].clone();
+    a.request(json!({"type":"session.close","session_id":id}))
+        .await
+        .unwrap();
+    // A window on another chat of the folder hears the box is gone.
+    assert_eq!(next_ui(&mut b, "close").await["piece"]["key"], view);
+    // Its keys reach nothing: the draft went with the chat.
+    let enter = json!({"type":"ui.key","session_id":other,"cwd":w.here,"key":"enter","view":view,"columns":100,"rows":40});
+    let handled = b.request(enter).await.unwrap();
+    assert_eq!(handled["handled"], false, "{handled}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(log(&w.here).is_empty());
+}

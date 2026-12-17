@@ -1,5 +1,5 @@
 name = "dispatch"
-version = "0.3.1"
+version = "0.3.2"
 description = "/dispatch <what went wrong>: files a scrubbed issue on hkfe/h7 and has a local agent fix it"
 author = "h7"
 requires = []

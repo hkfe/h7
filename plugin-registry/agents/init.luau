@@ -649,10 +649,12 @@ local function draw_tasks(ctx)
 end
 
 tasks_key = function(key, ctx)
-  -- "close": the window closed it itself (ctrl+c); it stays closed
+  -- "close": the window closed it itself (ctrl+c); it stays closed, and
+  -- every other window drops it too (the view is gone for them as well)
   if key == "close" then
     tasks.shown = false
     tasks.chat = nil
+    ctx.close("tasks")
     return
   end
   if key == "esc" or key == "ctrl+t" then
