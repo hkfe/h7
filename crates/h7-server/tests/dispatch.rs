@@ -1,6 +1,6 @@
 //! The dispatch plugin (plugin-registry/dispatch) through a real server,
-//! with fake `gh`, `git` and `claude`: /dispatch files a scrubbed,
-//! branded issue at once, makes a git worktree on `dispatch/<n>`, starts a
+//! with fake `gh`, `git` and `claude`: /dispatch asks once, in one line,
+//! then files a scrubbed, branded issue on Enter (Esc cancels), makes a git worktree on `dispatch/<n>`, starts a
 //! background session there and says so with one toast; when that
 //! session's turn ends, the pull request gets the agent's run in its Debug
 //! section and the chat gets one more toast with the pull request.
@@ -130,6 +130,48 @@ async fn toast(client: &mut Client, start: &str, seen: &mut Vec<Value>) -> Strin
     }
 }
 
+/// Waits for the one-line confirm popup, checks its line, and answers it
+/// with `key` (`enter` or `esc`). The toasts that came before it.
+async fn answer(
+    client: &mut Client,
+    cwd: &Path,
+    session_id: Option<&Value>,
+    line: &str,
+    key: &str,
+) -> Vec<String> {
+    let mut toasts = Vec::new();
+    let popup = loop {
+        let message = client.next().await.expect("connection closed");
+        if message["type"] != "ui" {
+            continue;
+        }
+        let piece = &message["piece"];
+        if piece["kind"] == "action" && piece["name"] == "toast" {
+            toasts.push(piece["arg"].as_str().unwrap().to_string());
+        }
+        if piece["kind"] == "popup" {
+            break piece.clone();
+        }
+    };
+    let view = popup["key"].as_str().unwrap().to_string();
+    assert!(view.starts_with("dispatch:"), "{popup}");
+    let lines = popup["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "{popup}");
+    let text: String = (lines[0].as_array().unwrap().iter())
+        .map(|span| span["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(text, format!(" {line}  Enter file · Esc cancel "));
+    let mut request =
+        json!({"type":"ui.key","cwd":cwd,"key":key,"view":view,"columns":120,"rows":30});
+    if let Some(id) = session_id {
+        request["session_id"] = id.clone();
+    }
+    assert_eq!(client.request(request).await.unwrap()["handled"], true);
+    toasts
+}
+
+const FILE_12: &str = "File \"[Dispatch] Crash when resuming a chat in ~\\proj\" on hkfe/h7?";
+
 /// The next notice's text.
 async fn notice(client: &mut Client) -> String {
     loop {
@@ -160,12 +202,16 @@ async fn eventually<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-/// Nothing to watch: no box, panel or screen, and no dispatch lines in
-/// the chat.
+/// Nothing to watch: no box, panel or screen (but the one-line confirm),
+/// and no dispatch lines in the chat.
 fn toast_only(seen: &[Value]) {
     for piece in seen {
         let kind = piece["kind"].as_str().unwrap_or("");
-        assert!(!["popup", "panel", "screen"].contains(&kind), "{piece}");
+        let confirm = piece["key"].as_str().unwrap_or("").starts_with("dispatch:");
+        assert!(
+            confirm || !["popup", "panel", "screen"].contains(&kind),
+            "{piece}"
+        );
         if kind == "notice" {
             let text = piece["text"].as_str().unwrap_or("").to_lowercase();
             assert!(!text.contains("dispatch"), "{piece}");
@@ -185,6 +231,9 @@ async fn dispatch_files_a_branded_issue_starts_an_agent_and_toasts_twice() {
     let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":report});
     assert_eq!(client.request(run).await.unwrap()["handled"], true);
 
+    // Nothing is filed before the one-line ask is answered.
+    let early = answer(&mut client, &w.here, None, FILE_12, "enter").await;
+    assert_eq!(early, Vec::<String>::new());
     let mut seen = Vec::new();
     assert_eq!(
         toast(&mut client, "Dispatched", &mut seen).await,
@@ -311,6 +360,7 @@ async fn status_lists_dispatches_only_when_asked() {
 
     let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
     client.request(run).await.unwrap();
+    answer(&mut client, &w.here, None, FILE_12, "enter").await;
     let mut seen = Vec::new();
     toast(&mut client, "Dispatch #12 done", &mut seen).await;
     client.request(status).await.unwrap();
@@ -334,6 +384,8 @@ async fn an_edited_issue_is_filed_as_written_and_a_refused_label_is_dropped() {
     let edited = "edit\nEdited title\n\nIt broke at bob@example.org.";
     let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":edited});
     client.request(run).await.unwrap();
+    let line = "File \"[Dispatch] Edited title\" on hkfe/h7?";
+    answer(&mut client, &w.here, None, line, "enter").await;
     let mut seen = Vec::new();
     assert_eq!(
         toast(&mut client, "Dispatched", &mut seen).await,
@@ -360,6 +412,7 @@ async fn a_failure_is_one_toast_with_the_error() {
     let mut client = w.server.client().await;
     let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
     client.request(run).await.unwrap();
+    answer(&mut client, &w.here, None, FILE_12, "enter").await;
     let mut seen = Vec::new();
     let (text, _) = next_toast(&mut client, &mut seen).await;
     assert_eq!(text, "Dispatch failed: gh issue create: exit 1: HTTP 503");
@@ -388,10 +441,15 @@ async fn each_chat_files_its_own_issue_and_hears_about_it() {
     a.request(run(&id_a, "alpha broke")).await.unwrap();
     // A second one from the same chat while the first is being filed.
     a.request(run(&id_a, "alpha again")).await.unwrap();
+    let early = answer(&mut a, &w.here, Some(&id_a), FILE_12, "enter").await;
     let mut seen = Vec::new();
-    let (text, to) = next_toast(&mut a, &mut seen).await;
-    assert_eq!(text, "A dispatch from this chat is still being filed");
-    assert_eq!(to, id_a);
+    if early.is_empty() {
+        let (text, to) = next_toast(&mut a, &mut seen).await;
+        assert_eq!(text, "A dispatch from this chat is still being filed");
+        assert_eq!(to, id_a);
+    } else {
+        assert_eq!(early, ["A dispatch from this chat is still being filed"]);
+    }
     let (text, to) = next_toast(&mut a, &mut seen).await;
     assert_eq!(text, "Dispatched #14");
     assert_eq!(to, id_a);
@@ -411,6 +469,7 @@ async fn each_chat_files_its_own_issue_and_hears_about_it() {
             .is_err()
     );
     b.request(run(&id_b, "beta broke")).await.unwrap();
+    answer(&mut b, &w.here, Some(&id_b), FILE_12, "enter").await;
     let (text, to) = next_toast(&mut b, &mut other).await;
     assert_eq!(text, "Dispatched #14");
     assert_eq!(to, id_b);
@@ -419,4 +478,44 @@ async fn each_chat_files_its_own_issue_and_hears_about_it() {
         body.contains("beta broke") && !body.contains("alpha"),
         "{body}"
     );
+}
+
+// Esc files nothing: one short toast, the command back in the input, and
+// the chat may dispatch again.
+#[tokio::test]
+async fn esc_cancels_without_filing_and_keeps_the_text() {
+    let w = world(json!({
+        "gh issue create": { "stdout": "https://github.com/hkfe/h7/issues/12\n" }
+    }));
+    let mut client = w.server.client().await;
+    let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"  it broke  "});
+    client.request(run.clone()).await.unwrap();
+    answer(&mut client, &w.here, None, FILE_12, "esc").await;
+    let mut pieces = Vec::new();
+    let (text, _) = next_toast(&mut client, &mut pieces).await;
+    assert_eq!(text, "Dispatch cancelled");
+    let composed = loop {
+        let message = client.next().await.expect("connection closed");
+        let piece = &message["piece"];
+        if message["type"] == "ui" && piece["kind"] == "action" && piece["name"] == "compose" {
+            break piece["arg"].as_str().unwrap().to_string();
+        }
+    };
+    assert_eq!(composed, "/dispatch it broke");
+    assert!(pieces.iter().any(|p| p["kind"] == "close"), "{pieces:?}");
+    assert!(log(&w.here).is_empty(), "{:?}", log(&w.here));
+    assert!(log(&w.clone).is_empty());
+
+    // Not kept as a dispatch, and the chat is free to send it again.
+    let status = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"status"});
+    client.request(status).await.unwrap();
+    assert!(notice(&mut client).await.starts_with("No dispatches"));
+    client.request(run).await.unwrap();
+    answer(&mut client, &w.here, None, FILE_12, "enter").await;
+    let mut seen = Vec::new();
+    assert_eq!(
+        toast(&mut client, "Dispatched", &mut seen).await,
+        "Dispatched #12"
+    );
+    assert_eq!(log(&w.here).len(), 1);
 }

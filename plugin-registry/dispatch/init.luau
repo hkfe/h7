@@ -7,7 +7,9 @@
 --    chat's model and state, its recent events) and scrubs them, and the
 --    message, of home paths, user names, emails, tokens and ids.
 -- 2. Asks a small model for a title, a kind and a summary (h7.complete).
--- 3. Files `[Dispatch] <title>` on hkfe/h7 with your own `gh`, labelled
+-- 3. Asks once, in one line: `File "[Dispatch] <title>" on hkfe/h7?`.
+--    Esc cancels and puts the command back in the input. On Enter, files
+--    `[Dispatch] <title>` on hkfe/h7 with your own `gh`, labelled
 --    `dispatch`, its body opening with the Automated Internal Dispatch
 --    banner.
 -- 4. Starts a Claude session of yours in the background, in a fresh git
@@ -20,7 +22,7 @@
 --
 -- `/dispatch status` lists this folder's recent dispatches.
 -- `/dispatch edit` + newline + title + blank line + body files that text
--- as it is (scrubbed), without the model.
+-- as it is (scrubbed), without the model, after the same one-line ask.
 --
 -- config.toml:
 --   [dispatch]
@@ -489,6 +491,51 @@ local function begin(ctx, title: string)
   return record
 end
 
+-- Lets go of a dispatch that was never filed.
+local function drop(record)
+  filing[record.chat] = nil
+  local i = table.find(dispatches, record)
+  if i then
+    table.remove(dispatches, i)
+  end
+end
+
+-- One line before anything goes public: Enter files `issue`, Esc (or the
+-- window closing the popup) cancels and puts `again` back in the input.
+local function confirm(record, issue, again: string, ctx)
+  local key = "dispatch:" .. record.chat
+  local line = {
+    { text = " File ", fg = "t2" },
+    { text = "\"" .. prompt.issue_title(issue.title) .. "\"", fg = "t1", bold = true },
+    { text = " on " .. issue.repo .. "?  ", fg = "t2" },
+    { text = "Enter", fg = "accent", bold = true },
+    { text = " file · ", fg = "t3" },
+    { text = "Esc", fg = "accent", bold = true },
+    { text = " cancel ", fg = "t3" },
+  }
+  local width = 2
+  for _, span in line do
+    width += utf8.len(span.text) or #span.text
+  end
+  local answered = false
+  ctx.popup(key, { title = "dispatch", lines = { line }, width = width }, function(pressed, ctx)
+    if answered then
+      return
+    end
+    if pressed == "enter" then
+      answered = true
+      ctx.close(key)
+      post(record, issue, ctx)
+    elseif pressed == "esc" or pressed == "close" then
+      answered = true
+      ctx.close(key)
+      drop(record)
+      toast(ctx, "Dispatch cancelled")
+      pcall(ctx.action, "compose", again)
+    end
+  end)
+end
+
 -- The agent of a dispatch from this folder is done: one toast, with its
 -- pull request or what went wrong.
 h7.on("background_ended", function(event, ctx)
@@ -565,7 +612,7 @@ local function status(ctx)
   ctx.notify(table.concat(lines, "\n"))
 end
 
-local function edit(text: string, ctx)
+local function edit(text: string, again: string, ctx)
   local title, body = string.match(text, "^%s*([^\n]+)\n(.*)$")
   title = title and string.gsub(title, "%s+$", "")
   body = body and string.gsub(string.gsub(body, "^%s+", ""), "%s+$", "")
@@ -578,12 +625,12 @@ local function edit(text: string, ctx)
   if not record then
     return
   end
-  post(record, {
+  confirm(record, {
     repo = setting("repo", "hkfe/h7") :: string,
     title = clean,
     kind = "fix",
     body = prompt.branded(sanitize.scrub(body)),
-  }, ctx)
+  }, again, ctx)
 end
 
 h7.command("dispatch", "Report a problem: files an issue and has an agent fix it", function(args, ctx)
@@ -597,7 +644,7 @@ h7.command("dispatch", "Report a problem: files an issue and has an agent fix it
   end
   local rest = string.match(message, "^edit%s*\n(.*)$")
   if rest then
-    return edit(rest, ctx)
+    return edit(rest, "/dispatch " .. message, ctx)
   end
   local clean = sanitize.scrub(message)
   local record = begin(ctx, one_line(clean, 70))
@@ -616,6 +663,7 @@ h7.command("dispatch", "Report a problem: files an issue and has an agent fix it
       summary = "(no summary: " .. sanitize.scrub(answer.error or "the model gave none") .. ")"
     end
     record.title = title
-    post(record, { repo = repo, title = title, kind = kind, body = prompt.body(clean, summary, info) }, ctx)
+    local issue = { repo = repo, title = title, kind = kind, body = prompt.body(clean, summary, info) }
+    confirm(record, issue, "/dispatch " .. message, ctx)
   end)
 end)
