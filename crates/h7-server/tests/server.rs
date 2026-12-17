@@ -462,6 +462,38 @@ async fn one_server_per_home_and_server_stop_ends_it() {
     assert!(log.contains("stopping"));
 }
 
+// While the server stopped, another window's request was still served
+// against threads being closed: it heard its thread was gone and moved to
+// a new chat. Now its connection ends, as for `h7 stop`.
+#[tokio::test]
+async fn once_the_server_stops_other_windows_are_not_served() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    // Its `claude` takes a while to exit, so the server takes a while to stop.
+    fs::write(dir.join("fake-claude.linger"), "700").unwrap();
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let opened = open_new(&mut a, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    a.events_until("turn_ended").await;
+    a.request(json!({"type":"server.stop"})).await.unwrap();
+    loop {
+        let message = b.next().await.expect("closed before it heard");
+        if message["type"] == "server_stopping" {
+            break;
+        }
+    }
+    let request = json!({"type":"session.open","session_id":id,"cwd":"","id":99});
+    b.send_line(&format!("{request}\n")).await;
+    while let Some(message) = b.next().await {
+        assert_ne!(message["id"], 99, "served while stopping: {message}");
+    }
+    assert!(server.wait_exit().success());
+}
+
 // A server started while the last one still stops (`h7 stop` then `h7`,
 // an upgrade) used to bind at once; the last one then removed its socket
 // as it left (on Unix), and the next window found nothing. Now it waits

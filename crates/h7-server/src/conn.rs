@@ -313,6 +313,12 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
         if line.trim().is_empty() {
             continue;
         }
+        if hub.is_stopping() {
+            // Its threads are being closed: served now, it would hear
+            // they are gone. The window waits for a server instead.
+            log::write(format!("client {}: the server is stopping", conn.id));
+            return false;
+        }
         let message = match parse(&line) {
             Ok(message) => message,
             Err((id, why)) => {

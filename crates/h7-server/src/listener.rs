@@ -19,7 +19,9 @@ mod windows {
 
     pub struct Listener {
         name: String,
-        next: NamedPipeServer,
+        /// The instance the next client connects to; none when making it
+        /// failed (the next accept tries again).
+        next: Option<NamedPipeServer>,
         /// Who may open the pipe: this user and SYSTEM, nobody else.
         descriptor: Descriptor,
     }
@@ -35,7 +37,7 @@ mod windows {
             match create(&options, &name, &descriptor) {
                 Ok(next) => Ok(Some(Listener {
                     name,
-                    next,
+                    next: Some(next),
                     descriptor,
                 })),
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(None),
@@ -44,10 +46,24 @@ mod windows {
         }
 
         /// Waits for a client, then readies the pipe for the next one.
+        /// A client that connected is served even if the next instance
+        /// cannot be made yet: that is tried again at the next accept,
+        /// rather than the connected instance (whose `connect` returns at
+        /// once) being waited on again and again.
         pub async fn accept(&mut self) -> io::Result<NamedPipeServer> {
-            self.next.connect().await?;
-            let fresh = create(&ServerOptions::new(), &self.name, &self.descriptor)?;
-            Ok(std::mem::replace(&mut self.next, fresh))
+            if self.next.is_none() {
+                self.next = Some(self.fresh()?);
+            }
+            if let Some(next) = self.next.as_mut() {
+                next.connect().await?;
+            }
+            let connected = self.next.take();
+            self.next = self.fresh().ok();
+            connected.ok_or_else(|| io::Error::other("no pipe instance"))
+        }
+
+        fn fresh(&self) -> io::Result<NamedPipeServer> {
+            create(&ServerOptions::new(), &self.name, &self.descriptor)
         }
     }
 
