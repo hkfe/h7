@@ -135,7 +135,7 @@ end)
   `text`, `tool_call`, `tool_result`, `approval_needed`, `question`,
   `turn_ended`, `status`, `ended`, ...; `*` for all).
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
-  `:set_mode(m)`, `:status()`, `:history()`, `:agents()`, `:todos()`.
+  `:set_mode(m)`, `:set_effort(e)` (from the next message), `:status()`, `:history()`, `:agents()`, `:todos()`.
 - `ctx.notify(text, level?)` shows a line in the chat;
   `ctx.status(text_or_spans, style?)` sets this plugin's segment of the
   status line; `ctx.panel(key, title, lines)` shows a block above the

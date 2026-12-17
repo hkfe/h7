@@ -312,3 +312,84 @@ fn opening_an_unknown_chat_is_an_error() {
     let world = World::new();
     assert!(world.core.open(Open::Chat("nope".into())).is_err());
 }
+
+/// The position of `flag` in `args`, and what follows it.
+fn flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let at = args.iter().position(|a| a == flag)?;
+    args.get(at + 1).map(String::as_str)
+}
+
+// Item 10: the CLI takes `--effort` only at launch. A new effort applies
+// from the next message: `claude` restarts then with `--resume` (the same
+// chat) and the new `--effort`, never in a turn.
+#[test]
+fn a_new_effort_restarts_claude_at_the_next_message_resuming_the_chat() {
+    let world = World::new();
+    let dir = world.folder("effort", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    assert_eq!(session.status().effort, None);
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let id = session.status().session_id.unwrap();
+
+    session.set_effort("high").unwrap();
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Event::EffortChanged {
+            effort: "high".into()
+        }
+    );
+    assert_eq!(session.status().effort.as_deref(), Some("high"));
+    // Nothing restarts until the next message.
+    assert_eq!(log_args(&dir).len(), 1);
+    assert!(session.status().running);
+
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert_eq!(flag(&args[0], "--effort"), None);
+    assert_eq!(flag(&args[1], "--effort"), Some("high"));
+    assert_eq!(flag(&args[1], "--resume"), Some(id.as_str()));
+
+    // The same effort again changes nothing; the next message goes to the
+    // same process.
+    session.set_effort("high").unwrap();
+    session.send("three").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(log_args(&dir).len(), 2);
+    // Only what the CLI takes.
+    let wrong = session.set_effort("extreme").unwrap_err();
+    assert!(wrong.to_string().contains("low, medium, high, xhigh, max"));
+}
+
+#[test]
+fn a_new_effort_before_the_first_message_is_its_launch_and_config_sets_one() {
+    let world = World::new();
+    let dir = world.folder("first", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_effort("low").unwrap();
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 1);
+    assert_eq!(flag(&args[0], "--effort"), Some("low"));
+
+    let config = world.temp.path().join("h7/config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{text}effort = \"max\"\n")).unwrap();
+    let core = Core::new(
+        world.temp.path().join("h7"),
+        world.temp.path().join("claude"),
+    )
+    .unwrap();
+    let dir = world.folder("configured", "text.jsonl");
+    let session = core.open(Open::New(dir.clone())).unwrap();
+    assert_eq!(session.status().effort.as_deref(), Some("max"));
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(flag(&log_args(&dir)[0], "--effort"), Some("max"));
+}

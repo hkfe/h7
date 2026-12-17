@@ -118,6 +118,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         mode: String,
+        /// How hard Claude thinks (`--effort`), if H7 set it. A change
+        /// applies from the next message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
         busy: bool,
     },
     /// The `claude` process exited; the next message restarts it.

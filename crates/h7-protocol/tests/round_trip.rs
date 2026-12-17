@@ -434,9 +434,10 @@ fn events() {
         Event::Status {
             model: Some("m".into()),
             mode: "default".into(),
+            effort: Some("high".into()),
             busy: true,
         },
-        json!({"kind":"status","model":"m","mode":"default","busy":true}),
+        json!({"kind":"status","model":"m","mode":"default","effort":"high","busy":true}),
     );
     check(
         Event::Ended {

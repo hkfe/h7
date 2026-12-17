@@ -27,6 +27,9 @@ pub struct Launch {
     pub resume: Option<String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
+    /// How hard Claude thinks: `low`, `medium`, `high`, `xhigh` or `max`.
+    /// The CLI takes it only at launch.
+    pub effort: Option<String>,
 }
 
 impl Launch {
@@ -37,6 +40,7 @@ impl Launch {
             resume: None,
             model: None,
             permission_mode: None,
+            effort: None,
         }
     }
 
@@ -59,6 +63,7 @@ impl Launch {
             ("--resume", &self.resume),
             ("--model", &self.model),
             ("--permission-mode", &self.permission_mode),
+            ("--effort", &self.effort),
         ];
         for (flag, value) in options {
             if let Some(value) = value {

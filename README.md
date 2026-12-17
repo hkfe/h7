@@ -117,6 +117,7 @@ export H7_HOME=~/.h7-test               (bash)
 claude = 'C:\path\to\claude.exe'   # default: claude on the PATH
 model = "sonnet"                    # model for new chats
 permission_mode = "default"         # or acceptEdits, plan
+effort = "high"                     # low, medium, high, xhigh or max
 
 [plugins]
 disabled = ["saver"]                # plugins to leave off

@@ -401,6 +401,9 @@ impl UserData for LuaSession {
         methods.add_method("set_mode", |_, this, mode: String| {
             this.0.set_mode(&mode).map_err(mlua::Error::external)
         });
+        methods.add_method("set_effort", |_, this, effort: String| {
+            this.0.set_effort(&effort).map_err(mlua::Error::external)
+        });
         methods.add_method("status", |lua, this, ()| {
             let status = this.0.status();
             let table = lua.create_table()?;
@@ -408,6 +411,7 @@ impl UserData for LuaSession {
             table.set("session_id", status.session_id)?;
             table.set("model", status.model)?;
             table.set("mode", status.mode)?;
+            table.set("effort", status.effort)?;
             table.set("context_tokens", status.context_tokens)?;
             table.set("context_window", status.context_window)?;
             table.set("cost_usd", status.cost_usd)?;

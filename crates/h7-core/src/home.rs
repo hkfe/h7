@@ -18,6 +18,8 @@ pub struct Config {
     pub model: Option<String>,
     /// Permission mode for new chats.
     pub permission_mode: Option<String>,
+    /// Effort for new chats (`--effort`).
+    pub effort: Option<String>,
 }
 
 impl Config {

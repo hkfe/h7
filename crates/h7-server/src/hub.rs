@@ -111,6 +111,7 @@ impl Hub {
         let status = Status {
             model: status.model,
             mode: status.mode,
+            effort: status.effort,
             busy: status.busy,
         };
         let mut state = self.state();
@@ -139,6 +140,7 @@ impl Hub {
                 let event = Event::Status {
                     model: status.model,
                     mode: status.mode,
+                    effort: status.effort,
                     busy: status.busy,
                 };
                 self.plugins.event(&id, session, event);
@@ -551,7 +553,7 @@ fn update(core: &Core, session_id: &str, live: &mut Live, except: Option<u64>) -
         cwd: status.cwd.to_string_lossy().into_owned(),
         model: status.model,
         mode: status.mode,
-        effort: None,
+        effort: status.effort,
         busy: status.busy,
         waiting: live.session.waiting(),
         attached_clients: live.clients.len() as u32,
