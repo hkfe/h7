@@ -56,37 +56,41 @@ end
 -- it leaves out. Without `full` the line has nothing the chat said: no
 -- prompt, command, path, error output or notice text, only the kind, the
 -- tool's name and sizes. The issue is public and the chat may be about
--- anything, in any folder.
-function prompt.event(event, full: boolean): string?
+-- anything, in any folder. With `full`, `scrub` (if given) runs on each
+-- text before it is cut, so a secret is never cut below what it matches.
+function prompt.event(event, full: boolean, scrub: ((string) -> string)?): string?
+  local clean = scrub or function(text: string): string
+    return text
+  end
   local kind = event.kind
   if kind == "user" then
     if not full then
       return "user: a prompt, " .. #(event.text or "") .. " chars"
     end
-    return "user: " .. one_line(event.text, 100)
+    return "user: " .. one_line(clean(event.text or ""), 100)
   elseif kind == "tool_call" then
     if not full then
       return "tool_call: " .. tostring(event.name)
     end
     local input = event.input or {}
     local arg = input.command or input.file_path or input.path or input.pattern or input.description or ""
-    return "tool_call: " .. tostring(event.name) .. " " .. one_line(tostring(arg), 80)
+    return "tool_call: " .. tostring(event.name) .. " " .. one_line(clean(tostring(arg)), 80)
   elseif kind == "tool_result" and event.is_error then
     if not full then
       return "tool error"
     end
     local output = if type(event.output) == "string" then event.output else ""
-    return "tool error: " .. one_line(output, 160)
+    return "tool error: " .. one_line(clean(string.sub(output, 1, 4000)), 160)
   elseif kind == "notice" and event.level ~= "info" then
     if not full then
       return "notice (" .. tostring(event.level) .. ")"
     end
-    return "notice (" .. tostring(event.level) .. "): " .. one_line(event.text, 160)
+    return "notice (" .. tostring(event.level) .. "): " .. one_line(clean(event.text or ""), 160)
   elseif kind == "ended" then
     if not full then
       return "ended"
     end
-    return "ended: " .. one_line(event.reason, 160)
+    return "ended: " .. one_line(clean(event.reason or ""), 160)
   elseif kind == "turn_ended" then
     return string.format("turn ended: %.1fs, $%.3f", (event.duration_ms or 0) / 1000, event.cost_usd or 0)
   elseif kind == "approval_needed" then
