@@ -5,9 +5,17 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use h7_core::run::{Run, find, run};
+
+/// One test at a time: on Linux, a copied program another test's spawn
+/// still holds open for writing fails to start ("Text file busy").
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn fake_gh(dir: &std::path::Path) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
@@ -31,6 +39,7 @@ fn fake_gh(dir: &std::path::Path) -> PathBuf {
 
 #[test]
 fn a_run_passes_arguments_and_input_and_stops_at_its_time_limit() {
+    let _one = one_at_a_time();
     let temp = tempfile::tempdir().unwrap();
     let gh = fake_gh(temp.path());
     assert_eq!(find("gh", Some(temp.path().into())), Some(gh.clone()));
@@ -69,6 +78,7 @@ fn a_run_passes_arguments_and_input_and_stops_at_its_time_limit() {
 
 #[test]
 fn a_process_left_holding_the_output_does_not_keep_the_run_open() {
+    let _one = one_at_a_time();
     let temp = tempfile::tempdir().unwrap();
     let gh = fake_gh(temp.path());
     std::fs::write(
@@ -98,6 +108,7 @@ fn a_process_left_holding_the_output_does_not_keep_the_run_open() {
 
 #[test]
 fn stopping_a_run_stops_the_processes_it_started() {
+    let _one = one_at_a_time();
     let temp = tempfile::tempdir().unwrap();
     let gh = fake_gh(temp.path());
     std::fs::write(
