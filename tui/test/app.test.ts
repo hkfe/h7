@@ -720,3 +720,71 @@ test("e does not edit an approval whose input was cut; y still allows it", async
   expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "big", decision: "allow" })
   expect((sent(w, "session.approve")[0] as { input?: unknown }).input).toBeUndefined()
 })
+
+describe("every thread, from any window", () => {
+  test("a thread another window left waiting shows as N need you, here and in a window on no thread", async () => {
+    w = await world()
+    const { Client } = await import("../src/connection/client")
+    const other = await Client.connect(w.address)
+    try {
+      const { session } = await other.request({ type: "session.open", cwd: "/work/demo" })
+      await waitFor(() => w.app.threads.has(session.session_id), "the other window's thread")
+      expect(w.app.needYou()).toBe(0)
+      await other.request({ type: "session.send", session_id: session.session_id, text: "write it" })
+      await waitFor(() => w.app.needYou() === 1, "the thread to wait")
+      expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).toContain("◆ 1 need you")
+      // A window that comes later hears of it at once, and counts it too.
+      const late = await Client.connect(w.address)
+      const lateApp = new App(late, { cwd: "/work/demo", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
+      try {
+        await waitFor(() => lateApp.needYou() === 1, "the late window's count")
+      // The thread it waits on is its own once it shows it: no count.
+      await lateApp.openSession(session.session_id)
+      expect(lateApp.needYou()).toBe(0)
+      expect(lateApp.cards.length).toBe(1)
+      } finally {
+        late.close()
+      }
+      // Answered (here, stopped), nobody waits.
+      await other.request({ type: "session.interrupt", session_id: session.session_id })
+      await waitFor(() => w.app.needYou() === 0, "the count to go")
+      expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).not.toContain("need you")
+    } finally {
+      other.close()
+    }
+  })
+
+  test("a closed thread leaves the store of every window", async () => {
+    w = await world()
+    const { Client } = await import("../src/connection/client")
+    const other = await Client.connect(w.address)
+    try {
+      const { session } = await other.request({ type: "session.open", cwd: "/work/demo" })
+      await waitFor(() => w.app.threads.has(session.session_id), "the thread")
+      await other.request({ type: "session.close", session_id: session.session_id })
+      await waitFor(() => !w.app.threads.has(session.session_id), "the thread to go")
+      expect(w.app.threads.has(w.app.session!.session_id)).toBe(true)
+    } finally {
+      other.close()
+    }
+  })
+
+  test("leaving a fresh chat another window is on only detaches: the server decides", async () => {
+    w = await world()
+    const { Client } = await import("../src/connection/client")
+    const other = await Client.connect(w.address)
+    try {
+      const first = w.app.session!.session_id
+      await other.request({ type: "session.attach", session_id: first })
+      await w.app.open()
+      await waitFor(() => sent(w, "session.close").length === 1, "the close")
+      expect(sent(w, "session.close")[0]).toMatchObject({ session_id: first, if_unused: true })
+      // Still there, for the other window.
+      await waitFor(() => w.app.threads.get(first)?.attached_clients === 1, "the window to be off it")
+      const { sessions } = await other.request({ type: "sessions.list" })
+      expect(sessions.some((s) => s.session_id === first)).toBe(true)
+    } finally {
+      other.close()
+    }
+  })
+})
