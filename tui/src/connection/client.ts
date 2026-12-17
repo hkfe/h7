@@ -66,6 +66,8 @@ type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => v
 export class Client {
   private nextId = 1
   private pending = new Map<number, Pending>()
+  /** Session replies whose earlier events are still coming, by request id. */
+  private assembling = new Map<number, { result: SessionResult; earlier: SessionResult["transcript"] }>()
   private reader = new LineReader()
   private eventHandlers: ((message: EventMessage) => void)[] = []
   private uiHandlers: ((message: UiMessage) => void)[] = []
@@ -182,8 +184,24 @@ export class Client {
         return this.chatsHandlers.forEach((handler) => handler(message))
       case "hello_ok":
         return this.settle(message.id, (p) => p.resolve(message))
-      case "ok":
-        return this.settle(message.id, (p) => p.resolve(message.result ?? {}))
+      case "ok": {
+        const result = (message.result ?? {}) as Partial<SessionResult>
+        // A long transcript: its earlier events follow in `transcript` messages.
+        if (result.more && this.pending.has(message.id)) {
+          this.assembling.set(message.id, { result: result as SessionResult, earlier: [] })
+          return
+        }
+        return this.settle(message.id, (p) => p.resolve(result))
+      }
+      case "transcript": {
+        const parts = this.assembling.get(message.id)
+        if (!parts) return
+        parts.earlier.push(...message.events)
+        if (!message.last) return
+        this.assembling.delete(message.id)
+        const transcript = parts.earlier.concat(parts.result.transcript)
+        return this.settle(message.id, (p) => p.resolve({ ...parts.result, transcript, more: false }))
+      }
       case "error":
         if (message.id === undefined) return
         return this.settle(message.id, (p) => p.reject(new ServerError(message.code, message.message)))
@@ -203,6 +221,7 @@ export class Client {
     const reason = error ?? new Error("the server closed the connection")
     for (const pending of this.pending.values()) pending.reject(reason)
     this.pending.clear()
+    this.assembling.clear()
     this.closeHandlers.forEach((handler) => handler(error))
   }
 }

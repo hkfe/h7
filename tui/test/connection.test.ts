@@ -109,6 +109,50 @@ test("a protocol mismatch is refused", async () => {
   }
 })
 
+test("a long transcript comes in parts and is put together before the reply resolves", async () => {
+  const address = freshAddress()
+  const user = (text: string) => ({ kind: "user", text })
+  const session = { session_id: "s1", rev: 1, title: "", pinned: false, cwd: "/w", mode: "default", busy: false, waiting: false, attached_clients: 1 }
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello") {
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: 2, server_version: "x" }))
+        } else {
+          // The latest events in the reply, then the earlier ones, oldest first, then a live event.
+          socket.write(encode({ type: "ok", id: message.id, result: { session, transcript: [user("e")], more: true } }))
+          socket.write(encode({ type: "transcript", id: message.id, session_id: "s1", events: [user("a"), user("b")], last: false }))
+          socket.write(encode({ type: "transcript", id: message.id, session_id: "s1", events: [user("c"), user("d")], last: true }))
+          socket.write(encode({ type: "event", session_id: "s1", seq: 6, event: user("f") }))
+        }
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const client = await Client.connect(address)
+  const live: string[] = []
+  let resolved = false
+  client.onEvent((m) => live.push(`${m.event.kind === "user" ? m.event.text : ""}:${resolved}`))
+  try {
+    const opened = await client.request({ type: "session.attach", session_id: "s1" }).then((r) => {
+      resolved = true
+      return r
+    })
+    expect(opened.transcript.map((e) => (e.kind === "user" ? e.text : ""))).toEqual(["a", "b", "c", "d", "e"])
+    expect(opened.more).toBe(false)
+    await waitFor(() => live.length > 0, "the live event")
+    expect(live.map((l) => l.split(":")[0])).toEqual(["f"])
+  } finally {
+    client.close()
+    server.close()
+  }
+})
+
 test("startup starts the server when nothing listens, then retries", async () => {
   const address = freshAddress()
   const server = new MockServer(demo)

@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Session, Snapshot, Update};
 use h7_lua::{Ui, UiPiece};
-use h7_protocol::{Background, Chat, Event, ServerMessage, SessionInfo, SessionResult, Slot};
+use h7_protocol::{Background, Chat, Event, ServerMessage, SessionInfo, Slot};
 
-use crate::conn::Conn;
+use crate::conn::{Attach, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::log;
 use crate::plugins::{Plugins, Shown};
@@ -226,11 +226,14 @@ impl Hub {
         };
         live.clients.insert(conn.id, conn.clone());
         live.active = Instant::now();
-        let result = SessionResult {
+        // Queued under the lock, so live events come after it; the
+        // connection turns it into lines.
+        conn.attach(Attach {
+            id,
+            session_id: session_id.into(),
             session: update(session_id, live, Some(conn.id)),
             transcript: live.log.clone(),
-        };
-        conn.ok(id, result);
+        });
         for ui in live.ui.values() {
             conn.send(ui_message(session_id, ui));
         }

@@ -5,9 +5,83 @@ use std::time::Instant;
 use h7_core::Event as Core;
 use h7_protocol::{Agent, AgentState, Event, Level, Question, QuestionOption, Todo};
 
-/// The protocol event for a core event, if clients see it. Model and mode
-/// changes show as `status` events instead (see [`Status`]).
+/// The largest event clients get, as JSON. A larger one (a huge tool
+/// result, say) has its long texts cut: see [`fit`].
+pub const MAX_EVENT: usize = 1024 * 1024;
+
+/// What an approval or question may take: its input is what the user
+/// edits, so it is cut only past this.
+pub const MAX_ASK: usize = 8 * 1024 * 1024;
+
+/// How much of each long text a cut event keeps.
+const KEEP: usize = 64 * 1024;
+
+/// The protocol event for a core event, if clients see it, cut to fit (see
+/// [`fit`]). Model and mode changes show as `status` events instead (see
+/// [`Status`]).
 pub fn convert(event: &Core) -> Option<Event> {
+    convert_whole(event).map(fit)
+}
+
+/// The size of `event` as JSON.
+pub fn size(event: &impl serde::Serialize) -> usize {
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    let _ = serde_json::to_writer(&mut count, event);
+    count.0
+}
+
+/// `event`, or, if it is larger than [`MAX_EVENT`] ([`MAX_ASK`] for an
+/// approval or question), the same event with each long text cut to its
+/// start and a note of how much was left out. One that is still too large
+/// becomes a notice saying so. Every event then fits a line.
+pub fn fit(event: Event) -> Event {
+    let max = match event {
+        Event::ApprovalNeeded { .. } | Event::Question { .. } => MAX_ASK,
+        _ => MAX_EVENT,
+    };
+    if size(&event) <= max {
+        return event;
+    }
+    let cut = serde_json::to_value(&event)
+        .ok()
+        .map(|mut value| {
+            cut_texts(&mut value);
+            value
+        })
+        .and_then(|value| serde_json::from_value::<Event>(value).ok())
+        .filter(|cut| size(cut) <= max);
+    cut.unwrap_or_else(|| notice("an event too large to show was left out", Level::Warn))
+}
+
+/// Cuts every string in `value` longer than [`KEEP`] bytes.
+fn cut_texts(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) if text.len() > KEEP => {
+            let mut at = KEEP;
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            let left = text.len() - at;
+            text.truncate(at);
+            text.push_str(&format!("\n[{left} more bytes cut]"));
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(cut_texts),
+        serde_json::Value::Object(fields) => fields.values_mut().for_each(cut_texts),
+        _ => {}
+    }
+}
+
+fn convert_whole(event: &Core) -> Option<Event> {
     Some(match event.clone() {
         Core::Started {
             session_id,
