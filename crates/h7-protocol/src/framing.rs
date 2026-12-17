@@ -1,5 +1,6 @@
 //! Framing: one JSON object per line (UTF-8, `\n`). Lines over
-//! [`MAX_LINE`] bytes are an error and close the connection.
+//! [`MAX_LINE`] bytes are an error: h7-server skips one and answers it
+//! with an error, a client closes the connection.
 
 use std::io::{self, BufRead, Read};
 

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use h7_protocol::framing::{MAX_LINE, encode, too_long};
+use h7_protocol::framing::{MAX_LINE, encode};
 use h7_protocol::{ClientMessage, ErrorCode, Event, PROTOCOL, ServerMessage, SessionInfo};
 use serde::Serialize;
 use serde_json::Value;
@@ -288,7 +288,19 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>) -> 
     let mut greeted = false;
     loop {
         let line = match read_line(&mut reader).await {
-            Ok(Some(line)) => line,
+            Ok(Some(Line::Text(line))) => line,
+            Ok(Some(Line::TooLong(id))) => {
+                log::write(format!(
+                    "client {}: a request over 16 MiB, refused",
+                    conn.id
+                ));
+                conn.error(
+                    id,
+                    ErrorCode::BadRequest,
+                    "the message is over 16 MiB: send fewer or smaller images, or less text",
+                );
+                continue;
+            }
             Ok(None) => return false,
             Err(e) => {
                 log::write(format!("client {}: {e}", conn.id));
@@ -358,11 +370,21 @@ fn parse(line: &str) -> Result<ClientMessage, (Option<u64>, String)> {
     serde_json::from_value(value).map_err(|e| (id, format!("not a request: {e}")))
 }
 
+/// A request line, or one over [`MAX_LINE`] that was read past.
+enum Line {
+    Text(String),
+    /// Its `id`, when it shows at the line's start or end.
+    TooLong(Option<u64>),
+}
+
+/// How much of a long line's start and end is kept to find its `id`.
+const EDGE: usize = 64;
+
 async fn read_line(
     reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
-) -> io::Result<Option<String>> {
+) -> io::Result<Option<Line>> {
     let mut bytes = Vec::new();
-    let read = reader
+    let read = (&mut *reader)
         .take(MAX_LINE as u64 + 1)
         .read_until(b'\n', &mut bytes)
         .await?;
@@ -372,11 +394,71 @@ async fn read_line(
     if bytes.last() == Some(&b'\n') {
         bytes.pop();
     } else if bytes.len() > MAX_LINE {
-        return Err(too_long());
+        // The rest of the line is skipped, so the connection stays usable
+        // and the request can be answered.
+        let head = bytes[..EDGE].to_vec();
+        let mut tail = bytes[bytes.len() - EDGE..].to_vec();
+        drop(bytes);
+        loop {
+            let buf = reader.fill_buf().await?;
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            let (part, used, done) = match buf.iter().position(|&b| b == b'\n') {
+                Some(at) => (&buf[..at], at + 1, true),
+                None => (buf, buf.len(), false),
+            };
+            tail.extend_from_slice(part);
+            let extra = tail.len().saturating_sub(EDGE);
+            tail.drain(..extra);
+            reader.consume(used);
+            if done {
+                return Ok(Some(Line::TooLong(line_id(&head, &tail))));
+            }
+        }
     }
     String::from_utf8(bytes)
-        .map(Some)
+        .map(|text| Some(Line::Text(text)))
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// The `id` of a request from its line's first and last bytes: `{"id":N,`
+/// at the start or `,"id":N}` at the end, as clients put it.
+fn line_id(head: &[u8], tail: &[u8]) -> Option<u64> {
+    head_id(&String::from_utf8_lossy(head)).or_else(|| tail_id(&String::from_utf8_lossy(tail)))
+}
+
+fn head_id(head: &str) -> Option<u64> {
+    let rest = head
+        .trim_start()
+        .strip_prefix('{')?
+        .trim_start()
+        .strip_prefix("\"id\"")?
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if !rest[end..].trim_start().starts_with(',') {
+        return None;
+    }
+    rest[..end].parse().ok()
+}
+
+fn tail_id(tail: &str) -> Option<u64> {
+    let tail = tail.trim_end().strip_suffix('}')?.trim_end();
+    let before = tail.trim_end_matches(|c: char| c.is_ascii_digit());
+    let id = &tail[before.len()..];
+    let key = before
+        .trim_end()
+        .strip_suffix(':')?
+        .trim_end()
+        .strip_suffix("\"id\"")?;
+    if !key.trim_end().ends_with(',') {
+        return None;
+    }
+    id.parse().ok()
 }
 
 async fn write_all(
@@ -666,6 +748,32 @@ mod tests {
             .unwrap();
         writer.await.unwrap();
         assert_eq!(backlog.waiting.load(Ordering::Relaxed), 0);
+    }
+
+    // A send over 16 MiB (a few large screenshots) dropped the window's
+    // connection: it is skipped and answered instead.
+    #[tokio::test]
+    async fn a_line_over_the_limit_is_skipped_and_its_id_found() {
+        let mut input = br#"{"type":"session.send","session_id":"s1","text":""#.to_vec();
+        input.resize(input.len() + MAX_LINE, b'x');
+        input.extend_from_slice(b"\",\"id\":42}\n{\"id\":43}\n");
+        let mut reader = BufReader::new(&input[..]);
+        let first = read_line(&mut reader).await.unwrap();
+        assert!(matches!(first, Some(Line::TooLong(Some(42)))));
+        let second = read_line(&mut reader).await.unwrap();
+        assert!(matches!(second, Some(Line::Text(t)) if t == r#"{"id":43}"#));
+        assert!(read_line(&mut reader).await.unwrap().is_none());
+    }
+
+    #[test]
+    fn a_long_line_s_id_is_found_at_either_end() {
+        assert_eq!(line_id(br#"{"id": 7, "type":"#, br#"xx"}"#), Some(7));
+        assert_eq!(
+            line_id(br#"{"type":"x""#, b"\"x\" , \"id\" : 9 }\r"),
+            Some(9)
+        );
+        assert_eq!(line_id(br#"{"type":"x""#, br#"{"a":1,"id":9}}"#), None);
+        assert_eq!(line_id(br#"{"a":{"id":3,"#, br#"x"}"#), None);
     }
 
     #[test]
