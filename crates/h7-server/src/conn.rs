@@ -215,7 +215,6 @@ where
         backlog: Arc::clone(&backlog),
     };
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
-    hub.connect(&conn);
     log::write(format!("client {} connected", conn.id));
     let stopping = tokio::select! {
         stopping = read_all(read, &conn, &hub) => Some(stopping),
@@ -304,6 +303,7 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>) -> 
                 id,
                 protocol: PROTOCOL,
                 server_version: env!("CARGO_PKG_VERSION").into(),
+                instance: instance().into(),
             });
             // Every thread there is, before anything about one of them.
             let (hub, greeted_conn) = (Arc::clone(hub), conn.clone());
@@ -388,6 +388,18 @@ async fn write_all(
         }
     }
     let _ = write.flush().await;
+}
+
+/// This server process: its pid and when it started, in ms.
+fn instance() -> &'static str {
+    static INSTANCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    INSTANCE.get_or_init(|| {
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        format!("{}-{started}", std::process::id())
+    })
 }
 
 /// [`STALL`], or the test override.

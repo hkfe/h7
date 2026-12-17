@@ -225,9 +225,17 @@ fn server_messages() {
             id: 1,
             protocol: 2,
             server_version: "0.1.0".into(),
+            instance: "42-7".into(),
         },
-        json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0"}),
+        json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0","instance":"42-7"}),
     );
+    // An older server says no instance.
+    let old: S = serde_json::from_value(
+        json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0"}),
+    )
+    .unwrap();
+    assert!(matches!(old, S::HelloOk { instance, .. } if instance.is_empty()));
+    check(S::ServerStopping {}, json!({"type":"server_stopping"}));
     check(
         S::Ok {
             id: 7,

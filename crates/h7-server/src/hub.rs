@@ -635,15 +635,12 @@ impl Hub {
         true
     }
 
-    /// A client connected: it hears about chats from now on.
-    pub fn connect(&self, conn: &Conn) {
-        self.state().conns.insert(conn.id, conn.clone());
-    }
-
     /// A client said hello: it gets every session there is, and hears of
-    /// each change from now on.
+    /// each change, and of chats, from now on (not before: a client that
+    /// has not said hello, or speaks another protocol, hears nothing).
     pub fn greet(&self, conn: &Conn) {
         let mut state = self.state();
+        state.conns.insert(conn.id, conn.clone());
         let sessions = (state.sessions.iter_mut())
             .map(|(id, live)| update(id, live, None))
             .collect();
@@ -673,6 +670,14 @@ impl Hub {
         };
         for conn in state.conns.values() {
             conn.send(message.clone());
+        }
+    }
+
+    /// The server stops because a client asked: every client hears it.
+    pub fn stopping(&self) {
+        let state = self.state();
+        for conn in state.conns.values() {
+            conn.send(ServerMessage::ServerStopping {});
         }
     }
 

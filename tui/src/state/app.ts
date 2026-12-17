@@ -66,6 +66,8 @@ export interface Server {
   request<R extends Request>(request: R): Promise<Results[R["type"]]>
   onEvent(handler: (message: EventMessage) => void): void
   onUi(handler: (message: UiMessage) => void): void
+  /** The server process connected to: another after a restart. Empty or absent if unknown. */
+  readonly instance?: string
   /** Renames and pins of any chat; older or fake servers may not have it. */
   onChats?(handler: (message: ChatsChangedMessage) => void): void
   /** Every session the server holds, as they come, change and go. */
@@ -281,6 +283,16 @@ export class App {
   private opening = false
   /** The connection dropped and is not back, or the thread is not open again yet. */
   reconnecting = false
+  /** It dropped because the server was stopped on purpose (`h7 stop`): the window waits for one to appear. */
+  serverStopped = false
+  /** The server process the shown thread was opened on: its session ids mean nothing to another. */
+  private openedOn: string | undefined
+  /** A rejoin's reply is awaited: every session's events and pieces wait for it, the shown one's too. */
+  private rejoining = false
+  /** Sessions the server said are gone: a late record of one does not bring it back. */
+  private gone = new Set<string>()
+  /** The session the latest switch asked for, when known: a replaced switch never closes it. */
+  private wanted: string | undefined
   /** How many times the connection dropped. */
   private drops = 0
   /** The shown thread went (closed elsewhere): a new chat is being opened. */
@@ -508,9 +520,15 @@ export class App {
 
   /** Sessions came, changed or went: the store keeps the newest record of each. */
   private sessionsChanged(message: SessionsChangedMessage) {
-    if (message.full) this.threads.clear()
+    if (message.full) {
+      this.threads.clear()
+      this.gone.clear()
+    }
     for (const info of message.sessions) this.keepRecord(info)
-    for (const id of message.removed ?? []) this.threads.delete(id)
+    for (const id of message.removed ?? []) {
+      this.threads.delete(id)
+      this.gone.add(id)
+    }
     // The shown thread was closed (from another window, or a plugin).
     const shown = this.session?.session_id
     if (shown !== undefined && (message.removed ?? []).includes(shown)) void this.moveOn(shown)
@@ -557,6 +575,7 @@ export class App {
 
   /** Keeps `info` if it is newer than what the store has; the shown session takes it too. */
   private keepRecord(info: SessionInfo) {
+    if (this.gone.has(info.session_id)) return
     const known = this.threads.get(info.session_id)
     if (known && (known.rev ?? 0) > (info.rev ?? 0)) return
     this.threads.set(info.session_id, info)
@@ -726,10 +745,11 @@ export class App {
     await this.switchTo(() => this.server.request({ type: "session.attach", session_id: sessionId }), sessionId)
   }
 
-  /** The connection dropped: the window says so and waits for it to come back. */
-  lost() {
+  /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */
+  lost(stopped = false) {
     this.drops++
     this.reconnecting = true
+    this.serverStopped = stopped
     this.opening = false
     this.early.clear()
     this.earlyUi.clear()
@@ -754,7 +774,10 @@ export class App {
       const { sessions } = await this.server.request({ type: "sessions.list" })
       const chat = before?.chat_id
       const hasChat = (s: SessionInfo) => chat !== undefined && (s.chat_id === chat || (s.aliases ?? []).includes(chat))
-      const same = before
+      // Session ids start over on a new server: one there with the old id
+      // is another thread (a chat nobody wrote in is opened anew).
+      const sameServer = !!this.openedOn && this.openedOn === this.server.instance
+      const same = before && sameServer
         ? sessions.find((s) => s.session_id === before.session_id && (chat !== undefined ? hasChat(s) : s.chat_id === undefined && s.cwd === before.cwd))
         : undefined
       const held = same ?? sessions.find(hasChat)
@@ -775,6 +798,7 @@ export class App {
     }
     if (drop !== this.drops) return
     this.reconnecting = false
+    this.serverStopped = false
     this.changed()
   }
 
@@ -787,10 +811,14 @@ export class App {
    */
   private switchTo(request: () => Promise<Opened>, target?: string, rejoin = false): Promise<void> {
     const token = ++this.switches
+    this.wanted = target
     const run = async () => {
       if (token !== this.switches) return
       if (!rejoin && target !== undefined && target === this.session?.session_id) return
       this.opening = true
+      // A rejoin may land on the shown id (the same server): what comes
+      // with its reply is the new attachment's, so it waits for the reply.
+      this.rejoining = rejoin
       let opened: Opened
       try {
         opened = await request()
@@ -800,6 +828,7 @@ export class App {
         throw error
       } finally {
         this.opening = false
+        this.rejoining = false
       }
       const id = opened.session.session_id
       // A rejoin draws the session again, even the one shown: the window
@@ -812,7 +841,8 @@ export class App {
         this.early.delete(id)
         this.earlyUi.delete(id)
         this.seqs.delete(id)
-        void this.server.request({ type: "session.close", session_id: id, if_unused: true }).catch(() => {})
+        // Not closed if the switch that replaced it wants it.
+        if (this.wanted !== id) void this.server.request({ type: "session.close", session_id: id, if_unused: true }).catch(() => {})
         return
       }
       const previous = this.session
@@ -860,6 +890,8 @@ export class App {
       }
     }
     this.session = session
+    this.openedOn = this.server.instance
+    this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
     this.endEdit()
@@ -929,7 +961,7 @@ export class App {
   }
 
   private event(message: EventMessage) {
-    if (!this.session || message.session_id !== this.session.session_id) {
+    if (!this.session || message.session_id !== this.session.session_id || this.rejoining) {
       // Another session's: kept only while a switch may be opening it.
       if (!this.opening) return
       const early = this.early.get(message.session_id) ?? []
@@ -1057,7 +1089,7 @@ export class App {
 
   private ui(message: UiMessage) {
     const id = message.session_id
-    if (id && id !== this.session?.session_id) {
+    if (id && (id !== this.session?.session_id || this.rejoining)) {
       // Pieces of a session being opened come before its reply is taken in;
       // those of a session left are dropped.
       if (!this.opening) return
@@ -1729,6 +1761,7 @@ export class App {
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
+    const draft = this.composer.save()
     const taken = this.composer.takeMessage()
     const text = taken.text.trimEnd()
     const images = taken.images
@@ -1773,13 +1806,21 @@ export class App {
           ...(attachments.length > 0 ? { attachments } : {}),
         })
       } catch (error) {
-        // Sent to a thread that is gone: the text waits in the new chat's input.
-        if ((await this.failed("could not send", error, session.session_id)) && this.composer.isEmpty()) {
-          this.composer.set(text)
+        // Not sent (a thread that is gone, a dropped connection): the
+        // message, images too, waits in the input, unless something else
+        // was typed meanwhile.
+        await this.failed("could not send", error, session.session_id)
+        if (this.composer.isEmpty()) {
+          this.composer.restore(draft)
           this.changed()
         }
       }
     })()
+  }
+
+  /** What is typed and not sent, for when the window goes without sending it. */
+  draft(): string {
+    return this.composer.text()
   }
 
   /** Leaves the session so the server knows this window is gone. */
@@ -1796,7 +1837,8 @@ export class App {
    */
   private leave(session: SessionInfo): Promise<unknown> {
     const shown = this.session?.session_id === session.session_id
-    const fresh = shown && !this.session?.chat_id && this.transcript.items.length === 0
+    // A switch back to it is queued: it is only let go.
+    const fresh = shown && !this.session?.chat_id && this.transcript.items.length === 0 && this.wanted !== session.session_id
     const request: Request = fresh
       ? { type: "session.close", session_id: session.session_id, if_unused: true }
       : { type: "session.detach", session_id: session.session_id }

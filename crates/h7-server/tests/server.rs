@@ -638,3 +638,19 @@ async fn attaching_the_thread_a_window_is_on_sends_no_transcript_again() {
         .unwrap();
     assert!(!theirs["transcript"].as_array().unwrap().is_empty());
 }
+
+// A client was told of sessions before its hello was answered (or one
+// about to be refused for its protocol): news reached it before the
+// handshake.
+#[tokio::test]
+async fn a_client_hears_of_sessions_only_after_its_hello() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut quiet = support::Client::connect(&server.endpoint).await;
+    let mut other = server.client().await;
+    open_new(&mut other, &dir).await;
+    other.news_until(|_| true).await;
+    quiet.hello().await;
+    let first = quiet.news().await.unwrap();
+    assert_eq!(first["full"], true, "{first}");
+}

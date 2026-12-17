@@ -244,3 +244,35 @@ test("opening a thread keeps the approvals and questions its subagents still wai
   await other
   expect(h.app.cards).toEqual([])
 })
+
+// T4a-10: the first of two switches to the same fresh thread was replaced
+// while its reply came, and let go of it with `close if_unused`: it was
+// closed, and the second switch found nothing.
+test("two switches to the same fresh thread end on it, never closing it", async () => {
+  w = await world()
+  const { client, id } = await otherWindow(w)
+  await client.request({ type: "session.detach", session_id: id })
+  w.server.slow.set("session.attach", 150)
+  const first = w.app.openSession(id)
+  // The first's request is out when the second comes.
+  await waitFor(() => sent(w!, "session.attach").length === 1, "the first attach")
+  const second = w.app.openSession(id)
+  await Promise.all([first, second])
+  expect(w.app.session!.session_id).toBe(id)
+  expect(sent(w, "session.close").filter((m) => m.session_id === id)).toEqual([])
+})
+
+// T4a-5: a record that came after the thread's removal (a reply read
+// after the news) brought it back into the store for good.
+test("a thread the server removed is not brought back by a late record", async () => {
+  w = await world()
+  const { client, id } = await otherWindow(w)
+  await waitFor(() => w!.app.threads.has(id), "the other thread")
+  const record = w.app.threads.get(id)!
+  await client.request({ type: "session.close", session_id: id })
+  await waitFor(() => !w!.app.threads.has(id), "the removal")
+  // As show() or kept() would, with a reply read after the news.
+  ;(w.app as unknown as { keepRecord(info: SessionInfo): void }).keepRecord({ ...record, rev: (record.rev ?? 0) + 5, waiting: true })
+  expect(w.app.threads.has(id)).toBe(false)
+  expect(w.app.needYou()).toBe(0)
+})

@@ -28,13 +28,14 @@ export type ClientMessage =
   | { "type": "server.stop", id: number }
 
 export type ServerMessage =
-  | { "type": "hello_ok", id: number, protocol: number, server_version: string }
+  | { "type": "hello_ok", id: number, protocol: number, server_version: string, instance?: string }
   | { "type": "ok", id: number, result: unknown }
   | { "type": "error", id?: number, code: ErrorCode, message: string }
   | { "type": "event", session_id: string, seq: number, event: Event }
   | { "type": "ui", ui_id: string, session_id?: string, piece: UiPiece }
   | { "type": "chats_changed", chat: Chat }
   | { "type": "sessions_changed", sessions: Array<SessionInfo>, removed?: Array<string>, full?: boolean }
+  | { "type": "server_stopping" }
   | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
 
 export type Event =

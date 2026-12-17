@@ -88,9 +88,15 @@ client-chosen integer); the reply has the same `id`.
 
 ```json
 {"type":"hello","id":1,"protocol":4,"client":"h7-tui","version":"0.1.0"}
-{"type":"hello_ok","id":1,"protocol":4,"server_version":"0.1.0"}
+{"type":"hello_ok","id":1,"protocol":4,"server_version":"0.1.0","instance":"4242-1797000000000"}
 {"type":"error","id":1,"code":"protocol_mismatch","message":"..."}
 ```
+
+`instance` names the server process (pid and start time): a client that
+connects again tells a restarted server, whose session ids start over,
+from the same one. A client hears nothing else before its `hello_ok`.
+When a client asks `server.stop`, every client first gets
+`{"type":"server_stopping"}`: the server goes on purpose.
 
 ### Replies
 
@@ -806,8 +812,8 @@ terminal says). Every glyph is one Cascadia Mono has.
   nothing shown. Live events at or under the newest `seq` the window took
   in are dropped; events of other sessions are kept only while a switch
   is on its way, for the session it opens.
-- When the connection drops (a server restart or crash, `h7 stop`, or
-  the server letting a window go that stopped reading), the window stays:
+- When the connection drops (a server restart or crash, or the server
+  letting a window go that stopped reading), the window stays:
   the hint line says `reconnecting to h7-server…`, sends and answers wait
   (the draft stays), and it tries again for about 10 s, starting the
   server (hidden) if none listens, as at startup. Once back it opens its
@@ -816,12 +822,22 @@ terminal says). Every glyph is one Cascadia Mono has.
   folder for one nobody wrote in. The thread is drawn again from its
   transcript, so what came meanwhile shows, once. A chat that cannot be
   opened leaves a new one with a notice; no connection within the time
-  ends the window with a message.
+  ends the window with a message (and the unsent draft). It rejoins its
+  session by id only on the same server (`instance`); after a restart it
+  finds its thread by chat id, and one nobody wrote in is a new chat.
+  Messages that come with a rejoin's reply wait for it, so plugin pieces
+  and events in that chunk are kept.
+- After `h7 stop` (`server_stopping`), windows do not start a server: the
+  hint line says `h7-server stopped, waiting for it to start again…`, and
+  they reconnect only to a server that appears (after an upgrade, say),
+  or end after 5 minutes. So the server stays stopped and its executable
+  can be replaced.
 - A window whose thread goes from under it (closed in another window or
   by a plugin: `sessions_changed` lists it as removed; or a request about
   it gets `not_found` and `sessions.list` no longer has it) opens a new
   chat in the thread's folder with a notice, instead of failing every
-  send; a message that failed to send waits in the new chat's input.
+  send. A message that failed to send (for any reason) waits in the
+  input again, images and all, unless something else was typed.
 - Opening a session whose turn has ended keeps the cards its subagents
   still wait on (and every card while its record says `waiting`), as
   `turn_ended` does live.

@@ -78,6 +78,8 @@ export class MockServer {
   /** Requests answered this many ms late, by type: for races. */
   readonly slow = new Map<ClientMessage["type"], number>()
   onStop: (() => void) | undefined
+  /** This server process, as `hello_ok` says: a new mock is another. */
+  readonly instance = `mock-${Math.random().toString(36).slice(2)}`
 
   constructor(
     private script: Script,
@@ -188,7 +190,7 @@ export class MockServer {
     if (m.type === "hello") {
       if (m.protocol !== PROTOCOL) return this.error(c, m.id, "protocol_mismatch", `protocol ${m.protocol} is not ${PROTOCOL}`)
       c.helloDone = true
-      this.write(c, { type: "hello_ok", id: m.id, protocol: PROTOCOL, server_version: "0.1.0-mock" })
+      this.write(c, { type: "hello_ok", id: m.id, protocol: PROTOCOL, server_version: "0.1.0-mock", instance: this.instance })
       return this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
     }
     if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")
@@ -324,6 +326,8 @@ export class MockServer {
         return this.ok(c, m.id, { handled: shown !== undefined })
       }
       case "server.stop":
+        // As the server does: every window hears it stops on purpose.
+        for (const x of this.connections) this.write(x, { type: "server_stopping" })
         this.ok(c, m.id)
         await this.close()
         return this.onStop?.()
@@ -334,11 +338,14 @@ export class MockServer {
   private attach(c: Connection, id: number, s: Session) {
     s.clients.add(c)
     s.info = { ...s.info, attached_clients: s.clients.size, rev: (s.info.rev ?? 0) + 1 }
-    this.ok(c, id, { session: s.info, transcript: s.transcript, more: false, seq: s.seq })
-    this.tell([s.info])
+    // As the server does: the reply and the session's pieces leave together,
+    // so a client reads them in one chunk.
+    const lines: ServerMessage[] = [{ type: "ok", id, result: { session: s.info, transcript: s.transcript, more: false, seq: s.seq } }]
     for (const piece of s.pieces.values()) {
-      this.write(c, { type: "ui", ui_id: `ui-${this.nextId++}`, session_id: s.info.session_id, piece })
+      lines.push({ type: "ui", ui_id: `ui-${this.nextId++}`, session_id: s.info.session_id, piece })
     }
+    if (!c.socket.destroyed) c.socket.write(lines.map(encode).join(""))
+    this.tell([s.info])
   }
 
   /** A status or panel piece: kept for later clients and sent to all the session's clients. */
