@@ -564,6 +564,10 @@ async fn the_model_and_mode_change_only_when_claude_confirms() {
     while client.events_until("status").await.last().unwrap()["event"]["model"]
         != "claude-haiku-4-5-20251001"
     {}
+    // The record follows the event (it is read once the event is out).
+    while client.events_until("session_updated").await.last().unwrap()["event"]["session"]["model"]
+        != "claude-haiku-4-5-20251001"
+    {}
     assert_eq!(
         model_now(&mut client, &id).await.0,
         "claude-haiku-4-5-20251001"
