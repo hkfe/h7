@@ -33,7 +33,7 @@ impl Rule {
             return (!tool.is_empty()).then(|| Rule::Tool(tool.to_string()));
         }
         let command = input["command"].as_str()?.trim();
-        if command.is_empty() || compound(command) {
+        if command.is_empty() || compound(tool, command) {
             return None;
         }
         let mut words = command.split_whitespace();
@@ -70,7 +70,7 @@ impl Rule {
                 let Some(command) = input["command"].as_str() else {
                     return false;
                 };
-                if compound(command) {
+                if compound(tool, command) {
                     return false;
                 }
                 let mut given = command.split_whitespace();
@@ -81,10 +81,20 @@ impl Rule {
 }
 
 /// A command that runs more than one thing, or redirects: never covered by a rule.
-fn compound(command: &str) -> bool {
-    ["&&", "||", ";", "|", "`", "$(", ">", "<", "\n"]
-        .iter()
-        .any(|s| command.contains(s))
+///
+/// A single `&` also starts a second command (`a & b` in Bash, and in
+/// PowerShell 7). PowerShell has more ways: a `(...)` or `@(...)` argument
+/// is run as a pipeline, a lone carriage return ends a statement, and a
+/// `$variable` or `{ script block }` can be invoked, so those are refused too.
+fn compound(tool: &str, command: &str) -> bool {
+    let shared = ["&", "||", ";", "|", "`", "$(", ">", "<", "\n"];
+    if shared.iter().any(|s| command.contains(s)) {
+        return true;
+    }
+    tool == "PowerShell"
+        && ["(", ")", "@", "{", "}", "$", "\r"]
+            .iter()
+            .any(|s| command.contains(s))
 }
 
 fn plain_word(word: &str) -> bool {
@@ -122,6 +132,39 @@ mod tests {
         assert!(Rule::for_request("Bash", &json!({"command": ""})).is_none());
         let rule = Rule::for_request("Bash", &json!({"command": "ls -la"})).unwrap();
         assert!(!rule.allows("Bash", &json!({"command": "ls; rm -rf /"})));
+    }
+
+    #[test]
+    fn a_single_ampersand_is_compound() {
+        let rule = Rule::for_request("Bash", &json!({"command": "cargo test"})).unwrap();
+        assert!(!rule.allows("Bash", &json!({"command": "cargo test & rm -rf ~"})));
+        assert!(Rule::for_request("Bash", &json!({"command": "cargo test & rm -rf ~"})).is_none());
+    }
+
+    #[test]
+    fn powershell_subexpressions_and_carriage_returns_are_compound() {
+        let rule =
+            Rule::for_request("PowerShell", &json!({"command": "cargo test -p parser"})).unwrap();
+        assert_eq!(rule.label(), "cargo test");
+        assert!(rule.allows("PowerShell", &json!({"command": "cargo test billing"})));
+        for bad in [
+            "cargo test (Remove-Item -Recurse -Force $HOME\\Documents)",
+            "cargo test (Remove-Item -Recurse -Force C:\\src)",
+            "cargo test @(Remove-Item C:\\src)",
+            "cargo test\rRemove-Item -Recurse -Force C:\\src",
+            "cargo test & Remove-Item C:\\src",
+            "cargo test $x",
+            "cargo test {Remove-Item C:\\src}",
+        ] {
+            assert!(
+                !rule.allows("PowerShell", &json!({"command": bad})),
+                "{bad}"
+            );
+            assert!(
+                Rule::for_request("PowerShell", &json!({"command": bad})).is_none(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
