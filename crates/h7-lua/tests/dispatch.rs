@@ -125,6 +125,51 @@ fn emails_tokens_and_keys_go() {
     }
 }
 
+// Windows user names may have spaces; the whole name goes, not just its
+// first word. A path that is not a home folder keeps its spaces.
+#[test]
+fn user_names_with_spaces_go_whole() {
+    let (_temp, mut s) = scripts();
+    assert_eq!(
+        scrub(
+            &mut s,
+            r"failed at C:\Users\John Smith\proj\a.rs, ask John Smith"
+        ),
+        r"failed at ~\proj\a.rs, ask <user>"
+    );
+    assert_eq!(
+        scrub(&mut s, r"C:/Users/Ann Lee/x and D:\My Files\y"),
+        r"~/x and D:\My Files\y"
+    );
+}
+
+// Passwords under short key names, and glued to mysql's `-p`.
+#[test]
+fn short_password_keys_and_mysql_p_go() {
+    let (_temp, mut s) = scripts();
+    let cases = [
+        (
+            "export DB_PASS=Winter2026 && psql -h db",
+            "export DB_PASS=<redacted> && psql -h db",
+        ),
+        (
+            "PGPASS=hunter2 MYSQL_PWD=hunter3",
+            "PGPASS=<redacted> MYSQL_PWD=<redacted>",
+        ),
+        (
+            "mysql -u root -phunter2 shop",
+            "mysql -u root -p<redacted> shop",
+        ),
+        (
+            "tests passed: 12, mkdir -p out",
+            "tests passed: 12, mkdir -p out",
+        ),
+    ];
+    for (input, want) in cases {
+        assert_eq!(scrub(&mut s, input), want, "{input}");
+    }
+}
+
 #[test]
 fn account_and_session_ids_go_but_ordinary_text_stays() {
     let (_temp, mut s) = scripts();

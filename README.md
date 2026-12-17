@@ -287,8 +287,10 @@ under `[plugins.allowed]`.
 
 **Reporting a problem:** `h7 plugin install dispatch`, then
 `/dispatch <what went wrong>`. It writes an issue from your report and
-scrubbed debug details, shows it to you to post, edit or cancel, files it
-on `hkfe/h7` with your own `gh`, and starts a background agent (`ctrl+b`)
+scrubbed debug details (including the chat's recent events), asks once
+with only its title (there is no preview of the body: the issue is
+public, so only send what may be), files it on `hkfe/h7` with your own
+`gh` when you press Enter, and starts a background agent (`ctrl+b`)
 that fixes it in a fresh git worktree and opens a pull request. See
 [docs/dispatch.md](docs/dispatch.md).
 Otherwise a plugin runs with the whole plugin API, so read one before you

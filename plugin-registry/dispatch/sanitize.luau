@@ -29,6 +29,9 @@ local function caseless(text: string): string
   end))
 end
 
+-- A folder name that may hold spaces, but not other separators.
+local SPACED_NAME = "[^\\/%c\"'`:;,]+"
+
 -- The user names that appear in home paths in `text`.
 local function users_in(text: string): { string }
   local found = {}
@@ -38,6 +41,14 @@ local function users_in(text: string): { string }
     if #name >= 2 and not NOT_A_USER[lower] and not seen[lower] then
       seen[lower] = true
       table.insert(found, name)
+    end
+  end
+  -- Windows user names may have spaces (`C:\Users\John Smith\x`): with a
+  -- drive and a separator after it, the name runs to that separator.
+  -- Added first so the whole name goes before its first word.
+  for name in string.gmatch(text, "%a:[\\/]+[Uu][Ss][Ee][Rr][Ss][\\/]+(" .. SPACED_NAME .. ")[\\/]") do
+    if string.find(name, " ", 1, true) and string.match(name, "^%S.*%S$") then
+      add(name)
     end
   end
   for name in string.gmatch(text, "[Uu][Ss][Ee][Rr][Ss][\\/]+([^\\/%s\"'`:;,]+)") do
@@ -69,10 +80,18 @@ local SECRET_KEYS = {
   "authorization", "cookie", "session_key", "private_key", "credential",
 }
 
+-- Key name endings that mean a password: `DB_PASS`, `PGPASS`, `MYSQL_PWD`.
+local SECRET_ENDINGS = { "pass", "pwd" }
+
 local function secret_key(key: string): boolean
   local lower = string.lower(key)
   for _, k in SECRET_KEYS do
     if string.find(lower, k, 1, true) then
+      return true
+    end
+  end
+  for _, k in SECRET_ENDINGS do
+    if string.sub(lower, -#k) == k then
       return true
     end
   end
@@ -116,6 +135,8 @@ function sanitize.scrub(text: string?, extra_names: { string }?): string
     end
     return nil
   end))
+  -- `mysql -phunter2`: the password glued to `-p`.
+  out = (string.gsub(out, "(mysql[%w%-]*%s[^\r\n|;&]-%s%-p)([^%s\"';&|]+)", "%1<redacted>"))
   -- URLs with a user and password in them.
   out = (string.gsub(out, "(%a[%w%+%.%-]*://)[^/%s@:]+:[^/%s@]+@", "%1<redacted>@"))
 
@@ -142,6 +163,12 @@ function sanitize.scrub(text: string?, extra_names: { string }?): string
   end)
 
   -- Home folders, then the user names in them anywhere else.
+  out = (string.gsub(out, "%a:[\\/]+[Uu][Ss][Ee][Rr][Ss][\\/]+(" .. SPACED_NAME .. ")([\\/])", function(name, sep)
+    if string.find(name, " ", 1, true) and string.match(name, "^%S.*%S$") and not NOT_A_USER[string.lower(name)] then
+      return "~" .. sep
+    end
+    return nil
+  end))
   out = (string.gsub(out, "%a:[\\/]+[Uu][Ss][Ee][Rr][Ss][\\/]+[^\\/%s\"'`:;,]+", function(path)
     local name = string.match(path, "([^\\/]+)$")
     if name and NOT_A_USER[string.lower(name)] then
