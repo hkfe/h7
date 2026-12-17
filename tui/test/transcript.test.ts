@@ -408,6 +408,18 @@ describe("markdown", () => {
     expect(spans.find((s) => s.text === "https://y.dev")?.style?.link).toBe("https://y.dev")
   })
 
+  test("emphasis needs flanking delimiters: globs, **kwargs and snake__case stay as written; \\* escapes", () => {
+    const text = (t: string) => inline(t, undefined).map((s) => s.text).join("")
+    const styled = (t: string) => inline(t, undefined).filter((s) => s.style?.bold || s.style?.italic).map((s) => s.text)
+    for (const t of ["f(*args, **kwargs)", "src/**/*.ts and *.js", "my__var__name", "a * b * c"]) {
+      expect(text(t)).toBe(t)
+      expect(styled(t)).toEqual([])
+    }
+    expect(text("\\*not\\* italic")).toBe("*not* italic")
+    expect(styled("\\*not\\* italic")).toEqual([])
+    expect(styled("**bold** and __strong__ and *it*")).toEqual(["bold", "strong", "it"])
+  })
+
   test("code has light syntax colours", () => {
     const line = codeLine('let s = f("hi", 42); // note', "rust")
     expect(line[0]).toEqual({ text: "let", style: { fg: "code_kw" } })

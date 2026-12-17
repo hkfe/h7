@@ -18,7 +18,7 @@ import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { approvalOptions } from "../ui/cards"
-import { grouped } from "../ui/menu"
+import { exactAt, grouped } from "../ui/menu"
 import { Questions, type Step } from "./questions"
 
 const HELP: [string, string][] = [
@@ -140,6 +140,19 @@ export interface PluginPopup {
 
 /** Keys H7 itself uses, which scripts cannot take. */
 const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+v", "alt+v", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
+
+/**
+ * Keys the cards, the lists and the composer answer to, and any plain
+ * character: a script's binding for one would take it from them, so it
+ * never fires.
+ */
+const TUI_KEYS = new Set([
+  "enter", "shift+enter", "alt+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right",
+  "home", "end", "pageup", "pagedown", "backspace", "delete",
+])
+
+/** True for a key H7 uses itself, which goes to no script's binding. */
+export const keyReserved = (name: string) => CORE_KEYS.has(name) || TUI_KEYS.has(name) || [...name].length === 1
 
 /** A script's line of spans, in H7's styles. */
 const pluginLine = (row: { text: string; style?: Parameters<typeof pluginStyle>[0] }[]): Line =>
@@ -373,8 +386,11 @@ export class App {
   /** The chat's folder, with the home folder as `~`. */
   folder(): string {
     const folder = this.session?.cwd || this.cwd
-    if (this.home && folder.toLowerCase().startsWith(this.home.toLowerCase())) return `~${folder.slice(this.home.length)}`
-    return folder
+    const home = this.home.replace(/[\\/]+$/, "")
+    if (!home || !folder.toLowerCase().startsWith(home.toLowerCase())) return folder
+    // Only the home folder itself or one inside it: not a sibling whose name starts the same.
+    const rest = folder.slice(home.length)
+    return rest === "" || rest[0] === "/" || rest[0] === "\\" ? `~${rest}` : folder
   }
 
   /** The toast's text while it shows. */
@@ -1305,7 +1321,7 @@ export class App {
   /** Ctrl+V or Alt+V: the clipboard's image, as a chip. */
   private pasteImage() {
     // One read at a time: each would attach its own copy.
-    if (this.readingClipboard) return
+    if (this.readingClipboard) return this.showToast("Reading the clipboard…")
     this.readingClipboard = true
     // The image goes into the input it was asked for, not one sent or switched since.
     const sessionId = this.session?.session_id
@@ -1383,7 +1399,7 @@ export class App {
     if (this.viewing !== undefined && !this.scrollKey(key)) return this.viewKey(key)
     // A key a script bound, which H7 does not use.
     const name = keyName(key)
-    if (!CORE_KEYS.has(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
+    if (!keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
     if (key.ctrl && key.name === "char" && key.char === "c") return this.cancel()
     if (this.scrollKey(key)) return
     if (this.picker?.kind === "pick") {
@@ -1558,11 +1574,11 @@ export class App {
     else if (c !== undefined && !key.ctrl && !key.alt) {
       this.composer.insert(c)
       this.typed()
-      this.menuSelected = 0
+      this.menuSelected = this.menuStart()
     } else if (key.name === "backspace") {
       this.composer.backspace()
       this.typed()
-      this.menuSelected = 0
+      this.menuSelected = this.menuStart()
     } else if (key.name === "delete") {
       this.composer.delete()
       this.typed()
@@ -1573,6 +1589,11 @@ export class App {
     else if (key.name === "down") this.composer.down()
     else if (key.name === "home") this.composer.home()
     else if (key.name === "end") this.composer.end()
+  }
+
+  /** Where the `/` menu's highlight starts for what is typed: a command typed in full, else the first. */
+  private menuStart(): number {
+    return exactAt(this.menu(), query(this.composer.text()))
   }
 
   /** Keys of the open `/` menu. False when the key is not the menu's. */
@@ -1613,6 +1634,8 @@ export class App {
       answer = "edit"
     } else if (key.name === "escape") answer = "no"
     else return
+    // Not while reconnecting: the answer could not go, so nothing is recorded and the card stays.
+    if (answer !== "edit" && this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
     this.cardChoice = 0
     const agent = this.agentOf(card.agentId)
     if (agent && answer !== "edit") {

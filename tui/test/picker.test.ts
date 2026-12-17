@@ -166,3 +166,16 @@ test("the Other cursor is on the typed row when the box is cut and another ask w
     expect(plain(drawn.lines[drawn.cursor![1]]!)).toContain("5. mine")
   }
 })
+
+test("a multi-select answer typed into Other keeps the ticked options", () => {
+  const options = ["A", "B", "C"].map((label) => ({ label, description: "" }))
+  const q = new Questions("r", [{ question: "Which?", header: "Pick", multi_select: true, options }])
+  q.toggle()
+  q.moveBy(2)
+  q.toggle()
+  q.moveBy(1)
+  expect(q.choose()).toBe("stay")
+  for (const c of "D") q.type(c)
+  expect(q.type("enter")).toBe("submit")
+  expect(q.answers).toEqual({ "Which?": "A, C, D" })
+})

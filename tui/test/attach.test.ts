@@ -215,6 +215,7 @@ describe("the app", () => {
     press(w.app, ctrl("v"))
     press(w.app, ctrl("v"))
     expect(asked).toBe(1)
+    expect(w.app.toastText()).toBe("Reading the clipboard…")
     press(w.app, "enter")
     await waitFor(() => sent(w!, "session.send").length === 1, "the send")
     release(PNG)

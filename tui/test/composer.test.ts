@@ -159,6 +159,26 @@ describe("composer", () => {
   })
 })
 
+describe("recall history", () => {
+  test("keeps the newest 100 messages, and images only in the newest 5", () => {
+    const c = new Composer()
+    const image = { media_type: "image/png", data: "AAAA" }
+    for (let i = 0; i < 150; i++) {
+      c.insert(`message ${i} `)
+      c.attach(image)
+      c.takeMessage()
+    }
+    expect(c.recallSize()).toEqual({ messages: 100, withImages: 5 })
+    // The newest still sends its image again; an older one keeps only its text.
+    c.up()
+    expect(c.text()).toBe("message 149 [Image #1]")
+    expect(c.images()).toEqual([image])
+    for (let i = 0; i < 5; i++) c.up()
+    expect(c.text()).toBe("message 144 [Image #1]")
+    expect(c.images()).toEqual([])
+  })
+})
+
 describe("paste detection", () => {
   test("typing passes keys on one by one", () => {
     const burst = new Burst()
@@ -204,6 +224,15 @@ describe("paste detection", () => {
     burst.key(char("d"), flushed + 6)
     expect(burst.tick(flushed + 500)).toEqual([{ paste: "\rd" }])
     expect(burst.key(key("enter"), flushed + 5000)).toEqual([{ key: key("enter") }])
+  })
+
+  test("a long paste typed in as keys takes linear time", () => {
+    const burst = new Burst()
+    const n = 200_000
+    const start = performance.now()
+    for (let i = 0; i < n; i++) burst.key(char("x"), i % 2)
+    expect(performance.now() - start).toBeLessThan(2000)
+    expect(burst.tick(1_000)).toEqual([{ paste: "x".repeat(n) }])
   })
 
   test("a held character waits for its moment and other keys flush it", () => {

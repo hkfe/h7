@@ -278,9 +278,13 @@ export class Client {
           p.resolve(result)
         })
       }
-      case "error":
-        if (message.id === undefined) return
-        return this.settle(message.id, (p) => p.reject(new ServerError(message.code, message.message)))
+      case "error": {
+        const error = new ServerError(message.code, message.message)
+        if (message.id !== undefined) return this.settle(message.id, (p) => p.reject(error))
+        // A line the server could not read, so it has no id. With one request waiting, it was that one.
+        if (this.pending.size === 1) return this.settle([...this.pending.keys()][0]!, (p) => p.reject(error))
+        return
+      }
     }
   }
 

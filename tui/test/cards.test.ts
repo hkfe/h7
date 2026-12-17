@@ -6,8 +6,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import type { Card } from "../src/state/app"
-import { approvalBox } from "../src/ui/cards"
-import { plain } from "../src/view/text"
+import { Questions } from "../src/state/questions"
+import { approvalBox, questionBox } from "../src/ui/cards"
+import { plain, width } from "../src/view/text"
 import { diffRows, outcome } from "../src/view/tools"
 
 type Approval = Extract<Card, { kind: "approval" }>
@@ -51,4 +52,42 @@ test("an Edit with replace_all says how many it replaces, and counts them all", 
     80,
   )
   expect(plain(done.right)).toBe("+1 −1 · replace all")
+})
+
+const options = [{ label: "here", description: "" }]
+
+test("a long answer typed into Other shows its end, with the cursor inside the box", () => {
+  const q = new Questions("r", [{ question: "Where?", header: "Location", multi_select: false, options }])
+  q.cursor = 1
+  q.choose()
+  const typed = "a".repeat(30) + "THE END"
+  for (const c of typed) q.type(c)
+  const box = questionBox(q, 30, 24)!
+  const [column, row] = box.cursor!
+  const line = plain(box.lines[row]!)
+  expect(line).toStartWith("│ ❯ 2. …")
+  expect(line).toContain("THE END")
+  expect(width(line)).toBe(30)
+  // The cursor is after the text and before the right border.
+  expect(column).toBeLessThan(29)
+  expect(width(line.slice(0, line.indexOf("THE END") + "THE END".length))).toBe(column)
+})
+
+test("an edit whose lines run past the box ends them in …, and the hint says e shows it all", () => {
+  const long = "x".repeat(120)
+  const card = { kind: "approval" as const, requestId: "a", tool: "Edit", input: { file_path: "a.txt", old_string: "short", new_string: long } }
+  const rows = approvalBox(card, 0, 80, "", 24).map(plain)
+  const added = rows.find((r) => r.includes("+  xxx"))!
+  expect(added.trimEnd().replace(/│$/, "").trimEnd()).toEndWith("…")
+  expect(rows.at(-1)).toContain("e see all, edit")
+  // A short one has nothing hidden and no such hint.
+  const short = { ...card, input: { file_path: "a.txt", old_string: "a", new_string: "b" } }
+  expect(approvalBox(short, 0, 80, "", 24).map(plain).at(-1)).not.toContain("see all")
+})
+
+test("a long command capped to its first rows says e shows it all, unless its input was cut", () => {
+  const command = Array.from({ length: 40 }, (_, i) => `echo ${i}`).join("\n")
+  const card = { kind: "approval" as const, requestId: "a", tool: "Bash", input: { command } }
+  expect(approvalBox(card, 0, 80, "", 24).map(plain).at(-1)).toContain("e see all, edit")
+  expect(approvalBox({ ...card, cut: true }, 0, 80, "", 24).map(plain).at(-1)).not.toContain("see all")
 })

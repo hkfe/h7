@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 
 import { BUILTINS } from "../mock/server"
 import { filter, parseCommand, query, tag } from "../src/state/menu"
+import { exactAt, grouped } from "../src/ui/menu"
 import type { Command } from "../src/protocol"
 
 const command = (name: string, source: Command["source"], extra: Partial<Command> = {}): Command => ({
@@ -68,4 +69,15 @@ test("a command line splits into name and args", () => {
   expect(parseCommand("/rename a\nb")).toEqual({ name: "rename", args: "a\nb" })
   expect(parseCommand("hello")).toBeUndefined()
   expect(parseCommand("/")).toBeUndefined()
+})
+
+test("a name typed in full is highlighted first, even after a longer one or in a later group", () => {
+  const all = [command("model", "plugin"), command("mode", "plugin"), command("foo-bar", "skill"), command("foo", "claude")]
+  const mode = grouped(filter(all, "mode"), "mode")
+  expect(mode.map((c) => c.name)).toEqual(["mode", "model"])
+  expect(exactAt(mode, "mode")).toBe(0)
+  const foo = grouped(filter(all, "foo"), "foo")
+  expect(foo.map((c) => c.name)).toEqual(["foo-bar", "foo"])
+  expect(exactAt(foo, "FOO")).toBe(1)
+  expect(exactAt(foo, "fo")).toBe(0)
 })

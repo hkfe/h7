@@ -180,46 +180,87 @@ function hanging(marker: Span, body: Span[], columns: number): Line[] {
   return wrapHanging([marker, ...body], columns)
 }
 
-/** Inline `code`, **bold**, *italic*, [links](url) and bare URLs on top of `base`. */
+/** A token `inline` looks for: an escape, a code span, emphasis, a link, a bare URL. */
+const INLINE = /\\([!-\/:-@[-`{-~])|`|\*\*|\*|__|\[([^\]]+)\]\(([^)\s]+)\)|https?:\/\/[^\s)>\]]+/g
+
+const blank = (c: string | undefined) => c === undefined || /\s/u.test(c)
+const punct = (c: string | undefined) => c !== undefined && /[\p{P}\p{S}]/u.test(c)
+
+/**
+ * Whether an emphasis run with `before` and `after` around it may open
+ * or close, as CommonMark says: `*` must touch the text it wraps, and `_`
+ * never opens or closes inside a word.
+ */
+function flanks(token: string, before: string | undefined, after: string | undefined): { opens: boolean; closes: boolean } {
+  const left = !blank(after) && (!punct(after) || blank(before) || punct(before))
+  const right = !blank(before) && (!punct(before) || blank(after) || punct(after))
+  if (token[0] !== "_") return { opens: left, closes: right }
+  return { opens: left && (!right || punct(before)), closes: right && (!left || punct(after)) }
+}
+
+/**
+ * Inline `code`, **bold**, *italic*, [links](url) and bare URLs on top of
+ * `base`. Emphasis follows CommonMark's flanking rules and backslash
+ * escapes, so globs, `**kwargs`, `snake__case` and `a * b` stay as written.
+ */
 export function inline(text: string, base: Style | undefined): Span[] {
   const spans: Span[] = []
-  let rest = text
+  let literal = ""
+  const flush = () => {
+    if (literal) spans.push(span(literal, base))
+    literal = ""
+  }
   const link = (label: string, url: string) => {
+    flush()
     spans.push(span(label, { ...base, ...LINK, link: url }))
   }
-  while (rest.length > 0) {
-    const m = /`|\*\*|\*|__|\[([^\]]+)\]\(([^)\s]+)\)|https?:\/\/[^\s)>\]]+/.exec(rest)
+  const re = new RegExp(INLINE.source, "g")
+  let i = 0
+  while (i < text.length) {
+    re.lastIndex = i
+    const m = re.exec(text)
     if (!m) break
     const at = m.index
     const token = m[0]
+    literal += text.slice(i, at)
+    i = at + token.length
+    if (m[1] !== undefined) {
+      literal += m[1]
+      continue
+    }
     if (token.startsWith("[")) {
-      if (at > 0) spans.push(span(rest.slice(0, at), base))
-      link(m[1]!, m[2]!)
-      rest = rest.slice(at + token.length)
+      link(m[2]!, m[3]!)
       continue
     }
     if (token.startsWith("http")) {
-      if (at > 0) spans.push(span(rest.slice(0, at), base))
       const url = token.replace(/[.,;:!?]+$/, "")
       link(url, url)
-      rest = rest.slice(at + url.length)
+      i = at + url.length
       continue
     }
-    const after = rest.slice(at + token.length)
-    const end = after.indexOf(token)
-    // `*` next to a space is not emphasis (a * b).
-    if (end <= 0 || (token === "*" && /^\s/.test(after))) {
-      spans.push(span(rest.slice(0, at + token.length), base))
-      rest = after
+    const from = at + token.length
+    let end = -1
+    if (token === "`") end = text.indexOf("`", from)
+    else if (flanks(token, text[at - 1], text[from]).opens) {
+      for (let j = text.indexOf(token, from); j >= 0; j = text.indexOf(token, j + 1)) {
+        if (j > from && flanks(token, text[j - 1], text[j + token.length]).closes) {
+          end = j
+          break
+        }
+      }
+    }
+    if (end <= from) {
+      literal += token
       continue
     }
-    if (at > 0) spans.push(span(rest.slice(0, at), base))
+    flush()
     const style: Style =
       token === "`" ? { ...base, ...CODE_SPAN } : token === "*" ? { ...base, italic: true } : { ...base, fg: "strong", bold: true }
-    spans.push(span(after.slice(0, end), style))
-    rest = after.slice(end + token.length)
+    spans.push(span(text.slice(from, end), style))
+    i = end + token.length
   }
-  if (rest.length > 0) spans.push(span(rest, base))
+  literal += text.slice(i)
+  flush()
   return merge(spans)
 }
 

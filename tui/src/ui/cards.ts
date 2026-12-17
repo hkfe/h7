@@ -100,6 +100,21 @@ function option(n: number, label: Line, on: boolean, dim = false): Line {
   return [span(on ? "❯" : " ", ACCB), span(" ", T1), span(`${n}. `, on ? ACC : T3), ...label.map((s) => (on ? span(s.text, ACCB) : s))]
 }
 
+/** The end of `text` in at most `columns`, with `…` first when its start is cut. */
+function tailTo(text: string, columns: number): string {
+  if (width(text) <= columns) return text
+  const chars = [...text]
+  let out = ""
+  let used = 0
+  for (let i = chars.length - 1; i >= 0; i--) {
+    const w = width(chars[i]!)
+    if (used + w + 1 > columns) break
+    out = chars[i]! + out
+    used += w
+  }
+  return `…${out}`
+}
+
 /** At most `max` rows, then how many more. */
 function cap(rows: Line[], max: number): Line[] {
   if (rows.length <= max) return rows
@@ -128,13 +143,14 @@ export function approvalBox(
   let title = tool
   let question = "Do you want to proceed?"
   let body: Line[] = []
+  // Some of the input is not drawn: the hint then says how to see all of it.
+  let hidden = false
   if (tool === "Bash" || tool === "PowerShell") {
     title = tool === "Bash" ? "Bash command" : "PowerShell command"
     const command = str(input, "command").replace(/\r/g, "")
-    body = cap(
-      command.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)),
-      room - 1,
-    )
+    const rows = command.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner))
+    hidden = rows.length > room - 1
+    body = cap(rows, room - 1)
     const description = str(input, "description")
     if (description) body.push(...wrap([span(`  ${description}`, T3)], inner).slice(0, 1))
   } else if (tool === "Edit" || tool === "MultiEdit") {
@@ -154,13 +170,18 @@ export function approvalBox(
       const fresh = str(edit, "new_string")
       added += fresh ? fresh.replace(/\n$/, "").split("\n").length : 0
       removed += old ? old.replace(/\n$/, "").split("\n").length : 0
-      diff.push(...diffRows(old, fresh, startLine(absolute(str(input, "file_path"), cwd), old), Math.max(8, columns - 7)))
+      const diffColumns = Math.max(8, columns - 7)
+      const longest = Math.max(0, ...[...old.split("\n"), ...fresh.split("\n")].map((l) => width(l.replace(/\t/g, "    "))))
+      // A row is the line number, the sign and two spaces (seven columns), then the line.
+      if (7 + longest > diffColumns) hidden = true
+      diff.push(...diffRows(old, fresh, startLine(absolute(str(input, "file_path"), cwd), old), diffColumns))
     }
     if (times) {
       added *= times
       removed *= times
     }
     const scope = all ? [span("   "), span(times ? `replace all (${times} occurrences)` : "replace all", ACC)] : []
+    if (diff.length > room - 2) hidden = true
     body = [
       [span(`  ${path}`, T0B), span("   "), span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" }), ...scope],
       [],
@@ -176,6 +197,7 @@ export function approvalBox(
     const content = str(input, "content").replace(/\r/g, "").replace(/\n$/, "")
     const lines = content ? content.split("\n") : []
     const w = String(lines.length).length
+    hidden = lines.length > room - 2 || lines.some((row) => w + 6 + width(row) > inner)
     body = [
       [span(`  ${path}`, T0B), span("   "), span(`${lines.length} line${lines.length === 1 ? "" : "s"}`, T3)],
       [],
@@ -213,6 +235,7 @@ export function approvalBox(
   ]
   const right = agent ? fromAgent(agent) : [span(tool, T3)]
   const hint = [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
+  if (hidden && !card.cut) hint.push(span(" · ", T3), span("e", T2), span(" see all, edit", T3))
   return emberBox([span(title, ACCB)], right, hint, content, columns, rows, queue)
 }
 
@@ -269,8 +292,12 @@ export function questionBox(
     const other = question.options.length
     const typing = q.typing !== undefined
     if (typing) {
-      content.push(option(other + 1, [span(q.typing!, T0B)], true))
-      cursor = [2 + 5 + width(q.typing!), content.length]
+      // The end of what is typed, as much as fits with the cursor after it; `…` when its start is cut.
+      const lead = width(plain(option(other + 1, [], true)))
+      const room = Math.max(2, inner - lead - 1)
+      const shown = tailTo(q.typing!, room)
+      content.push(option(other + 1, [span(shown, T0B)], true))
+      cursor = [2 + lead + width(shown), content.length]
       hint = [span("enter", T2), span(" save · ", T3), span("esc", T2), span(" back", T3)]
     } else {
       if (!q.cut) {

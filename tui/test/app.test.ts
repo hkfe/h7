@@ -288,6 +288,17 @@ test("the slash menu completes and runs commands on the server", async () => {
   expect(sent(w, "session.send")).toEqual([])
 })
 
+test("a command typed in full runs itself, not the first one starting with it", async () => {
+  w = await world()
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/mode")
+  const menu = w.app.menu()!
+  expect(menu[w.app.menuSelected]!.name).toBe("mode")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "command.run").length === 1, "the command")
+  expect(sent(w, "command.run")[0]).toMatchObject({ name: "mode" })
+})
+
 test("a command the server does not handle goes to Claude as typed", async () => {
   w = await world()
   type(w.app, "/h7probe alpha")
@@ -918,4 +929,15 @@ describe("every thread, from any window", () => {
       other.close()
     }
   })
+})
+
+test("the folder is shortened to ~ only inside the home folder, not in a sibling named like it", async () => {
+  w = await world(undefined, "/work/demo", { home: "/work/de" })
+  expect(w.app.folder()).toBe("/work/demo")
+  await w.close()
+  w = await world(undefined, "/work/demo", { home: "/work/" })
+  expect(w.app.folder()).toBe("~/demo")
+  await w.close()
+  w = await world(undefined, "/work/demo", { home: "/work/demo" })
+  expect(w.app.folder()).toBe("~")
 })

@@ -8,7 +8,7 @@ import { MockServer } from "../mock/server"
 import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
 import { Client, type EventMessage, ServerError } from "../src/connection/client"
 import { encode } from "../src/connection/lines"
-import { connectOrStart } from "../src/connection/start"
+import { connectOrStart, START_TIMEOUT_MS } from "../src/connection/start"
 import { stopServer } from "../src/connection/stop"
 import { demo, freshAddress, waitFor } from "./helpers"
 
@@ -258,7 +258,7 @@ test("startup refuses a server that cannot prove it knows the home's key", async
   const { server, hellos } = await prover(address, () => "0".repeat(64))
   let started = false
   try {
-    const error = await connectOrStart({ address, key, start: () => (started = true) }).catch((e) => e)
+    const error = await connectOrStart({ address, key, start: () => void (started = true) }).catch((e) => e)
     expect(String(error)).toContain("not your h7-server")
     expect(started).toBe(false)
     expect(typeof hellos[0]?.nonce).toBe("string")
@@ -288,6 +288,18 @@ test("startup uses a server that proves it knows the home's key", async () => {
   } finally {
     server.close()
   }
+})
+
+test("startup waits longer than a new server waits for the old one to let go", () => {
+  // h7-server's lock::WAIT is 15 s.
+  expect(START_TIMEOUT_MS).toBeGreaterThan(15_000)
+})
+
+test("startup stops waiting as soon as the started server exits", async () => {
+  const began = Date.now()
+  const error = await connectOrStart({ address: freshAddress(), start: () => ({ exited: () => "it exited with code 3" }) }).catch((e) => e)
+  expect(String(error)).toContain("it exited with code 3")
+  expect(Date.now() - began).toBeLessThan(2000)
 })
 
 test("startup gives up after the timeout", async () => {
@@ -393,4 +405,37 @@ describe("h7 stop", () => {
       rude.close()
     }
   })
+})
+
+test("half a surrogate pair goes as U+FFFD, so the server can read the line", () => {
+  const line = encode({ type: "session.send", id: 1, text: "a\uD83D b \uDE00 c 😀" })
+  expect(JSON.parse(line).text).toBe("a\uFFFD b \uFFFD c 😀")
+  expect(line).not.toContain("\\ud")
+})
+
+test("an error with no id ends the one request waiting", async () => {
+  const address = freshAddress()
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello") socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", epoch: 1 }))
+        else socket.write(encode({ type: "error", code: "bad_request", message: "not JSON: lone surrogate" }))
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const client = await Client.connect(address)
+  try {
+    const error = await client.request({ type: "chats.list", cwd: "/work", scope: "all" }).catch((e) => e)
+    expect(error).toBeInstanceOf(ServerError)
+    expect(String(error.message)).toContain("not JSON")
+  } finally {
+    client.close()
+    server.close()
+  }
 })

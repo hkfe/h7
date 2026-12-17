@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import type { Script } from "../mock/server"
 import type { Span, UiPiece } from "../src/protocol"
-import { GUARD_MS, keyName } from "../src/state/app"
+import { GUARD_MS, keyName, keyReserved } from "../src/state/app"
 import { ctrl } from "../src/input/key"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { spinnerFrame } from "../src/ui/spinner"
@@ -87,6 +87,22 @@ test("a key H7 uses itself never goes to the scripts", async () => {
   press(w.app, ctrl("r"))
   await waitFor(() => w!.app.picker !== undefined, "the chat picker")
   expect(keysSent(w)).toEqual([])
+})
+
+test("a binding for a key the cards, lists or composer use (tab, shift+tab, esc, a character) never fires", async () => {
+  const taken = ["tab", "shift+tab", "esc", "enter", "y", "1"].map((key) => ({ key, description: "mine" }))
+  w = await world({ ...script, ui: [{ kind: "keys", bindings: taken }] })
+  await waitFor(() => w!.app.bindings.length > 0 && w!.app.commands.length > 0, "the bindings and commands")
+  type(w.app, "/mod")
+  press(w.app, "tab")
+  expect(w.app.composer.text()).toBe("/model ")
+  type(w.app, "y1")
+  press(w.app, { name: "tab", shift: true })
+  await Bun.sleep(50)
+  expect(keysSent(w)).toEqual([])
+  expect(w.app.composer.text()).toBe("/model y1")
+  for (const key of ["tab", "shift+tab", "esc", "enter", "up", "y", "1", "?"]) expect(keyReserved(key)).toBe(true)
+  for (const key of ["ctrl+b", "f2", "alt+x", "shift+up"]) expect(keyReserved(key)).toBe(false)
 })
 
 test("a popup sits at the right over the bottom of the chat, the chat still showing to its left", async () => {
