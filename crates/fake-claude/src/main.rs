@@ -1,7 +1,8 @@
 //! A stand-in for `claude` in tests. Everything is in its working folder
 //! (the chat's folder): it replays the stdout lines of `fake-claude.jsonl`,
 //! appends its arguments and every stdin line to `fake-claude.log`, and
-//! exits with the code in `fake-claude.exit` (default 0).
+//! exits with the code in `fake-claude.exit` (default 0). Its `init` line
+//! reports the `--permission-mode` it was launched with, as `claude` does.
 //!
 //! With `fake-claude.exit` present it exits as soon as the script is done
 //! (like a crash); otherwise it waits for stdin to close.
@@ -130,6 +131,25 @@ fn finish(fake: &mut Fake, code: i32) -> ! {
     std::process::exit(code);
 }
 
+/// `line`, but an `init` line reports the `--permission-mode` it was
+/// launched with, as the real CLI's does; the recorded one otherwise.
+fn launched_as(line: &str, args: &[String]) -> String {
+    let mode = args
+        .windows(2)
+        .find(|w| w[0] == "--permission-mode")
+        .map(|w| w[1].clone());
+    let Some(mode) = mode else {
+        return line.to_string();
+    };
+    match serde_json::from_str::<Value>(line) {
+        Ok(mut value) if value["type"] == "system" && value["subtype"] == "init" => {
+            value["permissionMode"] = json!(mode);
+            value.to_string()
+        }
+        _ => line.to_string(),
+    }
+}
+
 fn emit(line: &str) {
     let mut out = io::stdout().lock();
     let _ = writeln!(out, "{line}");
@@ -175,7 +195,7 @@ fn main() {
             finish(&mut fake, code);
         }
         need_message = false;
-        emit(line);
+        emit(&launched_as(line, &args));
         let kind = serde_json::from_str::<Value>(line)
             .ok()
             .and_then(|v| v["type"].as_str().map(str::to_owned))

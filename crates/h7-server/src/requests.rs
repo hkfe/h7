@@ -131,10 +131,10 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         }
         ClientMessage::SessionSetModel {
             session_id, model, ..
-        } => with_session(hub, &session_id, |s| s.set_model(&model)),
+        } => settled(hub, with_session(hub, &session_id, |s| s.set_model(&model))),
         ClientMessage::SessionSetMode {
             session_id, mode, ..
-        } => with_session(hub, &session_id, |s| s.set_mode(&mode)),
+        } => settled(hub, with_session(hub, &session_id, |s| s.set_mode(&mode))),
         ClientMessage::SessionAgent {
             session_id,
             agent_id,
@@ -156,6 +156,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         ClientMessage::UiReply { ui_id, value, .. } => {
             match hub.plugins.reply(ui_id.clone(), value) {
                 Some(shown) => {
+                    hub.settle();
                     hub.deliver(Some(conn), shown);
                     Ok(json!({}))
                 }
@@ -236,6 +237,16 @@ pub(crate) fn chat(c: h7_core::ChatSummary, extra: h7_core::ChatExtras) -> Chat 
         pinned: extra.pinned,
         name: extra.name,
     }
+}
+
+/// `result`, once what it changed is in the thread list (see
+/// [`Hub::settle`]).
+fn settled(
+    hub: &Hub,
+    result: Result<serde_json::Value, Failure>,
+) -> Result<serde_json::Value, Failure> {
+    hub.settle();
+    result
 }
 
 fn with_session(
@@ -331,6 +342,7 @@ fn run_command(
         return Ok(json!(CommandRunResult { handled: true }));
     }
     let shown = hub.plugins.run(cwd, name, args, session);
+    hub.settle();
     let handled = shown.is_some();
     if let Some(shown) = shown {
         hub.deliver(Some(conn), shown);
@@ -405,6 +417,7 @@ fn ui_key(
         size,
         session,
     });
+    hub.settle();
     let handled = shown.is_some();
     if let Some(shown) = shown {
         hub.deliver(Some(conn), shown);
