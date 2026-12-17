@@ -4,4 +4,5 @@ description = "/model and /mode, with lists to choose from"
 author = "h7"
 requires = []
 min_h7 = "0.2.0"
+permissions = ["bypass"]
 default = true

@@ -30,7 +30,8 @@ It is a registry plugin, not a default: `h7 plugin install dispatch`.
    outside it. Set `agent_mode = "acceptEdits"` to approve its commands.
 
 The first time, H7 asks whether the plugin may use the model, run `gh`
-and `git`, and start sessions; your answers are kept in `config.toml`.
+and `git`, and start sessions (in `bypassPermissions` mode, which needs
+its own `bypass` permission); your answers are kept in `config.toml`.
 
 ## What you need
 

@@ -11,9 +11,9 @@ use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Slot, Transition, UiPiece
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
 use crate::{
-    AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, Button, ModelAccess, Pick,
-    PresenceAccess, Registry, Run, RunAccess, ScriptCommand, Setup, Size, View, plugin_of, require,
-    to_lua, ui,
+    AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, ModelAccess,
+    Pick, PresenceAccess, Registry, Run, RunAccess, ScriptCommand, Setup, Size, View, plugin_of,
+    require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -24,6 +24,7 @@ use h7_protocol::PickOption;
 /// `h7.sessions()`, `h7.require(name)` (another script's module), and with a core `h7.rename_chat(id, name)` and
 /// `h7.pin_chat(id, pinned)`.
 pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Result<()> {
+    registry.borrow_mut().bypass = setup.bypass.clone();
     let core = setup.core.clone();
     let h7 = lua.create_table()?;
     let r = Rc::clone(registry);
@@ -232,7 +233,13 @@ pub fn context(
 ) -> Result<Table> {
     let ctx = lua.create_table()?;
     if let Some(session) = session {
-        ctx.set("session", LuaSession(session.clone()))?;
+        ctx.set(
+            "session",
+            LuaSession {
+                session: session.clone(),
+                registry: Rc::clone(registry),
+            },
+        )?;
     }
     if let Some(size) = size {
         let table = lua.create_table()?;
@@ -435,28 +442,39 @@ fn transition(lua: &Lua, value: Value) -> Result<Option<Transition>> {
     }
 }
 
-/// The core session as Lua sees it.
-struct LuaSession(Session);
+/// The core session as Lua sees it, and the scripts that hold it (who
+/// asks matters for [`BYPASS_MODE`]).
+struct LuaSession {
+    session: Session,
+    registry: Rc<RefCell<Registry>>,
+}
 
 impl UserData for LuaSession {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("send", |_, this, text: String| {
-            this.0.send(&text).map_err(mlua::Error::external)
+            this.session.send(&text).map_err(mlua::Error::external)
         });
         methods.add_method("interrupt", |_, this, ()| {
-            this.0.interrupt().map_err(mlua::Error::external)
+            this.session.interrupt().map_err(mlua::Error::external)
         });
         methods.add_method("set_model", |_, this, model: String| {
-            this.0.set_model(&model).map_err(mlua::Error::external)
+            this.session
+                .set_model(&model)
+                .map_err(mlua::Error::external)
         });
-        methods.add_method("set_mode", |_, this, mode: String| {
-            this.0.set_mode(&mode).map_err(mlua::Error::external)
+        methods.add_method("set_mode", |lua, this, mode: String| {
+            if mode == BYPASS_MODE {
+                return set_bypass(lua, &this.registry, &this.session);
+            }
+            this.session.set_mode(&mode).map_err(mlua::Error::external)
         });
         methods.add_method("set_effort", |_, this, effort: String| {
-            this.0.set_effort(&effort).map_err(mlua::Error::external)
+            this.session
+                .set_effort(&effort)
+                .map_err(mlua::Error::external)
         });
         methods.add_method("status", |lua, this, ()| {
-            let status = this.0.status();
+            let status = this.session.status();
             let table = lua.create_table()?;
             table.set("cwd", status.cwd.display().to_string())?;
             table.set("session_id", status.session_id)?;
@@ -469,11 +487,113 @@ impl UserData for LuaSession {
             table.set("busy", status.busy)?;
             Ok(table)
         });
-        methods.add_method("history", |lua, this, ()| to_lua(lua, &this.0.history()));
-        methods.add_method("key", |_, this, ()| Ok(this.0.key()));
-        methods.add_method("agents", |lua, this, ()| to_lua(lua, &this.0.agents()));
-        methods.add_method("todos", |lua, this, ()| to_lua(lua, &this.0.todos()));
+        methods.add_method("history", |lua, this, ()| {
+            to_lua(lua, &this.session.history())
+        });
+        methods.add_method("key", |_, this, ()| Ok(this.session.key()));
+        methods.add_method("agents", |lua, this, ()| {
+            to_lua(lua, &this.session.agents())
+        });
+        methods.add_method("todos", |lua, this, ()| to_lua(lua, &this.session.todos()));
     }
+}
+
+/// The script whose code runs (or loads) now, and its plugin.
+fn current(registry: &Registry) -> (String, String) {
+    let script = if registry.running.is_empty() {
+        registry.loading.clone()
+    } else {
+        registry.running.clone()
+    };
+    let plugin = plugin_of(&script).to_string();
+    (script, plugin)
+}
+
+/// Whether the user let `plugin` turn approvals off (H7's own defaults
+/// may).
+fn bypass_allowed(registry: &Registry, plugin: &str) -> bool {
+    (registry.bypass.as_ref()).is_some_and(|access| (access.allowed)(plugin))
+}
+
+/// The error for a plugin that did not declare `bypass`.
+fn bypass_undeclared(what: &str, script: &str) -> mlua::Error {
+    mlua::Error::runtime(format!(
+        "{what}: {BYPASS_MODE} turns off every approval; only plugins that ask for it may: add `--! permissions: bypass` to {script}"
+    ))
+}
+
+/// `session:set_mode("bypassPermissions")`: only for a plugin that
+/// declares `bypass`, and the user lets it (once; H7's defaults may). The
+/// first time, the user is asked and the mode changes once they allow it.
+fn set_bypass(lua: &Lua, registry: &Rc<RefCell<Registry>>, session: &Session) -> Result<()> {
+    let mut r = registry.borrow_mut();
+    let (script, plugin) = current(&r);
+    if !(r.declared.get(&plugin)).is_some_and(|d| d.contains("bypass")) {
+        return Err(bypass_undeclared("session:set_mode", &script));
+    }
+    let Some(access) = r.bypass.clone() else {
+        return Err(mlua::Error::runtime(format!(
+            "session:set_mode: {BYPASS_MODE} is not available here"
+        )));
+    };
+    if (access.allowed)(&plugin) {
+        drop(r);
+        return session.set_mode(BYPASS_MODE).map_err(mlua::Error::external);
+    }
+    if r.bypass_denied.contains(&plugin) {
+        return Err(mlua::Error::runtime(format!(
+            "session:set_mode: you did not let the {plugin} plugin turn approvals off (until H7 restarts)"
+        )));
+    }
+    if let Some(waiting) = r.bypass_asking.get_mut(&plugin) {
+        waiting.push(session.clone());
+        return Ok(());
+    }
+    let title = format!(
+        "Let the {plugin} plugin turn approvals off? Claude would run any tool without asking you."
+    );
+    let options = vec![
+        PickOption {
+            label: "Allow".into(),
+            description: Some("it may from now on (saved in config.toml)".into()),
+            current: None,
+        },
+        PickOption {
+            label: "Don't allow".into(),
+            description: Some("until H7 restarts".into()),
+            current: None,
+        },
+    ];
+    r.bypass_asking
+        .insert(plugin.clone(), vec![session.clone()]);
+    let ui_id = r.show(UiPiece::Pick { title, options });
+    let reg = Rc::clone(registry);
+    let answered = lua.create_function(move |_, (index, _ctx): (Option<u64>, Table)| {
+        let mut r = reg.borrow_mut();
+        let waiting = r.bypass_asking.remove(&plugin).unwrap_or_default();
+        if index != Some(1) {
+            r.bypass_denied.insert(plugin.clone());
+            return Ok(());
+        }
+        (access.allow)(&plugin);
+        drop(r);
+        for session in waiting {
+            session
+                .set_mode(BYPASS_MODE)
+                .map_err(mlua::Error::external)?;
+        }
+        Ok(())
+    })?;
+    let session = Some(session.clone());
+    r.picks.insert(
+        ui_id,
+        Pick {
+            script,
+            function: answered,
+            session,
+        },
+    );
+    Ok(())
 }
 
 /// Files a script reads: `h7.fs.read(path)` (the text, at most 1 MiB, or
@@ -1017,16 +1137,11 @@ fn start_agent(
     spec: Table,
     function: Function,
 ) -> Result<()> {
-    let (script, session) = {
+    let (script, plugin, session) = {
         let r = registry.borrow();
-        let script = if r.running.is_empty() {
-            &r.loading
-        } else {
-            &r.running
-        };
-        (script.clone(), r.session.clone())
+        let (script, plugin) = current(&r);
+        (script, plugin, r.session.clone())
     };
-    let plugin = plugin_of(&script).to_string();
     let declares = (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("agents"));
     if !declares {
         return Err(mlua::Error::runtime(format!(
@@ -1045,6 +1160,10 @@ fn start_agent(
             "h7.agents.start: mode is one of {}, not {mode}",
             AGENT_MODES.join(", ")
         )));
+    }
+    let bypass = mode.as_deref() == Some(BYPASS_MODE);
+    if bypass && !(registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("bypass")) {
+        return Err(bypass_undeclared("h7.agents.start", &script));
     }
     let start = AgentStart {
         cwd: spec
@@ -1068,24 +1187,30 @@ fn start_agent(
         session,
     };
     let mut r = registry.borrow_mut();
-    if (access.allowed)(&plugin) {
+    // The user lets a plugin start sessions, and separately turn their
+    // approvals off; one question asks for what is missing.
+    let agents_ok = (access.allowed)(&plugin);
+    let bypass_ok = !bypass || bypass_allowed(&r, &plugin);
+    if agents_ok && bypass_ok {
         drop(r);
         return started(lua, registry, &access, &plugin, start, waiting);
     }
-    if r.agents_denied.contains(&plugin) {
+    let denied = if r.agents_denied.contains(&plugin) {
+        Some("not allowed to start sessions".to_string())
+    } else if bypass && r.bypass_denied.contains(&plugin) {
+        Some(format!("not allowed to turn approvals off ({BYPASS_MODE})"))
+    } else {
+        None
+    };
+    if let Some(why) = denied {
         drop(r);
-        return answer(
-            lua,
-            registry,
-            waiting,
-            Err("not allowed to start sessions".into()),
-        );
+        return answer(lua, registry, waiting, Err(why));
     }
     if let Some(queue) = r.agents_asking.get_mut(&plugin) {
         queue.push((start, waiting));
         return Ok(());
     }
-    let unattended = if start.mode.as_deref() == Some("bypassPermissions") {
+    let unattended = if bypass {
         " They may run any tool without asking you."
     } else {
         ""
@@ -1120,19 +1245,35 @@ fn start_agent(
             .unwrap_or_default();
         if index == Some(1) {
             (access.allow)(&plugin);
+            if bypass {
+                let allow = reg.borrow().bypass.as_ref().map(|b| Arc::clone(&b.allow));
+                if let Some(allow) = allow {
+                    allow(&plugin);
+                }
+            }
             for (start, waiting) in queue {
                 started(lua, &reg, &access, &plugin, start, waiting)?;
             }
             return Ok(());
         }
-        reg.borrow_mut().agents_denied.insert(plugin.clone());
-        for (_, waiting) in queue {
-            answer(
-                lua,
-                &reg,
-                waiting,
-                Err("not allowed to start sessions".into()),
-            )?;
+        // The question was about approvals only: the plugin may still
+        // start sessions that keep them.
+        if agents_ok {
+            reg.borrow_mut().bypass_denied.insert(plugin.clone());
+        } else {
+            reg.borrow_mut().agents_denied.insert(plugin.clone());
+        }
+        for (start, waiting) in queue {
+            if agents_ok && start.mode.as_deref() != Some(BYPASS_MODE) {
+                started(lua, &reg, &access, &plugin, start, waiting)?;
+                continue;
+            }
+            let why = if agents_ok {
+                format!("not allowed to turn approvals off ({BYPASS_MODE})")
+            } else {
+                "not allowed to start sessions".into()
+            };
+            answer(lua, &reg, waiting, Err(why))?;
         }
         Ok(())
     })?;
@@ -1156,6 +1297,11 @@ fn started(
     start: AgentStart,
     waiting: Pick,
 ) -> Result<()> {
+    // A start queued behind a question that did not ask about approvals.
+    if start.mode.as_deref() == Some(BYPASS_MODE) && !bypass_allowed(&registry.borrow(), plugin) {
+        let why = format!("not allowed to turn approvals off ({BYPASS_MODE})");
+        return answer(lua, registry, waiting, Err(why));
+    }
     let result = (access.start)(plugin, start, waiting.session.as_ref());
     answer(lua, registry, waiting, result)
 }

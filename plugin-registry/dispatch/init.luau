@@ -1,4 +1,4 @@
---! permissions: model, run, agents
+--! permissions: model, run, agents, bypass
 --! run: gh, git
 -- /dispatch <message>: report a problem with H7 and have it fixed.
 --
