@@ -161,6 +161,19 @@ pub fn trusted(home: &Path, dir: &Path) -> bool {
     trusted_folders(home).contains(&key)
 }
 
+/// Whether folder `dir` brings Claude settings of its own that can run
+/// commands: `.claude/settings.json` or `.claude/settings.local.json`
+/// (hooks, permissions) or `.mcp.json` (MCP servers). `claude_dir`, the
+/// user's own Claude folder, does not count.
+pub fn brings_claude_config(claude_dir: &Path, dir: &Path) -> bool {
+    let own = dir.join(".claude");
+    let settings = folder_key(&own) != folder_key(claude_dir)
+        && ["settings.json", "settings.local.json"]
+            .iter()
+            .any(|f| own.join(f).is_file());
+    settings || dir.join(".mcp.json").is_file()
+}
+
 /// Records that the user trusts `dir`'s `.h7/scripts`, in `trusted.json`
 /// (`{"version": 1, "folders": [...]}`); other keys are kept.
 pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {

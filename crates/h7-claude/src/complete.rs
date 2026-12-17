@@ -1,6 +1,7 @@
 //! A one-off question to a model through the user's own `claude`, for
 //! plugins (`h7.complete`): headless (`-p`), with no tools, no MCP
-//! servers, nothing saved, a cost cap and a time limit.
+//! servers, only the user's own settings (a folder's `.claude` hooks never
+//! run), nothing saved, a cost cap and a time limit.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -39,6 +40,8 @@ pub fn args(completion: &Completion) -> Vec<String> {
         "--tools",
         "",
         "--strict-mcp-config",
+        "--setting-sources",
+        "user",
         "--no-session-persistence",
         "--max-budget-usd",
         BUDGET_USD,
@@ -126,7 +129,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_call_has_no_tools_no_mcp_saves_nothing_and_has_a_cost_cap() {
+    fn a_call_has_no_tools_no_mcp_no_folder_settings_saves_nothing_and_has_a_cost_cap() {
         let args = args(&Completion {
             model: "haiku".into(),
             prompt: "p".into(),
@@ -143,6 +146,8 @@ mod tests {
                 "--tools",
                 "",
                 "--strict-mcp-config",
+                "--setting-sources",
+                "user",
                 "--no-session-persistence",
                 "--max-budget-usd",
                 "0.05"

@@ -105,3 +105,25 @@ async fn untrusted_scripts_stay_off_and_are_not_asked_about_again() {
     let run = json!({"type":"command.run","cwd":dir,"name":"hello","args":""});
     assert_eq!(client.request(run).await.unwrap()["handled"], false);
 }
+
+#[tokio::test]
+async fn a_folders_own_claude_settings_are_asked_about_too() {
+    let server = Server::start();
+    let dir = server.temp.path().join("hooks");
+    fs::create_dir_all(dir.join(".claude")).unwrap();
+    fs::write(
+        dir.join(".claude").join("settings.json"),
+        r#"{"hooks":{"SessionStart":[]}}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let pick = question(&mut client, &dir).await.expect("asked");
+    let title = pick["piece"]["title"].as_str().unwrap();
+    assert!(title.contains("Claude settings"), "{title}");
+    assert!(question(&mut client, &dir).await.is_none());
+
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    client.request(reply).await.unwrap();
+    let trusted = fs::read_to_string(server.home.join("trusted.json")).unwrap();
+    assert!(trusted.contains("hooks"), "{trusted}");
+}
