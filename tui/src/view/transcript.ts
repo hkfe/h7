@@ -414,9 +414,10 @@ export function userLines(text: string, columns: number): Line[] {
 }
 
 /**
- * A thought: `⠋ thinking · 2s` while it runs; then `▸ thought for 4s about
- * <label>`, or `· thought for 6s` when Claude kept it to itself; open, its
- * text on a rail.
+ * A thought: nothing while it runs (the working line under the chat says
+ * Claude is thinking, once); then `▸ thought for 4s about <label>`, or
+ * `· thought for 6s` when Claude kept it to itself; open, its text on a
+ * rail.
  */
 function thinkingLines(
   item: Extract<Item, { kind: "thinking" }>,
@@ -427,10 +428,7 @@ function thinkingLines(
   label?: Label,
 ): Line[] {
   const text = item.text.trim()
-  if (!item.done) {
-    const took = item.started !== undefined && now !== undefined ? [span(" · ", T4), span(dur(now - item.started), T3)] : []
-    return [[span(spinner ?? "∙", { fg: "think" }), span(" "), span("thinking", T2), ...took]]
-  }
+  if (!item.done) return []
   const secs = item.ms !== undefined ? ` for ${Math.max(1, Math.round(item.ms / 1000))}s` : ""
   const about: Line = label ? [span(" about ", T3), span(label.text, { ...T3, ...label.style })] : []
   if (!text) return [[span("·", T4), span(" "), span(`thought${secs}`, T3)]]
