@@ -37,7 +37,17 @@ local function one_line(text: string?, n: number): string
   local line = string.gsub(text or "", "%s+", " ")
   line = string.gsub(line, "^ ", "")
   if #line > n then
-    line = string.sub(line, 1, n) .. "…"
+    -- `n` counts bytes: back up to the start of a character, so the cut
+    -- never leaves half of one (which h7.complete and h7.run reject).
+    local cut = n
+    while cut > 0 do
+      local b = string.byte(line, cut + 1)
+      if b < 0x80 or b >= 0xC0 then
+        break
+      end
+      cut -= 1
+    end
+    line = string.sub(line, 1, cut) .. "…"
   end
   return line
 end
