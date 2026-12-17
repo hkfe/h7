@@ -92,6 +92,10 @@ pub enum UiPiece {
     },
     /// Closes the screen or popup with this key.
     Close { key: String },
+    /// A pick-list was answered (in any window) or withdrawn: the client
+    /// closes the pick whose `ui_id` this is, shown or waiting, and
+    /// ignores an id it does not know.
+    Answered { ui_id: String },
     /// A word for a transcript item, e.g. the topic of a thinking block
     /// (`target` is its id). Empty text removes it.
     Label {

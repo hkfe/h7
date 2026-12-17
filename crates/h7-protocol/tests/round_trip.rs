@@ -724,6 +724,27 @@ fn ui_pieces() {
     }
 }
 
+// A pick answered in one window is withdrawn from the others by its id.
+#[test]
+fn answered_serialises_as_type_answered() {
+    check(
+        UiPiece::Answered {
+            ui_id: "ui-7".into(),
+        },
+        json!({"kind":"answered","ui_id":"ui-7"}),
+    );
+    check(
+        ServerMessage::Ui {
+            ui_id: "ui-8".into(),
+            session_id: Some("s1".into()),
+            piece: UiPiece::Answered {
+                ui_id: "ui-7".into(),
+            },
+        },
+        json!({"type":"ui","ui_id":"ui-8","session_id":"s1","piece":{"kind":"answered","ui_id":"ui-7"}}),
+    );
+}
+
 #[test]
 fn shapes_and_results() {
     let chat = Chat {

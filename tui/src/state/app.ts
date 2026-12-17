@@ -93,7 +93,7 @@ const answers = (card: Card, c: string) => (card.kind === "approval" ? /^[1-9yne
 type PickOption = Extract<UiPiece, { kind: "pick" }>["options"][number]
 export type PickerState =
   | { kind: "chats"; picker: Picker<Chat> }
-  | { kind: "pick"; uiId: string; title: string; picker: Picker<PickOption> }
+  | { kind: "pick"; uiId: string; title: string; picker: Picker<PickOption>; sessionId?: string }
 
 /** A status line segment from a script: styled spans. */
 export interface Segment {
@@ -172,6 +172,8 @@ export class App {
   /** What the input held before `e` put the approval's input in it; it comes back after. */
   private editDraft: Draft | undefined
   picker: PickerState | undefined
+  /** Plugin pick-lists that came while another was open, oldest first: each opens when the one before it closes. */
+  picks: Extract<PickerState, { kind: "pick" }>[] = []
   /** The highlighted `/` menu entry. */
   menuSelected = 0
   /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
@@ -1110,6 +1112,14 @@ export class App {
 
   private ui(message: UiMessage) {
     const id = message.session_id
+    const piece = message.piece
+    // A pick answered anywhere closes here; one about another thread
+    // shows here too, named after that thread.
+    const elsewhere = id !== undefined && id !== this.session?.session_id
+    if (piece.kind === "answered" || (piece.kind === "pick" && elsewhere)) {
+      this.piece(message)
+      return this.changed()
+    }
     if (id && (id !== this.session?.session_id || this.rejoining)) {
       // Pieces of a session being opened come before its reply is taken in;
       // those of a session left are dropped.
@@ -1141,12 +1151,22 @@ export class App {
         this.transcript.notice(piece.text, piece.level)
         break
       case "pick": {
+        const uiId = message.ui_id
+        // The same pick again (a replay) is not a second one.
+        if (this.picker?.kind === "pick" && this.picker.uiId === uiId) break
+        if (this.picks.some((p) => p.uiId === uiId)) break
         const picker = new Picker(piece.options, (o, f) => o.label.toLowerCase().includes(f))
         // What is set now is chosen when the list opens.
         picker.selected = Math.max(0, piece.options.findIndex((o) => o.current))
-        this.picker = { kind: "pick", uiId: message.ui_id, title: piece.title, picker }
+        const state = { kind: "pick" as const, uiId, title: piece.title, picker, sessionId: message.session_id }
+        // One open pick is not replaced by the next: that one waits.
+        if (this.picker?.kind === "pick") this.picks.push(state)
+        else this.picker = this.titled(state)
         break
       }
+      case "answered":
+        this.answered(piece.ui_id)
+        break
       case "panel":
         if (piece.lines.length > 0) {
           const lines = piece.lines.map((row) => row.map((s) => ({ text: s.text, style: pluginStyle(s.style) })))
@@ -1195,6 +1215,26 @@ export class App {
       default:
         break
     }
+  }
+
+  /** A pick about another thread than the shown one has that thread's title after its own. */
+  private titled(state: Extract<PickerState, { kind: "pick" }>): PickerState {
+    const id = state.sessionId
+    if (id === undefined || id === this.session?.session_id) return state
+    const about = this.threads.get(id)?.title || "another chat"
+    return { ...state, title: `${state.title} · ${about}` }
+  }
+
+  /** A pick was answered (in any window) or withdrawn: it closes, shown or waiting, without a reply. */
+  private answered(uiId: string) {
+    this.picks = this.picks.filter((p) => p.uiId !== uiId)
+    if (this.picker?.kind === "pick" && this.picker.uiId === uiId) this.closePicker()
+  }
+
+  /** Closes the picker; the next waiting pick, if any, opens. */
+  private closePicker() {
+    const next = this.picks.shift()
+    this.picker = next ? this.titled(next) : undefined
   }
 
   private action(name: Extract<UiPiece, { kind: "action" }>["name"], arg?: string) {
@@ -1701,7 +1741,7 @@ export class App {
     const picker = state.picker
     switch (key.name) {
       case "escape":
-        this.picker = undefined
+        this.closePicker()
         if (state.kind === "pick") this.reply(state.uiId, null)
         return
       case "up":
@@ -1722,7 +1762,7 @@ export class App {
         return
       }
       case "enter": {
-        this.picker = undefined
+        this.closePicker()
         if (state.kind === "pick") return this.reply(state.uiId, state.picker.chosenIndex() ?? null)
         const chat = state.picker.chosen()
         if (chat) this.open(chat.id, chat.cwd || this.cwd).catch((error) => this.fail("could not open the chat", error))
@@ -1757,7 +1797,7 @@ export class App {
     const now = this.now()
     if (this.picker) {
       const state = this.picker
-      this.picker = undefined
+      this.closePicker()
       if (state.kind === "pick") this.reply(state.uiId, null)
     } else if (this.editing !== undefined) this.endEdit()
     else if (this.session?.busy) this.interrupt()
