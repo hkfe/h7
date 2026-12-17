@@ -152,9 +152,10 @@ async fn a_folder_plugin_named_like_an_allowed_plugin_is_asked() {
     let asked = picks(&shown);
     assert_eq!(asked.len(), 1, "{shown:?}");
     let title = asked[0]["piece"]["title"].as_str().unwrap();
-    let scripts = dir.join(".h7").join("scripts");
-    let scripts = scripts.to_string_lossy().to_lowercase();
-    assert!(title.to_lowercase().contains(&scripts), "{title}");
+    // The folder as H7 keys it (resolved; a temp path may be shortened).
+    let scripts = Path::new("cloned").join(".h7").join("scripts");
+    let scripts = format!("{}) plugin", scripts.display());
+    assert!(title.contains(&scripts), "{title}");
     assert_eq!(sessions(&mut client).await.len(), 1);
     answer(&mut client, &asked[0], 1).await;
     assert_eq!(sessions(&mut client).await.len(), 1);
