@@ -208,7 +208,10 @@ impl Client {
         message["id"] = json!(id);
         self.send_line(&encode(&message)).await;
         loop {
-            let reply = self.read().await.expect("the server closed the connection");
+            let reply = self
+                .read(WAIT)
+                .await
+                .expect("the server closed the connection");
             if reply["id"] != json!(id) {
                 self.queue.push_back(reply);
                 continue;
@@ -223,9 +226,16 @@ impl Client {
 
     /// The next message, or `None` when the server closed the connection.
     pub async fn next(&mut self) -> Option<Value> {
+        self.next_within(WAIT).await
+    }
+
+    /// [`Client::next`], waiting up to `limit`: for a message that comes
+    /// after work outside the server (Python, say), which takes what the
+    /// machine takes.
+    pub async fn next_within(&mut self, limit: Duration) -> Option<Value> {
         match self.queue.pop_front() {
             Some(message) => Some(message),
-            None => self.read().await,
+            None => self.read(limit).await,
         }
     }
 
@@ -250,9 +260,9 @@ impl Client {
         self.queue.iter().cloned().collect()
     }
 
-    async fn read(&mut self) -> Option<Value> {
+    async fn read(&mut self, limit: Duration) -> Option<Value> {
         let mut line = String::new();
-        let read = tokio::time::timeout(WAIT, self.reader.read_line(&mut line))
+        let read = tokio::time::timeout(limit, self.reader.read_line(&mut line))
             .await
             .expect("no message from the server in time")
             .ok()?;
