@@ -67,6 +67,14 @@ fn open(path: &Path) -> io::Result<Box<dyn Stream>> {
             .read(true)
             .write(true)
             .open(path)?;
+        // Pipe names are machine-wide: another user's process could have
+        // taken `discord-ipc-0` before Discord, to read every card.
+        if !owner::same_user(&pipe) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the pipe is served by another user's process",
+            ));
+        }
         Ok(Box::new(pipe))
     }
     #[cfg(unix)]
@@ -75,6 +83,83 @@ fn open(path: &Path) -> io::Result<Box<dyn Stream>> {
         socket.set_read_timeout(Some(IO_TIMEOUT))?;
         socket.set_write_timeout(Some(IO_TIMEOUT))?;
         Ok(Box::new(socket))
+    }
+}
+
+/// Who serves a named pipe.
+#[cfg(windows)]
+mod owner {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::{
+        EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    /// A handle closed when dropped.
+    struct Owned(HANDLE);
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: a handle this module opened, closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// `process`'s token's user (a `TOKEN_USER` and its SID), in a buffer
+    /// aligned for it.
+    fn user(process: HANDLE) -> Option<Vec<u64>> {
+        let mut token: HANDLE = std::ptr::null_mut();
+        // SAFETY: `token` is written on success, and closed by `Owned`.
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+            return None;
+        }
+        let token = Owned(token);
+        // A TOKEN_USER and the longest SID fit with room to spare.
+        let mut buffer = vec![0u64; 64];
+        let size = u32::try_from(std::mem::size_of_val(buffer.as_slice())).ok()?;
+        let mut written = 0u32;
+        // SAFETY: the buffer is `size` bytes, aligned for TOKEN_USER.
+        let got = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenUser,
+                buffer.as_mut_ptr().cast(),
+                size,
+                &mut written,
+            )
+        };
+        (got != 0).then_some(buffer)
+    }
+
+    /// Whether the process serving `pipe` runs as the user this one does.
+    pub fn same_user(pipe: &std::fs::File) -> bool {
+        let mut pid = 0u32;
+        // SAFETY: `pipe` is an open pipe handle; `pid` is written on success.
+        if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+            return false;
+        }
+        // SAFETY: a plain query; a null handle means no access.
+        let server = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if server.is_null() {
+            return false;
+        }
+        let server = Owned(server);
+        // SAFETY: the current process's pseudo-handle needs no closing.
+        let (Some(theirs), Some(ours)) = (user(server.0), user(unsafe { GetCurrentProcess() }))
+        else {
+            return false;
+        };
+        // SAFETY: each buffer holds a TOKEN_USER whose SID points into it,
+        // and both live until the comparison is done.
+        unsafe {
+            let sid = |buffer: &[u64]| (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            EqualSid(sid(&theirs), sid(&ours)) != 0
+        }
     }
 }
 
