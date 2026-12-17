@@ -320,6 +320,7 @@ fn events() {
             input: json!({}),
             always: None,
             agent_id: None,
+            tool_use_id: None,
         },
         json!({"kind":"approval_needed","request_id":"r1","tool":"Write","input":{}}),
     );
@@ -330,9 +331,11 @@ fn events() {
             input: json!({"command": "psql -f x.sql"}),
             always: Some("psql".into()),
             agent_id: Some("toolu_t".into()),
+            tool_use_id: Some("toolu_b".into()),
         },
         json!({"kind":"approval_needed","request_id":"r1","tool":"Bash",
-               "input":{"command":"psql -f x.sql"},"always":"psql","agent_id":"toolu_t"}),
+               "input":{"command":"psql -f x.sql"},"always":"psql","agent_id":"toolu_t",
+               "tool_use_id":"toolu_b"}),
     );
     check(
         Event::Question {
@@ -347,6 +350,7 @@ fn events() {
                 }],
             }],
             agent_id: None,
+            tool_use_id: None,
         },
         json!({"kind":"question","request_id":"r2","questions":[{"question":"Which?","header":"H",
                "multi_select":false,"options":[{"label":"A","description":"d"}]}]}),
@@ -394,6 +398,12 @@ fn events() {
             request_id: "r1".into(),
         },
         json!({"kind":"approval_cancelled","request_id":"r1"}),
+    );
+    check(
+        Event::ApprovalResolved {
+            request_id: "r1".into(),
+        },
+        json!({"kind":"approval_resolved","request_id":"r1"}),
     );
     check(
         Event::TurnEnded {

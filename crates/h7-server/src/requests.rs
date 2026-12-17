@@ -239,7 +239,11 @@ fn with_session(
         .ok_or_else(|| no_session(session_id))?;
     run(&session).map(|()| json!({})).map_err(|e| {
         log::write(format!("session {session_id}: {e}"));
-        (ErrorCode::ClaudeFailed, e.to_string())
+        let code = match e.kind() {
+            io::ErrorKind::NotFound => ErrorCode::NotFound,
+            _ => ErrorCode::ClaudeFailed,
+        };
+        (code, e.to_string())
     })
 }
 

@@ -227,7 +227,8 @@ function chatRows(app: App, w: number, height: number, now: number): { chat: Lin
     shown: (item) => (item.kind === "assistant" ? app.shownText(item, now) : undefined),
     spinner: app.spinner(now),
     now,
-    waiting: (tool) => app.cards.some((card) => card.kind === "approval" && card.tool === tool.name),
+    // The tool call an approval is about; by name only when the CLI did not say which.
+    waiting: (tool) => app.cards.some((card) => card.kind === "approval" && (card.toolUseId ? card.toolUseId === tool.id : card.tool === tool.name)),
   })
   // A row to spare under the last line, so it never touches the input.
   const lines: Line[] = [[], ...all.lines, []]

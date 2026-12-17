@@ -46,24 +46,28 @@ pub fn convert(event: &Core) -> Option<Event> {
             request_id,
             tool,
             input,
-            ..
+            tool_use_id,
         } => Event::ApprovalNeeded {
             always: h7_core::Rule::for_request(&tool, &input).map(|r| r.label()),
             request_id,
             tool,
             input,
             agent_id: None,
+            tool_use_id,
         },
         Core::Question {
             request_id,
             questions,
+            tool_use_id,
             ..
         } => Event::Question {
             request_id,
             questions: questions.into_iter().map(question).collect(),
             agent_id: None,
+            tool_use_id,
         },
         Core::ApprovalCancelled { request_id } => Event::ApprovalCancelled { request_id },
+        Core::ApprovalResolved { request_id } => Event::ApprovalResolved { request_id },
         Core::Compacted { .. } => notice("conversation compacted", Level::Info),
         Core::Notice { text } => notice(&text, Level::Info),
         Core::TurnEnded {

@@ -79,6 +79,11 @@ pub enum Event {
     ApprovalCancelled {
         request_id: String,
     },
+    /// An approval or question was answered (from any window). H7 makes
+    /// this one, not the CLI.
+    ApprovalResolved {
+        request_id: String,
+    },
     /// The conversation was compacted.
     Compacted {
         pre_tokens: u64,

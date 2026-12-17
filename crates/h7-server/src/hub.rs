@@ -190,6 +190,12 @@ impl Hub {
             }
             match &event {
                 Event::AgentEvent { .. } => {}
+                // An answered or withdrawn ask leaves the transcript, so a
+                // window that attaches later never shows it as open.
+                Event::ApprovalResolved { request_id }
+                | Event::ApprovalCancelled { request_id } => {
+                    live.log.retain(|e| !asks(e, request_id));
+                }
                 Event::Agent { agent } => {
                     live.log
                         .retain(|e| !matches!(e, Event::Agent { agent: a } if a.id == agent.id));
@@ -414,6 +420,11 @@ fn remember(kept: &mut BTreeMap<(&'static str, String), Ui>, ui: &Ui) -> bool {
         kept.insert(slot, ui.clone());
     }
     true
+}
+
+/// An approval or question with this request id.
+fn asks(event: &Event, id: &str) -> bool {
+    matches!(event, Event::ApprovalNeeded { request_id, .. } | Event::Question { request_id, .. } if request_id == id)
 }
 
 fn is_delta(event: &Event) -> bool {

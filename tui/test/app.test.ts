@@ -418,3 +418,30 @@ test("Up and Down keep moving through history past a recalled /command", async (
   type(w.app, "y")
   expect(w.app.menu()?.map((c) => c.name)).toContain("tidy")
 })
+
+/** Hands the app an event as if the server sent it. */
+function serverSays(w: World, event: import("../src/protocol").Event) {
+  const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
+  app.event({ type: "event", session_id: w.app.session!.session_id, seq: 0, event })
+}
+
+// An approval answered in another window stayed open in this one.
+test("an approval answered elsewhere leaves this window", async () => {
+  w = await world()
+  await approval(w)
+  serverSays(w, { kind: "approval_resolved", request_id: "r1" })
+  expect(w.app.cards).toEqual([])
+})
+
+// Two running Bash calls, one asking: only that one is marked as waiting.
+test("only the tool call an approval is about shows as waiting", async () => {
+  w = await world()
+  serverSays(w, { kind: "user", text: "run both" })
+  serverSays(w, { kind: "tool_call", id: "b1", name: "Bash", input: { command: "ls" } })
+  serverSays(w, { kind: "tool_call", id: "b2", name: "Bash", input: { command: "rm -rf build" } })
+  serverSays(w, { kind: "approval_needed", request_id: "r9", tool: "Bash", input: { command: "rm -rf build" }, tool_use_id: "b2" })
+  const { frameText, screen } = await import("../src/ui/screen")
+  const text = frameText(screen(w.app, 100, 40))
+  expect(text.filter((t) => t.includes("waiting for you"))).toHaveLength(1)
+  expect(text.find((t) => t.includes("waiting for you"))).toContain("rm -rf build")
+})

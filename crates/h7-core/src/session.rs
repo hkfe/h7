@@ -178,11 +178,11 @@ impl Session {
         state.claude_mut()?.send(text)
     }
 
-    /// Answers an approval.
+    /// Answers an approval. An error if it is not open (answered already,
+    /// from another window, or withdrawn).
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
         let mut state = self.state();
-        let (_, input) = state.pending.remove(request_id).unwrap_or_default();
-        state.answered(request_id);
+        let (_, input) = state.resolve(request_id)?;
         state.claude_mut()?.approve(request_id, &input, approval)
     }
 
@@ -190,7 +190,7 @@ impl Session {
     /// rule covers (see [`Rule`]); they are allowed without asking.
     pub fn approve_always(&self, request_id: &str) -> io::Result<()> {
         let mut state = self.state();
-        let (tool, input) = state.pending.remove(request_id).unwrap_or_default();
+        let (tool, input) = state.resolve(request_id)?;
         if let Some(rule) = Rule::for_request(&tool, &input)
             && !state.rules.contains(&rule)
         {
@@ -209,8 +209,7 @@ impl Session {
     /// Answers a question: question text to the chosen label(s).
     pub fn answer(&self, request_id: &str, answers: BTreeMap<String, String>) -> io::Result<()> {
         let mut state = self.state();
-        let (_, input) = state.pending.remove(request_id).unwrap_or_default();
-        state.answered(request_id);
+        let (_, input) = state.resolve(request_id)?;
         state.claude_mut()?.answer(request_id, &input, &answers)
     }
 
@@ -393,10 +392,22 @@ impl State {
         }
     }
 
-    /// An approval or question was answered: its subagent, if any, runs on.
-    fn answered(&mut self, request_id: &str) {
+    /// The one way an approval or question is answered: it is no longer
+    /// open, its subagent (if any) runs on, and every listener hears
+    /// `ApprovalResolved`, so other windows drop it. Its tool and input.
+    fn resolve(&mut self, request_id: &str) -> io::Result<(String, Value)> {
+        let asked = self.pending.remove(request_id).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{request_id} is not open: it was answered or withdrawn"),
+            )
+        })?;
         let changes = self.agents.answered(request_id);
         self.tell(changes);
+        self.broadcast(Event::ApprovalResolved {
+            request_id: request_id.into(),
+        });
+        Ok(asked)
     }
 
     fn claude_mut(&mut self) -> io::Result<&mut Claude> {

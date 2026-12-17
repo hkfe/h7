@@ -207,6 +207,11 @@ export class MockServer {
         if (!waiter) return this.error(c, m.id, "not_found", "nothing waits for that")
         session!.waiting.delete(m.request_id)
         this.ok(c, m.id)
+        // As the server does: an answered ask leaves the transcript, and every window hears it.
+        session!.transcript = session!.transcript.filter(
+          (e) => !((e.kind === "approval_needed" || e.kind === "question") && e.request_id === m.request_id),
+        )
+        this.emit(session!, { kind: "approval_resolved", request_id: m.request_id })
         return waiter(m)
       }
       case "session.interrupt":

@@ -44,9 +44,10 @@ export type Event =
   | { "kind": "tool_output", id: string, text: string }
   | { "kind": "tool_call", id: string, name: string, input: unknown }
   | { "kind": "tool_result", id: string, output: string, is_error: boolean }
-  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, agent_id?: string }
-  | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string }
+  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, agent_id?: string, tool_use_id?: string }
+  | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string, tool_use_id?: string }
   | { "kind": "approval_cancelled", request_id: string }
+  | { "kind": "approval_resolved", request_id: string }
   | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number }
   | { "kind": "status", model?: string, mode: string, busy: boolean }
   | { "kind": "ended", reason: string }

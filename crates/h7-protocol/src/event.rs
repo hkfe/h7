@@ -75,6 +75,9 @@ pub enum Event {
         /// The subagent that asks, if not the main agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
+        /// The tool call it is about (its `tool_call` id), when the CLI says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_use_id: Option<String>,
     },
     /// Claude's AskUserQuestion; answered with `session.answer`.
     Question {
@@ -83,9 +86,16 @@ pub enum Event {
         /// The subagent that asks, if not the main agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_use_id: Option<String>,
     },
     /// Claude withdrew an approval or a question (e.g. after an interrupt).
     ApprovalCancelled {
+        request_id: String,
+    },
+    /// An approval or a question was answered, from this window or
+    /// another: every window drops it.
+    ApprovalResolved {
         request_id: String,
     },
     TurnEnded {

@@ -297,3 +297,57 @@ async fn one_server_per_home_and_server_stop_ends_it() {
     assert!(log.contains("another server listens"));
     assert!(log.contains("stopping"));
 }
+
+// An approval answered in one window used to stay open in the others, and
+// a window that attached later replayed it as open.
+#[tokio::test]
+async fn an_answered_approval_leaves_every_window_and_the_transcript() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let id = open_new(&mut a, &dir).await["session"]["session_id"].clone();
+    b.request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    a.request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    let asked = a.events_until("approval_needed").await;
+    let approval = asked.last().unwrap()["event"].clone();
+    b.events_until("approval_needed").await;
+    a.request(json!({"type":"session.approve","session_id":id,
+                     "request_id":approval["request_id"],"decision":"allow"}))
+        .await
+        .unwrap();
+    let seen = b.events_until("approval_resolved").await;
+    assert_eq!(
+        seen.last().unwrap()["event"]["request_id"],
+        approval["request_id"]
+    );
+    // Answering it again, from the other window, is refused.
+    let again = b
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":approval["request_id"],"decision":"deny"}))
+        .await
+        .unwrap_err();
+    assert_eq!(again["code"], "not_found");
+    a.events_until("turn_ended").await;
+    // A window that attaches now does not see it as open.
+    let mut c = server.client().await;
+    let attached = c
+        .request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    let transcript: Vec<Value> = attached["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| json!({"event": e}))
+        .collect();
+    let kinds = kinds(&transcript);
+    assert!(!kinds.contains(&"approval_needed".to_string()), "{kinds:?}");
+    assert!(kinds.contains(&"tool_result".to_string()), "{kinds:?}");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert_eq!(log.matches("\"behavior\"").count(), 1, "{log}");
+}
