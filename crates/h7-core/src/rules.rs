@@ -38,6 +38,9 @@ impl Rule {
         }
         let mut words = command.split_whitespace();
         let first = words.next()?.to_string();
+        if !whole_program(tool, &first) {
+            return None;
+        }
         let mut kept = vec![first.clone()];
         if SUBCOMMANDS.contains(&first.as_str())
             && let Some(second) = words.next()
@@ -70,7 +73,7 @@ impl Rule {
                 let Some(command) = input["command"].as_str() else {
                     return false;
                 };
-                if compound(command) {
+                if compound(command) || !words.first().is_some_and(|w| whole_program(tool, w)) {
                     return false;
                 }
                 let mut given = command.split_whitespace();
@@ -85,6 +88,15 @@ fn compound(command: &str) -> bool {
     ["&&", "||", ";", "|", "`", "$(", ">", "<", "\n"]
         .iter()
         .any(|s| command.contains(s))
+}
+
+/// True if `word` is a whole program name. A quoted path, or one with a
+/// Bash-escaped space (`"C:/Program Files/node.exe"`, `C:/Program\ Files/x`),
+/// is cut at the space by the word split, and a rule on the fragment
+/// would allow every program under that folder: such a command gets no
+/// rule. PowerShell takes a backslash as a path separator, not an escape.
+fn whole_program(tool: &str, word: &str) -> bool {
+    !word.contains(['"', '\'']) && (tool == "PowerShell" || !word.contains('\\'))
 }
 
 fn plain_word(word: &str) -> bool {
@@ -122,6 +134,39 @@ mod tests {
         assert!(Rule::for_request("Bash", &json!({"command": ""})).is_none());
         let rule = Rule::for_request("Bash", &json!({"command": "ls -la"})).unwrap();
         assert!(!rule.allows("Bash", &json!({"command": "ls; rm -rf /"})));
+    }
+
+    #[test]
+    fn a_quoted_or_escaped_program_path_gets_no_rule() {
+        for command in [
+            "\"C:/Program Files/nodejs/node.exe\" scripts/build.js",
+            "'C:/Users/Jane Doe/.venv/Scripts/python.exe' x.py",
+            "C:/Program\\ Files/nodejs/node.exe x",
+        ] {
+            assert!(
+                Rule::for_request("Bash", &json!({"command": command})).is_none(),
+                "{command}"
+            );
+        }
+        assert!(
+            Rule::for_request(
+                "PowerShell",
+                &json!({"command": "\"C:/Program Files/a.exe\" x"})
+            )
+            .is_none()
+        );
+        // A rule on the fragment, as an older build could store it, allows nothing.
+        let fragment = Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["\"C:/Program".into()],
+        };
+        assert!(!fragment.allows("Bash", &json!({"command": "\"C:/Program Files/b.exe\" x"})));
+        // A PowerShell path with backslashes and no space is one whole word.
+        let ps =
+            Rule::for_request("PowerShell", &json!({"command": "C:\\tools\\a.exe x"})).unwrap();
+        assert_eq!(ps.label(), "C:\\tools\\a.exe");
+        assert!(ps.allows("PowerShell", &json!({"command": "C:\\tools\\a.exe y"})));
+        assert!(!ps.allows("PowerShell", &json!({"command": "C:\\tools\\b.exe y"})));
     }
 
     #[test]
