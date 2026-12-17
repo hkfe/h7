@@ -338,6 +338,39 @@ class ListingTest(Base):
         self.assertEqual(r.base, "/some/where")
         self.assertFalse(r.remote)
 
+    def test_the_default_ref_is_the_branch_h7_was_built_from(self):
+        home = self.w.home
+        github = "https://raw.githubusercontent.com/hkfe/h7/{}/plugin-registry"
+        built = {"H7_DEFAULT_REF": "preview-iteration02"}
+        r = core.Registry.locate(home, None, None, built)
+        self.assertEqual(r.base, github.format("preview-iteration02"))
+        # --ref, H7_REGISTRY_REF and the config still come first.
+        self.assertTrue(core.Registry.locate(home, None, "v1", built).base.endswith("/v1/plugin-registry"))
+        both = dict(built, H7_REGISTRY_REF="v2")
+        self.assertTrue(core.Registry.locate(home, None, None, both).base.endswith("/v2/plugin-registry"))
+        (home / "config.toml").write_text('[plugins]\nregistry_ref = "v3"\n')
+        self.assertTrue(core.Registry.locate(home, None, None, built).base.endswith("/v3/plugin-registry"))
+        (home / "config.toml").unlink()
+        # A branch with a slash is kept as one path segment.
+        r = core.Registry.locate(home, None, None, {"H7_DEFAULT_REF": "feature/x"})
+        self.assertEqual(r.base, github.format("feature%2Fx"))
+        # Nothing usable: master.
+        self.assertEqual(core.built_ref({"H7_DEFAULT_REF": "bad ref; rm"}), "master")
+        self.assertEqual(core.built_ref({}), "master")
+
+    def test_without_h7_default_ref_the_server_is_asked(self):
+        server = self.w.home / "h7-server.exe"
+        server.write_text("")
+        done = mock.Mock(returncode=0, stdout="staging\n")
+        with mock.patch.object(core.subprocess, "run", return_value=done) as run:
+            self.assertEqual(core.built_ref({"H7_SERVER": str(server)}), "staging")
+        self.assertEqual(run.call_args.args[0], [str(server), "--registry-ref"])
+        failed = mock.Mock(returncode=1, stdout="")
+        with mock.patch.object(core.subprocess, "run", return_value=failed):
+            self.assertEqual(core.built_ref({"H7_SERVER": str(server)}), "master")
+        with mock.patch.object(core.subprocess, "run", side_effect=OSError("nope")):
+            self.assertEqual(core.built_ref({"H7_SERVER": str(server)}), "master")
+
 
 class RegistryScriptTest(Base):
     def check(self):

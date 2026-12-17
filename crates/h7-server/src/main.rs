@@ -2,7 +2,9 @@
 //! JSON lines over a local pipe (see `h7-protocol`). Sessions keep running
 //! when clients go away; `server.stop` ends it.
 //!
-//! `h7-server --version` prints its version.
+//! `h7-server --version` prints its version, and `h7-server
+//! --registry-ref` the branch it was built from (the plugin registry's
+//! default ref).
 //! `h7-server seed [--reset] [--force] [name...]` installs the default
 //! plugins into the H7 home and exits (see [`seed`]); the server seeds by
 //! itself at every start.
@@ -37,6 +39,10 @@ fn main() -> ExitCode {
         Some("seed") => return seed_command(&args[1..]),
         Some("--version" | "-V") => {
             println!("h7-server {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Some("--registry-ref") => {
+            println!("{}", pkg::REGISTRY_REF);
             return ExitCode::SUCCESS;
         }
         _ => {}

@@ -221,7 +221,9 @@ and records what it installed in `~/.h7/scripts/lock.json`. It will not
 replace or remove a plugin whose files you changed, or one it did not
 install, without `--force`.
 
-The registry is read from GitHub (`plugin-registry/` of `hkfe/h7` at `master`).
+The registry is read from GitHub: `plugin-registry/` of `hkfe/h7` at the
+branch your H7 was built from (`h7-server --registry-ref` prints it), or
+`master`.
 To use another branch or a local copy, set `plugins.registry_ref` or
 `plugins.registry` in `config.toml` (or pass `--ref` / `--registry`).
 

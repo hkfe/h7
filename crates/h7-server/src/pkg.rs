@@ -36,6 +36,10 @@ impl Output {
     }
 }
 
+/// The branch this binary was built from: where the handler looks for the
+/// registry unless told otherwise (`build.rs`; `master` without one).
+pub const REGISTRY_REF: &str = env!("H7_REGISTRY_REF");
+
 /// Runs `/plugin <args>` for the H7 home `home`.
 pub fn run(home: &Path, args: &str) -> Output {
     let words: Vec<String> = args.split_whitespace().map(String::from).collect();
@@ -56,6 +60,7 @@ pub fn run(home: &Path, args: &str) -> Output {
     command
         .env("H7_HOME", home)
         .env("H7_VERSION", env!("CARGO_PKG_VERSION"))
+        .env("H7_DEFAULT_REF", REGISTRY_REF)
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONDONTWRITEBYTECODE", "1");
     if let Ok(exe) = env::current_exe() {

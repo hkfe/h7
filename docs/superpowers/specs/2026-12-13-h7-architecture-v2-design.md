@@ -562,8 +562,12 @@ run as `python -I -B <h7pkg> <command> [--registry PATH|URL] [--ref REF]
 
 The index comes from `https://raw.githubusercontent.com/hkfe/h7/<ref>/plugin-registry`,
 `ref` from `--ref`, `H7_REGISTRY_REF` or `plugins.registry_ref` in
-`config.toml`, else `master`; or from `--registry`, `H7_REGISTRY` or
-`plugins.registry` (a folder or URL).
+`config.toml`, else the branch `h7-server` was built from, else `master`;
+or from `--registry`, `H7_REGISTRY` or `plugins.registry` (a folder or
+URL). `h7-server/build.rs` embeds that branch (`H7_BUILD_REF`, else git's
+current branch, else CI's `GITHUB_HEAD_REF`/`GITHUB_REF_NAME`, else
+`master`); `/plugin` passes it to the handler as `H7_DEFAULT_REF`, and
+without it the handler asks `$H7_SERVER --registry-ref`.
 
 **Entry points.** `h7 plugin <command>` (TUI binary, `tui/src/plugin.ts`)
 runs the handler in the terminal; `/plugin <command>` (server, `pkg.rs`)
