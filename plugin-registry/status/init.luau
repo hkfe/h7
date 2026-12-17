@@ -131,14 +131,16 @@ local function agents_part(agents, chat: string)
       end
     end
   end
-  -- Shown, then faded out to the background before it goes.
+  -- Shown, then faded out to the background before it goes, at the same
+  -- moment however often it is sent again.
   local fade = motion.anim("fade_out")
-  fade.delay_ms = math.max(0, done_seconds() * 1000 - (fade.ms or 240))
+  local left = batch.finished + done_seconds() - now
+  fade.delay_ms = math.max(0, left * 1000 - (fade.ms or 240))
   local spans = { s("✓", "ok", { anim = fade }), s(" " .. done .. " done", "t2", { anim = fade }) }
   if failed > 0 then
     append(spans, { s(" · ", "t4", { anim = fade }), s(failed .. " failed", "err", { anim = fade }) })
   end
-  return spans
+  return spans, fade
 end
 
 local function show(ctx)
@@ -194,10 +196,11 @@ local function show(ctx)
     end
     append(spans, part)
   end
-  local agent_spans = agents_part(session:agents(), status.session_id or "")
+  local agent_spans, fade = agents_part(session:agents(), status.session_id or "")
   if agent_spans then
     if #spans > 0 then
-      table.insert(spans, s("   │   ", "t4"))
+      -- It fades with the batch's result, so none of it is left behind.
+      table.insert(spans, s("   │   ", "t4", if fade then { anim = fade } else nil))
     end
     append(spans, agent_spans)
   end

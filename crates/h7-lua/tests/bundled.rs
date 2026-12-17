@@ -751,6 +751,11 @@ fn the_status_line_shows_agents_at_work_then_the_batch_briefly() {
         .expect("a fade");
     assert_eq!(anim.kind, Some(AnimKind::Fade));
     assert_eq!(anim.to.as_deref(), Some("bg"));
+    // The separator before it fades with it.
+    let bar = (spans.as_ref().unwrap().iter())
+        .find(|s| s.text.contains('│'))
+        .unwrap();
+    assert_eq!(bar.style.as_ref().and_then(|s| s.anim.as_ref()), Some(anim));
     // Its time is up (0 s here): the next event leaves it out.
     let text = status_text(&mut scripts, &finished);
     assert!(!text.contains("done"), "{text}");
@@ -842,10 +847,21 @@ fn model_then_effort_and_both_at_once() {
     };
     assert_eq!(title, "effort");
     let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
-    assert_eq!(labels, ["low", "medium", "high", "xhigh", "max"]);
-    assert!(options.iter().all(|o| o.current != Some(true)));
+    // No effort set: the first row keeps the CLI's default, and is where
+    // the list starts, so Enter changes nothing.
+    assert_eq!(labels, ["default", "low", "medium", "high", "xhigh", "max"]);
+    let current: Vec<bool> = options.iter().map(|o| o.current == Some(true)).collect();
+    assert_eq!(current, [true, false, false, false, false, false]);
     let effort_pick = output.last().unwrap().ui_id.clone();
-    assert!(scripts.reply(&effort_pick, Some(3)));
+    assert!(scripts.reply(&effort_pick, Some(0)));
+    assert_eq!(session.status().effort, None);
+    assert!(scripts.take_output().is_empty());
+
+    assert!(scripts.run_command("model", "", Some(&session)));
+    let model_pick = scripts.take_output().last().unwrap().ui_id.clone();
+    assert!(scripts.reply(&model_pick, Some(0)));
+    let effort_pick = scripts.take_output().last().unwrap().ui_id.clone();
+    assert!(scripts.reply(&effort_pick, Some(4)));
     assert_eq!(session.status().effort.as_deref(), Some("xhigh"));
     let notices: Vec<String> = (scripts.take_output().into_iter())
         .filter_map(|u| match u.piece {
@@ -855,6 +871,22 @@ fn model_then_effort_and_both_at_once() {
         .collect();
     assert_eq!(notices, ["effort xhigh: from your next message"]);
 
+    // An effort set: the list is the efforts, that one marked.
+    assert!(scripts.run_command("model", "", Some(&session)));
+    let model_pick = scripts.take_output().last().unwrap().ui_id.clone();
+    assert!(scripts.reply(&model_pick, Some(0)));
+    let output = scripts.take_output();
+    let UiPiece::Pick { options, .. } = &output.last().unwrap().piece else {
+        panic!("no effort pick: {output:?}");
+    };
+    let marked: Vec<&str> = (options.iter())
+        .filter(|o| o.current == Some(true))
+        .map(|o| o.label.as_str())
+        .collect();
+    assert_eq!(marked, ["xhigh"]);
+    assert_eq!(options.len(), 5);
+    assert!(scripts.reply(&output.last().unwrap().ui_id.clone(), None));
+
     assert!(scripts.run_command("model", "sonnet low", Some(&session)));
     assert_eq!(session.status().effort.as_deref(), Some("low"));
     // The model list dismissed: nothing more is asked.
@@ -862,6 +894,17 @@ fn model_then_effort_and_both_at_once() {
     let pick = scripts.take_output().last().unwrap().ui_id.clone();
     assert!(scripts.reply(&pick, None));
     assert!(scripts.take_output().is_empty());
+
+    // A full model id is none of the aliases: picking opus switches to it.
+    assert!(scripts.run_command("model", "claude-opus-5-5", Some(&session)));
+    assert!(scripts.run_command("model", "", Some(&session)));
+    let output = scripts.take_output();
+    let UiPiece::Pick { options, .. } = &output.last().unwrap().piece else {
+        panic!("no model pick: {output:?}");
+    };
+    assert!(options.iter().all(|o| o.current != Some(true)));
+    assert!(scripts.reply(&output.last().unwrap().ui_id.clone(), Some(1)));
+    assert_eq!(session.status().model.as_deref(), Some("opus"));
 }
 
 /// The git plugin's top segment after `opened` in `dir`: its text, or
@@ -1211,41 +1254,47 @@ fn thinking_summary_model_asks_a_small_model_and_falls_back_to_the_visible_words
         text: "The user wants a --shout flag on greet. First find argv.".into(),
         duration_ms: Some(7000),
     };
+    let labels = |scripts: &mut Scripts| -> Vec<(String, String)> {
+        scripts
+            .take_output()
+            .into_iter()
+            .filter_map(|u| match u.piece {
+                UiPiece::Label { target, text, .. } => Some((target, text)),
+                _ => None,
+            })
+            .collect()
+    };
     scripts.dispatch(&thinking("t1"), Some(&session));
+    // One call at a time per chat: a block while one is out gets its
+    // visible words at once.
     scripts.dispatch(&thinking("t2"), Some(&session));
-    // Nothing until the model answers.
-    let early = scripts.take_output();
-    assert!(
-        !early
-            .iter()
-            .any(|u| matches!(u.piece, UiPiece::Label { .. } | UiPiece::Notice { .. })),
-        "{early:?}"
+    assert_eq!(
+        labels(&mut scripts),
+        [("t2".into(), "a --shout flag on greet".into())]
     );
     let calls = model.calls();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 1);
     assert_eq!(
         (calls[0].1.model.as_str(), calls[0].1.max_tokens),
         ("haiku", 20)
     );
     assert!(calls[0].1.prompt.starts_with("In 2 to 6 lowercase words"));
     assert!(calls[0].1.prompt.ends_with("First find argv."));
-
     assert!(scripts.completed(calls[0].0, Ok("adding a shout flag.".into())));
-    assert!(scripts.completed(calls[1].0, Err("budget exceeded".into())));
-    let labels: Vec<(String, String)> = scripts
-        .take_output()
-        .into_iter()
-        .filter_map(|u| match u.piece {
-            UiPiece::Label { target, text, .. } => Some((target, text)),
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        labels,
-        [
-            ("t1".into(), "adding a shout flag".into()),
-            ("t2".into(), "a --shout flag on greet".into())
-        ]
+        labels(&mut scripts),
+        [("t1".into(), "adding a shout flag".into())]
+    );
+
+    // Answered: the next block asks again; no answer, the visible words.
+    scripts.dispatch(&thinking("t3"), Some(&session));
+    assert_eq!(labels(&mut scripts), Vec::<(String, String)>::new());
+    let calls = model.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(scripts.completed(calls[1].0, Err("budget exceeded".into())));
+    assert_eq!(
+        labels(&mut scripts),
+        [("t3".into(), "a --shout flag on greet".into())]
     );
 }
 

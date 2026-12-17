@@ -5,8 +5,9 @@
 -- `thinking.summary` in config.toml:
 --   "visible" (default): the first words of the visible thinking text;
 --   "model": a few words written by a small model (`thinking.model`,
---            default "haiku") through h7.complete; the visible words
---            if it has no answer;
+--            default "haiku") through h7.complete, one at a time per
+--            chat; the visible words if it has no answer, or while
+--            one is still being written;
 --   "off":   no words, only the duration.
 -- Redacted thinking has no text: its line shows only the duration.
 -- A label fades in (the motion plugin's `fade_in`).
@@ -70,17 +71,25 @@ local function head(text: string, most: number): string
   return string.sub(text, 1, stop)
 end
 
+-- When each chat's model call went out: one at a time, so a turn full
+-- of thinking blocks does not start a `claude` per block. One with no
+-- answer after 90 s (a permission question nobody answered) is let go.
+local asking: { [string]: number } = {}
+
 h7.on("thinking", function(event, ctx)
   local mode = h7.config("thinking.summary") or "visible"
   if mode == "off" or not event.text or event.text == "" then
     return
   end
-  if mode == "model" then
+  local chat = if ctx.session then ctx.session:key() else ""
+  if mode == "model" and os.time() - (asking[chat] or 0) > 90 then
+    asking[chat] = os.time()
     local prompt = "In 2 to 6 lowercase words, say what this reasoning is about."
       .. " Reply with the words only, no punctuation.\n\n"
       .. head(event.text, 4000)
     local model = h7.config("thinking.model") or "haiku"
     h7.complete({ model = model, prompt = prompt, max_tokens = 20 }, function(answer, ctx)
+      asking[chat] = nil
       local summary = answer.text and model_words(answer.text) or ""
       if summary == "" then
         summary = words(event.text)
