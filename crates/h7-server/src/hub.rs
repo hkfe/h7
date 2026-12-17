@@ -28,7 +28,7 @@ use crate::conn::{self, Attach, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::kept::{self, Kept};
 use crate::log;
-use crate::plugins::{Plugins, Shown};
+use crate::plugins::{Plugins, RuntimeKey, Shown};
 
 /// How long a session stays with no client attached, no turn running and
 /// no approval or question open. Then it goes dormant: its `claude` stops,
@@ -100,6 +100,8 @@ struct State {
     conns: BTreeMap<u64, Conn>,
     /// The one thread each client is on, by client.
     attached: BTreeMap<u64, String>,
+    /// The folder (`folder_key`) whose theme and keys each client has.
+    loaded: BTreeMap<u64, PathBuf>,
     /// Sessions removed since every client last heard.
     removed: Vec<String>,
 }
@@ -190,10 +192,11 @@ pub struct Target {
 /// A request that failed: its error code and message.
 pub type Failure = (ErrorCode, String);
 
-/// Where a plugin started a background session: the folder whose scripts
-/// started it and the session they ran for, if any.
+/// Where a plugin started a background session: the runtime whose
+/// scripts started it, the folder they ran for, and the session, if any.
 #[derive(Debug, Clone)]
 pub struct Origin {
+    pub runtime: RuntimeKey,
     pub cwd: PathBuf,
     pub session_id: Option<String>,
 }
@@ -296,7 +299,8 @@ impl Hub {
             if let (Some(event), serde_json::Value::Object(end)) = (event.as_object_mut(), end) {
                 event.extend(end);
             }
-            (self.plugins).about(origin.cwd.clone(), from.clone(), event);
+            let (runtime, cwd) = (origin.runtime.clone(), origin.cwd.clone());
+            (self.plugins).about(runtime, cwd, from.clone(), event);
         }
     }
 
@@ -743,8 +747,31 @@ impl Hub {
         drop(state);
         drop(transition);
         self.left(left);
+        let cwd = session.status().cwd;
         self.plugins.told(&session_id, session, "attached");
+        // A window that moves to a thread in another folder gets that
+        // folder's theme and keys (its own plugins' over the global ones).
+        let folder = PathBuf::from(h7_core::folder_key(&cwd));
+        if self.loaded(conn.id, folder) {
+            for ui in self.plugins.load(cwd) {
+                conn.send(ServerMessage::Ui {
+                    ui_id: ui.ui_id,
+                    session_id: None,
+                    piece: ui.piece,
+                });
+            }
+        }
         Ok(())
+    }
+
+    /// Notes that client `conn_id` has `folder`'s theme and keys. True if
+    /// it had another folder's: it should get these.
+    pub fn loaded(&self, conn_id: u64, folder: PathBuf) -> bool {
+        let mut state = self.state();
+        match state.loaded.insert(conn_id, folder.clone()) {
+            Some(before) => before != folder,
+            None => false,
+        }
     }
 
     /// Takes window `conn_id` off thread `session_id`, if it is on it.
@@ -831,6 +858,7 @@ impl Hub {
         let left = {
             let mut state = self.state();
             state.conns.remove(&conn_id);
+            state.loaded.remove(&conn_id);
             match state.attached.remove(&conn_id) {
                 Some(on) => leave(&mut state, &on, conn_id),
                 None => None,
@@ -1117,37 +1145,40 @@ impl Hub {
             .is_some_and(|live| live.cut.contains(request_id))
     }
 
-    /// The sessions running in folder `cwd`.
-    pub fn sessions_in(&self, cwd: &Path) -> Vec<String> {
-        let state = self.state();
-        state
-            .sessions
-            .iter()
-            .filter(|(_, live)| live.snapshot.status.cwd == cwd)
-            .map(|(id, _)| id.clone())
+    /// Every session's id.
+    pub fn all_session_ids(&self) -> Vec<String> {
+        self.state().sessions.keys().cloned().collect()
+    }
+
+    /// The sessions in `folder` (as `h7_core::folder_key` writes it).
+    pub fn sessions_in_folder(&self, folder: &Path) -> Vec<String> {
+        let cwds: Vec<(String, PathBuf)> = (self.state().sessions.iter())
+            .map(|(id, live)| (id.clone(), live.snapshot.status.cwd.clone()))
+            .collect();
+        // Worked out outside the lock: it reads the file system.
+        (cwds.into_iter())
+            .filter(|(_, cwd)| Path::new(&h7_core::folder_key(cwd)) == folder)
+            .map(|(id, _)| id)
             .collect()
     }
 
     /// Sends what a script showed. Footer segments and panels of a session
     /// go to all its clients and are kept for later ones; the rest goes to
     /// `conn`, the client that ran the command, or without one to all of
-    /// the session's clients. A `close` goes to every client of every
-    /// session in the session's folder as well: the folder's scripts share
-    /// their views, so a view one window closed is gone for all of them,
-    /// and none may keep a box that no longer takes keys.
+    /// the session's clients. A `close` goes to every window as well: the
+    /// scripts share their views, so a view one window closed is gone for
+    /// all of them, and none may keep a box that no longer takes keys.
     pub fn deliver(&self, conn: Option<&Conn>, shown: Shown) {
         let mut state = self.state();
         let conns: Vec<Conn> = state.conns.values().cloned().collect();
         let closes = (shown.ui.iter()).any(|ui| matches!(ui.piece, UiPiece::Close { .. }));
+        // Every window, as the scripts share their views: the global
+        // runtime's for every thread (until views are per window).
         let folder: BTreeMap<u64, Conn> = match shown.session_id.as_deref() {
-            Some(id) if closes => {
-                let cwd = (state.sessions.get(id)).map(|live| live.snapshot.status.cwd.clone());
-                (state.sessions.values())
-                    .filter(|live| Some(&live.snapshot.status.cwd) == cwd.as_ref())
-                    .flat_map(|live| live.clients.iter().map(|(id, c)| (*id, c.clone())))
-                    .chain(conn.map(|c| (c.id, c.clone())))
-                    .collect()
-            }
+            Some(_) if closes => (state.conns.iter())
+                .map(|(id, c)| (*id, c.clone()))
+                .chain(conn.map(|c| (c.id, c.clone())))
+                .collect(),
             _ => BTreeMap::new(),
         };
         let live = shown

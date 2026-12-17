@@ -38,6 +38,9 @@ pub fn plugin_h7(
         lua.create_function(
             move |_, (name, description, f): (String, String, Function)| {
                 let mut registry = r.borrow_mut();
+                if registry.library(&owner) {
+                    return Ok(());
+                }
                 let script = script_of(&registry, &owner);
                 let builtin = script == BUILTIN;
                 registry
@@ -59,6 +62,9 @@ pub fn plugin_h7(
         "on",
         lua.create_function(move |_, (event, f): (String, Function)| {
             let mut registry = r.borrow_mut();
+            if registry.library(&owner) {
+                return Ok(());
+            }
             let script = script_of(&registry, &owner);
             registry
                 .handlers
@@ -66,20 +72,27 @@ pub fn plugin_h7(
             Ok(())
         })?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
         "theme",
         lua.create_function(
             move |_, (name, colors): (String, BTreeMap<String, String>)| {
-                r.borrow_mut().theme = Some(UiPiece::Theme { name, colors });
+                let mut registry = r.borrow_mut();
+                if registry.library(&owner) {
+                    return Ok(());
+                }
+                registry.theme = Some(UiPiece::Theme { name, colors });
                 Ok(())
             },
         )?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
         "motion",
         lua.create_function(move |lua, spec: Table| {
+            if r.borrow().library(&owner) {
+                return Ok(());
+            }
             let tokens: BTreeMap<String, u64> = lua.from_value(spec.get("tokens")?)?;
             let easings: BTreeMap<String, [f64; 4]> = lua.from_value(spec.get("easings")?)?;
             let presets: BTreeMap<String, Anim> = lua.from_value(spec.get("presets")?)?;
@@ -93,10 +106,13 @@ pub fn plugin_h7(
             Ok(())
         })?,
     )?;
-    let r = Rc::clone(registry);
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
         "working_words",
         lua.create_function(move |lua, (words, opts): (Vec<String>, Option<Table>)| {
+            if r.borrow().library(&owner) {
+                return Ok(());
+            }
             let (every_ms, style) = match opts {
                 Some(opts) => (opts.get("every_ms")?, lua.from_value(opts.get("style")?)?),
                 None => (None, None),
@@ -123,6 +139,9 @@ pub fn plugin_h7(
                     None => None,
                 };
                 let mut registry = r.borrow_mut();
+                if registry.library(&owner) {
+                    return Ok(());
+                }
                 let script = script_of(&registry, &owner);
                 registry.keys.retain(|(b, ..)| b.key != key);
                 let binding = KeyBinding {

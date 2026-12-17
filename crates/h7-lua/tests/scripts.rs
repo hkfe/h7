@@ -116,7 +116,7 @@ fn a_command_registers_and_runs_with_its_args() {
 }
 
 #[test]
-fn only_a_handler_of_its_own_kind_hears_agent_event() {
+fn only_a_handler_of_its_own_kind_hears_agent_event_or_deltas() {
     let world = World::new();
     world.script(
         "nested.luau",
@@ -129,11 +129,16 @@ fn only_a_handler_of_its_own_kind_hears_agent_event() {
         "event": {"type": "text", "text": "hi"},
     });
     scripts.dispatch(&nested, Some(&world.session));
+    let delta = serde_json::json!({"type": "text_delta", "text": "h"});
+    scripts.dispatch(&delta, Some(&world.session));
     scripts.dispatch(&Event::Text { text: "hi".into() }, Some(&world.session));
     assert_eq!(
         pieces(&mut scripts),
         [notice("nested text"), notice("star text")]
     );
+    let (star, kinds) = scripts.wants();
+    assert!(star);
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["agent_event"]);
 }
 
 #[test]

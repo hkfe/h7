@@ -57,13 +57,21 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         r##"h7.theme("mine", {fg = "#ffffff"})"##,
     )
     .unwrap();
+    // One runtime serves every folder: the edit loads when it sees it.
     let other = server.temp.path().join("other");
     fs::create_dir_all(&other).unwrap();
-    let loaded = client
-        .request(json!({"type":"ui.load","cwd":other}))
-        .await
-        .unwrap();
-    assert_eq!(theme(&loaded), Some(json!("mine")));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let loaded = client
+            .request(json!({"type":"ui.load","cwd":other}))
+            .await
+            .unwrap();
+        if theme(&loaded) == Some(json!("mine")) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{loaded}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 #[test]
