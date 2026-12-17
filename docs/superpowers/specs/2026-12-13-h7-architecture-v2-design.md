@@ -173,14 +173,16 @@ encoded once and the line shared.
   that never had a chat holds nothing worth keeping: it is dropped instead.
   Every session's `claude` stops when the server stops.
 - Threads outlive the server: each session with a chat is kept in
-  `<home>/threads.json` (its chat id, folder, title as listed, model,
+  `<home>/threads.json` (its id, chat id, folder, title as listed, model,
   mode, effort, rules, and who started it in the background, as what,
   and whether that ended). `bypassPermissions` is kept only for a thread a
   plugin started in it, and comes back only while that plugin may still
   turn approvals off (a default plugin, or `bypass` in `[plugins.allowed]`);
   any other thread comes back, and wakes from dormancy, in the config's
   mode. The list is
-  written when that changes, outside the hub's lock, through a temporary
+  written by one writer, the thread that tells windows of changes, after
+  every change and before the windows hear of it (at most every 50 ms),
+  each thread as its session is at that moment, outside the hub's lock, through a temporary
   file of the server's own that is flushed to disk and renamed over the
   last list (tried again for a moment on Windows if another program has
   it open), and once more as the server stops. A thread that does not
@@ -192,8 +194,10 @@ encoded once and the line shared.
   chat is read for this, only the listing of Claude's project folders: a
   thread whose chat file or folder is gone is not held again (logged).
   Nothing overwrites the file until all are back. Only
-  `session.close` forgets a thread. Session ids (`s1`, ...) are new on
-  each server: a window finds its thread again by chat id (see The TUI).
+  `session.close` forgets a thread. The file also holds the home's epoch:
+  each server start writes it one higher before it holds anything. A new
+  thread's id is `s{epoch}-{n}`, and a kept thread keeps its id, so an id
+  names one thread across restarts and is never another's.
 - `session.close` ends a session at once. The TUI leaves a session
   (switching or quitting) with `if_unused` when nobody wrote in it: the
   server closes it only if it has no chat yet, nothing in its transcript,
