@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
 use h7_lua::{Ui, UiPiece};
-use h7_protocol::{Background, Chat, Event, ServerMessage, SessionInfo, Slot};
+use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
 
 use crate::conn::{self, Attach, Conn};
 use crate::events::{self, Blocks, Status};
@@ -98,6 +98,8 @@ struct State {
     /// Every connected client, attached or not, for news about chats and
     /// sessions.
     conns: BTreeMap<u64, Conn>,
+    /// The one thread each client is on, by client.
+    attached: BTreeMap<u64, String>,
     /// Sessions removed since every client last heard.
     removed: Vec<String>,
 }
@@ -170,6 +172,19 @@ impl Log {
         }
     }
 }
+
+/// What a window attaches to (see [`Hub::attach`]).
+pub enum Target {
+    /// A thread the server holds, by id.
+    Thread(String),
+    /// The thread that has a chat, or the chat reopened from Claude's files.
+    Chat(String),
+    /// A new thread in a folder.
+    New(PathBuf),
+}
+
+/// A request that failed: its error code and message.
+pub type Failure = (ErrorCode, String);
 
 /// Where a plugin started a background session: the folder whose scripts
 /// started it and the session they ran for, if any.
@@ -554,25 +569,37 @@ impl Hub {
         Some(id)
     }
 
-    /// Ends session `session_id` for good (see `session.close`): `None`
-    /// if there is no such session. With `unused_by`, only if nobody but
-    /// that client used it (see [`unused`]): `Some(false)` if it was used,
-    /// and it is left as it is.
-    pub fn close(&self, session_id: &str, unused_by: Option<u64>) -> Option<bool> {
+    /// Ends session `session_id` for good (see `session.close`): false
+    /// if there is no such session.
+    pub fn close(&self, session_id: &str) -> bool {
+        self.end(session_id, false)
+    }
+
+    /// Ends session `session_id` the way [`Hub::close`] does; with
+    /// `if_empty`, only if it is empty (see [`empty`]) and no window is
+    /// on it: what is left when the last window leaves. True if it ended.
+    fn end(&self, session_id: &str, if_empty: bool) -> bool {
         let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
         // Its status now, read outside the hub's lock: a message may have
         // just been sent.
-        let now = self.session(session_id)?.snapshot();
+        let Some(now) = self.session(session_id).map(|s| s.snapshot()) else {
+            return false;
+        };
         let mut state = self.state();
-        let live = state.sessions.get_mut(session_id)?;
+        let Some(live) = state.sessions.get_mut(session_id) else {
+            return false;
+        };
         if now.version >= live.snapshot.version {
             live.snapshot = now;
         }
-        if unused_by.is_some_and(|conn| !unused(live, conn)) {
-            return Some(false);
+        if if_empty && !(live.clients.is_empty() && empty(live)) {
+            return false;
         }
-        let mut live = state.sessions.remove(session_id)?;
+        let Some(mut live) = state.sessions.remove(session_id) else {
+            return false;
+        };
         state.removed.push(session_id.into());
+        state.attached.retain(|_, on| on != session_id);
         drop(state);
         self.news.wake();
         live.seq += 1;
@@ -585,89 +612,138 @@ impl Hub {
                 },
             });
         }
-        log::write(format!("session {session_id}: closed"));
+        match if_empty {
+            true => log::write(format!("session {session_id}: empty, closed")),
+            false => log::write(format!("session {session_id}: closed")),
+        }
         let session = live.session.clone();
         drop(live);
         // Stopped even if scripts keep a handle to it; they cannot start
         // it again.
         session.close();
         self.plugins.told(session_id, session, "closed");
-        Some(true)
+        true
     }
 
-    /// Attaches `conn` and replies to request `id` with the session's
-    /// record and transcript; live events follow the reply. False if there
-    /// is no such session.
+    /// The thread `target` names: found, reopened or new.
+    fn resolve(self: &Arc<Self>, target: Target) -> Result<String, Failure> {
+        match target {
+            Target::Thread(id) => Ok(id),
+            Target::Chat(chat_id) => self.open_chat(&chat_id).map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => (ErrorCode::NotFound, e.to_string()),
+                _ => (ErrorCode::Internal, e.to_string()),
+            }),
+            Target::New(cwd) => {
+                if !cwd.is_dir() {
+                    let why = format!("{} is not a folder", cwd.display());
+                    return Err((ErrorCode::BadRequest, why));
+                }
+                let session = (self.core.open(h7_core::Open::New(cwd)))
+                    .map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                Ok(self.add(session))
+            }
+        }
+    }
+
+    /// Puts window `conn` on the thread `target` names, and replies to
+    /// request `id` with the thread's record and transcript; its live
+    /// events follow the reply, in order. A window is on one thread at a
+    /// time: it leaves the one it was on (which ends if it is empty, see
+    /// [`empty`]), and nothing of that one reaches it after the reply.
     ///
-    /// The session's phase is held throughout (see
+    /// The thread's phase is held throughout (see
     /// [`Session::transition`]): a sleeping one wakes and its chat is read
     /// into the log before the window is on it, and the idle sweep cannot
     /// put it to sleep in between.
-    pub fn attach(&self, session_id: &str, conn: &Conn, id: u64) -> bool {
-        let Some(session) = self.session(session_id) else {
-            return false;
-        };
+    pub fn attach(self: &Arc<Self>, conn: &Conn, target: Target, id: u64) -> Result<(), Failure> {
+        let session_id = self.resolve(target)?;
+        let not_found = || (ErrorCode::NotFound, format!("no session {session_id}"));
+        let session = self.session(&session_id).ok_or_else(not_found)?;
         let transition = session.transition();
         if let Err(e) = transition.wake() {
             log::write(format!("session {session_id}: cannot read its chat: {e}"));
         }
-        self.reload(session_id);
+        self.reload(&session_id);
         let now = session.snapshot();
         let mut state = self.state();
-        let Some(live) = state.sessions.get_mut(session_id) else {
-            return false;
+        if !state.sessions.contains_key(&session_id) {
+            return Err(not_found());
+        }
+        let before = state.attached.insert(conn.id, session_id.clone());
+        let again = before.as_deref() == Some(session_id.as_str());
+        let left = match before {
+            Some(before) if !again => leave(&mut state, &before, conn.id),
+            _ => None,
+        };
+        let Some(live) = state.sessions.get_mut(&session_id) else {
+            return Err(not_found());
         };
         if now.version >= live.snapshot.version {
             live.snapshot = now;
         }
         live.active = Instant::now();
-        if live.clients.contains_key(&conn.id) {
+        if again {
             // Already on it (the window opened its own thread again): its
             // record and seq, nothing it has already, and scripts hear of
             // no new window.
             conn.attach(Attach {
                 id,
-                session_id: session_id.into(),
-                session: update(session_id, live, Some(conn.id)),
+                session_id: session_id.clone(),
+                session: update(&session_id, live, Some(conn.id)),
                 transcript: Vec::new(),
                 seq: live.seq,
             });
-            return true;
+            return Ok(());
         }
         live.clients.insert(conn.id, conn.clone());
         // Queued under the lock, so live events come after it; the
         // connection turns it into lines.
         conn.attach(Attach {
             id,
-            session_id: session_id.into(),
-            session: update(session_id, live, Some(conn.id)),
+            session_id: session_id.clone(),
+            session: update(&session_id, live, Some(conn.id)),
             transcript: live.log.events().clone(),
             seq: live.seq,
         });
         for ui in live.ui.values() {
-            conn.send(ui_message(session_id, ui));
+            conn.send(ui_message(&session_id, ui));
         }
         drop(state);
         drop(transition);
-        self.plugins.told(session_id, session, "attached");
-        true
+        self.left(left);
+        self.plugins.told(&session_id, session, "attached");
+        Ok(())
     }
 
-    /// False if there is no such session.
-    pub fn detach(&self, session_id: &str, conn_id: u64) -> bool {
-        let mut state = self.state();
-        let Some(live) = state.sessions.get_mut(session_id) else {
+    /// Takes window `conn_id` off thread `session_id`, if it is on it.
+    /// `None` if there is no such thread; else whether the thread ended
+    /// (it was empty, see [`empty`]).
+    pub fn detach(&self, session_id: &str, conn_id: u64) -> Option<bool> {
+        let left = {
+            let mut state = self.state();
+            if !state.sessions.contains_key(session_id) {
+                return None;
+            }
+            match state.attached.get(&conn_id) {
+                Some(on) if on == session_id => {
+                    state.attached.remove(&conn_id);
+                    leave(&mut state, session_id, conn_id)
+                }
+                _ => None,
+            }
+        };
+        Some(self.left(left))
+    }
+
+    /// After a window left a thread: scripts hear it, and the thread ends
+    /// if it was its last window and it is empty. True if it ended.
+    fn left(&self, left: Option<Left>) -> bool {
+        let Some(left) = left else {
             return false;
         };
-        let was = live.clients.remove(&conn_id).is_some();
-        live.active = Instant::now();
-        update(session_id, live, None);
-        let session = live.session.clone();
-        drop(state);
-        if was {
-            self.plugins.told(session_id, session, "detached");
-        }
-        true
+        self.plugins
+            .told(&left.session_id, left.session, "detached");
+        left.last && self.end(&left.session_id, true)
     }
 
     /// A client said hello: it gets every session there is, and hears of
@@ -718,22 +794,17 @@ impl Hub {
         }
     }
 
-    /// A client went away: it is attached nowhere any more.
+    /// A client went away: it is on no thread any more.
     pub fn disconnect(&self, conn_id: u64) {
-        let mut state = self.state();
-        state.conns.remove(&conn_id);
-        let mut left = Vec::new();
-        for (id, live) in state.sessions.iter_mut() {
-            if live.clients.remove(&conn_id).is_some() {
-                live.active = Instant::now();
-                update(id, live, None);
-                left.push((id.clone(), live.session.clone()));
+        let left = {
+            let mut state = self.state();
+            state.conns.remove(&conn_id);
+            match state.attached.remove(&conn_id) {
+                Some(on) => leave(&mut state, &on, conn_id),
+                None => None,
             }
-        }
-        drop(state);
-        for (id, session) in left {
-            self.plugins.told(&id, session, "detached");
-        }
+        };
+        self.left(left);
     }
 
     /// Gives a session whose log lacks its stored chat (it slept) the
@@ -1364,19 +1435,37 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
     }
 }
 
-/// True if nobody but client `conn` used the session: no chat yet,
-/// nothing in its transcript but status changes, not busy, waiting or in
-/// the background, and no other client on it.
-fn unused(live: &Live, conn: u64) -> bool {
-    live.clients.keys().all(|id| *id == conn)
-        && live.naming.chat_id.is_none()
+/// True for a thread nobody used: no chat yet, no message, idle (no
+/// turn, no question), and not started in the background. A new model,
+/// mode or effort alone is no use. It ends when its last window leaves.
+fn empty(live: &Live) -> bool {
+    live.naming.chat_id.is_none()
         && live.snapshot.status.session_id.is_none()
-        // A new model, mode or effort leaves a `status` in the log; that
-        // alone is no use.
-        && live.log.events().iter().all(|e| matches!(**e, Event::Status { .. }))
         && live.first_user.is_none()
         && live.snapshot.phase == Phase::Idle
         && live.background.is_none()
+}
+
+/// A window that left a thread (see [`leave`]).
+struct Left {
+    session_id: String,
+    session: Session,
+    /// It was the thread's last window.
+    last: bool,
+}
+
+/// Takes window `conn_id` off thread `session_id` (the caller took it out
+/// of `attached`): its record says one window less.
+fn leave(state: &mut State, session_id: &str, conn_id: u64) -> Option<Left> {
+    let live = state.sessions.get_mut(session_id)?;
+    live.clients.remove(&conn_id)?;
+    live.active = Instant::now();
+    update(session_id, live, None);
+    Some(Left {
+        session_id: session_id.into(),
+        session: live.session.clone(),
+        last: live.clients.is_empty(),
+    })
 }
 
 /// The log a session starts from: its stored chat, and the subagents and

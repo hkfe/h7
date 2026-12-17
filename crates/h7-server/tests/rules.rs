@@ -193,7 +193,6 @@ async fn rule1_only_close_ends_a_thread() {
 }
 
 #[tokio::test]
-#[ignore = "T4c-4"]
 async fn rule1_an_empty_thread_ends_when_its_last_window_leaves() {
     let server = Server::start();
     let dir = server.folder("chat", "text.jsonl");
@@ -236,7 +235,6 @@ async fn rule1_an_empty_thread_ends_when_its_last_window_leaves() {
 }
 
 #[tokio::test]
-#[ignore = "T4c-4"]
 async fn rule1_a_mode_change_does_not_keep_an_empty_thread() {
     let server = Server::start();
     let dir = server.folder("chat", "text.jsonl");
@@ -294,10 +292,12 @@ async fn rule2_attach_gets_history_then_everything_new_in_order() {
 }
 
 #[tokio::test]
-#[ignore = "T4c-4"]
 async fn rule2_attaching_elsewhere_moves_the_window() {
     let server = Server::start();
     let dir = server.folder("chat", "text.jsonl");
+    // Two turns.
+    let turn = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    fs::write(dir.join("fake-claude.jsonl"), turn.repeat(2)).unwrap();
     let other = server.folder("other", "text.jsonl");
     let mut a = server.client().await;
     let mut b = server.client().await;
