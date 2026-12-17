@@ -108,6 +108,8 @@ pub struct Attach {
     pub session: SessionInfo,
     /// Shared with the session's log: taking it copies no event.
     pub transcript: Vec<Arc<Event>>,
+    /// The seq of the session's newest event.
+    pub seq: u64,
 }
 
 /// The most the transcript in a reply, or in one `transcript` message,
@@ -277,6 +279,9 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>) -> 
                 protocol: PROTOCOL,
                 server_version: env!("CARGO_PKG_VERSION").into(),
             });
+            // Every thread there is, before anything about one of them.
+            let (hub, greeted_conn) = (Arc::clone(hub), conn.clone());
+            let _ = tokio::task::spawn_blocking(move || hub.greet(&greeted_conn)).await;
             continue;
         }
         if !greeted {
@@ -391,6 +396,7 @@ fn attach_lines(attach: Attach) -> Vec<String> {
         session_id,
         session,
         transcript,
+        seq,
     } = attach;
     let events: Vec<String> = (transcript.iter())
         .map(|e| {
@@ -420,7 +426,7 @@ fn attach_lines(attach: Attach) -> Vec<String> {
     let session = serde_json::to_string(&session).unwrap_or_else(|_| "{}".into());
     let more = parts.len() > 1;
     let mut lines = vec![format!(
-        "{{\"type\":\"ok\",\"id\":{id},\"result\":{{\"session\":{session},\"transcript\":{},\"more\":{more}}}}}\n",
+        "{{\"type\":\"ok\",\"id\":{id},\"result\":{{\"session\":{session},\"transcript\":{},\"more\":{more},\"seq\":{seq}}}}}\n",
         list(parts[0])
     )];
     let session_id = serde_json::to_string(&session_id).unwrap_or_default();
@@ -454,6 +460,7 @@ mod tests {
             session_id: "s1".into(),
             session: SessionInfo::default(),
             transcript: transcript.iter().cloned().map(Arc::new).collect(),
+            seq: 0,
         });
         assert!(lines.len() > 2, "{}", lines.len());
         let mut parts: Vec<ServerMessage> = lines
@@ -494,6 +501,7 @@ mod tests {
             session_id: "s1".into(),
             session: SessionInfo::default(),
             transcript: vec![Arc::new(text(10))],
+            seq: 0,
         });
         assert_eq!(lines.len(), 1);
         let message: ServerMessage = serde_json::from_str(&lines[0]).unwrap();
@@ -507,6 +515,7 @@ mod tests {
             session_id: "s1".into(),
             session: SessionInfo::default(),
             transcript: Vec::new(),
+            seq: 0,
         });
         assert_eq!(empty.len(), 1);
     }
@@ -525,6 +534,7 @@ mod tests {
             session_id: "s1".into(),
             session: SessionInfo::default(),
             transcript: vec![Arc::new(text(10)), Arc::new(thinking)],
+            seq: 0,
         });
         assert!(lines.iter().all(|l| l.len() < MAX_LINE));
         let whole = lines.concat();

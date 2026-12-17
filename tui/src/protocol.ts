@@ -3,7 +3,7 @@
 // Generated from the h7-protocol crate; do not edit. To regenerate:
 // H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts
 
-export const PROTOCOL = 3
+export const PROTOCOL = 4
 
 export type ClientMessage =
   | { "type": "hello", id: number, protocol: number, client: string, version: string }
@@ -11,7 +11,7 @@ export type ClientMessage =
   | { "type": "session.open", id: number, chat_id?: string, cwd: string }
   | { "type": "session.attach", id: number, session_id: string }
   | { "type": "session.detach", id: number, session_id: string }
-  | { "type": "session.close", id: number, session_id: string }
+  | { "type": "session.close", id: number, session_id: string, if_unused?: boolean }
   | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment> }
   | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
@@ -34,6 +34,7 @@ export type ServerMessage =
   | { "type": "event", session_id: string, seq: number, event: Event }
   | { "type": "ui", ui_id: string, session_id?: string, piece: UiPiece }
   | { "type": "chats_changed", chat: Chat }
+  | { "type": "sessions_changed", sessions: Array<SessionInfo>, removed?: Array<string>, full?: boolean }
   | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
 
 export type Event =
@@ -242,6 +243,11 @@ export type SessionResult = {
   session: SessionInfo,
   transcript: Array<Event>,
   more: boolean,
+  seq: number,
+};
+
+export type SessionCloseResult = {
+  closed: boolean,
 };
 
 export type SessionsListResult = {

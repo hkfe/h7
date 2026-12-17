@@ -38,8 +38,19 @@ pub enum ClientMessage {
     /// Ends a session for good: its `claude` stops, every window on it
     /// gets `ended`, and it is no longer listed. Its chat, if Claude
     /// stored one, opens again with `session.open`.
+    ///
+    /// With `if_unused`, only a session nobody used is closed: no chat
+    /// yet, nothing in its transcript, not busy, waiting or background,
+    /// and no other window on it. Otherwise this window is detached from
+    /// it. The reply says which (`closed`).
     #[serde(rename = "session.close")]
-    SessionClose { id: u64, session_id: String },
+    SessionClose {
+        id: u64,
+        session_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+        if_unused: bool,
+    },
     #[serde(rename = "session.send")]
     SessionSend {
         id: u64,
@@ -210,6 +221,21 @@ pub enum ServerMessage {
     /// A chat was renamed, pinned or unpinned: sent to every client, so
     /// lists of chats stay right whether the chat is open or not.
     ChatsChanged { chat: Chat },
+    /// Sessions were added, changed or removed: sent to every client,
+    /// attached or not, so any window knows every thread. Changes close
+    /// together come as one message. `sessions` holds the new records
+    /// (keep the highest `rev` of each), `removed` the ids of sessions
+    /// gone. With `full`, `sessions` is every session there is: it
+    /// replaces what the client knew (sent once, after `hello_ok`).
+    SessionsChanged {
+        sessions: Vec<SessionInfo>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+        removed: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+        full: bool,
+    },
     /// Part of the transcript of a `session.open` or `session.attach`
     /// reply with `more` (see [`SessionResult`]); `id` is the request's.
     Transcript {
@@ -288,6 +314,19 @@ pub struct SessionResult {
     /// Earlier events follow in `transcript` messages.
     #[serde(default)]
     pub more: bool,
+    /// The `seq` of the newest event the transcript has seen: live events
+    /// that follow have a higher one, so a client drops any it already has.
+    #[serde(default)]
+    pub seq: u64,
+}
+
+/// `result` of `session.close`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionCloseResult {
+    /// False with `if_unused` when the session was in use: it was only
+    /// detached.
+    pub closed: bool,
 }
 
 /// `result` of `sessions.list`.

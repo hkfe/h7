@@ -53,6 +53,7 @@ fn generate() -> String {
         Decision::decl(&cfg),
         ChatsListResult::decl(&cfg),
         SessionResult::decl(&cfg),
+        SessionCloseResult::decl(&cfg),
         SessionsListResult::decl(&cfg),
         CommandsListResult::decl(&cfg),
         CommandRunResult::decl(&cfg),

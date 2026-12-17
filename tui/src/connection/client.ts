@@ -11,6 +11,7 @@ import {
   type CommandsListResult,
   PROTOCOL,
   type ServerMessage,
+  type SessionCloseResult,
   type SessionResult,
   type SessionsListResult,
   type UiKeyResult,
@@ -35,7 +36,7 @@ export interface Results {
   "session.open": SessionResult
   "session.attach": SessionResult
   "session.detach": Record<string, never>
-  "session.close": Record<string, never>
+  "session.close": SessionCloseResult
   "session.send": Record<string, never>
   "session.approve": Record<string, never>
   "session.answer": Record<string, never>

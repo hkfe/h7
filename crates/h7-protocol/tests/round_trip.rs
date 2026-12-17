@@ -69,8 +69,17 @@ fn client_messages() {
         C::SessionClose {
             id: 5,
             session_id: "s1".into(),
+            if_unused: false,
         },
         json!({"type":"session.close","id":5,"session_id":"s1"}),
+    );
+    check(
+        C::SessionClose {
+            id: 5,
+            session_id: "s1".into(),
+            if_unused: true,
+        },
+        json!({"type":"session.close","id":5,"session_id":"s1","if_unused":true}),
     );
     check(
         C::SessionSend {
@@ -737,10 +746,29 @@ fn shapes_and_results() {
             session: session.clone(),
             transcript: vec![Event::User { text: "hi".into() }],
             more: false,
+            seq: 7,
         },
         json!({"session":{"session_id":"s1","rev":0,"title":"","pinned":false,"cwd":"/w",
                "mode":"default","busy":false,"waiting":false,"attached_clients":1},"transcript":[{"kind":"user","text":"hi"}],
-               "more":false}),
+               "more":false,"seq":7}),
+    );
+    check(
+        ServerMessage::SessionsChanged {
+            sessions: vec![session.clone()],
+            removed: vec!["s2".into()],
+            full: false,
+        },
+        json!({"type":"sessions_changed","sessions":[{"session_id":"s1","rev":0,"title":"",
+               "pinned":false,"cwd":"/w","mode":"default","busy":false,"waiting":false,
+               "attached_clients":1}],"removed":["s2"]}),
+    );
+    check(
+        ServerMessage::SessionsChanged {
+            sessions: vec![],
+            removed: vec![],
+            full: true,
+        },
+        json!({"type":"sessions_changed","sessions":[],"full":true}),
     );
     check(
         Event::SessionUpdated {

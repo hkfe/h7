@@ -164,6 +164,9 @@ pub struct Client {
     next_id: u64,
     /// Messages read while waiting for something else.
     queue: VecDeque<Value>,
+    /// `sessions_changed` messages, kept apart: tests that want them ask
+    /// with [`Client::news`].
+    news: VecDeque<Value>,
 }
 
 impl Client {
@@ -179,6 +182,7 @@ impl Client {
                         writer,
                         next_id: 1,
                         queue: VecDeque::new(),
+                        news: VecDeque::new(),
                     };
                 }
                 Err(e) if Instant::now() > deadline => panic!("cannot connect: {e}"),
@@ -255,12 +259,56 @@ impl Client {
         }
     }
 
+    /// The next `sessions_changed` message, or `None` when the server
+    /// closed the connection. Other messages read meanwhile stay queued.
+    pub async fn news(&mut self) -> Option<Value> {
+        loop {
+            if let Some(news) = self.news.pop_front() {
+                return Some(news);
+            }
+            let message = self.read_any(WAIT).await?;
+            if message["type"] == "sessions_changed" {
+                return Some(message);
+            }
+            self.queue.push_back(message);
+        }
+    }
+
+    /// `sessions_changed` messages until one where `done` holds for a
+    /// record, which it returns with the message.
+    pub async fn news_until(&mut self, done: impl Fn(&Value) -> bool) -> (Value, Value) {
+        loop {
+            let news = self.news().await.expect("connection closed");
+            if let Some(session) = news["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| done(s))
+            {
+                return (session.clone(), news);
+            }
+        }
+    }
+
     /// Messages already queued (read while waiting for replies).
     pub fn queued(&self) -> Vec<Value> {
         self.queue.iter().cloned().collect()
     }
 
+    /// The next message other than `sessions_changed` (kept for
+    /// [`Client::news`]).
     async fn read(&mut self, limit: Duration) -> Option<Value> {
+        loop {
+            let message = self.read_any(limit).await?;
+            if message["type"] == "sessions_changed" {
+                self.news.push_back(message);
+                continue;
+            }
+            return Some(message);
+        }
+    }
+
+    async fn read_any(&mut self, limit: Duration) -> Option<Value> {
         let mut line = String::new();
         let read = tokio::time::timeout(limit, self.reader.read_line(&mut line))
             .await

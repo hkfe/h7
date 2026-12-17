@@ -76,8 +76,9 @@ scripts/registry.py  builds and checks plugin-registry/index.json
 
 ## Protocol
 
-Version `3` (version 1 had no `always`; version 2 sent a transcript in
-one reply and had no `session.close` or `cut`). A TUI that meets a server
+Version `4` (version 1 had no `always`; version 2 sent a transcript in
+one reply and had no `session.close` or `cut`; version 3 had no
+`sessions_changed`, no `seq` in session replies and no `if_unused`). A TUI that meets a server
 of another version says to run `h7 stop`; a server that meets an older
 TUI tells it to update H7, so an old window never shows a long chat cut
 short. Every message has a `type`. Requests carry an `id` (a
@@ -86,8 +87,8 @@ client-chosen integer); the reply has the same `id`.
 ### Handshake
 
 ```json
-{"type":"hello","id":1,"protocol":3,"client":"h7-tui","version":"0.1.0"}
-{"type":"hello_ok","id":1,"protocol":3,"server_version":"0.1.0"}
+{"type":"hello","id":1,"protocol":4,"client":"h7-tui","version":"0.1.0"}
+{"type":"hello_ok","id":1,"protocol":4,"server_version":"0.1.0"}
 {"type":"error","id":1,"code":"protocol_mismatch","message":"..."}
 ```
 
@@ -108,10 +109,10 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 | `type` | Fields | `result` |
 |---|---|---|
 | `chats.list` | `cwd`, `scope: "here" \| "all"` | `{chats: [Chat]}` |
-| `session.open` | `chat_id?` (omit for new), `cwd` | `{session: SessionInfo, transcript: [Event], more: bool}` |
-| `session.attach` | `session_id` | `{session: SessionInfo, transcript: [Event], more: bool}` |
+| `session.open` | `chat_id?` (omit for new), `cwd` | `{session: SessionInfo, transcript: [Event], more: bool, seq}` |
+| `session.attach` | `session_id` | `{session: SessionInfo, transcript: [Event], more: bool, seq}` |
 | `session.detach` | `session_id` | `{}` |
-| `session.close` | `session_id` | `{}` (ends it for good: its `claude` stops, its windows get `ended`) |
+| `session.close` | `session_id`, `if_unused?` | `{closed: bool}` (ends it for good: its `claude` stops, its windows get `ended`; with `if_unused`, only a session nobody used, else this window is only detached and `closed` is false) |
 | `session.send` | `session_id`, `text` | `{}` |
 | `session.approve` | `session_id`, `request_id`, `decision: "allow" \| "always" \| "deny"`, `input?`, `reason?` | `{}` |
 | `session.answer` | `session_id`, `request_id`, `answers: {question: label}` | `{}` |
@@ -146,9 +147,11 @@ disconnected: when more than 1024 messages have waited for it for 5 s, or
   server drops it: its `claude` process stops. The chat stays in Claude's
   files, and `session.open` with its `chat_id` starts a new session that
   continues it with `--resume`. All sessions end when the server stops.
-- `session.close` ends a session at once. The TUI closes the session it
-  leaves (switching or quitting) when nobody wrote in it and no other
-  window shows it; any other it only detaches.
+- `session.close` ends a session at once. The TUI leaves a session
+  (switching or quitting) with `if_unused` when nobody wrote in it: the
+  server closes it only if it has no chat yet, nothing in its transcript,
+  is not busy, waiting or background, and no other window is on it, all
+  checked at once; otherwise it only detaches the window.
 - A dropped or closed session's `claude` stops even if a plugin still
   holds a handle to it, and that handle cannot start it again. A new
   session for the same chat starts only once the old `claude` has
@@ -176,7 +179,9 @@ disconnected: when more than 1024 messages have waited for it for 5 s, or
 ```
 
 `seq` increases per session; a transcript returned by open/attach ends at
-the seq the live stream continues from. The server sends the open/attach
+the seq the live stream continues from, which the reply gives as `seq`: a
+client drops a live event whose `seq` is not above it (a
+`session_updated` takes no seq of its own; `rev` orders records). The server sends the open/attach
 reply before any live event of that session, so a client can apply the
 transcript and then every `event` in order. A transcript over about 4 MiB
 comes in parts: the reply holds its latest events and `more: true`, then
@@ -242,6 +247,22 @@ Event `kind`s, matching `h7-claude`'s events:
 - `turn_ended.usage`: the CLI's own `usage` object for the turn, as is.
   `context_used` is the tokens in context after the turn.
 - `notice.level`: `info`, `warn` or `error`.
+
+### Every thread, to every client
+
+```json
+{"type":"sessions_changed","sessions":[SessionInfo],"removed":["s3"],"full":true}
+```
+
+Every client hears of every session, attached or not: right after
+`hello_ok` it gets every session there is (`full: true`, which replaces
+what it knew); then, when a session is added, its record changes (busy,
+waiting, title, attached windows, background, `since_ms`, `action`) or it
+is removed (closed or dropped as idle), every client gets the new records
+and the removed ids. Changes within 50 ms (`COALESCE` in `hub.rs`) come
+as one message, and text as it streams changes no record, so a turn sends
+a handful. A client keeps the record with the highest `rev` of each
+session.
 
 ### Plugin UI pieces (server to client)
 
