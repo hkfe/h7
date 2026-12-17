@@ -374,10 +374,24 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
             tokio::task::spawn_blocking(move || requests::handle(&hub, &request_conn, message));
             continue;
         }
-        let flow =
+        let request_id = message.id();
+        let handled =
             tokio::task::spawn_blocking(move || requests::handle(&hub, &request_conn, message))
-                .await
-                .unwrap_or(Flow::Continue);
+                .await;
+        let flow = handled.unwrap_or_else(|e| {
+            // A handler that panicked still answers, so the client does not
+            // wait for ever.
+            log::write(format!(
+                "client {}: request {request_id} failed: {e}",
+                conn.id
+            ));
+            conn.error(
+                Some(request_id),
+                ErrorCode::Internal,
+                "the server failed on this request",
+            );
+            Flow::Continue
+        });
         if flow == Flow::Stop {
             return true;
         }
