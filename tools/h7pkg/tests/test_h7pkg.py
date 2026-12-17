@@ -60,6 +60,7 @@ class World:
         (server / "src").mkdir(parents=True)
         (server / "build.rs").write_text('let registry = "plugin-registry";\n')
         (server / "src/seed.rs").write_text('include!(concat!(env!("OUT_DIR"), "/defaults.rs"));\n')
+        (self.root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.2.0"\n')
         for name, requires in DEFAULTS.items():
             self.plugin(name, version="0.2.0", requires=requires, default=True)
         self.home.mkdir()
@@ -424,6 +425,33 @@ class RegistryScriptTest(Base):
         (src / "extra.rs").unlink()
         (src / "seed.rs").write_text("pub const DEFAULTS: &[Default] = &[];\n")
         self.assertIn("seed.rs: does not seed the defaults build.rs embeds", self.check()[1])
+
+    def test_check_wants_the_defaults_at_h7s_version_and_bump_sets_it(self):
+        self.w.plugin("sparkle", version="0.1.0", requires=["motion"])
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
+        (self.w.root / "Cargo.toml").write_text('[workspace]\n[workspace.package]\nversion = "0.3.1"\n')
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "plugin-registry/motion/plugin.toml: a default, version 0.2.0 is not H7's 0.3.1 (Cargo.toml):"
+            " run python scripts/registry.py bump",
+            err,
+        )
+        self.assertNotIn("sparkle", err)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(registry_script.main(["bump"], self.w.root), 0)
+        self.assertIn("bumped motion 0.2.0 -> 0.3.1", out.getvalue())
+        self.assertEqual(self.check(), (0, ""))
+        index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
+        for name, entry in index["plugins"].items():
+            wanted = ("0.1.0", "0.2.0") if name == "sparkle" else ("0.3.1", "0.3.1")
+            self.assertEqual((entry["version"], entry["min_h7"]), wanted, name)
+        # Bumping again changes nothing.
+        with redirect_stdout(io.StringIO()) as again:
+            registry_script.main(["bump"], self.w.root)
+        self.assertNotIn("bumped", again.getvalue())
 
     def test_the_repos_registry_is_up_to_date(self):
         err = io.StringIO()

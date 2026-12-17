@@ -209,7 +209,10 @@ Plugins reach the registry by pull request to this repo:
 
    H7's own plugins also say `default = true`: `h7-server` embeds them
    at build time (`crates/h7-server/build.rs`) and seeds them on first
-   start. A default may require only other defaults.
+   start. A default may require only other defaults, and its `version`
+   is H7's (the workspace version in `Cargo.toml`): after raising H7's
+   version, `python scripts/registry.py bump` sets the defaults' `version`
+   and `min_h7` to it and rebuilds the index.
 
 2. Run `python scripts/registry.py build` to update `plugin-registry/index.json`,
    and commit it with the plugin.
