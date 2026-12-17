@@ -9,6 +9,7 @@ import { h7Home, serverAddress } from "./connection/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
 import { connectOrStart } from "./connection/start"
 import { runPlugin } from "./plugin"
+import { SYSTEM_CLIPBOARD } from "./input/clipboard"
 import { fromTerminal } from "./input/terminal"
 import { App } from "./state/app"
 import { Window } from "./ui/window"
@@ -64,7 +65,7 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   app.onChange(() => {
     if (app.quit) void leave(0)
   })
-  await render(() => <Window app={app} />, renderer)
+  await render(() => <Window app={app} clipboard={SYSTEM_CLIPBOARD} />, renderer)
 }
 
 async function stop() {

@@ -25,7 +25,7 @@ const HELP: [string, string][] = [
   ["shift+enter, ctrl+j", "new line"],
   ["up, down", "recall sent messages"],
   ["esc", "stop the turn"],
-  ["ctrl+c", "stop the turn, clear the input, or quit"],
+  ["ctrl+c", "copy the selection, stop the turn, clear the input, or quit (twice)"],
   ["ctrl+r", "open another chat"],
   ["/", "commands"],
   ["pgup, pgdn, ctrl+up, ctrl+down, wheel", "scroll the chat (ctrl+end: back to the bottom)"],
@@ -41,6 +41,18 @@ const RECENT = 4
 
 /** How long a toast shows. */
 export const TOAST_MS = 2500
+
+/** A second Ctrl+C within this long of the first quits. */
+export const QUIT_MS = 1500
+
+/** The chat text the mouse selected, as the window has it. */
+export interface Selection {
+  /** The selected text; empty when nothing is selected. */
+  text(): string
+  clear(): void
+  /** Puts text on the clipboard (OSC 52 and the system's). False if neither took it. */
+  copy(text: string): boolean
+}
 
 /** What the app needs of the server connection. */
 export interface Server {
@@ -150,6 +162,10 @@ export class App {
   expanded = new Set<number>()
   /** A brief message under the input, until `until`. */
   toast: { text: string; until: number } | undefined
+  /** The mouse selection, once a window is drawn. */
+  selection: Selection | undefined
+  /** Until when a second Ctrl+C quits. */
+  private quitArmed: number | undefined
   /** This folder's latest chats, for the home screen, newest first. */
   recent: Chat[] = []
   /** The highlighted recent chat, once Up or Down picked one. */
@@ -242,8 +258,8 @@ export class App {
     return this.toast && this.now() < this.toast.until ? this.toast.text : undefined
   }
 
-  showToast(text: string) {
-    this.toast = { text, until: this.now() + TOAST_MS }
+  showToast(text: string, ms = TOAST_MS) {
+    this.toast = { text, until: this.now() + ms }
     this.changed()
   }
 
@@ -853,14 +869,18 @@ export class App {
     this.idleSent.clear()
     // A script's screen or popup takes every key; ctrl+c closes it if the script does not.
     const shown = this.pluginOnTop()
+    const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
+    if (!ctrlC) this.quitArmed = undefined
     if (shown) {
-      if (key.ctrl && key.name === "char" && key.char === "c") {
+      if (ctrlC) {
         this.screens.delete(shown)
         this.popups.delete(shown)
         return
       }
       return this.sendKey(keyName(key), shown)
     }
+    // Ctrl+C with chat text selected copies it, and does nothing else.
+    if (ctrlC && this.copySelection()) return
     if (this.viewing !== undefined && !this.scrollKey(key)) return this.viewKey(key)
     // A key a script bound, which H7 does not use.
     const name = keyName(key)
@@ -1160,8 +1180,24 @@ export class App {
     this.server.request({ type: "ui.reply", ui_id: uiId, value }).catch((error) => this.fail("could not answer", error))
   }
 
-  /** Ctrl+C: close the picker, stop the turn, clear the input, or quit. */
+  /** Copies the mouse selection and clears it. False if nothing is selected. */
+  copySelection(): boolean {
+    const selection = this.selection
+    const text = selection?.text() ?? ""
+    if (!selection || !text) return false
+    const copied = selection.copy(text)
+    selection.clear()
+    this.showToast(copied ? "Copied to the clipboard" : "Shift+drag to copy with the terminal")
+    return true
+  }
+
+  /**
+   * Ctrl+C: close the picker, stop the turn, or clear the input; with
+   * nothing to stop or clear, the first press says how to quit and a
+   * second within `QUIT_MS` quits.
+   */
   private cancel() {
+    const now = this.now()
     if (this.picker) {
       const state = this.picker
       this.picker = undefined
@@ -1170,7 +1206,13 @@ export class App {
     else if (!this.composer.isEmpty()) {
       this.composer.clear()
       this.editing = undefined
-    } else this.quit = true
+    } else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
+    else {
+      this.quitArmed = now + QUIT_MS
+      this.showToast("Press Ctrl+C again to quit", QUIT_MS)
+      return
+    }
+    this.quitArmed = undefined
   }
 
   private interrupt() {

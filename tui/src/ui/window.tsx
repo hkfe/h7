@@ -12,6 +12,7 @@ import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 
 import type { App } from "../state/app"
 import type { Line } from "../view/text"
+import { type Clipboard, NO_CLIPBOARD } from "../input/clipboard"
 import { FrameClock } from "./clock"
 import { screen } from "./screen"
 import { DEFAULT_BG, DEFAULT_FG, type Palette, selectionColors, styledText } from "./theme"
@@ -62,7 +63,10 @@ export function Window(props: {
   perf?: () => number
   /** Hears the frame clock, for tests. */
   onClock?: (clock: FrameClock) => void
+  /** The system clipboard (none in tests). */
+  clipboard?: Clipboard
 }) {
+  const clipboard = props.clipboard ?? NO_CLIPBOARD
   const renderer = useRenderer()
   const app = props.app
   const [rev, setRev] = createSignal(0)
@@ -110,16 +114,26 @@ export function Window(props: {
     wake()
   }
   app.onChange(changed)
-  const copy = (selection: Selection) => {
-    const text = selection.getSelectedText()
-    if (!text) return
+  /** Puts text on the clipboard: through the terminal (OSC 52) and the system's own. */
+  const copyOut = (text: string) => {
     let copied = false
     try {
       copied = renderer.copyToClipboardOSC52(text)
     } catch {
-      // No terminal to copy with (tests): say how to copy instead.
+      // No terminal to copy with (tests).
     }
-    app.showToast(copied ? "Copied to the clipboard" : "Shift+drag to copy with the terminal")
+    return clipboard.writeText(text) || copied
+  }
+  // Ctrl+C copies what is selected, through the app.
+  app.selection = {
+    text: () => renderer.getSelection()?.getSelectedText() ?? "",
+    clear: () => renderer.clearSelection(),
+    copy: copyOut,
+  }
+  const copy = (selection: Selection) => {
+    const text = selection.getSelectedText()
+    if (!text) return
+    app.showToast(copyOut(text) ? "Copied to the clipboard" : "Shift+drag to copy with the terminal")
   }
   renderer.on("selection", copy)
   onCleanup(() => {
