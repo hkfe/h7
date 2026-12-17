@@ -15,7 +15,7 @@ import { ctrl } from "../src/input/key"
 import { App, GUARD_MS } from "../src/state/app"
 import { topLine } from "../src/ui/chrome"
 import { plain as plainText } from "../src/view/text"
-import { hasText, press, type, waitFor } from "./helpers"
+import { hasReply, hasText, press, type, waitFor } from "./helpers"
 
 const SERVER = process.env.H7_SERVER
 const FIXTURES = join(import.meta.dir, "..", "..", "crates", "h7-claude", "tests", "fixtures")
@@ -125,7 +125,7 @@ test.skipIf(!SERVER)(
       type(app, "Reply with exactly: pong")
       press(app, "enter")
       await until(() => kinds().filter((k) => k === "turn_ended").length === 2, "the second turn")
-      await until(() => hasText(app, "pong"), "the reply")
+      await until(() => hasReply(app, "pong"), "the reply")
 
       // The agents plugin's ctrl+b screen and ctrl+t popup, through ui.key.
       await until(() => app.bindings.some((b) => b.key === "ctrl+b"), "the bound keys")
@@ -137,6 +137,9 @@ test.skipIf(!SERVER)(
       await until(() => app.popups.has("tasks"), "the tasks popup")
       press(app, "escape")
       await until(() => !app.popups.has("tasks"), "the tasks popup to close")
+
+      const count = (kind: string) => app.transcript.items.filter((item) => item.kind === kind).length
+      const before = { user: count("user"), assistant: count("assistant") }
 
       // /clear: a new chat in this folder, the old session kept by the server.
       // The input takes Enter once the popup has been gone a moment (the guard).
@@ -154,7 +157,8 @@ test.skipIf(!SERVER)(
       const chatId = old!.chat_id!
       await app.open(chatId)
       expect(app.session!.session_id).toBe(first.session_id)
-      expect(hasText(app, "pong")).toBe(true)
+      expect(hasReply(app, "pong")).toBe(true)
+      expect({ user: count("user"), assistant: count("assistant") }).toEqual(before)
       expect(app.cards).toEqual([])
 
       // /help is drawn by the TUI when the server asks for it.
@@ -249,7 +253,8 @@ test.skipIf(!SERVER)(
       press(app, "enter")
       await until(() => !!readFileSync(join(cwd, "fake-claude.log"), { encoding: "utf8", flag: "a+" }).includes("--resume"), "the resume")
       expect(readFileSync(join(cwd, "fake-claude.log"), "utf8")).toContain(chat)
-      await until(() => app.session!.busy === false && hasText(app, "more"), "the turn")
+      // resume.jsonl answers "lantern".
+      await until(() => app.session!.busy === false && hasReply(app, "lantern"), "the turn")
     } finally {
       link.close()
       const stopper = await Client.connect(address).catch(() => undefined)

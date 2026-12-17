@@ -9,7 +9,7 @@ import { Link } from "../src/connection/link"
 import { App } from "../src/state/app"
 import { statusLine } from "../src/ui/chrome"
 import { plain } from "../src/view/text"
-import { demo, freshAddress, hasText, press, type, waitFor } from "./helpers"
+import { demo, freshAddress, hasReply, hasText, press, type, waitFor } from "./helpers"
 
 async function linked(options: { windowMs?: number } = {}) {
   // A restarted server listens on a new pipe: Windows may hold the old
@@ -59,7 +59,7 @@ test("a dropped window reconnects and keeps its session, and what it missed show
     await w.app.open()
     type(w.app, "Reply with exactly: pong")
     press(w.app, "enter")
-    await waitFor(() => !w.app.session!.busy && hasText(w.app, "pong"), "the turn")
+    await waitFor(() => !w.app.session!.busy && hasReply(w.app, "pong"), "the turn")
     const id = w.app.session!.session_id
     const users = count(w.app, "user")
 
@@ -313,7 +313,7 @@ test("a rejoin keeps the plugin pieces that come with its reply", async () => {
     // Written in: it outlives the drop (a fresh one would end with it).
     type(w.app, "Reply with exactly: pong")
     press(w.app, "enter")
-    await waitFor(() => !w.app.session!.busy && hasText(w.app, "pong"), "the turn")
+    await waitFor(() => !w.app.session!.busy && hasReply(w.app, "pong"), "the turn")
     type(w.app, "/status")
     press(w.app, "enter")
     await waitFor(() => w.app.segments.has("demo"), "the segment")

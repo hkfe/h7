@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test"
 
 import { Client } from "../src/connection/client"
-import { hasText, press, type, waitFor, world } from "./helpers"
+import { hasReply, hasText, press, type, waitFor, world } from "./helpers"
 
 test("a thread closed in another window leaves this one on a new chat, with a notice", async () => {
   const w = await world()
@@ -22,7 +22,7 @@ test("a thread closed in another window leaves this one on a new chat, with a no
     type(w.app, "Reply with exactly: pong")
     press(w.app, "enter")
     await waitFor(() => w.turns() === 1, "the turn")
-    expect(hasText(w.app, "pong")).toBe(true)
+    expect(hasReply(w.app, "pong")).toBe(true)
   } finally {
     other.close()
     await w.close()
