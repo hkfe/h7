@@ -126,3 +126,26 @@ async fn a_stopped_server_leaves_no_child_behind() {
     assert!(server.wait_exit().success());
     wait_children(pid, 0, false);
 }
+
+#[tokio::test]
+async fn closing_a_session_stops_its_claude() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    wait_children(server.pid(), 1, true);
+    client
+        .request(json!({"type":"session.close","session_id":id}))
+        .await
+        .unwrap();
+    wait_children(server.pid(), 0, false);
+}

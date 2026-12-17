@@ -35,6 +35,7 @@ export interface Results {
   "session.open": SessionResult
   "session.attach": SessionResult
   "session.detach": Record<string, never>
+  "session.close": Record<string, never>
   "session.send": Record<string, never>
   "session.approve": Record<string, never>
   "session.answer": Record<string, never>

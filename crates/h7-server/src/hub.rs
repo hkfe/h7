@@ -36,7 +36,9 @@ pub struct Hub {
     /// The Discord activity plugins with the `presence` permission show.
     pub presence: Arc<h7_discord::Presence>,
     state: Mutex<State>,
-    /// Held while opening a stored chat, so two clients get one session.
+    /// Held while opening a stored chat, so two clients get one session,
+    /// and while a session ends, so its chat never has two `claude`s: a
+    /// new session for it starts once the old `claude` has stopped.
     opening: Mutex<()>,
 }
 
@@ -198,6 +200,8 @@ impl Hub {
         Ok(self.add(session))
     }
 
+    /// The session that has chat `chat_id`. Found, it counts as used: the
+    /// idle sweep leaves it for the client about to attach.
     fn find_chat(&self, chat_id: &str) -> Option<String> {
         let known: Vec<(String, Session, bool)> = (self.state().sessions.iter())
             .map(|(id, live)| {
@@ -209,11 +213,42 @@ impl Hub {
             })
             .collect();
         // The session's own id, read outside the hub's lock.
-        (known.into_iter())
+        let id = (known.into_iter())
             .find(|(_, session, had)| {
                 *had || session.status().session_id.as_deref() == Some(chat_id)
             })
-            .map(|(id, _, _)| id)
+            .map(|(id, _, _)| id)?;
+        let mut state = self.state();
+        let live = state.sessions.get_mut(&id)?;
+        live.active = Instant::now();
+        Some(id)
+    }
+
+    /// Ends session `session_id` for good (see `session.close`). False if
+    /// there is no such session.
+    pub fn close(&self, session_id: &str) -> bool {
+        let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(mut live) = self.state().sessions.remove(session_id) else {
+            return false;
+        };
+        live.seq += 1;
+        for conn in live.clients.values() {
+            conn.send(ServerMessage::Event {
+                session_id: session_id.into(),
+                seq: live.seq,
+                event: Event::Ended {
+                    reason: "the thread was closed".into(),
+                },
+            });
+        }
+        log::write(format!("session {session_id}: closed"));
+        let session = live.session.clone();
+        drop(live);
+        // Stopped even if scripts keep a handle to it; they cannot start
+        // it again.
+        session.close();
+        self.plugins.told(session_id, session, "dropped");
+        true
     }
 
     /// Attaches `conn` and replies to request `id` with the session's
@@ -574,6 +609,7 @@ impl Hub {
     /// Drops the sessions idle for `timeout`; their `claude` processes stop
     /// outside the lock.
     fn drop_idle(&self, timeout: Duration) {
+        let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
         let idle = |live: &Live, snapshot: &Snapshot| {
             live.clients.is_empty()
                 && live.active.elapsed() >= timeout
@@ -605,6 +641,8 @@ impl Hub {
             // longer lists it).
             let session = live.session.clone();
             drop(live);
+            // Stopped even if scripts keep a handle to it.
+            session.close();
             self.plugins.told(&id, session, "dropped");
         }
     }

@@ -11,6 +11,7 @@ export type ClientMessage =
   | { "type": "session.open", id: number, chat_id?: string, cwd: string }
   | { "type": "session.attach", id: number, session_id: string }
   | { "type": "session.detach", id: number, session_id: string }
+  | { "type": "session.close", id: number, session_id: string }
   | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment> }
   | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }

@@ -581,9 +581,7 @@ export class App {
     if (!this.uiLoaded) await this.loadUi()
     const previous = this.session
     const opened = await this.server.request({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
-    if (previous && previous.session_id !== opened.session.session_id) {
-      this.server.request({ type: "session.detach", session_id: previous.session_id }).catch(() => {})
-    }
+    if (previous && previous.session_id !== opened.session.session_id) this.leave(previous)
     this.show(opened.session, opened.transcript)
   }
 
@@ -592,7 +590,7 @@ export class App {
     const previous = this.session
     if (previous?.session_id === sessionId) return
     const opened = await this.server.request({ type: "session.attach", session_id: sessionId })
-    if (previous) this.server.request({ type: "session.detach", session_id: previous.session_id }).catch(() => {})
+    if (previous) this.leave(previous)
     this.show(opened.session, opened.transcript)
   }
 
@@ -1465,6 +1463,26 @@ export class App {
   /** Leaves the session so the server knows this window is gone. */
   async detach() {
     if (!this.session) return
-    await this.server.request({ type: "session.detach", session_id: this.session.session_id }).catch(() => {})
+    await this.leave(this.session)
+  }
+
+  /**
+   * Lets the shown session go: one nobody wrote in, that no other window
+   * shows, is closed (it would only wait to be dropped as idle); any other
+   * is detached and keeps running.
+   */
+  private leave(session: SessionInfo): Promise<unknown> {
+    // Its latest record, while it is still the one shown.
+    const now = this.session?.session_id === session.session_id ? this.session : undefined
+    const unused =
+      now !== undefined &&
+      !now.chat_id &&
+      !now.busy &&
+      !now.waiting &&
+      !now.background &&
+      now.attached_clients <= 1 &&
+      this.transcript.items.length === 0
+    const type = unused ? "session.close" : "session.detach"
+    return this.server.request({ type, session_id: session.session_id }).catch(() => {})
   }
 }

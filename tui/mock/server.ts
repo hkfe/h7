@@ -217,6 +217,10 @@ export class MockServer {
         session!.clients.delete(c)
         session!.info.attached_clients = session!.clients.size
         return this.ok(c, m.id)
+      case "session.close":
+        if (!needSession()) return
+        this.sessions.delete(m.session_id)
+        return this.ok(c, m.id)
       case "session.send":
         if (!needSession()) return
         if (session!.info.busy) return this.error(c, m.id, "busy", "a turn is running")
