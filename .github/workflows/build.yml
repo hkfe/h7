@@ -207,7 +207,7 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          cat *.sha256 > SHA256SUMS
+          cat ./*.sha256 > SHA256SUMS
           sha256sum -c SHA256SUMS
           ls -l
 
