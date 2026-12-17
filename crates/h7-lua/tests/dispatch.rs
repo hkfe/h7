@@ -403,3 +403,55 @@ fn a_dormant_chat_keeps_its_dispatch_and_a_closed_one_lets_it_go() {
     assert_eq!(toasts(&mut scripts), Vec::<String>::new());
     assert_eq!(*asked.lock().unwrap(), 2);
 }
+
+// The recent events keep a short line per event, cut at a byte budget. A
+// cut inside a multi-byte character used to leave invalid UTF-8, which
+// h7.complete refused, and the chat then stayed "being filed" for good.
+#[test]
+fn a_long_message_in_japanese_still_reaches_the_model() {
+    use std::sync::{Arc, Mutex};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("h7");
+    let plugin = home.join("scripts").join("dispatch");
+    fs::create_dir_all(&plugin).unwrap();
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/dispatch");
+    for entry in fs::read_dir(&registry).unwrap() {
+        let path = entry.unwrap().path();
+        fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();
+    }
+    let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
+    fs::write(home.join("config.toml"), format!("claude = \"{fake}\"\n")).unwrap();
+    let chat = temp.path().join("chat");
+    fs::create_dir_all(&chat).unwrap();
+    let core = Arc::new(h7_core::Core::new(home.clone(), temp.path().join("claude")).unwrap());
+    let session = core.open(h7_core::Open::New(chat)).unwrap();
+    let prompts = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&prompts);
+    let mut scripts = Scripts::load_with(h7_lua::Setup {
+        dirs: vec![home.join("scripts")],
+        core: Some(Arc::clone(&core)),
+        model: Some(h7_lua::ModelAccess {
+            allowed: Arc::new(|_: &h7_lua::PluginId| true),
+            allow: Arc::new(|_: &h7_lua::PluginId| {}),
+            start: Arc::new(move |_, request: h7_core::Completion, _| {
+                seen.lock().unwrap().push(request.prompt)
+            }),
+        }),
+        ..h7_lua::Setup::default()
+    });
+    let _ = scripts.take_output();
+
+    // 40 three-byte characters: a 100-byte cut falls inside the 34th.
+    let message = "あ".repeat(40);
+    scripts.dispatch(
+        &serde_json::json!({"kind": "user", "text": message}),
+        Some(&session),
+    );
+    assert!(scripts.run_command("dispatch", "broken", Some(&session)));
+
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1, "{:?}", scripts.take_output());
+    let kept = format!("user: {}…", "あ".repeat(33));
+    assert!(prompts[0].contains(&kept), "{}", prompts[0]);
+}
