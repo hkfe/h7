@@ -113,14 +113,15 @@ mod unix {
     /// only if it is still that one.
     pub struct Bound {
         path: PathBuf,
-        /// Its device and inode.
-        id: Option<(u64, u64)>,
+        /// Its device, inode and change time (an inode number is often
+        /// reused at once for the next file).
+        id: Option<(u64, u64, i64, i64)>,
     }
 
-    fn id(path: &Path) -> Option<(u64, u64)> {
+    fn id(path: &Path) -> Option<(u64, u64, i64, i64)> {
         std::fs::symlink_metadata(path)
             .ok()
-            .map(|m| (m.dev(), m.ino()))
+            .map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
     }
 
     impl Listener {
@@ -175,6 +176,7 @@ mod unix {
             let ours = Listener::bind(&path).unwrap().unwrap().close();
             // Another server's, bound since.
             std::fs::remove_file(&path).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
             let theirs = Listener::bind(&path).unwrap().unwrap();
             ours.cleanup();
             assert!(path.exists(), "the other server's socket was removed");
