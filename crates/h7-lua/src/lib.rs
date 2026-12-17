@@ -104,6 +104,8 @@ pub struct Setup {
     pub chat_changed: Option<ChatChanged>,
     /// Gives scripts that declare the `model` permission `h7.complete`.
     pub model: Option<ModelAccess>,
+    /// Gives scripts that declare the `presence` permission `h7.presence`.
+    pub presence: Option<PresenceAccess>,
 }
 
 /// What lets plugins ask a model (`h7.complete`): whether the user let a
@@ -119,8 +121,22 @@ pub struct ModelAccess {
 /// Starts model call `id` for a script, in the session it runs in.
 pub type StartCompletion = Arc<dyn Fn(u64, Completion, Option<&Session>) + Send + Sync>;
 
+/// What lets plugins show the user's activity on Discord (`h7.presence`):
+/// whether the user let a plugin, letting it, showing an activity (`None`
+/// clears it), and the connection's state.
+#[derive(Clone)]
+pub struct PresenceAccess {
+    pub allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&str) + Send + Sync>,
+    pub set: Arc<dyn Fn(Option<Activity>) + Send + Sync>,
+    /// A word (`connected`, `waiting`, `no_client_id`, ...) and a line.
+    pub status: Arc<dyn Fn() -> (String, String) + Send + Sync>,
+}
+
+pub use h7_discord::{Activity, Button};
+
 /// What a plugin may declare it needs, in a `--! permissions: model` line.
-pub const PERMISSIONS: [&str; 1] = ["model"];
+pub const PERMISSIONS: [&str; 2] = ["model", "presence"];
 
 /// Every session the server has.
 pub type SessionList = Arc<dyn Fn() -> Vec<SessionInfo> + Send + Sync>;
@@ -185,6 +201,13 @@ struct Registry {
     asking: BTreeMap<String, Vec<(Completion, Pick)>>,
     /// Plugins the user did not let use the model, until the next load.
     denied: BTreeSet<String>,
+    /// Plugins the user is being asked about for `presence`, and the
+    /// latest activity they asked for (`None`: a clear).
+    presence_asking: BTreeMap<String, Option<Activity>>,
+    /// Plugins the user did not let show an activity, until the next load.
+    presence_denied: BTreeSet<String>,
+    /// A plugin showed an activity: a reload without one clears it.
+    presence_used: bool,
 }
 
 /// The plugin a script file belongs to: `autotitle/init.luau` and
@@ -194,7 +217,7 @@ fn plugin_of(file: &str) -> &str {
 }
 
 /// The permissions a script declares: `--! permissions: model, run`.
-fn declared(code: &str) -> BTreeSet<String> {
+pub fn declared(code: &str) -> BTreeSet<String> {
     (code.lines())
         .filter_map(|l| l.trim().strip_prefix("--!"))
         .filter_map(|l| l.trim().strip_prefix("permissions:"))
@@ -399,11 +422,12 @@ impl Scripts {
     }
 
     fn reload(&mut self) {
-        let (mut output, views) = {
+        let (mut output, views, presence_used) = {
             let mut old = self.registry.borrow_mut();
             (
                 std::mem::take(&mut old.output),
                 std::mem::take(&mut old.views),
+                old.presence_used,
             )
         };
         // Open screens and popups belonged to the old scripts: they close.
@@ -489,6 +513,16 @@ impl Scripts {
                 if self.registry.borrow_mut().failed.insert(name.clone()) {
                     self.error(&format!("{name}.luau"), &e);
                 }
+            }
+        }
+        // What a removed or turned-off plugin showed on Discord goes with it.
+        let mut r = self.registry.borrow_mut();
+        r.presence_used = presence_used;
+        let kept = r.declared.values().any(|d| d.contains("presence"));
+        if presence_used && !kept {
+            r.presence_used = false;
+            if let Some(presence) = &self.setup.presence {
+                (presence.set)(None);
             }
         }
     }

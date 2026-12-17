@@ -39,7 +39,7 @@ KEYS = {"name", "version", "description", "author", "requires", "min_h7"}
 OPTIONAL = {"permissions"}
 # What a plugin may ask the user for; H7 reads them from init.luau's
 # `--! permissions: model` line, so the two must agree.
-PERMISSIONS = {"model"}
+PERMISSIONS = {"model", "presence"}
 HEADER = re.compile(r"^\s*--!\s*permissions:(.*)$", re.MULTILINE)
 
 

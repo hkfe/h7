@@ -1,0 +1,170 @@
+//! `h7.presence`: only for a plugin that declares the permission, and
+//! only once the user lets it.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use h7_lua::{Activity, Level, PresenceAccess, Scripts, Setup, UiPiece};
+
+/// A stand-in for the server's presence: who is let, and what was shown.
+#[derive(Default)]
+struct FakePresence {
+    allowed: Mutex<Vec<String>>,
+    shown: Mutex<Vec<Option<Activity>>>,
+}
+
+impl FakePresence {
+    fn access(self: &Arc<Self>) -> PresenceAccess {
+        let (a, b, c) = (self.clone(), self.clone(), self.clone());
+        PresenceAccess {
+            allowed: Arc::new(move |p: &str| a.allowed.lock().unwrap().iter().any(|x| x == p)),
+            allow: Arc::new(move |p: &str| b.allowed.lock().unwrap().push(p.into())),
+            set: Arc::new(move |activity| c.shown.lock().unwrap().push(activity)),
+            status: Arc::new(|| ("waiting".into(), "Discord is not running".into())),
+        }
+    }
+
+    fn shown(&self) -> Vec<Option<Activity>> {
+        self.shown.lock().unwrap().clone()
+    }
+}
+
+const SHOWER: &str = r#"--! permissions: presence
+h7.command("show", "Show", function(args, ctx)
+  if args == "" then
+    h7.presence.clear()
+  else
+    h7.presence.set({ details = args, state = "Working", start = 1700000000,
+      large_image = "h7", buttons = { { label = "Site", url = "https://h7.dev" } } })
+  end
+end)
+h7.command("where", "Status", function(args, ctx)
+  local s = h7.presence.status()
+  ctx.notify(s.state .. ": " .. s.text)
+end)"#;
+
+fn load(dir: &Path, presence: &Arc<FakePresence>) -> Scripts {
+    Scripts::load_with(Setup {
+        dirs: vec![dir.to_path_buf()],
+        presence: Some(presence.access()),
+        ..Setup::default()
+    })
+}
+
+fn pieces(scripts: &mut Scripts) -> Vec<UiPiece> {
+    scripts.take_output().into_iter().map(|u| u.piece).collect()
+}
+
+fn activity(details: &str) -> Activity {
+    Activity {
+        details: Some(details.into()),
+        state: Some("Working".into()),
+        start: Some(1_700_000_000),
+        large_image: Some("h7".into()),
+        buttons: vec![h7_lua::Button {
+            label: "Site".into(),
+            url: "https://h7.dev".into(),
+        }],
+        ..Activity::default()
+    }
+}
+
+#[test]
+fn h7_presence_needs_the_declared_permission() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("sneaky.luau"),
+        SHOWER.replace("--! permissions: presence\n", ""),
+    )
+    .unwrap();
+    let presence = Arc::new(FakePresence::default());
+    let mut scripts = load(dir.path(), &presence);
+    assert!(scripts.run_command("show", "hi there", None));
+    let shown = pieces(&mut scripts);
+    let UiPiece::Notice { text, level } = &shown[0] else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(*level, Level::Error);
+    assert!(
+        text.contains(
+            "h7.presence is only for plugins that ask for it: add `--! permissions: presence` to sneaky.luau"
+        ),
+        "{text}"
+    );
+    assert!(presence.shown().is_empty());
+}
+
+#[test]
+fn the_user_is_asked_once_and_the_latest_activity_waits_for_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("discord.luau"), SHOWER).unwrap();
+    let presence = Arc::new(FakePresence::default());
+    let mut scripts = load(dir.path(), &presence);
+    assert!(scripts.run_command("show", "first", None));
+    assert!(scripts.run_command("show", "second", None));
+    let output = scripts.take_output();
+    assert_eq!(output.len(), 1, "{output:?}");
+    let UiPiece::Pick { title, options } = &output[0].piece else {
+        panic!("{output:?}");
+    };
+    assert_eq!(
+        title,
+        "Let the discord plugin show what you do in H7 on your Discord profile?"
+    );
+    assert_eq!(options[0].label, "Allow");
+    assert!(presence.shown().is_empty());
+
+    assert!(scripts.reply(&output[0].ui_id, Some(0)));
+    assert_eq!(*presence.allowed.lock().unwrap(), ["discord"]);
+    assert_eq!(presence.shown(), [Some(activity("second"))]);
+    assert_eq!(pieces(&mut scripts), []);
+
+    // Allowed now: no question.
+    assert!(scripts.run_command("show", "third", None));
+    assert!(scripts.run_command("show", "", None));
+    assert_eq!(pieces(&mut scripts), []);
+    assert_eq!(
+        presence.shown(),
+        [Some(activity("second")), Some(activity("third")), None]
+    );
+    assert!(scripts.run_command("where", "", None));
+    assert_eq!(
+        pieces(&mut scripts),
+        [UiPiece::Notice {
+            text: "waiting: Discord is not running".into(),
+            level: Level::Info
+        }]
+    );
+}
+
+#[test]
+fn a_plugin_the_user_did_not_allow_shows_nothing_and_is_not_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("discord.luau"), SHOWER).unwrap();
+    let presence = Arc::new(FakePresence::default());
+    let mut scripts = load(dir.path(), &presence);
+    assert!(scripts.run_command("show", "first", None));
+    let output = scripts.take_output();
+    assert!(scripts.reply(&output[0].ui_id, Some(1)));
+    assert!(scripts.run_command("show", "second", None));
+    assert_eq!(pieces(&mut scripts), []);
+    assert!(presence.shown().is_empty());
+    assert!(presence.allowed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn removing_the_plugin_clears_what_it_showed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("discord.luau"), SHOWER).unwrap();
+    let presence = Arc::new(FakePresence::default());
+    presence.allowed.lock().unwrap().push("discord".into());
+    let mut scripts = load(dir.path(), &presence);
+    assert!(scripts.run_command("show", "first", None));
+    assert_eq!(presence.shown(), [Some(activity("first"))]);
+    fs::remove_file(dir.path().join("discord.luau")).unwrap();
+    assert!(scripts.reload_if_changed());
+    assert_eq!(presence.shown(), [Some(activity("first")), None]);
+}

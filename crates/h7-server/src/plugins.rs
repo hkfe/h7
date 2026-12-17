@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use h7_core::{Completion, Core, Session};
+use h7_discord::Presence;
 use h7_lua::{ModelAccess, ScriptCommand, Scripts, Setup, Size, Ui, UiPiece, next_ui_id};
 use h7_protocol::{Event, Level};
 
@@ -143,13 +144,14 @@ pub struct Plugins {
 }
 
 impl Plugins {
-    pub fn start(hub: Weak<Hub>, core: Arc<Core>) -> Plugins {
+    pub fn start(hub: Weak<Hub>, core: Arc<Core>, presence: Arc<Presence>) -> Plugins {
         let (jobs, queue) = mpsc::channel();
         let later = jobs.clone();
         thread::spawn(move || {
             let mut host = Host {
                 hub,
                 core,
+                presence,
                 jobs: later,
                 runtimes: HashMap::new(),
                 picks: HashMap::new(),
@@ -260,6 +262,7 @@ impl Plugins {
 struct Host {
     hub: Weak<Hub>,
     core: Arc<Core>,
+    presence: Arc<Presence>,
     /// For answers that come back later (model calls).
     jobs: Sender<Job>,
     runtimes: HashMap<PathBuf, Scripts>,
@@ -375,6 +378,7 @@ impl Host {
         let core = &self.core;
         let hub = self.hub.clone();
         let model = model_access(core, &hub, &self.jobs, cwd);
+        let presence = crate::presence::access(core, &self.presence);
         self.runtimes.entry(cwd.to_path_buf()).or_insert_with(|| {
             let disabled = core
                 .setting("plugins.disabled")
@@ -402,6 +406,7 @@ impl Host {
                     }
                 })),
                 model: Some(model),
+                presence: Some(presence),
             })
         })
     }

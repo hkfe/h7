@@ -29,6 +29,8 @@ pub const IDLE_TIMEOUT_ENV: &str = "H7_IDLE_TIMEOUT_MS";
 pub struct Hub {
     pub core: Arc<Core>,
     pub plugins: Plugins,
+    /// The Discord activity plugins with the `presence` permission show.
+    pub presence: Arc<h7_discord::Presence>,
     state: Mutex<State>,
     /// Held while opening a stored chat, so two clients get one session.
     opening: Mutex<()>,
@@ -78,8 +80,10 @@ impl Hub {
         Arc::new_cyclic(|hub| {
             let sweeper = hub.clone();
             thread::spawn(move || sweep(sweeper, idle_timeout()));
+            let presence = crate::presence::start(&core);
             Hub {
-                plugins: Plugins::start(hub.clone(), Arc::clone(&core)),
+                plugins: Plugins::start(hub.clone(), Arc::clone(&core), Arc::clone(&presence)),
+                presence,
                 core,
                 state: Mutex::default(),
                 opening: Mutex::default(),
@@ -422,6 +426,8 @@ impl Hub {
     pub fn shutdown(&self) {
         let sessions = std::mem::take(&mut self.state().sessions);
         drop(sessions);
+        // What shows on Discord goes with H7.
+        self.presence.stop(Duration::from_secs(2));
     }
 
     /// Drops the sessions idle for `timeout`; their `claude` processes stop

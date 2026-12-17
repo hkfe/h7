@@ -11,8 +11,8 @@ use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Slot, Transition, UiPiece
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
 use crate::{
-    BUILTIN, ModelAccess, Pick, Registry, ScriptCommand, Setup, Size, View, plugin_of, require,
-    to_lua, ui,
+    Activity, BUILTIN, Button, ModelAccess, Pick, PresenceAccess, Registry, ScriptCommand, Setup,
+    Size, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -144,6 +144,10 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
         lua.create_function(move |lua, (spec, function): (Table, Function)| {
             complete(lua, &r, model.as_ref(), spec, function)
         })?,
+    )?;
+    h7.set(
+        "presence",
+        presence_table(lua, registry, setup.presence.clone())?,
     )?;
     let r = Rc::clone(registry);
     h7.set(
@@ -601,4 +605,186 @@ fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, w
     let session = waiting.session.clone();
     registry.completions.insert(id, waiting);
     (model.start)(id, completion, session.as_ref());
+}
+
+/// `h7.presence`, for a plugin that declares `--! permissions: presence`:
+/// `set{details, state, start, large_image, large_text, small_image,
+/// small_text, buttons}` shows an activity on the user's Discord profile,
+/// `clear()` takes it away, and `status()` is `{state, text}`. The first
+/// time, the user is asked whether the plugin may (H7's default plugins
+/// may); until then the latest activity waits.
+fn presence_table(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    access: Option<PresenceAccess>,
+) -> Result<Table> {
+    let presence = lua.create_table()?;
+    let (r, a) = (Rc::clone(registry), access.clone());
+    presence.set(
+        "set",
+        lua.create_function(move |lua, spec: Table| {
+            let activity = activity(&spec)?;
+            presence_request(lua, &r, a.as_ref(), "set", Some(activity))
+        })?,
+    )?;
+    let (r, a) = (Rc::clone(registry), access.clone());
+    presence.set(
+        "clear",
+        lua.create_function(move |lua, ()| presence_request(lua, &r, a.as_ref(), "clear", None))?,
+    )?;
+    let r = Rc::clone(registry);
+    presence.set(
+        "status",
+        lua.create_function(move |lua, ()| {
+            let (access, _) = presence_access(&r, access.as_ref(), "status")?;
+            let (state, text) = (access.status)();
+            let table = lua.create_table()?;
+            table.set("state", state)?;
+            table.set("text", text)?;
+            Ok(table)
+        })?,
+    )?;
+    Ok(presence)
+}
+
+/// An activity from a plugin's table; `start` is Unix time in seconds.
+fn activity(spec: &Table) -> Result<Activity> {
+    let text = |key: &str| spec.get::<Option<String>>(key);
+    let start = spec
+        .get::<Option<f64>>("start")?
+        .filter(|s| s.is_finite() && *s >= 0.0)
+        .map(|s| s as u64);
+    let mut buttons = Vec::new();
+    if let Some(list) = spec.get::<Option<Table>>("buttons")? {
+        for button in list.sequence_values::<Table>() {
+            let button = button?;
+            buttons.push(Button {
+                label: button.get("label")?,
+                url: button.get("url")?,
+            });
+        }
+    }
+    Ok(Activity {
+        details: text("details")?,
+        state: text("state")?,
+        start,
+        large_image: text("large_image")?,
+        large_text: text("large_text")?,
+        small_image: text("small_image")?,
+        small_text: text("small_text")?,
+        buttons,
+    })
+}
+
+/// The access, for a script that declared the permission.
+fn presence_access<'a>(
+    registry: &Rc<RefCell<Registry>>,
+    access: Option<&'a PresenceAccess>,
+    what: &str,
+) -> Result<(&'a PresenceAccess, String)> {
+    let script = {
+        let r = registry.borrow();
+        if r.running.is_empty() {
+            r.loading.clone()
+        } else {
+            r.running.clone()
+        }
+    };
+    let plugin = plugin_of(&script).to_string();
+    let declares =
+        (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("presence"));
+    if !declares {
+        return Err(mlua::Error::runtime(format!(
+            "h7.presence is only for plugins that ask for it: add `--! permissions: presence` to {script}"
+        )));
+    }
+    let Some(access) = access else {
+        return Err(mlua::Error::runtime(format!(
+            "h7.presence.{what}: no presence here"
+        )));
+    };
+    Ok((access, plugin))
+}
+
+/// Shows (or with `None` clears) an activity once the user lets the
+/// plugin; asks the first time.
+fn presence_request(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    access: Option<&PresenceAccess>,
+    what: &str,
+    wanted: Option<Activity>,
+) -> Result<()> {
+    let (access, plugin) = presence_access(registry, access, what)?;
+    let mut r = registry.borrow_mut();
+    if (access.allowed)(&plugin) {
+        show_presence(&mut r, access, wanted);
+        return Ok(());
+    }
+    if r.presence_denied.contains(&plugin) {
+        return Ok(());
+    }
+    if let Some(latest) = r.presence_asking.get_mut(&plugin) {
+        *latest = wanted;
+        return Ok(());
+    }
+    if wanted.is_none() {
+        // Nothing shows yet: nothing to ask about.
+        return Ok(());
+    }
+    // Ask the user, once; the latest activity waits for the answer.
+    let title = format!("Let the {plugin} plugin show what you do in H7 on your Discord profile?");
+    let options = vec![
+        PickOption {
+            label: "Allow".into(),
+            description: Some(
+                "it may set your Discord activity from now on (saved in config.toml)".into(),
+            ),
+            current: None,
+        },
+        PickOption {
+            label: "Don't allow".into(),
+            description: Some("until H7 restarts".into()),
+            current: None,
+        },
+    ];
+    r.presence_asking.insert(plugin.clone(), wanted);
+    let ui_id = r.show(UiPiece::Pick { title, options });
+    let session = r.session.clone();
+    let script = if r.running.is_empty() {
+        r.loading.clone()
+    } else {
+        r.running.clone()
+    };
+    let reg = Rc::clone(registry);
+    let access = access.clone();
+    let answered = lua.create_function(move |_, (index, _ctx): (Option<u64>, Table)| {
+        let mut r = reg.borrow_mut();
+        let latest = r.presence_asking.remove(&plugin).flatten();
+        if index == Some(1) {
+            (access.allow)(&plugin);
+            if latest.is_some() {
+                show_presence(&mut r, &access, latest);
+            }
+        } else {
+            r.presence_denied.insert(plugin.clone());
+        }
+        Ok(())
+    })?;
+    r.picks.insert(
+        ui_id,
+        Pick {
+            script,
+            function: answered,
+            session,
+        },
+    );
+    Ok(())
+}
+
+fn show_presence(registry: &mut Registry, access: &PresenceAccess, wanted: Option<Activity>) {
+    if wanted.is_some() {
+        registry.presence_used = true;
+    }
+    (access.set)(wanted);
 }

@@ -347,7 +347,15 @@ fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args:
     let hub = Arc::clone(hub);
     let conn = conn.clone();
     std::thread::spawn(move || {
-        let out = pkg::run(hub.core.h7_home(), &args);
+        let mut out = pkg::run(hub.core.h7_home(), &args);
+        // A plugin that shows a Discord activity: how the connection is.
+        if let [info, name] = args.split_whitespace().collect::<Vec<_>>()[..]
+            && info == "info"
+            && let Some(line) =
+                crate::presence::info_line(hub.core.h7_home(), name, || hub.presence.describe())
+        {
+            out.lines.push(line);
+        }
         let marked = out.lines.iter().any(|l| l.starts_with("error"));
         let ui = out
             .lines
