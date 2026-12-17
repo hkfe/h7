@@ -19,7 +19,7 @@ pub use message::{
     Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope, ServerMessage, SessionResult,
     SessionsListResult, UiItem, UiKeyResult, UiLoadResult,
 };
-pub use shapes::{Agent, AgentState, Chat, Command, SessionInfo, Source, Todo};
+pub use shapes::{Agent, AgentState, Background, Chat, Command, SessionInfo, Source, Todo};
 pub use ui::{
     Action, Anim, AnimKind, KeyBinding, PickOption, ScreenView, Slot, Span, Style, Transition,
     TransitionKind, UiPiece,

@@ -60,6 +60,33 @@ pub struct SessionInfo {
     #[serde(default)]
     pub waiting: bool,
     pub attached_clients: u32,
+    /// Set for a session a plugin started in the background
+    /// (`h7.agents.start`): the agents dashboard lists it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
+}
+
+/// What a background session is and does now.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Background {
+    /// The plugin that started it.
+    pub by: String,
+    /// What it is, for the dashboard: `dispatch #42 crash on resize`.
+    pub name: String,
+    /// Unix time in milliseconds.
+    pub started_at: u64,
+    /// What it does now or last did: `Bash cargo test`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// Its tool calls so far.
+    #[serde(default)]
+    pub tools: u32,
+    /// Its `claude` process ended (the session goes on with the next
+    /// message).
+    #[serde(default)]
+    pub ended: bool,
 }
 
 /// A `/` command.

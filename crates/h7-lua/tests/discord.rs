@@ -73,6 +73,7 @@ impl World {
             busy: false,
             waiting: false,
             attached_clients: 1,
+            background: None,
         };
         World {
             _temp: temp,

@@ -738,6 +738,26 @@ fn shapes_and_results() {
                "mode":"default","effort":"high","busy":false,"waiting":false,
                "attached_clients":1}}),
     );
+    // A background session a plugin started.
+    check(
+        Event::SessionUpdated {
+            session: SessionInfo {
+                background: Some(h7_protocol::Background {
+                    by: "dispatch".into(),
+                    name: "dispatch #7".into(),
+                    started_at: 5,
+                    action: Some("Bash cargo test".into()),
+                    tools: 2,
+                    ended: false,
+                }),
+                ..session.clone()
+            },
+        },
+        json!({"kind":"session_updated","session":{"session_id":"s1","rev":0,"title":"",
+               "pinned":false,"cwd":"/w","mode":"default","busy":false,"waiting":false,
+               "attached_clients":1,"background":{"by":"dispatch","name":"dispatch #7",
+               "started_at":5,"action":"Bash cargo test","tools":2,"ended":false}}}),
+    );
     check(
         SessionsListResult {
             sessions: vec![session],

@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use h7_core::{Completion, Core, Session};
 use h7_discord::Presence;
 use h7_lua::{
-    ModelAccess, Run, RunAccess, RunOutput, ScriptCommand, Scripts, Setup, Size, Ui, UiPiece,
-    next_ui_id,
+    AgentStart, AgentsAccess, ModelAccess, Run, RunAccess, RunOutput, ScriptCommand, Scripts,
+    Setup, Size, Ui, UiPiece, next_ui_id,
 };
 use h7_protocol::{Event, Level};
 
@@ -137,6 +137,76 @@ fn run_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path)
         allow: Arc::new(allow),
         start: Arc::new(start),
     }
+}
+
+/// How plugins in `cwd` start background sessions (`h7.agents.start`):
+/// once the user let the plugin (`agents` under `[plugins.allowed]`; H7's
+/// defaults may). The session opens in its folder, its first message goes
+/// out, and the hub lists it as a background session.
+fn agents_access(core: &Arc<Core>, hub: &Weak<Hub>, cwd: &Path) -> AgentsAccess {
+    let allowed = {
+        let core = Arc::clone(core);
+        move |plugin: &str| {
+            crate::seed::DEFAULTS.iter().any(|d| d.name == plugin)
+                || core.plugin_allowed(plugin, "agents")
+        }
+    };
+    let allow = {
+        let core = Arc::clone(core);
+        move |plugin: &str| {
+            if let Err(e) = core.allow_plugin(plugin, "agents") {
+                log::write(format!(
+                    "could not record that {plugin} may start sessions: {e}"
+                ));
+            }
+        }
+    };
+    let start = {
+        let (hub, cwd) = (hub.clone(), cwd.to_path_buf());
+        move |plugin: &str, start: AgentStart, session: Option<&Session>| {
+            let hub = hub.upgrade().ok_or("H7 is stopping")?;
+            let base = session
+                .map(|s| s.status().cwd)
+                .unwrap_or_else(|| cwd.clone());
+            let folder = base.join(&start.cwd);
+            if !folder.is_dir() {
+                return Err(format!("no folder {}", folder.display()));
+            }
+            let session = (hub.core)
+                .open(h7_core::Open::New(folder))
+                .map_err(|e| e.to_string())?;
+            if let Some(model) = &start.model {
+                session.set_model(model).map_err(|e| e.to_string())?;
+            }
+            if let Some(mode) = &start.mode {
+                session.set_mode(mode).map_err(|e| e.to_string())?;
+            }
+            let background = h7_protocol::Background {
+                by: plugin.to_string(),
+                name: start.name.clone(),
+                started_at: now_ms(),
+                ..Default::default()
+            };
+            let id = hub.add_background(session.clone(), background);
+            log::write(format!(
+                "session {id}: started in the background by {plugin}"
+            ));
+            session.send(&start.prompt).map_err(|e| e.to_string())?;
+            Ok(id)
+        }
+    };
+    AgentsAccess {
+        allowed: Arc::new(allowed),
+        allow: Arc::new(allow),
+        start: Arc::new(start),
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
 }
 
 /// What a script showed, and the session it is about.
@@ -463,6 +533,7 @@ impl Host {
         let hub = self.hub.clone();
         let model = model_access(core, &hub, &self.jobs, cwd);
         let run = run_access(core, &hub, &self.jobs, cwd);
+        let agents = agents_access(core, &hub, cwd);
         let presence = crate::presence::access(core, &self.presence);
         self.runtimes.entry(cwd.to_path_buf()).or_insert_with(|| {
             let disabled = core
@@ -493,6 +564,7 @@ impl Host {
                 model: Some(model),
                 presence: Some(presence),
                 run: Some(run),
+                agents: Some(agents),
             })
         })
     }

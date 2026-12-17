@@ -97,6 +97,16 @@ export type SessionInfo = {
   busy: boolean,
   waiting: boolean,
   attached_clients: number,
+  background?: Background,
+};
+
+export type Background = {
+  by: string,
+  name: string,
+  started_at: number,
+  action?: string,
+  tools: number,
+  ended: boolean,
 };
 
 export type Command = {

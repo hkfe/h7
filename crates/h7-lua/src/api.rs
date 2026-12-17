@@ -11,8 +11,9 @@ use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Slot, Transition, UiPiece
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
 use crate::{
-    Activity, BUILTIN, Button, ModelAccess, Pick, PresenceAccess, Registry, Run, RunAccess,
-    ScriptCommand, Setup, Size, View, plugin_of, require, to_lua, ui,
+    AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, Button, ModelAccess, Pick,
+    PresenceAccess, Registry, Run, RunAccess, ScriptCommand, Setup, Size, View, plugin_of, require,
+    to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -149,6 +150,7 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
         "presence",
         presence_table(lua, registry, setup.presence.clone())?,
     )?;
+    h7.set("agents", agents_table(lua, registry, setup.agents.clone())?)?;
     let r = Rc::clone(registry);
     let runner = setup.run.clone();
     h7.set(
@@ -968,4 +970,196 @@ fn refuse_run(lua: &Lua, registry: &Rc<RefCell<Registry>>, waiting: Pick, cmd: &
         None,
     )?;
     waiting.function.call((answer, ctx))
+}
+
+/// `h7.agents`, for a plugin that declares `--! permissions: agents`:
+/// `start({cwd, prompt, name, model, mode}, fn(result, ctx))` starts a
+/// Claude session in the background in `cwd` with `prompt` as its first
+/// message; the agents dashboard lists it under `name`. `result` is
+/// `{session_id}` or `{error}`. The first time, the user is asked whether
+/// the plugin may.
+fn agents_table(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    access: Option<AgentsAccess>,
+) -> Result<Table> {
+    let agents = lua.create_table()?;
+    let r = Rc::clone(registry);
+    agents.set(
+        "start",
+        lua.create_function(move |lua, (spec, function): (Table, Function)| {
+            start_agent(lua, &r, access.as_ref(), spec, function)
+        })?,
+    )?;
+    Ok(agents)
+}
+
+fn start_agent(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    access: Option<&AgentsAccess>,
+    spec: Table,
+    function: Function,
+) -> Result<()> {
+    let (script, session) = {
+        let r = registry.borrow();
+        let script = if r.running.is_empty() {
+            &r.loading
+        } else {
+            &r.running
+        };
+        (script.clone(), r.session.clone())
+    };
+    let plugin = plugin_of(&script).to_string();
+    let declares = (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("agents"));
+    if !declares {
+        return Err(mlua::Error::runtime(format!(
+            "h7.agents is only for plugins that ask for it: add `--! permissions: agents` to {script}"
+        )));
+    }
+    let prompt: String = spec.get::<Option<String>>("prompt")?.unwrap_or_default();
+    if prompt.trim().is_empty() {
+        return Err(mlua::Error::runtime("h7.agents.start: prompt is empty"));
+    }
+    let mode: Option<String> = spec.get("mode")?;
+    if let Some(mode) = &mode
+        && !AGENT_MODES.contains(&mode.as_str())
+    {
+        return Err(mlua::Error::runtime(format!(
+            "h7.agents.start: mode is one of {}, not {mode}",
+            AGENT_MODES.join(", ")
+        )));
+    }
+    let start = AgentStart {
+        cwd: spec
+            .get::<Option<String>>("cwd")?
+            .map(Into::into)
+            .unwrap_or_default(),
+        prompt,
+        name: spec
+            .get::<Option<String>>("name")?
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| plugin.clone()),
+        model: spec.get("model")?,
+        mode,
+    };
+    let Some(access) = access.cloned() else {
+        return Err(mlua::Error::runtime("h7.agents: no sessions here"));
+    };
+    let waiting = Pick {
+        script,
+        function,
+        session,
+    };
+    let mut r = registry.borrow_mut();
+    if (access.allowed)(&plugin) {
+        drop(r);
+        return started(lua, registry, &access, &plugin, start, waiting);
+    }
+    if r.agents_denied.contains(&plugin) {
+        drop(r);
+        return answer(
+            lua,
+            registry,
+            waiting,
+            Err("not allowed to start sessions".into()),
+        );
+    }
+    if let Some(queue) = r.agents_asking.get_mut(&plugin) {
+        queue.push((start, waiting));
+        return Ok(());
+    }
+    let title = format!(
+        "Let the {plugin} plugin start Claude sessions in the background with your Claude account?"
+    );
+    let options = vec![
+        PickOption {
+            label: "Allow".into(),
+            description: Some(
+                "it may start them from now on; they show in the agents dashboard (saved in config.toml)"
+                    .into(),
+            ),
+            current: None,
+        },
+        PickOption {
+            label: "Don't allow".into(),
+            description: Some("until H7 restarts".into()),
+            current: None,
+        },
+    ];
+    r.agents_asking
+        .insert(plugin.clone(), vec![(start, waiting.clone())]);
+    let ui_id = r.show(UiPiece::Pick { title, options });
+    let reg = Rc::clone(registry);
+    let answered = lua.create_function(move |lua, (index, _ctx): (Option<u64>, Table)| {
+        let queue = reg
+            .borrow_mut()
+            .agents_asking
+            .remove(&plugin)
+            .unwrap_or_default();
+        if index == Some(1) {
+            (access.allow)(&plugin);
+            for (start, waiting) in queue {
+                started(lua, &reg, &access, &plugin, start, waiting)?;
+            }
+            return Ok(());
+        }
+        reg.borrow_mut().agents_denied.insert(plugin.clone());
+        for (_, waiting) in queue {
+            answer(
+                lua,
+                &reg,
+                waiting,
+                Err("not allowed to start sessions".into()),
+            )?;
+        }
+        Ok(())
+    })?;
+    r.picks.insert(
+        ui_id,
+        Pick {
+            script: waiting.script,
+            function: answered,
+            session: waiting.session,
+        },
+    );
+    Ok(())
+}
+
+/// Starts a session and calls the script back with its id.
+fn started(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    access: &AgentsAccess,
+    plugin: &str,
+    start: AgentStart,
+    waiting: Pick,
+) -> Result<()> {
+    let result = (access.start)(plugin, start, waiting.session.as_ref());
+    answer(lua, registry, waiting, result)
+}
+
+/// Calls `waiting` back with `{session_id}` or `{error}`.
+fn answer(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    waiting: Pick,
+    result: std::result::Result<String, String>,
+) -> Result<()> {
+    let table = lua.create_table()?;
+    match result {
+        Ok(id) => table.set("session_id", id)?,
+        Err(why) => table.set("error", why)?,
+    }
+    let ctx = context(
+        lua,
+        registry,
+        &waiting.script,
+        waiting.session.as_ref(),
+        None,
+    )?;
+    let outer = std::mem::replace(&mut registry.borrow_mut().running, waiting.script.clone());
+    let called = waiting.function.call::<()>((table, ctx));
+    registry.borrow_mut().running = outer;
+    called
 }

@@ -357,6 +357,9 @@ h7.sessions()                  -- every session: {session_id, cwd, busy,
                                -- waiting, ...} (SessionInfo)
 h7.require(name)               -- another script's module: what its file
                                -- returns ("motion" for motion.luau)
+h7.agents.start({cwd, prompt, name, model, mode}, fn(result, ctx))
+                               -- a background session (permission
+                               -- `agents`): {session_id} or {error}
 h7.run({cmd, args, cwd, timeout, input}, fn(result, ctx))
                                -- runs a program (permission `run` and a
                                -- `--! run: gh, git` line; no shell):
@@ -595,7 +598,8 @@ so a home H7 never ran in has its defaults.
 
 ```
 Chat        {id, title, cwd, updated_at, pinned, name?}
-SessionInfo {session_id, chat_id?, cwd, model?, mode, busy, waiting, attached_clients}
+SessionInfo {session_id, chat_id?, cwd, model?, mode, busy, waiting, attached_clients, background?}
+Background  {by, name, started_at, action?, tools, ended}
 Agent       {id, n, name, kind, state, action?, started_at, ended_at?, tools, tokens, todos, result?}
 Todo        {content, status, active_form?}
 Command     {name, description, source, detail?, runs: bool}
@@ -610,6 +614,10 @@ Command     {name, description, source, detail?, runs: bool}
   `started_at`/`ended_at` are Unix milliseconds; `tools` counts its tool
   calls and `tokens` its output tokens; `result` is its result's first
   line.
+- `SessionInfo.background`: a session a plugin started with
+  `h7.agents.start`: the plugin (`by`), its `name`, when it started (Unix
+  ms), its latest tool call in a few words (`action`), its tool calls
+  (`tools`), and `ended` once its `claude` exited.
 - `Todo {content, status, active_form?}`: `status` is `pending`,
   `in_progress` or `completed`.
 - `Chat.updated_at`: Unix time in milliseconds. `cwd` is empty when

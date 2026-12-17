@@ -108,7 +108,41 @@ pub struct Setup {
     pub presence: Option<PresenceAccess>,
     /// Gives scripts that declare the `run` permission `h7.run`.
     pub run: Option<RunAccess>,
+    /// Gives scripts that declare the `agents` permission `h7.agents`.
+    pub agents: Option<AgentsAccess>,
 }
+
+/// What lets plugins start background sessions (`h7.agents.start`):
+/// whether the user let a plugin, letting it, and starting one, which
+/// gives the new session's id or why there is none.
+#[derive(Clone)]
+pub struct AgentsAccess {
+    pub allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&str) + Send + Sync>,
+    pub start: StartAgent,
+}
+
+/// Starts a background session for plugin `by`, from the session the
+/// script runs in (its folder is the base of a relative `cwd`).
+pub type StartAgent =
+    Arc<dyn Fn(&str, AgentStart, Option<&Session>) -> Result<String, String> + Send + Sync>;
+
+/// A background session a plugin asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentStart {
+    /// Its folder; empty for the script's, relative from there.
+    pub cwd: PathBuf,
+    /// The first message.
+    pub prompt: String,
+    /// What it is, for the dashboard.
+    pub name: String,
+    pub model: Option<String>,
+    /// `default`, `acceptEdits` or `plan`; never one that skips approvals.
+    pub mode: Option<String>,
+}
+
+/// The permission modes a plugin may start a session in.
+pub const AGENT_MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
 
 /// What lets plugins ask a model (`h7.complete`): whether the user let a
 /// plugin, letting it, and starting a call, whose answer comes back
@@ -162,7 +196,7 @@ pub use h7_core::run::{Output as RunOutput, Run};
 
 /// What a plugin may declare it needs, in a `--! permissions: model` line.
 /// `run` also needs the programs, in a `--! run: gh, git` line.
-pub const PERMISSIONS: [&str; 3] = ["model", "presence", "run"];
+pub const PERMISSIONS: [&str; 4] = ["model", "presence", "run", "agents"];
 
 /// Every session the server has.
 pub type SessionList = Arc<dyn Fn() -> Vec<SessionInfo> + Send + Sync>;
@@ -243,6 +277,11 @@ struct Registry {
     run_asking: BTreeMap<String, Vec<(Run, Pick)>>,
     /// Plugins the user did not let run programs, until the next load.
     run_denied: BTreeSet<String>,
+    /// Plugins the user is being asked about for `agents`, and the starts
+    /// that wait.
+    agents_asking: BTreeMap<String, Vec<(AgentStart, Pick)>>,
+    /// Plugins the user did not let start sessions, until the next load.
+    agents_denied: BTreeSet<String>,
 }
 
 /// The plugin a script file belongs to: `autotitle/init.luau` and
