@@ -115,6 +115,11 @@ pub fn run(program: &Path, run: &Run) -> Result<Output, String> {
         // and a credential window would steal the user's focus.
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
+        // No password window from git (an empty GIT_ASKPASS also stops it
+        // using core.askPass or SSH_ASKPASS) or from ssh.
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env("SSH_ASKPASS_REQUIRE", "never")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_PAGER", "cat")
         .env("PAGER", "cat")

@@ -1,8 +1,9 @@
 //! A stand-in for command-line tools in tests (`gh`, `git`): copy it as
 //! `gh.exe` (or `gh`) into a folder on the test's `PATH`.
 //!
-//! It appends `{"cmd", "args", "input", "cwd"}` to `fake-cli.log` in its
-//! working folder (`input`: what came on stdin), then answers from
+//! It appends `{"cmd", "args", "input", "cwd", "env"}` to `fake-cli.log` in
+//! its working folder (`input`: what came on stdin; `env`: the variables
+//! that say whether it may ask for a password), then answers from
 //! `fake-cli.json` there: the entry whose key is the longest prefix of
 //! `<cmd> <args...>` (`"gh issue create"`, `"git"`), as
 //! `{"stdout", "stderr", "code", "sleep_ms", "mkdir_arg", "leave_ms"}`.
@@ -18,6 +19,14 @@ use serde_json::{Value, json};
 
 /// Set in the process `leave_ms` leaves behind: how long it stays.
 const LEFT_MS: &str = "FAKE_CLI_LEFT_MS";
+
+/// Logged as `env`: `null` when unset.
+const PROMPT_VARS: [&str; 4] = [
+    "GIT_TERMINAL_PROMPT",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "SSH_ASKPASS_REQUIRE",
+];
 
 fn main() {
     if let Some(ms) = std::env::var(LEFT_MS).ok().and_then(|v| v.parse().ok()) {
@@ -40,7 +49,16 @@ fn main() {
         .append(true)
         .open("fake-cli.log")
     {
-        let line = json!({"cmd": cmd, "args": args, "input": input, "cwd": cwd});
+        // How it was told whether it may ask for a password.
+        let prompts: serde_json::Map<String, Value> = PROMPT_VARS
+            .iter()
+            .map(|name| {
+                let value = std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
+                (name.to_string(), json!(value))
+            })
+            .collect();
+        let line = json!({"cmd": cmd, "args": args, "input": input, "cwd": cwd,
+                          "env": prompts});
         let _ = writeln!(log, "{line}");
     }
     let setup: Value = std::fs::read_to_string("fake-cli.json")
