@@ -60,6 +60,9 @@ class Check:
     ahead: int
     dirty: list[str]
     installed: Optional[str]
+    #: The commits ahead were all on a remote branch before the fetch: the
+    #: upstream was rewritten (force-pushed), and none of them is the user's.
+    rewritten: bool = False
 
     @property
     def up_to_date(self) -> bool:
@@ -72,6 +75,13 @@ class Check:
             return (
                 f"the clone at {clone} has uncommitted changes ({listed}). Commit or discard them "
                 "yourself, then run `h7 update` again; it never resets or stashes."
+            )
+        if self.ahead and self.rewritten:
+            return (
+                f"{self.upstream_name} was rewritten (force-pushed): the clone at {clone} has "
+                f"{self.ahead} commit(s) from its old history, none of them yours. To follow the "
+                f"new history, run `git -C {clone} reset --keep {self.upstream_name}`, "
+                "then `h7 update` again; it never resets by itself."
             )
         if self.ahead:
             return (
@@ -139,6 +149,10 @@ class Source:
                 f"{branch} in {self.clone} tracks no remote branch, so there is nothing to update from. "
                 f"Set one with `git -C {self.clone} branch --set-upstream-to=origin/{branch}`."
             )
+        # Before the fetch: commits of HEAD that no remote branch had. None
+        # means every commit came from a remote, so any the fetch leaves
+        # "ahead" were dropped upstream, not made here.
+        local = int(self.git("rev-list", "--count", "HEAD", "--not", "--remotes") or 0)
         self.git("fetch", "--quiet")
         head = self.head()
         upstream = self.git("rev-parse", "@{u}")
@@ -146,7 +160,8 @@ class Source:
         ahead = int(self.git("rev-list", "--count", "@{u}..HEAD") or 0)
         status = self.git("status", "--porcelain", "--untracked-files=no", strip=False)
         dirty = [line[3:] for line in status.splitlines() if line.strip()]
-        return Check(branch, upstream_name, head, upstream, behind, ahead, dirty, installed)
+        rewritten = ahead > 0 and local == 0
+        return Check(branch, upstream_name, head, upstream, behind, ahead, dirty, installed, rewritten)
 
     def take(self, check: Check) -> None:
         """Fast-forwards to the upstream; refuses anything else."""

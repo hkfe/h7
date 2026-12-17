@@ -166,6 +166,14 @@ def update(argv: list[str], system: System, say: Say) -> int:
         raise Failure(f"{home.state_file} names no clone; run python install.py from your h7 clone again")
     source = Source(Path(state.clone), system)
     say(f"checking {source.clone} for updates")
+    source.ensure()
+    on = source.branch()
+    if state.branch and on and on != state.branch:
+        raise Failure(
+            f"the clone at {source.clone} is on {on}, and H7 was installed from {state.branch}. "
+            f"Check out {state.branch} to update it, or run python install.py from the clone "
+            f"to follow {on} instead."
+        )
     check = source.check(state.commit)
     if check.up_to_date:
         say(f"H7 is up to date: {state.version} ({short(state.commit)}) on {check.upstream_name}")
