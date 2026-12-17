@@ -294,6 +294,17 @@ async fn agent_mode_under(mode: &str) -> String {
         .unwrap_or_else(|| panic!("{said:?}"))
         .to_string();
     let started = json!(started);
+    // Read once its `claude` has started and said which mode it runs in.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let all = sessions(&mut client).await;
+        let session = all.iter().find(|s| s["session_id"] == started).unwrap();
+        if session["chat_id"].is_string() && session["busy"] == false {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{session}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     self::mode(&mut client, &started).await
 }
 

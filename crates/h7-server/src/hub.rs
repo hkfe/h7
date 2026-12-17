@@ -859,6 +859,25 @@ impl Hub {
         self.news.wake();
     }
 
+    /// Publishes now what a request or plugin code just changed in any
+    /// session (a mode, a model), so a reply is never ahead of the thread
+    /// list: a client that asks `sessions.list` after the reply, or a
+    /// plugin calling `h7.sessions()`, sees the change. The session's own
+    /// events would publish it a moment later.
+    pub fn settle(&self) {
+        let known: Vec<(String, Session, u64)> = {
+            let state = self.state();
+            (state.sessions.iter())
+                .map(|(id, live)| (id.clone(), live.session.clone(), live.snapshot.version))
+                .collect()
+        };
+        for (id, session, version) in known {
+            if session.snapshot().version > version {
+                self.refresh(&id);
+            }
+        }
+    }
+
     fn read_status(&self, session_id: &str) {
         let Some(session) = self.session(session_id) else {
             return;
