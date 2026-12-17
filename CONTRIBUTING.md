@@ -147,6 +147,10 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
   and `master`.
 - Merge with a rebase (`gh pr merge --rebase`), not a merge commit or a
   squash.
+- Releases, the branches and the version: see [RELEASING.md](RELEASING.md).
+  Security reports: see [SECURITY.md](SECURITY.md).
+- No `Co-Authored-By` lines and no AI attribution in commits or pull
+  requests ([AGENTS.md](AGENTS.md)).
 
 ## Writing a plugin
 

@@ -1,0 +1,19 @@
+# AGENTS.md
+
+Rules for coding agents working in this repository.
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) first: the layout, how to build
+  and test, and how pull requests work. [RELEASING.md](RELEASING.md) has
+  the branches and releases.
+- Tests never run the real `claude`; they use `fake-claude`. They never
+  touch `~/.h7` or a running server: each uses its own temporary `H7_HOME`.
+- Never kill processes by name. Stop only processes you started, by pid,
+  or with `h7 stop` against the home you started.
+- Keep Windows, Linux and macOS at parity.
+- Small pull requests, one change each. The title becomes the changelog
+  line. Add one `type:` label and the `area:` labels it touches.
+- Never force-push `staging` or `master`, and never rewrite published
+  history.
+- **No attribution.** Commit messages and pull request titles and bodies
+  carry no `Co-Authored-By` lines, no "Generated with" lines, and no
+  mention of AI tools or assistants.
