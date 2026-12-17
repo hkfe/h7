@@ -14,7 +14,11 @@ It is a registry plugin, not a default: `h7 plugin install dispatch`.
    summary.
 3. Shows the whole issue. `enter` posts it, `e` puts it in the input to
    edit (send it back as it is: `/dispatch edit`, the title, a blank line,
-   the body), `esc` cancels. Nothing leaves your computer before you post.
+   the body), `esc` or `ctrl+c` cancels. Nothing leaves your computer
+   before you post. Each chat has its own issue and box: `enter` in one
+   window never posts what another chat is writing, and what happens next
+   (`filed ...`, the agent starting, failures) shows in the chat that
+   posted it.
 4. Files it on `hkfe/h7` with your own `gh`, labelled `dispatch` (without
    the label if you may not add labels).
 5. Starts a Claude session of yours in the background (`ctrl+b` shows it)

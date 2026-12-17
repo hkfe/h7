@@ -150,13 +150,26 @@ local function wrap(text: string, width: number): { string }
   return out
 end
 
--- The issue being written: its repo, title, body and the scroll offset.
-local draft = nil
+-- The issue being written in each chat: its repo, title, body and the
+-- scroll offset, by session key. Each chat's box is its own view, so one
+-- window's enter never posts another's issue.
+local drafts: { [string]: any } = {}
 
 -- Files an issue and starts its agent (below).
 local post
 
-local function show(ctx)
+local function chat_key(ctx): string
+  return if ctx.session then ctx.session:key() else ""
+end
+
+-- The box's view key: one per chat.
+local function view(key: string): string
+  return if key == "" then "dispatch" else "dispatch:" .. key
+end
+
+local function show(ctx, key: string)
+  local draft = drafts[key]
+  local name = view(key)
   local lines = {
     { { text = "Title  ", fg = "t3" }, { text = draft.title, fg = "t0b", bold = true } },
     { { text = "Repo   ", fg = "t3" }, { text = draft.repo, fg = "t1" }, { text = "  · label dispatch", fg = "t3" } },
@@ -170,39 +183,41 @@ local function show(ctx)
   local more = if #body > SHOWN
     then string.format("  lines %d-%d of %d  ↑↓", draft.top + 1, math.min(#body, draft.top + SHOWN), #body)
     else ""
-  ctx.popup("dispatch", {
+  ctx.popup(name, {
     title = "Dispatch an issue",
     right = draft.repo,
     footer = "enter post it · e edit · esc cancel" .. more,
     lines = lines,
     width = WIDTH + 4,
-  }, function(key, ctx)
-    if not draft then
-      ctx.close("dispatch")
-    elseif key == "enter" then
-      ctx.close("dispatch")
-      local issue = draft
-      draft = nil
-      post(issue, ctx)
-    elseif key == "e" then
-      ctx.close("dispatch")
+  }, function(k, ctx)
+    -- this box's own issue; gone (or replaced by a newer one) means stale
+    if drafts[key] ~= draft then
+      ctx.close(name)
+    elseif k == "enter" then
+      ctx.close(name)
+      drafts[key] = nil
+      post(draft, ctx)
+    elseif k == "e" then
+      ctx.close(name)
       ctx.action("compose", "/dispatch edit\n" .. draft.title .. "\n\n" .. draft.body)
-    elseif key == "esc" or key == "q" then
-      ctx.close("dispatch")
-      draft = nil
+    elseif k == "esc" or k == "q" or k == "close" then
+      if k ~= "close" then
+        ctx.close(name)
+      end
+      drafts[key] = nil
       ctx.notify("dispatch: cancelled; nothing was posted")
-    elseif key == "down" then
+    elseif k == "down" then
       draft.top += 1
-      show(ctx)
-    elseif key == "up" then
+      show(ctx, key)
+    elseif k == "up" then
       draft.top -= 1
-      show(ctx)
-    elseif key == "pagedown" then
+      show(ctx, key)
+    elseif k == "pagedown" then
       draft.top += SHOWN
-      show(ctx)
-    elseif key == "pageup" then
+      show(ctx, key)
+    elseif k == "pageup" then
       draft.top -= SHOWN
-      show(ctx)
+      show(ctx, key)
     end
   end)
 end
@@ -360,14 +375,15 @@ local function edit(text: string, ctx)
   if not title or title == "" or not body or body == "" then
     return ctx.notify("dispatch edit: the first line is the title, then the body", "warn")
   end
-  draft = {
+  local key = chat_key(ctx)
+  drafts[key] = {
     repo = setting("repo", "hkfe/h7") :: string,
     -- What the user wrote goes out as they wrote it, scrubbed once more.
     title = sanitize.scrub(title),
     body = sanitize.scrub(body),
     top = 0,
   }
-  show(ctx)
+  show(ctx, key)
 end
 
 h7.command("dispatch", "Report a problem: files an issue and has an agent fix it", function(args, ctx)
@@ -385,6 +401,7 @@ h7.command("dispatch", "Report a problem: files an issue and has an agent fix it
   local info = sanitize.scrub(details(ctx))
   ctx.notify("dispatch: writing the issue…")
   local model = setting("model", "haiku")
+  local key = chat_key(ctx)
   h7.complete({ model = model, prompt = prompt.summary(clean, info), max_tokens = 300 }, function(answer, ctx)
     local title, summary = prompt.parse(answer.text)
     title = sanitize.scrub(title or one_line(clean, 70))
@@ -393,12 +410,12 @@ h7.command("dispatch", "Report a problem: files an issue and has an agent fix it
     else
       summary = "(no summary: " .. sanitize.scrub(answer.error or "the model gave none") .. ")"
     end
-    draft = {
+    drafts[key] = {
       repo = repo,
       title = title,
       body = prompt.body(clean, summary, info),
       top = 0,
     }
-    show(ctx)
+    show(ctx, key)
   end)
 end)
