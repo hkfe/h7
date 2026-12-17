@@ -48,7 +48,8 @@ describe("transcript", () => {
     const shown = () => strings(t.rows(60).lines).filter(Boolean)
     t.apply({ kind: "user", text: "hey" })
     t.apply({ kind: "thinking_delta", text: "" })
-    expect(shown()).toEqual([you("hey"), " ∙ thinking"])
+    // While Claude thinks, only the working line says so.
+    expect(shown()).toEqual([you("hey")])
     t.apply({ kind: "text_delta", text: "Hey! What" })
     const said = (text: string) => [you("hey"), " · thought", h7(text)]
     expect(shown()).toEqual(said("Hey! What"))
@@ -206,10 +207,12 @@ describe("transcript", () => {
     expect(texts(eight).length).toBe(9)
   })
 
-  test("thinking: a spinner while it runs; then how long and, once a script names it, what about; it opens to its text", () => {
+  // The owner: while Claude thought, "thinking" showed twice, in the chat
+  // and on the working line.
+  test("thinking: nothing in the chat while it runs; then how long and, once a script names it, what about; it opens to its text", () => {
     const t = new Transcript()
     t.apply({ kind: "thinking_delta", text: "First idea.\nSecond idea." }, 1000)
-    expect(strings(t.rows(80, { spinner: "⠋", now: 3000 }).lines)).toEqual([" ⠋ thinking · 2.0s"])
+    expect(strings(t.rows(80, { spinner: "⠋", now: 3000 }).lines).filter(Boolean)).toEqual([])
     t.apply({ kind: "thinking", id: "th1", text: "First idea.\nSecond idea.", duration_ms: 4200 }, 5200)
     t.apply({ kind: "text", text: "ok" }, 5300)
     expect(strings(t.rows(80).lines)).toEqual([" ▸ thought for 4s", "", h7("ok")])
