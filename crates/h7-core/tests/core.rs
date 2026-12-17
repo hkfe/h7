@@ -515,7 +515,8 @@ fn a_new_effort_waits_for_running_subagents_and_says_so() {
         .collect();
     // Turn one starts a Task whose result never comes (it runs on in the
     // background); turn two only answers.
-    let (init, task, done, result) = (&lines[0], &lines[3], &lines[11], &lines[12]);
+    let n = lines.len();
+    let (init, task, done, result) = (&lines[0], &lines[3], &lines[n - 2], &lines[n - 1]);
     fs::write(
         dir.join("fake-claude.jsonl"),
         format!("{init}\n{task}\n{result}\n{done}\n{result}\n"),
