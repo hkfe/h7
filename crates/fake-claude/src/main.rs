@@ -17,6 +17,8 @@
 //! It waits for input where the real CLI does: before the first line and
 //! after each `result` line it reads one user message, and after each
 //! `control_request` it reads until a `control_response`. Control requests
+//! in a row (parallel tool calls) are all sent first, then one
+//! `control_response` is read for each. Control requests
 //! H7 sends (interrupt, set_model, ...) are answered with success.
 //!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
@@ -160,6 +162,14 @@ fn launched_as(line: &str, args: &[String]) -> String {
     }
 }
 
+/// The `type` of a script line; empty if it has none.
+fn line_type(line: &str) -> String {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|v| v["type"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 fn emit(line: &str) {
     let mut out = io::stdout().lock();
     let _ = writeln!(out, "{line}");
@@ -199,21 +209,34 @@ fn main() {
     let lines: Vec<String> = File::open("fake-claude.jsonl")
         .map(|f| BufReader::new(f).lines().map_while(Result::ok).collect())
         .unwrap_or_default();
+    let lines: Vec<&String> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
     let mut need_message = true;
-    for line in lines.iter().filter(|l| !l.trim().is_empty()) {
+    let mut asked = 0;
+    for (at, line) in lines.iter().enumerate() {
         if need_message && !fake.wait_for("user") {
             finish(&mut fake, code);
         }
         need_message = false;
         emit(&launched_as(line, &args));
-        let kind = serde_json::from_str::<Value>(line)
-            .ok()
-            .and_then(|v| v["type"].as_str().map(str::to_owned))
-            .unwrap_or_default();
+        let kind = line_type(line);
         if kind == "result" {
             need_message = true;
-        } else if kind == "control_request" && !fake.wait_for("control_response") {
-            finish(&mut fake, code);
+        } else if kind == "control_request" {
+            // Requests in a row are asked together, as for parallel tool
+            // calls: all of them are answered after the last.
+            asked += 1;
+            if lines
+                .get(at + 1)
+                .is_some_and(|l| line_type(l) == "control_request")
+            {
+                continue;
+            }
+            for _ in 0..asked {
+                if !fake.wait_for("control_response") {
+                    finish(&mut fake, code);
+                }
+            }
+            asked = 0;
         }
     }
     if std::path::Path::new("fake-claude.exit").exists() {
