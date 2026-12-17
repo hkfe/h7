@@ -676,7 +676,8 @@ export class App {
       case "started":
         if (session) {
           session.model = event.model
-          session.chat_id ??= event.session_id
+          // Claude may resume a chat under a new id: this is the one now.
+          session.chat_id = event.session_id
         }
         if (live) this.refreshCommands()
         break

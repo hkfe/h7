@@ -59,6 +59,8 @@ struct Live {
     sent: SessionInfo,
     /// The chat's name, pin and Claude's title, read for this chat id.
     naming: Naming,
+    /// Ids the chat had before, if Claude gave it a new one on resume.
+    aliases: Vec<String>,
 }
 
 /// What the record's title comes from, besides the transcript.
@@ -112,6 +114,7 @@ impl Hub {
             ui: BTreeMap::new(),
             sent: SessionInfo::default(),
             naming,
+            aliases: Vec::new(),
         };
         state.sessions.insert(id.clone(), live);
         drop(state);
@@ -135,7 +138,10 @@ impl Hub {
         self.state()
             .sessions
             .iter()
-            .find(|(_, live)| live.session.status().session_id.as_deref() == Some(chat_id))
+            .find(|(_, live)| {
+                live.session.status().session_id.as_deref() == Some(chat_id)
+                    || live.aliases.iter().any(|a| a == chat_id)
+            })
             .map(|(id, _)| id.clone())
     }
 
@@ -456,6 +462,14 @@ fn sweep(hub: Weak<Hub>, timeout: Duration) {
 fn update(core: &Core, session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo {
     let status = live.session.status();
     if status.session_id != live.naming.chat_id {
+        if let (Some(old), Some(new)) = (&live.naming.chat_id, &status.session_id) {
+            // Claude resumed the chat under a new id: the old one still
+            // finds this session, and the name and pin follow.
+            if let Err(e) = core.move_chat(old, new) {
+                log::write(format!("session {session_id}: {old} -> {new}: {e}"));
+            }
+            live.aliases.push(old.clone());
+        }
         // A new chat's id, once Claude starts: its name and title.
         live.naming = naming(core, status.session_id.clone());
     }
@@ -469,6 +483,7 @@ fn update(core: &Core, session_id: &str, live: &mut Live, except: Option<u64>) -
         session_id: session_id.into(),
         rev: live.sent.rev,
         chat_id: status.session_id,
+        aliases: live.aliases.clone(),
         title: (live.naming.name.clone())
             .or_else(|| live.naming.claude_title.clone())
             .or_else(first)

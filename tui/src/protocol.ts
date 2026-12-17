@@ -85,6 +85,7 @@ export type SessionInfo = {
   session_id: string,
   rev: number,
   chat_id?: string,
+  aliases: Array<string>,
   title: string,
   name?: string,
   pinned: boolean,

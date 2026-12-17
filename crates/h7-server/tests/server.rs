@@ -362,3 +362,57 @@ async fn an_answered_approval_leaves_every_window_and_the_transcript() {
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
     assert_eq!(log.matches("\"behavior\"").count(), 1, "{log}");
 }
+
+// If Claude resumes a chat under a new id, the TUI kept the old one, the
+// name and pin stayed on the old id, and opening the old id started a
+// second session.
+#[tokio::test]
+async fn a_chat_resumed_under_a_new_id_keeps_its_name_pin_and_session() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":dir,"sessionId":"chat-1"});
+    fs::write(project.join("chat-1.jsonl"), format!("{user}\n")).unwrap();
+    fs::write(
+        server.home.join("chats.json"),
+        r#"{"chat-1": {"name": "Release prep", "pinned": true}}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert_eq!(opened["session"]["title"], "Release prep");
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    // The fixture's Claude answers under another id.
+    let new_id = "4dc73d39-8383-4de2-9a29-ae27cf1d62c5";
+    let record = loop {
+        let seen = client.events_until("session_updated").await;
+        let session = seen.last().unwrap()["event"]["session"].clone();
+        if session["chat_id"] == new_id {
+            break session;
+        }
+    };
+    assert_eq!(record["aliases"], json!(["chat-1"]));
+    assert_eq!(record["title"], "Release prep");
+    assert_eq!(record["pinned"], true);
+    let extras = fs::read_to_string(server.home.join("chats.json")).unwrap();
+    assert!(extras.contains(new_id), "{extras}");
+    assert!(!extras.contains("chat-1"), "{extras}");
+    client.events_until("turn_ended").await;
+    // The old id and the new one both find this session.
+    for chat in ["chat-1", new_id] {
+        let again = client
+            .request(json!({"type":"session.open","chat_id":chat,"cwd":dir}))
+            .await
+            .unwrap();
+        assert_eq!(again["session"]["session_id"], id);
+    }
+}

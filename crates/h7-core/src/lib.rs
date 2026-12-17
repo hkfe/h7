@@ -151,6 +151,11 @@ impl Core {
         Ok(name)
     }
 
+    /// A chat Claude resumed under a new id: H7's name and pin follow it.
+    pub fn move_chat(&self, from: &str, to: &str) -> io::Result<()> {
+        home::move_extras(&self.h7_home, from, to)
+    }
+
     /// Pins a chat to the top of the list, or unpins it.
     pub fn pin_chat(&self, id: &str, pinned: bool) -> io::Result<()> {
         self.update_extras(id, |e| e.pinned = pinned)
