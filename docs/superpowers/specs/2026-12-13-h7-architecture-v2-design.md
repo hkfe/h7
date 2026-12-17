@@ -138,6 +138,10 @@ attached, until it detaches or disconnects.
 - Besides `h7-claude`'s events, the server sends `status` whenever model,
   mode or busy change, a `notice` (`warn`) when a turn ends early, and a
   `notice` when the conversation was compacted.
+- Every process the server starts ends with it, however it ends: on
+  Windows the server puts itself in a Job Object that kills its processes
+  when its handle closes (`job.rs`); a `claude` that is dropped, or a
+  headless call that times out, is stopped and reaped at once.
 - `h7-server` reads `H7_HOME` and `CLAUDE_CONFIG_DIR` like the core does.
   It exits with a failure code if another server has the pipe.
 

@@ -11,6 +11,7 @@ mod commands;
 mod conn;
 mod events;
 mod hub;
+mod job;
 mod listener;
 mod log;
 mod pkg;
@@ -48,6 +49,7 @@ fn main() -> ExitCode {
         }
     };
     log::init(&home);
+    job::contain_children();
     match seed::seed(&home) {
         Ok(report) => report
             .into_iter()

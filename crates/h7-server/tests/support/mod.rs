@@ -77,6 +77,17 @@ impl Server {
         client
     }
 
+    /// The server's process id.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Ends the server at once, as a crash or a kill would.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     /// Waits for the server to exit.
     pub fn wait_exit(&mut self) -> ExitStatus {
         wait_exit(&mut self.child)
