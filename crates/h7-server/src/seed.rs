@@ -454,66 +454,81 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
             )));
         }
     }
-    // What the named ones need comes back with them.
-    let mut names = names.to_vec();
-    let mut i = 0;
-    while i < names.len() {
-        let needs = (DEFAULTS.iter().find(|d| d.name == names[i])).map_or(&[][..], |d| d.requires);
-        for need in needs {
-            if DEFAULTS.iter().any(|d| d.name == *need)
-                && !names.iter().any(|n| n.as_str() == *need)
-            {
-                names.push(need.to_string());
-            }
-        }
-        i += 1;
-    }
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
-    for plugin in DEFAULTS {
-        let name = plugin.name.to_string();
-        if !names.is_empty() && !names.contains(&name) {
-            continue;
-        }
-        let dir = plugins_dir(home).join(plugin.name);
-        let shipped = plugin.entry();
-        let loose = plugins_dir(home).join(format!("{name}.luau"));
-        if loose.exists() {
-            if !force {
-                report.push(format!(
-                    "kept {name}: your {name}.luau loads instead of it (--force moves it aside)"
-                ));
+    // The named ones (all with none), then the defaults the ones brought
+    // back need, and so on.
+    let mut wanted: Vec<String> = names.to_vec();
+    let mut done: Vec<String> = Vec::new();
+    loop {
+        let mut needed = Vec::new();
+        for plugin in DEFAULTS {
+            let name = plugin.name.to_string();
+            if done.contains(&name) || !(names.is_empty() || wanted.contains(&name)) {
                 continue;
             }
-            let aside = set_aside(&loose)?;
-            let aside = aside.file_name().unwrap_or_default().to_string_lossy();
-            report.push(format!("moved {name}.luau to {aside}"));
-        }
-        if dir.exists() && !force && !damaged(&dir) {
-            let on_disk = hash_dir(&dir)?;
-            let known = lock.plugins.get(&name).map(|e| e.hash.as_str());
-            if on_disk == shipped.hash {
-                lock.removed.retain(|r| r != &name);
-                lock.plugins.insert(name.clone(), shipped);
-                continue;
-            }
-            if known != Some(on_disk.as_str()) {
-                report.push(format!(
-                    "kept {name}: its files were changed (--force replaces them)"
-                ));
-                continue;
+            done.push(name);
+            if reset_one(home, plugin, &mut lock, &mut report, force)? {
+                needed.extend(plugin.requires.iter().map(|r| r.to_string()));
             }
         }
-        plugin.install(home)?;
-        lock.removed.retain(|r| r != &name);
-        lock.plugins.insert(name.clone(), shipped);
-        report.push(format!("restored {name}"));
+        needed.retain(|n| !done.contains(n));
+        if names.is_empty() || needed.is_empty() {
+            break;
+        }
+        wanted = needed;
     }
     write_lock(home, &lock)?;
     if report.is_empty() {
         report.push("the default plugins are as shipped".into());
     }
     Ok(report)
+}
+
+/// [`reset`] for one default: true if it is now there as shipped, false
+/// if the user's own files were kept.
+fn reset_one(
+    home: &Path,
+    plugin: &Default,
+    lock: &mut Lock,
+    report: &mut Report,
+    force: bool,
+) -> io::Result<bool> {
+    let name = plugin.name.to_string();
+    let dir = plugins_dir(home).join(plugin.name);
+    let shipped = plugin.entry();
+    let loose = plugins_dir(home).join(format!("{name}.luau"));
+    if loose.exists() {
+        if !force {
+            report.push(format!(
+                "kept {name}: your {name}.luau loads instead of it (--force moves it aside)"
+            ));
+            return Ok(false);
+        }
+        let aside = set_aside(&loose)?;
+        let aside = aside.file_name().unwrap_or_default().to_string_lossy();
+        report.push(format!("moved {name}.luau to {aside}"));
+    }
+    if dir.exists() && !force && !damaged(&dir) {
+        let on_disk = hash_dir(&dir)?;
+        let known = lock.plugins.get(&name).map(|e| e.hash.as_str());
+        if on_disk == shipped.hash {
+            lock.removed.retain(|r| r != &name);
+            lock.plugins.insert(name, shipped);
+            return Ok(true);
+        }
+        if known != Some(on_disk.as_str()) {
+            report.push(format!(
+                "kept {name}: its files were changed (--force replaces them)"
+            ));
+            return Ok(false);
+        }
+    }
+    plugin.install(home)?;
+    lock.removed.retain(|r| r != &name);
+    lock.plugins.insert(name.clone(), shipped);
+    report.push(format!("restored {name}"));
+    Ok(true)
 }
 
 /// Renames `file` to `<file>.bak` (or `.bak2`, `.bak3`... if taken), so
@@ -757,9 +772,14 @@ mod tests {
         );
 
         let report = reset(home.path(), &["status".into()], true).unwrap();
+        // Status needs motion, which this home never had: it comes too.
         assert_eq!(
             report,
-            ["moved status.luau to status.luau.bak", "restored status"]
+            [
+                "moved status.luau to status.luau.bak",
+                "restored status",
+                "restored motion"
+            ]
         );
         assert!(!plugins.join("status.luau").exists());
         assert_eq!(
@@ -885,7 +905,7 @@ mod tests {
         }
         seed(home.path()).unwrap();
         let report = reset(home.path(), &["saver".into()], false).unwrap();
-        assert_eq!(report, ["restored motion", "restored saver"]);
+        assert_eq!(report, ["restored saver", "restored motion"]);
         let lock = read_lock(home.path()).unwrap();
         assert!(!lock.removed.iter().any(|r| r == "motion" || r == "saver"));
         assert!(plugins.join("motion/init.luau").is_file());
