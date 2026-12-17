@@ -60,7 +60,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use budget::{Gate, Stamps, Trip, Verdict};
 use h7_core::{Completion, Core, Session};
@@ -420,6 +420,10 @@ struct Registry {
     /// Plugins the user is being asked about for `sessions`, and the calls
     /// that wait.
     sessions_asking: BTreeMap<String, Vec<(Session, api::Drive)>>,
+    /// `h7.after` and `h7.every` timers that have not run out, by id.
+    timers: BTreeMap<u64, Timer>,
+    /// The id of the next timer.
+    next_timer: u64,
     /// What each plugin declared it needs (`--! permissions: model`).
     declared: BTreeMap<String, BTreeSet<String>>,
     /// Model calls under way: id to the callback.
@@ -760,6 +764,25 @@ enum Entry {
     Event,
     Key,
     Call,
+    /// A timer: a call's budget, an event's quiet errors.
+    Timer,
+}
+
+/// The shortest `h7.every` period.
+pub const MIN_EVERY: Duration = Duration::from_millis(250);
+/// The most timers one plugin has at once.
+pub const MAX_TIMERS: usize = 64;
+/// The longest a timer waits, in ms: a day.
+pub const MAX_DELAY_MS: u64 = 86_400_000;
+
+/// An `h7.after` or `h7.every` timer.
+struct Timer {
+    due: Instant,
+    /// The period of an `h7.every` timer.
+    every: Option<Duration>,
+    script: String,
+    owner: Rc<PluginId>,
+    function: Function,
 }
 
 impl Scripts {
@@ -1333,6 +1356,56 @@ impl Scripts {
         std::mem::take(&mut self.registry.borrow_mut().output)
     }
 
+    /// When the next timer is due, if one waits.
+    pub fn next_timer(&self) -> Option<Instant> {
+        (self.registry.borrow().timers.values())
+            .map(|t| t.due)
+            .min()
+    }
+
+    /// Runs the timers that are due, oldest due first, each with a `ctx`
+    /// about no session. An `h7.every` timer is due again a period after
+    /// it was (or after now, when it fell behind). False if none was due.
+    pub fn run_timers(&mut self) -> bool {
+        let now = Instant::now();
+        let mut due: Vec<(Instant, u64)> = (self.registry.borrow().timers.iter())
+            .filter(|(_, t)| t.due <= now)
+            .map(|(id, t)| (t.due, *id))
+            .collect();
+        due.sort();
+        let ran = !due.is_empty();
+        for (_, id) in due {
+            // One that ran before may have cancelled it.
+            let found = {
+                let mut r = self.registry.borrow_mut();
+                match r.timers.get_mut(&id) {
+                    Some(timer) => {
+                        let found = (
+                            timer.script.clone(),
+                            Rc::clone(&timer.owner),
+                            timer.function.clone(),
+                        );
+                        match timer.every {
+                            Some(every) => timer.due = (timer.due + every).max(now),
+                            None => {
+                                r.timers.remove(&id);
+                            }
+                        }
+                        Some(found)
+                    }
+                    None => None,
+                }
+            };
+            let Some((script, owner, function)) = found else {
+                continue;
+            };
+            self.with_ctx(&owner, &script, None, None, Entry::Timer, |ctx| {
+                function.call(ctx)
+            });
+        }
+        ran
+    }
+
     /// Of what [`Scripts::take_output`] gives, the pieces shown inside
     /// `h7.with`, by `ui_id`: the hub id of the thread each goes to.
     pub fn take_routes(&mut self) -> BTreeMap<String, String> {
@@ -1383,7 +1456,7 @@ impl Scripts {
         let budget = match entry {
             Entry::Event => budgets.event,
             Entry::Key => budgets.key,
-            Entry::Call => budgets.call,
+            Entry::Call | Entry::Timer => budgets.call,
         };
         let armed = self.gate.arm(budget);
         let result =
@@ -1398,7 +1471,7 @@ impl Scripts {
         // Errors from handlers are told at most every `quiet`; one the
         // user caused (a command, a key) always is.
         let quiet = match entry {
-            Entry::Event => budgets.quiet,
+            Entry::Event | Entry::Timer => budgets.quiet,
             Entry::Key | Entry::Call => Duration::ZERO,
         };
         match (trip, result) {
@@ -1491,6 +1564,7 @@ impl Scripts {
         r.picks.retain(|_, pick| !mine(&pick.owner));
         r.completions.retain(|_, pick| !mine(&pick.owner));
         r.runs.retain(|_, pick| !mine(&pick.owner));
+        r.timers.retain(|_, timer| !mine(&timer.owner));
         let views: Vec<String> = (r.views.iter())
             .filter(|(_, view)| mine(&view.owner))
             .map(|(key, _)| key.clone())

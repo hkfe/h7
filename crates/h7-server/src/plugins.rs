@@ -536,7 +536,11 @@ impl Plugins {
             let mut host = Host::new(hub, core, presence, later, heard);
             let mut checked = Instant::now();
             loop {
-                match queue.recv_timeout(RELOAD_CHECK) {
+                // Wake for the next timer, if it is due before the check.
+                let wait = (host.next_timer())
+                    .map(|due| due.saturating_duration_since(Instant::now()))
+                    .map_or(RELOAD_CHECK, |due| due.min(RELOAD_CHECK));
+                match queue.recv_timeout(wait) {
                     Ok(job) => {
                         host.run(job);
                         host.forget_dropped();
@@ -544,6 +548,7 @@ impl Plugins {
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
+                host.run_timers();
                 if checked.elapsed() >= RELOAD_CHECK {
                     checked = Instant::now();
                     host.reload_changed();
@@ -1293,6 +1298,51 @@ impl Host {
         match key {
             RuntimeKey::Global => hub.all_session_ids(),
             RuntimeKey::Folder(folder) => hub.sessions_in_folder(folder),
+        }
+    }
+
+    /// When the next timer of any runtime is due.
+    fn next_timer(&self) -> Option<Instant> {
+        let all = std::iter::once(&self.global).chain(self.folders.values().map(|r| &r.scripts));
+        all.filter_map(Scripts::next_timer).min()
+    }
+
+    /// Runs every runtime's due timers. What they show about no thread
+    /// goes to the runtime's threads (every window, for the global one);
+    /// what they show inside `h7.with`, to that thread.
+    fn run_timers(&mut self) {
+        let now = Instant::now();
+        let mut ran = false;
+        for key in self.keys() {
+            let Some(scripts) = self.runtime(&key) else {
+                continue;
+            };
+            if scripts.next_timer().is_none_or(|due| due > now) {
+                continue;
+            }
+            ran = true;
+            match &key {
+                RuntimeKey::Global => self.at(None),
+                RuntimeKey::Folder(folder) => self.at(Some(&folder.clone())),
+            }
+            let Some(scripts) = self.runtime(&key) else {
+                continue;
+            };
+            scripts.run_timers();
+            let ui = scripts.take_output();
+            if ui.is_empty() {
+                continue;
+            }
+            match &key {
+                RuntimeKey::Global => self.deliver(&key, None, ui),
+                RuntimeKey::Folder(folder) => {
+                    let Shown { ui, .. } = self.shown(&key, None, ui);
+                    self.to_folder(&folder.clone(), ui);
+                }
+            }
+        }
+        if ran {
+            self.forget_dropped();
         }
     }
 
