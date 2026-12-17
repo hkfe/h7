@@ -13,18 +13,13 @@ name: Build
 # the tag, download the h7-* artifacts and publish them itself. A called
 # build drafts no release.
 
+# Runs on every pull request, so its checks can be required on staging and
+# master, and on pushes to the long lived branches.
 on:
   push:
-    branches: [preview-iteration02, staging]
+    branches: [staging, master, preview-iteration02]
     tags: ["v*"]
-  # Only PRs that change how the release is built; the full build is slow.
   pull_request:
-    branches: [preview-iteration02, staging]
-    paths:
-      - .github/workflows/build.yml
-      - scripts/build
-      - scripts/build.cmd
-      - tui/scripts/build.ts
   workflow_dispatch:
   workflow_call:
     inputs:
