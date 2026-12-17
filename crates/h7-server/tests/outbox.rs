@@ -1,4 +1,5 @@
-//! A window that stops reading is disconnected; the others go on.
+//! A window that stops reading is disconnected; the others go on. One
+//! that only pauses for some seconds during a burst is not.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -28,7 +29,8 @@ fn chatty(dir: &Path, deltas: usize) {
 
 #[tokio::test]
 async fn a_window_that_stops_reading_is_disconnected_and_others_go_on() {
-    let server = Server::start();
+    // The grace is 30 s; a second here.
+    let server = Server::start_with(&[("H7_OUTBOX_STALL_MS", "1000")]);
     let dir = server.folder("chatty", "text.jsonl");
     chatty(&dir, 12_000);
 
@@ -77,4 +79,42 @@ async fn a_window_that_stops_reading_is_disconnected_and_others_go_on() {
         assert!(Instant::now() < deadline, "A still attached: {listed}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[tokio::test]
+async fn a_window_that_pauses_during_a_burst_is_not_disconnected() {
+    let server = Server::start();
+    let dir = server.folder("chatty", "text.jsonl");
+    // About 6 MB of deltas, more than the outbox lets wait for long.
+    chatty(&dir, 12_000);
+
+    let mut b = server.client().await;
+    let opened = b
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    let mut a = server.client().await;
+    a.request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+
+    // A pauses (a console held by a text selection) longer than the old
+    // five seconds, while the burst comes.
+    let paused = Instant::now();
+    b.request(json!({"type":"session.send","session_id":id,"text":"talk"}))
+        .await
+        .unwrap();
+    b.events_until("turn_ended").await;
+    let rest = Duration::from_secs(7).saturating_sub(paused.elapsed());
+    tokio::time::sleep(rest).await;
+
+    // Then it reads on: everything came.
+    let events = a.events_until("turn_ended").await;
+    let deltas = (events.iter())
+        .filter(|e| e["event"]["kind"] == "text_delta")
+        .count();
+    assert!(deltas >= 12_000, "{deltas}");
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(!log.contains("stopped reading"), "{log}");
 }
