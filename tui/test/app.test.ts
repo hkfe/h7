@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 
 import { char, ctrl, key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
-import { App } from "../src/state/app"
+import { App, GUARD_MS } from "../src/state/app"
 import type { ClientMessage } from "../src/protocol"
 import { hasText, press, type, waitFor, type World, world } from "./helpers"
 
@@ -167,18 +167,21 @@ test("an empty message is not sent", async () => {
   expect(sent(w, "command.run")).toEqual([])
 })
 
+/** Asks for an approval and waits out the guard, so the card takes its keys. */
 async function approval(w: World) {
   type(w.app, "create a file")
   press(w.app, "enter")
   await waitFor(() => w.app.cards.length > 0, "the approval")
+  w.advance(GUARD_MS)
 }
 
 test("y allows the tool and the turn goes on", async () => {
   w = await world()
   await approval(w)
-  // Typing goes to the card, not the input.
+  // Typing goes to the card, not the input; it holds the guard a second more.
   press(w.app, { name: "char", char: "x" })
   expect(w.app.composer.isEmpty()).toBe(true)
+  w.advance(GUARD_MS)
   press(w.app, { name: "char", char: "y" })
   expect(w.app.cards).toEqual([])
   await waitFor(idle(w), "the turn")
@@ -244,6 +247,10 @@ test("e edits the input before allowing", async () => {
   press(w.app, { name: "char", char: "e" })
   expect(w.app.composer.text()).toContain('"content": "probe\\n"')
   w.app.composer.set('{"file_path": "x.txt", "content": "edited"}')
+  // A reflex Enter right after e does not allow yet.
+  press(w.app, "enter")
+  expect(w.app.editing).toBe("r1")
+  w.advance(GUARD_MS)
   press(w.app, "enter")
   await waitFor(idle(w), "the turn")
   expect(sent(w, "session.approve")[0]).toMatchObject({
@@ -257,6 +264,7 @@ test("questions are answered from the card", async () => {
   type(w.app, "ask me")
   press(w.app, "enter")
   await waitFor(() => w.app.cards.length > 0, "the question")
+  w.advance(GUARD_MS)
   press(w.app, "down")
   press(w.app, "enter")
   expect(w.app.cards).toEqual([])
@@ -507,11 +515,11 @@ describe("the approval guard", () => {
     expect(w.app.cards).toHaveLength(1)
     expect(w.app.editing).toBeUndefined()
     expect(sent(w, "session.approve")).toEqual([])
-    // The typed y, n, e and 1 restarted it: a second after them, y allows.
-    clock.t += 999
+    // The swallowed y, n, e and 1 did not restart it: a second after the card showed, y allows.
+    clock.t += 499
     press(w.app, char("y"))
     expect(w.app.cards).toHaveLength(1)
-    clock.t += 1000
+    clock.t += 1
     press(w.app, char("y"))
     expect(w.app.cards).toEqual([])
     await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
@@ -551,6 +559,81 @@ describe("the approval guard", () => {
     expect(options(clock.t).some((s) => s.style?.fg === "t4")).toBe(false)
   })
 
+  test("pressing an answer key again answers once the guard ends: swallowed keys do not hold it", async () => {
+    const clock = await guarded()
+    for (let i = 0; i < 5; i++) {
+      press(w.app, char("y"))
+      clock.t += 200
+    }
+    expect(w.app.cards).toHaveLength(1)
+    press(w.app, char("y"))
+    expect(w.app.cards).toEqual([])
+  })
+
+  test("a paste or a backspace is typing too: it holds the guard", async () => {
+    w = await world()
+    serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "ls" } })
+    w.advance(500)
+    // A paste goes to the composer under the card.
+    w.app.pasted("more")
+    w.advance(600)
+    press(w.app, char("y"))
+    expect(w.app.cards).toHaveLength(1)
+    w.advance(400)
+    press(w.app, "backspace")
+    w.advance(GUARD_MS - 1)
+    press(w.app, char("y"))
+    expect(w.app.cards).toHaveLength(1)
+    w.advance(1)
+    press(w.app, char("y"))
+    expect(w.app.cards).toEqual([])
+  })
+
+  // G1: a card under the picker was past its guard when the picker closed.
+  test("a card that arrives under the picker waits out its guard once the picker closes", async () => {
+    w = await world()
+    press(w.app, ctrl("r"))
+    await waitFor(() => w.app.picker !== undefined, "the picker")
+    serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "ls" } })
+    w.advance(5 * GUARD_MS)
+    press(w.app, "escape")
+    expect(w.app.picker).toBeUndefined()
+    press(w.app, "enter")
+    press(w.app, char("y"))
+    expect(w.app.cards).toHaveLength(1)
+    w.advance(GUARD_MS)
+    press(w.app, char("y"))
+    expect(w.app.cards).toEqual([])
+  })
+
+  // G2: Esc out of editing brought the card back with no guard.
+  test("leaving e-editing shows the card under a fresh guard", async () => {
+    w = await world()
+    await approval(w)
+    press(w.app, char("e"))
+    w.advance(5 * GUARD_MS)
+    press(w.app, "escape")
+    expect(w.app.editing).toBeUndefined()
+    press(w.app, "enter")
+    expect(w.app.cards).toHaveLength(1)
+    w.advance(GUARD_MS)
+    press(w.app, "enter")
+    expect(w.app.cards).toEqual([])
+  })
+
+  // G3 and two windows: the top card answered in another window; the next starts on its first option, guarded.
+  test("the next card starts on its first option, under its own guard, when the top one is answered elsewhere", async () => {
+    w = await world()
+    serverSays(w, { kind: "approval_needed", request_id: "a", tool: "Bash", input: { command: "ls" } })
+    serverSays(w, { kind: "approval_needed", request_id: "b", tool: "Bash", input: { command: "rm -rf x" } })
+    press(w.app, "down")
+    expect(w.app.cardChoice).toBe(1)
+    w.advance(5 * GUARD_MS)
+    serverSays(w, { kind: "approval_resolved", request_id: "a" })
+    expect(w.app.cardChoice).toBe(0)
+    expect(w.app.guardLeft()).toBe(GUARD_MS)
+  })
+
   test("a question card waits out the guard too", async () => {
     const clock = { t: 1_000_000 }
     w = await world(undefined, undefined, { now: () => clock.t })
@@ -588,19 +671,27 @@ describe("editing an approval's input keeps the draft", () => {
     expect(w.app.cards).toHaveLength(1)
   })
 
-  test("Ctrl+C leaves editing and the draft comes back", async () => {
+  test("Ctrl+C leaves editing and the draft comes back; the turn goes on", async () => {
     await editing()
-    // A turn runs: the first Ctrl+C stops it; editing ends with the turn.
+    expect(w.app.session?.busy).toBe(true)
     press(w.app, ctrl("c"))
-    await waitFor(() => w.app.editing === undefined, "the end of editing")
+    expect(w.app.editing).toBeUndefined()
     expect(w.app.composer.text()).toBe("my half-written next message")
+    expect(w.app.cards).toHaveLength(1)
+    await Bun.sleep(20)
+    expect(sent(w, "session.interrupt")).toEqual([])
   })
 
   test("allowing the edited input puts the draft back", async () => {
     await editing()
     w.app.composer.set('{"file_path": "x.txt", "content": "edited"}')
+    w.advance(GUARD_MS)
     press(w.app, "enter")
     expect(w.app.composer.text()).toBe("my half-written next message")
+    // A second Enter right after does not send the draft mid-turn.
+    press(w.app, "enter")
+    expect(w.app.composer.text()).toBe("my half-written next message")
+    expect(sent(w, "session.send")).toHaveLength(1)
     await waitFor(idle(w), "the turn")
     expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "allow", input: { content: "edited" } })
     expect(w.app.composer.text()).toBe("my half-written next message")

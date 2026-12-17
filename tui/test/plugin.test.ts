@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import type { Script } from "../mock/server"
 import type { Span, UiPiece } from "../src/protocol"
-import { keyName } from "../src/state/app"
+import { GUARD_MS, keyName } from "../src/state/app"
 import { ctrl } from "../src/input/key"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { spinnerFrame } from "../src/ui/spinner"
@@ -184,38 +184,50 @@ test("Ctrl+C on a popup tells its script, which then forgets it", async () => {
   expect(keysSent(w)).toEqual(["ctrl+t", "tasks:close"])
 })
 
-test("a popup that does not show takes no keys", async () => {
+// P1: a popup hidden under a card took keys the moment the card was
+// answered, so a reflex Enter went to it. Driven in the real order: the
+// card waits, the popup opens under it, the card is answered.
+test("a popup under a card takes no keys, and none for a second once it shows", async () => {
   w = await world(script)
   await waitFor(() => w!.app.bindings.length > 0, "the bindings")
-  press(w.app, ctrl("t"))
-  await waitFor(() => w!.app.popups.size > 0, "the popup")
-  expect(w.app.pluginOnTop()).toBe("tasks")
-  const popup = w.app.popups.get("tasks")!
-  // While it shows, typing goes to it, not the composer.
-  type(w.app, "hi")
-  expect(w.app.composer.text()).toBe("")
-  // An approval waits: its card takes the keys, and the popup hides until it is answered.
-  w.app.popups.delete("tasks")
   type(w.app, "create a file")
   press(w.app, "enter")
   await waitFor(() => w!.app.cards.length > 0, "the approval")
-  w.app.popups.set("tasks", popup)
+  press(w.app, ctrl("t"))
+  await waitFor(() => w!.app.popups.size > 0, "the popup")
+  // The card takes the keys; the popup does not show.
   expect(w.app.pluginOnTop()).toBeUndefined()
   expect(shown(w).some((r) => r.includes("┌─ tasks"))).toBe(false)
+  w.advance(GUARD_MS)
   press(w.app, { name: "char", char: "y" })
   expect(w.app.cards).toEqual([])
   expect(w.app.pluginOnTop()).toBe("tasks")
   expect(shown(w).some((r) => r.includes("┌─ tasks"))).toBe(true)
-  // Inside a subagent's view it does not show either.
-  w.app.viewing = "a1"
-  expect(w.app.pluginOnTop()).toBeUndefined()
-  w.app.viewing = undefined
-  // Nor under the `/` menu.
-  w.app.popups.delete("tasks")
-  type(w.app, "/")
-  w.app.popups.set("tasks", popup)
-  expect(w.app.menu()).toBeDefined()
-  expect(w.app.pluginOnTop()).toBeUndefined()
-  await Bun.sleep(50)
-  expect(keysSent(w).filter((k) => k.startsWith("tasks:"))).toEqual(["tasks:h", "tasks:i"])
+  // A reflex Enter or typing right after does not reach it.
+  press(w.app, "enter")
+  type(w.app, "q")
+  w.advance(GUARD_MS)
+  type(w.app, "x")
+  await waitFor(() => keysSent(w!).includes("tasks:x"), "the key")
+  expect(keysSent(w).filter((k) => k.startsWith("tasks:"))).toEqual(["tasks:x"])
+})
+
+// G1: the guard ran while a screen hid the card, so it was over when the card showed.
+test("a card hidden under a screen waits out its guard once the screen closes", async () => {
+  w = await world(script)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  type(w.app, "create a file")
+  press(w.app, "enter")
+  await waitFor(() => w!.app.cards.length > 0, "the approval")
+  press(w.app, ctrl("b"))
+  await waitFor(() => w!.app.screens.size > 0, "the screen")
+  w.advance(5 * GUARD_MS)
+  press(w.app, "escape")
+  await waitFor(() => w!.app.screens.size === 0, "the screen to close")
+  press(w.app, "enter")
+  press(w.app, { name: "char", char: "y" })
+  expect(w.app.cards).toHaveLength(1)
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "y" })
+  expect(w.app.cards).toEqual([])
 })

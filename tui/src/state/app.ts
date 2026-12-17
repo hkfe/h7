@@ -80,6 +80,12 @@ const byPin = (chats: Chat[]) => [...chats].sort((a, b) => Number(b.pinned) - Nu
 /** The request a card answers. */
 const cardId = (card: Card) => (card.kind === "approval" ? card.requestId : card.questions.requestId)
 
+/** A card or a popup in front waits out the guard before it takes its keys. */
+const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:")
+
+/** True if character `c` answers `card` (or moves its choice): a number, y, n or e; a space ticks a question's option. */
+const answers = (card: Card, c: string) => (card.kind === "approval" ? /^[1-9yne]$/.test(c) : /^[1-9 ]$/.test(c))
+
 type PickOption = Extract<UiPiece, { kind: "pick" }>["options"][number]
 export type PickerState =
   | { kind: "chats"; picker: Picker<Chat> }
@@ -221,10 +227,16 @@ export class App {
   quit = false
   /** When the first box still waiting on the user came. */
   private askedAt: number | undefined
-  /** The card on top, and when it showed; when a character was last typed. */
-  private guardCard: string | undefined
+  /** What takes the keys (see `front`), and the card on top, as last seen. */
+  private frontKey = ""
+  private topCard: string | undefined
+  /** When the card or popup in front was drawn; when the user last typed. */
   private guardFrom = 0
-  private typedAt = 0
+  private typedAt = Number.NEGATIVE_INFINITY
+  /** When the composer came back in front after a card or a popup. */
+  private inputFrom = Number.NEGATIVE_INFINITY
+  /** The key being handled came while the guard held. */
+  private held = false
   /** The session's subagents, by id. */
   agents = new Map<string, Agent>()
   /** Each subagent's own transcript, by its id. */
@@ -275,27 +287,66 @@ export class App {
   }
 
   changed() {
-    this.noteCard()
+    this.noteFront()
     this.listeners.forEach((listener) => listener())
   }
 
-  /** A new card on top starts the guard. */
-  private noteCard() {
-    const top = this.cards[0]
-    const id = top ? cardId(top) : undefined
-    if (id === this.guardCard) return
-    this.guardCard = id
-    if (id !== undefined) this.guardFrom = this.now()
+  /**
+   * What is drawn in front and takes the keys, in the order `key` hands
+   * them on: a script's screen, its popup, a subagent's view, the picker,
+   * the composer editing an approval, the card on top, or the composer.
+   */
+  private front(): string {
+    const screen = [...this.screens.keys()].pop()
+    if (screen !== undefined) return `screen:${screen}`
+    const popup = this.popupOnTop()
+    if (popup !== undefined) return `popup:${popup}`
+    if (this.viewing !== undefined) return "view"
+    if (this.picker) return "picker"
+    if (this.editing !== undefined) return "edit"
+    const card = this.cards[0]
+    return card ? `card:${cardId(card)}` : "input"
   }
 
   /**
-   * How long the card on top still ignores its answer keys: for `GUARD_MS`
-   * after it showed and after the last typed character. 0 when it takes them.
+   * Starts the guard when what is in front changes: a card or a popup
+   * that comes into sight (new, or no longer hidden by a screen, a view,
+   * the picker, the `/` menu or editing) waits `GUARD_MS` before it takes
+   * its keys, and the composer coming back after one waits as long before
+   * Enter sends. A new card on top starts with its first option.
+   */
+  private noteFront() {
+    const top = this.cards[0]
+    const id = top ? cardId(top) : undefined
+    if (id !== this.topCard) {
+      this.topCard = id
+      this.cardChoice = 0
+    }
+    const front = this.front()
+    if (front === this.frontKey) return
+    const before = this.frontKey
+    this.frontKey = front
+    if (guardedFront(front)) this.guardFrom = this.now()
+    else if ((front === "input" || front === "edit") && (guardedFront(before) || before === "edit")) this.inputFrom = this.now()
+  }
+
+  /**
+   * How long what is in front still ignores its answer keys: a card or a
+   * popup for `GUARD_MS` after it came into sight and after the user last
+   * typed; the composer's Enter for `GUARD_MS` after a card or popup left.
+   * 0 when it takes them.
    */
   guardLeft(now = this.now()): number {
-    if (this.cards.length === 0 || this.editing !== undefined) return 0
-    this.noteCard()
-    return Math.max(0, Math.max(this.guardFrom, this.typedAt) + GUARD_MS - now)
+    this.noteFront()
+    const front = this.frontKey
+    if (guardedFront(front)) return Math.max(0, Math.max(this.guardFrom, this.typedAt) + GUARD_MS - now)
+    if (front === "input" || front === "edit") return Math.max(0, this.inputFrom + GUARD_MS - now)
+    return 0
+  }
+
+  /** The user typed: a change to the composer, or a character no card answers to. */
+  private typed() {
+    this.typedAt = this.now()
   }
 
   /** The chat's folder, with the home folder as `~`. */
@@ -673,7 +724,6 @@ export class App {
     const session = this.session
     switch (event.kind) {
       case "approval_needed":
-        if (this.cards.length === 0) this.cardChoice = 0
         if (this.cards.length === 0) this.askedAt = this.now()
         this.cards.push({
           kind: "approval",
@@ -965,6 +1015,7 @@ export class App {
       for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
       return
     }
+    this.typed()
     this.menuSelected = 0
     // A pasted or dropped file: an image becomes a chip, another file `@path`.
     const file = pastedPath(text, this.session?.cwd || this.cwd)
@@ -1020,9 +1071,10 @@ export class App {
     const now = this.now()
     this.lastInput = now
     this.idleSent.clear()
-    // Whether the card's answer keys are held, from before this key: a typed character restarts it.
+    // Whether what is in front still ignores its answer keys, as drawn before this key.
     const guarded = this.guardLeft(now) > 0
-    if (key.name === "char" && !key.ctrl && !key.alt) this.typedAt = now
+    this.held = guarded
+    const plainChar = key.name === "char" && !key.ctrl && !key.alt
     // A script's screen or popup takes every key; ctrl+c closes it if the script does not.
     const shown = this.pluginOnTop()
     const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
@@ -1035,6 +1087,8 @@ export class App {
         this.sendKey("close", shown)
         return
       }
+      // A popup just come into sight takes no Enter or characters yet.
+      if (guarded && this.popups.has(shown) && (key.name === "enter" || plainChar)) return
       return this.sendKey(keyName(key), shown)
     }
     // Ctrl+C with chat text selected copies it, and does nothing else.
@@ -1049,6 +1103,10 @@ export class App {
     const card = this.cards[0]
     if (this.editing === undefined && card) {
       const typing = card.kind === "questions" && card.questions.typing !== undefined
+      // A character the card does not answer to, or a backspace, is the user typing: it holds the guard.
+      // An answer key it swallowed does not, so pressing one again answers once the guard ends.
+      const editKey = key.name === "backspace" || key.name === "delete"
+      if (!typing && ((plainChar && !answers(card, key.char ?? "")) || editKey)) this.typed()
       // Enter, Esc and characters wait out the guard; the arrows only move.
       if (guarded && !typing && (key.name === "enter" || key.name === "escape" || key.name === "char")) return
       return card.kind === "approval" ? this.approvalKey(key, card) : this.questionKey(key, card.questions)
@@ -1185,16 +1243,23 @@ export class App {
     else if (key.ctrl && c === "r") void this.openChatPicker()
     else if ((key.ctrl && c === "j") || c === "\n") this.composer.insert("\n")
     else if (key.name === "enter" && (key.shift || key.alt)) this.composer.insert("\n")
-    else if (key.name === "enter") this.submit()
-    else if (key.name === "escape" && this.editing !== undefined) this.endEdit()
+    // Just back after a card or a popup: Enter waits, so a second press does not send the draft.
+    else if (key.name === "enter") {
+      if (!this.held) this.submit()
+    } else if (key.name === "escape" && this.editing !== undefined) this.endEdit()
     else if (key.name === "escape" && this.session?.busy) this.interrupt()
     else if (c !== undefined && !key.ctrl && !key.alt) {
       this.composer.insert(c)
+      this.typed()
       this.menuSelected = 0
     } else if (key.name === "backspace") {
       this.composer.backspace()
+      this.typed()
       this.menuSelected = 0
-    } else if (key.name === "delete") this.composer.delete()
+    } else if (key.name === "delete") {
+      this.composer.delete()
+      this.typed()
+    }
     else if (key.name === "left") this.composer.left()
     else if (key.name === "right") this.composer.right()
     else if (key.name === "up") this.composer.up()
@@ -1389,8 +1454,8 @@ export class App {
       const state = this.picker
       this.picker = undefined
       if (state.kind === "pick") this.reply(state.uiId, null)
-    } else if (this.session?.busy) this.interrupt()
-    else if (this.editing !== undefined) this.endEdit()
+    } else if (this.editing !== undefined) this.endEdit()
+    else if (this.session?.busy) this.interrupt()
     else if (!this.composer.isEmpty()) this.composer.clear()
     else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
     else {
