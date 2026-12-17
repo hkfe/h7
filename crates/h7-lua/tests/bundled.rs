@@ -654,6 +654,43 @@ fn the_open_tasks_popup_redraws_when_todos_or_agents_change() {
     assert_eq!(popups(&mut scripts), 0);
 }
 
+// R2-1: the TUI closed the popup on Ctrl+C without telling the script,
+// which drew it again on the next todo and kept taking keys.
+#[test]
+fn a_tasks_popup_the_window_closed_stays_closed_and_takes_no_keys() {
+    let world = World::new("");
+    let session = world.session("subagents.jsonl");
+    let mut scripts = world.scripts();
+    let tall = Size {
+        columns: 100,
+        rows: 30,
+    };
+    assert!(scripts.key("ctrl+t", Some(&session), tall));
+    scripts.take_output();
+    assert!(scripts.view_key("tasks", h7_lua::CLOSED_KEY, Some(&session), tall));
+    let output = scripts.take_output();
+    assert!(errors(&output).is_empty(), "{:?}", errors(&output));
+    // The view is gone: keys no longer reach it.
+    assert!(!scripts.view_key("tasks", "down", Some(&session), tall));
+    let todos = serde_json::json!({"kind": "todos", "todos": []});
+    scripts.dispatch(&todos, Some(&session));
+    let output = scripts.take_output();
+    assert!(
+        !output
+            .iter()
+            .any(|u| matches!(u.piece, UiPiece::Popup { .. })),
+        "{output:?}"
+    );
+    // Ctrl+T opens it again.
+    assert!(scripts.key("ctrl+t", Some(&session), tall));
+    let output = scripts.take_output();
+    assert!(
+        output
+            .iter()
+            .any(|u| matches!(u.piece, UiPiece::Popup { .. }))
+    );
+}
+
 /// The status segment's text after the session's latest event.
 fn status_text(scripts: &mut Scripts, session: &Session) -> String {
     scripts.dispatch(&Event::Todos { todos: vec![] }, Some(session));

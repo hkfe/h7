@@ -9,7 +9,7 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "004df4d6fa5456389b6229b7c3e88d36221c3614baef7164a5954ab11b02725c",
+      "hash": "11762dfe6b329624cea5fa4ac637ae8ad3499ac7c34578e8033d56d0f8b75900",
       "min_h7": "0.2.0",
       "requires": [
         "motion"
