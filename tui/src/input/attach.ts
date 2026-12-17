@@ -118,6 +118,9 @@ export function mention(path: string, cwd: string): string {
   return shown.includes(" ") ? `@"${shown}"` : `@${shown}`
 }
 
+/** A clipboard reader (PowerShell, osascript, wl-paste, xclip) still running after this is stopped. */
+const CLIPBOARD_TIMEOUT_MS = 5000
+
 /**
  * The image on the clipboard, as PNG bytes, or undefined. It asks the
  * system without showing anything: PowerShell with a hidden window on
@@ -127,8 +130,13 @@ export async function clipboardImage(): Promise<Uint8Array | undefined> {
   const run = async (cmd: string[]): Promise<string | undefined> => {
     try {
       const child = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true })
-      const out = await new Response(child.stdout).text()
-      return (await child.exited) === 0 ? out : undefined
+      const stuck = setTimeout(() => child.kill(), CLIPBOARD_TIMEOUT_MS)
+      try {
+        const out = await new Response(child.stdout).text()
+        return (await child.exited) === 0 ? out : undefined
+      } finally {
+        clearTimeout(stuck)
+      }
     } catch {
       return undefined
     }
@@ -149,8 +157,13 @@ export async function clipboardImage(): Promise<Uint8Array | undefined> {
   for (const cmd of [["wl-paste", "--no-newline", "--type", "image/png"], ["xclip", "-selection", "clipboard", "-t", "image/png", "-o"]]) {
     try {
       const child = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", stdin: "ignore" })
-      const bytes = new Uint8Array(await new Response(child.stdout).arrayBuffer())
-      if ((await child.exited) === 0 && bytes.length > 0) return bytes
+      const stuck = setTimeout(() => child.kill(), CLIPBOARD_TIMEOUT_MS)
+      try {
+        const bytes = new Uint8Array(await new Response(child.stdout).arrayBuffer())
+        if ((await child.exited) === 0 && bytes.length > 0) return bytes
+      } finally {
+        clearTimeout(stuck)
+      }
     } catch {
       // Not installed: the next one.
     }

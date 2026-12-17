@@ -16,6 +16,11 @@ export interface Draft {
   pastes: Chip[]
 }
 
+/** Sent messages kept for recall, at most. */
+const SENT_MAX = 100
+/** The newest sent messages that keep their images for recall; older ones keep their text. */
+const SENT_IMAGES = 5
+
 /** A paste of more lines than this shows as one `[Pasted N lines]`. */
 const PASTE_LINES = 10
 /** A paste of more characters than this shows as one placeholder too. */
@@ -108,12 +113,25 @@ export class Composer {
   takeMessage(): { text: string; images: Image[] } {
     const { text, images } = this.message()
     const present = this.pastes.filter((p) => this._text.includes(p.label))
-    if (text.trim().length > 0) this.sent.push({ text: this._text, chips: present })
+    if (text.trim().length > 0) this.remember({ text: this._text, chips: present })
     this._text = ""
     this.cursor = 0
     this.recall = undefined
     this.pastes = []
     return { text, images }
+  }
+
+  /** Keeps a sent message for recall: the newest SENT_MAX, only the newest SENT_IMAGES with their images. */
+  private remember(entry: { text: string; chips: Chip[] }) {
+    this.sent.push(entry)
+    if (this.sent.length > SENT_MAX) this.sent.splice(0, this.sent.length - SENT_MAX)
+    const older = this.sent[this.sent.length - 1 - SENT_IMAGES]
+    if (older) older.chips = older.chips.filter((c) => !c.image)
+  }
+
+  /** How many sent messages are kept for recall, and how many of them still hold images. */
+  recallSize(): { messages: number; withImages: number } {
+    return { messages: this.sent.length, withImages: this.sent.filter((e) => e.chips.some((c) => c.image)).length }
   }
 
   /** The message `takeMessage` would take, left in place. */

@@ -53,6 +53,16 @@ test("a subagent's approval shows in the main chat's box, labelled with the agen
   expect(rows.some((r) => r.startsWith("│ ❯ also bump tokio"))).toBe(true)
 })
 
+test("an agent's approval answered while reconnecting is not recorded, and the card stays", async () => {
+  w = await agents()
+  w.app.reconnecting = true
+  press(w.app, { name: "char", char: "1" })
+  expect(w.app.toastText()).toBe("Reconnecting to h7-server: answer once it is back")
+  expect(w.app.transcript.items.some((i) => i.kind === "record")).toBe(false)
+  expect(w.app.cards.length).toBe(1)
+  expect(w.server.received.some((m) => m.type === "session.approve")).toBe(false)
+})
+
 test("two asks: `1 of 2` on the box and the next one under the options", async () => {
   w = await agents()
   w.app.cards.push({ kind: "approval", requestId: "x", tool: "Bash", input: { command: "cargo test" }, agentId: "a1" })

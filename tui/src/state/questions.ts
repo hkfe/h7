@@ -139,7 +139,10 @@ export class Questions {
       this.typing = undefined
       if (!text) return "stay"
       this.others.set(this.index, text)
-      this.answer(text)
+      // A multi-select sends the ticked options too, then what was typed.
+      const question = this.current()
+      const ticked = question?.multi_select && this.ticked.size > 0 ? `${this.tickedLabels(question)}, ` : ""
+      this.answer(`${ticked}${text}`)
       return this.next()
     } else this.typing += key
     return "stay"

@@ -46,7 +46,8 @@ export class Burst {
     if (this.held.length === 0) this.first = key
     this.held += c
     this.last = now
-    if ([...this.held].length >= RUN || c === "\r" || c === "\t") this.paste = true
+    // Before it is a paste, at most RUN characters are held, so counting them stays cheap.
+    if (!this.paste && ([...this.held].length >= RUN || c === "\r" || c === "\t")) this.paste = true
     return out
   }
 

@@ -7,8 +7,12 @@ import { dirname, join } from "node:path"
 
 import { Client } from "./client"
 
-/** How long to wait for a server that was just started. */
-const START_TIMEOUT_MS = 5000
+/**
+ * How long to wait for a server that was just started, while it runs. A
+ * new server first waits up to 15 s for the one stopping before it to let
+ * go of the home (h7-server's lock::WAIT), so this is longer than that.
+ */
+export const START_TIMEOUT_MS = 20_000
 const RETRY_MS = 100
 
 /** `H7_SERVER`, else `h7-server` next to this executable. */
@@ -30,18 +34,30 @@ export interface StartOptions {
   key?: string
   server?: string
   timeoutMs?: number
-  /** Starts the server; by default a detached process. */
-  start?: (path: string) => void
+  /**
+   * Starts the server; by default a detached process. It may return how to
+   * tell that the server already exited, so the wait ends then.
+   */
+  start?: (path: string) => Started | void
 }
 
-function startDetached(path: string) {
+/** A server that was started: why it exited, once it has. */
+export interface Started {
+  exited(): string | undefined
+}
+
+function startDetached(path: string): Started {
   if (!existsSync(path)) throw new Error(`h7-server not found at ${path} (set H7_SERVER)`)
   // The machine's one server runs in the home folder, not in the folder of
   // the window that happened to start it: it would keep that folder locked
   // on Windows for as long as it lives, and a chat whose folder is gone
   // would fall back to it.
   const child = spawn(path, [], { cwd: homedir(), detached: true, stdio: "ignore", windowsHide: true })
+  let exit: string | undefined
+  child.on("exit", (code, signal) => (exit = signal ? `it was stopped (${signal})` : `it exited with code ${code}`))
+  child.on("error", (error) => (exit = error.message))
   child.unref()
+  return { exited: () => exit }
 }
 
 /** Connects, starting the server first when nothing listens. */
@@ -51,14 +67,18 @@ export async function connectOrStart(options: StartOptions): Promise<Client> {
   } catch (error) {
     if (!nothingListens(error)) throw error
   }
-  ;(options.start ?? startDetached)(options.server ?? serverPath())
+  const started = (options.start ?? startDetached)(options.server ?? serverPath())
   const deadline = Date.now() + (options.timeoutMs ?? START_TIMEOUT_MS)
   for (;;) {
     await Bun.sleep(RETRY_MS)
+    // Read before connecting: a server that exits after another took its place still finds that one.
+    const exited = started ? started.exited() : undefined
     try {
       return await Client.connect(options.address, undefined, options.key)
     } catch (error) {
-      if (!nothingListens(error) || Date.now() >= deadline) {
+      if (!nothingListens(error)) throw new Error(`could not reach h7-server at ${options.address}: ${(error as Error).message}`)
+      if (exited !== undefined) throw new Error(`h7-server stopped before it listened at ${options.address}: ${exited}`)
+      if (Date.now() >= deadline) {
         throw new Error(`could not reach h7-server at ${options.address}: ${(error as Error).message}`)
       }
     }
