@@ -23,7 +23,18 @@ esac
 cargo build --release -p h7-server
 target="${CARGO_TARGET_DIR:-$root/target}"
 
-(cd tui && npm ci && node_modules/.bin/bun run build)
+# Bun and TypeScript are dev dependencies, and Bun's install script puts
+# its binary in place: whatever the user's npm config says.
+(
+    cd tui
+    npm ci --include=dev --ignore-scripts=false --no-audit --no-fund
+    if ! node_modules/.bin/bun --version > /dev/null 2>&1; then
+        echo "error: npm ci did not install a working Bun (tui/node_modules/.bin/bun)." >&2
+        echo "Check your npm config for omit=dev or ignore-scripts=true, and NODE_ENV=production." >&2
+        exit 1
+    fi
+    node_modules/.bin/bun run build
+)
 
 dist="${H7_DIST:-dist}"
 mkdir -p "$dist"

@@ -47,11 +47,19 @@ jobs:
       - run: cargo build -p fake-claude
       - run: cargo test --workspace
 
+  # On Windows too: named pipes, its paths and its PATH lookups have code
+  # of their own.
   tui:
-    runs-on: ubuntu-latest
+    name: tui (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
       run:
+        shell: bash
         working-directory: tui
     steps:
       - uses: actions/checkout@v4

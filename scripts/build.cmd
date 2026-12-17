@@ -16,7 +16,10 @@ cargo build --release -p h7-server || goto fail
 if defined CARGO_TARGET_DIR (set "TARGET=%CARGO_TARGET_DIR%") else (set "TARGET=%CD%\target")
 
 pushd tui || goto fail
-call npm ci || goto fail_tui
+rem Bun and TypeScript are dev dependencies, and Bun's install script puts
+rem its binary in place: whatever the user's npm config says.
+call npm ci --include=dev --ignore-scripts=false --no-audit --no-fund || goto fail_tui
+call node_modules\.bin\bun --version >nul 2>&1 || goto no_bun
 call node_modules\.bin\bun run build || goto fail_tui
 popd
 
@@ -33,6 +36,9 @@ echo built %DIST%\h7.exe, %DIST%\h7-server.exe, %DIST%\h7pkg and %DIST%\h7up
 popd
 exit /b 0
 
+:no_bun
+echo error: npm ci did not install a working Bun ^(tui\node_modules\.bin\bun^). 1>&2
+echo Check your npm config for omit=dev or ignore-scripts=true, and NODE_ENV=production. 1>&2
 :fail_tui
 popd
 :fail
