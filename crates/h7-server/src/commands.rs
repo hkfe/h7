@@ -27,8 +27,8 @@ fn claude_command(c: &SlashCommand) -> Command {
     let (source, detail) = match (c.kind, c.source) {
         (Kind::Skill, From::User) => (Source::Skill, Some("user")),
         (Kind::Skill, From::Project) => (Source::Skill, Some("project")),
-        (_, From::User) => (Source::User, None),
-        (_, From::Project) => (Source::Project, None),
+        (_, From::User) => (Source::User, c.folder.as_deref()),
+        (_, From::Project) => (Source::Project, c.folder.as_deref()),
         (_, From::Claude) => (Source::Claude, None),
         (_, From::Plugin) => (Source::Plugin, None),
     };
@@ -66,6 +66,7 @@ mod tests {
         SlashCommand {
             name: name.into(),
             description: String::new(),
+            folder: None,
             source,
             kind,
         }
@@ -103,5 +104,19 @@ mod tests {
                 ("x:y", Source::Plugin, None, true),
             ]
         );
+    }
+
+    #[test]
+    fn a_command_in_a_subfolder_shows_its_folder_and_is_not_listed_twice() {
+        let found = [SlashCommand {
+            folder: Some("git".into()),
+            ..slash("commit", From::User, Kind::Command)
+        }];
+        let all = list(Vec::new(), &found, &["commit".into()]);
+        let summary: Vec<_> = all
+            .iter()
+            .map(|c| (c.name.as_str(), c.source, c.detail.as_deref(), c.runs))
+            .collect();
+        assert_eq!(summary, [("commit", Source::User, Some("git"), true)]);
     }
 }
