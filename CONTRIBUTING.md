@@ -138,7 +138,9 @@ end)
 - `h7.on(kind, fn(event, ctx))` hears events by their `kind` (`user`,
   `text`, `tool_call`, `tool_result`, `approval_needed`, `question`,
   `turn_ended`, `status`, `ended`, ...; `opened` when a chat opens,
-  before its first message; `*` for all).
+  before its first message; `attached` and `detached` when a window
+  starts or stops showing it (a switch is both); `dropped` when H7 lets
+  an idle one go; `*` for all).
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)`, `:set_effort(e)` (from the next message), `:status()`,
   `:history()` (the stored transcript of a reopened chat), `:key()` (a
@@ -158,7 +160,9 @@ end)
   fn(ctx), {after_ms})` binds a key (`idle` fires after a quiet spell);
   `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box
   that takes keys; `ctx.label(id, text)` names a transcript item;
-  `h7.config(key)` reads `config.toml`; `h7.sessions()` lists sessions;
+  `h7.config(key)` reads `config.toml`; `h7.sessions()` lists every session H7 holds (`busy`,
+  `waiting`, `since_ms` when that last changed, `action` from the latest
+  tool call, `attached_clients`, ...);
   `h7.fs.read(path)`, `h7.fs.parent(path)` and `h7.fs.join(dir, path)`
   read small text files;
   `h7.working_words(words, {every_ms, style})` sets the words the working
@@ -178,7 +182,7 @@ end)
   `h7.presence.status()` is `{state, text}` (`connected`, `waiting`,
   ...). Only a plugin with a `--! permissions: presence` line may, once
   the user allows it, as for `model`. H7 keeps one connection to the
-  local Discord: it sends at most one update every 15 s (the latest),
+  local Discord: it sends at most one update every 4 s (the latest),
   retries quietly every 30 s when Discord is not running, and clears the
   activity when H7 exits. The app id is `[discord] client_id` in
   `config.toml`, else H7's own.

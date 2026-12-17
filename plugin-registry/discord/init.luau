@@ -1,17 +1,25 @@
 --! permissions: presence
 -- discord: what you do in H7, on your Discord profile (Rich Presence).
 --
--- Shows the chat (or "Idle"), "Working · 3 agents", "Waiting for
--- approval" or "Idle", the time since the turn or the chat started, and
--- the h7 logo. H7 connects to whichever Discord runs, sends at most one
--- update every 15 s (the latest), retries quietly every 30 s when Discord
--- is not running, and clears it when H7 exits. `/plugin info discord`
--- says how the connection is.
+-- One card for the whole machine, from every thread H7 holds: the one
+-- waiting for you, else a working one, else the one a window shows.
+--
+--   Coding with Claude            (or "Working on <title · folder>")
+--   Running Bash · 2 agents       ("Waiting for you", "Working", "Idle")
+--   00:42 elapsed                 (since that state began)
+--
+-- "2 agents" are the other threads at work. The card goes away when no
+-- window is open and nothing works. H7 connects to whichever Discord
+-- runs, sends at most one update every 4 s (the latest), retries quietly
+-- every 30 s when Discord is not running, and clears it when H7 exits.
+-- `/plugin info discord` says how the connection is.
 --
 -- Privacy, under [discord] in config.toml:
 --
 --   show_title = false     -- the chat's title (titles can be private)
 --   show_folder = false    -- the chat's folder name
+--   show_action = false    -- the command or file ("Running cargo test")
+--                          -- instead of only the tool ("Running Bash")
 --   show_model = true      -- Opus, Sonnet or Haiku, in the logo's tooltip
 --   model_images = []      -- model keys your Discord app has as art
 --                          -- assets ("opus", "sonnet", "haiku"): shown
@@ -20,17 +28,22 @@
 
 local MODELS = { "opus", "sonnet", "haiku" }
 local NAMES = { opus = "Opus", sonnet = "Sonnet", haiku = "Haiku" }
--- The events that can change what shows.
+-- The events that can change what shows. Every folder's copy of the
+-- plugin draws the same card from `h7.sessions()`, whichever thread the
+-- event is about.
 local HEARD = {
   "opened",
+  "attached",
+  "detached",
+  "dropped",
   "user",
   "status",
+  "tool_call",
   "approval_needed",
   "approval_resolved",
   "approval_cancelled",
   "question",
   "turn_ended",
-  "agent",
   "ended",
 }
 
@@ -42,26 +55,6 @@ local function setting(key: string, default)
     return default
   end
   return value
-end
-
--- When each session opened and its turn began, by session key.
-local times = {}
--- What was last shown, so the same thing is not sent again.
-local last = nil
-
--- The session's record (title, waiting, model) from the server.
-local function record(session)
-  local status = session:status()
-  local same_folder = nil
-  for _, info in h7.sessions() do
-    if status.session_id ~= nil and info.chat_id == status.session_id then
-      return info
-    end
-    if same_folder == nil and info.cwd == status.cwd then
-      same_folder = info
-    end
-  end
-  return same_folder
 end
 
 function discord.family(model: string?): string?
@@ -81,16 +74,6 @@ local function folder_name(cwd: string): string
   return string.match(cwd, "([^/\\]+)[/\\]*$") or cwd
 end
 
-local function running_agents(session): number
-  local n = 0
-  for _, agent in session:agents() do
-    if agent.state == "running" then
-      n += 1
-    end
-  end
-  return n
-end
-
 local function has(list, wanted: string): boolean
   if type(list) ~= "table" then
     return false
@@ -103,58 +86,110 @@ local function has(list, wanted: string): boolean
   return false
 end
 
--- What to show for `session` at Unix time `now`, by the privacy settings.
-function discord.activity(session, now: number)
-  local status = session:status()
-  local info = record(session)
-  local key = session:key()
-  local t = times[key]
-  if t == nil then
-    t = { opened = now }
-    times[key] = t
+-- 3 waiting for you, 2 working, 1 shown in a window, 0 nothing to show.
+local function rank(info): number
+  if info.waiting == true then
+    return 3
+  elseif info.busy == true then
+    return 2
+  elseif (info.attached_clients or 0) > 0 then
+    return 1
   end
-  local waiting = info ~= nil and info.waiting == true
-  local busy = status.busy == true or (info ~= nil and info.busy == true)
-  local state
-  if waiting then
-    state = "Waiting for approval"
-  elseif busy then
-    local n = running_agents(session)
-    if n > 0 then
-      state = string.format("Working · %d agent%s", n, if n == 1 then "" else "s")
-    else
-      state = "Working"
+  return 0
+end
+
+local function better(a, b): boolean
+  local ra, rb = rank(a), rank(b)
+  if ra ~= rb then
+    return ra > rb
+  end
+  local wa, wb = (a.attached_clients or 0) > 0, (b.attached_clients or 0) > 0
+  if wa ~= wb then
+    return wa
+  end
+  local sa, sb = a.since_ms or 0, b.since_ms or 0
+  if sa ~= sb then
+    return sa > sb
+  end
+  return a.session_id < b.session_id
+end
+
+-- The thread the card is about, from `h7.sessions()`: nil if no window is
+-- open and nothing works.
+function discord.focus(list)
+  local best = nil
+  for _, info in list do
+    if rank(info) > 0 and (best == nil or better(info, best)) then
+      best = info
     end
+  end
+  return best
+end
+
+-- "Running Bash", or with show_action "Running cargo test".
+local function doing(action: string?): string
+  if action == nil or action == "" then
+    return "Working"
+  end
+  local verb, rest = string.match(action, "^(%S+)%s*(.*)$")
+  if verb == nil then
+    return "Working"
+  end
+  if setting("show_action", false) ~= true or rest == "" then
+    return "Running " .. verb
+  end
+  if verb == "Bash" then
+    return "Running " .. rest
+  end
+  return action
+end
+
+-- What to show for the sessions `list` (as `h7.sessions()` gives them), by
+-- the privacy settings; nil for nothing.
+function discord.activity(list)
+  local focus = discord.focus(list)
+  if focus == nil then
+    return nil
+  end
+  local state
+  if focus.waiting == true then
+    state = "Waiting for you"
+  elseif focus.busy == true then
+    state = doing(focus.action)
   else
     state = "Idle"
   end
+  local others = 0
+  for _, info in list do
+    if info.session_id ~= focus.session_id and (info.busy == true or info.waiting == true) then
+      others += 1
+    end
+  end
+  if others > 0 then
+    state = state .. string.format(" · %d agent%s", others, if others == 1 then "" else "s")
+  end
   local parts = {}
-  if setting("show_title", false) == true and info ~= nil and info.title ~= "" then
-    table.insert(parts, info.title)
+  if setting("show_title", false) == true and focus.title ~= nil and focus.title ~= "" then
+    table.insert(parts, focus.title)
   end
   if setting("show_folder", false) == true then
-    table.insert(parts, folder_name(status.cwd))
+    table.insert(parts, folder_name(focus.cwd))
   end
-  local details
+  local details = "Coding with Claude"
   if #parts > 0 then
-    details = table.concat(parts, " · ")
-  elseif busy or waiting then
-    details = "In a chat"
-  else
-    details = "Idle"
-  end
-  if details == "Idle" and state == "Idle" then
-    state = nil
+    details = "Working on " .. table.concat(parts, " · ")
   end
   local activity = {
     details = details,
     state = state,
-    start = if (busy or waiting) and t.turn then t.turn else t.opened,
     large_image = "h7",
     large_text = "h7.dev",
   }
+  if focus.since_ms ~= nil then
+    activity.start = math.floor(focus.since_ms / 1000)
+  end
   if setting("show_model", true) == true then
-    local family = discord.family(status.model or (info and info.model))
+    local family = discord.family(focus.model)
     if family then
       activity.large_text = "h7.dev · " .. NAMES[family]
       if has(setting("model_images", {}), family) then
@@ -166,33 +201,24 @@ function discord.activity(session, now: number)
   return activity
 end
 
-local function signature(a): string
-  return table.concat({
-    a.details or "",
-    a.state or "",
-    tostring(a.start or ""),
-    a.large_text or "",
-    a.small_image or "",
-  }, "\n")
-end
-
-local function heard(event, ctx)
-  local session = ctx.session
-  if session == nil then
-    return
-  end
-  local now = os.time()
-  local key = session:key()
+local function heard(event, _ctx)
+  local list = h7.sessions()
   if event.kind == "opened" then
-    times[key] = { opened = now }
-  elseif event.kind == "user" then
-    times[key] = times[key] or { opened = now }
-    times[key].turn = now
+    -- A window attaches next and draws the card then; a thread opening
+    -- alone changes nothing, unless something works.
+    local working = false
+    for _, info in list do
+      working = working or info.busy == true or info.waiting == true
+    end
+    if not working then
+      return
+    end
   end
-  local activity = discord.activity(session, now)
-  local sign = signature(activity)
-  if sign ~= last then
-    last = sign
+  -- The same card again is not sent: the server keeps only changes.
+  local activity = discord.activity(list)
+  if activity == nil then
+    h7.presence.clear()
+  else
     h7.presence.set(activity)
   end
 end

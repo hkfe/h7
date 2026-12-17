@@ -1,11 +1,13 @@
 # Discord Rich Presence
 
-The `discord` plugin shows what you do in H7 on your Discord profile:
+The `discord` plugin shows what you do in H7 on your Discord profile, one card for all your threads:
 
-- the chat (or `Idle`);
-- `Working · 3 agents`, `Waiting for approval` or `Idle`;
-- the time since the turn or the chat started;
+- `Coding with Claude`, or `Working on <title · folder>` if you let it (see Privacy);
+- `Running Bash`, `Working`, `Waiting for you` or `Idle`, then `· 2 agents` when other threads work too;
+- the time since that began;
 - the h7 logo.
+
+The card is about the thread that waits for you, else one that works, else the one a window shows. It changes as soon as a turn starts or ends, a tool runs, an approval or question comes, or you switch threads. It goes away when no H7 window is open and nothing works.
 
 It works with whichever Discord desktop app is running: Stable, PTB or Canary.
 
@@ -20,7 +22,7 @@ Inside H7 the command is `/plugin install discord`. The first time the plugin sh
 `/plugin info discord` shows the connection, for example `connected to Discord` or `Discord is not running; trying every 30 s`.
 
 - **Retries:** when Discord is not running, H7 tries again every 30 s without any notice, and finds Discord again after a restart.
-- **Rate:** it sends at most one update every 15 s, always the latest one.
+- **Rate:** it sends at most one update every 4 s (Discord allows 5 in 20 s), always the latest one.
 - **At exit:** it clears the activity when H7 stops.
 
 ## Privacy
@@ -31,12 +33,13 @@ Set these under `[discord]` in `config.toml`:
 [discord]
 show_title = false     # the chat's title; titles can be private
 show_folder = false    # the chat's folder name
+show_action = false    # the command or file: "Running cargo test", not "Running Bash"
 show_model = true      # Opus, Sonnet or Haiku, in the logo's tooltip
 model_images = []      # model art your app has: "opus", "sonnet", "haiku"
 # client_id = "..."    # your own Discord app; see below
 ```
 
-With the defaults, Discord shows `In a chat` or `Idle`, never a title or a path.
+With the defaults, Discord shows `Coding with Claude` and the tool (`Running Bash`), never a title, a path or a command.
 
 ## Your own Discord app
 

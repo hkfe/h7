@@ -1,6 +1,7 @@
-//! The registry's discord plugin: what it shows on Discord for a session,
-//! by the privacy settings, sent only when it changes. A fake presence
-//! stands in for Discord.
+//! The registry's discord plugin: one card for every thread H7 holds,
+//! drawn from `h7.sessions()` by the privacy settings, and taken away when
+//! no window is open and nothing works. A fake presence stands in for
+//! Discord.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -10,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use h7_core::{Core, Open, Session};
 use h7_lua::{Activity, PresenceAccess, Scripts, SessionInfo, Setup, UiPiece};
+use serde_json::json;
 
 fn fake_claude() -> PathBuf {
     let exe = std::env::current_exe().expect("test exe path");
@@ -31,8 +33,11 @@ struct World {
     home: PathBuf,
     session: Session,
     core: Arc<Core>,
+    /// What the plugin set (`None`: a clear), in order.
     shown: Arc<Mutex<Vec<Option<Activity>>>>,
-    record: Arc<Mutex<SessionInfo>>,
+    /// What `h7.sessions()` lists.
+    sessions: Arc<Mutex<Vec<SessionInfo>>>,
+    cwd: String,
 }
 
 impl World {
@@ -58,39 +63,43 @@ impl World {
         fs::copy(fixture, chat.join("fake-claude.jsonl")).unwrap();
         let core = Arc::new(Core::new(home.clone(), temp.path().join("claude")).unwrap());
         let session = core.open(Open::New(chat.clone())).unwrap();
-        let record = SessionInfo {
-            session_id: "s1".into(),
-            rev: 1,
-            chat_id: None,
-            aliases: Vec::new(),
-            title: "Fix the payroll leak".into(),
-            name: None,
-            pinned: false,
-            cwd: session.status().cwd.to_string_lossy().into_owned(),
-            model: Some("claude-opus-4-5".into()),
-            mode: "default".into(),
-            effort: None,
-            busy: false,
-            waiting: false,
-            attached_clients: 1,
-            background: None,
-        };
+        let cwd = session.status().cwd.to_string_lossy().into_owned();
         World {
             _temp: temp,
             home,
             session,
             core,
             shown: Arc::default(),
-            record: Arc::new(Mutex::new(record)),
+            sessions: Arc::default(),
+            cwd,
         }
     }
 
+    /// A session in the chat's folder, shown in `attached` windows.
+    fn info(&self, id: &str, attached: u32) -> SessionInfo {
+        SessionInfo {
+            session_id: id.into(),
+            rev: 1,
+            title: "Fix the payroll leak".into(),
+            cwd: self.cwd.clone(),
+            model: Some("claude-opus-4-5".into()),
+            mode: "default".into(),
+            since_ms: Some(1_700_000_000_000),
+            attached_clients: attached,
+            ..SessionInfo::default()
+        }
+    }
+
+    fn set_sessions(&self, list: Vec<SessionInfo>) {
+        *self.sessions.lock().unwrap() = list;
+    }
+
     fn scripts(&self) -> Scripts {
-        let (shown, record) = (Arc::clone(&self.shown), Arc::clone(&self.record));
+        let (shown, sessions) = (Arc::clone(&self.shown), Arc::clone(&self.sessions));
         Scripts::load_with(Setup {
             dirs: vec![self.home.join("scripts")],
             core: Some(Arc::clone(&self.core)),
-            sessions: Some(Arc::new(move || vec![record.lock().unwrap().clone()])),
+            sessions: Some(Arc::new(move || sessions.lock().unwrap().clone())),
             presence: Some(PresenceAccess {
                 allowed: Arc::new(|p: &str| p == "discord"),
                 allow: Arc::new(|_: &str| {}),
@@ -101,10 +110,22 @@ impl World {
         })
     }
 
-    fn shown(&self) -> Vec<Activity> {
-        (self.shown.lock().unwrap().iter())
-            .map(|a| a.clone().expect("an activity, not a clear"))
-            .collect()
+    fn event(&self, scripts: &mut Scripts, kind: &str) {
+        scripts.dispatch(&json!({"kind": kind}), Some(&self.session));
+        assert_eq!(errors(scripts), []);
+    }
+
+    fn sent(&self) -> usize {
+        self.shown.lock().unwrap().len()
+    }
+
+    /// What shows now.
+    fn last(&self) -> Option<Activity> {
+        (self.shown.lock().unwrap().last().cloned()).expect("something was sent")
+    }
+
+    fn card(&self) -> Activity {
+        self.last().expect("an activity, not a clear")
     }
 }
 
@@ -117,27 +138,22 @@ fn errors(scripts: &mut Scripts) -> Vec<UiPiece> {
         .collect()
 }
 
-fn opened() -> serde_json::Value {
-    serde_json::json!({"kind": "opened", "cwd": "x"})
-}
-
 #[test]
 fn by_default_it_shows_neither_the_title_nor_the_folder_but_the_model() {
     let world = World::new("");
     let mut scripts = world.scripts();
-    scripts.dispatch(&opened(), Some(&world.session));
-    assert_eq!(errors(&mut scripts), []);
-    let shown = world.shown();
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    let a = &shown[0];
-    assert_eq!(a.details.as_deref(), Some("Idle"));
-    assert_eq!(a.state, None);
+    world.set_sessions(vec![world.info("s1", 1)]);
+    world.event(&mut scripts, "attached");
+    let a = world.card();
+    assert_eq!(a.details.as_deref(), Some("Coding with Claude"));
+    assert_eq!(a.state.as_deref(), Some("Idle"));
     assert_eq!(a.large_image.as_deref(), Some("h7"));
     assert_eq!(a.large_text.as_deref(), Some("h7.dev · Opus"));
     // No model art unless the app has it.
     assert_eq!(a.small_image, None);
-    assert!(a.start.is_some());
-    let text = format!("{shown:?}");
+    // The timer runs from when the session's state began.
+    assert_eq!(a.start, Some(1_700_000_000));
+    let text = format!("{a:?}");
     assert!(!text.contains("payroll"), "{text}");
     assert!(!text.contains("secret-project"), "{text}");
 }
@@ -148,44 +164,143 @@ fn the_privacy_settings_choose_what_shows() {
         "show_title = true\nshow_folder = true\nshow_model = false\nmodel_images = [\"opus\"]",
     );
     let mut scripts = world.scripts();
-    scripts.dispatch(&opened(), Some(&world.session));
-    let a = &world.shown()[0];
+    world.set_sessions(vec![world.info("s1", 1)]);
+    world.event(&mut scripts, "attached");
+    let a = world.card();
     assert_eq!(
         a.details.as_deref(),
-        Some("Fix the payroll leak · secret-project")
+        Some("Working on Fix the payroll leak · secret-project")
     );
     assert_eq!(a.large_text.as_deref(), Some("h7.dev"));
     assert_eq!(a.small_image, None);
 
     let world = World::new("model_images = [\"opus\", \"sonnet\"]");
     let mut scripts = world.scripts();
-    scripts.dispatch(&opened(), Some(&world.session));
-    let a = &world.shown()[0];
+    world.set_sessions(vec![world.info("s1", 1)]);
+    world.event(&mut scripts, "attached");
+    let a = world.card();
     assert_eq!(a.small_image.as_deref(), Some("opus"));
     assert_eq!(a.small_text.as_deref(), Some("Opus"));
 }
 
 #[test]
-fn it_says_working_or_waiting_and_sends_only_what_changed() {
+fn a_thread_opening_sends_nothing_until_a_window_shows_it() {
     let world = World::new("");
     let mut scripts = world.scripts();
-    scripts.dispatch(&opened(), Some(&world.session));
-    // The same again: nothing new is sent.
-    scripts.dispatch(&opened(), Some(&world.session));
-    assert_eq!(world.shown().len(), 1);
+    world.set_sessions(vec![world.info("s1", 0)]);
+    world.event(&mut scripts, "opened");
+    assert_eq!(
+        world.sent(),
+        0,
+        "no Idle card for a thread that only opened"
+    );
+    world.set_sessions(vec![world.info("s1", 1)]);
+    world.event(&mut scripts, "attached");
+    assert_eq!(world.card().state.as_deref(), Some("Idle"));
+}
 
-    world.record.lock().unwrap().busy = true;
-    let user = serde_json::json!({"kind": "user", "text": "go"});
-    scripts.dispatch(&user, Some(&world.session));
-    let shown = world.shown();
-    assert_eq!(shown.len(), 2, "{shown:?}");
-    assert_eq!(shown[1].details.as_deref(), Some("In a chat"));
-    assert_eq!(shown[1].state.as_deref(), Some("Working"));
+#[test]
+fn it_says_what_runs_and_waits_and_counts_the_other_threads() {
+    let world = World::new("");
+    let mut scripts = world.scripts();
+    let mut mine = world.info("s1", 1);
+    world.set_sessions(vec![mine.clone()]);
+    world.event(&mut scripts, "attached");
 
-    world.record.lock().unwrap().waiting = true;
-    let status = serde_json::json!({"kind": "approval_needed"});
-    scripts.dispatch(&status, Some(&world.session));
-    let shown = world.shown();
-    assert_eq!(shown[2].state.as_deref(), Some("Waiting for approval"));
-    assert_eq!(errors(&mut scripts), []);
+    mine.busy = true;
+    mine.since_ms = Some(1_700_000_100_000);
+    world.set_sessions(vec![mine.clone()]);
+    world.event(&mut scripts, "user");
+    assert_eq!(world.card().state.as_deref(), Some("Working"));
+    assert_eq!(world.card().start, Some(1_700_000_100));
+
+    mine.action = Some("Bash cargo test --workspace".into());
+    world.set_sessions(vec![mine.clone()]);
+    world.event(&mut scripts, "tool_call");
+    assert_eq!(world.card().state.as_deref(), Some("Running Bash"));
+
+    // A background agent at work, in no window: counted, not shown.
+    let mut agent = world.info("s2", 0);
+    agent.busy = true;
+    agent.action = Some("Edit src/lib.rs".into());
+    agent.since_ms = Some(1_700_000_050_000);
+    world.set_sessions(vec![mine.clone(), agent.clone()]);
+    world.event(&mut scripts, "tool_call");
+    assert_eq!(
+        world.card().state.as_deref(),
+        Some("Running Bash · 1 agent")
+    );
+    assert_eq!(world.card().start, Some(1_700_000_100));
+
+    // It waits for an answer: that comes first, wherever it is.
+    agent.waiting = true;
+    world.set_sessions(vec![mine.clone(), agent.clone()]);
+    world.event(&mut scripts, "approval_needed");
+    assert_eq!(
+        world.card().state.as_deref(),
+        Some("Waiting for you · 1 agent")
+    );
+
+    // My turn ends; the agent still waits.
+    mine.busy = false;
+    mine.action = None;
+    world.set_sessions(vec![mine.clone(), agent.clone()]);
+    world.event(&mut scripts, "turn_ended");
+    assert_eq!(world.card().state.as_deref(), Some("Waiting for you"));
+}
+
+#[test]
+fn show_action_names_the_command() {
+    let world = World::new("show_action = true");
+    let mut scripts = world.scripts();
+    let mut mine = world.info("s1", 1);
+    mine.busy = true;
+    mine.action = Some("Bash cargo test".into());
+    world.set_sessions(vec![mine.clone()]);
+    world.event(&mut scripts, "tool_call");
+    assert_eq!(world.card().state.as_deref(), Some("Running cargo test"));
+    mine.action = Some("Edit src/lib.rs".into());
+    world.set_sessions(vec![mine]);
+    world.event(&mut scripts, "tool_call");
+    assert_eq!(world.card().state.as_deref(), Some("Edit src/lib.rs"));
+}
+
+#[test]
+fn an_event_from_another_thread_never_hides_the_one_at_work() {
+    let world = World::new("");
+    let mut scripts = world.scripts();
+    let mut working = world.info("s1", 1);
+    working.busy = true;
+    // A new idle thread in the same folder, with no chat id yet.
+    let idle = world.info("s2", 1);
+    world.set_sessions(vec![working.clone(), idle.clone()]);
+    world.event(&mut scripts, "turn_ended");
+    world.event(&mut scripts, "attached");
+    assert_eq!(world.card().state.as_deref(), Some("Working"));
+    // The idle thread alone says Idle: it borrows nothing from others.
+    world.set_sessions(vec![idle]);
+    world.event(&mut scripts, "detached");
+    assert_eq!(world.card().state.as_deref(), Some("Idle"));
+}
+
+#[test]
+fn the_card_goes_when_no_window_is_open_and_nothing_works() {
+    let world = World::new("");
+    let mut scripts = world.scripts();
+    world.set_sessions(vec![world.info("s1", 1)]);
+    world.event(&mut scripts, "attached");
+    assert!(world.last().is_some());
+    world.set_sessions(vec![world.info("s1", 0)]);
+    world.event(&mut scripts, "detached");
+    assert_eq!(world.last(), None);
+
+    // A background agent at work keeps it.
+    let mut agent = world.info("s2", 0);
+    agent.busy = true;
+    world.set_sessions(vec![agent]);
+    world.event(&mut scripts, "user");
+    assert_eq!(world.card().state.as_deref(), Some("Working"));
+    world.set_sessions(Vec::new());
+    world.event(&mut scripts, "dropped");
+    assert_eq!(world.last(), None);
 }

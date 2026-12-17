@@ -59,6 +59,14 @@ pub struct SessionInfo {
     /// An approval or question waits for an answer.
     #[serde(default)]
     pub waiting: bool,
+    /// When it last became busy, waiting or idle: Unix time in
+    /// milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    /// What the turn does now, from its latest tool call (`Bash cargo
+    /// test`, `Edit src/lib.rs`); none between turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
     pub attached_clients: u32,
     /// Set for a session a plugin started in the background
     /// (`h7.agents.start`): the agents dashboard lists it.

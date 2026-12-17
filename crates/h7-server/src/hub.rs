@@ -65,6 +65,8 @@ struct Live {
     aliases: Vec<String>,
     /// A plugin started it in the background, and what it does now.
     background: Option<Background>,
+    /// What the turn does now, from its latest tool call.
+    action: Option<String>,
 }
 
 /// What the record's title comes from, besides the transcript.
@@ -144,6 +146,7 @@ impl Hub {
             naming,
             aliases: Vec::new(),
             background,
+            action: None,
         };
         state.sessions.insert(id.clone(), live);
         drop(state);
@@ -210,6 +213,9 @@ impl Hub {
         for ui in live.ui.values() {
             conn.send(ui_message(session_id, ui));
         }
+        let session = live.session.clone();
+        drop(state);
+        self.plugins.told(session_id, session, "attached");
         true
     }
 
@@ -219,9 +225,14 @@ impl Hub {
         let Some(live) = state.sessions.get_mut(session_id) else {
             return false;
         };
-        live.clients.remove(&conn_id);
+        let was = live.clients.remove(&conn_id).is_some();
         live.active = Instant::now();
         update(&self.core, session_id, live, None);
+        let session = live.session.clone();
+        drop(state);
+        if was {
+            self.plugins.told(session_id, session, "detached");
+        }
         true
     }
 
@@ -234,11 +245,17 @@ impl Hub {
     pub fn disconnect(&self, conn_id: u64) {
         let mut state = self.state();
         state.conns.remove(&conn_id);
+        let mut left = Vec::new();
         for (id, live) in state.sessions.iter_mut() {
             if live.clients.remove(&conn_id).is_some() {
                 live.active = Instant::now();
                 update(&self.core, id, live, None);
+                left.push((id.clone(), live.session.clone()));
             }
+        }
+        drop(state);
+        for (id, session) in left {
+            self.plugins.told(&id, session, "detached");
         }
     }
 
@@ -316,6 +333,18 @@ impl Hub {
             return;
         };
         live.active = Instant::now();
+        for event in &events {
+            match event {
+                Event::ToolCall { name, input, .. } => {
+                    let cwd = live.session.status().cwd;
+                    live.action = Some(h7_core::agents::action(name, input, &cwd));
+                }
+                Event::User { .. } | Event::TurnEnded { .. } | Event::Ended { .. } => {
+                    live.action = None
+                }
+                _ => {}
+            }
+        }
         if let Some(background) = &mut live.background {
             let cwd = live.session.status().cwd;
             for event in &events {
@@ -381,6 +410,7 @@ impl Hub {
     /// the session's clients.
     pub fn deliver(&self, conn: Option<&Conn>, shown: Shown) {
         let mut state = self.state();
+        let conns: Vec<Conn> = state.conns.values().cloned().collect();
         let live = shown
             .session_id
             .as_deref()
@@ -390,7 +420,7 @@ impl Hub {
             // comes later (a model call's answer), to every client.
             let all: Vec<Conn> = match conn {
                 Some(conn) => vec![conn.clone()],
-                None => state.conns.values().cloned().collect(),
+                None => conns,
             };
             for ui in shown.ui {
                 for conn in &all {
@@ -407,6 +437,18 @@ impl Hub {
             let lasting = remember(&mut live.ui, &ui);
             match conn {
                 Some(conn) if !lasting => conn.send(ui_message(session_id, &ui)),
+                // A question from a session no window shows (a background
+                // one, or one left open): every window gets it, as about no
+                // session, or nobody could answer.
+                None if live.clients.is_empty() && matches!(ui.piece, UiPiece::Pick { .. }) => {
+                    for client in &conns {
+                        client.send(ServerMessage::Ui {
+                            ui_id: ui.ui_id.clone(),
+                            session_id: None,
+                            piece: ui.piece.clone(),
+                        });
+                    }
+                }
                 _ => {
                     for client in live.clients.values() {
                         client.send(ui_message(session_id, &ui));
@@ -472,15 +514,19 @@ impl Hub {
             })
             .map(|(id, _)| id.clone())
             .collect();
-        let dropped: Vec<Live> = idle
-            .iter()
-            .filter_map(|id| state.sessions.remove(id))
+        let dropped: Vec<(String, Live)> = idle
+            .into_iter()
+            .filter_map(|id| state.sessions.remove(&id).map(|live| (id, live)))
             .collect();
         drop(state);
-        for id in &idle {
+        for (id, live) in dropped {
             log::write(format!("session {id}: idle, dropped"));
+            // Scripts hear of it once it is gone (`h7.sessions()` no
+            // longer lists it).
+            let session = live.session.clone();
+            drop(live);
+            self.plugins.told(&id, session, "dropped");
         }
-        drop(dropped);
     }
 
     /// Passes one session's core events on until the session is gone.
@@ -589,6 +635,14 @@ fn update(core: &Core, session_id: &str, live: &mut Live, except: Option<u64>) -
             _ => None,
         })
     };
+    let waiting = live.session.waiting();
+    let changed =
+        live.sent.rev == 0 || live.sent.busy != status.busy || live.sent.waiting != waiting;
+    let since_ms = if changed {
+        Some(now_ms())
+    } else {
+        live.sent.since_ms
+    };
     let now = SessionInfo {
         session_id: session_id.into(),
         rev: live.sent.rev,
@@ -605,7 +659,9 @@ fn update(core: &Core, session_id: &str, live: &mut Live, except: Option<u64>) -
         mode: status.mode,
         effort: status.effort,
         busy: status.busy,
-        waiting: live.session.waiting(),
+        waiting,
+        since_ms,
+        action: live.action.clone(),
         attached_clients: live.clients.len() as u32,
         background: live.background.clone(),
     };

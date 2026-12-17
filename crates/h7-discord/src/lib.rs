@@ -9,8 +9,9 @@
 //!
 //! - Without Discord it tries again quietly every 30 s ([`RETRY`]); a
 //!   Discord that restarts is found again, and gets the latest activity.
-//! - It sends at most one update every 15 s ([`MIN_INTERVAL`], Discord's
-//!   rate limit), always the latest: the ones in between are dropped.
+//! - It sends at most one update every 4 s ([`MIN_INTERVAL`], within
+//!   Discord's rate limit of 5 in 20 s), always the latest: the ones in
+//!   between are dropped.
 //! - [`Presence::stop`] clears the activity before H7 exits.
 
 mod ipc;
@@ -33,8 +34,8 @@ pub const DEFAULT_CLIENT_ID: &str = "1582945260609474593";
 /// How often to look for Discord again when it is not running.
 pub const RETRY: Duration = Duration::from_secs(30);
 
-/// The least time between two updates: Discord allows one every 15 s.
-pub const MIN_INTERVAL: Duration = Duration::from_secs(15);
+/// The least time between two updates: Discord allows 5 in 20 s.
+pub const MIN_INTERVAL: Duration = Duration::from_secs(4);
 
 /// What to do when no app id is set (only if [`DEFAULT_CLIENT_ID`] is
 /// emptied), for `/plugin info` and the one-time notice.
