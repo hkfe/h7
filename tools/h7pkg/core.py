@@ -115,7 +115,8 @@ def plugin_folder(home: Path, name: str) -> Path:
     """``<home>/scripts/<name>``, refused if it is not directly inside."""
     root = plugins_dir(home)
     path = root / name
-    if name in ("", ".", "..") or path.resolve().parent != root.resolve():
+    # Lexical, not resolve(): a plugin folder the user symlinked stays allowed.
+    if name in ("", ".", "..") or os.path.dirname(os.path.abspath(path)) != os.path.abspath(root):
         raise Failure(f"not a valid plugin name: {name!r}")
     return path
 
@@ -253,6 +254,7 @@ class Registry:
 
     def download(self, name: str) -> dict[str, bytes]:
         """A plugin's files, checked against the index's hash."""
+        safe_name(name)
         entry = self.plugins()[name]
         files = {}
         for rel in entry["files"]:

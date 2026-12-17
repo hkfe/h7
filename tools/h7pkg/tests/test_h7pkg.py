@@ -232,6 +232,10 @@ class InstallTest(Base):
         with self.assertRaises(core.Failure):
             core.plugin_folder(self.w.home, "..")
         self.assertEqual(core.plugin_folder(self.w.home, "My_Plugin").name, "My_Plugin")
+        # A remote registry serves the index and the files, so the hash
+        # check does not help: the name is refused before any fetch.
+        with self.assertRaises(core.Failure):
+            core.Registry("https://example.invalid").download("../victim")
 
     def test_a_plugin_for_a_newer_h7_is_refused(self):
         self.w.plugin("future", min_h7="9.0.0")
