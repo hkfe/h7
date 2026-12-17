@@ -93,10 +93,13 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   let ask: { lines: Line[]; cursor?: [number, number] } | undefined
   // More than one waiting: which this is, and what comes next.
   const queue = waiting ? queueOf(app) : undefined
+  // Just shown, or the user typing: the options dim and take no keys until the guard ends.
+  const guard = waiting ? app.guardLeft(now) : 0
+  if (guard > 0) app.animator.need(guard)
   if (waiting && card.kind === "approval") {
-    ask = { lines: approvalBox(card, app.cardChoice, columns, app.transcript.cwd, askRoom, app.agentOf(card.agentId), queue) }
+    ask = { lines: approvalBox(card, app.cardChoice, columns, app.transcript.cwd, askRoom, app.agentOf(card.agentId), queue, guard > 0) }
   } else if (waiting && card.kind === "questions") {
-    ask = questionBox(card.questions, columns, askRoom, app.agentOf(card.agentId), queue)
+    ask = questionBox(card.questions, columns, askRoom, app.agentOf(card.agentId), queue, guard > 0 && card.questions.typing === undefined)
   }
   const inputRows = Math.max(1, Math.min(MAX_INPUT_ROWS, rows - 8))
   const input = ask ?? inputBox(app, columns, inputRows, now)

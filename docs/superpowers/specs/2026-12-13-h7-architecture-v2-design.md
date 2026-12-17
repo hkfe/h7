@@ -717,7 +717,10 @@ terminal says). Every glyph is one Cascadia Mono has.
   file` with the diff, `Create file`), a question or the Ctrl+R picker
   takes the input's place in a rounded box: `Do you want to proceed?`,
   `❯ 1. Yes`, `2. Edit the input first`, `3. No, and tell H7 what to do
-  differently (esc)`; 1-3, y/e/n and the arrows answer.
+  differently (esc)`; 1-3, y/e/n and the arrows answer. For 1 s after
+  a card shows, and for 1 s after any typed character, Enter, Esc and
+  characters do nothing on it and its options are dim, so a key meant
+  for the input never answers it; the arrows still move.
 - Input: a rounded box pinned at the bottom, up to 8 rows then
   scrolling; Enter, Shift+Enter, Ctrl+J, recall, `[Pasted N lines]`,
   Windows paste detection. Plugin panels are dim boxes above the input;

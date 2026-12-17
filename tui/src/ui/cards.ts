@@ -91,8 +91,12 @@ function emberBox(title: Line, right: Line, hint: Line, rows: Line[], columns: n
   return [edge("╭", "╮", columns, head, right), ...body.map((r) => inside(r, columns)), edge("╰", "╯", columns, draft, hint)]
 }
 
-/** An option row: `❯ 1. Yes`, the chosen one in the accent. */
-function option(n: number, label: Line, on: boolean): Line {
+/**
+ * An option row: `❯ 1. Yes`, the chosen one in the accent; `dim` while
+ * the card still ignores its answer keys (just shown, or the user typing).
+ */
+function option(n: number, label: Line, on: boolean, dim = false): Line {
+  if (dim) return [span(on ? "❯" : " ", T4), span(" ", T4), span(`${n}. `, T4), ...label.map((s) => span(s.text, T4))]
   return [span(on ? "❯" : " ", ACCB), span(" ", T1), span(`${n}. `, on ? ACC : T3), ...label.map((s) => (on ? span(s.text, ACCB) : s))]
 }
 
@@ -104,9 +108,19 @@ function cap(rows: Line[], max: number): Line[] {
 
 /**
  * The approval box, `columns` wide and at most `rows` tall; `choice` is
- * the highlighted option. `agent` when a subagent asks.
+ * the highlighted option. `agent` when a subagent asks; `dim` while the
+ * options do not take keys yet.
  */
-export function approvalBox(card: Approval, choice: number, columns: number, cwd = "", rows = 24, agent?: Agent, queue?: Queue): Line[] {
+export function approvalBox(
+  card: Approval,
+  choice: number,
+  columns: number,
+  cwd = "",
+  rows = 24,
+  agent?: Agent,
+  queue?: Queue,
+  dim = false,
+): Line[] {
   const { tool, input } = card
   const inner = Math.max(8, columns - 3)
   const path = relative(str(input, "file_path"), cwd)
@@ -171,7 +185,7 @@ export function approvalBox(card: Approval, choice: number, columns: number, cwd
     ...body,
     [],
     [span(question, T1)],
-    ...options.map((o, i) => option(i + 1, [span(o.label, T1)], i === choice)),
+    ...options.map((o, i) => option(i + 1, [span(o.label, T1)], i === choice, dim)),
   ]
   const right = agent ? fromAgent(agent) : [span(tool, T3)]
   const hint = [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
@@ -188,6 +202,7 @@ export function questionBox(
   rows = 24,
   agent?: Agent,
   queue?: Queue,
+  dim = false,
 ): { lines: Line[]; cursor?: [number, number] } | undefined {
   const inner = Math.max(8, columns - 3)
   const several = q.questions.length > 1
@@ -214,7 +229,7 @@ export function questionBox(
       content.push([span("  ● ", ACC), span(name, T1), span("  "), span(q.answers[question.question] ?? "", T2)])
     })
     content.push([], [span("Ready to submit your answers?", T1)])
-    content.push(option(1, [span("Submit answers", T1)], q.cursor === 0), option(2, [span("Cancel", T1)], q.cursor === 1))
+    content.push(option(1, [span("Submit answers", T1)], q.cursor === 0, dim), option(2, [span("Cancel", T1)], q.cursor === 1, dim))
     hint = [span("enter", T2), span(" submit · ", T3), span("↑↓", T2), span(" move · ", T3), span("shift+tab", T2), span(" back · ", T3), span("esc", T2), span(" cancel", T3)]
   } else {
     const question = q.current()
@@ -224,7 +239,7 @@ export function questionBox(
     question.options.forEach((o, i) => {
       const on = i === q.cursor
       const tick = multi ? [span(q.ticked.has(i) ? "[✓] " : "[ ] ", q.ticked.has(i) ? { fg: "ok" } : T3)] : []
-      content.push(option(i + 1, [...tick, span(o.label, T1)], on))
+      content.push(option(i + 1, [...tick, span(o.label, T1)], on, dim))
       if (o.description) content.push(...wrap([span(`       ${o.description}`, T3)], inner))
     })
     const other = question.options.length
@@ -234,7 +249,7 @@ export function questionBox(
       cursor = [2 + 5 + width(q.typing!), content.length]
       hint = [span("enter", T2), span(" save · ", T3), span("esc", T2), span(" back", T3)]
     } else {
-      content.push(option(other + 1, [span(q.typed(q.index) ?? "Other", T1)], q.cursor === other))
+      content.push(option(other + 1, [span(q.typed(q.index) ?? "Other", T1)], q.cursor === other, dim))
       content.push([span("       type your own answer", T3)])
       const count = other + 1
       hint = [

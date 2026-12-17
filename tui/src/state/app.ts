@@ -46,6 +46,12 @@ export const TOAST_MS = 2500
 /** A second Ctrl+C within this long of the first quits. */
 export const QUIT_MS = 1500
 
+/**
+ * How long a card ignores its answer keys after it shows, and after any
+ * typed character: a key meant for the input never answers it.
+ */
+export const GUARD_MS = 1000
+
 /** The chat text the mouse selected, as the window has it. */
 export interface Selection {
   /** The selected text; empty when nothing is selected. */
@@ -213,6 +219,10 @@ export class App {
   quit = false
   /** When the first box still waiting on the user came. */
   private askedAt: number | undefined
+  /** The card on top, and when it showed; when a character was last typed. */
+  private guardCard: string | undefined
+  private guardFrom = 0
+  private typedAt = 0
   /** The session's subagents, by id. */
   agents = new Map<string, Agent>()
   /** Each subagent's own transcript, by its id. */
@@ -263,7 +273,27 @@ export class App {
   }
 
   changed() {
+    this.noteCard()
     this.listeners.forEach((listener) => listener())
+  }
+
+  /** A new card on top starts the guard. */
+  private noteCard() {
+    const top = this.cards[0]
+    const id = top ? cardId(top) : undefined
+    if (id === this.guardCard) return
+    this.guardCard = id
+    if (id !== undefined) this.guardFrom = this.now()
+  }
+
+  /**
+   * How long the card on top still ignores its answer keys: for `GUARD_MS`
+   * after it showed and after the last typed character. 0 when it takes them.
+   */
+  guardLeft(now = this.now()): number {
+    if (this.cards.length === 0 || this.editing !== undefined) return 0
+    this.noteCard()
+    return Math.max(0, Math.max(this.guardFrom, this.typedAt) + GUARD_MS - now)
   }
 
   /** The chat's folder, with the home folder as `~`. */
@@ -990,8 +1020,12 @@ export class App {
   }
 
   key(key: Key) {
-    this.lastInput = this.now()
+    const now = this.now()
+    this.lastInput = now
     this.idleSent.clear()
+    // Whether the card's answer keys are held, from before this key: a typed character restarts it.
+    const guarded = this.guardLeft(now) > 0
+    if (key.name === "char" && !key.ctrl && !key.alt) this.typedAt = now
     // A script's screen or popup takes every key; ctrl+c closes it if the script does not.
     const shown = this.pluginOnTop()
     const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
@@ -1015,6 +1049,9 @@ export class App {
     if (this.picker) return this.pickerKey(key)
     const card = this.cards[0]
     if (this.editing === undefined && card) {
+      const typing = card.kind === "questions" && card.questions.typing !== undefined
+      // Enter, Esc and characters wait out the guard; the arrows only move.
+      if (guarded && !typing && (key.name === "enter" || key.name === "escape" || key.name === "char")) return
       return card.kind === "approval" ? this.approvalKey(key, card) : this.questionKey(key, card.questions)
     }
     const entries = this.menu()
