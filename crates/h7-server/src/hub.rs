@@ -64,6 +64,9 @@ pub struct Hub {
     /// The threads as last kept. Taken before `state`, never while
     /// holding it.
     memory: Mutex<Memory>,
+    /// This server's epoch (see [`kept`]): its new threads' ids are
+    /// `s{epoch}-{n}`.
+    epoch: u64,
 }
 
 /// What the hub keeps of its threads (see [`kept`]).
@@ -71,11 +74,9 @@ pub struct Hub {
 struct Memory {
     /// What the file holds.
     written: Vec<Kept>,
-    /// The last server's threads, not reopened yet.
-    pending: Vec<Kept>,
-    /// Nothing is written: the last server's threads are not all
-    /// reopened yet, or this one stops.
-    paused: bool,
+    /// Threads are written: the last server's are all held again, and
+    /// this one does not stop.
+    serving: bool,
 }
 
 /// Wakes the news thread; wakes that come while it waits are one.
@@ -188,15 +189,14 @@ struct Naming {
 }
 
 impl Hub {
-    pub fn new(core: Core) -> Arc<Hub> {
+    /// A hub for epoch `held.epoch`, whose file holds `held.threads`
+    /// (see [`kept::start`]); they are held again by [`Hub::reopen`].
+    pub fn new(core: Core, held: &kept::Held) -> Arc<Hub> {
         let core = Arc::new(core);
         let (wake, woken) = sync_channel(1);
-        // Read before anything can change it.
-        let pending = kept::read(core.h7_home());
         let memory = Memory {
-            written: pending.clone(),
-            paused: !pending.is_empty(),
-            pending,
+            written: held.threads.clone(),
+            serving: false,
         };
         Arc::new_cyclic(|hub| {
             let sweeper = hub.clone();
@@ -212,13 +212,14 @@ impl Hub {
                 opening: Mutex::default(),
                 news: News(wake),
                 memory: Mutex::new(memory),
+                epoch: held.epoch,
             }
         })
     }
 
     /// Takes in a session and starts passing its events on. Its id.
     pub fn add(self: &Arc<Self>, session: Session) -> String {
-        self.add_with(session, None, None)
+        self.add_with(session, None, None, None)
     }
 
     /// Takes in a session a plugin started in the background: the agents
@@ -231,7 +232,7 @@ impl Hub {
         origin: Origin,
     ) -> String {
         let bypass = session.status().mode == BYPASS;
-        let id = self.add_with(session, Some(background), None);
+        let id = self.add_with(session, Some(background), None, None);
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.origin = Some(origin);
             live.plugin_bypass = bypass;
@@ -276,12 +277,15 @@ impl Hub {
     }
 
     /// Takes in a session; `naming`, for one whose chat is not read (a
-    /// thread held again), is what it is listed as, else it is read.
+    /// thread held again), is what it is listed as, else it is read. It
+    /// keeps id `kept` (a thread held again) unless that is taken; else it
+    /// gets a new one.
     fn add_with(
         self: &Arc<Self>,
         session: Session,
         background: Option<Background>,
         naming: Option<Naming>,
+        kept: Option<String>,
     ) -> String {
         let events = session.listen();
         let log = stored_log(&session);
@@ -302,8 +306,13 @@ impl Hub {
             false => Log::Read(log),
         };
         let mut state = self.state();
-        state.next += 1;
-        let id = format!("s{}", state.next);
+        let id = match kept.filter(|id| !state.sessions.contains_key(id)) {
+            Some(id) => id,
+            None => {
+                state.next += 1;
+                format!("s{}-{}", self.epoch, state.next)
+            }
+        };
         let live = Live {
             session,
             snapshot,
@@ -351,18 +360,18 @@ impl Hub {
         id
     }
 
-    /// Holds again the threads the last server kept: each reopens its
-    /// chat, and its `claude` starts (with `--resume`) only once a message
-    /// needs it. Until all are back, nothing is written over them. Called
-    /// before clients are served, so a window that reopens its chat finds
-    /// it with its settings. Nothing of a chat is read here, so it takes a
-    /// moment however many there are; a thread whose chat or folder is
-    /// gone is not held again.
-    pub fn reopen(self: &Arc<Self>) {
-        let pending = std::mem::take(&mut self.memory().pending);
+    /// Holds again the threads the last server kept, each with its id:
+    /// each reopens its chat, and its `claude` starts (with `--resume`)
+    /// only once a message needs it. Until all are back, nothing is
+    /// written over them. Called before clients are served, so a window
+    /// that reopens its chat, or its thread by id, finds it with its
+    /// settings. Nothing of a chat is read here, so it takes a moment
+    /// however many there are; a thread whose chat or folder is gone is
+    /// not held again.
+    pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
         let stored = self.core.chat_ids();
         let extras = self.core.chat_extras();
-        for thread in pending {
+        for thread in threads {
             if !thread.cwd.is_dir() {
                 log::write(format!(
                     "chat {}: its folder {} is gone, not held again",
@@ -386,28 +395,16 @@ impl Hub {
                 claude_title: thread.title.clone(),
             };
             match self.reopen_one(&thread, naming) {
-                Ok(Some(id)) => {
-                    log::write(format!("session {id}: chat {} held again", thread.chat_id))
-                }
-                Ok(None) => {}
+                Ok(id) => log::write(format!("session {id}: chat {} held again", thread.chat_id)),
                 Err(e) => log::write(format!("cannot reopen chat {}: {e}", thread.chat_id)),
             }
         }
-        self.memory().paused = false;
+        self.memory().serving = true;
         self.news.wake();
     }
 
-    /// Reopens one kept thread as it was; `None` if a session has its
-    /// chat already.
-    fn reopen_one(
-        self: &Arc<Self>,
-        thread: &Kept,
-        naming: Naming,
-    ) -> std::io::Result<Option<String>> {
-        let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
-        if self.find_chat(&thread.chat_id).is_some() {
-            return Ok(None);
-        }
+    /// Reopens one kept thread as it was.
+    fn reopen_one(self: &Arc<Self>, thread: &Kept, naming: Naming) -> std::io::Result<String> {
         // Dormant: its chat is read, and its `claude` started, once used.
         let session = self.core.dormant(&thread.chat_id, thread.cwd.clone());
         session.set_rules(thread.rules.clone());
@@ -427,7 +424,12 @@ impl Hub {
         if let Some(effort) = &thread.effort {
             session.set_effort(effort)?;
         }
-        let id = self.add_with(session, thread.background.clone(), Some(naming));
+        let id = self.add_with(
+            session,
+            thread.background.clone(),
+            Some(naming),
+            thread.id.clone(),
+        );
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
         }
@@ -444,7 +446,7 @@ impl Hub {
                 }],
             );
         }
-        Ok(Some(id))
+        Ok(id)
     }
 
     /// Whether plugin `by` (if any) may still turn approvals off in `cwd`.
@@ -488,7 +490,7 @@ impl Hub {
     /// [`tell`]), and [`Hub::shutdown`] once more.
     fn save(&self) {
         let mut memory = self.memory();
-        if memory.paused {
+        if !memory.serving {
             return;
         }
         let sessions: Vec<(String, Session)> = (self.state().sessions.iter())
@@ -502,13 +504,13 @@ impl Hub {
                 let snapshot = (now.get(id))
                     .filter(|now| now.version >= live.snapshot.version)
                     .unwrap_or(&live.snapshot);
-                kept_of(live, snapshot)
+                kept_of(id, live, snapshot)
             })
             .collect();
         if threads == memory.written {
             return;
         }
-        match kept::write(self.core.h7_home(), &threads) {
+        match kept::write(self.core.h7_home(), self.epoch, &threads) {
             Ok(()) => memory.written = threads,
             Err(e) => log::write(format!("cannot keep the threads: {e}")),
         }
@@ -1112,7 +1114,7 @@ impl Hub {
         // yet, or a write that failed (a file held open by another
         // program), is kept now.
         self.save();
-        self.memory().paused = true;
+        self.memory().serving = false;
         let sessions = std::mem::take(&mut self.state().sessions);
         // Side by side: each may take a moment to exit.
         let closing: Vec<_> = (sessions.into_values())
@@ -1399,11 +1401,12 @@ fn stored_log(session: &Session) -> Vec<Event> {
 
 /// What is kept of a session for the next server, with its status as
 /// `snapshot` says: nothing before it has a chat.
-fn kept_of(live: &Live, snapshot: &Snapshot) -> Option<Kept> {
+fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
     let status = &snapshot.status;
     // Approvals come back off only for a thread a plugin started so.
     let mode = Some(status.mode.clone()).filter(|m| m != BYPASS || live.plugin_bypass);
     Some(Kept {
+        id: Some(id.into()),
         chat_id: status.session_id.clone()?,
         cwd: status.cwd.clone(),
         model: status.model.clone(),

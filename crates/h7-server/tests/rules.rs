@@ -465,7 +465,6 @@ async fn rule5_reconnect_after_a_restart_keeps_the_threads_settings() {
 }
 
 #[tokio::test]
-#[ignore = "T4c-2"]
 async fn rule5_two_windows_come_back_to_their_own_threads_after_a_real_restart() {
     let mut server = Server::start();
     let dir = server.folder("chat", "resume.jsonl");

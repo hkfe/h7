@@ -500,3 +500,46 @@ async fn a_rule_given_just_before_stop_is_kept() {
         "{kept}"
     );
 }
+
+// Ids started over at `s1` with each server: a window that came back
+// after a restart and attached by id could land on another window's
+// thread. Now each start is a new epoch, new ids carry it, and a kept
+// thread keeps its id.
+#[tokio::test]
+async fn the_epoch_goes_up_at_every_start_and_ids_are_kept() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert_eq!(id, "s1-1");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let file = loop {
+        let text = fs::read_to_string(server.home.join("threads.json")).unwrap_or_default();
+        if text.contains(CHAT) {
+            break serde_json::from_str::<Value>(&text).unwrap();
+        }
+        assert!(Instant::now() < deadline, "the thread was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(file["epoch"], 1);
+    assert_eq!(file["threads"][0]["id"], id);
+
+    server.restart();
+    let mut b = server.client().await;
+    let again = listed(&mut b, CHAT).await;
+    assert_eq!(again["session_id"], id);
+    let new = b
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    assert_eq!(new["session"]["session_id"], "s2-1");
+    let file: Value =
+        serde_json::from_str(&fs::read_to_string(server.home.join("threads.json")).unwrap())
+            .unwrap();
+    assert_eq!(file["epoch"], 2);
+}

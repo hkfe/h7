@@ -3,7 +3,13 @@
 //! every thread that had a chat is listed again, dormant, and resumes
 //! where it was once used.
 //!
-//! Only what Claude does not keep is written: each chat's id and folder,
+//! The file also counts the servers that used the home (its epoch): each
+//! start writes it one higher before it holds anything, so the ids of a
+//! new server's threads (`s{epoch}-{n}`) were never any earlier server's.
+//! A kept thread keeps its id, so a window that comes back after a restart
+//! finds its own thread by id, never another's.
+//!
+//! Only what Claude does not keep is written: each thread's id, its chat's id and folder,
 //! its title (so it is listed without reading the chat), model, mode
 //! (`bypassPermissions` only for a thread a plugin started in it), effort,
 //! "don't ask again" rules, and whether a plugin started it in the
@@ -29,6 +35,9 @@ pub const FILE: &str = "threads.json";
 /// One thread to hold again.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
+    /// The thread's id; none in a file from before ids were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Claude's id for the chat.
     pub chat_id: String,
     pub cwd: PathBuf,
@@ -61,6 +70,7 @@ pub struct Kept {
 
 #[derive(Debug, Default, Serialize)]
 struct File<'a> {
+    epoch: u64,
     threads: &'a [Kept],
 }
 
@@ -69,19 +79,30 @@ struct File<'a> {
 #[derive(Debug, Default, Deserialize)]
 struct Stored {
     #[serde(default)]
+    epoch: u64,
+    #[serde(default)]
     threads: Vec<serde_json::Value>,
+}
+
+/// What the file holds.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Held {
+    /// The last server's epoch (0 for none).
+    pub epoch: u64,
+    pub threads: Vec<Kept>,
 }
 
 /// Tells temporary files of one server apart.
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-/// The threads kept in `home`; none if the file is missing. A thread that
-/// does not parse is skipped; a file that does not parse at all is moved
-/// to `threads.json.bad` (both logged), so it is not written over.
-pub fn read(home: &Path) -> Vec<Kept> {
+/// The threads kept in `home` and its epoch; none if the file is
+/// missing. A thread that does not parse is skipped; a file that does not
+/// parse at all is moved to `threads.json.bad` (both logged), so it is not
+/// written over.
+pub fn read(home: &Path) -> Held {
     let path = home.join(FILE);
     let Ok(text) = fs::read_to_string(&path) else {
-        return Vec::new();
+        return Held::default();
     };
     let stored = match serde_json::from_str::<Stored>(&text) {
         Ok(stored) => stored,
@@ -94,10 +115,10 @@ pub fn read(home: &Path) -> Vec<Kept> {
             log::write(format!(
                 "{FILE} does not parse ({e}): no thread is held again; {moved}"
             ));
-            return Vec::new();
+            return Held::default();
         }
     };
-    (stored.threads.into_iter())
+    let threads = (stored.threads.into_iter())
         .filter_map(|thread| match serde_json::from_value::<Kept>(thread) {
             Ok(kept) => Some(kept),
             Err(e) => {
@@ -105,14 +126,30 @@ pub fn read(home: &Path) -> Vec<Kept> {
                 None
             }
         })
-        .collect()
+        .collect();
+    Held {
+        epoch: stored.epoch,
+        threads,
+    }
+}
+
+/// Starts a server's epoch: one past the last, written before anything
+/// is held (the server holds the home's lock). The threads to hold again,
+/// and the new epoch.
+pub fn start(home: &Path) -> Held {
+    let held = read(home);
+    let epoch = held.epoch + 1;
+    if let Err(e) = write(home, epoch, &held.threads) {
+        log::write(format!("cannot keep the threads: {e}"));
+    }
+    Held { epoch, ..held }
 }
 
 /// Writes `threads` as the ones to hold again: whole, to a temporary file
 /// of this server's own, flushed to disk, then renamed over the last list,
 /// so a crash or a power loss midway leaves one list or the other.
-pub fn write(home: &Path, threads: &[Kept]) -> io::Result<()> {
-    let text = serde_json::to_string_pretty(&File { threads }).map_err(io::Error::other)?;
+pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
+    let text = serde_json::to_string_pretty(&File { epoch, threads }).map_err(io::Error::other)?;
     let path = home.join(FILE);
     let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let temp = home.join(format!("{FILE}.{}-{n}.tmp", std::process::id()));
@@ -184,9 +221,10 @@ mod tests {
     #[test]
     fn threads_written_are_read_back() {
         let home = tempfile::tempdir().unwrap();
-        assert!(read(home.path()).is_empty());
+        assert_eq!(read(home.path()), Held::default());
         let threads = vec![
             Kept {
+                id: Some("s3-1".into()),
                 chat_id: "c1".into(),
                 cwd: PathBuf::from("/work"),
                 model: Some("haiku".into()),
@@ -205,6 +243,7 @@ mod tests {
                 ],
             },
             Kept {
+                id: None,
                 chat_id: "c2".into(),
                 cwd: PathBuf::from("/other"),
                 model: None,
@@ -222,17 +261,42 @@ mod tests {
                 rules: Vec::new(),
             },
         ];
-        write(home.path(), &threads).unwrap();
-        assert_eq!(read(home.path()), threads);
-        write(home.path(), &[]).unwrap();
-        assert!(read(home.path()).is_empty());
+        write(home.path(), 3, &threads).unwrap();
+        assert_eq!(read(home.path()), Held { epoch: 3, threads });
+        write(home.path(), 4, &[]).unwrap();
+        assert_eq!(
+            read(home.path()),
+            Held {
+                epoch: 4,
+                threads: Vec::new()
+            }
+        );
+    }
+
+    #[test]
+    fn each_start_is_one_epoch_past_the_last_and_keeps_the_threads() {
+        let home = tempfile::tempdir().unwrap();
+        // A file from before epochs: none, and threads without ids.
+        fs::write(
+            home.path().join(FILE),
+            r#"{"threads":[{"chat_id":"c1","cwd":"/a"}]}"#,
+        )
+        .unwrap();
+        let first = start(home.path());
+        assert_eq!(first.epoch, 1);
+        assert_eq!(first.threads[0].chat_id, "c1");
+        assert_eq!(first.threads[0].id, None);
+        let second = start(home.path());
+        assert_eq!(second.epoch, 2);
+        assert_eq!(second.threads, first.threads);
+        assert_eq!(read(home.path()).epoch, 2);
     }
 
     #[test]
     fn a_broken_file_holds_nothing_and_is_kept_aside() {
         let home = tempfile::tempdir().unwrap();
         fs::write(home.path().join(FILE), "{not json").unwrap();
-        assert!(read(home.path()).is_empty());
+        assert_eq!(read(home.path()), Held::default());
         // Not written over by the next list: it is moved aside.
         let bad = fs::read_to_string(home.path().join(format!("{FILE}.bad"))).unwrap();
         assert_eq!(bad, "{not json");
@@ -248,7 +312,7 @@ mod tests {
             {"chat_id":"c3","cwd":"/c","title":"three"}
         ]}"#;
         fs::write(home.path().join(FILE), text).unwrap();
-        let read = read(home.path());
+        let read = read(home.path()).threads;
         let ids: Vec<&str> = read.iter().map(|k| k.chat_id.as_str()).collect();
         assert_eq!(ids, ["c1", "c3"]);
     }
@@ -257,6 +321,7 @@ mod tests {
     fn writes_leave_no_temporary_file_and_two_writers_never_share_one() {
         let home = tempfile::tempdir().unwrap();
         let thread = |n: usize| Kept {
+            id: None,
             chat_id: format!("c{n}"),
             cwd: PathBuf::from("/w"),
             model: None,
@@ -274,13 +339,13 @@ mod tests {
                 scope.spawn(move || {
                     for _ in 0..20 {
                         // A writer whose rename lost a race tries later.
-                        let _ = write(home, &[thread(n)]);
+                        let _ = write(home, 1, &[thread(n)]);
                     }
                 });
             }
         });
         // Whatever won, the file is one whole list.
-        assert_eq!(read(home.path()).len(), 1);
+        assert_eq!(read(home.path()).threads.len(), 1);
         let left: Vec<_> = fs::read_dir(home.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
