@@ -32,6 +32,9 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// chat before it is stopped: the next one resumes that chat.
 const RELAUNCH_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The tool Claude calls to present a plan in plan mode.
+const PLAN_TOOL: &str = "ExitPlanMode";
+
 /// What a status line shows about a session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
@@ -472,8 +475,13 @@ impl Session {
     /// from another window, or withdrawn).
     pub fn approve(&self, request_id: &str, approval: Approval) -> io::Result<()> {
         let mut state = self.state();
-        let (_, input) = state.resolve(request_id)?;
-        state.claude_mut()?.approve(request_id, &input, approval)
+        let (tool, input) = state.resolve(request_id)?;
+        let allowed = !matches!(approval, Approval::Deny(_));
+        state.claude_mut()?.approve(request_id, &input, approval)?;
+        if allowed {
+            state.after_allow(&tool)?;
+        }
+        Ok(())
     }
 
     /// Allows an approval and, for the rest of the session, the calls its
@@ -488,7 +496,8 @@ impl Session {
         }
         state
             .claude_mut()?
-            .approve(request_id, &input, Approval::Allow)
+            .approve(request_id, &input, Approval::Allow)?;
+        state.after_allow(&tool)
     }
 
     /// The labels of the session's "don't ask again" rules.
@@ -717,9 +726,26 @@ impl State {
             return false;
         }
         match self.claude.as_mut() {
-            Some(claude) => claude.approve(request_id, input, Approval::Allow).is_ok(),
+            Some(claude) => {
+                let ok = claude.approve(request_id, input, Approval::Allow).is_ok();
+                if ok {
+                    let _ = self.after_allow(tool);
+                }
+                ok
+            }
             None => false,
         }
+    }
+
+    /// What follows an allowed tool call. An approved plan (ExitPlanMode)
+    /// ends plan mode, as in Claude Code: the CLI is asked to switch to the
+    /// default mode, and its answer moves `status.mode`, so later launches
+    /// do not start in plan mode again.
+    fn after_allow(&mut self, tool: &str) -> io::Result<()> {
+        if tool == PLAN_TOOL && self.status.mode == "plan" {
+            self.claude_mut()?.set_mode("default")?;
+        }
+        Ok(())
     }
 
     fn fold(&mut self, event: &Event) {

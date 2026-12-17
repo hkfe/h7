@@ -196,6 +196,42 @@ fn approvals_are_answered_with_the_input_claude_asked_about() {
 }
 
 #[test]
+fn an_approved_plan_leaves_plan_mode() {
+    let world = World::new();
+    let dir = world.temp.path().join("plan");
+    fs::create_dir_all(&dir).unwrap();
+    let script = [
+        json!({"type": "system", "subtype": "init", "session_id": "plan-1",
+               "model": "claude-haiku-5-5", "permissionMode": "plan"}),
+        json!({"type": "control_request", "request_id": "plan-req",
+               "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode",
+                           "input": {"plan": "1. Rename the module"},
+                           "permission_suggestions": [{"type": "setMode",
+                               "mode": "default", "destination": "session"}],
+                           "tool_use_id": "toolu_plan"}}),
+        json!({"type": "result", "subtype": "success", "is_error": false,
+               "result": "", "session_id": "plan-1", "total_cost_usd": 0.0}),
+    ];
+    let script: Vec<String> = script.iter().map(Value::to_string).collect();
+    fs::write(dir.join("fake-claude.jsonl"), script.join("\n")).unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("plan a refactor").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert_eq!(session.status().mode, "plan");
+    session.approve("plan-req", Approval::Allow).unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::ModeChanged { mode } if mode == "default"),
+    );
+    assert_eq!(session.status().mode, "default");
+    let asked = log_lines(&dir).into_iter().any(|l| {
+        l["request"]["subtype"] == "set_permission_mode" && l["request"]["mode"] == "default"
+    });
+    assert!(asked, "H7 asks the CLI to leave plan mode");
+}
+
+#[test]
 fn questions_are_answered_with_answers() {
     let world = World::new();
     let dir = world.folder("ask", "ask_user_question.jsonl");
