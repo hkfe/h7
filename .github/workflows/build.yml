@@ -2,23 +2,20 @@ name: Build
 
 # Release binaries for every supported platform: runs scripts/build, smoke
 # tests h7 and h7-server, and uploads one archive per target with its
-# SHA-256. On a v* tag it also drafts a GitHub Release with the archives;
-# the owner reviews and publishes it.
+# SHA-256. Releases are published by release.yml, which calls this one.
 #
 # Archives are named h7-<version>-<target>.(zip|tar.gz), each in an
 # artifact named h7-<target>. The version is the workspace version in
 # Cargo.toml; untagged builds add the short commit sha (0.2.0-1a2b3c4).
 #
-# A release workflow can reuse the build: call this one (workflow_call) with
-# the tag, download the h7-* artifacts and publish them itself. A called
-# build drafts no release.
+# release.yml calls this one (workflow_call) with the tag, downloads the
+# h7-* artifacts and publishes them. See RELEASING.md.
 
 # Runs on every pull request, so its checks can be required on staging and
 # master, and on pushes to the long lived branches.
 on:
   push:
     branches: [staging, master, preview-iteration02]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -39,8 +36,8 @@ permissions:
 # name, and would share (and deadlock on) the caller's group.
 concurrency:
   group: build-${{ inputs.tag || github.ref }}
-  # Never cancel a tag build half way through its release.
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  # Never cancel a release's build half way through.
+  cancel-in-progress: ${{ !inputs.tag }}
 
 jobs:
   build:
@@ -146,6 +143,7 @@ jobs:
           cp "dist/h7$exe" "dist/h7-server$exe" "$out/$name/"
           cp -R dist/h7pkg "$out/$name/h7pkg"
           cp LICENSE "$out/$name/"
+          if [ -f CHANGELOG.md ]; then cp CHANGELOG.md "$out/$name/"; fi
           cat > "$out/$name/README.txt" <<EOF
           h7 $VERSION ($TARGET)
 
@@ -183,40 +181,3 @@ jobs:
           if-no-files-found: error
           # Already compressed.
           compression-level: 0
-
-  release:
-    # Only for a pushed tag; a caller publishes its own release.
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.ref_name }}
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: h7-*
-          path: dist
-          merge-multiple: true
-
-      - name: Checksums
-        working-directory: dist
-        run: |
-          set -euo pipefail
-          cat ./*.sha256 > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          ls -l
-
-      - name: Draft the GitHub Release
-        run: |
-          set -euo pipefail
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            echo "::error::Release $TAG already exists. Delete it first to draft it again."
-            exit 1
-          fi
-          gh release create "$TAG" --draft --verify-tag --generate-notes \
-            --title "h7 ${TAG#v}" dist/*
