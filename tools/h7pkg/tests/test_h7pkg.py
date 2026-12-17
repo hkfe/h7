@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import shutil
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -401,6 +402,78 @@ class ListingTest(Base):
         r = core.Registry.locate(home, None, None, {"H7_REGISTRY": "/some/where"})
         self.assertEqual(r.base, "/some/where")
         self.assertFalse(r.remote)
+
+    def test_config_without_tomllib_reads_literal_strings_dotted_keys_and_comments(self):
+        # Python 3.9 and 3.10 have no tomllib; the README's own config
+        # writes paths as literal strings.
+        home = self.w.home
+        github = "https://raw.githubusercontent.com/hkfe/h7/{}/plugin-registry"
+        cases = [
+            ("[plugins]\nregistry_ref = 'v1'\n", github.format("v1")),
+            ("[plugins]  # where plugins come from\nregistry_ref = \"v2\"  # a tag\n", github.format("v2")),
+            ("claude = 'C:\\x'\nplugins.registry_ref = \"v3\"\n[discord]\nregistry_ref = \"no\"\n", github.format("v3")),
+            ("[plugins]\nregistry = 'C:\\Users\\me\\reg'\n", "C:\\Users\\me\\reg"),
+            ("[plugins]\nregistry = \"C:\\\\reg\"\n", "C:\\reg"),
+            ("[plugins.allowed]\nregistry_ref = \"no\"\n", github.format("master")),
+        ]
+        for text, base in cases:
+            (home / "config.toml").write_text(text)
+            with mock.patch.dict(sys.modules, {"tomllib": None}):
+                self.assertEqual(core.Registry.locate(home, None, None, {}).base, base, text)
+            if sys.version_info >= (3, 11):
+                self.assertEqual(core.Registry.locate(home, None, None, {}).base, base, text)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "tomllib")
+    def test_a_config_that_is_not_toml_is_warned_about(self):
+        home = self.w.home
+        (home / "config.toml").write_text("[plugins\nregistry_ref = 'v1'\n")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            r = core.Registry.locate(home, None, None, {})
+        self.assertTrue(r.base.endswith("/master/plugin-registry"))
+        self.assertIn("is not valid TOML", err.getvalue())
+
+    def test_a_github_registry_is_read_at_one_commit(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        files = {"one/init.luau": b"return 1\n"}
+        index = {"format": core.INDEX_FORMAT, "plugins": {"one": {
+            "version": "1.0.0", "files": ["init.luau"], "hash": core.hash_files({"init.luau": files["one/init.luau"]}),
+        }}}
+        asked = []
+
+        def urlopen(request, timeout):
+            url = request.full_url
+            asked.append(url)
+            if url.startswith("https://api.github.com/"):
+                self.assertEqual(request.get_header("Accept"), "application/vnd.github.sha")
+                body = (sha + "\n").encode()
+            elif url.endswith("/index.json"):
+                body = json.dumps(index).encode()
+            else:
+                body = files[url.split("/plugin-registry/", 1)[1]]
+            return mock.MagicMock(**{"__enter__.return_value.read.return_value": body})
+
+        r = core.Registry.locate(self.w.home, None, "feature/x", {})
+        with mock.patch.object(core.urllib.request, "urlopen", urlopen):
+            self.assertEqual(r.download("one"), {"init.luau": b"return 1\n"})
+        self.assertEqual(asked[0], "https://api.github.com/repos/hkfe/h7/commits/feature/x")
+        raw = f"https://raw.githubusercontent.com/hkfe/h7/{sha}/plugin-registry/"
+        self.assertEqual(asked[1:], [raw + "index.json", raw + "one/init.luau"])
+
+        # No answer from the API: the branch, as before.
+        asked.clear()
+        r = core.Registry.locate(self.w.home, None, "master", {})
+
+        def offline_api(request, timeout):
+            if request.full_url.startswith("https://api.github.com/"):
+                asked.append(request.full_url)
+                raise core.urllib.error.URLError("rate limited")
+            return urlopen(request, timeout)
+
+        with mock.patch.object(core.urllib.request, "urlopen", offline_api):
+            r.index()
+        self.assertEqual(asked[-1], "https://raw.githubusercontent.com/hkfe/h7/master/plugin-registry/index.json")
+        self.assertEqual(len([u for u in asked if "api.github.com" in u]), 1)
 
     def test_the_default_ref_is_the_branch_h7_was_built_from(self):
         home = self.w.home
