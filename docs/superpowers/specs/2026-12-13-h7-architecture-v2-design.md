@@ -63,7 +63,10 @@ scripts/registry.py  builds and checks plugin-registry/index.json
   derived from the resolved home, set or not (iteration 01's bug was hashing
   only when `H7_HOME` was set).
 - Framing: one JSON object per line (UTF-8, `\n`). Lines over 16 MiB are an
-  error and close the connection.
+  error and close the connection. The server never sends one: an event over
+  1 MiB (8 MiB for an approval or question) has each long text cut to its
+  first 64 KiB with a note of what was cut, and a long transcript comes in
+  parts (below).
 - Startup: the TUI tries to connect. If nothing listens, it starts
   `h7-server` detached, then retries for up to 5 s. The server writes
   `<h7-home>/server.log`.
@@ -100,8 +103,8 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 | `type` | Fields | `result` |
 |---|---|---|
 | `chats.list` | `cwd`, `scope: "here" \| "all"` | `{chats: [Chat]}` |
-| `session.open` | `chat_id?` (omit for new), `cwd` | `{session: SessionInfo, transcript: [Event]}` |
-| `session.attach` | `session_id` | `{session: SessionInfo, transcript: [Event]}` |
+| `session.open` | `chat_id?` (omit for new), `cwd` | `{session: SessionInfo, transcript: [Event], more: bool}` |
+| `session.attach` | `session_id` | `{session: SessionInfo, transcript: [Event], more: bool}` |
 | `session.detach` | `session_id` | `{}` |
 | `session.send` | `session_id`, `text` | `{}` |
 | `session.approve` | `session_id`, `request_id`, `decision: "allow" \| "always" \| "deny"`, `input?`, `reason?` | `{}` |
@@ -160,7 +163,11 @@ attached, until it detaches or disconnects.
 `seq` increases per session; a transcript returned by open/attach ends at
 the seq the live stream continues from. The server sends the open/attach
 reply before any live event of that session, so a client can apply the
-transcript and then every `event` in order.
+transcript and then every `event` in order. A transcript over about 4 MiB
+comes in parts: the reply holds its latest events and `more: true`, then
+`{"type":"transcript","id":<the request's>,"session_id":…,"events":[…],"last":bool}`
+messages carry the earlier events, oldest first, before any live event. The
+TUI's client puts them together before the request resolves.
 
 Event `kind`s, matching `h7-claude`'s events:
 `started {session_id, model, cwd, tools, mcp_servers, slash_commands}`,

@@ -276,6 +276,16 @@ fn server_messages() {
         json!({"type":"chats_changed","chat":{"id":"c1","title":"Release prep","cwd":"/w",
                "updated_at":5,"pinned":false,"name":"Release prep"}}),
     );
+    check(
+        S::Transcript {
+            id: 4,
+            session_id: "s1".into(),
+            events: vec![Event::User { text: "hi".into() }],
+            last: true,
+        },
+        json!({"type":"transcript","id":4,"session_id":"s1",
+               "events":[{"kind":"user","text":"hi"}],"last":true}),
+    );
 }
 
 #[test]
@@ -717,9 +727,11 @@ fn shapes_and_results() {
         SessionResult {
             session: session.clone(),
             transcript: vec![Event::User { text: "hi".into() }],
+            more: false,
         },
         json!({"session":{"session_id":"s1","rev":0,"title":"","pinned":false,"cwd":"/w",
-               "mode":"default","busy":false,"waiting":false,"attached_clients":1},"transcript":[{"kind":"user","text":"hi"}]}),
+               "mode":"default","busy":false,"waiting":false,"attached_clients":1},"transcript":[{"kind":"user","text":"hi"}],
+               "more":false}),
     );
     check(
         Event::SessionUpdated {

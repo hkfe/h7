@@ -33,6 +33,7 @@ export type ServerMessage =
   | { "type": "event", session_id: string, seq: number, event: Event }
   | { "type": "ui", ui_id: string, session_id?: string, piece: UiPiece }
   | { "type": "chats_changed", chat: Chat }
+  | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
 
 export type Event =
   | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }
@@ -239,6 +240,7 @@ export type ChatsListResult = {
 export type SessionResult = {
   session: SessionInfo,
   transcript: Array<Event>,
+  more: boolean,
 };
 
 export type SessionsListResult = {

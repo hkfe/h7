@@ -204,6 +204,14 @@ pub enum ServerMessage {
     /// A chat was renamed, pinned or unpinned: sent to every client, so
     /// lists of chats stay right whether the chat is open or not.
     ChatsChanged { chat: Chat },
+    /// Part of the transcript of a `session.open` or `session.attach`
+    /// reply with `more` (see [`SessionResult`]); `id` is the request's.
+    Transcript {
+        id: u64,
+        session_id: String,
+        events: Vec<Event>,
+        last: bool,
+    },
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -261,11 +269,19 @@ pub struct ChatsListResult {
 
 /// `result` of `session.open` and `session.attach`. Live events for the
 /// session follow this reply, continuing after the transcript's last event.
+///
+/// A long transcript does not fit one line: the reply then has its latest
+/// events and `more`, and `transcript` messages with the same `id` follow
+/// at once with the events before them, oldest first, the last one marked
+/// `last`. Live events come after those.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionResult {
     pub session: SessionInfo,
     pub transcript: Vec<Event>,
+    /// Earlier events follow in `transcript` messages.
+    #[serde(default)]
+    pub more: bool,
 }
 
 /// `result` of `sessions.list`.

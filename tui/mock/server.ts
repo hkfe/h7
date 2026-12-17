@@ -207,7 +207,7 @@ export class MockServer {
           pieces: new Map(),
         }
         this.sessions.set(id, s)
-        return this.ok(c, m.id, { session: s.info, transcript: s.transcript })
+        return this.ok(c, m.id, { session: s.info, transcript: s.transcript, more: false })
       }
       case "session.attach":
         if (!needSession()) return

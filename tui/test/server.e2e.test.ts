@@ -11,7 +11,7 @@ import { canonicalHome, serverAddress } from "../src/connection/address"
 import type { EventMessage } from "../src/connection/client"
 import { connectOrStart } from "../src/connection/start"
 import { ctrl } from "../src/input/key"
-import { App } from "../src/state/app"
+import { App, GUARD_MS } from "../src/state/app"
 import { topLine } from "../src/ui/chrome"
 import { plain as plainText } from "../src/view/text"
 import { hasText, press, type, waitFor } from "./helpers"
@@ -90,6 +90,8 @@ test.skipIf(!SERVER)(
       await until(() => app.cards.length > 0, "the approval card")
       expect(app.cards[0]).toMatchObject({ kind: "approval", tool: "Write" })
       expect(app.session!.busy).toBe(true)
+      // Answer keys count once the card's guard is over.
+      await Bun.sleep(GUARD_MS + 50)
       type(app, "y")
       app.changed()
       await until(() => kinds().includes("turn_ended"), "the turn to end")
