@@ -17,6 +17,7 @@ const NAMES: &[&str] = &[
     "status.luau",
     "agents.luau",
     "thinking.luau",
+    "working.luau",
     "saver.luau",
 ];
 
@@ -476,7 +477,8 @@ fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
     let why = "needs the motion plugin, which is turned off (plugins.disabled in config.toml)";
     assert_eq!(
         notices,
-        ["status", "agents", "thinking", "saver"].map(|n| format!("script {n}.luau: {why}"))
+        ["status", "agents", "thinking", "working", "saver"]
+            .map(|n| format!("script {n}.luau: {why}"))
     );
     // The theme still loads.
     assert!(
@@ -696,4 +698,60 @@ fn the_status_line_shows_agents_at_work_then_the_batch_briefly() {
     // Its time is up (0 s here): the next event leaves it out.
     let text = status_text(&mut scripts, &finished);
     assert!(!text.contains("done"), "{text}");
+}
+
+/// The working words the bundled scripts keep for clients.
+fn words_piece(scripts: &Scripts) -> (Vec<String>, Option<u64>, Option<Style>) {
+    scripts
+        .lasting()
+        .into_iter()
+        .find_map(|u| match u.piece {
+            UiPiece::Words {
+                words,
+                every_ms,
+                style,
+            } => Some((words, every_ms, style)),
+            _ => None,
+        })
+        .expect("a words piece")
+}
+
+#[test]
+fn working_words_take_thinkings_place_and_fade_in() {
+    let (words, every_ms, style) = words_piece(&World::new("").scripts());
+    assert!(words.len() >= 20, "{words:?}");
+    assert!(words.contains(&"Pondering".to_string()));
+    assert!(!words.contains(&"Thinking".to_string()));
+    assert_eq!(every_ms, Some(4000));
+    let anim = style.and_then(|s| s.anim).expect("an anim");
+    assert_eq!(anim.kind, Some(AnimKind::Fade));
+}
+
+#[test]
+fn working_words_come_from_config_toml() {
+    // Replaced, then one a turn.
+    let config = "[working]\nwords = [\"Plotting\", \"Scheming\"]\nevery_s = 0\n";
+    let (words, every_ms, _) = words_piece(&World::new(config).scripts());
+    assert_eq!(words, ["Plotting", "Scheming"]);
+    assert_eq!(every_ms, None);
+    // Extended, every 2.5s.
+    let config = "[working]\nextra_words = [\"Yak-shaving\"]\nevery_s = 2.5\n";
+    let (words, every_ms, _) = words_piece(&World::new(config).scripts());
+    assert_eq!(words.last().map(String::as_str), Some("Yak-shaving"));
+    assert!(words.contains(&"Pondering".to_string()));
+    assert_eq!(every_ms, Some(2500));
+}
+
+#[test]
+fn without_the_working_plugin_the_client_keeps_its_own_word() {
+    let world = World::new("");
+    let scripts = Scripts::load_with(Setup {
+        bundled: bundled(),
+        disabled: vec!["working".into()],
+        core: Some(Arc::clone(&world.core)),
+        ..Setup::default()
+    });
+    let (words, every_ms, style) = words_piece(&scripts);
+    assert!(words.is_empty());
+    assert_eq!((every_ms, style), (None, None));
 }

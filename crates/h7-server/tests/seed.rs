@@ -16,7 +16,9 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
     let server = Server::start();
     let mut client = server.client().await;
     let plugins = server.home.join("scripts");
-    for name in ["motion", "themes", "status", "agents", "thinking", "saver"] {
+    for name in [
+        "motion", "themes", "status", "agents", "thinking", "working", "saver",
+    ] {
         assert!(plugins.join(name).join("init.luau").is_file(), "{name}");
         assert!(plugins.join(name).join("plugin.toml").is_file(), "{name}");
     }

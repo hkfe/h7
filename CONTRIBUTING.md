@@ -146,7 +146,9 @@ end)
   fn(ctx), {after_ms})` binds a key (`idle` fires after a quiet spell);
   `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box
   that takes keys; `ctx.label(id, text)` names a transcript item;
-  `h7.config(key)` reads `config.toml`; `h7.sessions()` lists sessions.
+  `h7.config(key)` reads `config.toml`; `h7.sessions()` lists sessions;
+  `h7.working_words(words, {every_ms, style})` sets the words the working
+  line shows while Claude thinks.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads

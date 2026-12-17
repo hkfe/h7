@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Questions } from "../src/state/questions"
-import { fitParts, gitBranch, shortModel } from "../src/ui/chrome"
+import { fitParts, gitBranch, shortModel, workingLine } from "../src/ui/chrome"
 import { wordmark } from "../src/ui/home"
 import { spinnerFrame } from "../src/ui/spinner"
 import { selectionColors } from "../src/ui/theme"
@@ -830,4 +830,36 @@ test("the top line shows the folder's git branch, read from .git/HEAD up the tre
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+// Item 1: the working plugin's words take `Thinking`'s place.
+test("a plugin's working words replace Thinking: one a turn, the next every few seconds, faded in", async () => {
+  const fade = { anim: { kind: "fade" as const, ms: 240 } }
+  w = await world({ ...demo, ui: [{ kind: "words", words: ["Pondering", "Brewing", "Forging"], every_ms: 4000, style: fade }] })
+  await waitFor(() => w.app.words !== undefined, "the words")
+  type(w.app, "Read the file")
+  press(w.app, "enter")
+  const rows = shown(w, 120, 24)
+  const row = rows.findIndex((r) => r.includes("esc to interrupt"))
+  const first = /^ \S (\w+)…  \(/.exec(rows[row]!)?.[1]
+  expect(["Pondering", "Brewing", "Forging"]).toContain(first!)
+  // Its look: the accent, and the plugin's fade.
+  const now = w.app.now()
+  const word = w.app.thinkingWord(w.app.workingFor(now)!)
+  const line = workingLine(w.app, now, 120)!
+  expect(line.find((s) => s.text === `${word}…`)?.style).toEqual({ fg: "accent", anim: { kind: "fade", ms: 240 } })
+  // One word through each 4 seconds of the turn, then the next.
+  const words = ["Pondering", "Brewing", "Forging"]
+  const at0 = w.app.thinkingWord(0)
+  expect(w.app.thinkingWord(3999)).toBe(at0)
+  expect(w.app.thinkingWord(4000)).toBe(words[(words.indexOf(at0) + 1) % 3]!)
+  // What a tool does keeps its own words.
+  w.app.transcript.apply({ kind: "tool_call", id: "x", name: "Read", input: { file_path: "/w/a.rs" } })
+  expect(shown(w, 120, 24).join("\n")).toContain("Reading a.rs…")
+})
+
+test("without a plugin's words, or with an empty list, the working line says Thinking", async () => {
+  w = await world({ ...demo, ui: [{ kind: "words", words: [] }] })
+  expect(w.app.words).toBeUndefined()
+  expect(w.app.thinkingWord(9000)).toBe("Thinking")
 })

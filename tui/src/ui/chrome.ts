@@ -194,11 +194,18 @@ export function workingLine(app: App, now: number, columns = 80): Line | undefin
     return [...head, span("─".repeat(Math.max(0, columns - 2 - width(plain(head)))), T4)]
   }
   nextSecond(app, elapsed)
+  let doing = span(`${app.activity()}…`, ACC)
+  if (doing.text === "Thinking…" && app.words) {
+    // A plugin's word, a new one every so often, with its look (a fade in).
+    doing = span(`${app.thinkingWord(elapsed)}…`, { ...ACC, ...app.words.style })
+    const every = app.words.everyMs
+    if (every && every > 0) app.animator.need(every - (Math.max(0, elapsed) % every))
+  }
   const line: Span[] = [
     span(" "),
     span(app.spin(elapsed), FLICKER),
     span(" "),
-    span(`${app.activity()}…`, ACC),
+    doing,
     span("  (", T3),
     span(clock(elapsed), T2),
   ]
