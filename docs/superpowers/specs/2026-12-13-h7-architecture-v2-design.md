@@ -40,7 +40,10 @@ crates/
   fake-claude/   (kept, tests only)
 tui/             the TypeScript app (Bun + OpenTUI)
   src/protocol.ts   generated from h7-protocol; never edited by hand
-scripts/build    builds h7-server and the TUI into dist/
+scripts/build    builds h7-server and the TUI into dist/, with tools/h7pkg
+registry/        plugins to install: <name>/ and index.json
+tools/h7pkg/     the plugin install handler (Python, standard library)
+scripts/registry.py  builds and checks registry/index.json
 ```
 
 `h7.exe` (the TUI) finds `h7-server.exe` next to itself, or via
@@ -318,18 +321,22 @@ set the session's model or mode, or with no argument show it in a notice;
 confirm with a notice. Without a session, or before the chat has a Claude
 id, they answer with a `warn` notice. `command.run` trims `args`.
 
+`/plugin <command>` is H7's own too, but handled by the server in Rust
+(`pkg.rs`), not by `builtin.luau`; `commands.list` lists it after the
+built-ins. See "Plugin registry" below.
+
 ### Plugins
 
-One Luau runtime per folder, on the server: `builtin.luau`, H7's bundled
-scripts, then `<h7-home>/scripts` (the user's plugin folder) and
+One Luau runtime per folder, on the server: `builtin.luau`, then
+`<h7-home>/scripts` (the user's plugin folder, where the default plugins
+are seeded) and
 `<folder>/.h7/scripts`, reloaded when a file changes. Each of those
 folders holds loose scripts (`hello.luau`) and plugin folders
 (`motion/init.luau` plus any other files). A plugin folder's other
 `*.luau` files are its modules, loaded only when required
 (`h7.require("motion/easings")`). A plugin in a later folder replaces one
 of the same name in an earlier folder; in one folder a loose script
-replaces a plugin folder of the same name; any user plugin replaces a
-bundled one; `plugins.disabled = ["saver"]` in `config.toml` turns any
+replaces a plugin folder of the same name; `plugins.disabled = ["saver"]` in `config.toml` turns any
 plugin off by name. With a `session_id`, `commands.list` and `command.run` use
 the session's folder (and its CLI's slash commands); otherwise `cwd`.
 
@@ -375,7 +382,7 @@ Dependencies: a script is also a module, the value its chunk returns
 (`return motion`). `h7.require("motion")` gives that value, loading
 `motion.luau` first if it has not loaded yet, so a script always loads
 after what it needs whatever the file names; each script loads once. The
-name is found like any script: the user's file, else the bundled one. A
+name is found like any script (`motion/init.luau` or `motion.luau`). A
 dependency that is missing, turned off by `plugins.disabled`, broken, or
 part of a cycle stops the script that needs it with one `error` notice
 (`script saver.luau: needs the motion plugin, which is turned off
@@ -435,6 +442,115 @@ server, so it works without Python and ships with the code it installs:
 - `status`, `agents`, `thinking` and `saver` take their timings from
   `motion` (`h7.require("motion")`); with `motion` turned off they do not
   load, each with an `error` notice saying so.
+
+### Plugin registry
+
+Owner's decisions (2026-12-16): the registry lives in this repo; plugins
+are added and changed by PR; `/plugin ...` inside H7 and `h7 plugin ...`
+in the shell use the same install engine, written in Python; the default
+plugins stay out of the registry and are seeded from the binary.
+
+**Layout.** `registry/<name>/` holds `init.luau`, any other files, and
+`plugin.toml`:
+
+```toml
+name = "celebrate"        # the folder's name: [a-z][a-z0-9-]{0,39}
+version = "0.1.0"         # MAJOR.MINOR.PATCH
+description = "..."
+author = "..."
+requires = ["motion", "sparkle"]   # registry plugins or defaults
+min_h7 = "0.2.0"          # the oldest h7-server it works with
+```
+
+`registry/index.json` is generated from them by `python
+scripts/registry.py build` (standard library, Python 3.11+):
+
+```json
+{"format": 1, "plugins": {"celebrate": {"version": "0.1.0",
+  "description": "...", "author": "...", "requires": ["motion", "sparkle"],
+  "min_h7": "0.2.0", "files": ["init.luau", "plugin.toml"],
+  "hash": "<content hash>"}}}
+```
+
+The content hash is SHA-256 over the plugin's files sorted by their
+`/`-separated relative path; each file adds `<path>\0<sha256 of its
+bytes>\n`, with CRLF read as LF. `seed.rs`, `tools/h7pkg` and
+`registry.py` compute it the same way (a shared test vector pins it).
+
+`python scripts/registry.py check` fails when the index is stale, a
+manifest has a missing or unknown key, a bad version or a name that is not
+its folder's, a name is taken (case-insensitively, or by a default), a
+dependency is neither a registry plugin nor a default, dependencies form
+a cycle, a hidden file is in a plugin, or `tools/h7pkg`'s list of defaults
+differs from `seed.rs`. `cargo test -p h7-server --test registry` loads
+every registry plugin next to the defaults, requires every module file,
+and runs every command they add; an `error` notice fails it. The `Plugin
+registry` workflow runs both and the handler's tests. `registry/sparkle`
+(a module on `motion`, with a module file) and `registry/celebrate` (a
+`/celebrate` popup on `sparkle` and `motion`) are the examples.
+
+Publishing: a PR adding or changing `registry/<name>/`, with the version
+raised and `index.json` rebuilt.
+
+**The user's plugin folder** is `<h7-home>/scripts`: loose scripts and
+plugin folders, the seeded defaults and installed plugins alike. (Not
+`<h7-home>/plugins`, where the first H7 kept plugins in its old API.) The
+lockfile `<h7-home>/scripts/lock.json`, written by the seed and the
+handler:
+
+```json
+{"version": 1,
+ "plugins": {"motion": {"version": "0.2.0", "hash": "...",
+                        "source": "default", "requires": []},
+             "sparkle": {"version": "0.1.0", "hash": "...",
+                         "source": "registry", "requires": ["motion"]}},
+ "removed": ["saver"]}
+```
+
+`removed` lists defaults the user removed. Keys either side does not know
+are kept.
+
+**The install handler** (`tools/h7pkg`, standard library, Python 3.9+),
+run as `python -I -B <h7pkg> <command> [--registry PATH|URL] [--ref REF]
+[--force]`:
+- `search [text]`, `info <name>`, `list`.
+- `install <name>...`: resolves dependencies (dependencies first; a cycle
+  or a dependency in neither the registry nor the defaults is an error),
+  checks `min_h7` against `H7_VERSION`, downloads every file the index
+  lists (paths that could leave the plugin folder are refused) and checks
+  each plugin against the index's hash before writing anything, writes
+  each into `<h7-home>/.installing/<name>` and swaps it into place, and
+  records it in the lockfile (`source = "registry"`). A dependency already
+  installed is kept as is. A default the user removed that a plugin needs
+  is restored by `$H7_SERVER seed --reset <name>`.
+- `update [name...]`: registry plugins whose hash differs from the
+  index's; defaults update with H7.
+- `remove <name>...`: refused while another installed plugin requires it.
+  A removed default is added to `removed`.
+- `reset-defaults [--force] [name...]`: `$H7_SERVER seed --reset`.
+- `install`, `update` and `remove` refuse, changing nothing, when a
+  plugin's files no longer match the lockfile's hash (the user edited
+  them) or the folder is not one h7 installed; `--force` overrides.
+
+The index comes from `https://raw.githubusercontent.com/hkfe/h7/<ref>/registry`,
+`ref` from `--ref`, `H7_REGISTRY_REF` or `plugins.registry_ref` in
+`config.toml`, else `master`; or from `--registry`, `H7_REGISTRY` or
+`plugins.registry` (a folder or URL).
+
+**Entry points.** `h7 plugin <command>` (TUI binary, `tui/src/plugin.ts`)
+runs the handler in the terminal; `/plugin <command>` (server, `pkg.rs`)
+runs it off the connection's thread and sends its output as notices
+(`error: ...` lines as `error`), after which the change to
+`<h7-home>/scripts` reloads the scripts. Both find Python the same way:
+`py -3`, `python3`, then `python` on `PATH`, skipping `WindowsApps` (the
+Store aliases open the Store), taking the first that is 3.9 or later, and
+start it with no console window; the handler is `$H7_PKG`, else `h7pkg`
+next to the executable, else the repo's `tools/h7pkg`. Without Python
+they say so and point to python.org. Both pass `H7_HOME`, `H7_SERVER`
+and `H7_VERSION` (`h7-server --version`). `reset-defaults` needs no
+Python: `/plugin` runs the seed in-process and `h7 plugin` runs
+`h7-server seed --reset`. `h7 plugin` also runs `h7-server seed` first,
+so a home H7 never ran in has its defaults.
 
 ### Shapes
 
@@ -591,6 +707,9 @@ The old Rust TUI's tests were the behaviour spec while it was ported;
   app state against the real `h7-server` with `fake-claude`. It runs when
   `H7_SERVER` is the path of a built `h7-server` with `fake-claude` next to
   it (`cargo build -p h7-server -p fake-claude`), and is skipped otherwise.
+- Plugins: `python scripts/registry.py check`, `python -m unittest
+  discover -s tools` (the handler, on temp homes with a local registry,
+  no network), and `cargo test -p h7-server --test registry`.
 - Never the real `claude` in tests.
 
 ## Build order
