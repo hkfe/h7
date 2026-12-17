@@ -468,7 +468,11 @@ local function draw_tasks(ctx)
   local session = ctx.session
   local todos = if session then session:todos() else {}
   local agents = if session then session:agents() else {}
-  local _, h = size(ctx)
+  -- an event has no window size: the one the popup was opened at
+  if ctx.size and ctx.size.rows > 0 then
+    tasks.size = ctx.size
+  end
+  local _, h = size({ size = tasks.size })
   local rows = {}
   local done = 0
   for _, todo in todos do
@@ -574,6 +578,7 @@ end
 tasks_key = function(key, ctx)
   if key == "esc" or key == "ctrl+t" then
     tasks.shown = false
+    tasks.chat = nil
     ctx.close("tasks")
     return
   end
@@ -599,5 +604,15 @@ h7.key("ctrl+t", "tasks", function(ctx)
     return
   end
   tasks.shown = true
+  tasks.chat = ctx.session:status().session_id
   draw_tasks(ctx)
 end)
+
+-- the open popup follows the todos and the agents as they change
+local function follow_tasks(_, ctx)
+  if tasks.shown and ctx.session and ctx.session:status().session_id == tasks.chat then
+    draw_tasks(ctx)
+  end
+end
+h7.on("todos", follow_tasks)
+h7.on("agent", follow_tasks)
