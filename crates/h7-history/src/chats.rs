@@ -51,7 +51,7 @@ pub fn list_folder_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
     let mut chats: Vec<_> = jsonl_files(&project)
         .filter_map(|file| summarize(&file, true))
         .collect();
-    chats.sort_by(|a, b| b.modified.cmp(&a.modified));
+    chats.sort_by_key(|c| std::cmp::Reverse(c.modified));
     chats
 }
 
