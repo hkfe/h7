@@ -138,7 +138,8 @@ end)
 - `h7.on(kind, fn(event, ctx))` hears events by their `kind` (`user`,
   `text`, `tool_call`, `tool_result`, `approval_needed`, `question`,
   `turn_ended`, `status`, `ended`, ...; `opened` when a chat opens,
-  before its first message; `*` for all).
+  before its first message, and for each open chat when the scripts
+  reload; `*` for all).
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)`, `:set_effort(e)` (from the next message), `:status()`,
   `:history()` (the stored transcript of a reopened chat), `:key()` (a

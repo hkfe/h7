@@ -289,6 +289,41 @@ async fn scripts_hear_opened_when_a_chat_opens() {
     );
 }
 
+// A plugin installed while a chat was open loaded but heard nothing until
+// the chat's next event: one that starts on `opened` (asks for a
+// permission, shows a segment) waited for H7's restart.
+#[tokio::test]
+async fn scripts_that_reload_hear_opened_for_the_chats_already_open() {
+    let server = Server::start();
+    without_bundled(&server);
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    // The scripts have heard the chat open (jobs run in order).
+    client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    script(
+        &server,
+        "late.luau",
+        r#"h7.on("opened", function(event, ctx) ctx.status("late " .. event.kind) end)"#,
+    );
+    let shown = tokio::time::timeout(
+        Duration::from_secs(10),
+        ui_until(&mut client, |p| p["kind"] == "status"),
+    )
+    .await
+    .expect("the new script did not hear opened");
+    assert_eq!(
+        shown,
+        json!({"kind":"status","key":"late.luau","text":"late opened"})
+    );
+}
+
 #[tokio::test]
 async fn a_pick_list_is_answered_with_ui_reply() {
     let server = Server::start();

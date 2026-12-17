@@ -792,6 +792,9 @@ export class App {
         break
       case "keys":
         this.bindings = piece.bindings
+        // The server sends the keys each time the scripts load: their
+        // commands may have changed too.
+        this.refreshCommands()
         break
       case "screen": {
         const lines = piece.lines.map(pluginLine)
