@@ -70,6 +70,10 @@ impl Launch {
                 args.extend([flag.to_string(), value.clone()]);
             }
         }
+        // Claude refuses bypassPermissions unless it was launched allowing it.
+        if self.permission_mode.as_deref() == Some("bypassPermissions") {
+            args.push("--dangerously-skip-permissions".into());
+        }
         args
     }
 }

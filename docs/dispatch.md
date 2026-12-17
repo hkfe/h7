@@ -24,6 +24,11 @@ It is a registry plugin, not a default: `h7 plugin install dispatch`.
    `hkfe/h7`) and opens a pull request that says `Fixes #<n>` and that it
    came from /dispatch.
 
+   The agent runs in `bypassPermissions` mode: it edits files and runs
+   commands without asking, so a dispatch finishes while you are away. It
+   works in its own worktree, but nothing stops a command from reaching
+   outside it. Set `agent_mode = "acceptEdits"` to approve its commands.
+
 The first time, H7 asks whether the plugin may use the model, run `gh`
 and `git`, and start sessions; your answers are kept in `config.toml`.
 
@@ -45,6 +50,7 @@ base = "master"       # the branch to fix; default: the one H7 was built from, i
 clone = "D:/src/h7"   # a clone of the repo for the worktrees
 model = "haiku"       # writes the summary
 agent_model = "opus"  # the agent's model; default: yours
+agent_mode = "acceptEdits"  # the agent's permission mode; default: bypassPermissions
 ```
 
 ## The dispatch bot (maintainers)

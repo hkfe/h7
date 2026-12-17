@@ -23,6 +23,8 @@
 --                        -- this folder if it is one, else <h7-home>/dispatch/<repo>
 --   model = "haiku"      -- the model that writes the summary
 --   agent_model = "..."  -- the agent's model; default: yours
+--   agent_mode = "..."   -- the agent's permission mode; default:
+--                        -- bypassPermissions (it never asks)
 
 local sanitize = h7.require("dispatch/sanitize")
 local prompt = h7.require("dispatch/prompt")
@@ -248,7 +250,7 @@ local function start_agent(issue, n: number, clone: string, ctx)
         prompt = prompt.agent({ repo = issue.repo, number = n, branch = branch, base = base, rounds = REVIEW_ROUNDS }),
         name = "dispatch #" .. n .. " " .. one_line(issue.title, 40),
         model = setting("agent_model"),
-        mode = "acceptEdits",
+        mode = setting("agent_mode", "bypassPermissions"),
       }, function(started, ctx)
         if started.error then
           return ctx.notify("dispatch: could not start the agent: " .. started.error, "error")
