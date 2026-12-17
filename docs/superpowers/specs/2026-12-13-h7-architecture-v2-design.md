@@ -275,7 +275,8 @@ Event `kind`s, matching `h7-claude`'s events:
   A popup takes keys only while it shows: not under a subagent's view,
   the picker, the `/` or `@` list, or an approval or question waiting
   (it hides until that is answered). Like a card, a popup that comes
-  into sight takes no Enter or characters for 1 s.
+  into sight takes no Enter or characters for 1 s. Switching to another
+  chat closes the window's popups, and their scripts get `close`.
 - `close {key}`: closes the screen or popup. A folder's scripts share
   their views, so the server sends a `close` to every window on a chat
   in that folder, not only the one whose key closed it.
