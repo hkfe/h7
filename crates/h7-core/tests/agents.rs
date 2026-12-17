@@ -4,10 +4,15 @@ use h7_core::Event;
 use h7_core::agents::{AgentState, Agents, Change};
 
 const SUBAGENTS: &str = include_str!("../../h7-claude/tests/fixtures/subagents.jsonl");
+const BACKGROUND: &str = include_str!("../../h7-claude/tests/fixtures/subagents_background.jsonl");
 
 fn events() -> Vec<Event> {
+    parse(SUBAGENTS)
+}
+
+fn parse(fixture: &str) -> Vec<Event> {
     let mut parser = h7_claude::Parser::new();
-    SUBAGENTS.lines().flat_map(|l| parser.line(l)).collect()
+    fixture.lines().flat_map(|l| parser.line(l)).collect()
 }
 
 #[test]
@@ -88,4 +93,78 @@ fn agents_still_running_when_claude_stops_have_failed() {
     let agent = &agents.list()[0];
     assert_eq!(agent.state, AgentState::Failed);
     assert_eq!(agent.ended_at, Some(9));
+}
+
+// A background agent's Task call is answered at once with a launch notice.
+// It was taken for the agent's end: done in no time, with the notice as
+// its result, and its later approvals could not make it wait.
+#[test]
+fn a_background_agent_works_on_after_its_launch_and_ends_with_its_notification() {
+    let mut agents = Agents::new(std::path::Path::new("REDACTED_PATH"));
+    let mut waiting_seen = false;
+    let events = parse(BACKGROUND);
+    // The task notification is the last event.
+    let last = 1000 + events.len() as u64 - 1;
+    for (i, event) in events.iter().enumerate() {
+        agents.fold(event, 1000 + i as u64);
+        match event {
+            Event::ToolResult { id, .. } if id == "toolu_bg1" => {
+                let agent = &agents.list()[0];
+                assert_eq!(agent.state, AgentState::Running);
+                assert_eq!((agent.ended_at, agent.result.as_deref()), (None, None));
+            }
+            Event::TurnEnded { .. } => assert!(agents.active()),
+            Event::ApprovalNeeded { request_id, .. } => {
+                assert_eq!(agents.for_request(request_id).as_deref(), Some("toolu_bg1"));
+                assert_eq!(agents.list()[0].state, AgentState::Waiting);
+                waiting_seen = true;
+                agents.answered(request_id);
+                assert_eq!(agents.list()[0].state, AgentState::Running);
+            }
+            _ => {}
+        }
+    }
+    assert!(waiting_seen);
+    let agent = &agents.list()[0];
+    assert_eq!(agent.state, AgentState::Done);
+    assert_eq!(agent.ended_at, Some(last));
+    assert_eq!(
+        agent.result.as_deref(),
+        Some("Agent \"audit the auth module\" completed")
+    );
+    assert_eq!(agent.tools, 1);
+    assert!(!agents.active());
+}
+
+// A notification without the call's id is matched by the launch notice's
+// `agentId`; a failed or stopped task leaves the agent failed.
+#[test]
+fn a_background_agent_is_found_by_its_agent_id_and_can_fail() {
+    let mut agents = Agents::default();
+    for event in parse(BACKGROUND).iter().take(3) {
+        agents.fold(event, 0);
+    }
+    assert_eq!(agents.list()[0].state, AgentState::Running);
+    let other = Event::TaskEnded {
+        task_id: "zzz".into(),
+        tool_use_id: None,
+        status: "completed".into(),
+        summary: "another task".into(),
+    };
+    assert!(agents.fold(&other, 5).is_empty());
+    agents.fold(
+        &Event::TaskEnded {
+            task_id: "a1b2c3d4".into(),
+            tool_use_id: None,
+            status: "stopped".into(),
+            summary: String::new(),
+        },
+        7,
+    );
+    let agent = &agents.list()[0];
+    assert_eq!(agent.state, AgentState::Failed);
+    assert_eq!(
+        (agent.ended_at, agent.result.as_deref()),
+        (Some(7), Some("stopped"))
+    );
 }

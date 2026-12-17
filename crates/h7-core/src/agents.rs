@@ -3,9 +3,11 @@
 //!
 //! A subagent starts with a `Task` (or `Agent`) tool call; what it does
 //! arrives as [`Event::Nested`] events under that call's id; it ends with
-//! the call's result. While one of its approvals or questions is open it
-//! is waiting. Its todos are its latest `TodoWrite`; the main agent's are
-//! kept apart.
+//! the call's result. One started with `run_in_background` gets its
+//! call's result at once, a launch notice: it works on, and ends with the
+//! CLI's task notification ([`Event::TaskEnded`]). While one of its
+//! approvals or questions is open it is waiting. Its todos are its latest
+//! `TodoWrite`; the main agent's are kept apart.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -78,6 +80,11 @@ pub enum Change {
 struct Entry {
     agent: Agent,
     events: Vec<Event>,
+    /// Started with `run_in_background`.
+    background: bool,
+    /// Once a background agent's launch notice came: its task id (the
+    /// notice's `agentId`, empty if it gave none).
+    launched: Option<String>,
 }
 
 #[derive(Default)]
@@ -139,6 +146,12 @@ impl Agents {
                 output,
                 is_error,
             } => self.end(id, output, *is_error, now_ms),
+            Event::TaskEnded {
+                task_id,
+                tool_use_id,
+                status,
+                summary,
+            } => self.task_ended(task_id, tool_use_id.as_deref(), status, summary, now_ms),
             Event::Nested { parent, event } => self.nested(parent, event, now_ms),
             Event::ApprovalNeeded {
                 request_id,
@@ -211,12 +224,27 @@ impl Agents {
         self.entries.push(Entry {
             agent: agent.clone(),
             events: Vec::new(),
+            background: input["run_in_background"].as_bool() == Some(true),
+            launched: None,
         });
         agent
     }
 
     fn end(&mut self, id: &str, output: &str, is_error: bool, now_ms: u64) -> Vec<Change> {
-        if self.entry(id).is_none() {
+        let Some(entry) = self.entry_mut(id) else {
+            return Vec::new();
+        };
+        // A background agent's call is answered at once with a launch
+        // notice ("Async agent launched successfully."); the agent works on.
+        let first = output.trim_start().lines().next().unwrap_or_default();
+        let notice = first.starts_with("Async agent launched")
+            || (entry.background && first.to_ascii_lowercase().contains("launched"));
+        if !is_error
+            && notice
+            && entry.launched.is_none()
+            && matches!(entry.agent.state, AgentState::Running | AgentState::Waiting)
+        {
+            entry.launched = Some(task_id(output));
             return Vec::new();
         }
         let state = if is_error {
@@ -228,6 +256,32 @@ impl Agents {
         let line = (output.lines().map(str::trim))
             .find(|l| !l.is_empty() && !l.starts_with("agentId:") && !l.starts_with("<usage>"));
         self.finish(id, state, line.unwrap_or_default(), now_ms)
+    }
+
+    /// A background task ended: the agent it is, if one still works.
+    fn task_ended(
+        &mut self,
+        task_id: &str,
+        tool_use_id: Option<&str>,
+        status: &str,
+        summary: &str,
+        now_ms: u64,
+    ) -> Vec<Change> {
+        let found = self.entries.iter().find(|e| {
+            matches!(e.agent.state, AgentState::Running | AgentState::Waiting)
+                && (tool_use_id == Some(e.agent.id.as_str())
+                    || (!task_id.is_empty() && e.launched.as_deref() == Some(task_id)))
+        });
+        let Some(id) = found.map(|e| e.agent.id.clone()) else {
+            return Vec::new();
+        };
+        let state = if status == "completed" {
+            AgentState::Done
+        } else {
+            AgentState::Failed
+        };
+        let line = summary.lines().map(str::trim).find(|l| !l.is_empty());
+        self.finish(&id, state, line.unwrap_or(status), now_ms)
     }
 
     fn finish(&mut self, id: &str, state: AgentState, result: &str, now_ms: u64) -> Vec<Change> {
@@ -305,6 +359,15 @@ impl Agents {
     fn entry_mut(&mut self, id: &str) -> Option<&mut Entry> {
         self.entries.iter_mut().find(|e| e.agent.id == id)
     }
+}
+
+/// The `agentId` of a background agent's launch notice, else empty.
+fn task_id(notice: &str) -> String {
+    (notice.lines())
+        .find_map(|l| l.trim().strip_prefix("agentId:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// A `TodoWrite` call's list.

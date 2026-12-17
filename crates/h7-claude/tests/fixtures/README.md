@@ -33,3 +33,4 @@ Hand-built in the recorded line format (no recording), for H7's own tests:
 |---|---|
 | `approval_always.jsonl` | two `can_use_tool` requests for `cargo test a` and `cargo test b` |
 | `subagents.jsonl` | a `TodoWrite`, then a `Task` subagent: its own `TodoWrite`, a `Bash` call behind a `can_use_tool` request, its text, and the Task's result (subagent lines carry `parent_tool_use_id`) |
+| `subagents_background.jsonl` | a `Task` with `run_in_background`: its call answered at once with the launch notice, the turn ending, then the agent's `Bash` call behind a `can_use_tool` request and the `task_notification` that ends it |

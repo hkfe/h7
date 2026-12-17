@@ -83,6 +83,12 @@ impl Parser {
                     post_tokens: meta["post_tokens"].as_u64().unwrap_or(0),
                 }]
             }
+            "task_notification" => vec![Event::TaskEnded {
+                task_id: string(&value["task_id"]),
+                tool_use_id: value["tool_use_id"].as_str().map(str::to_string),
+                status: string(&value["status"]),
+                summary: string(&value["summary"]),
+            }],
             _ => Vec::new(),
         }
     }

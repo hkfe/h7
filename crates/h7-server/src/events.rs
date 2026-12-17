@@ -219,6 +219,8 @@ fn convert_whole(event: &Core) -> Option<Event> {
         Core::ModelChanged { .. } | Core::ModeChanged { .. } | Core::EffortChanged { .. } => {
             return None;
         }
+        // The agent it ends comes as an `agent` update.
+        Core::TaskEnded { .. } => return None,
         // Subagent events come as `agent_event`s (see [`nested`]).
         Core::Nested { .. } => return None,
     })
