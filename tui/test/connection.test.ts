@@ -194,6 +194,36 @@ test("a long agent comes in parts and is put together before the reply resolves"
   }
 })
 
+test("an error the server could not tie to a request rejects what waits", async () => {
+  const address = freshAddress()
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello") {
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: 2, server_version: "x" }))
+        } else {
+          socket.write(encode({ type: "error", code: "bad_request", message: "not JSON: lone surrogate" }))
+        }
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const client = await Client.connect(address)
+  try {
+    const error = await client.request({ type: "chats.list", cwd: "/w", scope: "here" }).catch((e) => e)
+    expect(error).toBeInstanceOf(ServerError)
+    expect((error as ServerError).code).toBe("bad_request")
+  } finally {
+    client.close()
+    server.close()
+  }
+})
+
 test("startup starts the server when nothing listens, then retries", async () => {
   const address = freshAddress()
   const server = new MockServer(demo)

@@ -453,11 +453,14 @@ fn agent(hub: &Hub, id: u64, session_id: &str, agent_id: &str) -> Result<Vec<Str
             _ => None,
         })
         .collect::<Vec<_>>();
+    // Live events from this index on may reach the window before or
+    // after this reply: it drops those the reply has.
     Ok(crate::conn::agent_lines(
         id,
         session_id,
         &events::agent(&agent),
         &events,
+        own.len() as u64,
     ))
 }
 

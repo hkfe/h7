@@ -371,6 +371,10 @@ pub struct AgentResult {
     /// Earlier events follow in `transcript` messages.
     #[serde(default)]
     pub more: bool,
+    /// The `index` of the subagent's next `agent_event`: one below it is
+    /// in this reply already, whenever it reaches the client.
+    #[serde(default)]
+    pub next: u64,
 }
 
 /// A script UI piece and its id.

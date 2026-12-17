@@ -301,7 +301,7 @@ export class MockServer {
         const agent = [...session!.transcript].reverse().find((e) => e.kind === "agent" && e.agent.id === m.agent_id)
         if (!agent || agent.kind !== "agent") return this.error(c, m.id, "not_found", "no such agent")
         const events = session!.transcript.flatMap((e) => (e.kind === "agent_event" && e.agent_id === m.agent_id ? [e.event] : []))
-        return this.ok(c, m.id, { agent: agent.agent, events })
+        return this.ok(c, m.id, { agent: agent.agent, events, next: events.length })
       }
       case "sessions.list":
         return this.ok(c, m.id, { sessions: [...this.sessions.values()].map((s) => s.info) })

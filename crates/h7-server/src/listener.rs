@@ -325,12 +325,14 @@ mod unix {
     use super::*;
     use tokio::net::{UnixListener, UnixStream};
 
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::PathBuf;
 
     pub struct Listener {
         listener: UnixListener,
         bound: Bound,
+        /// The user this server runs as: the socket file's owner.
+        owner: u32,
     }
 
     /// The socket file this server made, to remove when it stops, but
@@ -360,15 +362,33 @@ mod unix {
                 std::fs::remove_file(endpoint)?;
             }
             let listener = UnixListener::bind(endpoint)?;
+            // Only this user may connect: the socket's mode, and each
+            // client's user checked in `accept`.
+            std::fs::set_permissions(endpoint, std::fs::Permissions::from_mode(0o600))?;
+            let owner = std::fs::metadata(endpoint)?.uid();
             let bound = Bound {
                 path: endpoint.to_path_buf(),
                 id: id(endpoint),
             };
-            Ok(Some(Listener { listener, bound }))
+            Ok(Some(Listener {
+                listener,
+                bound,
+                owner,
+            }))
         }
 
+        /// The next client, if it runs as this server's user; one of
+        /// another user is an error (logged, and the server goes on).
         pub async fn accept(&mut self) -> io::Result<UnixStream> {
-            Ok(self.listener.accept().await?.0)
+            let stream = self.listener.accept().await?.0;
+            let uid = stream.peer_cred()?.uid();
+            if uid != self.owner {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("a client of another user (uid {uid}), refused"),
+                ));
+            }
+            Ok(stream)
         }
 
         /// Stops taking clients.
@@ -392,6 +412,20 @@ mod unix {
         #![allow(clippy::unwrap_used)]
 
         use super::*;
+
+        // The socket took its mode from the umask, so another user could
+        // connect and drive Claude as this one.
+        #[tokio::test]
+        async fn only_this_user_may_connect() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("s.sock");
+            let mut listener = Listener::bind(&path).unwrap().unwrap();
+            let mode = std::fs::metadata(&path).unwrap().mode();
+            assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+            let _client = UnixStream::connect(&path).await.unwrap();
+            assert!(listener.accept().await.is_ok());
+            listener.close().cleanup();
+        }
 
         #[tokio::test]
         async fn a_socket_another_server_made_is_left_alone() {

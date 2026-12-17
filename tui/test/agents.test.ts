@@ -138,6 +138,22 @@ test("an agent's transcript that comes after a switch is dropped", async () => {
   expect(w.app.toastText() ?? "").not.toContain("could not open the agent")
 })
 
+// An event the window already had (it came live, and again with the
+// agent's fetched transcript or late from the server) showed twice.
+test("a subagent's event is shown once, however often it comes", async () => {
+  w = await agents()
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  const id = w.app.session!.session_id
+  const done = { kind: "agent_event" as const, agent_id: "a2", index: 2, event: { kind: "text" as const, text: "Applied." } }
+  w.server.play(id, done)
+  w.server.play(id, done)
+  w.server.play(id, { ...done, index: 3, event: { kind: "text" as const, text: "All set." } })
+  const texts = () => w!.app.agentTranscript("a2").items.flatMap((i) => (i.kind === "assistant" ? [i.text] : []))
+  await waitFor(() => texts().includes("All set."), "the last event")
+  expect(texts()).toEqual(["Applied.", "All set."])
+})
+
 test("open_session (the agents dashboard's enter on a background session) switches to that session and lets the old one go", async () => {
   w = await world()
   const first = w.app.session!.session_id
