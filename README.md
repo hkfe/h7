@@ -278,3 +278,7 @@ Missing:
 See [CONTRIBUTING.md](CONTRIBUTING.md): building, tests, pull requests,
 and writing and publishing plugins. The design is in
 [`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
