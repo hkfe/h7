@@ -234,12 +234,38 @@ mod windows {
 
             use windows_sys::Win32::Foundation::LocalFree;
             use windows_sys::Win32::Security::Authorization::{
-                ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo,
+                ConvertSecurityDescriptorToStringSecurityDescriptorW,
+                ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
                 SDDL_REVISION_1, SE_KERNEL_OBJECT,
             };
-            use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+            use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
 
             const READ_CONTROL: u32 = 0x0002_0000;
+
+            /// The DACL of `descriptor` as SDDL; frees `descriptor`.
+            unsafe fn dacl_sddl(descriptor: PSECURITY_DESCRIPTOR) -> String {
+                // SAFETY: `descriptor` is valid and LocalAlloc'd; the
+                // string Windows returns is freed once copied.
+                unsafe {
+                    let mut text: *mut u16 = std::ptr::null_mut();
+                    let converted = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                        descriptor,
+                        SDDL_REVISION_1,
+                        DACL_SECURITY_INFORMATION,
+                        &mut text,
+                        std::ptr::null_mut(),
+                    );
+                    assert_ne!(converted, 0, "{}", io::Error::last_os_error());
+                    let mut n = 0;
+                    while *text.add(n) != 0 {
+                        n += 1;
+                    }
+                    let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+                    LocalFree(text.cast());
+                    LocalFree(descriptor);
+                    sddl
+                }
+            }
 
             let name = format!(r"\\.\pipe\h7-test-dacl-{}", std::process::id());
             let _listener = Listener::bind(Path::new(&name)).unwrap().unwrap();
@@ -247,9 +273,8 @@ mod windows {
                 .access_mode(READ_CONTROL)
                 .open(&name)
                 .unwrap();
-            // SAFETY: the handle is open for READ_CONTROL; what Windows
-            // allocates is freed once read.
-            let sddl = unsafe {
+            // SAFETY: the handle is open for READ_CONTROL.
+            let actual = unsafe {
                 let mut descriptor = std::ptr::null_mut();
                 let got = GetSecurityInfo(
                     client.as_raw_handle(),
@@ -262,33 +287,34 @@ mod windows {
                     &mut descriptor,
                 );
                 assert_eq!(got, 0, "GetSecurityInfo failed: {got}");
-                let mut text: *mut u16 = std::ptr::null_mut();
-                let converted = ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                    descriptor,
+                dacl_sddl(descriptor)
+            };
+            // The same DACL as Windows writes it back (a SID may come out
+            // as an alias such as LA, and GA as FA once on a file).
+            let sid = security::current_user_sid().unwrap();
+            let wanted: Vec<u16> = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)")
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            // SAFETY: `wanted` is NUL-terminated.
+            let expected = unsafe {
+                let mut descriptor = std::ptr::null_mut();
+                let made = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    wanted.as_ptr(),
                     SDDL_REVISION_1,
-                    DACL_SECURITY_INFORMATION,
-                    &mut text,
+                    &mut descriptor,
                     std::ptr::null_mut(),
                 );
-                assert_ne!(converted, 0, "{}", io::Error::last_os_error());
-                let mut n = 0;
-                while *text.add(n) != 0 {
-                    n += 1;
-                }
-                let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
-                LocalFree(text.cast());
-                LocalFree(descriptor);
-                sddl
+                assert_ne!(made, 0, "{}", io::Error::last_os_error());
+                dacl_sddl(descriptor)
             };
-            let sid = security::current_user_sid().unwrap();
-            // Everyone (WD) and Anonymous (AN) can read a pipe made with
-            // the default descriptor.
-            assert!(sddl.starts_with("D:P"), "{sddl}");
-            assert!(!sddl.contains(";WD)"), "{sddl}");
-            assert!(!sddl.contains(";AN)"), "{sddl}");
-            assert_eq!(sddl.matches("(A;").count(), 2, "{sddl}");
-            assert!(sddl.contains(&format!(";{sid})")), "{sddl}");
-            assert!(sddl.contains(";SY)"), "{sddl}");
+            // A pipe made with the default descriptor also lets Everyone
+            // (WD) and Anonymous (AN) read it.
+            assert_eq!(actual, expected);
+            assert!(
+                !actual.contains(";WD)") && !actual.contains(";AN)"),
+                "{actual}"
+            );
         }
     }
 }
