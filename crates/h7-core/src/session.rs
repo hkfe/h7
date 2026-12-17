@@ -68,6 +68,10 @@ struct Inner {
     /// Unique in the process: see [`Session::key`].
     key: u64,
     program: PathBuf,
+    /// Held while a message may start `claude`, so a relaunch that waits
+    /// for the old process to exit never races another start: a chat never
+    /// has two `claude`s. Taken before `state`, never while holding it.
+    launch: Mutex<()>,
     state: Mutex<State>,
 }
 
@@ -152,6 +156,7 @@ impl Session {
             inner: Arc::new(Inner {
                 key: NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 program,
+                launch: Mutex::new(()),
                 state: Mutex::new(state),
             }),
         }
@@ -281,35 +286,40 @@ impl Session {
 
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
+        let _launch = self
+            .inner
+            .launch
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         let mut state = self.state();
         if state.closed {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "the session is closed",
-            ));
+            return Err(closed());
         }
         // A new effort: between turns, the CLI restarts with it (it takes
         // `--effort` only at launch), resuming the same chat. The old one
-        // stops once the lock is released.
-        let mut old = None;
+        // exits before the new one starts, off the session's lock: two
+        // `claude`s never have the chat open at once.
         if state.relaunch && !state.status.busy && state.pending.is_empty() {
             state.relaunch = false;
-            old = state.claude.take();
-            if old.is_some() {
+            if let Some(old) = state.claude.take() {
                 state.status.running = false;
+                // Its last events (its exit) are not passed on.
+                state.generation += 1;
+                drop(state);
+                old.stop();
+                state = self.state();
+                if state.closed {
+                    return Err(closed());
+                }
             }
         }
-        let sent = (|| {
-            if state.claude.is_none() {
-                self.start(&mut state)?;
-            }
-            state.broadcast(Event::UserMessage { text: text.into() });
-            state.status.busy = true;
-            state.claude_mut()?.send_with(text, images)
-        })();
-        drop(state);
-        drop(old);
-        sent
+        if state.claude.is_none() {
+            self.start(&mut state)?;
+        }
+        state.broadcast(Event::UserMessage { text: text.into() });
+        state.status.busy = true;
+        state.claude_mut()?.send_with(text, images)
     }
 
     /// Answers an approval. An error if it is not open (answered already,
