@@ -268,6 +268,7 @@ export type CommandRunResult = {
 export type AgentResult = {
   agent: Agent,
   events: Array<Event>,
+  more: boolean,
 };
 
 export type UiItem = {

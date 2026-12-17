@@ -153,6 +153,42 @@ test("a long transcript comes in parts and is put together before the reply reso
   }
 })
 
+test("a long agent comes in parts and is put together before the reply resolves", async () => {
+  const address = freshAddress()
+  const text = (text: string) => ({ kind: "text", text })
+  const agent = { id: "toolu_a", n: 1, name: "refactor", kind: "", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [] }
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello") {
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: 2, server_version: "x" }))
+        } else {
+          socket.write(encode({ type: "ok", id: message.id, result: { agent, events: [text("c")], more: true } }))
+          socket.write(encode({ type: "transcript", id: message.id, session_id: "s1", events: [text("a")], last: false }))
+          socket.write(encode({ type: "transcript", id: message.id, session_id: "s1", events: [text("b")], last: true }))
+        }
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const client = await Client.connect(address)
+  try {
+    const result = await client.request({ type: "session.agent", session_id: "s1", agent_id: "toolu_a" })
+    expect(result.events.map((e) => (e.kind === "text" ? e.text : ""))).toEqual(["a", "b", "c"])
+    expect(result.agent.id).toBe("toolu_a")
+    expect(result.more).toBe(false)
+    expect("transcript" in result).toBe(false)
+  } finally {
+    client.close()
+    server.close()
+  }
+})
+
 test("startup starts the server when nothing listens, then retries", async () => {
   const address = freshAddress()
   const server = new MockServer(demo)

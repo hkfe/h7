@@ -9,6 +9,7 @@ import {
   type ClientMessage,
   type CommandRunResult,
   type CommandsListResult,
+  type Event,
   PROTOCOL,
   type ServerMessage,
   type SessionCloseResult,
@@ -73,8 +74,11 @@ type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => v
 export class Client {
   private nextId = 1
   private pending = new Map<number, Pending>()
-  /** Session replies whose earlier events are still coming, by request id. */
-  private assembling = new Map<number, { result: SessionResult; earlier: SessionResult["transcript"] }>()
+  /**
+   * Session and agent replies whose earlier events are still coming, by
+   * request id; `key` is the list they go before (`transcript` or `events`).
+   */
+  private assembling = new Map<number, { result: Record<string, unknown>; key: "transcript" | "events"; earlier: Event[] }>()
   private reader = new LineReader()
   private eventHandlers: ((message: EventMessage) => void)[] = []
   private uiHandlers: ((message: UiMessage) => void)[] = []
@@ -230,9 +234,10 @@ export class Client {
         return this.settle(message.id, (p) => p.resolve(message))
       case "ok": {
         const result = (message.result ?? {}) as Partial<SessionResult>
-        // A long transcript: its earlier events follow in `transcript` messages.
+        // A long transcript (or agent): its earlier events follow in `transcript` messages.
         if (result.more && this.pending.has(message.id)) {
-          this.assembling.set(message.id, { result: result as SessionResult, earlier: [] })
+          const key = Array.isArray(result.transcript) ? "transcript" : "events"
+          this.assembling.set(message.id, { result: result as Record<string, unknown>, key, earlier: [] })
           return
         }
         return this.settle(message.id, (p) => p.resolve(result))
@@ -243,8 +248,8 @@ export class Client {
         parts.earlier.push(...message.events)
         if (!message.last) return
         this.assembling.delete(message.id)
-        const transcript = parts.earlier.concat(parts.result.transcript)
-        return this.settle(message.id, (p) => p.resolve({ ...parts.result, transcript, more: false }))
+        const whole = parts.earlier.concat((parts.result[parts.key] as Event[] | undefined) ?? [])
+        return this.settle(message.id, (p) => p.resolve({ ...parts.result, [parts.key]: whole, more: false }))
       }
       case "error":
         if (message.id === undefined) return

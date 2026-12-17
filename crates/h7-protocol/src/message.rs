@@ -247,8 +247,9 @@ pub enum ServerMessage {
     /// goes. A window then does not start a new server; it waits for one
     /// to appear (an upgrade), or leaves.
     ServerStopping {},
-    /// Part of the transcript of a `session.open` or `session.attach`
-    /// reply with `more` (see [`SessionResult`]); `id` is the request's.
+    /// Part of the transcript of a `session.open`, `session.attach` or
+    /// `session.agent` reply with `more` (see [`SessionResult`] and
+    /// [`AgentResult`]); `id` is the request's.
     Transcript {
         id: u64,
         session_id: String,
@@ -363,11 +364,19 @@ pub struct CommandRunResult {
 }
 
 /// `result` of `session.agent`.
+///
+/// Many events do not fit one line: as with [`SessionResult`], the reply
+/// then has the latest events and `more`, and `transcript` messages with
+/// the same `id` follow at once with the events before them, oldest first,
+/// the last one marked `last`.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentResult {
     pub agent: Agent,
     pub events: Vec<Event>,
+    /// Earlier events follow in `transcript` messages.
+    #[serde(default)]
+    pub more: bool,
 }
 
 /// A script UI piece and its id.

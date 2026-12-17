@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 use h7_core::{Approval, Image, Open, Scope as CoreScope, Session};
 use h7_lua::{Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
-    AgentResult, Attachment, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
+    Attachment, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
     CommandsListResult, Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope,
     SessionCloseResult, SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
 };
@@ -140,7 +140,17 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             session_id,
             agent_id,
             ..
-        } => agent(hub, &session_id, &agent_id),
+        } => {
+            return match agent(hub, id, &session_id, &agent_id) {
+                Ok(lines) => {
+                    for line in lines {
+                        conn.send_line(line.into());
+                    }
+                    Flow::Continue
+                }
+                Err(failure) => reply(conn, id, Err(failure)),
+            };
+        }
         ClientMessage::SessionsList { .. } => Ok(json!(SessionsListResult {
             sessions: hub.infos()
         })),
@@ -451,8 +461,9 @@ fn ui_key(
     Ok(json!(UiKeyResult { handled }))
 }
 
-/// A subagent and its own events so far.
-fn agent(hub: &Hub, session_id: &str, agent_id: &str) -> Result<serde_json::Value, Failure> {
+/// The reply's lines for request `id`: a subagent and its own events so
+/// far, in parts that fit a line (see [`crate::conn::agent_lines`]).
+fn agent(hub: &Hub, id: u64, session_id: &str, agent_id: &str) -> Result<Vec<String>, Failure> {
     let session = hub
         .session(session_id)
         .ok_or_else(|| no_session(session_id))?;
@@ -466,11 +477,13 @@ fn agent(hub: &Hub, session_id: &str, agent_id: &str) -> Result<serde_json::Valu
             h7_protocol::Event::AgentEvent { event, .. } => Some(*event),
             _ => None,
         })
-        .collect();
-    Ok(json!(AgentResult {
-        agent: events::agent(&agent),
-        events,
-    }))
+        .collect::<Vec<_>>();
+    Ok(crate::conn::agent_lines(
+        id,
+        session_id,
+        &events::agent(&agent),
+        &events,
+    ))
 }
 
 /// A message's attachments as images for the CLI, or why they cannot go:
