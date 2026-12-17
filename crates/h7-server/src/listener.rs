@@ -164,7 +164,32 @@ mod windows {
                 ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo,
                 SE_KERNEL_OBJECT,
             };
-            use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+            use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+            /// A descriptor's DACL as SDDL; frees the descriptor.
+            unsafe fn dacl_text(descriptor: PSECURITY_DESCRIPTOR) -> String {
+                unsafe {
+                    let mut text = std::ptr::null_mut();
+                    assert_ne!(
+                        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                            descriptor,
+                            SDDL_REVISION_1,
+                            DACL_SECURITY_INFORMATION,
+                            &mut text,
+                            std::ptr::null_mut(),
+                        ),
+                        0
+                    );
+                    let mut n = 0;
+                    while *text.add(n) != 0 {
+                        n += 1;
+                    }
+                    let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+                    LocalFree(text.cast());
+                    LocalFree(descriptor);
+                    sddl
+                }
+            }
 
             let name = format!(r"\\.\pipe\h7-test-dacl-{}", std::process::id());
             let mut listener = Listener::bind(Path::new(&name)).unwrap().unwrap();
@@ -181,31 +206,27 @@ mod windows {
                     &mut descriptor,
                 );
                 assert_eq!(status, 0, "cannot read the pipe's security");
-                let mut text = std::ptr::null_mut();
+                dacl_text(descriptor)
+            };
+            // Windows writes some SIDs back as aliases (the built-in
+            // Administrator as LA): compare with ours, read back the same way.
+            let wanted = unsafe {
+                let mut descriptor = std::ptr::null_mut();
                 assert_ne!(
-                    ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                        descriptor,
+                    ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                        owner_only().unwrap().as_ptr(),
                         SDDL_REVISION_1,
-                        DACL_SECURITY_INFORMATION,
-                        &mut text,
+                        &mut descriptor,
                         std::ptr::null_mut(),
                     ),
                     0
                 );
-                let mut n = 0;
-                while *text.add(n) != 0 {
-                    n += 1;
-                }
-                let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
-                LocalFree(text.cast());
-                LocalFree(descriptor);
-                sddl
+                dacl_text(descriptor)
             };
-            let user = current_user_sid().unwrap();
-            // Two entries, this user's and SYSTEM's; none for Everyone (WD),
+            // This user's entry and SYSTEM's; none for Everyone (WD),
             // anonymous users (AN) or anyone else.
+            assert_eq!(sddl, wanted);
             assert_eq!(sddl.matches("(A;").count(), 2, "{sddl}");
-            assert!(sddl.contains(&format!(";;;{user})")), "{sddl}");
             assert!(sddl.contains(";;;SY)"), "{sddl}");
             assert!(
                 !sddl.contains(";;;WD)") && !sddl.contains(";;;AN)"),
