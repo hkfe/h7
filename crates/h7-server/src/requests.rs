@@ -113,7 +113,20 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             request_id,
             answers,
             ..
-        } => with_session(hub, &session_id, |s| s.answer(&request_id, answers)),
+        } => {
+            // A question too large to show at all could only be skipped:
+            // Claude hears it was not answered, not an answer to a question
+            // it never asked. One cut to fit is answered with Claude's own
+            // question texts (see `Session::answer`).
+            if hub.is_cut(&session_id, &request_id) && answers.contains_key(events::TOO_LARGE) {
+                let why = "The question was too large to show, so the user could not answer it.";
+                with_session(hub, &session_id, |s| {
+                    s.approve(&request_id, Approval::Deny(why.into()))
+                })
+            } else {
+                with_session(hub, &session_id, |s| s.answer(&request_id, answers))
+            }
+        }
         ClientMessage::SessionInterrupt { session_id, .. } => {
             with_session(hub, &session_id, |s| s.interrupt())
         }

@@ -50,7 +50,7 @@ export type Event =
   | { "kind": "tool_call", id: string, name: string, input: unknown }
   | { "kind": "tool_result", id: string, output: string, is_error: boolean }
   | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, agent_id?: string, tool_use_id?: string, cut?: boolean }
-  | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string, tool_use_id?: string }
+  | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string, tool_use_id?: string, cut?: boolean }
   | { "kind": "approval_cancelled", request_id: string }
   | { "kind": "approval_resolved", request_id: string }
   | { "kind": "session_updated", session: SessionInfo }

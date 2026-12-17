@@ -26,7 +26,17 @@ export class Questions {
   constructor(
     readonly requestId: string,
     readonly questions: Question[],
+    /**
+     * Cut to fit: an option or skip, but no `Other` (the server answers
+     * Claude with its own question texts).
+     */
+    readonly cut = false,
   ) {}
+
+  /** The shown question's options, and `Other` unless the questions were cut. */
+  choices(): number {
+    return (this.current()?.options.length ?? 0) + (this.cut ? 0 : 1)
+  }
 
   current(): Question | undefined {
     return this.questions[this.index]
@@ -51,7 +61,7 @@ export class Questions {
   /** Options to move between: the options and `Other`, or Submit and Cancel. */
   private count(): number {
     if (this.reviewing()) return 2
-    return (this.current()?.options.length ?? 0) + 1
+    return this.choices()
   }
 
   moveBy(step: number) {
@@ -83,10 +93,11 @@ export class Questions {
     if (this.reviewing()) return this.cursor === 0 ? "submit" : "cancel"
     const question = this.current()
     if (!question) return "submit"
-    if (this.cursor === question.options.length) {
+    if (this.cursor === question.options.length && !this.cut) {
       this.typing = this.others.get(this.index) ?? ""
       return "stay"
     }
+    if (this.cursor >= question.options.length) return "stay"
     const picked = question.multi_select && this.ticked.size > 0 ? [...this.ticked].sort((a, b) => a - b) : [this.cursor]
     this.answer(
       picked

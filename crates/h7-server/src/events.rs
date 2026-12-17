@@ -14,6 +14,10 @@ pub const MAX_EVENT: usize = 1024 * 1024;
 pub const MAX_ASK: usize = 8 * 1024 * 1024;
 
 /// How much of each long text a cut event keeps.
+/// The one question a question too large to send even cut becomes: it can
+/// only be skipped (Claude hears it could not be shown).
+pub const TOO_LARGE: &str = "This question is too large to show.";
+
 const KEEP: usize = 64 * 1024;
 
 /// The protocol event for a core event, if clients see it, cut to fit (see
@@ -62,7 +66,7 @@ pub fn fit(event: Event) -> Event {
         let mut value = whole.clone();
         cut_texts(&mut value, keep);
         if let Ok(mut cut) = serde_json::from_value::<Event>(value) {
-            if let Event::ApprovalNeeded { cut, .. } = &mut cut {
+            if let Event::ApprovalNeeded { cut, .. } | Event::Question { cut, .. } = &mut cut {
                 *cut = true;
             }
             if size(&cut) <= max {
@@ -98,7 +102,7 @@ pub fn fit(event: Event) -> Event {
         } => Event::Question {
             request_id,
             questions: vec![Question {
-                question: "This question is too large to show.".into(),
+                question: TOO_LARGE.into(),
                 header: "Question".into(),
                 multi_select: false,
                 options: vec![QuestionOption {
@@ -108,6 +112,7 @@ pub fn fit(event: Event) -> Event {
             }],
             agent_id,
             tool_use_id,
+            cut: true,
         },
         _ => notice("an event too large to show was left out", Level::Warn),
     }
@@ -190,6 +195,7 @@ fn convert_whole(event: &Core) -> Option<Event> {
             questions: questions.into_iter().map(question).collect(),
             agent_id: None,
             tool_use_id,
+            cut: false,
         },
         Core::ApprovalCancelled { request_id } => Event::ApprovalCancelled { request_id },
         Core::ApprovalResolved { request_id } => Event::ApprovalResolved { request_id },
@@ -550,10 +556,12 @@ mod tests {
             questions,
             agent_id: None,
             tool_use_id: None,
+            cut: false,
         };
         let Event::Question {
             request_id,
             questions,
+            cut,
             ..
         } = fit(question)
         else {
@@ -561,5 +569,28 @@ mod tests {
         };
         assert_eq!(request_id, "q1");
         assert_eq!(questions.len(), 1);
+        assert_eq!(questions[0].question, TOO_LARGE);
+        assert!(cut, "a stub is cut");
+    }
+
+    #[test]
+    fn a_question_cut_to_fit_says_so() {
+        let question = Event::Question {
+            request_id: "q1".into(),
+            questions: vec![Question {
+                question: "q".repeat(MAX_ASK),
+                header: "h".into(),
+                multi_select: false,
+                options: vec![],
+            }],
+            agent_id: None,
+            tool_use_id: None,
+            cut: false,
+        };
+        let Event::Question { questions, cut, .. } = fit(question) else {
+            panic!("not a question");
+        };
+        assert!(cut);
+        assert!(questions[0].question.ends_with("more bytes cut]"));
     }
 }

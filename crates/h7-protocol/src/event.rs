@@ -93,6 +93,12 @@ pub enum Event {
         agent_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tool_use_id: Option<String>,
+        /// The questions were too large to send whole and were cut: they
+        /// can be answered with an option or skipped, not typed into. The
+        /// server answers Claude with its own question texts.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>"))]
+        cut: bool,
     },
     /// Claude withdrew an approval or a question (e.g. after an interrupt).
     ApprovalCancelled {

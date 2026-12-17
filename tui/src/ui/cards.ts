@@ -249,9 +249,11 @@ export function questionBox(
       cursor = [2 + 5 + width(q.typing!), content.length]
       hint = [span("enter", T2), span(" save · ", T3), span("esc", T2), span(" back", T3)]
     } else {
-      content.push(option(other + 1, [span(q.typed(q.index) ?? "Other", T1)], q.cursor === other, dim))
-      content.push([span("       type your own answer", T3)])
-      const count = other + 1
+      if (!q.cut) {
+        content.push(option(other + 1, [span(q.typed(q.index) ?? "Other", T1)], q.cursor === other, dim))
+        content.push([span("       type your own answer", T3)])
+      }
+      const count = q.choices()
       hint = [
         span(`1-${count}`, T2),
         span(" or ", T3),

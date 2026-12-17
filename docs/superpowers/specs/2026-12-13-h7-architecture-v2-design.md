@@ -68,7 +68,11 @@ scripts/registry.py  builds and checks plugin-registry/index.json
   first 64 KiB with a note of what was cut (harder, down to 256 bytes, if
   that is not enough), and a long transcript comes in parts (below). An
   approval or question is never left out: one still too large shows a stub
-  input (or a question that can only be skipped).
+  input (or a question that can only be skipped, which tells Claude it
+  could not be shown). Either is marked `cut`: a cut approval can be
+  allowed or denied, not edited; a cut question offers its options and Esc
+  but no typed answer, and the server answers Claude under the question
+  texts it asked, not the cut ones.
 - Startup: the TUI tries to connect. If nothing listens, it starts
   `h7-server` detached, then retries for up to 5 s. The server writes
   `<h7-home>/server.log`.
