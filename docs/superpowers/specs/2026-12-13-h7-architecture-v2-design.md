@@ -146,7 +146,19 @@ disconnected: when more than 1024 messages have waited for it for 5 s, or
   minutes (`IDLE_TIMEOUT` in `hub.rs`; tests set `H7_IDLE_TIMEOUT_MS`), the
   server drops it: its `claude` process stops. The chat stays in Claude's
   files, and `session.open` with its `chat_id` starts a new session that
-  continues it with `--resume`. All sessions end when the server stops.
+  continues it with `--resume`. Every session's `claude` stops when the
+  server stops.
+- Threads outlive the server: each session with a chat is kept in
+  `<home>/threads.json` (its chat id, folder, model, mode, effort, and
+  who started it in the background and as what), written when that
+  changes, outside the hub's lock. The next server reads it first and
+  reopens each chat as a session with those settings, on a thread of its
+  own while clients connect; nothing overwrites the file until all are
+  back. A reopened session runs no `claude` until a message needs it,
+  then starts it with `--resume`. A session closed with `session.close`
+  or dropped as idle is forgotten; a chat that cannot be found any more
+  is skipped (logged). Session ids (`s1`, ...) are new on each server: a
+  window finds its thread again by chat id (see The TUI).
 - `session.close` ends a session at once. The TUI leaves a session
   (switching or quitting) with `if_unused` when nobody wrote in it: the
   server closes it only if it has no chat yet, nothing in its transcript,

@@ -9,6 +9,9 @@
 //! Every client hears of every session: when one is added, changes or is
 //! removed, `sessions_changed` goes to all of them, changes close together
 //! in one message (see [`COALESCE`]).
+//!
+//! The sessions that have a chat are kept in the H7 home (see [`kept`]):
+//! the next server holds them again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -23,6 +26,7 @@ use h7_protocol::{Background, Chat, Event, ServerMessage, SessionInfo, Slot};
 
 use crate::conn::{Attach, Conn};
 use crate::events::{self, Blocks, Status};
+use crate::kept::{self, Kept};
 use crate::log;
 use crate::plugins::{Plugins, Shown};
 
@@ -50,6 +54,21 @@ pub struct Hub {
     opening: Mutex<()>,
     /// Wakes the thread that tells every client what changed.
     news: News,
+    /// The threads as last kept. Taken before `state`, never while
+    /// holding it.
+    memory: Mutex<Memory>,
+}
+
+/// What the hub keeps of its threads (see [`kept`]).
+#[derive(Default)]
+struct Memory {
+    /// What the file holds.
+    written: Vec<Kept>,
+    /// The last server's threads, not reopened yet.
+    pending: Vec<Kept>,
+    /// Nothing is written: the last server's threads are not all
+    /// reopened yet, or this one stops.
+    paused: bool,
 }
 
 /// Wakes the news thread; wakes that come while it waits are one.
@@ -125,6 +144,13 @@ impl Hub {
     pub fn new(core: Core) -> Arc<Hub> {
         let core = Arc::new(core);
         let (wake, woken) = sync_channel(1);
+        // Read before anything can change it.
+        let pending = kept::read(core.h7_home());
+        let memory = Memory {
+            written: pending.clone(),
+            paused: !pending.is_empty(),
+            pending,
+        };
         Arc::new_cyclic(|hub| {
             let sweeper = hub.clone();
             thread::spawn(move || sweep(sweeper, idle_timeout()));
@@ -138,6 +164,7 @@ impl Hub {
                 state: Mutex::default(),
                 opening: Mutex::default(),
                 news: News(wake),
+                memory: Mutex::new(memory),
             }
         })
     }
@@ -231,6 +258,68 @@ impl Hub {
         id
     }
 
+    /// Holds again the threads the last server kept: each reopens its
+    /// chat, and its `claude` starts (with `--resume`) only once a message
+    /// needs it. Until all are back, nothing is written over them.
+    pub fn reopen(self: &Arc<Self>) {
+        let pending = std::mem::take(&mut self.memory().pending);
+        for thread in pending {
+            match self.reopen_one(&thread) {
+                Ok(Some(id)) => {
+                    log::write(format!("session {id}: chat {} held again", thread.chat_id))
+                }
+                Ok(None) => {}
+                Err(e) => log::write(format!("cannot reopen chat {}: {e}", thread.chat_id)),
+            }
+        }
+        self.memory().paused = false;
+        self.remember();
+    }
+
+    /// Reopens one kept thread as it was; `None` if a session has its
+    /// chat already.
+    fn reopen_one(self: &Arc<Self>, thread: &Kept) -> std::io::Result<Option<String>> {
+        let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
+        if self.find_chat(&thread.chat_id).is_some() {
+            return Ok(None);
+        }
+        let session = self
+            .core
+            .open(h7_core::Open::Chat(thread.chat_id.clone()))?;
+        if let Some(model) = &thread.model {
+            session.set_model(model)?;
+        }
+        if let Some(mode) = &thread.mode {
+            session.set_mode(mode)?;
+        }
+        if let Some(effort) = &thread.effort {
+            session.set_effort(effort)?;
+        }
+        Ok(Some(self.add_with(session, thread.background.clone())))
+    }
+
+    /// Writes the threads to keep, if they changed since last written.
+    fn remember(&self) {
+        let mut memory = self.memory();
+        if memory.paused {
+            return;
+        }
+        let threads: Vec<Kept> = (self.state().sessions.values())
+            .filter_map(kept_of)
+            .collect();
+        if threads == memory.written {
+            return;
+        }
+        match kept::write(self.core.h7_home(), &threads) {
+            Ok(()) => memory.written = threads,
+            Err(e) => log::write(format!("cannot keep the threads: {e}")),
+        }
+    }
+
+    fn memory(&self) -> MutexGuard<'_, Memory> {
+        self.memory.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Opens the stored chat `chat_id`, or finds the session that has it.
     pub fn open_chat(self: &Arc<Self>, chat_id: &str) -> std::io::Result<String> {
         let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
@@ -299,6 +388,8 @@ impl Hub {
         log::write(format!("session {session_id}: closed"));
         let session = live.session.clone();
         drop(live);
+        // Forgotten: the next server does not hold it again.
+        self.remember();
         // Stopped even if scripts keep a handle to it; they cannot start
         // it again.
         session.close();
@@ -415,6 +506,12 @@ impl Hub {
     /// new one on resume, its name and title are read, and the old id's
     /// name and pin move to the new one, outside the lock too.
     pub fn refresh(&self, session_id: &str) {
+        self.read_status(session_id);
+        // A new chat id, model, mode or effort is kept for the next server.
+        self.remember();
+    }
+
+    fn read_status(&self, session_id: &str) {
         let Some(session) = self.session(session_id) else {
             return;
         };
@@ -732,8 +829,10 @@ impl Hub {
         }
     }
 
-    /// Ends every session (their `claude` processes stop).
+    /// Ends every session (their `claude` processes stop). They stay kept:
+    /// the next server holds them again.
     pub fn shutdown(&self) {
+        self.memory().paused = true;
         let sessions = std::mem::take(&mut self.state().sessions);
         // Side by side: each may take a moment to exit.
         let closing: Vec<_> = (sessions.into_values())
@@ -778,6 +877,7 @@ impl Hub {
         drop(state);
         if !dropped.is_empty() {
             self.news.wake();
+            self.remember();
         }
         // Side by side, as each may take a moment to exit: the opening
         // lock is held about one grace period, however many there are.
@@ -906,6 +1006,20 @@ fn unused(live: &Live, conn: u64) -> bool {
         && !live.snapshot.status.busy
         && !live.snapshot.waiting
         && live.background.is_none()
+}
+
+/// What is kept of a session for the next server: nothing before it has
+/// a chat.
+fn kept_of(live: &Live) -> Option<Kept> {
+    let status = &live.snapshot.status;
+    Some(Kept {
+        chat_id: status.session_id.clone()?,
+        cwd: status.cwd.clone(),
+        model: status.model.clone(),
+        mode: Some(status.mode.clone()),
+        effort: status.effort.clone(),
+        background: live.background.as_ref().map(kept::background),
+    })
 }
 
 /// Drops idle sessions now and then, until the hub is gone.

@@ -88,6 +88,14 @@ impl Server {
         let _ = self.child.wait();
     }
 
+    /// Starts the server again on the same home, once the last one is
+    /// gone (it is killed if it still runs, as a crash would end it).
+    pub fn restart(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.child = self.spawn_again();
+    }
+
     /// Waits for the server to exit.
     pub fn wait_exit(&mut self) -> ExitStatus {
         wait_exit(&mut self.child)
