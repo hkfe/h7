@@ -307,7 +307,7 @@ fn the_card_goes_when_no_window_is_open_and_nothing_works() {
     world.event(&mut scripts, "user");
     assert_eq!(world.card().state.as_deref(), Some("Working"));
     world.set_sessions(Vec::new());
-    world.event(&mut scripts, "dropped");
+    world.event(&mut scripts, "closed");
     assert_eq!(world.last(), None);
 
     // A thread a window closed goes the same way.

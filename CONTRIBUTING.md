@@ -175,9 +175,10 @@ end)
   `text`, `tool_call`, `tool_result`, `approval_needed`, `question`,
   `turn_ended`, `status`, `ended`, ...; `opened` when a chat opens,
   before its first message; `attached` and `detached` when a window
-  starts or stops showing it (a switch is both); `closed` when a window
-  closes it (`session.close`) and `dropped` when H7 lets an idle one
-  with no chat yet go: either way `h7.sessions()` no longer lists it;
+  starts or stops showing it (a switch is both); `closed` when it ends,
+  once: a window or plugin closed it (`session.close`), or nobody used
+  it and its last window left, or it sat idle with no chat yet; then
+  `h7.sessions()` no longer lists it;
   `dormant` when an idle one with a chat stops its `claude` but stays
   listed, and `woke` when it reads its chat again; `*` for all).
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,

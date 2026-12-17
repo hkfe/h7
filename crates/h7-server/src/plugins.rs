@@ -512,11 +512,11 @@ impl Plugins {
     /// Tells the scripts something about a session that is not one of its
     /// events (`{kind, cwd}`): `opened`; `attached` and `detached` (a
     /// window came or went: it shows another thread, or closed); `closed`
-    /// (a window or plugin ended it with `session.close`: `h7.sessions()`
-    /// no longer lists it), `dropped` (it was idle with no chat yet: it is
-    /// gone), `dormant` (it was idle: its `claude` stopped, and it is still
-    /// listed with `dormant`) and `woke` (a dormant one read its chat
-    /// again: a window opened it or a message came).
+    /// (it ended, once: `session.close`, its last window left a thread
+    /// nobody used, or it sat idle with no chat yet; `h7.sessions()` no
+    /// longer lists it), `dormant` (it was idle: its `claude` stopped, and
+    /// it is still listed with `dormant`) and `woke` (a dormant one read
+    /// its chat again: a window opened it or a message came).
     pub fn told(&self, session_id: &str, session: Session, kind: &str) {
         let cwd = session.status().cwd.to_string_lossy().into_owned();
         let event = serde_json::json!({"kind": kind, "cwd": cwd});

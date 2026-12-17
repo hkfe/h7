@@ -1,6 +1,6 @@
 //! The sessions the server holds, the clients attached to each, and the
 //! per-session event log that new clients get as a transcript. Sessions
-//! nobody uses are dropped after [`IDLE_TIMEOUT`].
+//! nobody uses go dormant after [`IDLE_TIMEOUT`].
 //!
 //! The hub's lock is held only for quick work: never across file I/O, and
 //! never while taking a session's lock. What the hub knows of a session's
@@ -31,7 +31,7 @@ use crate::log;
 use crate::plugins::{Plugins, Shown};
 
 /// How long a session stays with no client attached, no turn running and
-/// no approval or question open. Then it is dropped: its `claude` stops,
+/// no approval or question open. Then it goes dormant: its `claude` stops,
 /// and the chat, kept in Claude's files, reopens with `--resume`.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -1210,7 +1210,7 @@ impl Hub {
     /// Puts the sessions idle for `timeout` to sleep: their `claude`
     /// processes stop and their transcripts are let go, but they stay,
     /// listed, and the next message or window wakes them. One with no chat
-    /// yet holds nothing worth keeping: it is dropped.
+    /// yet holds nothing worth keeping: it is closed.
     fn sleep_idle(&self, timeout: Duration) {
         let idle = |live: &Live, snapshot: &Snapshot| {
             live.clients.is_empty()
@@ -1231,7 +1231,7 @@ impl Hub {
             .collect();
         let (empty, resting): (Vec<_>, Vec<_>) =
             (now.into_iter()).partition(|(_, _, snapshot)| snapshot.status.session_id.is_none());
-        self.drop_empty(empty.into_iter().map(|(id, _, s)| (id, s)).collect(), idle);
+        self.close_empty(empty.into_iter().map(|(id, _, s)| (id, s)).collect(), idle);
         // Side by side, as each may take a moment to exit.
         let slept: Vec<(String, Session)> = thread::scope(|scope| {
             let sleeping: Vec<_> = (resting.into_iter())
@@ -1272,32 +1272,32 @@ impl Hub {
         true
     }
 
-    /// Drops idle sessions that have no chat yet; their `claude`s (if
-    /// any) stop outside the lock.
-    fn drop_empty(&self, now: Vec<(String, Snapshot)>, idle: impl Fn(&Live, &Snapshot) -> bool) {
+    /// Closes idle sessions that have no chat yet; their `claude`s (if
+    /// any) stop outside the lock. Scripts hear `closed`, as for any end.
+    fn close_empty(&self, now: Vec<(String, Snapshot)>, idle: impl Fn(&Live, &Snapshot) -> bool) {
         if now.is_empty() {
             return;
         }
         let opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
         let mut state = self.state();
-        let mut dropped: Vec<(String, Live)> = Vec::new();
+        let mut ended: Vec<(String, Live)> = Vec::new();
         for (id, snapshot) in now {
             if state.sessions.get(&id).is_some_and(|l| idle(l, &snapshot))
                 && let Some(live) = state.sessions.remove(&id)
             {
                 state.removed.push(id.clone());
-                dropped.push((id, live));
+                ended.push((id, live));
             }
         }
         drop(state);
-        if !dropped.is_empty() {
+        if !ended.is_empty() {
             self.news.wake();
         }
         let closed: Vec<(String, Session)> = thread::scope(|scope| {
-            let closing: Vec<_> = (dropped.into_iter())
+            let closing: Vec<_> = (ended.into_iter())
                 .map(|(id, live)| {
                     scope.spawn(move || {
-                        log::write(format!("session {id}: idle, dropped"));
+                        log::write(format!("session {id}: idle and empty, closed"));
                         let session = live.session.clone();
                         drop(live);
                         // Stopped even if scripts keep a handle to it.
@@ -1312,7 +1312,7 @@ impl Hub {
         });
         drop(opening);
         for (id, session) in closed {
-            self.plugins.told(&id, session, "dropped");
+            self.plugins.told(&id, session, "closed");
         }
     }
 

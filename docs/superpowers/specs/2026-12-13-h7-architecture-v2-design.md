@@ -174,7 +174,8 @@ encoded once and the line shared.
   `dormant: true`. A window that attaches gets its transcript read again
   from Claude's files; a message (from a window or a plugin) reads it and
   starts `claude` with `--resume`; either way it is awake again. A session
-  that never had a chat holds nothing worth keeping: it is dropped instead.
+  that never had a chat holds nothing worth keeping: it is closed instead.
+  Scripts hear each of `dormant`, `woke` and `closed` once per change.
   Every session's `claude` stops when the server stops.
 - Threads outlive the server: each session with a chat is kept in
   `<home>/threads.json` (its id, chat id, folder, title as listed, model,
@@ -206,7 +207,7 @@ encoded once and the line shared.
   detaches a thread it leaves (switching or quitting): the server ends
   one nobody used when its last window goes, checked under the same lock
   as the move.
-- A dropped, dormant or closed session's `claude` stops even if a plugin still
+- A dormant or closed session's `claude` stops even if a plugin still
   holds a handle to it, and that handle cannot start it again. A new
   session for the same chat starts only once the old `claude` has
   stopped, so a chat never has two.
@@ -324,7 +325,8 @@ Every client hears of every session, attached or not: right after
 `hello_ok` it gets every session there is (`full: true`, which replaces
 what it knew); then, when a session is added, its record changes (busy,
 waiting, title, attached windows, background, `since_ms`, `action`) or it
-is removed (closed, or dropped as idle before it had a chat), every client gets the new records
+is removed (closed: by `session.close`, when its last window left it
+unused, or idle before it had a chat), every client gets the new records
 and the removed ids. Changes within 50 ms (`COALESCE` in `hub.rs`) come
 as one message, and text as it streams changes no record, so a turn sends
 a handful. A client keeps the record with the highest `rev` of each

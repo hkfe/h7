@@ -305,8 +305,8 @@ fn toasts(scripts: &mut Scripts) -> Vec<String> {
         .collect()
 }
 
-// Since #321 `dropped` means a chat went dormant (still listed, resumed on
-// use): it keeps its dispatch. Only `closed` lets it go.
+// A chat that went dormant (still listed, resumed on use) keeps its
+// dispatch. Only `closed` lets it go.
 #[test]
 fn a_dormant_chat_keeps_its_dispatch_and_a_closed_one_lets_it_go() {
     use std::sync::{Arc, Mutex};
@@ -345,7 +345,7 @@ fn a_dormant_chat_keeps_its_dispatch_and_a_closed_one_lets_it_go() {
     assert_eq!(*asked.lock().unwrap(), 1);
     assert_eq!(toasts(&mut scripts), Vec::<String>::new());
 
-    scripts.dispatch(&serde_json::json!({"kind": "dropped"}), Some(&session));
+    scripts.dispatch(&serde_json::json!({"kind": "dormant"}), Some(&session));
     assert!(scripts.run_command("dispatch", "second", Some(&session)));
     assert_eq!(
         toasts(&mut scripts),

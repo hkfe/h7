@@ -306,9 +306,10 @@ async fn next_ui(client: &mut Client) -> Value {
 }
 
 // Scripts heard `dropped` both for a thread that went dormant (still
-// listed) and for one that was gone, and nothing when it woke.
+// listed) and for one that was gone, and nothing when it woke; and a
+// thread that ended was `closed` or `dropped` by how it ended.
 #[tokio::test]
-async fn scripts_hear_dormant_and_woke_and_not_dropped_for_a_thread_still_listed() {
+async fn scripts_hear_dormant_woke_and_closed_once_each() {
     let server = idle_server();
     let scripts = server.home.join("scripts");
     fs::create_dir_all(&scripts).unwrap();
@@ -326,6 +327,32 @@ async fn scripts_hear_dormant_and_woke_and_not_dropped_for_a_thread_still_listed
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir);
     let mut a = server.client().await;
+    let heard = async |a: &mut support::Client, want: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let run = json!({"type":"command.run","cwd":dir,"name":"heard","args":""});
+            assert!(a.request(run).await.unwrap()["handled"] == true);
+            let heard = next_ui(a).await["piece"]["text"].clone();
+            if heard == want {
+                return;
+            }
+            assert!(Instant::now() < deadline, "heard {heard}, not {want}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+
+    // A thread nobody used ends as its window leaves.
+    let fresh = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    a.request(json!({"type":"session.detach","session_id":fresh}))
+        .await
+        .unwrap();
+    heard(&mut a, "closed").await;
+
+    // One with a chat sleeps, wakes, and is closed.
     let opened = a
         .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
         .await
@@ -338,17 +365,14 @@ async fn scripts_hear_dormant_and_woke_and_not_dropped_for_a_thread_still_listed
     a.request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let run = json!({"type":"command.run","cwd":dir,"name":"heard","args":""});
-        assert!(a.request(run).await.unwrap()["handled"] == true);
-        let heard = next_ui(&mut a).await["piece"]["text"].clone();
-        if heard == "dormant,woke" {
-            break;
-        }
-        assert!(Instant::now() < deadline, "heard {heard}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    heard(&mut a, "closed,dormant,woke").await;
+    a.request(json!({"type":"session.close","session_id":id}))
+        .await
+        .unwrap();
+    heard(&mut a, "closed,dormant,woke,closed").await;
+    // Nothing more comes of it.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    heard(&mut a, "closed,dormant,woke,closed").await;
 }
 
 // A window that attached just as its thread went dormant could get an

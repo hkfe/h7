@@ -36,7 +36,6 @@ local HEARD = {
   "attached",
   "detached",
   "closed",
-  "dropped",
   "dormant",
   "woke",
   "user",
