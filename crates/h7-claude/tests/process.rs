@@ -259,6 +259,10 @@ fn a_one_off_completion_answers_fails_and_times_out() {
         "{log}"
     );
     assert!(log.contains(r#""--tools","""#), "{log}");
+    assert!(
+        log.contains(r#""--settings","{\"disableAllHooks\":true}""#),
+        "{log}"
+    );
     // Cut to about four characters a token.
     assert_eq!(
         complete(&fake_claude(), dir.path(), &ask(1), long),
