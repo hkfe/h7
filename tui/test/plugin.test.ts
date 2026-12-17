@@ -231,3 +231,34 @@ test("a card hidden under a screen waits out its guard once the screen closes", 
   press(w.app, { name: "char", char: "y" })
   expect(w.app.cards).toEqual([])
 })
+
+// P4: Ctrl+C left the screen's tick behind, so a reopened screen ticked at once.
+test("a screen closed with Ctrl+C and opened again starts its ticks afresh", async () => {
+  w = await world(script)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, ctrl("b"))
+  await waitFor(() => w!.app.screens.size > 0, "the screen")
+  const t0 = w.app.now()
+  w.app.timers(t0)
+  press(w.app, ctrl("c"))
+  press(w.app, ctrl("b"))
+  await waitFor(() => w!.app.screens.size > 0, "the screen again")
+  w.app.timers(t0 + 5000)
+  await Bun.sleep(50)
+  expect(keysSent(w)).toEqual(["ctrl+b", "agents:close", "ctrl+b"])
+})
+
+// X2: a popup left open over another chat acted for the chat it was opened on.
+test("switching chats closes the popups of the chat left, and tells their scripts", async () => {
+  w = await world(script)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  const left = w.app.session!.session_id
+  press(w.app, ctrl("t"))
+  await waitFor(() => w!.app.popups.size > 0, "the popup")
+  await w.app.open("chat-1")
+  expect(w.app.session!.session_id).not.toBe(left)
+  expect(w.app.popups.size).toBe(0)
+  await waitFor(() => keysSent(w!).includes("tasks:close"), "the close")
+  const close = w.server.keys.find((k) => k.view === "tasks" && k.key === "close")
+  expect(close?.session_id).toBe(left)
+})

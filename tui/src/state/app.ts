@@ -647,6 +647,15 @@ export class App {
 
   /** Shows an opened session: its transcript goes to history once. */
   private show(session: SessionInfo, transcript: Event[]) {
+    // Popups belong to the chat they were opened on: a box left open would
+    // act for that chat from this one. They close, and their scripts hear it.
+    const before = this.session
+    if (before && before.session_id !== session.session_id) {
+      for (const key of [...this.popups.keys()]) {
+        this.dropView(key)
+        this.sendKey("close", key, before.session_id)
+      }
+    }
     this.session = session
     this.cards = []
     this.endEdit()
@@ -889,11 +898,7 @@ export class App {
         this.popups.set(piece.key, { ...piece, lines: piece.lines.map(pluginLine) })
         break
       case "close":
-        this.screens.delete(piece.key)
-        this.popups.delete(piece.key)
-        this.ticked.delete(piece.key)
-        this.blends.forget(`screen:${piece.key}`)
-        this.blends.forget(`popup:${piece.key}`)
+        this.dropView(piece.key)
         break
       case "label":
         this.transcript.label(piece.target, piece.text, pluginStyle(piece.style))
@@ -1081,8 +1086,7 @@ export class App {
     if (!ctrlC) this.quitArmed = undefined
     if (shown) {
       if (ctrlC) {
-        this.screens.delete(shown)
-        this.popups.delete(shown)
+        this.dropView(shown)
         // The script hears it, so it does not draw it again.
         this.sendKey("close", shown)
         return
@@ -1142,8 +1146,17 @@ export class App {
     return key === undefined ? undefined : this.screens.get(key)
   }
 
-  /** Sends `key` to the scripts: for screen or popup `view`, or a key they bound. */
-  private sendKey(key: string, view?: string) {
+  /** Forgets screen or popup `key` and what the window kept for it: its tick and its blend. */
+  private dropView(key: string) {
+    this.screens.delete(key)
+    this.popups.delete(key)
+    this.ticked.delete(key)
+    this.blends.forget(`screen:${key}`)
+    this.blends.forget(`popup:${key}`)
+  }
+
+  /** Sends `key` to the scripts: for screen or popup `view`, or a key they bound; about the shown session unless `sessionId` says another. */
+  private sendKey(key: string, view?: string, sessionId = this.session?.session_id) {
     this.server
       .request({
         type: "ui.key",
@@ -1152,7 +1165,7 @@ export class App {
         columns: this.size.columns,
         rows: this.size.rows,
         ...(view ? { view } : {}),
-        ...(this.session ? { session_id: this.session.session_id } : {}),
+        ...(sessionId ? { session_id: sessionId } : {}),
       })
       .catch(() => {})
   }
