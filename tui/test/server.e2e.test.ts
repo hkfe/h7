@@ -139,6 +139,8 @@ test.skipIf(!SERVER)(
       await until(() => !app.popups.has("tasks"), "the tasks popup to close")
 
       // /clear: a new chat in this folder, the old session kept by the server.
+      // The input takes Enter once the popup has been gone a moment (the guard).
+      await Bun.sleep(GUARD_MS + 50)
       type(app, "/clear")
       press(app, "enter")
       await until(() => app.session!.session_id !== first.session_id, "a new session")
