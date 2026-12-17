@@ -82,6 +82,32 @@ fn home_paths_and_user_names_go() {
 }
 
 #[test]
+fn non_ascii_user_names_go() {
+    let (_temp, mut s) = scripts();
+    // Lua's %w is ASCII only: names that start or end with another letter
+    // still go wherever they stand alone, and not inside a longer word.
+    assert_eq!(
+        scrub(
+            &mut s,
+            r"resume crashes, José here, path C:\Users\José\proj"
+        ),
+        r"resume crashes, <user> here, path ~\proj"
+    );
+    assert_eq!(
+        scrub(&mut s, "/home/Zoë/x by Zoë, not Zoëy"),
+        "~/x by <user>, not Zoëy"
+    );
+    assert_eq!(
+        scrub(&mut s, r"C:\Users\田中\a: 田中 wrote it, 田中さん too"),
+        r"~\a: <user> wrote it, 田中さん too"
+    );
+    assert_eq!(
+        scrub(&mut s, r"C:\Users\Émile\a then Émile, and xÉmile"),
+        r"~\a then <user>, and xÉmile"
+    );
+}
+
+#[test]
 fn emails_tokens_and_keys_go() {
     let (_temp, mut s) = scripts();
     let cases = [
