@@ -7,11 +7,8 @@ import { duration } from "../src/state/picker"
 import { Reveal } from "../src/ui/reveal"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { Scroll } from "../src/ui/scroll"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { Questions } from "../src/state/questions"
-import { fitParts, gitBranch, shortModel, workingLine } from "../src/ui/chrome"
+import { fitParts, shortModel, workingLine } from "../src/ui/chrome"
 import { wordmark } from "../src/ui/home"
 import { spinnerFrame } from "../src/ui/spinner"
 import { selectionColors } from "../src/ui/theme"
@@ -816,20 +813,25 @@ test("on a terminal: selected text shows in the selection's own colours, and sta
   }
 })
 
-test("the top line shows the folder's git branch, read from .git/HEAD up the tree", () => {
-  const root = mkdtempSync(join(tmpdir(), "h7-branch-"))
-  try {
-    mkdirSync(join(root, ".git"))
-    mkdirSync(join(root, "src", "deep"), { recursive: true })
-    writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/feature/x\n")
-    expect(gitBranch(join(root, "src", "deep"), 1)).toBe("feature/x")
-    // A detached head shows its commit, short.
-    writeFileSync(join(root, ".git", "HEAD"), "0123456789abcdef\n")
-    expect(gitBranch(root, 10_000)).toBe("0123456")
-    expect(gitBranch(tmpdir(), 1)).toBe("")
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
+// Item 9: the branch comes from the git plugin, as a top segment.
+test("a plugin's top segment shows at the right end of the top line; empty, it goes", async () => {
+  w = await world()
+  const piece = (text: string) => ({ type: "ui" as const, ui_id: "g", session_id: w.app.session!.session_id, piece: { kind: "status" as const, key: "git.luau", text, slot: "top" as const } })
+  const deliver = (w.app as unknown as { ui: (m: ReturnType<typeof piece>) => void }).ui.bind(w.app)
+  deliver(piece("feature/x"))
+  expect(w.app.corner.size).toBe(1)
+  let top = shown(w, 80, 20)[0]!
+  expect(top).toStartWith(" h7.dev")
+  // Two columns in from the right edge.
+  expect(top).toEndWith(" feature/x")
+  expect(width(top)).toBe(78)
+  // Not on the status line.
+  expect(shown(w, 80, 20)[19]).not.toContain("feature/x")
+  expect(frame(screen(w.app, 80, 20))[0]!.find((s) => s.text === "feature/x")?.style).toEqual({ fg: "t2" })
+  deliver(piece(""))
+  expect(w.app.corner.size).toBe(0)
+  top = shown(w, 80, 20)[0]!
+  expect(top.trimEnd()).toBe(" h7.dev")
 })
 
 // Item 1: the working plugin's words take `Thinking`'s place.

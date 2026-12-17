@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Session, Update};
 use h7_lua::{Ui, UiPiece};
-use h7_protocol::{Chat, Event, ServerMessage, SessionInfo, SessionResult};
+use h7_protocol::{Chat, Event, ServerMessage, SessionInfo, SessionResult, Slot};
 
 use crate::conn::Conn;
 use crate::events::{self, Blocks, Status};
@@ -131,6 +131,9 @@ impl Hub {
         state.sessions.insert(id.clone(), live);
         drop(state);
         self.refresh(&id);
+        if let Some(session) = self.session(&id) {
+            self.plugins.opened(&id, session);
+        }
         if reopened {
             // Scripts draw what a reopened chat has (its context, todos and
             // agents) without waiting for its next turn.
@@ -616,9 +619,16 @@ fn ui_message(session_id: &str, ui: &Ui) -> ServerMessage {
 fn remember(kept: &mut BTreeMap<(&'static str, String), Ui>, ui: &Ui) -> bool {
     let (slot, empty) = match &ui.piece {
         UiPiece::Status {
-            key, text, spans, ..
+            key,
+            text,
+            spans,
+            slot,
+            ..
         } => (
-            ("status", key.clone()),
+            match slot {
+                Some(Slot::Top) => ("top", key.clone()),
+                _ => ("status", key.clone()),
+            },
             text.is_empty() && spans.as_ref().is_none_or(|s| s.is_empty()),
         ),
         UiPiece::Panel { key, lines, .. } => (("panel", key.clone()), lines.is_empty()),
@@ -637,11 +647,12 @@ fn remember(kept: &mut BTreeMap<(&'static str, String), Ui>, ui: &Ui) -> bool {
 /// with its key.
 fn emptied(piece: UiPiece) -> Option<UiPiece> {
     Some(match piece {
-        UiPiece::Status { key, .. } => UiPiece::Status {
+        UiPiece::Status { key, slot, .. } => UiPiece::Status {
             key,
             text: String::new(),
             style: None,
             spans: None,
+            slot,
         },
         UiPiece::Panel { key, title, .. } => UiPiece::Panel {
             key,

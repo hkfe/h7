@@ -19,6 +19,10 @@ pub enum UiPiece {
         /// same text, plain).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spans: Option<Vec<Span>>,
+        /// Where it goes: the status line under the input (the default) or
+        /// the top line's right end. A script has one of each.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slot: Option<Slot>,
     },
     /// A one-off line.
     Notice { text: String, level: crate::Level },
@@ -128,6 +132,17 @@ pub enum UiPiece {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fps: Option<u32>,
     },
+}
+
+/// Where a status segment goes.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Slot {
+    /// The status line, under the input.
+    Bottom,
+    /// The top line's right end.
+    Top,
 }
 
 /// A span's animation, run by the client on its own frame clock: the

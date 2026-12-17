@@ -17,7 +17,8 @@ fn script(server: &Server, name: &str, code: &str) {
 }
 
 const DEFAULTS: &[&str] = &[
-    "motion", "themes", "status", "agents", "thinking", "chats", "models", "working", "saver",
+    "motion", "themes", "status", "agents", "thinking", "git", "chats", "models", "working",
+    "saver",
 ];
 
 /// Turns H7's bundled plugins off, for tests of scripts alone.
@@ -252,6 +253,31 @@ async fn model_and_mode_without_an_argument_open_lists_to_choose_from() {
         .unwrap()
         .clone();
     assert_eq!(record["effort"], "high");
+}
+
+// Item 9: scripts hear `opened` when a chat opens, before any message.
+#[tokio::test]
+async fn scripts_hear_opened_when_a_chat_opens() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "open.luau",
+        r#"h7.on("opened", function(event, ctx)
+             ctx.status(event.kind .. " " .. tostring(event.cwd == ctx.session:status().cwd), nil, {slot = "top"})
+           end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let ui = next_ui(&mut client).await;
+    assert_eq!(
+        ui["piece"],
+        json!({"kind":"status","key":"open.luau","text":"opened true","slot":"top"})
+    );
 }
 
 #[tokio::test]

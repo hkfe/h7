@@ -59,7 +59,7 @@ export type Event =
   | { "kind": "todos", todos: Array<Todo> }
 
 export type UiPiece =
-  | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span> }
+  | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span>, slot?: Slot }
   | { "kind": "notice", text: string, level: Level }
   | { "kind": "pick", title: string, options: Array<PickOption> }
   | { "kind": "panel", key: string, title: string, lines: Array<Array<Span>> }
@@ -177,6 +177,8 @@ export type KeyBinding = {
 export type ScreenView = {
   agent_id: string,
 };
+
+export type Slot = "bottom" | "top";
 
 export type Anim = {
   kind?: AnimKind,

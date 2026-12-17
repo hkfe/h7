@@ -154,8 +154,10 @@ export class App {
   /** The first row the menu shows. */
   menuTop = 0
   commands: Command[] = []
-  /** Status segments from plugins, by key: on the right of the top bar. */
+  /** Status segments from plugins, by key: on the right of the status line. */
   segments = new Map<string, Segment>()
+  /** Segments for the top line's right end (`slot: "top"`), by key. */
+  corner = new Map<string, Segment>()
   /** Panels from plugins, by key. */
   panels = new Map<string, Panel>()
   context = { used: 0, window: 0 }
@@ -553,6 +555,7 @@ export class App {
     this.editing = undefined
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
+    this.corner.clear()
     this.panels.clear()
     this.expanded.clear()
     this.scroll.toBottom()
@@ -744,8 +747,9 @@ export class App {
           : piece.text
             ? [span(piece.text, pluginStyle(piece.style) ?? { fg: "t2" })]
             : []
-        if (spans.length > 0) this.segments.set(piece.key, { spans })
-        else this.segments.delete(piece.key)
+        const where = piece.slot === "top" ? this.corner : this.segments
+        if (spans.length > 0) where.set(piece.key, { spans })
+        else where.delete(piece.key)
         break
       }
       case "notice":

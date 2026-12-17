@@ -21,7 +21,7 @@ pub use message::{
 };
 pub use shapes::{Agent, AgentState, Chat, Command, SessionInfo, Source, Todo};
 pub use ui::{
-    Action, Anim, AnimKind, KeyBinding, PickOption, ScreenView, Span, Style, Transition,
+    Action, Anim, AnimKind, KeyBinding, PickOption, ScreenView, Slot, Span, Style, Transition,
     TransitionKind, UiPiece,
 };
 

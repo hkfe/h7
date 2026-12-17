@@ -133,12 +133,13 @@ end)
 - `h7.command(name, description, fn(args, ctx))` adds a `/` command.
 - `h7.on(kind, fn(event, ctx))` hears events by their `kind` (`user`,
   `text`, `tool_call`, `tool_result`, `approval_needed`, `question`,
-  `turn_ended`, `status`, `ended`, ...; `*` for all).
+  `turn_ended`, `status`, `ended`, ...; `opened` when a chat opens,
+  before its first message; `*` for all).
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)`, `:set_effort(e)` (from the next message), `:status()`, `:history()`, `:agents()`, `:todos()`.
 - `ctx.notify(text, level?)` shows a line in the chat;
-  `ctx.status(text_or_spans, style?)` sets this plugin's segment of the
-  status line; `ctx.panel(key, title, lines)` shows a block above the
+  `ctx.status(text_or_spans, style?, {slot})` sets this plugin's segment
+  of the status line (`slot = "top"`: the top line's right end); `ctx.panel(key, title, lines)` shows a block above the
   input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick
   (an option is a string or `{label, description, current}`);
   `ctx.action(name, arg?)` runs `resume`, `help`, `quit`, `clear_screen`
@@ -148,6 +149,8 @@ end)
   `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box
   that takes keys; `ctx.label(id, text)` names a transcript item;
   `h7.config(key)` reads `config.toml`; `h7.sessions()` lists sessions;
+  `h7.fs.read(path)`, `h7.fs.parent(path)` and `h7.fs.join(dir, path)`
+  read small text files;
   `h7.working_words(words, {every_ms, style})` sets the words the working
   line shows while Claude thinks.
 - `h7.require(name)` returns another plugin's module (what its file

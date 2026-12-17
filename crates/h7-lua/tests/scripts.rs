@@ -136,6 +136,7 @@ fn handlers_hear_core_events_and_set_status_segments() {
                 text: "spent $0.50".into(),
                 style: None,
                 spans: None,
+                slot: None,
             },
             notice("hi")
         ]
@@ -264,6 +265,7 @@ fn ui_pieces_come_out_and_a_pick_hears_its_answer() {
                     ..Style::default()
                 }),
                 spans: None,
+                slot: None,
             },
             UiPiece::Panel {
                 key: "todo".into(),
@@ -504,6 +506,7 @@ fn popups_labels_spans_and_actions() {
                 text: "2/5 tasks  ctrl+t".into(),
                 style: None,
                 spans: Some(vec![span("2/5 tasks", None), span("  ctrl+t", Some(faint))]),
+                slot: None,
             },
             UiPiece::Action {
                 name: Action::OpenAgent,

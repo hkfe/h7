@@ -43,7 +43,8 @@ enum Job {
     Event {
         session_id: String,
         session: Session,
-        event: Event,
+        /// A protocol event, or one only scripts see (`opened`).
+        event: serde_json::Value,
     },
     Reply {
         ui_id: String,
@@ -133,8 +134,25 @@ impl Plugins {
     /// Passes a session's event to the scripts; what they show goes to the
     /// session's clients.
     pub fn event(&self, session_id: &str, session: Session, event: Event) {
-        let _ = self.jobs.send(Job::Event {
-            session_id: session_id.into(),
+        if let Ok(event) = serde_json::to_value(&event) {
+            let session_id = session_id.into();
+            let _ = (self.jobs).send(Job::Event {
+                session_id,
+                session,
+                event,
+            });
+        }
+    }
+
+    /// Tells the scripts a session opened (`{kind = "opened", cwd}`), new
+    /// or reopened, before its first message: a script can draw what it
+    /// knows of the folder at once.
+    pub fn opened(&self, session_id: &str, session: Session) {
+        let cwd = session.status().cwd.to_string_lossy().into_owned();
+        let event = serde_json::json!({"kind": "opened", "cwd": cwd});
+        let session_id = session_id.into();
+        let _ = (self.jobs).send(Job::Event {
+            session_id,
             session,
             event,
         });
