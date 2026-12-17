@@ -567,7 +567,7 @@ export class App {
   /** Threads other than this window's whose approval or question waits for an answer. */
   needYou(): number {
     let n = 0
-    for (const info of this.threads.values()) if (info.waiting && info.session_id !== this.session?.session_id) n++
+    for (const info of this.threads.values()) if (info.waiting && !info.dormant && info.session_id !== this.session?.session_id) n++
     return n
   }
 

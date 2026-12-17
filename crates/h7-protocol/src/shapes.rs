@@ -72,6 +72,12 @@ pub struct SessionInfo {
     /// (`h7.agents.start`): the agents dashboard lists it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
+    /// Dormant: idle for a while with no window, its `claude` stopped
+    /// (or not started since the server restarted). It is still listed;
+    /// the next message resumes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>"))]
+    pub dormant: bool,
 }
 
 /// What a background session is and does now.

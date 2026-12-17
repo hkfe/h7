@@ -1,6 +1,7 @@
 //! Threads outlive the server: the next one holds every thread that had a
-//! chat again, as it was, and starts its `claude` with `--resume` only
-//! when a message needs it. Closed threads are forgotten.
+//! chat again, dormant, as it was (rules too), and starts its `claude`
+//! with `--resume` only when a message needs it. Closed threads are
+//! forgotten.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -101,6 +102,7 @@ async fn a_thread_is_held_again_after_a_restart_and_resumes() {
     stop_and_start(&mut server, &mut a).await;
     let mut b = server.client().await;
     let again = listed(&mut b, CHAT).await;
+    assert_eq!(again["dormant"], true);
     assert_eq!(again["model"], "haiku");
     assert_eq!(again["mode"], "plan");
     assert_eq!(again["title"], "earlier question");
@@ -113,6 +115,7 @@ async fn a_thread_is_held_again_after_a_restart_and_resumes() {
         .await
         .unwrap();
     assert_eq!(attached["transcript"][0]["text"], "earlier question");
+    assert_ne!(attached["session"]["dormant"], true);
     b.request(json!({"type":"session.send","session_id":again["session_id"],"text":"more"}))
         .await
         .unwrap();
@@ -172,4 +175,60 @@ async fn a_closed_thread_is_forgotten() {
     // Give a reopening server time to list it, were it kept.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(sessions(&mut b).await.is_empty());
+}
+
+#[tokio::test]
+async fn rules_survive_a_restart() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    let events = a.events_until("approval_needed").await;
+    let request_id = events.last().unwrap()["event"]["request_id"].clone();
+    // Yes, and don't ask again.
+    a.request(json!({"type":"session.approve","session_id":id,
+                     "request_id":request_id,"decision":"always"}))
+        .await
+        .unwrap();
+    a.events_until("turn_ended").await;
+    let chat = a.request(json!({"type":"sessions.list"})).await.unwrap()["sessions"][0]["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(server.home.join("threads.json"))
+        .unwrap_or_default()
+        .contains("Write")
+    {
+        assert!(Instant::now() < deadline, "the rule was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = server.client().await;
+    let again = listed(&mut b, &chat).await;
+    let id = again["session_id"].clone();
+    b.request(json!({"type":"session.attach","session_id":id}))
+        .await
+        .unwrap();
+    b.request(json!({"type":"session.send","session_id":id,"text":"write it again"}))
+        .await
+        .unwrap();
+    // The same Write is allowed by the rule: nobody is asked.
+    let events = b.events_until("turn_ended").await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["event"]["kind"] == "approval_needed"),
+        "{events:?}"
+    );
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert_eq!(log.matches("\"behavior\":\"allow\"").count(), 2, "{log}");
 }

@@ -128,6 +128,9 @@ struct Live {
     cut: BTreeSet<String>,
     /// Its record changed since every client last heard.
     announce: bool,
+    /// The log lacks the stored chat: the session is dormant, or was
+    /// until its chat was read again (see [`Hub::reload`]).
+    unloaded: bool,
     news: News,
 }
 
@@ -171,36 +174,28 @@ impl Hub {
 
     /// Takes in a session and starts passing its events on. Its id.
     pub fn add(self: &Arc<Self>, session: Session) -> String {
-        self.add_with(session, None)
+        self.add_with(session, None, None)
     }
 
     /// Takes in a session a plugin started in the background: the agents
     /// dashboard lists it. Its id.
     pub fn add_background(self: &Arc<Self>, session: Session, background: Background) -> String {
-        self.add_with(session, Some(background))
+        self.add_with(session, Some(background), None)
     }
 
-    fn add_with(self: &Arc<Self>, session: Session, background: Option<Background>) -> String {
+    /// Takes in a session; `title` is its first message, for one whose
+    /// transcript is not read yet (dormant).
+    fn add_with(
+        self: &Arc<Self>,
+        session: Session,
+        background: Option<Background>,
+        title: Option<String>,
+    ) -> String {
         let events = session.listen();
-        let mut log: Vec<Event> = session
-            .history()
-            .iter()
-            .filter_map(events::convert)
-            .collect();
-        // The subagents and todos a stored chat had, as live ones are kept.
-        log.extend(session.agents().iter().map(|agent| {
-            events::fit(Event::Agent {
-                agent: events::agent(agent),
-            })
-        }));
-        let todos = session.todos();
-        if !todos.is_empty() {
-            log.push(events::fit(Event::Todos {
-                todos: events::todos(&todos),
-            }));
-        }
+        let log = stored_log(&session);
         let reopened = !log.is_empty();
         let snapshot = session.snapshot();
+        let unloaded = snapshot.dormant;
         let naming = self.naming(snapshot.status.session_id.clone());
         let status = Status {
             model: snapshot.status.model.clone(),
@@ -208,7 +203,7 @@ impl Hub {
             effort: snapshot.status.effort.clone(),
             busy: snapshot.status.busy,
         };
-        let first_user = log.iter().find_map(first_user);
+        let first_user = log.iter().find_map(first_user).or(title);
         let log: Vec<Arc<Event>> = log.into_iter().map(Arc::new).collect();
         let mut state = self.state();
         state.next += 1;
@@ -230,6 +225,7 @@ impl Hub {
             action: None,
             cut: BTreeSet::new(),
             announce: false,
+            unloaded,
             news: self.news.clone(),
         };
         state.sessions.insert(id.clone(), live);
@@ -283,9 +279,9 @@ impl Hub {
         if self.find_chat(&thread.chat_id).is_some() {
             return Ok(None);
         }
-        let session = self
-            .core
-            .open(h7_core::Open::Chat(thread.chat_id.clone()))?;
+        // Dormant: its chat is read, and its `claude` started, once used.
+        let session = self.core.dormant(&thread.chat_id, thread.cwd.clone());
+        session.set_rules(thread.rules.clone());
         if let Some(model) = &thread.model {
             session.set_model(model)?;
         }
@@ -295,7 +291,11 @@ impl Hub {
         if let Some(effort) = &thread.effort {
             session.set_effort(effort)?;
         }
-        Ok(Some(self.add_with(session, thread.background.clone())))
+        Ok(Some(self.add_with(
+            session,
+            thread.background.clone(),
+            thread.title.clone(),
+        )))
     }
 
     /// Writes the threads to keep, if they changed since last written.
@@ -401,6 +401,22 @@ impl Hub {
     /// record and transcript; live events follow the reply. False if there
     /// is no such session.
     pub fn attach(&self, session_id: &str, conn: &Conn, id: u64) -> bool {
+        // A dormant session's chat is read again first, outside the lock:
+        // the window gets its whole transcript.
+        let unloaded = (self.state().sessions.get(session_id)).map(|live| live.unloaded);
+        match unloaded {
+            None => return false,
+            Some(true) => {
+                if let Some(session) = self.session(session_id)
+                    && let Err(e) = session.wake()
+                {
+                    log::write(format!("session {session_id}: cannot read its chat: {e}"));
+                }
+                self.reload(session_id);
+                self.refresh(session_id);
+            }
+            Some(false) => {}
+        }
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
             return false;
@@ -499,6 +515,34 @@ impl Hub {
         for (id, session) in left {
             self.plugins.told(&id, session, "detached");
         }
+    }
+
+    /// Gives a session whose log lacks its stored chat (it was dormant)
+    /// the chat again, once the session has read it: before what came
+    /// since. Built outside the hub's lock.
+    fn reload(&self, session_id: &str) {
+        let Some(session) = self.session(session_id) else {
+            return;
+        };
+        if session.snapshot().dormant {
+            return;
+        }
+        let stored: Vec<Arc<Event>> = stored_log(&session).into_iter().map(Arc::new).collect();
+        let mut state = self.state();
+        let Some(live) = state.sessions.get_mut(session_id) else {
+            return;
+        };
+        if !live.unloaded {
+            return;
+        }
+        live.unloaded = false;
+        live.seq += stored.len() as u64;
+        if live.first_user.is_none() {
+            live.first_user = stored.iter().find_map(|e| first_user(e));
+        }
+        let since = std::mem::take(&mut live.log);
+        live.log = stored;
+        live.log.extend(since);
     }
 
     /// Reads the session's status (outside the lock) and sends its record
@@ -845,15 +889,17 @@ impl Hub {
         self.presence.stop(Duration::from_secs(2));
     }
 
-    /// Drops the sessions idle for `timeout`; their `claude` processes stop
-    /// outside the lock.
-    fn drop_idle(&self, timeout: Duration) {
-        let opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
+    /// Lets the sessions idle for `timeout` go dormant: their `claude`
+    /// processes stop and their transcripts are let go, outside the lock,
+    /// but they stay, listed, and the next message resumes them. One with
+    /// no chat yet holds nothing worth keeping: it is dropped.
+    fn rest_idle(&self, timeout: Duration) {
         let idle = |live: &Live, snapshot: &Snapshot| {
             live.clients.is_empty()
                 && live.active.elapsed() >= timeout
                 && !snapshot.status.busy
                 && !snapshot.waiting
+                && !snapshot.dormant
         };
         let candidates: Vec<(String, Session)> = (self.state().sessions.iter())
             .filter(|(_, live)| idle(live, &live.snapshot))
@@ -861,9 +907,58 @@ impl Hub {
             .collect();
         // Their status now, read outside the hub's lock: a turn may have
         // just started.
-        let now: Vec<(String, Snapshot)> = (candidates.into_iter())
-            .map(|(id, session)| (id, session.snapshot()))
+        let now: Vec<(String, Session, Snapshot)> = (candidates.into_iter())
+            .map(|(id, session)| {
+                let snapshot = session.snapshot();
+                (id, session, snapshot)
+            })
             .collect();
+        let (empty, resting): (Vec<_>, Vec<_>) =
+            (now.into_iter()).partition(|(_, _, snapshot)| snapshot.status.session_id.is_none());
+        self.drop_empty(empty.into_iter().map(|(id, _, s)| (id, s)).collect(), idle);
+        let resting: Vec<(String, Session)> = (resting.into_iter())
+            .filter(|(id, _, snapshot)| {
+                (self.state().sessions.get(id)).is_some_and(|l| idle(l, snapshot))
+            })
+            .map(|(id, session, _)| (id, session))
+            .collect();
+        // Side by side, as each may take a moment to exit.
+        let slept: Vec<(String, Session)> = thread::scope(|scope| {
+            let sleeping: Vec<_> = (resting.into_iter())
+                .map(|(id, session)| scope.spawn(move || session.sleep().then_some((id, session))))
+                .collect();
+            (sleeping.into_iter())
+                .filter_map(|sleeping| sleeping.join().ok().flatten())
+                .collect()
+        });
+        for (id, _) in &slept {
+            log::write(format!("session {id}: idle, dormant"));
+            {
+                let mut state = self.state();
+                // A window that came meanwhile keeps the log it was given.
+                if let Some(live) = state.sessions.get_mut(id)
+                    && live.clients.is_empty()
+                {
+                    live.log = Vec::new();
+                    live.deltas = false;
+                    live.unloaded = true;
+                }
+            }
+            self.refresh(id);
+        }
+        // Scripts hear they went dormant as `dropped`.
+        for (id, session) in slept {
+            self.plugins.told(&id, session, "dropped");
+        }
+    }
+
+    /// Drops idle sessions that have no chat yet; their `claude`s (if
+    /// any) stop outside the lock.
+    fn drop_empty(&self, now: Vec<(String, Snapshot)>, idle: impl Fn(&Live, &Snapshot) -> bool) {
+        if now.is_empty() {
+            return;
+        }
+        let opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
         let mut state = self.state();
         let mut dropped: Vec<(String, Live)> = Vec::new();
         for (id, snapshot) in now {
@@ -877,10 +972,7 @@ impl Hub {
         drop(state);
         if !dropped.is_empty() {
             self.news.wake();
-            self.remember();
         }
-        // Side by side, as each may take a moment to exit: the opening
-        // lock is held about one grace period, however many there are.
         let closed: Vec<(String, Session)> = thread::scope(|scope| {
             let closing: Vec<_> = (dropped.into_iter())
                 .map(|(id, live)| {
@@ -899,8 +991,6 @@ impl Hub {
                 .collect()
         });
         drop(opening);
-        // Scripts hear of them once they are gone (`h7.sessions()` no
-        // longer lists them).
         for (id, session) in closed {
             self.plugins.told(&id, session, "dropped");
         }
@@ -934,6 +1024,12 @@ impl Hub {
                 }) => {
                     let nested = events::nested(&agent_id, index, &event);
                     self.publish(session_id, nested.into_iter().collect());
+                    continue;
+                }
+                // Its chat was read again: the log gets it, before what follows.
+                Update::Woke => {
+                    self.reload(session_id);
+                    self.refresh(session_id);
                     continue;
                 }
             };
@@ -1008,6 +1104,26 @@ fn unused(live: &Live, conn: u64) -> bool {
         && live.background.is_none()
 }
 
+/// The log a session starts from: its stored chat, and the subagents and
+/// todos it had, as live ones are kept. Empty for a dormant session.
+fn stored_log(session: &Session) -> Vec<Event> {
+    let mut log: Vec<Event> = (session.history().iter())
+        .filter_map(events::convert)
+        .collect();
+    log.extend(session.agents().iter().map(|agent| {
+        events::fit(Event::Agent {
+            agent: events::agent(agent),
+        })
+    }));
+    let todos = session.todos();
+    if !todos.is_empty() {
+        log.push(events::fit(Event::Todos {
+            todos: events::todos(&todos),
+        }));
+    }
+    log
+}
+
 /// What is kept of a session for the next server: nothing before it has
 /// a chat.
 fn kept_of(live: &Live) -> Option<Kept> {
@@ -1019,6 +1135,8 @@ fn kept_of(live: &Live) -> Option<Kept> {
         mode: Some(status.mode.clone()),
         effort: status.effort.clone(),
         background: live.background.as_ref().map(kept::background),
+        title: live.first_user.clone(),
+        rules: live.snapshot.rules.clone(),
     })
 }
 
@@ -1028,7 +1146,7 @@ fn sweep(hub: Weak<Hub>, timeout: Duration) {
     loop {
         thread::sleep(every);
         match hub.upgrade() {
-            Some(hub) => hub.drop_idle(timeout),
+            Some(hub) => hub.rest_idle(timeout),
             None => return,
         }
     }
@@ -1068,6 +1186,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         action: live.action.clone(),
         attached_clients: live.clients.len() as u32,
         background: live.background.clone(),
+        dormant: live.snapshot.dormant,
     };
     if now == live.sent {
         return now;

@@ -103,6 +103,7 @@ export type SessionInfo = {
   action?: string,
   attached_clients: number,
   background?: Background,
+  dormant?: boolean,
 };
 
 export type Background = {
