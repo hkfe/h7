@@ -278,11 +278,12 @@ pub enum ErrorCode {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Attachment {
     /// An image: `image/png`, `image/jpeg`, `image/gif` or `image/webp`,
-    /// base64; at most [`MAX_IMAGE_BYTES`] once decoded.
+    /// base64; at most [`MAX_IMAGE_BYTES`] of base64.
     Image { media_type: String, data: String },
 }
 
-/// The largest image a message takes, decoded.
+/// The largest image a message takes, as base64: the API refuses a longer
+/// one, so the image itself can be at most 3.75 MiB.
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 /// The most images a message takes.
 pub const MAX_IMAGES: usize = 10;
