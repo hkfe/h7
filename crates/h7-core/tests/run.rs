@@ -1,5 +1,6 @@
 //! h7_core::run against `fake-cli` (fake-claude's test tool) as `gh`:
-//! arguments and input as they are, the exit code, and the time limit.
+//! arguments and input as they are, the exit code, and the time limit,
+//! which covers processes the program leaves behind.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -64,4 +65,61 @@ fn a_run_passes_arguments_and_input_and_stops_at_its_time_limit() {
     let mut gone = ask(&["api"], Duration::from_secs(5));
     gone.cwd = temp.path().join("missing");
     assert!(run(&gh, &gone).unwrap_err().starts_with("no folder"));
+}
+
+#[test]
+fn a_process_left_holding_the_output_does_not_keep_the_run_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let gh = fake_gh(temp.path());
+    std::fs::write(
+        temp.path().join("fake-cli.json"),
+        r#"{"gh build": {"stdout": "built", "leave_ms": 15000}}"#,
+    )
+    .unwrap();
+    let started = Instant::now();
+    let out = run(
+        &gh,
+        &Run {
+            cmd: "gh".into(),
+            args: vec!["build".into()],
+            cwd: temp.path().into(),
+            timeout: Duration::from_secs(60),
+            input: None,
+        },
+    )
+    .unwrap();
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "built"));
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn stopping_a_run_stops_the_processes_it_started() {
+    let temp = tempfile::tempdir().unwrap();
+    let gh = fake_gh(temp.path());
+    std::fs::write(
+        temp.path().join("fake-cli.json"),
+        r#"{"gh serve": {"leave_ms": 3000, "sleep_ms": 20000}}"#,
+    )
+    .unwrap();
+    let started = Instant::now();
+    let error = run(
+        &gh,
+        &Run {
+            cmd: "gh".into(),
+            args: vec!["serve".into()],
+            cwd: temp.path().into(),
+            timeout: Duration::from_secs(1),
+            input: None,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error, "gh took longer than 1s and was stopped");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // The process it left would write this after 3s had it lived.
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(!temp.path().join("fake-cli.left").exists());
 }

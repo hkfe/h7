@@ -1,11 +1,17 @@
 //! A program a plugin runs (`h7.run`): an executable found on `PATH` by
 //! its bare name, started directly with its arguments (never through a
 //! shell), with a time limit, capped output, and no window or prompt.
+//!
+//! The time limit covers the whole run, reading the output included: a
+//! program that exits but leaves a process behind holding its stdout (a
+//! build server, a daemon) does not keep the run open. When the limit
+//! passes, the program and every process it started are stopped.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -35,6 +41,9 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 /// The most of stdout and of stderr kept; the rest is read and dropped.
 pub const MAX_OUTPUT: usize = 1 << 20;
+/// How long output is still read after the program exits, for what a
+/// process it left behind keeps writing; then the run ends with what came.
+const AFTER_EXIT: Duration = Duration::from_secs(2);
 
 /// Whether `cmd` is a bare program name: no path, no shell syntax.
 pub fn bare(cmd: &str) -> bool {
@@ -111,10 +120,12 @@ pub fn run(program: &Path, run: &Run) -> Result<Output, String> {
         .env("PAGER", "cat")
         .env("NO_COLOR", "1");
     hide_console(&mut command);
+    tree::prepare(&mut command);
     let child = command
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", run.cmd))?;
-    let mut child = Reaped(child);
+    let tree = tree::Tree::new(&child);
+    let mut child = Reaped(child, tree);
     if let (Some(mut stdin), Some(input)) = (child.0.stdin.take(), run.input.clone()) {
         // On its own thread: a program that does not read its input must
         // not block the time limit.
@@ -140,42 +151,167 @@ pub fn run(program: &Path, run: &Run) -> Result<Output, String> {
             Err(e) => return Err(format!("{}: {e}", run.cmd)),
         }
     };
+    // The pipes end when every process holding them is gone, which a
+    // process the program left behind can put off for good.
+    let until = deadline.min(Instant::now() + AFTER_EXIT);
     Ok(Output {
         code: status.code(),
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout: stdout.take(until),
+        stderr: stderr.take(until),
     })
 }
 
-/// Reads a pipe to its end on a thread, keeping the first [`MAX_OUTPUT`]
+/// A pipe read to its end on a thread, keeping the first [`MAX_OUTPUT`]
 /// bytes.
-fn read_capped(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
+struct Capped {
+    kept: Arc<Mutex<Vec<u8>>>,
+    /// Disconnects when the thread is done reading.
+    done: mpsc::Receiver<()>,
+}
+
+impl Capped {
+    /// What was read, once the pipe ended or `until` passed.
+    fn take(self, until: Instant) -> String {
+        let _ = self
+            .done
+            .recv_timeout(until.saturating_duration_since(Instant::now()));
+        self.kept
+            .lock()
+            .map(|kept| String::from_utf8_lossy(&kept).into_owned())
+            .unwrap_or_default()
+    }
+}
+
+fn read_capped(pipe: Option<impl Read + Send + 'static>) -> Capped {
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let (finished, done) = mpsc::channel::<()>();
+    let shared = kept.clone();
     thread::spawn(move || {
+        let _finished = finished;
         let Some(mut pipe) = pipe else {
-            return String::new();
+            return;
         };
-        let mut kept = Vec::new();
         let mut buf = [0u8; 8192];
         while let Ok(n) = pipe.read(&mut buf) {
             if n == 0 {
                 break;
             }
+            let Ok(mut kept) = shared.lock() else {
+                break;
+            };
             let room = MAX_OUTPUT.saturating_sub(kept.len());
             kept.extend_from_slice(&buf[..n.min(room)]);
         }
-        String::from_utf8_lossy(&kept).into_owned()
-    })
+    });
+    Capped { kept, done }
 }
 
-/// A child that is stopped and reaped however the run ends.
-struct Reaped(Child);
+/// A child that is stopped and reaped however the run ends. Stopping it
+/// stops every process it started too.
+struct Reaped(Child, tree::Tree);
 
 impl Drop for Reaped {
     fn drop(&mut self) {
         if let Ok(None) = self.0.try_wait() {
+            self.1.kill();
             let _ = self.0.kill();
         }
         let _ = self.0.wait();
+    }
+}
+
+/// The program and the processes it starts, to stop them together: a Job
+/// Object on Windows, a process group elsewhere.
+#[cfg(windows)]
+mod tree {
+    use std::os::windows::io::AsRawHandle;
+    use std::process::{Child, Command};
+    use std::ptr;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
+    };
+
+    pub fn prepare(_command: &mut Command) {}
+
+    /// The job the child is in; null when it could not be put in one, and
+    /// then only the child itself is stopped.
+    pub struct Tree(HANDLE);
+
+    impl Tree {
+        pub fn new(child: &Child) -> Tree {
+            // SAFETY: plain Win32 calls; the job handle is owned here and
+            // closed in drop, the child's handle is valid while `child` is.
+            unsafe {
+                let job = CreateJobObjectW(ptr::null(), ptr::null());
+                if job.is_null() {
+                    return Tree(ptr::null_mut());
+                }
+                if AssignProcessToJobObject(job, child.as_raw_handle()) == 0 {
+                    CloseHandle(job);
+                    return Tree(ptr::null_mut());
+                }
+                Tree(job)
+            }
+        }
+
+        pub fn kill(&self) {
+            if !self.0.is_null() {
+                // SAFETY: the handle is a job this value owns.
+                unsafe {
+                    TerminateJobObject(self.0, 1);
+                }
+            }
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: the handle is a job this value owns. Closing it
+                // does not stop the processes in it.
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod tree {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+
+    const SIGKILL: i32 = 9;
+
+    /// Starts the child as the leader of its own process group.
+    pub fn prepare(command: &mut Command) {
+        command.process_group(0);
+    }
+
+    /// The child's process group, which its children join.
+    pub struct Tree(i32);
+
+    impl Tree {
+        pub fn new(child: &Child) -> Tree {
+            Tree(i32::try_from(child.id()).unwrap_or(0))
+        }
+
+        pub fn kill(&self) {
+            if self.0 > 0 {
+                // SAFETY: kill(2) with a negative pid signals that process
+                // group; the leader is not reaped yet, so the id is ours.
+                unsafe {
+                    kill(-self.0, SIGKILL);
+                }
+            }
+        }
     }
 }
 
