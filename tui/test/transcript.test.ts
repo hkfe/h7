@@ -114,7 +114,7 @@ describe("transcript", () => {
     expect(strings(lines)).toEqual([` ⠙ Run cargo test${" ".repeat(36)}0.4s`, "   │ Compiling b", "   │ Compiling c", "   │ Running tests"])
     expect(plain(lines[0]!).length).toBe(60)
     expect(lines[0]!.find((s) => s.text === "⠙")?.style?.fg).toBe("run")
-    expect(lines[0]!.find((s) => s.text === "Run")?.style).toEqual({ fg: "t0b", bold: true })
+    expect(lines[0]!.find((s) => s.text === "Run")?.style).toEqual({ fg: "tool_text", bold: true })
   })
 
   test("a finished tool is one line: a dot, the verb, what it worked on, leaders, what came of it, and ▸ if it opens", () => {

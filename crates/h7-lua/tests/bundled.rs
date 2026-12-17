@@ -137,6 +137,8 @@ fn the_theme_is_ember() {
     assert_eq!(colors["accent"], "#ff8f40");
     assert_eq!(colors["user_bg"], "#2a1d13");
     assert_eq!(colors["head_bg"], "#3a2214");
+    // Tool lines are a step dimmer than the model's text.
+    assert_eq!(colors["tool_text"], "#a8a29c");
     assert!(matches!(lasting[1], UiPiece::Motion { .. }));
     let UiPiece::Keys { bindings } = &lasting[2] else {
         panic!("no keys: {lasting:?}");

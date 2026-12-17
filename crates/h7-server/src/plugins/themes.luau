@@ -17,7 +17,8 @@ h7.theme("ember", {
   -- the model's text
   assistant = "#d2ccc6", strong = "#f6f2ee", code = "#ffb27a", heading = "#ff9a52",
   code_kw = "#ff8f40", code_str = "#c9c48a", lnum = "#4a4440",
-  -- what tools do
+  -- what tools do; their lines' text, a step dimmer than the model's
+  tool_text = "#a8a29c",
   look = "#e2bf8a", edit = "#ff8f40", create = "#ffc48a", run = "#a3cf8a", fail = "#ef7a68",
   web = "#8fc1b6", mcp = "#d6a7d0", agent = "#e7a87c",
   think = "#9d8f84", think_txt = "#857a72", plan = "#ff8f40",
