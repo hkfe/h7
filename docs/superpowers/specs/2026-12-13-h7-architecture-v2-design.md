@@ -130,8 +130,12 @@ Error codes: `protocol_mismatch`, `bad_request`, `not_found`, `busy`,
 
 A client receives `event` messages for every session it opened or
 attached, until it detaches or disconnects. A client that stops reading is
-disconnected: when more than 1024 messages have waited for it for 5 s, or
-65536 at once (`conn.rs`).
+disconnected: when more than 4 MiB of messages (each counted as its line
+plus 64 bytes) have waited for it for 30 s, or 64 MiB at once
+(`conn.rs`; tests set `H7_OUTBOX_STALL_MS`). A window that only pauses
+(a console held by a text selection) keeps up; one disconnected
+reconnects and reopens its thread (see The TUI). Messages are turned
+into lines when queued, so what waits is what it costs.
 
 ### Sessions in the server
 

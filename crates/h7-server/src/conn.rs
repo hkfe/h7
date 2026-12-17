@@ -2,10 +2,13 @@
 //! Everything the server sends goes through the connection's outbox, so
 //! replies and events leave in the order they were queued.
 //!
-//! The outbox is bounded: a client that stops reading (a suspended or stuck
-//! window) while messages keep coming is disconnected, rather than growing
-//! the server's memory. A client that reads, if slower than a burst, has
-//! [`STALL`] to catch up.
+//! The outbox is bounded, by the bytes waiting: a client that stops
+//! reading (a suspended or stuck window) while messages keep coming is
+//! disconnected, rather than growing the server's memory. A window that
+//! only pauses (a console held by a text selection, a slow redraw) has
+//! [`STALL`] to catch up from over [`BACKLOG`], up to [`MAX_BACKLOG`]; one
+//! disconnected comes back by itself (it reconnects and reopens its
+//! thread).
 
 use std::io;
 use std::sync::Arc;
@@ -25,19 +28,26 @@ use crate::requests::{self, Flow};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Past this many messages waiting for the client, it has [`STALL`] to get
+/// Past this many bytes waiting for the client, it has [`STALL`] to get
 /// back under it.
-pub const BACKLOG: usize = 1024;
+pub const BACKLOG: usize = 4 * 1024 * 1024;
 
 /// How long a client may stay over [`BACKLOG`].
-pub const STALL: Duration = Duration::from_secs(5);
+pub const STALL: Duration = Duration::from_secs(30);
 
-/// A client with this many messages waiting is disconnected at once.
-pub const MAX_BACKLOG: usize = 64 * 1024;
+/// Overrides [`STALL`], in milliseconds; for tests.
+pub const STALL_ENV: &str = "H7_OUTBOX_STALL_MS";
+
+/// A client with this many bytes waiting is disconnected at once: what one
+/// window can cost the server.
+pub const MAX_BACKLOG: usize = 64 * 1024 * 1024;
+
+/// What a queued message costs besides its line.
+const OVERHEAD: usize = 64;
 
 /// What waits in a connection's outbox.
 struct Backlog {
-    /// Messages queued and not yet written.
+    /// Bytes queued and not yet written.
     waiting: AtomicUsize,
     /// When `waiting` went over [`BACKLOG`], in ms from `start`; 0 if it
     /// is under.
@@ -45,6 +55,8 @@ struct Backlog {
     start: Instant,
     /// Told when the client must go.
     stalled: Notify,
+    /// [`STALL`], or the test override.
+    stall: Duration,
 }
 
 impl Backlog {
@@ -52,8 +64,8 @@ impl Backlog {
         self.start.elapsed().as_millis() as u64 + 1
     }
 
-    fn queued(&self) {
-        let waiting = self.waiting.fetch_add(1, Ordering::Relaxed) + 1;
+    fn queued(&self, bytes: usize) {
+        let waiting = self.waiting.fetch_add(bytes, Ordering::Relaxed) + bytes;
         if waiting > MAX_BACKLOG {
             self.stalled.notify_one();
         } else if waiting > BACKLOG {
@@ -66,11 +78,11 @@ impl Backlog {
         }
     }
 
-    fn written(&self) {
+    fn written(&self, bytes: usize) {
         let waiting = self
             .waiting
-            .fetch_sub(1, Ordering::Relaxed)
-            .saturating_sub(1);
+            .fetch_sub(bytes, Ordering::Relaxed)
+            .saturating_sub(bytes);
         if waiting <= BACKLOG {
             self.over_since.store(0, Ordering::Relaxed);
         }
@@ -82,10 +94,10 @@ impl Backlog {
         loop {
             tokio::select! {
                 _ = self.stalled.notified() => return,
-                _ = tokio::time::sleep(STALL / 10) => {}
+                _ = tokio::time::sleep(self.stall / 10) => {}
             }
             let since = self.over_since.load(Ordering::Relaxed);
-            if since != 0 && self.now().saturating_sub(since) >= STALL.as_millis() as u64 {
+            if since != 0 && self.now().saturating_sub(since) >= self.stall.as_millis() as u64 {
                 return;
             }
         }
@@ -93,11 +105,23 @@ impl Backlog {
 }
 
 enum Outgoing {
-    Message(Box<ServerMessage>),
+    /// A message, already a line (so what waits is what it costs).
+    Line(String),
     /// A `session.open` or `session.attach` reply, cut into lines that fit.
     Attach(Box<Attach>),
     /// Answered once everything queued before it is written.
     Flush(oneshot::Sender<()>),
+}
+
+impl Outgoing {
+    /// What it holds while it waits. An attach's transcript is shared with
+    /// the session's log: it costs no more.
+    fn cost(&self) -> usize {
+        match self {
+            Outgoing::Line(line) => line.len() + OVERHEAD,
+            Outgoing::Attach(_) | Outgoing::Flush(_) => OVERHEAD,
+        }
+    }
 }
 
 /// The reply to `session.open` or `session.attach`: request `id`, the
@@ -130,7 +154,7 @@ pub struct Conn {
 
 impl Conn {
     pub fn send(&self, message: ServerMessage) {
-        self.queue(Outgoing::Message(Box::new(message)));
+        self.queue(Outgoing::Line(fitting(&message)));
     }
 
     /// Replies with a session's record and transcript: the transcript is
@@ -141,10 +165,11 @@ impl Conn {
 
     /// Queues without waiting (see [`Backlog`]).
     fn queue(&self, outgoing: Outgoing) {
+        let bytes = outgoing.cost();
         // Counted before the writer can take it.
-        self.backlog.queued();
+        self.backlog.queued(bytes);
         if self.outbox.send(outgoing).is_err() {
-            self.backlog.written();
+            self.backlog.written(bytes);
         }
     }
 
@@ -163,7 +188,7 @@ impl Conn {
 
     async fn flush(&self) {
         let (done, wait) = oneshot::channel();
-        self.backlog.queued();
+        self.backlog.queued(OVERHEAD);
         if self.outbox.send(Outgoing::Flush(done)).is_ok() {
             let _ = wait.await;
         }
@@ -182,6 +207,7 @@ where
         over_since: AtomicU64::new(0),
         start: Instant::now(),
         stalled: Notify::new(),
+        stall: stall(),
     });
     let conn = Conn {
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -216,7 +242,7 @@ where
         None => {
             let waiting = backlog.waiting.load(Ordering::Relaxed);
             log::write(format!(
-                "client {}: stopped reading ({waiting} messages waiting), disconnected",
+                "client {}: stopped reading ({waiting} bytes waiting), disconnected",
                 conn.id
             ));
             // What waits is dropped, and the pipe with it.
@@ -337,10 +363,9 @@ async fn write_all(
     backlog: Arc<Backlog>,
 ) {
     while let Some(outgoing) = queue.recv().await {
-        backlog.written();
+        backlog.written(outgoing.cost());
         match outgoing {
-            Outgoing::Message(message) => {
-                let line = fitting(&message);
+            Outgoing::Line(line) => {
                 if write.write_all(line.as_bytes()).await.is_err() {
                     return;
                 }
@@ -363,6 +388,15 @@ async fn write_all(
         }
     }
     let _ = write.flush().await;
+}
+
+/// [`STALL`], or the test override.
+fn stall() -> Duration {
+    std::env::var(STALL_ENV)
+        .ok()
+        .and_then(|ms| ms.trim().parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(STALL)
 }
 
 /// `message` as a line. One over [`MAX_LINE`] never goes out, as the client
