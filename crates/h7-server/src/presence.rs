@@ -40,13 +40,14 @@ pub fn start(core: &Arc<Core>) -> Arc<Presence> {
     Arc::new(Presence::start(options))
 }
 
-/// What a folder's plugins get: H7's default plugins may show an activity;
-/// others once the user said so (`[plugins.allowed]` in config.toml).
-pub fn access(core: &Arc<Core>, presence: &Arc<Presence>) -> PresenceAccess {
+/// What folder `cwd`'s plugins get: H7's default plugins may show an
+/// activity; others once the user said so (`[plugins.allowed]` in
+/// config.toml).
+pub fn access(core: &Arc<Core>, presence: &Arc<Presence>, cwd: &Path) -> PresenceAccess {
     let allowed = {
-        let core = Arc::clone(core);
+        let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
         move |plugin: &str| {
-            crate::seed::DEFAULTS.iter().any(|d| d.name == plugin)
+            crate::plugins::default_plugin(&core, &cwd, plugin)
                 || core.plugin_allowed(plugin, "presence")
         }
     };

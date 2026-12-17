@@ -37,7 +37,7 @@ fn world(gh: Value) -> World {
         &config,
         format!(
             "{text}[dispatch]\nclone = \"{clone_str}\"\nbase = \"preview-iteration02\"\n\n\
-             [plugins.allowed]\ndispatch = [\"model\", \"run:gh\", \"run:git\", \"agents\"]\n"
+             [plugins.allowed]\ndispatch = [\"model\", \"run:gh\", \"run:git\", \"agents\", \"bypass\"]\n"
         ),
     )
     .unwrap();

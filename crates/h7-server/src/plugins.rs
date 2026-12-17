@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use h7_core::{Completion, Core, Session};
 use h7_discord::Presence;
 use h7_lua::{
-    AgentStart, AgentsAccess, ModelAccess, Run, RunAccess, RunOutput, ScriptCommand, Scripts,
-    Setup, Size, Ui, UiPiece, next_ui_id,
+    AgentStart, AgentsAccess, BypassAccess, ModelAccess, Run, RunAccess, RunOutput, ScriptCommand,
+    Scripts, Setup, Size, Ui, UiPiece, next_ui_id,
 };
 use h7_protocol::{Event, Level};
 
@@ -31,16 +31,60 @@ const BUILTIN: &str = include_str!("builtin.luau");
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
 
+/// Whether `plugin` is one of H7's default plugins, which may use their
+/// permissions without asking. Only H7's own copy in `<home>/scripts` is:
+/// a same-named plugin a folder's `.h7/scripts` brings replaces it in that
+/// folder, and gets no such trust (it asks, as any other plugin).
+pub fn default_plugin(core: &Core, cwd: &Path, plugin: &str) -> bool {
+    crate::seed::DEFAULTS.iter().any(|d| d.name == plugin) && !folder_brings(core, cwd, plugin)
+}
+
+/// Whether `cwd`'s `.h7/scripts` has a plugin named `plugin` that loads
+/// there (the folder is trusted).
+fn folder_brings(core: &Core, cwd: &Path, plugin: &str) -> bool {
+    let Some(folder) = folder_scripts(core, cwd) else {
+        return false;
+    };
+    core.folder_trusted(cwd)
+        && (folder.join(format!("{plugin}.luau")).is_file()
+            || folder.join(plugin).join("init.luau").is_file())
+}
+
+/// How plugins in `cwd` turn Claude's approvals off (`bypassPermissions`):
+/// H7's default plugins may; others once the user said so
+/// (`[plugins.allowed]` in config.toml).
+fn bypass_access(core: &Arc<Core>, cwd: &Path) -> BypassAccess {
+    let allowed = {
+        let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
+        move |plugin: &str| {
+            default_plugin(&core, &cwd, plugin) || core.plugin_allowed(plugin, "bypass")
+        }
+    };
+    let allow = {
+        let core = Arc::clone(core);
+        move |plugin: &str| {
+            if let Err(e) = core.allow_plugin(plugin, "bypass") {
+                log::write(format!(
+                    "could not record that {plugin} may turn approvals off: {e}"
+                ));
+            }
+        }
+    };
+    BypassAccess {
+        allowed: Arc::new(allowed),
+        allow: Arc::new(allow),
+    }
+}
+
 /// How plugins in `cwd` ask a model: H7's default plugins may; others once
 /// the user said so (`[plugins.allowed]` in config.toml). A call runs the
 /// user's `claude` headless on its own thread, and its answer comes back
 /// to the plugin thread as a job.
 fn model_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path) -> ModelAccess {
     let allowed = {
-        let core = Arc::clone(core);
+        let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
         move |plugin: &str| {
-            crate::seed::DEFAULTS.iter().any(|d| d.name == plugin)
-                || core.plugin_allowed(plugin, "model")
+            default_plugin(&core, &cwd, plugin) || core.plugin_allowed(plugin, "model")
         }
     };
     let allow = {
@@ -94,9 +138,9 @@ fn model_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Pat
 /// plugin thread as a job.
 fn run_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path) -> RunAccess {
     let allowed = {
-        let core = Arc::clone(core);
+        let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
         move |plugin: &str, cmd: &str| {
-            crate::seed::DEFAULTS.iter().any(|d| d.name == plugin)
+            default_plugin(&core, &cwd, plugin)
                 || core.plugin_allowed(plugin, &format!("run:{cmd}"))
         }
     };
@@ -150,10 +194,9 @@ fn run_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path)
 /// out, and the hub lists it as a background session.
 fn agents_access(core: &Arc<Core>, hub: &Weak<Hub>, cwd: &Path) -> AgentsAccess {
     let allowed = {
-        let core = Arc::clone(core);
+        let (core, cwd) = (Arc::clone(core), cwd.to_path_buf());
         move |plugin: &str| {
-            crate::seed::DEFAULTS.iter().any(|d| d.name == plugin)
-                || core.plugin_allowed(plugin, "agents")
+            default_plugin(&core, &cwd, plugin) || core.plugin_allowed(plugin, "agents")
         }
     };
     let allow = {
@@ -647,7 +690,8 @@ impl Host {
         let model = model_access(core, &hub, &self.jobs, cwd);
         let run = run_access(core, &hub, &self.jobs, cwd);
         let agents = agents_access(core, &hub, cwd);
-        let presence = crate::presence::access(core, &self.presence);
+        let presence = crate::presence::access(core, &self.presence, cwd);
+        let bypass = bypass_access(core, cwd);
         self.runtimes.entry(cwd.to_path_buf()).or_insert_with(|| {
             let disabled = core
                 .setting("plugins.disabled")
@@ -679,6 +723,7 @@ impl Host {
                 presence: Some(presence),
                 run: Some(run),
                 agents: Some(agents),
+                bypass: Some(bypass),
                 about: Some(h7_lua::About {
                     version: env!("CARGO_PKG_VERSION").into(),
                     git_ref: crate::pkg::REGISTRY_REF.into(),

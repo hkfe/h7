@@ -78,10 +78,10 @@
         "prompt.luau",
         "sanitize.luau"
       ],
-      "hash": "972988f817b545842a48b886ca607a23bef629808832a16e7016fb6b82bb2291",
+      "hash": "2e0e8c1481e404ebfabf51410958ea0599fa17f069e7db750291eb4a36dd6e29",
       "min_h7": "0.2.0",
       "requires": [],
-      "version": "0.2.0"
+      "version": "0.3.0"
     },
     "git": {
       "author": "h7",
@@ -104,7 +104,7 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "a00ce6e83d4721f8345463d7b9b8cd1b53b78230694d234a6c7a6b14d35e7cee",
+      "hash": "ed30bdc129e226ec4244b058ad128ca410464199bd41d8dbdda37418e5101348",
       "min_h7": "0.2.0",
       "requires": [],
       "version": "0.2.0"

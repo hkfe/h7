@@ -142,7 +142,8 @@ end)
   starts or stops showing it (a switch is both); `dropped` when H7 lets
   an idle one go; `*` for all).
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
-  `:set_mode(m)`, `:set_effort(e)` (from the next message), `:status()`,
+  `:set_mode(m)` (`bypassPermissions` needs the `bypass` permission, see
+  below), `:set_effort(e)` (from the next message), `:status()`,
   `:history()` (the stored transcript of a reopened chat), `:key()` (a
   number for the session, known before Claude's id), `:agents()`,
   `:todos()`.
@@ -174,7 +175,8 @@ end)
   `--! permissions: model` line may, and the first time H7 asks the user
   whether it can; the answer is kept under `[plugins.allowed]` in
   `config.toml` (`name = ["model"]`). H7's default plugins may without
-  asking.
+  asking: only H7's own copy in `<h7-home>/scripts`, never a same-named
+  plugin a folder's `.h7/scripts` brings, which asks like any other.
 - `h7.presence.set{details, state, start, large_image, large_text,
   small_image, small_text, buttons}` shows an activity on the user's
   Discord profile (`start` is Unix time in seconds; `buttons` is at most
@@ -202,10 +204,17 @@ end)
   starts a Claude session in the background in `cwd` (from the chat's
   folder) with `prompt` as its first message; `result` is `{session_id}`
   or `{error}`. It runs with no window attached and the agents dashboard
-  lists it under `name`. `mode` is `default`, `acceptEdits` or `plan`:
-  never one that skips approvals. Only a plugin with
+  lists it under `name`. `mode` is `default`, `acceptEdits`, `plan` or,
+  with the `bypass` permission, `bypassPermissions`. Only a plugin with
   `--! permissions: agents` may, once the user allows it (`agents` under
   `[plugins.allowed]`).
+- `bypassPermissions` turns every approval off: Claude runs any tool
+  without asking. A plugin may set it (`session:set_mode` or
+  `h7.agents.start`'s `mode`) only with a `--! permissions: bypass` line,
+  and once the user allows it (`bypass` under `[plugins.allowed]`; H7's
+  default plugins may). Without the line it is an error. The first time,
+  `session:set_mode` asks the user and changes the mode once they allow
+  it; after "Don't allow" it is an error until H7 restarts.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
@@ -232,7 +241,7 @@ Plugins reach the registry by pull request to this repo:
    author = "you"
    requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
-   permissions = ["model"]     # optional (model, presence, run, agents); must match init.luau's
+   permissions = ["model"]     # optional (model, presence, run, agents, bypass); must match init.luau's
                                # `--! permissions:` line
    run = ["gh"]                # with the run permission: the programs, as in
                                # init.luau's `--! run:` line

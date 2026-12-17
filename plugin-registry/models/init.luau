@@ -1,3 +1,4 @@
+--! permissions: bypass
 -- /model and /mode. Without an argument each opens a list in the
 -- approval box's style: what each one is, the current one marked; arrows
 -- or numbers choose, enter applies. After the model, /model asks how hard
@@ -6,6 +7,9 @@
 --
 -- The CLI takes the effort only when it starts, so a new one applies from
 -- the next message: H7 restarts it then, resuming the chat.
+--
+-- bypassPermissions turns every approval off, so only a plugin with the
+-- `bypass` permission may set it; this one is H7's own and may.
 --
 -- H7 installs this file as <h7-home>/scripts/models/init.luau; edit the
 -- lists there.

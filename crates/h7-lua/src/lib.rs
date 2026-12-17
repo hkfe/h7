@@ -110,6 +110,9 @@ pub struct Setup {
     pub run: Option<RunAccess>,
     /// Gives scripts that declare the `agents` permission `h7.agents`.
     pub agents: Option<AgentsAccess>,
+    /// Lets scripts that declare the `bypass` permission turn Claude's
+    /// approvals off (`bypassPermissions`).
+    pub bypass: Option<BypassAccess>,
     /// What `h7.about()` says about this H7.
     pub about: Option<About>,
 }
@@ -149,12 +152,26 @@ pub struct AgentStart {
     /// What it is, for the dashboard.
     pub name: String,
     pub model: Option<String>,
-    /// `default`, `acceptEdits` or `plan`; never one that skips approvals.
+    /// `default`, `acceptEdits` or `plan`; [`BYPASS_MODE`] only for a
+    /// plugin with the `bypass` permission.
     pub mode: Option<String>,
 }
 
 /// The permission modes a plugin may start a session in.
-pub const AGENT_MODES: [&str; 4] = ["default", "acceptEdits", "plan", "bypassPermissions"];
+pub const AGENT_MODES: [&str; 4] = ["default", "acceptEdits", "plan", BYPASS_MODE];
+
+/// The permission mode in which Claude runs every tool without asking:
+/// only a plugin with the `bypass` permission may set it.
+pub const BYPASS_MODE: &str = "bypassPermissions";
+
+/// What lets plugins turn Claude's approvals off ([`BYPASS_MODE`], from
+/// `session:set_mode` or `h7.agents.start`): whether the user let a
+/// plugin, and letting it.
+#[derive(Clone)]
+pub struct BypassAccess {
+    pub allowed: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&str) + Send + Sync>,
+}
 
 /// What lets plugins ask a model (`h7.complete`): whether the user let a
 /// plugin, letting it, and starting a call, whose answer comes back
@@ -208,7 +225,7 @@ pub use h7_core::run::{Output as RunOutput, Run};
 
 /// What a plugin may declare it needs, in a `--! permissions: model` line.
 /// `run` also needs the programs, in a `--! run: gh, git` line.
-pub const PERMISSIONS: [&str; 4] = ["model", "presence", "run", "agents"];
+pub const PERMISSIONS: [&str; 5] = ["model", "presence", "run", "agents", "bypass"];
 
 /// Every session the server has.
 pub type SessionList = Arc<dyn Fn() -> Vec<SessionInfo> + Send + Sync>;
@@ -294,6 +311,13 @@ struct Registry {
     agents_asking: BTreeMap<String, Vec<(AgentStart, Pick)>>,
     /// Plugins the user did not let start sessions, until the next load.
     agents_denied: BTreeSet<String>,
+    /// Who may turn approvals off.
+    bypass: Option<BypassAccess>,
+    /// Plugins the user is being asked about for `bypass`, and the
+    /// sessions that wait to have approvals turned off.
+    bypass_asking: BTreeMap<String, Vec<Session>>,
+    /// Plugins the user did not let turn approvals off, until the next load.
+    bypass_denied: BTreeSet<String>,
 }
 
 /// The plugin a script file belongs to: `autotitle/init.luau` and

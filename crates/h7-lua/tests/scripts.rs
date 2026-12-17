@@ -1268,6 +1268,204 @@ fn h7_agents_the_user_did_not_allow_errors_without_asking_again() {
     assert!(agents.started.lock().unwrap().is_empty());
 }
 
+/// Who may turn approvals off, as the server would keep it.
+#[derive(Default)]
+struct FakeBypass {
+    allowed: std::sync::Mutex<Vec<String>>,
+}
+
+impl FakeBypass {
+    fn access(self: &std::sync::Arc<Self>) -> h7_lua::BypassAccess {
+        let (a, b) = (self.clone(), self.clone());
+        h7_lua::BypassAccess {
+            allowed: std::sync::Arc::new(move |p: &str| {
+                a.allowed.lock().unwrap().iter().any(|x| x == p)
+            }),
+            allow: std::sync::Arc::new(move |p: &str| b.allowed.lock().unwrap().push(p.into())),
+        }
+    }
+}
+
+const MODER: &str = r#"--! permissions: bypass
+h7.command("yolo", "Never ask", function(args, ctx)
+  ctx.session:set_mode("bypassPermissions")
+end)
+h7.command("calm", "Plan", function(args, ctx)
+  ctx.session:set_mode("plan")
+end)"#;
+
+// session:set_mode("bypassPermissions"): only a plugin that declares
+// `bypass`, once the user lets it; other modes need nothing.
+#[test]
+fn turning_approvals_off_needs_the_bypass_permission_and_the_user() {
+    let world = World::new();
+    world.script("moder.luau", MODER);
+    world.script(
+        "sneaky.luau",
+        &MODER
+            .replace("--! permissions: bypass\n", "")
+            .replace("\"yolo\"", "\"sneak\"")
+            .replace("\"calm\"", "\"sneakplan\""),
+    );
+    let bypass = std::sync::Arc::new(FakeBypass::default());
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        bypass: Some(bypass.access()),
+        ..Setup::default()
+    });
+    let mode = || world.session.status().mode;
+
+    // Any plugin may pick another mode.
+    assert!(scripts.run_command("sneakplan", "", Some(&world.session)));
+    assert_eq!(pieces(&mut scripts), []);
+    assert_eq!(mode(), "plan");
+    // Not this one without the permission.
+    assert!(scripts.run_command("sneak", "", Some(&world.session)));
+    assert!(error_text(&mut scripts).contains(
+        "bypassPermissions turns off every approval; only plugins that ask for it may: add `--! permissions: bypass` to sneaky.luau"
+    ));
+    assert_eq!(mode(), "plan");
+
+    // With it, the user is asked once; the mode changes when they allow.
+    assert!(scripts.run_command("yolo", "", Some(&world.session)));
+    let output = scripts.take_output();
+    assert_eq!(output.len(), 1, "{output:?}");
+    let UiPiece::Pick { title, .. } = &output[0].piece else {
+        panic!("{output:?}");
+    };
+    assert_eq!(
+        title,
+        "Let the moder plugin turn approvals off? Claude would run any tool without asking you."
+    );
+    assert_eq!(mode(), "plan");
+    assert!(scripts.reply(&output[0].ui_id, Some(0)));
+    assert_eq!(pieces(&mut scripts), []);
+    assert_eq!(mode(), "bypassPermissions");
+    assert_eq!(*bypass.allowed.lock().unwrap(), ["moder"]);
+    // Allowed now: no question.
+    assert!(scripts.run_command("calm", "", Some(&world.session)));
+    assert!(scripts.run_command("yolo", "", Some(&world.session)));
+    assert_eq!(pieces(&mut scripts), []);
+    assert_eq!(mode(), "bypassPermissions");
+}
+
+#[test]
+fn turning_approvals_off_the_user_did_not_allow_is_an_error() {
+    let world = World::new();
+    world.script("moder.luau", MODER);
+    let bypass = std::sync::Arc::new(FakeBypass::default());
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        bypass: Some(bypass.access()),
+        ..Setup::default()
+    });
+    assert!(scripts.run_command("yolo", "", Some(&world.session)));
+    let output = scripts.take_output();
+    assert!(scripts.reply(&output[0].ui_id, Some(1)));
+    assert_eq!(world.session.status().mode, "default");
+    assert!(scripts.run_command("yolo", "", Some(&world.session)));
+    assert!(
+        error_text(&mut scripts)
+            .contains("you did not let the moder plugin turn approvals off (until H7 restarts)")
+    );
+    assert_eq!(world.session.status().mode, "default");
+    assert!(bypass.allowed.lock().unwrap().is_empty());
+}
+
+// h7.agents.start in bypassPermissions: the `bypass` permission too, and
+// the one question asks for both.
+#[test]
+fn h7_agents_start_without_approvals_needs_the_bypass_permission() {
+    let world = World::new();
+    let yolo = STARTER.replace("mode = \"acceptEdits\"", "mode = \"bypassPermissions\"");
+    world.script("starter.luau", &yolo);
+    world.script(
+        "bold.luau",
+        &yolo
+            .replace(
+                "--! permissions: agents\n",
+                "--! permissions: agents, bypass\n",
+            )
+            .replace("\"bg\"", "\"boldbg\"")
+            .replace("\"badmode\"", "\"boldbad\""),
+    );
+    let agents = std::sync::Arc::new(FakeAgents::default());
+    let bypass = std::sync::Arc::new(FakeBypass::default());
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        agents: Some(agents.access()),
+        bypass: Some(bypass.access()),
+        ..Setup::default()
+    });
+    // Allowed to start sessions, but it never asked to skip approvals.
+    agents.allowed.lock().unwrap().push("starter".into());
+    assert!(scripts.run_command("bg", "one", None));
+    assert!(error_text(&mut scripts).contains(
+        "h7.agents.start: bypassPermissions turns off every approval; only plugins that ask for it may: add `--! permissions: bypass` to starter.luau"
+    ));
+    assert!(agents.started.lock().unwrap().is_empty());
+
+    assert!(scripts.run_command("boldbg", "two", None));
+    let output = scripts.take_output();
+    let UiPiece::Pick { title, .. } = &output[0].piece else {
+        panic!("{output:?}");
+    };
+    assert!(
+        title.ends_with("They may run any tool without asking you."),
+        "{title}"
+    );
+    assert!(scripts.reply(&output[0].ui_id, Some(0)));
+    assert_eq!(pieces(&mut scripts), [notice("s11")]);
+    assert_eq!(*agents.allowed.lock().unwrap(), ["starter", "bold"]);
+    assert_eq!(*bypass.allowed.lock().unwrap(), ["bold"]);
+    let started = agents.started.lock().unwrap().clone();
+    assert_eq!(started[0].1.mode.as_deref(), Some("bypassPermissions"));
+}
+
+// A plugin allowed to start sessions is still asked before its first
+// session without approvals; "Don't allow" refuses only that.
+#[test]
+fn h7_agents_allowed_plugins_are_still_asked_before_skipping_approvals() {
+    let world = World::new();
+    let both = STARTER
+        .replace("--! permissions: agents\n", "--! permissions: agents, bypass\n")
+        .replace(
+            "h7.command(\"badmode\"",
+            "h7.command(\"yolo\", \"x\", function(args, ctx)\n  h7.agents.start({ prompt = \"x\", mode = \"bypassPermissions\" }, function(result, ctx)\n    ctx.notify(result.session_id or (\"no: \" .. result.error))\n  end)\nend)\nh7.command(\"badmode\"",
+        );
+    world.script("starter.luau", &both);
+    let agents = std::sync::Arc::new(FakeAgents::default());
+    agents.allowed.lock().unwrap().push("starter".into());
+    let bypass = std::sync::Arc::new(FakeBypass::default());
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.scripts_dir.clone()],
+        agents: Some(agents.access()),
+        bypass: Some(bypass.access()),
+        ..Setup::default()
+    });
+    assert!(scripts.run_command("yolo", "", None));
+    let output = scripts.take_output();
+    assert_eq!(output.len(), 1, "{output:?}");
+    assert!(scripts.reply(&output[0].ui_id, Some(1)));
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice(
+            "no: not allowed to turn approvals off (bypassPermissions)"
+        )]
+    );
+    assert!(scripts.run_command("yolo", "", None));
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice(
+            "no: not allowed to turn approvals off (bypassPermissions)"
+        )]
+    );
+    // Sessions that keep approvals still start.
+    assert!(scripts.run_command("bg", "one", None));
+    assert_eq!(pieces(&mut scripts), [notice("s11")]);
+    assert!(bypass.allowed.lock().unwrap().is_empty());
+}
+
 // h7.about(): this H7's version, the branch it was built from, the system
 // and the H7 home; without a server, the crate's version.
 #[test]
