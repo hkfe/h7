@@ -1008,7 +1008,7 @@ export class App {
         if (this.cards.length === 0) this.askedAt = this.now()
         this.cards.push({
           kind: "questions",
-          questions: new Questions(event.request_id, event.questions),
+          questions: new Questions(event.request_id, event.questions, event.cut === true),
           agentId: event.agent_id,
           toolUseId: event.tool_use_id,
         })
@@ -1632,10 +1632,10 @@ export class App {
     }
     // A number picks that option: a single choice answers at once, a multiple one ticks it.
     const n = key.name === "char" && !key.ctrl && /^[1-9]$/.test(key.char ?? "") ? Number(key.char) - 1 : undefined
-    const count = questions.reviewing() ? 2 : (questions.current()?.options.length ?? 0) + 1
+    const count = questions.reviewing() ? 2 : questions.choices()
     if (n !== undefined && n < count) {
       questions.cursor = n
-      if (questions.current()?.multi_select && n < count - 1) return questions.toggle()
+      if (questions.current()?.multi_select && n < (questions.current()?.options.length ?? 0)) return questions.toggle()
       return this.questionStep(questions.choose(), questions)
     }
     if (key.name === "up") questions.moveBy(-1)

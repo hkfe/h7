@@ -415,6 +415,7 @@ fn events() {
             }],
             agent_id: None,
             tool_use_id: None,
+            cut: false,
         },
         json!({"kind":"question","request_id":"r2","questions":[{"question":"Which?","header":"H",
                "multi_select":false,"options":[{"label":"A","description":"d"}]}]}),

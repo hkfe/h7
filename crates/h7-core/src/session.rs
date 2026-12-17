@@ -471,10 +471,18 @@ impl Session {
         self.state().rules.iter().map(Rule::label).collect()
     }
 
-    /// Answers a question: question text to the chosen label(s).
+    /// Answers a question: question text to the chosen label(s). A
+    /// question text cut to be shown (`...\n[N more bytes cut]`) is taken
+    /// as the question it was cut from.
     pub fn answer(&self, request_id: &str, answers: BTreeMap<String, String>) -> io::Result<()> {
         let mut state = self.state();
         let (_, input) = state.resolve(request_id)?;
+        let asked: Vec<&str> = (input["questions"].as_array().into_iter().flatten())
+            .filter_map(|q| q["question"].as_str())
+            .collect();
+        let answers = (answers.into_iter())
+            .map(|(question, answer)| (asked_as(&asked, question), answer))
+            .collect();
         state.claude_mut()?.answer(request_id, &input, &answers)
     }
 
@@ -582,6 +590,24 @@ fn pump(inner: Weak<Inner>, generation: u64, events: Receiver<Event>) {
         let changes = state.agents.fold(&event, now_ms());
         state.broadcast(event);
         state.tell(changes);
+    }
+}
+
+/// The question of `asked` that `question` is, if it was cut to be shown
+/// (the text cut, then `\n[N more bytes cut]`); else `question`.
+fn asked_as(asked: &[&str], question: String) -> String {
+    if asked.contains(&question.as_str()) {
+        return question;
+    }
+    let Some((head, tail)) = question.rsplit_once("\n[") else {
+        return question;
+    };
+    if !tail.ends_with("more bytes cut]") {
+        return question;
+    }
+    match asked.iter().find(|q| q.starts_with(head)) {
+        Some(whole) => (*whole).to_string(),
+        None => question,
     }
 }
 
@@ -706,5 +732,21 @@ impl State {
         self.claude
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "claude is not running"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_question_is_answered_as_the_question_it_was_cut_from() {
+        let long = format!("{}?", "why ".repeat(100));
+        let asked = ["Which?", long.as_str()];
+        assert_eq!(asked_as(&asked, "Which?".into()), "Which?");
+        let cut = format!("{}\n[300 more bytes cut]", &long[..100]);
+        assert_eq!(asked_as(&asked, cut), long);
+        assert_eq!(asked_as(&asked, "Other\n[x]".into()), "Other\n[x]");
+        assert_eq!(asked_as(&asked, "Unknown".into()), "Unknown");
     }
 }

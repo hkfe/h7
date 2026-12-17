@@ -76,3 +76,15 @@ test("Other takes a typed answer; one question goes at once", () => {
   expect(q.type("enter")).toBe("submit")
   expect(q.answers).toEqual({ "Where?": "there" })
 })
+
+// T4a-8: what is typed into a cut question's `Other` would answer the cut
+// text; cut questions offer their options and Esc only.
+test("a cut question has no Other", () => {
+  const q = new Questions("r", [{ question: "Where?", header: "Location", multi_select: false, options: [{ label: "here", description: "" }] }], true)
+  expect(q.choices()).toBe(1)
+  q.moveBy(5)
+  expect(q.cursor).toBe(0)
+  expect(q.choose()).toBe("submit")
+  expect(q.typing).toBeUndefined()
+  expect(q.answers).toEqual({ "Where?": "here" })
+})

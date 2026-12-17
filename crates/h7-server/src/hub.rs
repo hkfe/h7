@@ -895,6 +895,11 @@ impl Hub {
                     request_id,
                     cut: true,
                     ..
+                }
+                | Event::Question {
+                    request_id,
+                    cut: true,
+                    ..
                 } => {
                     live.cut.insert(request_id.clone());
                     live.log.push(Arc::new(event.clone()));
