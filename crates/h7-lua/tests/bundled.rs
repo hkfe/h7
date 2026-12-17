@@ -610,3 +610,36 @@ fn the_dashboard_and_tasks_draw_with_no_one_or_fifteen_agents_at_any_size() {
         }
     }
 }
+
+// The tasks popup drew once, when opened: while Claude ticked todos off
+// it kept showing the old list.
+#[test]
+fn the_open_tasks_popup_redraws_when_todos_or_agents_change() {
+    let world = World::new("");
+    let session = world.session("subagents.jsonl");
+    let mut scripts = world.scripts();
+    let tall = Size {
+        columns: 100,
+        rows: 30,
+    };
+    assert!(scripts.key("ctrl+t", Some(&session), tall));
+    scripts.take_output();
+    let popups = |scripts: &mut Scripts| {
+        let output = scripts.take_output();
+        assert!(errors(&output).is_empty(), "{:?}", errors(&output));
+        (output.iter())
+            .filter(|u| matches!(u.piece, UiPiece::Popup { .. }))
+            .count()
+    };
+    let todos = serde_json::json!({"kind": "todos", "todos": []});
+    scripts.dispatch(&todos, Some(&session));
+    assert_eq!(popups(&mut scripts), 1);
+    let agent = serde_json::json!({"kind": "agent", "agent": {"id": "toolu_task1"}});
+    scripts.dispatch(&agent, Some(&session));
+    assert_eq!(popups(&mut scripts), 1);
+    // Closed, it stays closed.
+    scripts.view_key("tasks", "esc", Some(&session), tall);
+    scripts.take_output();
+    scripts.dispatch(&todos, Some(&session));
+    assert_eq!(popups(&mut scripts), 0);
+}
