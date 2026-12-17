@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { fuzzy, imageOf, mention, mentionAt, pastedPath, sniff } from "../src/input/attach"
+import { fuzzy, imageOf, MAX_MESSAGE, mention, mentionAt, messageTooBig, pastedPath, sniff } from "../src/input/attach"
 import { Composer } from "../src/input/composer"
 import { char, ctrl, key } from "../src/input/key"
 import type { ClientMessage } from "../src/protocol"
@@ -187,6 +187,28 @@ describe("the app", () => {
     press(w.app, "enter")
     await waitFor(() => sent(w!, "session.send").length === 3, "the third send")
     expect(sent(w, "session.send")[2]).not.toHaveProperty("attachments")
+  })
+
+  test("a message too large for the server, or with too many images, is refused", () => {
+    expect(messageTooBig("hi", [png, jpeg])).toBeUndefined()
+    expect(messageTooBig("hi", Array(11).fill(png))).toBe("11 images: a message takes at most 10")
+    const shot = { media_type: "image/png", data: "A".repeat(5_600_000) }
+    expect(messageTooBig("see", [shot, shot, shot])).toBe("this message is 16.0 MB: a message can be at most 12 MB, images included")
+    expect(messageTooBig("x".repeat(MAX_MESSAGE), [])).toContain("at most 12 MB")
+  })
+
+  // Three large screenshots made a line over 16 MiB: the server dropped
+  // the window and the message was lost.
+  test("Enter on a message too large keeps it in the input and sends nothing", async () => {
+    w = await world(undefined, dir)
+    const shot = { media_type: "image/png", data: "A".repeat(5_600_000) }
+    type(w.app, "see ")
+    for (let i = 0; i < 3; i++) w.app.composer.attach(shot)
+    press(w.app, "enter")
+    expect(w.app.toastText()).toContain("at most 12 MB")
+    expect(w.app.composer.text()).toBe("see [Image #1][Image #2][Image #3]")
+    expect(w.app.composer.images()).toHaveLength(3)
+    expect(sent(w, "session.send")).toHaveLength(0)
   })
 
   test("@ completes paths in the folder, in the menu's style; tab puts it in; esc closes it", async () => {

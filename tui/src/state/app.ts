@@ -3,7 +3,7 @@
 
 import type { ChatsChangedMessage, EventMessage, Opened, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
-import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, pastedPath, readImage } from "../input/attach"
+import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Agent, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
@@ -1823,6 +1823,12 @@ export class App {
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
+    // One too large would never reach the server: it stays in the input.
+    if (this.editing === undefined) {
+      const message = this.composer.message()
+      const tooBig = messageTooBig(message.text.trimEnd(), message.images)
+      if (tooBig) return this.showToast(tooBig)
+    }
     const draft = this.composer.save()
     const taken = this.composer.takeMessage()
     const text = taken.text.trimEnd()

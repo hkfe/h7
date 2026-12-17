@@ -33,6 +33,23 @@ export function sniff(bytes: Uint8Array): string | undefined {
   return undefined
 }
 
+/** The most images a message takes (the server checks it too). */
+export const MAX_IMAGES = 10
+
+/**
+ * The most a message takes, its text and its images' base64 together:
+ * well under the 16 MiB a line to the server can be.
+ */
+export const MAX_MESSAGE = 12 * 1024 * 1024
+
+/** Why a message of `text` and `images` cannot go, or undefined. */
+export function messageTooBig(text: string, images: Image[]): string | undefined {
+  if (images.length > MAX_IMAGES) return `${images.length} images: a message takes at most ${MAX_IMAGES}`
+  const size = Buffer.byteLength(JSON.stringify(text)) + images.reduce((n, image) => n + image.data.length, 0)
+  if (size <= MAX_MESSAGE) return undefined
+  return `this message is ${(size / 1024 / 1024).toFixed(1)} MB: a message can be at most 12 MB, images included`
+}
+
 /** An image from its bytes, or why it cannot go. */
 export function imageOf(bytes: Uint8Array): Image | string {
   const media_type = sniff(bytes)
