@@ -21,6 +21,8 @@ type Log = Arc<Mutex<Vec<(usize, u32, Value)>>>;
 enum Answer {
     Ready,
     Refuse(&'static str),
+    /// Ready, but answers `evt: ERROR` to an activity with these details.
+    RefuseDetails(&'static str),
 }
 
 struct FakeDiscord {
@@ -61,13 +63,18 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, conn: usize, log: Lo
     while let Some((op, body)) = read_frame(&mut s).await {
         log.lock().unwrap().push((conn, op, body.clone()));
         match (op, &answer) {
-            (HANDSHAKE, Answer::Ready) => {
+            (HANDSHAKE, Answer::Ready | Answer::RefuseDetails(_)) => {
                 let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}});
                 write_frame(&mut s, FRAME, ready).await;
             }
             (HANDSHAKE, Answer::Refuse(why)) => {
                 write_frame(&mut s, CLOSE, json!({"code": 4000, "message": why})).await;
                 return;
+            }
+            (FRAME, Answer::RefuseDetails(bad)) if body["args"]["activity"]["details"] == *bad => {
+                let data = json!({"code": 4000, "message": "child \"details\" fails"});
+                let reply = json!({"cmd": body["cmd"], "nonce": body["nonce"], "evt": "ERROR", "data": data});
+                write_frame(&mut s, FRAME, reply).await;
             }
             (FRAME, _) => {
                 let reply =
@@ -377,4 +384,37 @@ fn stopping_clears_the_activity_and_closes() {
     wait_until("the clear", || discord.activities().len() == 2);
     presence.stop(Duration::from_secs(5));
     assert_eq!(discord.activities().len(), 2);
+}
+
+#[test]
+fn a_refused_update_clears_the_card_instead_of_leaving_the_old_one() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::RefuseDetails("refused"));
+    let presence = Presence::start(options(vec![at], "1234"));
+    presence.set(working("Waiting for you"));
+    wait_until("the first", || discord.activities().len() == 1);
+    presence.set(working("refused"));
+    // Discord keeps the last card it took, so the refused one is followed
+    // by a clear rather than leaving "Waiting for you" up.
+    wait_until("the clear", || discord.activities().len() == 3);
+    let activities = discord.activities();
+    assert_eq!(activities[1]["details"], "refused");
+    assert_eq!(activities[2], Value::Null, "{activities:?}");
+    wait_until("the error in /plugin info", || {
+        presence
+            .describe()
+            .ends_with("Discord refused the last update: child \"details\" fails")
+    });
+
+    // The next different card goes out, and nothing more is cleared.
+    presence.set(working("Working"));
+    wait_until("the next", || discord.activities().len() == 4);
+    assert_eq!(discord.activities()[3]["details"], "Working");
+    wait_until("the error gone", || {
+        presence.describe() == "connected to Discord"
+    });
+
+    // On stop, what shows is cleared once.
+    presence.stop(Duration::from_secs(5));
+    assert_eq!(discord.activities().len(), 5);
 }

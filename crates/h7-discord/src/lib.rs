@@ -93,8 +93,9 @@ pub fn client_id(configured: Option<&str>) -> String {
         .to_string()
 }
 
-/// What shows on the profile. Texts are cut to Discord's 128 characters,
-/// and one shorter than Discord's 2 is left out.
+/// What shows on the profile. Texts are cut to Discord's 128 characters
+/// (counted as UTF-16 units, as Discord counts them), and one shorter than
+/// Discord's 2 is left out.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Activity {
@@ -119,11 +120,22 @@ pub struct Button {
     pub url: String,
 }
 
-/// `text` without surrounding space, at most `max` characters, or `None`
+/// `value` cut to at most `max` UTF-16 units, Discord's way of counting:
+/// an emoji outside the BMP counts as 2. Never splits a character.
+fn cut(value: &str, max: usize) -> String {
+    let mut units = 0;
+    (value.chars())
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= max
+        })
+        .collect()
+}
+
+/// `text` without surrounding space, at most `max` UTF-16 units, or `None`
 /// when shorter than 2.
 fn text(value: &Option<String>, max: usize) -> Option<String> {
-    let value = value.as_deref()?.trim();
-    let cut: String = value.chars().take(max).collect();
+    let cut = cut(value.as_deref()?.trim(), max);
     (cut.chars().count() >= 2).then_some(cut)
 }
 
@@ -157,7 +169,7 @@ impl Activity {
         let buttons: Vec<Value> = (self.buttons.iter())
             .filter(|b| b.url.starts_with("https://") || b.url.starts_with("http://"))
             .filter_map(|b| {
-                let label: String = b.label.trim().chars().take(32).collect();
+                let label = cut(b.label.trim(), 32);
                 (!label.is_empty() && b.url.len() <= 512)
                     .then(|| json!({ "label": label, "url": b.url }))
             })
@@ -427,10 +439,25 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                                     let wanted = s.wanted.clone();
                                     s.dirty = false;
                                     drop(s);
-                                    match c.set_activity(options.pid, wanted.as_ref()) {
-                                        Ok(error) => {
+                                    let mut cleared = false;
+                                    let sent = c
+                                        .set_activity(options.pid, wanted.as_ref())
+                                        .and_then(|error| {
                                             limiter.sent(Instant::now());
-                                            shown = wanted.is_some();
+                                            if error.is_none() || wanted.is_none() {
+                                                return Ok(error);
+                                            }
+                                            // Discord refused it and keeps
+                                            // the last card it took, which
+                                            // is stale now: clear it.
+                                            c.set_activity(options.pid, None)?;
+                                            limiter.sent(Instant::now());
+                                            cleared = true;
+                                            Ok(error)
+                                        });
+                                    match sent {
+                                        Ok(error) => {
+                                            shown = wanted.is_some() && !cleared;
                                             locked().error = error;
                                         }
                                         Err(_) => {
@@ -550,5 +577,32 @@ mod tests {
             json!([{"label": "Site", "url": "https://h7.dev"}])
         );
         assert_eq!(Activity::default().to_discord(), json!({}));
+    }
+
+    // Discord counts UTF-16 units: an emoji outside the BMP is 2 of them.
+    #[test]
+    fn texts_are_cut_to_128_utf16_units_without_splitting_an_emoji() {
+        let activity = Activity {
+            details: Some(format!("Working on a{} · h7", "\u{1F600}".repeat(100))),
+            state: Some("\u{1F600}".repeat(70)),
+            buttons: vec![Button {
+                label: "\u{1F600}".repeat(20),
+                url: "https://h7.dev".into(),
+            }],
+            ..Activity::default()
+        };
+        let out = activity.to_discord();
+        let units = |v: &Value| v.as_str().unwrap().encode_utf16().count();
+        // "Working on a" is 12 units; 58 emoji fill 116 more, a 59th is 130.
+        assert_eq!(units(&out["details"]), 128);
+        assert!(out["details"].as_str().unwrap().ends_with('\u{1F600}'));
+        assert_eq!(units(&out["state"]), 128);
+        assert_eq!(units(&out["buttons"][0]["label"]), 32);
+
+        let odd = Activity {
+            details: Some(format!("a{}", "\u{1F600}".repeat(100))),
+            ..Activity::default()
+        };
+        assert_eq!(units(&odd.to_discord()["details"]), 127);
     }
 }
