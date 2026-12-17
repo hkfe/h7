@@ -4,7 +4,7 @@ import { char, ctrl, key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
 import { App } from "../src/state/app"
 import type { ClientMessage } from "../src/protocol"
-import { hasText, press, type, waitFor, type World, world } from "./helpers"
+import { demo, hasText, press, type, waitFor, type World, world } from "./helpers"
 
 let w: World
 afterEach(() => w?.close())
@@ -472,4 +472,16 @@ test("the chat's id is the one Claude started with last", async () => {
   serverSays(w, { kind: "started", session_id: "old-id", model: "m", cwd: "/w", tools: [], mcp_servers: [], slash_commands: [] })
   serverSays(w, { kind: "started", session_id: "new-id", model: "m", cwd: "/w", tools: [], mcp_servers: [], slash_commands: [] })
   expect(w.app.session!.chat_id).toBe("new-id")
+})
+
+// A plugin installed while H7 ran said "scripts reloaded", but its
+// commands were not in the `/` menu until the chat was opened again.
+test("when the scripts reload, the commands are listed again", async () => {
+  const commands: import("../src/protocol").Command[] = []
+  w = await world({ ...demo, commands })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  commands.push({ name: "celebrate", description: "A popup that sparkles", source: "script", runs: true })
+  // A reload sends the folder's theme, motion, keys and words again.
+  w.server.ui({ kind: "keys", bindings: [] }, w.app.session!.session_id)
+  await waitFor(() => w.app.commands.some((c) => c.name === "celebrate"), "the new command")
 })

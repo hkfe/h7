@@ -359,14 +359,7 @@ impl Plugins {
     /// or reopened, before its first message: a script can draw what it
     /// knows of the folder at once.
     pub fn opened(&self, session_id: &str, session: Session) {
-        let cwd = session.status().cwd.to_string_lossy().into_owned();
-        let event = serde_json::json!({"kind": "opened", "cwd": cwd});
-        let session_id = session_id.into();
-        let _ = (self.jobs).send(Job::Event {
-            session_id,
-            session,
-            event,
-        });
+        let _ = self.jobs.send(opened(session_id, session));
     }
 
     /// The folder's theme and keys.
@@ -706,12 +699,28 @@ impl Host {
                 hub.deliver(
                     None,
                     Shown {
-                        session_id: Some(session_id),
+                        session_id: Some(session_id.clone()),
                         ui: ui.clone(),
                     },
                 );
+                // The new scripts have not seen this chat: they hear it
+                // open, as when H7 starts, so a plugin just installed
+                // starts now.
+                if let Some(session) = hub.session(&session_id) {
+                    let _ = self.jobs.send(opened(&session_id, session));
+                }
             }
         }
+    }
+}
+
+/// The job that tells the scripts a session opened.
+fn opened(session_id: &str, session: Session) -> Job {
+    let cwd = session.status().cwd.to_string_lossy().into_owned();
+    Job::Event {
+        session_id: session_id.into(),
+        session,
+        event: serde_json::json!({"kind": "opened", "cwd": cwd}),
     }
 }
 
