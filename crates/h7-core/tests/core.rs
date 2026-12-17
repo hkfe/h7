@@ -623,3 +623,55 @@ fn sleep_waits_for_a_held_transition() {
     });
     assert_eq!(session.phase(), Phase::Asleep);
 }
+
+#[test]
+fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answered() {
+    let world = World::new();
+    // Two turns that each ask for an approval, so each is still running
+    // while the test looks.
+    let dir = world.folder("queue", "approval_allow.jsonl");
+    let turn = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    fs::write(dir.join("fake-claude.jsonl"), format!("{turn}\n{turn}")).unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
+        unreachable!()
+    };
+    session.send("also update the docs").unwrap();
+    // Held: claude got one message so far.
+    let users = |dir: &Path| {
+        (log_lines(dir).into_iter())
+            .filter(|l| l["type"] == "user")
+            .count()
+    };
+    assert_eq!(users(&dir), 1);
+    session.approve(request_id, Approval::Allow).unwrap();
+    let first = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        first
+            .iter()
+            .all(|e| !matches!(e, Event::UserMessage { text } if text == "also update the docs")),
+        "{first:?}"
+    );
+    // The first turn ended; the queued message's turn starts at once.
+    let next = events.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        next,
+        Event::UserMessage {
+            text: "also update the docs".into()
+        }
+    );
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
+        unreachable!()
+    };
+    assert!(session.status().busy, "the queued message's turn runs");
+    session.approve(request_id, Approval::Allow).unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(!session.status().busy);
+    assert_eq!(session.phase(), Phase::Idle);
+    assert_eq!(users(&dir), 2);
+    session.close();
+}
