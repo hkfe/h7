@@ -11,8 +11,8 @@ use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Slot, Transition, UiPiece
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
 use crate::{
-    Activity, BUILTIN, Button, ModelAccess, Pick, PresenceAccess, Registry, ScriptCommand, Setup,
-    Size, View, plugin_of, require, to_lua, ui,
+    Activity, BUILTIN, Button, ModelAccess, Pick, PresenceAccess, Registry, Run, RunAccess,
+    ScriptCommand, Setup, Size, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -148,6 +148,14 @@ pub fn install(lua: &Lua, registry: &Rc<RefCell<Registry>>, setup: &Setup) -> Re
     h7.set(
         "presence",
         presence_table(lua, registry, setup.presence.clone())?,
+    )?;
+    let r = Rc::clone(registry);
+    let runner = setup.run.clone();
+    h7.set(
+        "run",
+        lua.create_function(move |lua, (spec, function): (Table, Function)| {
+            run(lua, &r, runner.as_ref(), spec, function)
+        })?,
     )?;
     let r = Rc::clone(registry);
     h7.set(
@@ -787,4 +795,177 @@ fn show_presence(registry: &mut Registry, access: &PresenceAccess, wanted: Optio
         registry.presence_used = true;
     }
     (access.set)(wanted);
+}
+
+/// `h7.run({cmd, args, cwd, timeout, input}, fn(result, ctx))`: runs a
+/// program for a plugin that declares `--! permissions: run` and the
+/// program in its `--! run: gh, git` line. `cmd` is a bare name found on
+/// `PATH`; no shell is involved. `timeout` is in seconds (default 60, at
+/// most 600). The first time, the user is asked whether the plugin may
+/// run its programs; the result comes later as `{code, stdout, stderr}` or
+/// `{error}`.
+fn run(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    access: Option<&RunAccess>,
+    spec: Table,
+    function: Function,
+) -> Result<()> {
+    let cmd: String = spec.get("cmd")?;
+    let args: Vec<String> = spec.get::<Option<Vec<String>>>("args")?.unwrap_or_default();
+    let cwd: Option<String> = spec.get("cwd")?;
+    let timeout = spec
+        .get::<Option<f64>>("timeout")?
+        .filter(|t| t.is_finite() && *t > 0.0)
+        .map(std::time::Duration::from_secs_f64)
+        .unwrap_or(h7_core::run::DEFAULT_TIMEOUT)
+        .min(h7_core::run::MAX_TIMEOUT);
+    let input: Option<String> = spec.get("input")?;
+    let (script, session) = {
+        let r = registry.borrow();
+        let script = if r.running.is_empty() {
+            &r.loading
+        } else {
+            &r.running
+        };
+        (script.clone(), r.session.clone())
+    };
+    let plugin = plugin_of(&script).to_string();
+    let (declares, programs) = {
+        let r = registry.borrow();
+        let declares = r.declared.get(&plugin).is_some_and(|d| d.contains("run"));
+        (
+            declares,
+            r.runs_declared.get(&plugin).cloned().unwrap_or_default(),
+        )
+    };
+    if !declares || programs.is_empty() {
+        return Err(mlua::Error::runtime(format!(
+            "h7.run is only for plugins that ask for it: add `--! permissions: run` and `--! run: {cmd}` to {script}"
+        )));
+    }
+    if !h7_core::run::bare(&cmd) {
+        return Err(mlua::Error::runtime(format!(
+            "h7.run: cmd is a program's name, like gh, not {cmd:?}"
+        )));
+    }
+    if !programs.contains(&cmd) {
+        let list: Vec<&str> = programs.iter().map(String::as_str).collect();
+        return Err(mlua::Error::runtime(format!(
+            "h7.run: {plugin} may run only {} (its --! run line), not {cmd}",
+            list.join(", ")
+        )));
+    }
+    let Some(access) = access.cloned() else {
+        return Err(mlua::Error::runtime("h7.run: no programs to run here"));
+    };
+    let request = Run {
+        cmd: cmd.clone(),
+        args,
+        cwd: cwd.map(Into::into).unwrap_or_default(),
+        timeout,
+        input,
+    };
+    let waiting = Pick {
+        script,
+        function,
+        session,
+    };
+    let mut r = registry.borrow_mut();
+    if (access.allowed)(&plugin, &cmd) {
+        start_run(&mut r, &access, request, waiting);
+        return Ok(());
+    }
+    if r.run_denied.contains(&plugin) {
+        drop(r);
+        return refuse_run(lua, registry, waiting, &cmd);
+    }
+    if let Some(queue) = r.run_asking.get_mut(&plugin) {
+        queue.push((request, waiting));
+        return Ok(());
+    }
+    // Ask the user, once, about every program the plugin declares.
+    let list: Vec<String> = programs.into_iter().collect();
+    let title = format!(
+        "Let the {plugin} plugin run {} on this computer?",
+        and_list(&list)
+    );
+    let options = vec![
+        PickOption {
+            label: "Allow".into(),
+            description: Some(
+                "it may run these programs from now on (saved in config.toml)".into(),
+            ),
+            current: None,
+        },
+        PickOption {
+            label: "Don't allow".into(),
+            description: Some("until H7 restarts".into()),
+            current: None,
+        },
+    ];
+    r.run_asking
+        .insert(plugin.clone(), vec![(request, waiting.clone())]);
+    let ui_id = r.show(UiPiece::Pick { title, options });
+    let reg = Rc::clone(registry);
+    let answered = lua.create_function(move |lua, (index, _ctx): (Option<u64>, Table)| {
+        let queue = reg
+            .borrow_mut()
+            .run_asking
+            .remove(&plugin)
+            .unwrap_or_default();
+        if index == Some(1) {
+            (access.allow)(&plugin, &list);
+            let mut r = reg.borrow_mut();
+            for (request, waiting) in queue {
+                start_run(&mut r, &access, request, waiting);
+            }
+            return Ok(());
+        }
+        reg.borrow_mut().run_denied.insert(plugin.clone());
+        for (request, waiting) in queue {
+            refuse_run(lua, &reg, waiting, &request.cmd)?;
+        }
+        Ok(())
+    })?;
+    r.picks.insert(
+        ui_id,
+        Pick {
+            script: waiting.script,
+            function: answered,
+            session: waiting.session,
+        },
+    );
+    Ok(())
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn start_run(registry: &mut Registry, access: &RunAccess, request: Run, waiting: Pick) {
+    registry.next_run += 1;
+    let id = registry.next_run;
+    let session = waiting.session.clone();
+    registry.runs.insert(id, waiting);
+    (access.start)(id, request, session.as_ref());
+}
+
+/// Calls back a run the user did not allow with `{error}`.
+fn refuse_run(lua: &Lua, registry: &Rc<RefCell<Registry>>, waiting: Pick, cmd: &str) -> Result<()> {
+    let answer = lua.create_table()?;
+    answer.set("error", format!("not allowed to run {cmd}"))?;
+    let ctx = context(
+        lua,
+        registry,
+        &waiting.script,
+        waiting.session.as_ref(),
+        None,
+    )?;
+    waiting.function.call((answer, ctx))
 }

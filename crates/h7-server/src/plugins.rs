@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 
 use h7_core::{Completion, Core, Session};
 use h7_discord::Presence;
-use h7_lua::{ModelAccess, ScriptCommand, Scripts, Setup, Size, Ui, UiPiece, next_ui_id};
+use h7_lua::{
+    ModelAccess, Run, RunAccess, RunOutput, ScriptCommand, Scripts, Setup, Size, Ui, UiPiece,
+    next_ui_id,
+};
 use h7_protocol::{Event, Level};
 
 use crate::hub::Hub;
@@ -80,6 +83,62 @@ fn model_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Pat
     }
 }
 
+/// How plugins in `cwd` run programs (`h7.run`): a program the user let
+/// the plugin run (`run:<cmd>` under `[plugins.allowed]`; H7's defaults
+/// may), found on `PATH`, on its own thread; the result comes back to the
+/// plugin thread as a job.
+fn run_access(core: &Arc<Core>, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path) -> RunAccess {
+    let allowed = {
+        let core = Arc::clone(core);
+        move |plugin: &str, cmd: &str| {
+            crate::seed::DEFAULTS.iter().any(|d| d.name == plugin)
+                || core.plugin_allowed(plugin, &format!("run:{cmd}"))
+        }
+    };
+    let allow = {
+        let core = Arc::clone(core);
+        move |plugin: &str, cmds: &[String]| {
+            for cmd in cmds {
+                if let Err(e) = core.allow_plugin(plugin, &format!("run:{cmd}")) {
+                    log::write(format!("could not record that {plugin} may run {cmd}: {e}"));
+                }
+            }
+        }
+    };
+    let start = {
+        let (hub, jobs, cwd) = (hub.clone(), jobs.clone(), cwd.to_path_buf());
+        move |id: u64, mut run: Run, session: Option<&Session>| {
+            let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
+            let base = session
+                .map(|s| s.status().cwd)
+                .unwrap_or_else(|| cwd.clone());
+            run.cwd = base.join(&run.cwd);
+            let (jobs, cwd) = (jobs.clone(), cwd.clone());
+            thread::spawn(move || {
+                let path = std::env::var_os("PATH");
+                let result = match h7_core::run::find(&run.cmd, path) {
+                    Some(program) => h7_core::run::run(&program, &run),
+                    None => Err(format!("{} is not installed (not found on PATH)", run.cmd)),
+                };
+                if let Err(e) = &result {
+                    log::write(format!("a plugin ran {}: {e}", run.cmd));
+                }
+                let _ = jobs.send(Job::Ran {
+                    cwd,
+                    session_id,
+                    id,
+                    result,
+                });
+            });
+        }
+    };
+    RunAccess {
+        allowed: Arc::new(allowed),
+        allow: Arc::new(allow),
+        start: Arc::new(start),
+    }
+}
+
 /// What a script showed, and the session it is about.
 pub struct Shown {
     pub session_id: Option<String>,
@@ -104,6 +163,13 @@ enum Job {
         session_id: Option<String>,
         id: u64,
         result: Result<String, String>,
+    },
+    /// A program a script ran has ended.
+    Ran {
+        cwd: PathBuf,
+        session_id: Option<String>,
+        id: u64,
+        result: Result<RunOutput, String>,
     },
     Event {
         session_id: String,
@@ -291,6 +357,24 @@ impl Host {
                     .map(|ui| self.shown(&cwd, session_id, ui));
                 let _ = reply.send(shown);
             }
+            Job::Ran {
+                cwd,
+                session_id,
+                id,
+                result,
+            } => {
+                let Some(scripts) = self.runtimes.get_mut(&cwd) else {
+                    return;
+                };
+                scripts.ran(id, result);
+                let ui = scripts.take_output();
+                if !ui.is_empty() {
+                    let shown = self.shown(&cwd, session_id, ui);
+                    if let Some(hub) = self.hub.upgrade() {
+                        hub.deliver(None, shown);
+                    }
+                }
+            }
             Job::Completed {
                 cwd,
                 session_id,
@@ -378,6 +462,7 @@ impl Host {
         let core = &self.core;
         let hub = self.hub.clone();
         let model = model_access(core, &hub, &self.jobs, cwd);
+        let run = run_access(core, &hub, &self.jobs, cwd);
         let presence = crate::presence::access(core, &self.presence);
         self.runtimes.entry(cwd.to_path_buf()).or_insert_with(|| {
             let disabled = core
@@ -407,6 +492,7 @@ impl Host {
                 })),
                 model: Some(model),
                 presence: Some(presence),
+                run: Some(run),
             })
         })
     }

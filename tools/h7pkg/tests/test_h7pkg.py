@@ -437,6 +437,26 @@ class RegistryScriptTest(Base):
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
 
+    def test_check_wants_run_programs_declared_both_ways(self):
+        self.w.plugin("runner", code="--! permissions: run\n--! run: gh, git\nreturn nil\n")
+        toml = self.w.root / "plugin-registry/runner/plugin.toml"
+        toml.write_text(manifest("runner") + 'permissions = ["run"]\nrun = ["gh"]\n')
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "plugin-registry/runner: plugin.toml's run ['gh'] does not match init.luau's --! run line ['gh', 'git']",
+            err,
+        )
+        toml.write_text(manifest("runner") + 'permissions = ["run"]\n')
+        self.assertIn("the run permission needs run = [the programs]", self.check()[1])
+        toml.write_text(manifest("runner") + 'run = ["gh", "../x"]\n')
+        err = self.check()[1]
+        self.assertIn("run needs the run permission", err)
+        self.assertIn("run: '../x' is not a bare program name", err)
+        toml.write_text(manifest("runner") + 'permissions = ["run"]\nrun = ["gh", "git"]\n')
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
+
     def test_the_index_marks_the_defaults(self):
         self.w.plugin("sparkle", requires=["motion"])
         self.w.build()
