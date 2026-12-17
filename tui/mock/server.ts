@@ -102,6 +102,11 @@ export class MockServer {
     for (const c of this.connections) c.socket.destroy()
   }
 
+  /** Forgets session `sessionId` and tells nobody: requests about it get `not_found`. */
+  forget(sessionId: string) {
+    this.sessions.delete(sessionId)
+  }
+
   /** Plays one event in session `sessionId`, to its clients and its transcript. */
   play(sessionId: string, event: Event) {
     const s = this.sessions.get(sessionId)
@@ -252,6 +257,10 @@ export class MockServer {
         }
         this.sessions.delete(m.session_id)
         this.ok(c, m.id, { closed: true })
+        // As the server does: the windows still on it hear it ended.
+        s.seq++
+        const ended: Event = { kind: "ended", reason: "the thread was closed" }
+        for (const x of s.clients) if (x !== c) this.write(x, { type: "event", session_id: m.session_id, seq: s.seq, event: ended })
         return this.tell([], [m.session_id])
       }
       case "session.send":

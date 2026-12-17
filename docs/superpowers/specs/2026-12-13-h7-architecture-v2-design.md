@@ -792,6 +792,11 @@ terminal says). Every glyph is one Cascadia Mono has.
   transcript, so what came meanwhile shows, once. A chat that cannot be
   opened leaves a new one with a notice; no connection within the time
   ends the window with a message.
+- A window whose thread goes from under it (closed in another window or
+  by a plugin: `sessions_changed` lists it as removed; or a request about
+  it gets `not_found` and `sessions.list` no longer has it) opens a new
+  chat in the thread's folder with a notice, instead of failing every
+  send; a message that failed to send waits in the new chat's input.
 - Opening a session whose turn has ended keeps the cards its subagents
   still wait on (and every card while its record says `waiting`), as
   `turn_ended` does live.

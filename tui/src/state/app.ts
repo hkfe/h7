@@ -283,6 +283,8 @@ export class App {
   reconnecting = false
   /** How many times the connection dropped. */
   private drops = 0
+  /** The shown thread went (closed elsewhere): a new chat is being opened. */
+  private movingOn = false
   private listeners: (() => void)[] = []
   readonly now: () => number
 
@@ -509,7 +511,48 @@ export class App {
     if (message.full) this.threads.clear()
     for (const info of message.sessions) this.keepRecord(info)
     for (const id of message.removed ?? []) this.threads.delete(id)
+    // The shown thread was closed (from another window, or a plugin).
+    const shown = this.session?.session_id
+    if (shown !== undefined && (message.removed ?? []).includes(shown)) void this.moveOn(shown)
     this.changed()
+  }
+
+  /**
+   * The shown thread is gone from the server: rather than fail every send,
+   * the window opens a new chat in its folder and says why.
+   */
+  private async moveOn(sessionId: string) {
+    const session = this.session
+    if (session?.session_id !== sessionId || this.reconnecting || this.movingOn) return
+    this.movingOn = true
+    try {
+      await this.open(undefined, session.cwd || this.cwd)
+      this.notice("The thread this window showed was closed. This is a new chat in its folder; ctrl+r opens another.", "warn")
+    } catch (error) {
+      this.fail("could not start a new chat", error)
+    } finally {
+      this.movingOn = false
+    }
+  }
+
+  /**
+   * A request about session `sessionId` failed: if the server no longer
+   * has the session, the window moves on to a new chat (true); otherwise
+   * it says what failed (false).
+   */
+  private async failed(what: string, error: unknown, sessionId: string): Promise<boolean> {
+    if ((error as { code?: string }).code === "not_found") {
+      const gone = await this.server
+        .request({ type: "sessions.list" })
+        .then(({ sessions }) => !sessions.some((s) => s.session_id === sessionId))
+        .catch(() => false)
+      if (gone) {
+        await this.moveOn(sessionId)
+        return true
+      }
+    }
+    this.fail(what, error)
+    return false
   }
 
   /** Keeps `info` if it is newer than what the store has; the shown session takes it too. */
@@ -1542,7 +1585,7 @@ export class App {
     if (!session) return
     this.server
       .request({ type: "session.approve", session_id: session.session_id, request_id: requestId, ...answer })
-      .catch((error) => this.fail("could not answer", error))
+      .catch((error) => this.failed("could not answer", error, session.session_id))
   }
 
   private questionKey(key: Key, questions: Questions): void {
@@ -1593,7 +1636,7 @@ export class App {
         request_id: questions.requestId,
         answers: questions.answers,
       })
-      .catch((error) => this.fail("could not answer", error))
+      .catch((error) => this.failed("could not answer", error, session.session_id))
   }
 
   private pickerKey(key: Key) {
@@ -1676,7 +1719,7 @@ export class App {
     if (!session) return
     this.server
       .request({ type: "session.interrupt", session_id: session.session_id })
-      .catch((error) => this.fail("could not interrupt", error))
+      .catch((error) => this.failed("could not interrupt", error, session.session_id))
   }
 
   private submit() {
@@ -1727,7 +1770,11 @@ export class App {
           ...(attachments.length > 0 ? { attachments } : {}),
         })
       } catch (error) {
-        this.fail("could not send", error)
+        // Sent to a thread that is gone: the text waits in the new chat's input.
+        if ((await this.failed("could not send", error, session.session_id)) && this.composer.isEmpty()) {
+          this.composer.set(text)
+          this.changed()
+        }
       }
     })()
   }
