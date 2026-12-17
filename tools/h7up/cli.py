@@ -59,14 +59,16 @@ def deploy(home: Home, state: State, source: Source, system: System, say: Say, t
     """Builds the clone's HEAD (unless that version is built already),
     switches to it and seeds the default plugins. Returns its name. When
     that version is the one in use already, the server is left running:
-    only ``install.json`` and ``bin/`` are written again."""
-    name = source.describe().name
-    if home.complete(name) and name == home.in_use() == state.current:
+    only ``install.json`` and ``bin/`` are written again. A clone with
+    changes in no commit is always built, under a name of its own."""
+    build = source.describe()
+    name = build.name
+    if not build.dirty and home.complete(name) and name == home.in_use() == state.current:
         say(f"{name} is installed already; h7-server keeps running")
         home.link(name)
         home.save(state)
         return name
-    if home.complete(name):
+    if not build.dirty and home.complete(name):
         say(f"{name} is built already")
     else:
         staged = home.staging()
@@ -81,6 +83,19 @@ def deploy(home: Home, state: State, source: Source, system: System, say: Say, t
     return name
 
 
+def warn_if_shadowed(bin_dir: Path, path: Optional[str], say: Say, pathext: str = "") -> None:
+    """Says so when another ``h7`` comes before ``bin_dir`` on ``path``
+    (an older one, such as ``cargo install``'s in ~/.cargo/bin)."""
+    found = core.first_on_path("h7", path, core.WINDOWS, pathext)
+    if found is None or core.on_path(bin_dir, str(found.parent), ";" if core.WINDOWS else ":"):
+        return
+    say(
+        f"warning: {found} comes first on your PATH, so `h7` runs it, not the H7 in {bin_dir}. "
+        f"Delete it (`cargo uninstall h7` if cargo installed it), or put {bin_dir} before "
+        f"{found.parent} in your PATH."
+    )
+
+
 def put_on_path(home: Home, system: System, say: Say, ask: Ask, yes: bool, skip: bool) -> None:
     bin_dir = home.bin
     if skip:
@@ -89,8 +104,17 @@ def put_on_path(home: Home, system: System, say: Say, ask: Ask, yes: bool, skip:
     if core.WINDOWS:
         registry = system.registry()
         value = registry.get_path()[0] if registry else None
+
+        def check() -> None:
+            # A new terminal's PATH: the machine's, then the user's.
+            assert registry is not None
+            full = ";".join(p for p in (registry.get_system_path(), registry.get_path()[0]) if p)
+            warn_if_shadowed(bin_dir, full, say, core._env_get(system.env, "PATHEXT"))
+
         if core.on_path(bin_dir, value, ";"):
             say(f"{bin_dir} is on your PATH")
+            if registry is not None:
+                check()
             return
         if registry is None:
             say(f"{bin_dir} is not on your PATH; add it to run h7 from anywhere")
@@ -100,9 +124,11 @@ def put_on_path(home: Home, system: System, say: Say, ask: Ask, yes: bool, skip:
             return
         core.add_to_user_path(bin_dir, registry)
         say(f"added {bin_dir} to your PATH; open a new terminal to use it")
+        check()
         return
     if core.on_path(bin_dir, system.env.get("PATH")):
         say(f"{bin_dir} is on your PATH")
+        warn_if_shadowed(bin_dir, system.env.get("PATH"), say)
         return
     say("To run h7 from anywhere, add this line to your shell's startup file (~/.bashrc, ~/.zshrc):")
     say(f"  {core.shell_line(bin_dir)}")
@@ -132,6 +158,10 @@ def install(argv: list[str], system: System, say: Say, ask: Ask) -> int:
     state.mode = "source"
     state.clone = str(source.clone)
     state.branch = source.branch()
+    dirty = source.dirty()
+    if dirty:
+        listed = ", ".join(dirty[:5]) + (" ..." if len(dirty) > 5 else "")
+        say(f"note: the clone has changes in no commit ({listed}); this build includes them")
     name = deploy(home, state, source, system, say, args.timeout)
     say(f"installed h7 {state.version} ({short(state.commit)}) in {home.folder(name)}")
     put_on_path(home, system, say, ask, args.yes, args.no_path)
@@ -175,6 +205,7 @@ def update(argv: list[str], system: System, say: Say) -> int:
             f"to follow {on} instead."
         )
     check = source.check(state.commit)
+    check.installed_dirty = state.dirty
     if check.up_to_date:
         say(f"H7 is up to date: {state.version} ({short(state.commit)}) on {check.upstream_name}")
         return 0

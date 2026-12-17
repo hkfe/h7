@@ -262,6 +262,20 @@ class InstallTest(Case):
         self.assertIn("--no-path", w.text())
         self.assertEqual(w.registry.writes, 0)
 
+    @unittest.skipUnless(WINDOWS, "the user's Path in the registry")
+    def test_an_older_h7_earlier_on_the_path_is_named(self):
+        w = self.w
+        cargo = w.root / "cargo bin"
+        cargo.mkdir()
+        (cargo / "h7.exe").write_text("")
+        w.registry.value = f"{cargo};C:\\Tools"
+        self.assertEqual(w.install("--yes"), 0, w.text())
+        self.assertIn(f"warning: {cargo / 'h7.exe'} comes first on your path".lower(), w.text().lower())
+        self.assertIn("cargo uninstall h7", w.text())
+        (cargo / "h7.exe").unlink()
+        self.assertEqual(w.install("--yes"), 0, w.text())
+        self.assertNotIn("warning:", w.text())
+
     def test_install_again_reuses_the_build(self):
         w = self.w
         w.install("--no-path")
@@ -299,6 +313,24 @@ class InstallTest(Case):
         self.assertIn("  cargo: error", w.out)
         self.assertEqual(w.versions(), [])
         self.assertFalse((w.home / "install.json").exists())
+
+    def test_a_dirty_clone_is_built_under_a_name_of_its_own_and_never_reused(self):
+        w = self.w
+        (w.clone / "marker.txt").write_text("mine\n")
+        self.assertEqual(w.install("--no-path"), 0, w.text())
+        self.assertIn("note: the clone has changes in no commit (marker.txt)", w.text())
+        first = w.in_use()
+        self.assertRegex(first, rf"^0\.2\.0-{w.head()[:7]}-dirty-[0-9a-f]{{6}}$")
+        self.assertTrue(w.state()["dirty"])
+        self.assertEqual(w.install("--no-path"), 0, w.text())
+        self.assertNotEqual(w.in_use(), first)
+        self.assertEqual([line for line in w.log_lines() if line.startswith("build")], ["build mine", "build mine"])
+        # Once the change is gone, h7 update builds the commit itself.
+        git("checkout", "--", "marker.txt", cwd=w.clone, env=w.env)
+        self.assertEqual(w.run("update"), 0, w.text())
+        self.assertNotIn("up to date", w.text())
+        self.assertEqual(w.in_use(), f"0.2.0-{w.head()[:7]}")
+        self.assertFalse(w.state()["dirty"])
 
     def test_not_a_clone(self):
         w = self.w
@@ -431,6 +463,29 @@ class UpdateTest(Case):
         self.assertEqual(w.log_lines(), [])
         git("checkout", "-q", "main", cwd=w.clone, env=w.env)
         self.assertEqual(w.run("update"), 0, w.text())
+        self.assertEqual(w.state()["branch"], "main")
+
+    def test_new_files_in_the_folders_the_build_reads_block(self):
+        w = self.w
+        w.push("two")
+        extra = w.clone / "plugin-registry" / "mine"
+        extra.mkdir(parents=True)
+        (extra / "plugin.toml").write_text("default = true\n")
+        self.assertEqual(w.run("update"), 1)
+        self.assertIn("uncommitted changes (plugin-registry/mine/plugin.toml)", w.text())
+        self.assertEqual(w.in_use(), self.first)
+
+    def test_an_upstream_branch_deleted_on_the_remote(self):
+        w = self.w
+        git("push", "-q", "origin", "main:feature", cwd=w.work, env=w.env)
+        git("fetch", "-q", cwd=w.clone, env=w.env)
+        git("checkout", "-q", "-b", "feature", "--track", "origin/feature", cwd=w.clone, env=w.env)
+        self.assertEqual(w.install("--no-path"), 0, w.text())
+        git("push", "-q", "origin", "--delete", "feature", cwd=w.work, env=w.env)
+        self.assertEqual(w.run("update"), 1)
+        self.assertIn("follows feature on origin, and origin no longer has it", w.text())
+        self.assertIn("switch main", w.text())
+        self.assertNotIn("up to date", w.text())
 
     def test_a_server_that_will_not_stop(self):
         w = self.w
@@ -547,6 +602,20 @@ class PiecesTest(unittest.TestCase):
         empty = FakeRegistry(None)
         core.add_to_user_path(bin_dir, empty)
         self.assertEqual(empty.value, str(bin_dir))
+
+    def test_the_first_h7_on_a_path_is_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp) / "old", Path(tmp) / "new"
+            old.mkdir()
+            new.mkdir()
+            (new / "h7").write_text("")
+            if not WINDOWS:
+                self.assertEqual(core.first_on_path("h7", f"{old}:{new}", windows=False), new / "h7")
+            (old / "h7.exe").write_text("")
+            (new / "h7.cmd").write_text("")
+            found = core.first_on_path("h7", f"{old};{new}", windows=True, pathext=".exe;.cmd")
+            self.assertEqual(str(found).lower(), str(old / "h7.exe").lower())
+            self.assertIsNone(core.first_on_path("h7", "", windows=False))
 
     def test_pipe_name_strips_the_long_path_prefix(self):
         self.assertRegex(core.pipe_name(Path(".")), r"^h7-[0-9a-f]{12}$")
@@ -674,6 +743,32 @@ class PiecesTest(unittest.TestCase):
                 self.assertNotIn("H7_HOME", (home.bin / "h7").read_text())
             else:
                 self.assertTrue((home.bin / "h7").is_symlink())
+
+
+    @unittest.skipUnless(WINDOWS, "a cmd.exe launcher")
+    def test_a_launcher_rewritten_while_its_exe_runs_runs_nothing_more(self):
+        # h7 update runs through bin\\h7.cmd and may rewrite it: cmd.exe
+        # then reads on in the new file from where it was in the old one.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "a home")
+            folder = home.folder("0.2.0-bbbbbbb")
+            folder.mkdir(parents=True)
+            shutil.copy(Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe", folder / "h7.exe")
+            (folder / "h7-server.exe").write_text("")
+            home.link("0.2.0-bbbbbbb")
+            shim = home.bin / "h7.cmd"
+            longer = Path(tmp) / "longer.cmd"
+            # Another launcher: whatever lies where cmd.exe was must not run.
+            longer.write_bytes(b"@echo off\r\n" + b"".join(b"echo LEAK%d\r\n" % i for i in range(60)))
+            rewrite = Path(tmp) / "rewrite.cmd"
+            rewrite.write_text(f'@copy /y "{longer}" "{shim}" >nul\r\n')
+            done = subprocess.run(
+                [str(shim), "/c", f"{rewrite} & exit 5"], capture_output=True, text=True,
+                creationflags=NO_WINDOW, stdin=subprocess.DEVNULL,
+            )
+            self.assertEqual(shim.read_bytes(), longer.read_bytes())
+            self.assertNotIn("LEAK", done.stdout + done.stderr)
+            self.assertEqual(done.returncode, 5, done.stdout + done.stderr)
 
 
 class InstallScriptTest(unittest.TestCase):

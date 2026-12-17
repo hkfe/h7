@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { CANDIDATES, candidates, handlerPath, NO_PYTHON } from "../src/plugin"
+import { CANDIDATES, candidates, handlerPath, NO_PYTHON, repoTool } from "../src/plugin"
 
 function touch(path: string) {
   mkdirSync(join(path, ".."), { recursive: true })
@@ -48,4 +48,11 @@ test("the handler is found in the repo during development, or by H7_PKG", () => 
   expect(handlerPath({}, "/nowhere/h7")).toMatch(/tools[\\/]h7pkg$/)
   expect(handlerPath({ H7_PKG: "/nowhere" }, "/nowhere/h7")).toMatch(/tools[\\/]h7pkg$/)
   expect(NO_PYTHON).toContain("python.org")
+})
+
+test("the compiled h7 never looks for the tools in the folder it was built from", () => {
+  expect(repoTool("h7pkg", "/$bunfs/root")).toBeUndefined()
+  expect(repoTool("h7up", "B:\\~BUN\\root")).toBeUndefined()
+  expect(repoTool("h7up", "B:/~BUN/root")).toBeUndefined()
+  expect(repoTool("h7pkg", join("/work", "h7", "tui", "src"))).toBe(join("/work", "h7", "tools", "h7pkg"))
 })

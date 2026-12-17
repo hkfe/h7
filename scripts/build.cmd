@@ -12,8 +12,18 @@ rem (install.py and h7 update use it).
 setlocal
 pushd "%~dp0.." || exit /b 1
 
-cargo build --locked --release -p h7-server || goto fail
+rem Where cargo puts h7-server, said rather than guessed: --target-dir and
+rem --target win over CARGO_BUILD_TARGET_DIR and a .cargo\config.toml's
+rem build.target-dir or build.target. --locked: a Cargo.lock that does not
+rem match Cargo.toml is an error, not a change to the clone.
 if defined CARGO_TARGET_DIR (set "TARGET=%CARGO_TARGET_DIR%") else (set "TARGET=%CD%\target")
+set "HOST="
+for /f "tokens=2" %%H in ('rustc -vV ^| findstr /b /c:"host:"') do set "HOST=%%H"
+if not defined HOST (
+    echo scripts\build.cmd: rustc -vV names no host 1>&2
+    goto fail
+)
+cargo build --locked --release -p h7-server --target %HOST% --target-dir "%TARGET%" || goto fail
 
 pushd tui || goto fail
 rem Bun and TypeScript are dev dependencies, and Bun's install script puts
@@ -25,7 +35,9 @@ popd
 
 if defined H7_DIST (set "DIST=%H7_DIST%") else (set "DIST=dist")
 if not exist "%DIST%" mkdir "%DIST%" || goto fail
-copy /y "%TARGET%\release\h7-server.exe" "%DIST%\h7-server.exe" >nul || goto fail
+if exist "%DIST%\h7-server.exe" del /f /q "%DIST%\h7-server.exe" || goto fail
+if exist "%DIST%\h7.exe" del /f /q "%DIST%\h7.exe" || goto fail
+copy /y "%TARGET%\%HOST%\release\h7-server.exe" "%DIST%\h7-server.exe" >nul || goto fail
 copy /y tui\dist\h7.exe "%DIST%\h7.exe" >nul || goto fail
 for %%T in (h7pkg h7up) do (
     if exist "%DIST%\%%T" rmdir /s /q "%DIST%\%%T"

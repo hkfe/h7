@@ -397,6 +397,21 @@ test("Esc interrupts a running turn", async () => {
   expect(sent(w, "session.interrupt").length).toBe(1)
 })
 
+test("a message sent during a turn waits for it and then runs, as the server queues it", async () => {
+  w = await world()
+  type(w.app, "slow")
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.busy === true, "the turn to start")
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => hasText(w.app, "Queued: this message is sent when the current turn ends."), "the queued notice")
+  expect(w.app.composer.isEmpty()).toBe(true)
+  expect(w.turns()).toBe(0)
+  // Esc ends the running turn; the queued message's turn follows.
+  press(w.app, "escape")
+  await waitFor(() => hasText(w.app, "pong") && idle(w, 2)(), "the queued turn")
+})
+
 test("an approval Claude withdraws leaves the screen", async () => {
   w = await world()
   await approval(w)

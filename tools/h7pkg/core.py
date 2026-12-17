@@ -326,11 +326,16 @@ def simple_plugins_table(text: str) -> dict:
 class Registry:
     """The index and files of a registry: a folder, or a URL."""
 
-    def __init__(self, base: str):
+    def __init__(self, base: str, fallback: tuple[str, str] | None = None):
         self.base = base.rstrip("/")
         self.remote = self.base.startswith(("http://", "https://"))
         self._index: dict | None = None
         self._pinned = False
+        #: Where to read the registry instead when there is no index at
+        #: ``base``: (the ref ``base`` is at, the other base).
+        self.fallback = fallback
+        #: What the user should know, such as the ref read instead.
+        self.notes: list[str] = []
 
     def _pin(self) -> None:
         """A GitHub registry at a branch is read at one commit: the raw
@@ -363,9 +368,14 @@ class Registry:
         base = registry or env.get("H7_REGISTRY") or config.get("registry")
         if base:
             return Registry(base)
-        ref = ref or env.get("H7_REGISTRY_REF") or config.get("registry_ref") or built_ref(env)
+        chosen = ref or env.get("H7_REGISTRY_REF") or config.get("registry_ref")
+        ref = chosen or built_ref(env)
         repo = config.get("registry_repo") or DEFAULT_REPO
-        return Registry(RAW_URL.format(repo=repo, ref=urllib.parse.quote(ref, safe="")))
+        url = lambda r: RAW_URL.format(repo=repo, ref=urllib.parse.quote(r, safe=""))  # noqa: E731
+        # The branch H7 was built from may not be on GitHub (a local or a
+        # deleted branch): then the registry is read from the default one.
+        fallback = None if chosen or ref == DEFAULT_REF else (ref, url(DEFAULT_REF))
+        return Registry(url(ref), fallback)
 
     def fetch(self, rel: str) -> bytes:
         if not self.remote:
@@ -381,6 +391,11 @@ class Registry:
             with urllib.request.urlopen(request, timeout=30) as response:
                 return response.read()
         except urllib.error.HTTPError as e:
+            if e.code == 404 and rel == "index.json" and self.fallback:
+                ref, self.base = self.fallback
+                self.fallback, self._pinned = None, False
+                self.notes.append(f"no plugin registry on GitHub at {ref}; using {DEFAULT_REF}'s")
+                return self.fetch(rel)
             hint = ""
             if e.code == 404 and rel == "index.json":
                 hint = (

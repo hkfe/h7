@@ -20,8 +20,18 @@ case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*) exe=".exe" ;;
 esac
 
-cargo build --locked --release -p h7-server
+# Where cargo puts h7-server, said rather than guessed: --target-dir and
+# --target win over CARGO_BUILD_TARGET_DIR and a .cargo/config.toml's
+# build.target-dir or build.target (the user's, or a parent folder's).
+# --locked: a Cargo.lock that does not match Cargo.toml is an error, not a
+# change to the clone.
 target="${CARGO_TARGET_DIR:-$root/target}"
+host="$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')"
+if [ -z "$host" ]; then
+    echo "scripts/build: rustc -vV names no host" >&2
+    exit 1
+fi
+cargo build --locked --release -p h7-server --target "$host" --target-dir "$target"
 
 # Bun and TypeScript are dev dependencies, and Bun's install script puts
 # its binary in place: whatever the user's npm config says.
@@ -38,7 +48,8 @@ target="${CARGO_TARGET_DIR:-$root/target}"
 
 dist="${H7_DIST:-dist}"
 mkdir -p "$dist"
-cp "$target/release/h7-server$exe" "$dist/h7-server$exe"
+rm -f "$dist/h7-server$exe" "$dist/h7$exe"
+cp "$target/$host/release/h7-server$exe" "$dist/h7-server$exe"
 cp "tui/dist/h7$exe" "$dist/h7$exe"
 for tool in h7pkg h7up; do
     rm -rf "${dist:?}/$tool"

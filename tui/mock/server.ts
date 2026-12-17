@@ -53,6 +53,8 @@ interface Session {
   turn: number
   /** Approvals and questions waiting for a reply. */
   waiting: Map<string, (reply: ClientMessage) => void>
+  /** Messages sent during a turn, each run as a turn of its own after it. */
+  queued: string[]
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
   pieces: Map<string, UiPiece>
 }
@@ -244,6 +246,7 @@ export class MockServer {
           started: false,
           turn: 0,
           waiting: new Map(),
+          queued: [],
           pieces: new Map(),
         }
         this.sessions.set(id, s)
@@ -267,8 +270,13 @@ export class MockServer {
       }
       case "session.send":
         if (!needSession()) return
-        if (session!.info.busy) return this.error(c, m.id, "busy", "a turn is running")
         this.ok(c, m.id)
+        // As the server does: a message sent during a turn waits for it to end.
+        if (session!.info.busy) {
+          session!.queued.push(m.text)
+          this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
+          return
+        }
         return this.runTurn(session!, m.text)
       case "session.approve":
       case "session.answer": {
@@ -535,5 +543,8 @@ export class MockServer {
     this.emit(s, { kind: "turn_ended", usage: {}, cost_usd: 0.01, duration_ms: 1200, context_used: 8000, context_window: 200000 })
     s.info.busy = false
     this.status(s)
+    // The next queued message, as the server sends it once a turn ends.
+    const next = s.queued.shift()
+    if (next !== undefined) void this.runTurn(s, next)
   }
 }

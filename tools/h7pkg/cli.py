@@ -63,10 +63,21 @@ WRITES = {"install", "update", "remove", "reset-defaults"}
 
 
 def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
+    """Runs one command; what the registry has to say (such as which ref it
+    read) comes first."""
     home = core.Home.open(core.h7_home(env))
-    version = env.get("H7_VERSION")
-    server = env.get("H7_SERVER")
-    registry = lambda: core.Registry.locate(home.path, args.registry, args.ref, env)  # noqa: E731
+    located: list[core.Registry] = []
+
+    def registry() -> core.Registry:
+        if not located:
+            located.append(core.Registry.locate(home.path, args.registry, args.ref, env))
+        return located[0]
+
+    code, lines = command(args, home, registry, env.get("H7_VERSION"), env.get("H7_SERVER"))
+    return code, (located[0].notes if located else []) + lines
+
+
+def command(args, home: core.Home, registry, version, server) -> tuple[int, list[str]]:
     command, names = args.command, args.names
     try:
         if command == "search":
