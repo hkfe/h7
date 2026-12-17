@@ -210,33 +210,53 @@ fn commands_and_skills_come_from_the_user_and_the_project() {
     let found = find_commands(&fixtures().join("claude-home"), &fixtures().join("repo"));
     let summary: Vec<_> = found
         .iter()
-        .map(|c| (c.name.as_str(), c.description.as_str(), c.source, c.kind))
+        .map(|c| {
+            (
+                c.name.as_str(),
+                c.description.as_str(),
+                c.folder.as_deref(),
+                c.source,
+                c.kind,
+            )
+        })
         .collect();
+    // Claude Code names `commands/git/commit.md` `commit`; the folder is
+    // only a label.
     assert_eq!(
         summary,
         [
             (
-                "deploy",
-                "Deploy to staging",
-                Source::Project,
+                "commit",
+                "Write a commit message for the staged changes.",
+                Some("git"),
+                Source::User,
                 Kind::Command
             ),
             (
-                "git:commit",
-                "Write a commit message for the staged changes.",
-                Source::User,
+                "deploy",
+                "Deploy to staging",
+                None,
+                Source::Project,
                 Kind::Command
             ),
             (
                 "review",
                 "Review the current diff",
+                None,
                 Source::User,
                 Kind::Command
             ),
-            ("ship-it", "Ship the branch", Source::Project, Kind::Skill),
+            (
+                "ship-it",
+                "Ship the branch",
+                None,
+                Source::Project,
+                Kind::Skill
+            ),
             (
                 "tidy",
                 "Tidy up imports and formatting",
+                None,
                 Source::User,
                 Kind::Skill
             ),
@@ -247,7 +267,7 @@ fn commands_and_skills_come_from_the_user_and_the_project() {
 #[test]
 fn cli_commands_that_are_not_found_are_claude_s_or_a_plugin_s() {
     let found = find_commands(&fixtures().join("claude-home"), &fixtures().join("repo"));
-    let cli = ["review", "compact", "example-plugin:hello", "git:commit"].map(String::from);
+    let cli = ["review", "compact", "example-plugin:hello", "commit"].map(String::from);
     let all = with_cli_commands(&found, &cli);
     let extra: Vec<_> = all[found.len()..]
         .iter()

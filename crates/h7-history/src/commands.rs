@@ -25,9 +25,13 @@ pub enum Kind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlashCommand {
-    /// Without the slash; commands in subfolders are `folder:name`.
+    /// Without the slash. A command in a subfolder is named by its file
+    /// alone, as Claude Code names it: `git/commit.md` is `commit`.
     pub name: String,
     pub description: String,
+    /// The subfolder a command is in (`git`, or `a/b` when nested); Claude
+    /// Code shows it only as a label.
+    pub folder: Option<String>,
     pub source: Source,
     pub kind: Kind,
 }
@@ -40,7 +44,7 @@ pub fn find_commands(claude_dir: &Path, repo: &Path) -> Vec<SlashCommand> {
         (claude_dir.to_path_buf(), Source::User),
         (repo.join(".claude"), Source::Project),
     ] {
-        commands_in(&dir.join("commands"), "", source, &mut found);
+        commands_in(&dir.join("commands"), None, source, &mut found);
         skills_in(&dir.join("skills"), source, &mut found);
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
@@ -64,6 +68,7 @@ pub fn with_cli_commands(found: &[SlashCommand], cli: &[String]) -> Vec<SlashCom
         all.push(SlashCommand {
             name: name.clone(),
             description: String::new(),
+            folder: None,
             source,
             kind: Kind::Command,
         });
@@ -71,7 +76,7 @@ pub fn with_cli_commands(found: &[SlashCommand], cli: &[String]) -> Vec<SlashCom
     all
 }
 
-fn commands_in(dir: &Path, prefix: &str, source: Source, found: &mut Vec<SlashCommand>) {
+fn commands_in(dir: &Path, folder: Option<&str>, source: Source, found: &mut Vec<SlashCommand>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -80,12 +85,17 @@ fn commands_in(dir: &Path, prefix: &str, source: Source, found: &mut Vec<SlashCo
             continue;
         };
         if path.is_dir() {
-            commands_in(&path, &format!("{prefix}{stem}:"), source, found);
+            let inner = match folder {
+                Some(outer) => format!("{outer}/{stem}"),
+                None => stem,
+            };
+            commands_in(&path, Some(&inner), source, found);
         } else if path.extension().is_some_and(|e| e == "md") {
             let text = fs::read_to_string(&path).unwrap_or_default();
             found.push(SlashCommand {
-                name: format!("{prefix}{stem}"),
+                name: stem,
                 description: description(&text),
+                folder: folder.map(String::from),
                 source,
                 kind: Kind::Command,
             });
@@ -108,6 +118,7 @@ fn skills_in(dir: &Path, source: Source, found: &mut Vec<SlashCommand>) {
         found.push(SlashCommand {
             name: frontmatter(&text, "name").unwrap_or(folder),
             description: description(&text),
+            folder: None,
             source,
             kind: Kind::Skill,
         });
