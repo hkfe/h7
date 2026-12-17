@@ -66,7 +66,6 @@ pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
 /// parent but names the message before it. Lines without a uuid are kept;
 /// a file with none is read in order.
 fn live_lines(lines: &[Value]) -> Vec<bool> {
-    let uuid = |v: &Value| v["uuid"].as_str();
     let leaf = lines.iter().rposition(|v| {
         uuid(v).is_some()
             && v["isSidechain"] != true
@@ -136,6 +135,10 @@ pub fn last_context(path: &Path) -> Option<u64> {
         }
     }
     last
+}
+
+fn uuid(value: &Value) -> Option<&str> {
+    value["uuid"].as_str()
 }
 
 fn line_entries(value: &Value) -> Vec<Entry> {
