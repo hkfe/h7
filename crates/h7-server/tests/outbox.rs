@@ -66,7 +66,15 @@ async fn a_window_that_stops_reading_is_disconnected_and_others_go_on() {
         read += 1;
     }
     assert!(read < 12_000, "{read}");
-    // B goes on.
-    let listed = b.request(json!({"type":"sessions.list"})).await.unwrap();
-    assert_eq!(listed["sessions"][0]["attached_clients"], 1);
+    // B goes on. A leaves its session just after its pipe closes (the
+    // log line and the pipe come first): wait for it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = b.request(json!({"type":"sessions.list"})).await.unwrap();
+        if listed["sessions"][0]["attached_clients"] == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "A still attached: {listed}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

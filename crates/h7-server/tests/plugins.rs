@@ -474,13 +474,20 @@ async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
     assert_eq!(shown["piece"]["lines"].as_array().unwrap().len(), 10);
 }
 
-/// The notices up to and including the first that `last` accepts.
+/// The notices up to and including the first that `last` accepts. They
+/// come once `/plugin` has run Python (twice: to check it, then the
+/// handler), which on a busy Windows runner can take longer than the usual
+/// wait for a message: every read here waits up to a minute.
 async fn notices_until(client: &mut Client, last: impl Fn(&str) -> bool) -> Vec<String> {
     let mut texts = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let ui = tokio::time::timeout(Duration::from_secs(60), next_ui(client))
-            .await
-            .expect("no notice in time");
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = client.next_within(left).await.expect("connection closed");
+        if message["type"] != "ui" {
+            continue;
+        }
+        let ui = message;
         if ui["piece"]["kind"] != "notice" {
             continue;
         }
