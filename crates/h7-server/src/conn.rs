@@ -68,7 +68,21 @@ impl Backlog {
         let waiting = self.waiting.fetch_add(bytes, Ordering::Relaxed) + bytes;
         if waiting > MAX_BACKLOG {
             self.stalled.notify_one();
-        } else if waiting > BACKLOG {
+        } else {
+            self.over(waiting);
+        }
+    }
+
+    /// Counts a session reply's lines once they are made: a client that
+    /// does not take them goes after [`STALL`], but a long chat is no
+    /// reason on its own to drop a window (no [`MAX_BACKLOG`]).
+    fn queued_reply(&self, bytes: usize) {
+        let waiting = self.waiting.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        self.over(waiting);
+    }
+
+    fn over(&self, waiting: usize) {
+        if waiting > BACKLOG {
             let _ = (self.over_since).compare_exchange(
                 0,
                 self.now(),
@@ -105,8 +119,9 @@ impl Backlog {
 }
 
 enum Outgoing {
-    /// A message, already a line (so what waits is what it costs).
-    Line(String),
+    /// A message, already a line (so what waits is what it costs); shared
+    /// by every client it goes to.
+    Line(Arc<str>),
     /// A `session.open` or `session.attach` reply, cut into lines that fit.
     Attach(Box<Attach>),
     /// Answered once everything queued before it is written.
@@ -115,7 +130,8 @@ enum Outgoing {
 
 impl Outgoing {
     /// What it holds while it waits. An attach's transcript is shared with
-    /// the session's log: it costs no more.
+    /// the session's log: it costs no more until the writer makes its
+    /// lines (then they count, see [`Backlog::queued_reply`]).
     fn cost(&self) -> usize {
         match self {
             Outgoing::Line(line) => line.len() + OVERHEAD,
@@ -154,7 +170,13 @@ pub struct Conn {
 
 impl Conn {
     pub fn send(&self, message: ServerMessage) {
-        self.queue(Outgoing::Line(fitting(&message)));
+        self.send_line(line(&message));
+    }
+
+    /// Sends a message already made a line by [`line`]: one message to
+    /// many clients is encoded once.
+    pub fn send_line(&self, line: Arc<str>) {
+        self.queue(Outgoing::Line(line));
     }
 
     /// Replies with a session's record and transcript: the transcript is
@@ -362,11 +384,15 @@ async fn write_all(
     mut queue: mpsc::UnboundedReceiver<Outgoing>,
     backlog: Arc<Backlog>,
 ) {
+    // What waits stops counting once it is written, not when it is taken
+    // from the queue.
     while let Some(outgoing) = queue.recv().await {
-        backlog.written(outgoing.cost());
+        let cost = outgoing.cost();
         match outgoing {
             Outgoing::Line(line) => {
-                if write.write_all(line.as_bytes()).await.is_err() {
+                let sent = write.write_all(line.as_bytes()).await.is_ok();
+                backlog.written(cost);
+                if !sent {
                     return;
                 }
             }
@@ -375,14 +401,19 @@ async fn write_all(
                 let lines = tokio::task::spawn_blocking(move || attach_lines(*attach))
                     .await
                     .unwrap_or_default();
+                backlog.queued_reply(lines.iter().map(String::len).sum());
+                backlog.written(cost);
                 for line in lines {
-                    if write.write_all(line.as_bytes()).await.is_err() {
+                    let sent = write.write_all(line.as_bytes()).await.is_ok();
+                    backlog.written(line.len());
+                    if !sent {
                         return;
                     }
                 }
             }
             Outgoing::Flush(done) => {
                 let _ = write.flush().await;
+                backlog.written(cost);
                 let _ = done.send(());
             }
         }
@@ -404,11 +435,22 @@ fn instance() -> &'static str {
 
 /// [`STALL`], or the test override.
 fn stall() -> Duration {
-    std::env::var(STALL_ENV)
-        .ok()
-        .and_then(|ms| ms.trim().parse().ok())
-        .map(Duration::from_millis)
+    stall_from(std::env::var(STALL_ENV).ok())
+}
+
+/// [`STALL`], or `ms` (a test's), never under [`crate::hub::MIN_OVERRIDE`]:
+/// a value left in a shell must not make the server spin or drop windows
+/// at once.
+fn stall_from(ms: Option<String>) -> Duration {
+    (ms.and_then(|ms| ms.trim().parse().ok()))
+        .map(|ms: u64| Duration::from_millis(ms).max(crate::hub::MIN_OVERRIDE))
         .unwrap_or(STALL)
+}
+
+/// `message` as a line, to send with [`Conn::send_line`]: encoded once
+/// for every client it goes to.
+pub fn line(message: &ServerMessage) -> Arc<str> {
+    fitting(message).into()
 }
 
 /// `message` as a line. One over [`MAX_LINE`] never goes out, as the client
@@ -585,6 +627,57 @@ mod tests {
         assert!(lines.iter().all(|l| l.len() < MAX_LINE));
         let whole = lines.concat();
         assert!(whole.contains("more bytes cut]"));
+    }
+
+    #[test]
+    fn a_test_override_is_never_under_the_floor() {
+        assert_eq!(stall_from(None), STALL);
+        assert_eq!(stall_from(Some("0".into())), crate::hub::MIN_OVERRIDE);
+        assert_eq!(stall_from(Some("1000".into())), Duration::from_secs(1));
+    }
+
+    // T4b-14: an attach counted 64 bytes however long its transcript, so a
+    // window stuck in one held it all and never went.
+    #[tokio::test]
+    async fn the_lines_of_a_reply_count_until_they_are_written() {
+        let (ours, mut theirs) = tokio::io::duplex(1024);
+        let backlog = Arc::new(Backlog {
+            waiting: AtomicUsize::new(0),
+            over_since: AtomicU64::new(0),
+            start: Instant::now(),
+            stalled: Notify::new(),
+            stall: STALL,
+        });
+        let (outbox, queue) = mpsc::unbounded_channel();
+        let writer = tokio::spawn(write_all(ours, queue, Arc::clone(&backlog)));
+        let conn = Conn {
+            id: 1,
+            outbox,
+            backlog: Arc::clone(&backlog),
+        };
+        let transcript: Vec<Arc<Event>> = (0..8).map(|_| Arc::new(text(1024 * 1024))).collect();
+        conn.attach(Attach {
+            id: 1,
+            session_id: "s1".into(),
+            session: SessionInfo::default(),
+            transcript,
+            seq: 0,
+        });
+        // The client reads nothing: the reply's 8 MiB wait, and count.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while backlog.waiting.load(Ordering::Relaxed) < 8 * 1024 * 1024 {
+            assert!(Instant::now() < deadline, "the reply was not counted");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_ne!(backlog.over_since.load(Ordering::Relaxed), 0);
+        // Once read, nothing waits.
+        drop(conn);
+        let mut sink = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut theirs, &mut sink)
+            .await
+            .unwrap();
+        writer.await.unwrap();
+        assert_eq!(backlog.waiting.load(Ordering::Relaxed), 0);
     }
 
     #[test]

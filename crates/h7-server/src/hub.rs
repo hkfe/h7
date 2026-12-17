@@ -24,7 +24,7 @@ use h7_core::{Change, Core, Session, Snapshot, Update};
 use h7_lua::{Ui, UiPiece};
 use h7_protocol::{Background, Chat, Event, ServerMessage, SessionInfo, Slot};
 
-use crate::conn::{Attach, Conn};
+use crate::conn::{self, Attach, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::kept::{self, Kept};
 use crate::log;
@@ -37,6 +37,10 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// Overrides [`IDLE_TIMEOUT`], in milliseconds; for tests.
 pub const IDLE_TIMEOUT_ENV: &str = "H7_IDLE_TIMEOUT_MS";
+
+/// The least a test override of a timeout ([`IDLE_TIMEOUT_ENV`],
+/// [`crate::conn::STALL_ENV`]) sets.
+pub const MIN_OVERRIDE: Duration = Duration::from_millis(100);
 
 /// The permission mode that turns every approval off.
 const BYPASS: &str = "bypassPermissions";
@@ -668,8 +672,10 @@ impl Hub {
             removed,
             full: false,
         };
+        // Encoded once for every client.
+        let line = conn::line(&message);
         for conn in state.conns.values() {
-            conn.send(message.clone());
+            conn.send_line(Arc::clone(&line));
         }
     }
 
@@ -910,12 +916,17 @@ impl Hub {
                 }
                 _ => live.log.push(Arc::new(event.clone())),
             }
+            if live.clients.is_empty() {
+                continue;
+            }
+            // Encoded once, under the lock, for every client on it.
+            let line = conn::line(&ServerMessage::Event {
+                session_id: session_id.into(),
+                seq: live.seq,
+                event,
+            });
             for conn in live.clients.values() {
-                conn.send(ServerMessage::Event {
-                    session_id: session_id.into(),
-                    seq: live.seq,
-                    event: event.clone(),
-                });
+                conn.send_line(Arc::clone(&line));
             }
         }
     }
@@ -1292,10 +1303,14 @@ impl Hub {
 
 /// [`IDLE_TIMEOUT`], or the test override.
 fn idle_timeout() -> Duration {
-    std::env::var(IDLE_TIMEOUT_ENV)
-        .ok()
-        .and_then(|ms| ms.trim().parse().ok())
-        .map(Duration::from_millis)
+    idle_timeout_from(std::env::var(IDLE_TIMEOUT_ENV).ok())
+}
+
+/// [`IDLE_TIMEOUT`], or `ms` (a test's), never under [`MIN_OVERRIDE`]: a
+/// value left in a shell must not put every thread to sleep at once.
+fn idle_timeout_from(ms: Option<String>) -> Duration {
+    (ms.and_then(|ms| ms.trim().parse().ok()))
+        .map(|ms: u64| Duration::from_millis(ms).max(MIN_OVERRIDE))
         .unwrap_or(IDLE_TIMEOUT)
 }
 
@@ -1426,15 +1441,20 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
     live.news.wake();
     // It takes no seq of its own: the transcript's events stay numbered
     // one after another, and `rev` orders records.
-    for (id, conn) in &live.clients {
-        if Some(*id) != except {
-            conn.send(ServerMessage::Event {
-                session_id: session_id.into(),
-                seq: live.seq,
-                event: Event::SessionUpdated {
-                    session: live.sent.clone(),
-                },
-            });
+    let to: Vec<&Conn> = (live.clients.iter())
+        .filter(|(id, _)| Some(**id) != except)
+        .map(|(_, conn)| conn)
+        .collect();
+    if !to.is_empty() {
+        let line = conn::line(&ServerMessage::Event {
+            session_id: session_id.into(),
+            seq: live.seq,
+            event: Event::SessionUpdated {
+                session: live.sent.clone(),
+            },
+        });
+        for conn in to {
+            conn.send_line(Arc::clone(&line));
         }
     }
     live.sent.clone()
@@ -1565,4 +1585,20 @@ fn finishes_block(event: &Event) -> bool {
             | Event::TurnEnded { .. }
             | Event::Ended { .. }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_idle_timeout_override_is_never_under_the_floor() {
+        assert_eq!(idle_timeout_from(None), IDLE_TIMEOUT);
+        assert_eq!(idle_timeout_from(Some("0".into())), MIN_OVERRIDE);
+        assert_eq!(idle_timeout_from(Some("x".into())), IDLE_TIMEOUT);
+        assert_eq!(
+            idle_timeout_from(Some("300".into())),
+            Duration::from_millis(300)
+        );
+    }
 }
