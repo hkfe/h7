@@ -96,12 +96,19 @@ It builds with `scripts/build` into `~/.h7/versions/<version>-<commit>/`
 (`%USERPROFILE%\.h7\versions\...`; `H7_HOME` or `--home` for another
 home), points `~/.h7/bin` at it and records the install in
 `~/.h7/install.json`. On Windows `bin` holds `h7.cmd` and
-`h7-server.cmd`, and install.py asks before adding `bin` to your user
+`h7-server.cmd`, with `h7` and `h7-server` sh launchers next to them for
+Git Bash, and install.py asks before adding `bin` to your user
 `PATH` (`--yes` adds it without asking, `--no-path` leaves it alone); open
 a new terminal afterwards. Elsewhere it prints the line to add to your
-shell's startup file. `--clone <path>` builds another clone; `install.py`
-on its own clones h7 into `~/.h7/src` first. Stop a running H7 (`h7 stop`)
-before installing over it.
+shell's startup file. A home given with `--home` is written into the
+launchers in `bin` as `H7_HOME` (unless `H7_HOME` is set), so `h7`,
+`h7-server` and `h7 update` use it. Running install.py again for the
+version already in use only rewrites `bin` and the PATH: the server keeps
+running. `--clone <path>` builds another clone; `install.py`
+on its own clones h7 into `~/.h7/src` first, and when run again
+fast-forwards that clone (refusing, as `h7 update` does, uncommitted
+changes or unpushed commits; `--branch` must name the branch it is on).
+Stop a running H7 (`h7 stop`) before installing over it.
 
 ### Update
 

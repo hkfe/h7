@@ -40,9 +40,46 @@ def program(name: str) -> str:
     sys.exit(f"error: {name} was not found on the PATH")
 
 
-def clone_standalone(home: Path, branch: str) -> Path:
+def refresh(clone: Path, branch: str, branch_given: bool) -> None:
+    """Brings an earlier standalone clone up to date, as ``h7 update``
+    would: it only fast-forwards, and refuses uncommitted changes and
+    unpushed commits. ``--branch`` must name the branch it is on."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [program("git"), "-C", str(clone), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+    current = git("rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    if branch_given and current != branch:
+        sys.exit(
+            f"error: {clone} is on {current or 'no branch'}, not {branch}. Switch it with "
+            f"`git -C {clone} switch {branch}`, or leave out --branch"
+        )
+    print(f"updating {clone} ({current})")
+    if git("fetch", "--quiet").returncode != 0:
+        print(f"warning: cannot fetch into {clone}; building it as it is")
+        return
+    if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+        sys.exit(f"error: {clone} has uncommitted changes; commit or discard them, then run install.py again")
+    ahead = git("rev-list", "--count", "@{u}..HEAD").stdout.strip()
+    if ahead not in ("", "0"):
+        sys.exit(f"error: {clone} has {ahead} commit(s) its upstream does not have; it only fast-forwards")
+    done = git("merge", "--ff-only", "--quiet", "@{u}")
+    if done.returncode != 0:
+        sys.exit(f"error: cannot fast-forward {clone}: {(done.stderr or done.stdout).strip()}")
+
+
+def clone_standalone(home: Path, branch: str, branch_given: bool = False) -> Path:
     clone = home / "src"
     if (clone / ".git").exists():
+        refresh(clone, branch, branch_given)
         return clone
     print(f"cloning {REPO_URL} ({branch}) into {clone}")
     clone.parent.mkdir(parents=True, exist_ok=True)
@@ -56,7 +93,7 @@ def main() -> int:
     known = argparse.ArgumentParser(add_help=False)
     known.add_argument("--clone")
     known.add_argument("--home")
-    known.add_argument("--branch", default=BRANCH)
+    known.add_argument("--branch")
     opts, rest = known.parse_known_args()
 
     if opts.clone:
@@ -67,7 +104,7 @@ def main() -> int:
         clone = HERE
     else:
         home = Path(opts.home or os.environ.get("H7_HOME") or Path.home() / ".h7").resolve()
-        clone = clone_standalone(home, opts.branch)
+        clone = clone_standalone(home, opts.branch or BRANCH, opts.branch is not None)
 
     tools = HERE / "tools" if (HERE / "tools" / "h7up").is_dir() else clone / "tools"
     if not (tools / "h7up").is_dir():

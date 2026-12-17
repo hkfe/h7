@@ -8,13 +8,19 @@ The layout, in ``<H7_HOME or ~/.h7>``::
     install.json                     how H7 was installed (see ``State``)
 
 ``bin/`` points at the version named in ``current``. On Windows it holds
-two fixed launchers, ``h7.cmd`` and ``h7-server.cmd``, that read
+fixed launchers, ``h7.cmd`` and ``h7-server.cmd`` for cmd.exe and
+PowerShell, and ``h7`` and ``h7-server`` (sh) for Git Bash, that read
 ``current`` and run that version's exe: the exes stay in their version
 folder, so ``h7`` still finds ``h7-server`` and ``h7pkg`` next to itself,
 nothing in ``bin/`` is ever locked by a running H7, and switching versions
 is one write of ``current``. Elsewhere ``bin/`` holds symlinks into the
 version folder (``h7``, ``h7-server``, ``h7pkg``, ``h7up``), so the
 siblings are found whether or not the system resolves the link.
+
+A home other than ``~/.h7`` is written into the launchers as ``H7_HOME``
+(unless it is set already), so ``h7``, ``h7-server`` and ``h7 update``
+use it; outside Windows ``h7`` and ``h7-server`` are then sh launchers
+instead of symlinks.
 
 Every outside program (git, the build, ``h7 stop``, ``h7-server seed``)
 and every look at the server goes through ``System``, which the tests
@@ -51,7 +57,17 @@ class Failure(Exception):
 def h7_home(env: dict[str, str]) -> Path:
     """``H7_HOME``, else ``~/.h7`` (as h7 and h7-server have it)."""
     set_ = env.get("H7_HOME")
-    return Path(set_) if set_ else Path.home() / ".h7"
+    return Path(set_) if set_ else default_home()
+
+
+def default_home() -> Path:
+    """``~/.h7``: the home h7 and h7-server use when ``H7_HOME`` is unset."""
+    return Path.home() / ".h7"
+
+
+def is_default_home(path: Path) -> bool:
+    same = lambda p: os.path.normcase(os.path.realpath(p))  # noqa: E731
+    return same(path) == same(default_home())
 
 
 def version_name(version: str, commit: str) -> str:
@@ -296,19 +312,45 @@ SHIM = """@echo off
 rem H7's launcher (written by install.py): runs {exe} of the version
 rem named in ..\\current. Use h7 update to change it.
 setlocal
-set /p H7_IN_USE=<"%~dp0..\\current"
+{home}set /p H7_IN_USE=<"%~dp0..\\current"
 "%~dp0..\\versions\\%H7_IN_USE%\\{exe}" %*
 exit /b %ERRORLEVEL%
+"""
+
+#: The same for sh (Git Bash on Windows; elsewhere, a home other than
+#: ``~/.h7``): runs ``{exe}`` of the version named in ``../current``.
+SH_LAUNCHER = """#!/bin/sh
+# H7's launcher (written by install.py): runs {exe} of the version
+# named in ../current. Use h7 update to change it.
+{home}bin=$(dirname "$0")
+exec "$bin/../versions/$(cat "$bin/../current")/{exe}" "$@"
 """
 
 #: What ``bin/`` holds outside Windows: links into the version folder.
 LINKS = ("h7", "h7-server", "h7pkg", "h7up")
 
 
-def _write_atomic(path: Path, text: str) -> None:
+def _cmd_home(home: Optional[Path]) -> str:
+    """The line of ``SHIM`` that sets ``H7_HOME``, if ``home`` is given."""
+    if home is None:
+        return ""
+    return 'if not defined H7_HOME set "H7_HOME=' + str(home).replace("%", "%%") + '"\n'
+
+
+def _sh_home(home: Optional[Path]) -> str:
+    """The line of ``SH_LAUNCHER`` that sets ``H7_HOME``, if ``home`` is given."""
+    if home is None:
+        return ""
+    quoted = "'" + str(home).replace("'", "'\\''") + "'"
+    return f'if [ -z "${{H7_HOME:-}}" ]; then H7_HOME={quoted}; export H7_HOME; fi\n'
+
+
+def _write_atomic(path: Path, text: str, mode: Optional[int] = None) -> None:
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(text)
+    if mode is not None:
+        os.chmod(tmp, mode)
     for attempt in range(20):
         try:
             os.replace(tmp, path)
@@ -409,20 +451,30 @@ class Home:
             raise Failure(f"{self.folder(name)} is not a complete H7 build")
         self.bin.mkdir(parents=True, exist_ok=True)
         _write_atomic(self.pointer, name)
+        # A home h7 would not find by itself goes into the launchers.
+        home = None if is_default_home(self.path) else self.path
         if WINDOWS:
             for exe in ("h7", "h7-server"):
-                shim = self.bin / f"{exe}.cmd"
-                text = SHIM.format(exe=exe + ".exe").replace("\n", "\r\n")
-                if not shim.is_file() or shim.read_bytes() != text.encode("utf-8"):
-                    _write_atomic(shim, text)
+                text = SHIM.format(exe=exe + ".exe", home=_cmd_home(home)).replace("\n", "\r\n")
+                self._launcher(self.bin / f"{exe}.cmd", text)
+                self._launcher(self.bin / exe, SH_LAUNCHER.format(exe=exe + ".exe", home=_sh_home(home)))
             return
         for link in LINKS:
             target = self.folder(name) / link
             if not target.exists():
                 continue
+            if home is not None and link in ("h7", "h7-server"):
+                self._launcher(self.bin / link, SH_LAUNCHER.format(exe=link, home=_sh_home(home)))
+                continue
             tmp = self.bin / f".{link}.{uuid.uuid4().hex[:8]}"
             os.symlink(os.path.relpath(target, self.bin), tmp)
             os.replace(tmp, self.bin / link)
+
+    @staticmethod
+    def _launcher(path: Path, text: str) -> None:
+        """Writes a launcher unless it already says ``text``."""
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != text.encode("utf-8"):
+            _write_atomic(path, text, 0o755)
 
     def prune(self, keep: set[str]) -> list[str]:
         """Deletes every other version folder (and leftover staging

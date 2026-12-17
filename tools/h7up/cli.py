@@ -57,8 +57,15 @@ def _parser(prog: str, usage: str) -> argparse.ArgumentParser:
 
 def deploy(home: Home, state: State, source: Source, system: System, say: Say, timeout: float) -> str:
     """Builds the clone's HEAD (unless that version is built already),
-    switches to it and seeds the default plugins. Returns its name."""
+    switches to it and seeds the default plugins. Returns its name. When
+    that version is the one in use already, the server is left running:
+    only ``install.json`` and ``bin/`` are written again."""
     name = source.describe().name
+    if home.complete(name) and name == home.in_use() == state.current:
+        say(f"{name} is installed already; h7-server keeps running")
+        home.link(name)
+        home.save(state)
+        return name
     if home.complete(name):
         say(f"{name} is built already")
     else:
