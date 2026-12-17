@@ -211,12 +211,47 @@ pub fn plugin_h7(
         "require",
         lua.create_function(move |lua, name: String| require(lua, &r, &name))?,
     )?;
-    let sessions = setup.sessions.clone();
+    let (sessions, by_id) = (setup.sessions.clone(), setup.session_by_id.clone());
     h7.set(
         "sessions",
         lua.create_function(move |lua, ()| {
             let list = sessions.as_ref().map(|f| f()).unwrap_or_default();
-            to_lua(lua, &list)
+            let items = lua.create_table()?;
+            for info in list {
+                let key = (by_id.as_ref())
+                    .and_then(|f| f(&info.session_id))
+                    .map(|s| s.key());
+                let item = to_lua(lua, &info)?;
+                if let (Value::Table(t), Some(key)) = (&item, key) {
+                    t.set("key", key)?;
+                }
+                items.push(item)?;
+            }
+            Ok(items)
+        })?,
+    )?;
+    let (r, owner, by_id) = (
+        Rc::clone(registry),
+        Rc::clone(&id),
+        setup.session_by_id.clone(),
+    );
+    h7.set(
+        "session",
+        lua.create_function(move |_, id: String| {
+            let found = by_id.as_ref().and_then(|f| f(&id));
+            Ok(found.map(|session| LuaSession {
+                session,
+                owner: Rc::clone(&owner),
+                registry: Rc::clone(&r),
+            }))
+        })?,
+    )?;
+    let (r, owner, id_of) = (Rc::clone(registry), Rc::clone(&id), setup.id_of.clone());
+    h7.set(
+        "with",
+        lua.create_function(move |lua, (session, f): (mlua::AnyUserData, Function)| {
+            let session = session.borrow::<LuaSession>()?.session.clone();
+            with(lua, &r, &owner, id_of.as_ref(), session, f)
         })?,
     )?;
     if let Some(core) = core {
@@ -226,13 +261,30 @@ pub fn plugin_h7(
                 tell(id)
             }
         };
-        let (c, told) = (Arc::clone(&core), changed.clone());
+        let (c, told, by) = (Arc::clone(&core), changed.clone(), id.name.clone());
         h7.set(
             "rename_chat",
             lua.create_function(move |_, (id, name): (String, String)| {
-                let kept = c.rename_chat(&id, &name).map_err(mlua::Error::external)?;
+                let kept =
+                    (c.rename_chat_by(&id, &name, Some(&by))).map_err(mlua::Error::external)?;
                 told(&id);
                 Ok(kept)
+            })?,
+        )?;
+        let c = Arc::clone(&core);
+        h7.set(
+            "chat",
+            lua.create_function(move |lua, id: String| {
+                let extras = c.chat_extras().remove(&id);
+                if extras.is_none() && c.chat(&id).is_none() {
+                    return Ok(Value::Nil);
+                }
+                let extras = extras.unwrap_or_default();
+                let table = lua.create_table()?;
+                table.set("name", extras.name)?;
+                table.set("pinned", extras.pinned)?;
+                table.set("named_by", extras.named_by)?;
+                Ok(Value::Table(table))
             })?,
         )?;
         h7.set(
@@ -304,17 +356,19 @@ fn call_back(
         waiting.session.as_ref(),
         None,
     )?;
-    let (outer, outer_acting) = {
+    let (outer, outer_acting, outer_own) = {
         let mut r = registry.borrow_mut();
         (
             std::mem::replace(&mut r.running, waiting.script.clone()),
             r.acting.replace(Rc::clone(&waiting.owner)),
+            std::mem::replace(&mut r.own, waiting.session.clone()),
         )
     };
     let called = waiting.function.call::<()>((arg, ctx));
     let mut r = registry.borrow_mut();
     r.running = outer;
     r.acting = outer_acting;
+    r.own = outer_own;
     called
 }
 
@@ -562,19 +616,23 @@ struct LuaSession {
 
 impl UserData for LuaSession {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("send", |_, this, text: String| {
-            this.session.send(&text).map_err(mlua::Error::external)
+        methods.add_method("send", |lua, this, text: String| {
+            drive(lua, this, Drive::Send(text))
         });
-        methods.add_method("interrupt", |_, this, ()| {
-            this.session.interrupt().map_err(mlua::Error::external)
+        methods.add_method("interrupt", |lua, this, ()| {
+            drive(lua, this, Drive::Interrupt)
         });
-        methods.add_method("set_model", |_, this, model: String| {
-            this.session
-                .set_model(&model)
-                .map_err(mlua::Error::external)
+        methods.add_method("set_model", |lua, this, model: String| {
+            drive(lua, this, Drive::Model(model))
         });
         methods.add_method("set_mode", |lua, this, mode: String| {
             if mode == BYPASS_MODE {
+                if !this.own() && !sessions_allowed(&this.registry.borrow(), &this.owner) {
+                    return Err(mlua::Error::runtime(format!(
+                        "session:set_mode: the {} plugin may turn approvals off only in the thread its event or command is about, until you let it drive other threads",
+                        this.owner.label()
+                    )));
+                }
                 return set_bypass(lua, &this.registry, &this.owner, &this.session);
             }
             if !SESSION_MODES.contains(&mode.as_str()) {
@@ -583,12 +641,34 @@ impl UserData for LuaSession {
                     SESSION_MODES.join(", ")
                 )));
             }
-            this.session.set_mode(&mode).map_err(mlua::Error::external)
+            drive(lua, this, Drive::Mode(mode))
         });
-        methods.add_method("set_effort", |_, this, effort: String| {
-            this.session
-                .set_effort(&effort)
-                .map_err(mlua::Error::external)
+        methods.add_method("set_effort", |lua, this, effort: String| {
+            drive(lua, this, Drive::Effort(effort))
+        });
+        methods.add_method("id", |_, this, ()| {
+            let id_of = this.registry.borrow().setup.id_of.clone();
+            Ok(id_of.and_then(|f| f(&this.session)))
+        });
+        methods.add_method("info", |lua, this, ()| {
+            let (id_of, list) = {
+                let r = this.registry.borrow();
+                (r.setup.id_of.clone(), r.setup.sessions.clone())
+            };
+            let Some(id) = id_of.and_then(|f| f(&this.session)) else {
+                return Ok(Value::Nil);
+            };
+            let infos = list.map(|f| f()).unwrap_or_default();
+            match infos.into_iter().find(|info| info.session_id == id) {
+                Some(info) => {
+                    let item = to_lua(lua, &info)?;
+                    if let Value::Table(t) = &item {
+                        t.set("key", this.session.key())?;
+                    }
+                    Ok(item)
+                }
+                None => Ok(Value::Nil),
+            }
         });
         methods.add_method("status", |lua, this, ()| {
             let status = this.session.status();
@@ -613,6 +693,187 @@ impl UserData for LuaSession {
         });
         methods.add_method("todos", |lua, this, ()| to_lua(lua, &this.session.todos()));
     }
+}
+
+impl LuaSession {
+    /// The thread the entry point that runs is about.
+    fn own(&self) -> bool {
+        (self.registry.borrow().own.as_ref()).is_some_and(|own| own.same(&self.session))
+    }
+}
+
+/// What a plugin does to a thread: drives it.
+#[derive(Debug, Clone)]
+pub(crate) enum Drive {
+    Send(String),
+    Interrupt,
+    Model(String),
+    Mode(String),
+    Effort(String),
+}
+
+impl Drive {
+    fn verb(&self) -> &'static str {
+        match self {
+            Drive::Send(_) => "session:send",
+            Drive::Interrupt => "session:interrupt",
+            Drive::Model(_) => "session:set_model",
+            Drive::Mode(_) => "session:set_mode",
+            Drive::Effort(_) => "session:set_effort",
+        }
+    }
+
+    fn apply(self, session: &Session) -> Result<()> {
+        match self {
+            Drive::Send(text) => session.send(&text),
+            Drive::Interrupt => session.interrupt(),
+            Drive::Model(model) => session.set_model(&model),
+            Drive::Mode(mode) => session.set_mode(&mode),
+            Drive::Effort(effort) => session.set_effort(&effort),
+        }
+        .map_err(mlua::Error::external)
+    }
+}
+
+/// Whether the user let `plugin` drive other threads.
+fn sessions_allowed(registry: &Registry, plugin: &PluginId) -> bool {
+    (registry.setup.drive.as_ref()).is_some_and(|access| (access.allowed)(plugin))
+}
+
+/// Drives a thread: the one the entry point that runs is about, freely;
+/// another only for a plugin that declares `sessions` and the user lets
+/// (asked once; the call waits for the answer). Only from the plugin's
+/// own code, with its own handle.
+fn drive(lua: &Lua, this: &LuaSession, action: Drive) -> Result<()> {
+    if this.own() {
+        return action.apply(&this.session);
+    }
+    let (registry, owner, session) = (&this.registry, &this.owner, &this.session);
+    let verb = action.verb();
+    let mut r = registry.borrow_mut();
+    if r.acting.as_ref() != Some(owner) {
+        return Err(mlua::Error::runtime(format!(
+            "{verb}: this session handle belongs to the {} plugin",
+            owner.label()
+        )));
+    }
+    let script = script_of(&r, owner);
+    let plugin = owner.name.clone();
+    if !(r.declared.get(&plugin)).is_some_and(|d| d.contains("sessions")) {
+        return Err(mlua::Error::runtime(format!(
+            "{verb}: driving a thread other than the one this event or command is about is only for plugins that ask for it: add `--! permissions: sessions` to {script}"
+        )));
+    }
+    let Some(access) = r.setup.drive.clone() else {
+        return Err(mlua::Error::runtime(format!(
+            "{verb}: other threads cannot be driven here"
+        )));
+    };
+    if (access.allowed)(owner) {
+        drop(r);
+        return action.apply(session);
+    }
+    if r.consent.denied(owner, "sessions") {
+        return Err(mlua::Error::runtime(format!(
+            "{verb}: you did not let the {} plugin drive other threads (until H7 restarts)",
+            owner.label()
+        )));
+    }
+    if let Some(waiting) = r.sessions_asking.get_mut(&plugin) {
+        waiting.push((session.clone(), action));
+        ask_again(&mut r, owner, "sessions");
+        return Ok(());
+    }
+    let title = format!(
+        "Let the {} plugin drive your other threads? It could send messages to any of them, stop them and change their model or mode.",
+        owner.label()
+    );
+    let options = vec![
+        PickOption {
+            label: "Allow".into(),
+            description: Some("it may from now on (saved in config.toml)".into()),
+            current: None,
+        },
+        PickOption {
+            label: "Don't allow".into(),
+            description: Some("until H7 restarts".into()),
+            current: None,
+        },
+    ];
+    r.sessions_asking
+        .insert(plugin.clone(), vec![(session.clone(), action)]);
+    let ui_id = ask(
+        &mut r,
+        owner,
+        "sessions",
+        vec!["sessions".into()],
+        title,
+        options,
+    );
+    let (reg, id, asked) = (Rc::clone(registry), Rc::clone(owner), ui_id.clone());
+    let answered = lua.create_function(move |_, (index, _ctx): (Option<u64>, Table)| {
+        let mut r = reg.borrow_mut();
+        r.consent.settle(&asked);
+        let waiting = r.sessions_asking.remove(&plugin).unwrap_or_default();
+        if index != Some(1) {
+            r.consent.deny(&id, "sessions");
+            return Ok(());
+        }
+        (access.allow)(&id);
+        drop(r);
+        for (session, action) in waiting {
+            action.apply(&session)?;
+        }
+        Ok(())
+    })?;
+    r.picks.insert(
+        ui_id,
+        Pick {
+            script,
+            owner: Rc::clone(owner),
+            function: answered,
+            session: None,
+        },
+    );
+    Ok(())
+}
+
+/// `h7.with(session, fn(ctx))`: runs `fn` now with a `ctx` about
+/// `session`; what it shows goes to that thread's windows. Not inside
+/// another `h7.with` for another thread.
+fn with(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    owner: &Rc<PluginId>,
+    id_of: Option<&crate::IdOf>,
+    session: Session,
+    f: Function,
+) -> Result<()> {
+    let (script, outer) = {
+        let r = registry.borrow();
+        if let Some((within, _)) = &r.within
+            && !within.same(&session)
+        {
+            return Err(mlua::Error::runtime(
+                "h7.with: already inside h7.with for another thread",
+            ));
+        }
+        (script_of(&r, owner), r.within.clone())
+    };
+    let Some(to) = id_of.and_then(|f| f(&session)) else {
+        return Err(mlua::Error::runtime("h7.with: the thread is closed"));
+    };
+    let ctx = context(lua, registry, owner, &script, Some(&session), None)?;
+    let outer_session = {
+        let mut r = registry.borrow_mut();
+        r.within = Some((session.clone(), to));
+        r.session.replace(session)
+    };
+    let called = f.call::<()>(ctx);
+    let mut r = registry.borrow_mut();
+    r.within = outer;
+    r.session = outer_session;
+    called
 }
 
 /// Whether the user let `plugin` turn approvals off (H7's own defaults

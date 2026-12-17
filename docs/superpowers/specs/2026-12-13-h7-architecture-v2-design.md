@@ -512,6 +512,8 @@ h7.on(kind, function(event, ctx) end)   -- protocol events, or "*"; also
                                -- neither it nor text_delta and
                                -- thinking_delta: only their own handlers
 h7.rename_chat(chat_id, name)  h7.pin_chat(chat_id, pinned)
+h7.chat(chat_id)               -- {name, pinned, named_by} or nil;
+                               -- named_by is the plugin that last renamed it
 h7.theme(name, colors)         -- the palette; the last one set wins
 h7.key(key, description, function(ctx) end, {after_ms = n}?)
 h7.motion(spec)                -- the motion piece: {tokens, easings,
@@ -520,7 +522,13 @@ h7.config(key)                 -- a config.toml value: "thinking.summary"
 h7.about()                     -- {version, ref, os, arch, home}: this H7
 h7.sessions()                  -- every session: {session_id, cwd, busy,
                                -- waiting, ...} (SessionInfo), as clients
-                               -- last heard it; calling it sends nothing
+                               -- last heard it, and the `key` of its
+                               -- handle; calling it sends nothing
+h7.session(id)                 -- a thread by its id (`s1-2`) or its chat's
+                               -- id (or one the chat had), or nil
+h7.with(session, fn(ctx))      -- runs fn now with a ctx about session;
+                               -- what it shows goes to that thread's
+                               -- windows. Not nested for another thread
 h7.require(name)               -- another script's module: what its file
                                -- returns ("motion" for motion.luau)
 h7.agents.start({cwd, prompt, name, model, mode}, fn(result, ctx))
@@ -533,7 +541,14 @@ h7.run({cmd, args, cwd, timeout, input}, fn(result, ctx))
 
 ctx.session                    -- nil without one: send, interrupt,
                                -- set_model, set_mode, status, history,
-                               -- agents, todos
+                               -- agents, todos, id (nil once closed),
+                               -- key, info (its h7.sessions() item).
+                               -- Driving (send, interrupt, set_*) a
+                               -- thread other than the one the event or
+                               -- command is about needs permission
+                               -- `sessions`, which the user is asked
+                               -- for once (the call waits for Allow),
+                               -- and the plugin's own handle
 ctx.size                       -- {columns, rows}, with a key
 ctx.notify(text, level?)       -- notice; level "info" (default)|"warn"|"error"
 ctx.status(text_or_spans, style?)  -- status piece, keyed by the script's file

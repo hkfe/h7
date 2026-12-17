@@ -170,6 +170,14 @@ pub struct Setup {
     pub core: Option<Arc<Core>>,
     /// Gives scripts `h7.sessions()`.
     pub sessions: Option<SessionList>,
+    /// Gives scripts `h7.session(id)`: a thread by its hub id (`s1-2`) or
+    /// its chat's id.
+    pub session_by_id: Option<SessionById>,
+    /// The hub id of a thread (`session:id()`), `None` once it is closed.
+    pub id_of: Option<IdOf>,
+    /// Lets scripts that declare the `sessions` permission drive threads
+    /// other than the one their event or command is about.
+    pub drive: Option<SessionsAccess>,
     /// Told the chat id after a script renames or pins a chat, so every
     /// window shows it.
     pub chat_changed: Option<ChatChanged>,
@@ -267,6 +275,21 @@ pub struct BypassAccess {
     pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
 }
 
+/// What lets plugins drive threads other than the one their event or
+/// command is about (send, interrupt, set the model, mode or effort):
+/// whether the user let a plugin, and letting it.
+#[derive(Clone)]
+pub struct SessionsAccess {
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
+}
+
+/// A thread by its hub id or its chat's id.
+pub type SessionById = Arc<dyn Fn(&str) -> Option<Session> + Send + Sync>;
+
+/// A thread's hub id.
+pub type IdOf = Arc<dyn Fn(&Session) -> Option<String> + Send + Sync>;
+
 /// What lets plugins ask a model (`h7.complete`): whether the user let a
 /// plugin, letting it, and starting a call, whose answer comes back
 /// through [`Scripts::completed`] with the same id.
@@ -319,7 +342,7 @@ pub use h7_core::run::{Output as RunOutput, Run};
 
 /// What a plugin may declare it needs, in a `--! permissions: model` line.
 /// `run` also needs the programs, in a `--! run: gh, git` line.
-pub const PERMISSIONS: [&str; 5] = ["model", "presence", "run", "agents", "bypass"];
+pub const PERMISSIONS: [&str; 6] = ["model", "presence", "run", "agents", "bypass", "sessions"];
 
 /// Every session the server has.
 pub type SessionList = Arc<dyn Fn() -> Vec<SessionInfo> + Send + Sync>;
@@ -385,8 +408,18 @@ struct Registry {
     failed: BTreeSet<String>,
     /// The scripts being loaded, outermost first: a cycle shows here.
     stack: Vec<String>,
-    /// The session of the callback that runs.
+    /// The session of the callback that runs (inside `h7.with`, that one's).
     session: Option<Session>,
+    /// The session the entry point H7 called is about: a plugin drives it
+    /// without the `sessions` permission.
+    own: Option<Session>,
+    /// Inside `h7.with`: its session, and the hub id what is shown goes to.
+    within: Option<(Session, String)>,
+    /// What was shown inside `h7.with`, by `ui_id`: the thread it goes to.
+    routes: BTreeMap<String, String>,
+    /// Plugins the user is being asked about for `sessions`, and the calls
+    /// that wait.
+    sessions_asking: BTreeMap<String, Vec<(Session, api::Drive)>>,
     /// What each plugin declared it needs (`--! permissions: model`).
     declared: BTreeMap<String, BTreeSet<String>>,
     /// Model calls under way: id to the callback.
@@ -647,6 +680,9 @@ impl Registry {
 
     fn show(&mut self, piece: UiPiece) -> String {
         let ui_id = next_ui_id();
+        if let Some((_, to)) = &self.within {
+            self.routes.insert(ui_id.clone(), to.clone());
+        }
         let script = if self.running.is_empty() {
             self.loading.clone()
         } else {
@@ -1297,6 +1333,12 @@ impl Scripts {
         std::mem::take(&mut self.registry.borrow_mut().output)
     }
 
+    /// Of what [`Scripts::take_output`] gives, the pieces shown inside
+    /// `h7.with`, by `ui_id`: the hub id of the thread each goes to.
+    pub fn take_routes(&mut self) -> BTreeMap<String, String> {
+        std::mem::take(&mut self.registry.borrow_mut().routes)
+    }
+
     /// Calls a script's function with `(arg, ctx)`, reporting an error.
     fn call(
         &self,
@@ -1328,12 +1370,13 @@ impl Scripts {
         entry: Entry,
         f: impl FnOnce(mlua::Table) -> mlua::Result<()>,
     ) {
-        let (outer, outer_session, outer_acting) = {
+        let (outer, outer_session, outer_acting, outer_own) = {
             let mut r = self.registry.borrow_mut();
             (
                 std::mem::replace(&mut r.running, script.into()),
                 std::mem::replace(&mut r.session, session.cloned()),
                 r.acting.replace(Rc::clone(owner)),
+                std::mem::replace(&mut r.own, session.cloned()),
             )
         };
         let budgets = &self.setup.budgets;
@@ -1350,6 +1393,7 @@ impl Scripts {
         r.running = outer;
         r.session = outer_session;
         r.acting = outer_acting;
+        r.own = outer_own;
         drop(r);
         // Errors from handlers are told at most every `quiet`; one the
         // user caused (a command, a key) always is.
@@ -1466,6 +1510,7 @@ impl Scripts {
         r.run_asking.remove(&name);
         r.agents_asking.remove(&name);
         r.bypass_asking.remove(&name);
+        r.sessions_asking.remove(&name);
         let gone: Vec<String> = (r.sources.keys())
             .filter(|n| n.split('/').next() == Some(name.as_str()))
             .cloned()

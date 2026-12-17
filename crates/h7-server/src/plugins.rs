@@ -25,8 +25,8 @@ use h7_core::{Completion, Core, Session};
 use h7_discord::Presence;
 use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, ModelAccess, Origin,
-    PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, Setup, Size, Ui, UiPiece,
-    next_ui_id,
+    PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, Ui,
+    UiPiece, next_ui_id,
 };
 use h7_protocol::{Event, Level};
 
@@ -235,6 +235,17 @@ fn bypass_access(grants: &Grants) -> BypassAccess {
     BypassAccess {
         allowed: Arc::new(move |id: &PluginId| a.allowed(id, "bypass")),
         allow: Arc::new(move |id: &PluginId| b.allow(id, "bypass", "turn approvals off")),
+    }
+}
+
+/// How plugins drive threads other than the one their event or command is
+/// about: H7's default plugins may; others once the user said so
+/// (`sessions` under `[plugins.allowed]`).
+fn sessions_access(grants: &Grants) -> SessionsAccess {
+    let (a, b) = (grants.clone(), grants.clone());
+    SessionsAccess {
+        allowed: Arc::new(move |id: &PluginId| a.allowed(id, "sessions")),
+        allow: Arc::new(move |id: &PluginId| b.allow(id, "sessions", "drive other threads")),
     }
 }
 
@@ -1163,16 +1174,55 @@ impl Host {
         }
     }
 
-    /// Notes the pick-lists in `ui` so their answers find their runtime.
+    /// What a runtime's scripts showed, about `session_id`: what they
+    /// showed inside `h7.with` goes to that thread now, and the rest is
+    /// returned. Notes the pick-lists so their answers find their runtime.
     fn shown(&mut self, runtime: &RuntimeKey, session_id: Option<String>, ui: Vec<Ui>) -> Shown {
-        for piece in &ui {
+        let routes = (self.runtime(runtime))
+            .map(Scripts::take_routes)
+            .unwrap_or_default();
+        let mut elsewhere: Vec<(String, Vec<Ui>)> = Vec::new();
+        let mut here = Vec::new();
+        for piece in ui {
+            let to = routes
+                .get(&piece.ui_id)
+                .filter(|to| Some(*to) != session_id.as_ref());
+            let Some(to) = to else {
+                here.push(piece);
+                continue;
+            };
+            match elsewhere.iter_mut().find(|(id, _)| id == to) {
+                Some((_, pieces)) => pieces.push(piece),
+                None => elsewhere.push((to.clone(), vec![piece])),
+            }
+        }
+        for (to, ui) in elsewhere {
+            self.note_picks(runtime, Some(&to), &ui);
+            if let Some(hub) = self.hub.upgrade() {
+                hub.deliver(
+                    None,
+                    Shown {
+                        session_id: Some(to),
+                        ui,
+                    },
+                );
+            }
+        }
+        self.note_picks(runtime, session_id.as_ref(), &here);
+        Shown {
+            session_id,
+            ui: here,
+        }
+    }
+
+    fn note_picks(&mut self, runtime: &RuntimeKey, session_id: Option<&String>, ui: &[Ui]) {
+        for piece in ui {
             if matches!(piece.piece, UiPiece::Pick { .. }) {
                 let here = self.here.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let at = (runtime.clone(), session_id.clone(), here);
+                let at = (runtime.clone(), session_id.cloned(), here);
                 self.picks.insert(piece.ui_id.clone(), at);
             }
         }
-        Shown { session_id, ui }
     }
 
     /// What runtime `key` loads with.
@@ -1203,6 +1253,15 @@ impl Host {
                 let hub = hub.clone();
                 move || hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
             })),
+            session_by_id: Some(Arc::new({
+                let hub = hub.clone();
+                move |id: &str| hub.upgrade().and_then(|hub| hub.lookup(id))
+            })),
+            id_of: Some(Arc::new({
+                let hub = hub.clone();
+                move |session: &Session| hub.upgrade().and_then(|hub| hub.id_of(session))
+            })),
+            drive: Some(sessions_access(&grants)),
             chat_changed: Some(Arc::new({
                 let hub = hub.clone();
                 move |id: &str| {
