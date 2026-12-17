@@ -468,10 +468,22 @@ built-ins. See "Plugin registry" below.
 
 ### Plugins
 
-One Luau runtime per folder, on the server: `builtin.luau`, then
+One global Luau runtime on the server runs `builtin.luau`, then
 `<h7-home>/scripts` (the user's plugin folder, where the default plugins
-are seeded) and
-`<folder>/.h7/scripts`, reloaded when a file changes. A folder's
+are seeded), once for every thread: its plugins hear every thread's
+events (each event carries `session_id`, the thread's id). A trusted
+folder's own `<folder>/.h7/scripts` run in a small runtime of their own,
+which hears only the threads in that folder: it is made when one needs
+it and goes after 10 minutes with no thread there
+(`H7_FOLDER_IDLE_SECS` in tests). Its plugins may `h7.require` the home
+plugins as libraries: such a module registers no handlers, commands or
+keys there, and acts as the folder plugin that called it, so it brings
+no permissions. In that folder, its commands, keys and lasting pieces
+(theme, motion, working words) replace the global ones of the same name
+(`commands.list` shows them with `detail = ".h7/scripts/<file>"`); a
+window that moves to a thread in another folder gets that folder's
+lasting pieces as sessionless `ui`. Scripts reload when a file changes.
+A folder's
 `.h7/scripts` came with the folder (a cloned repo), so they load only once
 the user trusts the folder: the first `ui.load` for a folder that has
 scripts carries a `pick` ("Trust the scripts in ...?"), once per folder
@@ -482,11 +494,13 @@ lasts until the server restarts. Each of those
 folders holds loose scripts (`hello.luau`) and plugin folders
 (`motion/init.luau` plus any other files). A plugin folder's other
 `*.luau` files are its modules, loaded only when required
-(`h7.require("motion/easings")`). A plugin in a later folder replaces one
-of the same name in an earlier folder; in one folder a loose script
+(`h7.require("motion/easings")`). In one folder a loose script
 replaces a plugin folder of the same name; `plugins.disabled = ["saver"]` in `config.toml` turns any
 plugin off by name. With a `session_id`, `commands.list` and `command.run` use
-the session's folder (and its CLI's slash commands); otherwise `cwd`.
+the session's folder (and its CLI's slash commands); otherwise `cwd`. A
+plugin call with no thread (`h7.run`, `h7.complete`, `h7.agents.start`)
+takes a relative folder from the window's, and a callback remembers the
+folder of the call that started it.
 
 ```lua
 h7.command(name, description, function(args, ctx) end)
@@ -494,8 +508,9 @@ h7.on(kind, function(event, ctx) end)   -- protocol events, or "*"; also
                                -- opened, attached, detached, dormant,
                                -- woke, closed (once per change) and
                                -- agent_event (a subagent's own event,
-                               -- {agent_id, index, event}: only for a
-                               -- handler of that kind, never for "*")
+                               -- {agent_id, index, event}); "*" hears
+                               -- neither it nor text_delta and
+                               -- thinking_delta: only their own handlers
 h7.rename_chat(chat_id, name)  h7.pin_chat(chat_id, pinned)
 h7.theme(name, colors)         -- the palette; the last one set wins
 h7.key(key, description, function(ctx) end, {after_ms = n}?)

@@ -152,6 +152,11 @@ pub struct Setup {
     /// A trusted project folder: its `.h7/scripts` load after `dirs`, as
     /// plugins from that folder ([`Origin::Folder`]).
     pub folder: Option<PathBuf>,
+    /// Only `folder`'s plugins run here. `dirs`' plugins are libraries: one
+    /// loads only when a folder plugin requires it, what it registers
+    /// (handlers, commands, keys, a theme) is not kept, and it acts as the
+    /// plugin that required it, so it brings no permissions.
+    pub folder_only: bool,
     /// An embedded script loaded first, as `builtin.luau`; its commands are
     /// H7's own and go before the user's.
     pub builtin: Option<&'static str>,
@@ -520,9 +525,14 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             let plugin = plugin_of(&file).to_string();
             r.runs_declared.entry(plugin).or_default().extend(runs);
         }
+        // A library acts as the plugin that required it.
+        let acting = match r.library(&id) {
+            true => r.acting.clone(),
+            false => Some(id),
+        };
         (
             std::mem::replace(&mut r.loading, file.clone()),
-            r.acting.replace(id),
+            std::mem::replace(&mut r.acting, acting),
         )
     };
     let result = (lua.load(code).set_name(format!("@{file}")))
@@ -630,6 +640,11 @@ fn clean(error: &mlua::Error) -> String {
 }
 
 impl Registry {
+    /// Plugin `id` is only a library here (see [`Setup::folder_only`]).
+    fn library(&self, id: &PluginId) -> bool {
+        self.setup.folder_only && !matches!(id.origin, Origin::Folder(_))
+    }
+
     fn show(&mut self, piece: UiPiece) -> String {
         let ui_id = next_ui_id();
         let script = if self.running.is_empty() {
@@ -858,6 +873,15 @@ impl Scripts {
             }
         }
         order.retain(|name| !off.iter().any(|id| id.name == *name));
+        // Libraries load only when a plugin here requires them.
+        if self.setup.folder_only {
+            order.retain(|name| {
+                matches!(
+                    sources.get(name),
+                    Some(Source::Code(_, _, Origin::Folder(_)))
+                )
+            });
+        }
         {
             let mut r = self.registry.borrow_mut();
             r.sources = sources;
@@ -959,6 +983,72 @@ impl Scripts {
                 script: String::new(),
             })
             .collect()
+    }
+
+    /// The event kinds plugins here listen for: whether one listens for
+    /// `*` (every kind but [`OPT_IN_KINDS`]), and the kinds named.
+    pub fn wants(&self) -> (bool, BTreeSet<String>) {
+        let registry = self.registry.borrow();
+        let mut kinds: BTreeSet<String> = (registry.handlers.iter())
+            .map(|(kind, ..)| kind.clone())
+            .collect();
+        for (new, old) in LEGACY_KINDS {
+            if kinds.contains(new) || kinds.contains(old) {
+                kinds.extend([new.to_string(), old.to_string()]);
+            }
+        }
+        (kinds.remove("*"), kinds)
+    }
+
+    /// [`Scripts::lasting`] of `base` with what `over` sets laid over it:
+    /// its theme, motion and working words if it sets them, and its keys
+    /// in place of `base`'s same keys.
+    pub fn lasting_over(base: &Scripts, over: Option<&Scripts>) -> Vec<Ui> {
+        let Some(over) = over else {
+            return base.lasting();
+        };
+        let mut pieces = base.lasting();
+        let top = over.registry.borrow();
+        for ui in &mut pieces {
+            match &mut ui.piece {
+                UiPiece::Theme { .. } => {
+                    if let Some(theme) = &top.theme {
+                        ui.piece = theme.clone();
+                    }
+                }
+                UiPiece::Motion { .. } => {
+                    if let Some(motion) = &top.motion {
+                        ui.piece = motion.clone();
+                    }
+                }
+                UiPiece::Words { .. } => {
+                    if let Some(words) = &top.words {
+                        ui.piece = words.clone();
+                    }
+                }
+                UiPiece::Keys { bindings } => {
+                    let mine: Vec<KeyBinding> = top.keys.iter().map(|(b, ..)| b.clone()).collect();
+                    bindings.retain(|b| !mine.iter().any(|m| m.key == b.key));
+                    bindings.extend(mine);
+                }
+                _ => {}
+            }
+        }
+        pieces
+    }
+
+    /// A plugin here binds `key`.
+    pub fn binds(&self, key: &str) -> bool {
+        self.registry
+            .borrow()
+            .keys
+            .iter()
+            .any(|(b, ..)| b.key == key)
+    }
+
+    /// Screen or popup `view` is open here.
+    pub fn shows(&self, view: &str) -> bool {
+        self.registry.borrow().views.contains_key(view)
     }
 
     /// The files of the scripts loaded now, as [`Ui::script`] names them.
@@ -1421,9 +1511,10 @@ impl Scripts {
 const BUILTIN: &str = "builtin.luau";
 
 /// Event kinds a `*` handler does not hear: only a handler for the kind
-/// itself does. A subagent's own events (`agent_event`) come many to a
-/// turn, and most plugins want the main agent's.
-pub const OPT_IN_KINDS: [&str; 1] = ["agent_event"];
+/// itself does. Text as it streams and a subagent's own events
+/// (`agent_event`) come many to a turn, and most plugins want the main
+/// agent's finished blocks.
+pub const OPT_IN_KINDS: [&str; 3] = ["text_delta", "thinking_delta", "agent_event"];
 
 /// Event kinds that were renamed: the new name, then the old one. A
 /// handler for either hears both, for one release.

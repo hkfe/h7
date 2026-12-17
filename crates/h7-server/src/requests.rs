@@ -2,7 +2,7 @@
 //! through the connection.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
@@ -174,6 +174,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             }
         }
         ClientMessage::UiLoad { cwd, .. } => {
+            hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
             let pieces = hub
                 .plugins
                 .load(PathBuf::from(cwd))

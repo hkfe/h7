@@ -1,17 +1,23 @@
-//! The Luau runtime lives on its own thread (Lua state cannot move between
-//! threads). There is one runtime per folder: the built-ins, the user's
+//! The Luau runtimes live on their own thread (Lua state cannot move
+//! between threads). One global runtime runs the built-ins and the user's
 //! scripts and installed plugins in `<home>/scripts` (the defaults are
-//! seeded there, see [`crate::seed`]) and the folder's `.h7/scripts`.
+//! seeded there, see [`crate::seed`]), once for the whole server: it hears
+//! every thread's events. A trusted folder's own `.h7/scripts` run in a
+//! small runtime of their own, which hears only the threads in that
+//! folder; it is made when needed and goes after [`FOLDER_IDLE`] with no
+//! thread there.
 //!
 //! A folder's `.h7/scripts` came with the folder (a cloned repo), not from
 //! the user: they load only once the user trusts the folder. The first
 //! `ui.load` for a folder that has some asks, until the user answers; the
-//! answer is kept in `<home>/trusted.json`.
+//! answer is kept in `<home>/trusted.json`. In a folder that brings plugins, its
+//! commands and keys replace the global ones of the same name there.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,6 +37,60 @@ const BUILTIN: &str = include_str!("builtin.luau");
 
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
+
+/// How long a folder's runtime stays with no thread in the folder.
+const FOLDER_IDLE: Duration = Duration::from_secs(600);
+
+/// [`FOLDER_IDLE`], or `H7_FOLDER_IDLE_SECS` (for tests).
+fn folder_idle() -> Duration {
+    std::env::var("H7_FOLDER_IDLE_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(FOLDER_IDLE)
+}
+
+/// Which runtime: the global one, or a trusted folder's (by
+/// `h7_core::folder_key`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum RuntimeKey {
+    Global,
+    Folder(PathBuf),
+}
+
+/// The event kinds some runtime listens for, so the hub's threads do not
+/// pass on what nobody hears (text as it streams, mostly).
+#[derive(Default)]
+struct Wanted {
+    /// The plugins have loaded once: until then every kind is kept.
+    known: AtomicBool,
+    star: AtomicBool,
+    kinds: RwLock<HashSet<String>>,
+}
+
+impl Wanted {
+    fn wants(&self, kind: &str) -> bool {
+        if !self.known.load(Ordering::Relaxed) {
+            return true;
+        }
+        let named = || (self.kinds.read().unwrap_or_else(|e| e.into_inner())).contains(kind);
+        match h7_lua::OPT_IN_KINDS.contains(&kind) {
+            true => named(),
+            false => self.star.load(Ordering::Relaxed) || named(),
+        }
+    }
+}
+
+/// The folder a job is for (its window's or its thread's): the base of a
+/// plugin's relative `cwd` when it runs for no thread.
+type Here = Arc<Mutex<Option<PathBuf>>>;
+
+/// The folder plugin code runs for: its thread's, else the job's.
+fn base(session: Option<&Session>, here: &Here) -> Option<PathBuf> {
+    session
+        .map(|s| s.status().cwd)
+        .or_else(|| here.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
 
 /// How long a caller waits for the plugin thread: a plugin that hangs is
 /// stopped well before (see [`Budgets`]), so this only bounds the rest.
@@ -178,33 +238,22 @@ fn bypass_access(grants: &Grants) -> BypassAccess {
     }
 }
 
-/// How plugins in `cwd` ask a model: H7's default plugins may; others once
-/// the user said so (`[plugins.allowed]` in config.toml). A call runs the
-/// user's `claude` headless on its own thread, and its answer comes back
-/// to the plugin thread as a job.
-fn model_access(
-    grants: &Grants,
-    core: &Arc<Core>,
-    hub: &Weak<Hub>,
-    jobs: &Sender<Job>,
-    cwd: &Path,
-) -> ModelAccess {
+/// How plugins of runtime `runtime` ask a model: H7's default plugins
+/// may; others once the user said so (`[plugins.allowed]` in config.toml).
+/// A call runs the user's `claude` headless on its own thread, in the
+/// thread's folder (else the window's, else the H7 home), and its answer
+/// comes back to the plugin thread as a job.
+fn model_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> ModelAccess {
     let (a, b) = (grants.clone(), grants.clone());
     let allowed = move |id: &PluginId| a.allowed(id, "model");
     let allow = move |id: &PluginId| b.allow(id, "model", "use the model");
     let start = {
-        let (core, hub, jobs, cwd) = (
-            Arc::clone(core),
-            hub.clone(),
-            jobs.clone(),
-            cwd.to_path_buf(),
-        );
+        let (core, hub, at) = (Arc::clone(core), hub.clone(), at.clone());
         move |id: u64, completion: Completion, session: Option<&Session>| {
             let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
-            let folder = session
-                .map(|s| s.status().cwd)
-                .unwrap_or_else(|| cwd.clone());
-            let (program, jobs, cwd) = (core.claude_program(), jobs.clone(), cwd.clone());
+            let folder = base(session, &at.here).unwrap_or_else(|| core.h7_home().to_path_buf());
+            let (program, jobs, runtime) = (core.claude_program(), at.jobs.clone(), at.key.clone());
+            let here = at.now();
             thread::spawn(move || {
                 let timeout = h7_core::complete::TIMEOUT;
                 let result = h7_core::complete::complete(&program, &folder, &completion, timeout);
@@ -212,7 +261,8 @@ fn model_access(
                     log::write(format!("model call for a plugin: {e}"));
                 }
                 let _ = jobs.send(Job::Completed {
-                    cwd,
+                    runtime,
+                    here,
                     session_id,
                     id,
                     result,
@@ -227,11 +277,12 @@ fn model_access(
     }
 }
 
-/// How plugins in `cwd` run programs (`h7.run`): a program the user let
-/// the plugin run (`run:<cmd>` under `[plugins.allowed]`; H7's defaults
-/// may), found on `PATH`, on its own thread; the result comes back to the
-/// plugin thread as a job.
-fn run_access(grants: &Grants, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path) -> RunAccess {
+/// How plugins of a runtime run programs (`h7.run`): a program the user
+/// let the plugin run (`run:<cmd>` under `[plugins.allowed]`; H7's
+/// defaults may), found on `PATH`, on its own thread, in the folder asked
+/// for (a relative one from the thread's folder, else the window's); the
+/// result comes back to the plugin thread as a job.
+fn run_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> RunAccess {
     let (a, b) = (grants.clone(), grants.clone());
     let allowed = move |id: &PluginId, cmd: &str| a.allowed(id, &format!("run:{cmd}"));
     let allow = move |id: &PluginId, cmds: &[String]| {
@@ -240,25 +291,35 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path) 
         }
     };
     let start = {
-        let (hub, jobs, cwd) = (hub.clone(), jobs.clone(), cwd.to_path_buf());
+        let (hub, at) = (hub.clone(), at.clone());
         move |id: u64, mut run: Run, session: Option<&Session>| {
             let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
-            let base = session
-                .map(|s| s.status().cwd)
-                .unwrap_or_else(|| cwd.clone());
-            run.cwd = base.join(&run.cwd);
-            let (jobs, cwd) = (jobs.clone(), cwd.clone());
+            let folder = match base(session, &at.here) {
+                Some(base) => Ok(base.join(&run.cwd)),
+                None if run.cwd.is_absolute() => Ok(run.cwd.clone()),
+                None => Err("h7.run: no folder; pass cwd".to_string()),
+            };
+            let (jobs, runtime, here) = (at.jobs.clone(), at.key.clone(), at.now());
             thread::spawn(move || {
                 let path = std::env::var_os("PATH");
-                let result = match h7_core::run::find(&run.cmd, path) {
-                    Some(program) => h7_core::run::run(&program, &run),
-                    None => Err(format!("{} is not installed (not found on PATH)", run.cmd)),
+                let result = match folder {
+                    Err(why) => Err(why),
+                    Ok(folder) => {
+                        run.cwd = folder;
+                        match h7_core::run::find(&run.cmd, path) {
+                            Some(program) => h7_core::run::run(&program, &run),
+                            None => {
+                                Err(format!("{} is not installed (not found on PATH)", run.cmd))
+                            }
+                        }
+                    }
                 };
                 if let Err(e) = &result {
                     log::write(format!("a plugin ran {}: {e}", run.cmd));
                 }
                 let _ = jobs.send(Job::Ran {
-                    cwd,
+                    runtime,
+                    here,
                     session_id,
                     id,
                     result,
@@ -273,28 +334,32 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, jobs: &Sender<Job>, cwd: &Path) 
     }
 }
 
-/// How plugins in `cwd` start background sessions (`h7.agents.start`):
-/// once the user let the plugin (`agents` under `[plugins.allowed]`; H7's
-/// defaults may). The session opens in its folder, its first message goes
-/// out, and the hub lists it as a background session.
-fn agents_access(grants: &Grants, hub: &Weak<Hub>, cwd: &Path) -> AgentsAccess {
+/// How plugins of a runtime start background sessions
+/// (`h7.agents.start`): once the user let the plugin (`agents` under
+/// `[plugins.allowed]`; H7's defaults may). The session opens in its
+/// folder (a relative one from the thread's folder, else the window's),
+/// its first message goes out, and the hub lists it as a background
+/// session.
+fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
     let (a, b) = (grants.clone(), grants.clone());
     let allowed = move |id: &PluginId| a.allowed(id, "agents");
     let allow = move |id: &PluginId| b.allow(id, "agents", "start sessions");
     let start = {
-        let (hub, cwd) = (hub.clone(), cwd.to_path_buf());
+        let (hub, at) = (hub.clone(), at.clone());
         move |id: &PluginId, start: AgentStart, origin: Option<&Session>| {
             let plugin = id.name.as_str();
             let hub = hub.upgrade().ok_or("H7 is stopping")?;
-            let base = origin
-                .map(|s| s.status().cwd)
-                .unwrap_or_else(|| cwd.clone());
-            let folder = base.join(&start.cwd);
+            let base = base(origin, &at.here);
+            let folder = match base {
+                Some(base) => base.join(&start.cwd),
+                None if start.cwd.is_absolute() => start.cwd.clone(),
+                None => return Err("h7.agents.start: no folder; pass cwd".into()),
+            };
             if !folder.is_dir() {
                 return Err(format!("no folder {}", folder.display()));
             }
             let session = (hub.core)
-                .open(h7_core::Open::New(folder))
+                .open(h7_core::Open::New(folder.clone()))
                 .map_err(|e| e.to_string())?;
             if let Some(model) = &start.model {
                 session.set_model(model).map_err(|e| e.to_string())?;
@@ -317,7 +382,8 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, cwd: &Path) -> AgentsAccess {
             };
             // The chat that started it hears when it is done.
             let origin = crate::hub::Origin {
-                cwd: cwd.clone(),
+                runtime: at.key.clone(),
+                cwd: base_or(&folder, origin, &at.here),
                 session_id: origin.and_then(|s| hub.id_of(s)),
             };
             let id = hub.add_background(session.clone(), background, origin);
@@ -332,6 +398,27 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, cwd: &Path) -> AgentsAccess {
         allowed: Arc::new(allowed),
         allow: Arc::new(allow),
         start: Arc::new(start),
+    }
+}
+
+/// The folder a background session was started from: its thread's, else
+/// the window's, else its own.
+fn base_or(folder: &Path, session: Option<&Session>, here: &Here) -> PathBuf {
+    base(session, here).unwrap_or_else(|| folder.to_path_buf())
+}
+
+/// What a runtime's access builders need to send results back to it.
+#[derive(Clone)]
+struct At {
+    key: RuntimeKey,
+    jobs: Sender<Job>,
+    here: Here,
+}
+
+impl At {
+    /// The folder of the job that runs now, for its callback.
+    fn now(&self) -> Option<PathBuf> {
+        self.here.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
@@ -362,14 +449,18 @@ enum Job {
     },
     /// A model call a script made has its answer.
     Completed {
-        cwd: PathBuf,
+        runtime: RuntimeKey,
+        /// The folder of the job that made the call.
+        here: Option<PathBuf>,
         session_id: Option<String>,
         id: u64,
         result: Result<String, String>,
     },
     /// A program a script ran has ended.
     Ran {
-        cwd: PathBuf,
+        runtime: RuntimeKey,
+        /// The folder of the job that started it.
+        here: Option<PathBuf>,
         session_id: Option<String>,
         id: u64,
         result: Result<RunOutput, String>,
@@ -380,9 +471,11 @@ enum Job {
         /// A protocol event, or one only scripts see (`opened`).
         event: serde_json::Value,
     },
-    /// Something only scripts see, for a folder's scripts and maybe one of
-    /// its sessions (`background_ended`).
+    /// Something only scripts see, for one runtime and maybe one of its
+    /// sessions (`background_ended`).
     About {
+        runtime: RuntimeKey,
+        /// The folder it is about: the base of a relative `cwd`.
         cwd: PathBuf,
         session: Option<(String, Session)>,
         event: serde_json::Value,
@@ -419,30 +512,17 @@ pub struct Plugins {
     jobs: Sender<Job>,
     /// Each folder's last theme and keys, for a `load` that gets no answer.
     loaded: Mutex<HashMap<PathBuf, Vec<Ui>>>,
+    wanted: Arc<Wanted>,
 }
 
 impl Plugins {
     pub fn start(hub: Weak<Hub>, core: Arc<Core>, presence: Arc<Presence>) -> Plugins {
         let (jobs, queue) = mpsc::channel();
         let later = jobs.clone();
+        let wanted = Arc::new(Wanted::default());
+        let heard = Arc::clone(&wanted);
         thread::spawn(move || {
-            let disabled = disabled_plugins(&core).unwrap_or_default();
-            let mut host = Host {
-                hub,
-                core,
-                presence,
-                jobs: later,
-                runtimes: HashMap::new(),
-                picks: HashMap::new(),
-                trust_picks: HashMap::new(),
-                trust_asked: HashSet::new(),
-                disabled,
-                built: HashMap::new(),
-                budgets: budgets(),
-                faults: FaultBook::new(),
-                consent: Consent::new(),
-                defaults: DefaultCache::default(),
-            };
+            let mut host = Host::new(hub, core, presence, later, heard);
             let mut checked = Instant::now();
             loop {
                 match queue.recv_timeout(RELOAD_CHECK) {
@@ -456,12 +536,14 @@ impl Plugins {
                 if checked.elapsed() >= RELOAD_CHECK {
                     checked = Instant::now();
                     host.reload_changed();
+                    host.drop_idle();
                 }
             }
         });
         Plugins {
             jobs,
             loaded: Mutex::default(),
+            wanted,
         }
     }
 
@@ -493,9 +575,13 @@ impl Plugins {
     }
 
     /// Passes a session's event to the scripts; what they show goes to the
-    /// session's clients.
+    /// session's clients. One no runtime listens for is dropped here.
     pub fn event(&self, session_id: &str, session: Session, event: Event) {
         if let Ok(event) = serde_json::to_value(&event) {
+            let kind = event["kind"].as_str().unwrap_or_default();
+            if !self.wanted.wants(kind) {
+                return;
+            }
             let session_id = session_id.into();
             let _ = (self.jobs).send(Job::Event {
                 session_id,
@@ -531,23 +617,26 @@ impl Plugins {
         });
     }
 
-    /// Tells a folder's scripts something only they see, as about
+    /// Tells one runtime's scripts something only they see, as about
     /// `session` if there is one: `background_ended` (see
     /// [`Hub::background_ended`]).
     pub fn about(
         &self,
+        runtime: RuntimeKey,
         cwd: PathBuf,
         session: Option<(String, Session)>,
         event: serde_json::Value,
     ) {
         let _ = (self.jobs).send(Job::About {
+            runtime,
             cwd,
             session,
             event,
         });
     }
 
-    /// The folder's theme and keys.
+    /// The folder's theme and keys: the global ones, with what the
+    /// folder's own plugins set laid over them.
     pub fn load(&self, cwd: PathBuf) -> Vec<Ui> {
         let (reply, answer) = mpsc::channel();
         let _ = self.jobs.send(Job::Load {
@@ -595,37 +684,85 @@ impl Plugins {
     }
 }
 
+/// A trusted folder's runtime, and when a job last used it.
+struct FolderRuntime {
+    scripts: Scripts,
+    used: Instant,
+}
+
 struct Host {
     hub: Weak<Hub>,
     core: Arc<Core>,
     presence: Arc<Presence>,
     /// For answers that come back later (model calls).
     jobs: Sender<Job>,
-    runtimes: HashMap<PathBuf, Scripts>,
-    /// Open pick-lists: the folder whose runtime has it, and its session.
-    picks: HashMap<String, (PathBuf, Option<String>)>,
+    /// The built-in script and `<home>/scripts`, for every thread.
+    global: Scripts,
+    /// Trusted folders' own `.h7/scripts`, by `folder_key`.
+    folders: HashMap<PathBuf, FolderRuntime>,
+    /// Open pick-lists: the runtime that has it, its session, and the
+    /// folder of the job that showed it.
+    picks: HashMap<String, (RuntimeKey, Option<String>, Option<PathBuf>)>,
     /// Open "trust this folder?" questions, by `ui_id`.
     trust_picks: HashMap<String, PathBuf>,
     /// Folders whose question the user answered since the server started.
     trust_asked: HashSet<PathBuf>,
     /// `plugins.disabled` as config.toml last said it (kept while the file
-    /// does not parse).
+    /// does not parse); every runtime is built with it.
     disabled: Vec<String>,
-    /// What each folder's runtime was built with.
-    built: HashMap<PathBuf, Built>,
     budgets: Budgets,
     /// Each plugin's errors and overruns, across reloads and runtimes.
     faults: FaultBook,
     /// The user's answers about permissions, across reloads and runtimes.
     consent: Consent,
     defaults: DefaultCache,
+    /// The folder of the job that runs.
+    here: Here,
+    wanted: Arc<Wanted>,
+}
+
+/// `cwd` as runtimes are keyed.
+fn folder_of(cwd: &Path) -> PathBuf {
+    PathBuf::from(h7_core::folder_key(cwd))
 }
 
 impl Host {
+    fn new(
+        hub: Weak<Hub>,
+        core: Arc<Core>,
+        presence: Arc<Presence>,
+        jobs: Sender<Job>,
+        wanted: Arc<Wanted>,
+    ) -> Host {
+        let disabled = disabled_plugins(&core).unwrap_or_default();
+        let mut host = Host {
+            hub,
+            core,
+            presence,
+            jobs,
+            global: Scripts::load(Vec::new()),
+            folders: HashMap::new(),
+            picks: HashMap::new(),
+            trust_picks: HashMap::new(),
+            trust_asked: HashSet::new(),
+            disabled,
+            budgets: budgets(),
+            faults: FaultBook::new(),
+            consent: Consent::new(),
+            defaults: DefaultCache::default(),
+            here: Here::default(),
+            wanted,
+        };
+        host.global = Scripts::load_with(host.setup(&RuntimeKey::Global));
+        host.listen();
+        host
+    }
+
     fn run(&mut self, job: Job) {
         match job {
             Job::Commands { cwd, reply } => {
-                let _ = reply.send(self.scripts(&cwd).commands());
+                self.at(Some(&cwd));
+                let _ = reply.send(self.commands(&cwd));
             }
             Job::Run {
                 cwd,
@@ -635,91 +772,103 @@ impl Host {
                 reply,
             } => {
                 let (session_id, session) = session.unzip();
-                let scripts = self.scripts(&cwd);
-                let shown = scripts
-                    .run_command(&name, &args, session.as_ref())
-                    .then(|| scripts.take_output())
-                    .map(|ui| self.shown(&cwd, session_id, ui));
+                self.at(Some(&cwd));
+                let runtime = self.command_runtime(&cwd, &name);
+                let shown = self.runtime(&runtime).and_then(|scripts| {
+                    (scripts.run_command(&name, &args, session.as_ref()))
+                        .then(|| scripts.take_output())
+                });
+                let shown = shown.map(|ui| self.shown(&runtime, session_id, ui));
                 let _ = reply.send(shown);
             }
             Job::Ran {
-                cwd,
+                runtime,
+                here,
                 session_id,
                 id,
                 result,
             } => {
-                let Some(scripts) = self.runtimes.get_mut(&cwd) else {
+                self.at(here.as_deref());
+                let Some(scripts) = self.runtime(&runtime) else {
+                    log::write(format!(
+                        "plugins: a run ended for a runtime that is gone ({runtime:?})"
+                    ));
                     return;
                 };
                 scripts.ran(id, result);
                 let ui = scripts.take_output();
-                if !ui.is_empty() {
-                    let shown = self.shown(&cwd, session_id, ui);
-                    if let Some(hub) = self.hub.upgrade() {
-                        hub.deliver(None, shown);
-                    }
-                }
+                self.deliver(&runtime, session_id, ui);
             }
             Job::Completed {
-                cwd,
+                runtime,
+                here,
                 session_id,
                 id,
                 result,
             } => {
-                let Some(scripts) = self.runtimes.get_mut(&cwd) else {
+                self.at(here.as_deref());
+                let Some(scripts) = self.runtime(&runtime) else {
+                    log::write(format!(
+                        "plugins: a model call ended for a runtime that is gone ({runtime:?})"
+                    ));
                     return;
                 };
                 scripts.completed(id, result);
                 let ui = scripts.take_output();
-                if !ui.is_empty() {
-                    let shown = self.shown(&cwd, session_id, ui);
-                    if let Some(hub) = self.hub.upgrade() {
-                        hub.deliver(None, shown);
-                    }
-                }
+                self.deliver(&runtime, session_id, ui);
             }
             Job::Event {
                 session_id,
+                mut event,
                 session,
-                event,
             } => {
                 let cwd = session.status().cwd;
-                let scripts = self.scripts(&cwd);
-                scripts.dispatch(&event, Some(&session));
-                let ui = scripts.take_output();
-                if !ui.is_empty() {
-                    let shown = self.shown(&cwd, Some(session_id), ui);
-                    if let Some(hub) = self.hub.upgrade() {
-                        hub.deliver(None, shown);
-                    }
+                self.at(Some(&cwd));
+                // Every event says which thread it is about.
+                if let Some(fields) = event.as_object_mut() {
+                    (fields.entry("session_id")).or_insert_with(|| session_id.clone().into());
+                }
+                // A thread that ended makes no runtime for its folder.
+                let make = event["kind"] != "closed";
+                let mut runtimes = vec![RuntimeKey::Global];
+                runtimes.extend(self.folder_runtime(&cwd, make));
+                for runtime in runtimes {
+                    let Some(scripts) = self.runtime(&runtime) else {
+                        continue;
+                    };
+                    scripts.dispatch(&event, Some(&session));
+                    let ui = scripts.take_output();
+                    self.deliver(&runtime, Some(session_id.clone()), ui);
                 }
             }
             Job::About {
+                runtime,
                 cwd,
                 session,
                 event,
             } => {
                 let (session_id, session) = session.unzip();
-                let scripts = self.scripts(&cwd);
+                self.at(Some(&cwd));
+                let Some(scripts) = self.runtime(&runtime) else {
+                    return;
+                };
                 scripts.dispatch(&event, session.as_ref());
                 let ui = scripts.take_output();
-                if !ui.is_empty() {
-                    let shown = self.shown(&cwd, session_id, ui);
-                    if let Some(hub) = self.hub.upgrade() {
-                        hub.deliver(None, shown);
-                    }
-                }
+                self.deliver(&runtime, session_id, ui);
             }
             Job::Reply {
                 ui_id,
                 value,
                 reply,
             } if self.trust_picks.contains_key(&ui_id) => {
+                self.at(None);
                 let cwd = self.trust_picks.remove(&ui_id).unwrap_or_default();
                 // Answered: the folder's other copies of the question
                 // (asked again of an unanswered window) are void.
-                self.trust_picks.retain(|_, asked| *asked != cwd);
-                self.trust_asked.insert(cwd.clone());
+                let folder = folder_of(&cwd);
+                self.trust_picks
+                    .retain(|_, asked| folder_of(asked) != folder);
+                self.trust_asked.insert(folder);
                 let _ = reply.send(Some(self.trust_answer(&cwd, value == Some(0))));
             }
             Job::Reply {
@@ -727,18 +876,21 @@ impl Host {
                 value,
                 reply,
             } => {
-                let answered = self.picks.remove(&ui_id).and_then(|(cwd, session_id)| {
-                    let scripts = self.runtimes.get_mut(&cwd)?;
+                let pick = self.picks.remove(&ui_id);
+                self.at(pick.as_ref().and_then(|(_, _, here)| here.as_deref()));
+                let answered = pick.and_then(|(runtime, session_id, _)| {
+                    let scripts = self.runtime(&runtime)?;
                     let answered = scripts.reply(&ui_id, value);
-                    answered.then(|| (cwd, session_id, scripts.take_output()))
+                    answered.then(|| (runtime, session_id, scripts.take_output()))
                 });
                 let shown = answered
-                    .map(|(cwd, session_id, ui)| self.shown(&cwd, session_id, ui))
+                    .map(|(runtime, session_id, ui)| self.shown(&runtime, session_id, ui))
                     .or_else(|| self.late_answer(&ui_id, value));
                 let _ = reply.send(shown);
             }
             Job::Load { cwd, reply } => {
-                let mut pieces = self.scripts(&cwd).lasting();
+                self.at(Some(&cwd));
+                let mut pieces = self.lasting(&cwd);
                 pieces.extend(self.ask_trust(&cwd));
                 let _ = reply.send(pieces);
             }
@@ -751,17 +903,169 @@ impl Host {
                 reply,
             } => {
                 let (session_id, session) = session.unzip();
-                let scripts = self.scripts(&cwd);
-                let handled = match &view {
-                    Some(view) => scripts.view_key(view, &key, session.as_ref(), size),
-                    None => scripts.key(&key, session.as_ref(), size),
+                self.at(Some(&cwd));
+                let folder = self.folder_runtime(&cwd, true);
+                // The folder's own view or binding, else the global one.
+                let runtime = match (folder, &view) {
+                    (Some(folder), Some(view)) if self.has(&folder, |s| s.shows(view)) => folder,
+                    (Some(folder), None) if self.has(&folder, |s| s.binds(&key)) => folder,
+                    _ => RuntimeKey::Global,
                 };
-                let shown = handled
-                    .then(|| scripts.take_output())
-                    .map(|ui| self.shown(&cwd, session_id, ui));
+                let shown = self.runtime(&runtime).and_then(|scripts| {
+                    let handled = match &view {
+                        Some(view) => scripts.view_key(view, &key, session.as_ref(), size),
+                        None => scripts.key(&key, session.as_ref(), size),
+                    };
+                    handled.then(|| scripts.take_output())
+                });
+                let shown = shown.map(|ui| self.shown(&runtime, session_id, ui));
                 let _ = reply.send(shown);
             }
         }
+    }
+
+    /// Notes the folder of the job that runs, for plugin calls with no
+    /// thread (`None`: none, as for an answer that comes later).
+    fn at(&self, cwd: Option<&Path>) {
+        *self.here.lock().unwrap_or_else(|e| e.into_inner()) = cwd.map(Path::to_path_buf);
+    }
+
+    fn runtime(&mut self, key: &RuntimeKey) -> Option<&mut Scripts> {
+        match key {
+            RuntimeKey::Global => Some(&mut self.global),
+            RuntimeKey::Folder(folder) => Some(&mut self.folders.get_mut(folder)?.scripts),
+        }
+    }
+
+    fn has(&mut self, key: &RuntimeKey, test: impl Fn(&Scripts) -> bool) -> bool {
+        self.runtime(key).is_some_and(|scripts| test(scripts))
+    }
+
+    /// The runtime of `cwd`'s own scripts: the one there is, or (with
+    /// `make`) a new one if the user trusts the folder and it has scripts.
+    fn folder_runtime(&mut self, cwd: &Path, make: bool) -> Option<RuntimeKey> {
+        let folder = folder_of(cwd);
+        if let Some(runtime) = self.folders.get_mut(&folder) {
+            runtime.used = Instant::now();
+            return Some(RuntimeKey::Folder(folder));
+        }
+        if !make || folder_scripts(&self.core, cwd).is_none() || !self.core.folder_trusted(cwd) {
+            return None;
+        }
+        let key = RuntimeKey::Folder(folder.clone());
+        let scripts = Scripts::load_with(self.setup(&key));
+        self.folders.insert(
+            folder.clone(),
+            FolderRuntime {
+                scripts,
+                used: Instant::now(),
+            },
+        );
+        log::write(format!(
+            "plugins: a runtime for {} ({} folders)",
+            folder.display(),
+            self.folders.len()
+        ));
+        self.listen();
+        // What its scripts showed as they loaded goes to the folder's
+        // threads.
+        let ui = (self.runtime(&key))
+            .map(Scripts::take_output)
+            .unwrap_or_default();
+        self.to_folder(&folder, ui);
+        Some(key)
+    }
+
+    /// The commands for a window or thread in `cwd`: the built-ins, then
+    /// the folder's own plugins' (which replace the global ones of the
+    /// same name there), then the global ones.
+    fn commands(&mut self, cwd: &Path) -> Vec<ScriptCommand> {
+        let mut commands = self.global.commands();
+        let Some(folder) = self.folder_runtime(cwd, true) else {
+            return commands;
+        };
+        let own: Vec<ScriptCommand> = (self.runtime(&folder))
+            .map(|s| s.commands())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| ScriptCommand {
+                script: format!(".h7/scripts/{}", c.script),
+                ..c
+            })
+            .collect();
+        commands.retain(|c| c.builtin || !own.iter().any(|o| o.name == c.name));
+        let at = commands.iter().take_while(|c| c.builtin).count();
+        commands.splice(at..at, own);
+        commands
+    }
+
+    /// The runtime that runs command `name` in `cwd`: a built-in's, else
+    /// the folder's if it has it, else the global one.
+    fn command_runtime(&mut self, cwd: &Path, name: &str) -> RuntimeKey {
+        let builtin = (self.global.commands().iter()).any(|c| c.builtin && c.name == name);
+        let folder = self.folder_runtime(cwd, true);
+        match folder {
+            Some(folder)
+                if !builtin
+                    && self.has(&folder, |s| s.commands().iter().any(|c| c.name == name)) =>
+            {
+                folder
+            }
+            _ => RuntimeKey::Global,
+        }
+    }
+
+    /// The theme, motion, words and keys for a window in `cwd`.
+    fn lasting(&mut self, cwd: &Path) -> Vec<Ui> {
+        let folder = self.folder_runtime(cwd, true);
+        let over = match &folder {
+            Some(RuntimeKey::Folder(folder)) => self.folders.get(folder).map(|r| &r.scripts),
+            _ => None,
+        };
+        Scripts::lasting_over(&self.global, over)
+    }
+
+    /// Sends what a runtime's scripts showed, about `session_id` if any.
+    fn deliver(&mut self, runtime: &RuntimeKey, session_id: Option<String>, ui: Vec<Ui>) {
+        if ui.is_empty() {
+            return;
+        }
+        let shown = self.shown(runtime, session_id, ui);
+        if let Some(hub) = self.hub.upgrade() {
+            hub.deliver(None, shown);
+        }
+    }
+
+    /// Sends `ui` to every thread in `folder`.
+    fn to_folder(&self, folder: &Path, ui: Vec<Ui>) {
+        if ui.is_empty() {
+            return;
+        }
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        for session_id in hub.sessions_in_folder(folder) {
+            let shown = Shown {
+                session_id: Some(session_id),
+                ui: ui.clone(),
+            };
+            hub.deliver(None, shown);
+        }
+    }
+
+    /// Notes which event kinds some runtime listens for.
+    fn listen(&self) {
+        let mut star = false;
+        let mut kinds = HashSet::new();
+        let all = std::iter::once(&self.global).chain(self.folders.values().map(|r| &r.scripts));
+        for scripts in all {
+            let (any, named) = scripts.wants();
+            star |= any;
+            kinds.extend(named);
+        }
+        self.wanted.star.store(star, Ordering::Relaxed);
+        *self.wanted.kinds.write().unwrap_or_else(|e| e.into_inner()) = kinds;
+        self.wanted.known.store(true, Ordering::Relaxed);
     }
 
     /// A permission question answered after the scripts that asked it
@@ -787,7 +1091,7 @@ impl Host {
     /// question that went unanswered (its window closed, or replaced it)
     /// is asked again.
     fn ask_trust(&mut self, cwd: &Path) -> Option<Ui> {
-        if !needs_trust(&self.core, cwd) || self.trust_asked.contains(cwd) {
+        if !needs_trust(&self.core, cwd) || self.trust_asked.contains(&folder_of(cwd)) {
             return None;
         }
         let folder = cwd.join(".h7").join("scripts");
@@ -819,9 +1123,9 @@ impl Host {
         Some(ui)
     }
 
-    /// The user answered whether to trust `cwd`: trusted, its runtime
-    /// loads again with the folder's scripts, and every session there
-    /// gets what they show.
+    /// The user answered whether to trust `cwd`: trusted, the folder's
+    /// runtime loads its scripts, and every thread there gets what they
+    /// show. The global runtime is not touched.
     fn trust_answer(&mut self, cwd: &Path, trusted: bool) -> Shown {
         let notice = |text: String, level| Ui {
             ui_id: next_ui_id(),
@@ -845,20 +1149,12 @@ impl Host {
             };
         }
         log::write(format!("trusted {}", cwd.display()));
-        self.runtimes.remove(cwd);
-        let scripts = self.scripts(cwd);
-        let mut ui = scripts.take_output();
-        ui.extend(scripts.lasting());
-        if let Some(hub) = self.hub.upgrade() {
-            for session_id in hub.sessions_in(cwd) {
-                hub.deliver(
-                    None,
-                    Shown {
-                        session_id: Some(session_id),
-                        ui: ui.clone(),
-                    },
-                );
-            }
+        self.folders.remove(&folder_of(cwd));
+        let mut ui = Vec::new();
+        if self.folder_runtime(cwd, true).is_some() {
+            let lasting = self.lasting(cwd);
+            self.to_folder(&folder_of(cwd), lasting.clone());
+            ui.extend(lasting);
         }
         ui.push(notice(format!("loaded {}", folder.display()), Level::Info));
         Shown {
@@ -868,64 +1164,82 @@ impl Host {
     }
 
     /// Notes the pick-lists in `ui` so their answers find their runtime.
-    fn shown(&mut self, cwd: &Path, session_id: Option<String>, ui: Vec<Ui>) -> Shown {
+    fn shown(&mut self, runtime: &RuntimeKey, session_id: Option<String>, ui: Vec<Ui>) -> Shown {
         for piece in &ui {
             if matches!(piece.piece, UiPiece::Pick { .. }) {
-                let at = (cwd.to_path_buf(), session_id.clone());
+                let here = self.here.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let at = (runtime.clone(), session_id.clone(), here);
                 self.picks.insert(piece.ui_id.clone(), at);
             }
         }
         Shown { session_id, ui }
     }
 
-    fn scripts(&mut self, cwd: &Path) -> &mut Scripts {
+    /// What runtime `key` loads with.
+    fn setup(&self, key: &RuntimeKey) -> Setup {
         let core = &self.core;
         let hub = self.hub.clone();
         let grants = Grants::new(core, &self.defaults);
-        let model = model_access(&grants, core, &hub, &self.jobs, cwd);
-        let run = run_access(&grants, &hub, &self.jobs, cwd);
-        let agents = agents_access(&grants, &hub, cwd);
-        let presence = crate::presence::access(&grants, &self.presence);
-        let bypass = bypass_access(&grants);
-        let (budgets, faults) = (self.budgets, self.faults.clone());
-        let consent = self.consent.clone();
-        let (disabled, built) = (&self.disabled, &mut self.built);
-        self.runtimes.entry(cwd.to_path_buf()).or_insert_with(|| {
-            let now = built_for(core, cwd, disabled);
-            built.insert(cwd.to_path_buf(), now.clone());
-            let Built { disabled, folder } = now;
-            Scripts::load_with(Setup {
-                dirs: vec![core.h7_home().join("scripts")],
-                folder,
-                builtin: Some(BUILTIN),
-                disabled,
-                core: Some(Arc::clone(core)),
-                bundled: Vec::new(),
-                sessions: Some(Arc::new({
-                    let hub = hub.clone();
-                    move || hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
-                })),
-                chat_changed: Some(Arc::new(move |id: &str| {
+        let at = At {
+            key: key.clone(),
+            jobs: self.jobs.clone(),
+            here: Arc::clone(&self.here),
+        };
+        let disabled = self.disabled.clone();
+        let (folder, builtin) = match key {
+            RuntimeKey::Global => (None, Some(BUILTIN)),
+            RuntimeKey::Folder(folder) => (Some(folder.clone()), None),
+        };
+        Setup {
+            // A folder's plugins may use the home ones as libraries.
+            dirs: vec![core.h7_home().join("scripts")],
+            folder_only: folder.is_some(),
+            folder,
+            builtin,
+            disabled,
+            core: Some(Arc::clone(core)),
+            bundled: Vec::new(),
+            sessions: Some(Arc::new({
+                let hub = hub.clone();
+                move || hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
+            })),
+            chat_changed: Some(Arc::new({
+                let hub = hub.clone();
+                move |id: &str| {
                     if let Some(hub) = hub.upgrade() {
                         hub.chat_changed(id)
                     }
-                })),
-                model: Some(model),
-                presence: Some(presence),
-                run: Some(run),
-                agents: Some(agents),
-                bypass: Some(bypass),
-                about: Some(h7_lua::About {
-                    version: env!("CARGO_PKG_VERSION").into(),
-                    git_ref: crate::pkg::REGISTRY_REF.into(),
-                    home: core.h7_home().to_path_buf(),
-                }),
-                budgets,
-                faults: Some(faults),
-                consent: Some(consent),
-                log: Some(Arc::new(|line: String| log::write(line))),
-            })
-        })
+                }
+            })),
+            model: Some(model_access(&grants, core, &hub, &at)),
+            presence: Some(crate::presence::access(&grants, &self.presence)),
+            run: Some(run_access(&grants, &hub, &at)),
+            agents: Some(agents_access(&grants, &hub, &at)),
+            bypass: Some(bypass_access(&grants)),
+            about: Some(h7_lua::About {
+                version: env!("CARGO_PKG_VERSION").into(),
+                git_ref: crate::pkg::REGISTRY_REF.into(),
+                home: core.h7_home().to_path_buf(),
+            }),
+            budgets: self.budgets,
+            faults: Some(self.faults.clone()),
+            consent: Some(self.consent.clone()),
+            log: Some(Arc::new(|line: String| log::write(line))),
+        }
+    }
+
+    /// The threads runtime `key` shows to: every one for the global
+    /// runtime, its folder's for a folder's.
+    fn threads_of(hub: &Hub, key: &RuntimeKey) -> Vec<String> {
+        match key {
+            RuntimeKey::Global => hub.all_session_ids(),
+            RuntimeKey::Folder(folder) => hub.sessions_in_folder(folder),
+        }
+    }
+
+    fn keys(&self) -> Vec<RuntimeKey> {
+        let folders = self.folders.keys().cloned().map(RuntimeKey::Folder);
+        std::iter::once(RuntimeKey::Global).chain(folders).collect()
     }
 
     /// What plugins turned off after faults showed leaves every window.
@@ -933,84 +1247,131 @@ impl Host {
         let Some(hub) = self.hub.upgrade() else {
             return;
         };
-        for (cwd, scripts) in &mut self.runtimes {
+        for key in self.keys() {
+            let Some(scripts) = self.runtime(&key) else {
+                continue;
+            };
             if scripts.take_dropped().is_empty() {
                 continue;
             }
             let loaded = scripts.loaded();
-            for session_id in hub.sessions_in(cwd) {
+            for session_id in Host::threads_of(&hub, &key) {
                 hub.forget_scripts(&session_id, &loaded);
             }
         }
     }
 
-    /// Reloads changed runtimes and tells the sessions in their folders.
-    /// A runtime is built again when what it was built with changed:
-    /// `plugins.disabled` in config.toml, or a trusted folder's
-    /// `.h7/scripts` appearing or going.
+    /// Reloads changed runtimes and tells the threads each shows to, once
+    /// each. Every runtime is built again when `plugins.disabled` in
+    /// config.toml changed; a folder's goes when its `.h7/scripts` went or
+    /// it is no longer trusted (one is made again when needed).
     fn reload_changed(&mut self) {
         let Some(hub) = self.hub.upgrade() else {
             return;
         };
-        if let Some(disabled) = disabled_plugins(&self.core) {
-            self.disabled = disabled;
-        }
-        let stale: Vec<PathBuf> = (self.runtimes.keys())
-            .filter(|cwd| self.built.get(*cwd) != Some(&built_for(&self.core, cwd, &self.disabled)))
+        let rebuild = match disabled_plugins(&self.core) {
+            Some(disabled) if disabled != self.disabled => {
+                self.disabled = disabled;
+                true
+            }
+            _ => false,
+        };
+        let gone: Vec<PathBuf> = (self.folders.keys())
+            .filter(|folder| {
+                folder_scripts(&self.core, folder).is_none() || !self.core.folder_trusted(folder)
+            })
             .cloned()
             .collect();
-        for cwd in &stale {
-            self.runtimes.remove(cwd);
-            self.scripts(cwd);
+        for folder in gone {
+            self.folders.remove(&folder);
+            log::write(format!(
+                "plugins: the runtime for {} went",
+                folder.display()
+            ));
         }
-        for (cwd, scripts) in &mut self.runtimes {
-            if !stale.contains(cwd) && !scripts.reload_if_changed() {
+        let mut reloaded = false;
+        for key in self.keys() {
+            if rebuild {
+                let scripts = Scripts::load_with(self.setup(&key));
+                match &key {
+                    RuntimeKey::Global => self.global = scripts,
+                    RuntimeKey::Folder(folder) => {
+                        if let Some(runtime) = self.folders.get_mut(folder) {
+                            runtime.scripts = scripts;
+                        }
+                    }
+                }
+            }
+            let Some(scripts) = self.runtime(&key) else {
+                continue;
+            };
+            if !rebuild && !scripts.reload_if_changed() {
                 continue;
             }
+            reloaded = true;
             // An edited default plugin is no longer H7's own.
             self.defaults.clear();
-            log::write(format!("scripts reloaded for {}", cwd.display()));
+            log::write(format!("scripts reloaded ({key:?})"));
+            let Some(scripts) = self.runtime(&key) else {
+                continue;
+            };
             let loaded = scripts.loaded();
-            let mut ui = scripts.take_output();
-            ui.extend(scripts.lasting());
-            ui.push(Ui {
-                ui_id: next_ui_id(),
-                piece: UiPiece::Notice {
-                    text: "scripts reloaded".into(),
-                    level: Level::Info,
-                },
-                script: String::new(),
-            });
-            for session_id in hub.sessions_in(cwd) {
+            let ui = scripts.take_output();
+            for session_id in Host::threads_of(&hub, &key) {
                 // What a script that is gone showed leaves every window.
                 hub.forget_scripts(&session_id, &loaded);
+                let cwd = hub.session(&session_id).map(|s| s.status().cwd);
+                let mut ui = ui.clone();
+                ui.extend(cwd.map(|cwd| self.lasting(&cwd)).unwrap_or_default());
+                ui.push(Ui {
+                    ui_id: next_ui_id(),
+                    piece: UiPiece::Notice {
+                        text: "scripts reloaded".into(),
+                        level: Level::Info,
+                    },
+                    script: String::new(),
+                });
                 hub.deliver(
                     None,
                     Shown {
                         session_id: Some(session_id),
-                        ui: ui.clone(),
+                        ui,
                     },
                 );
             }
         }
+        if reloaded {
+            self.listen();
+        }
     }
-}
 
-/// What a folder's runtime is built with.
-#[derive(Debug, Clone, PartialEq)]
-struct Built {
-    /// `plugins.disabled`.
-    disabled: Vec<String>,
-    /// The folder whose own `.h7/scripts` load: a trusted one that has some.
-    folder: Option<PathBuf>,
-}
-
-/// What `cwd`'s runtime is built with now, given `plugins.disabled`.
-fn built_for(core: &Core, cwd: &Path, disabled: &[String]) -> Built {
-    Built {
-        disabled: disabled.to_vec(),
-        folder: (folder_scripts(core, cwd).is_some() && core.folder_trusted(cwd))
-            .then(|| cwd.to_path_buf()),
+    /// Lets folder runtimes go that nothing used for [`FOLDER_IDLE`] while
+    /// no thread was in their folder.
+    fn drop_idle(&mut self) {
+        let Some(hub) = self.hub.upgrade() else {
+            return;
+        };
+        let idle = folder_idle();
+        let gone: Vec<PathBuf> = (self.folders.iter())
+            .filter(|(folder, runtime)| {
+                runtime.used.elapsed() >= idle && hub.sessions_in_folder(folder).is_empty()
+            })
+            .map(|(folder, _)| folder.clone())
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        for folder in gone {
+            self.folders.remove(&folder);
+            let runtime = RuntimeKey::Folder(folder.clone());
+            self.picks.retain(|_, (key, ..)| *key != runtime);
+            log::write(format!(
+                "plugins: the runtime for {} went, unused ({} folders)",
+                folder.display(),
+                self.folders.len()
+            ));
+        }
+        self.listen();
     }
 }
 
