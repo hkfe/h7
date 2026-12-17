@@ -143,38 +143,215 @@ fn account_and_session_ids_go_but_ordinary_text_stays() {
     assert_eq!(scrub(&mut s, plain), plain);
 }
 
-// The local agent's instructions: the issue, the branch, the review
-// rounds, the fork fallback and a pull request that references the issue.
-#[test]
-fn the_agent_is_told_the_whole_way_to_a_pull_request() {
+/// Runs `code` (a Luau function body that returns a string) with the
+/// dispatch plugin's `prompt` and `sanitize` modules; what it returns.
+fn probe(code: &str) -> String {
     let (temp, _) = scripts();
     fs::write(
         temp.path().join("probe2.luau"),
-        r#"local prompt = h7.require("dispatch/prompt")
-           h7.command("agent", "x", function(args, ctx)
-             ctx.notify(prompt.agent({ repo = "hkfe/h7", number = 12, branch = "dispatch/12-x",
-               base = "preview-iteration02", rounds = 3 }))
-           end)"#,
+        format!(
+            "local prompt = h7.require(\"dispatch/prompt\")\n\
+             local sanitize = h7.require(\"dispatch/sanitize\")\n\
+             h7.command(\"probe\", \"x\", function(args, ctx)\n\
+               ctx.notify((function() {code} end)())\n\
+             end)"
+        ),
     )
     .unwrap();
     let mut scripts = Scripts::load(vec![temp.path().to_path_buf()]);
-    assert!(scripts.run_command("agent", "", None));
+    assert!(scripts.run_command("probe", "", None));
     let out = scripts.take_output();
-    let UiPiece::Notice { text, .. } = &out.last().unwrap().piece else {
-        panic!()
-    };
+    match &out.last().unwrap().piece {
+        UiPiece::Notice { text, .. } => text.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+// The local agent's instructions: the issue, the branch, tests before the
+// push, the branded pull request, CI watched and fixed at most twice, and
+// never a merge.
+#[test]
+fn the_agent_is_told_the_whole_way_to_a_pull_request_with_green_ci() {
+    let text = probe(
+        r#"return prompt.agent({ repo = "hkfe/h7", number = 12, branch = "dispatch/12",
+             base = "preview-iteration02", title = prompt.pr_title(12, "fix", "Crash on resume"),
+             rounds = 3, ci_rounds = 2, ci_minutes = 60 })"#,
+    );
     for part in [
         "gh issue view 12 --repo hkfe/h7",
-        "branch `dispatch/12-x`",
+        "branch `dispatch/12`",
+        "git switch -c dispatch/12 origin/preview-iteration02",
         "at most 3 review rounds",
+        "Before pushing, run the project's tests",
         "gh repo fork hkfe/h7",
-        "git push -u fork dispatch/12-x",
+        "git push -u fork dispatch/12",
         "--base preview-iteration02",
         "--label dispatch",
-        "Fixes #12",
-        "Opened by /dispatch from #12.",
+        "--title \"[Dispatch #12] Fix: Crash on resume\"",
+        "<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\nFixes #12",
+        "## Debug",
+        "<!-- h7-dispatch-run -->",
+        "gh pr checks <number> --repo hkfe/h7 --watch",
+        "for at most 60 minutes",
+        "gh run view <run-id> --repo hkfe/h7 --log-failed",
+        "At most 2 such rounds",
+        "CI is failing:",
+        "Never merge the pull request (no `gh pr merge`)",
+        "never force-push",
         "No Co-Authored-By",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
+}
+
+#[test]
+fn titles_say_dispatch_and_the_branch_is_the_issue_number() {
+    let text = probe(
+        r#"local title, summary, kind = prompt.parse("TITLE: \"Resume crashes\"\nKIND: Feature\nSUMMARY: It crashes.")
+           return table.concat({ prompt.issue_title(title), prompt.pr_title(12, kind, title),
+             prompt.pr_title(7, "chore", "[Dispatch] Fix: Bump \"deps\" $(x)"),
+             prompt.pr_title(8, "nonsense", "x"), select(3, prompt.parse("TITLE: x\nKIND: what")),
+             prompt.issue_title("[dispatch #3] Already"), prompt.branch(12), summary }, "|")"#,
+    );
+    assert_eq!(
+        text,
+        "[Dispatch] Resume crashes|[Dispatch #12] Feature: Resume crashes|\
+         [Dispatch #7] Chore: Bump deps (x)|[Dispatch #8] Fix: x|fix|\
+         [Dispatch] Already|dispatch/12|It crashes."
+    );
+}
+
+#[test]
+fn issue_bodies_open_with_the_marker_and_the_banner() {
+    let text = probe(r#"return prompt.body("it broke", "A summary.", "- H7: 0.2.0")"#);
+    assert!(
+        text.starts_with(
+            "<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\n## Report\n\nit broke"
+        ),
+        "{text}"
+    );
+    let text = probe(
+        r#"return prompt.branded("<!-- h7-dispatch v1 -->\n\nHand written") .. "|" .. prompt.branded("Plain")"#,
+    );
+    assert_eq!(
+        text,
+        "<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\nHand written|\
+         <!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\nPlain"
+    );
+}
+
+// The run in the Debug section: plain lines the bot repeats, the long
+// parts folded, and what came from the machine redacted by the caller.
+#[test]
+fn the_debug_section_has_the_run_with_the_long_parts_folded() {
+    let text = probe(
+        r#"local cmd = sanitize.scrub("cargo test --manifest-path C:\\Users\\alice\\h7\\Cargo.toml")
+           local run = prompt.run({ version = "0.2.0", ref = "preview-iteration02", os = "windows",
+             arch = "x86_64", head = "abc1234", branch = "dispatch/12", base = "preview-iteration02",
+             model = "opus", mode = "bypassPermissions", effort = "high", thread = "s4", chat = "c-1",
+             started = 1797500000, ended = 1797501263,
+             usage = { input_tokens = 1200, output_tokens = 30500, cache_read_input_tokens = 2500000 },
+             cost_usd = 1.234, tools = { Bash = 2, Read = 5 },
+             commands = { { text = cmd, failed = true }, { text = "git status", failed = false } },
+             tests = { { text = cmd, failed = true } }, errors = { "Bash: exit 101" } })
+           local body = "<!-- h7-dispatch v2 -->\n\n## Debug\n\n<!-- h7-dispatch-run -->\nold\n<!-- /h7-dispatch-run -->\n\n### Tests\n"
+           return prompt.with_run(body, run) .. "\n=====\n" .. prompt.with_run("Fixes #1\n", "RUN")"#,
+    );
+    for part in [
+        "## Debug\n\n<!-- h7-dispatch-run -->\n- H7: 0.2.0 (built from `preview-iteration02`), windows x86_64\n",
+        "- Folder: HEAD `abc1234` on `dispatch/12`, base `preview-iteration02`\n",
+        "- Agent: model opus, mode bypassPermissions, effort high\n",
+        "- Thread: s4, chat c-1\n",
+        "- Time: 2026-12-17 ",
+        " UTC (21m 3s)\n",
+        "- Tokens: 1.2k in, 30.5k out, 2.5M cache read, 0 cache written\n",
+        "- Cost: $1.23\n",
+        "- Tools: 7 calls (Read 5, Bash 2); 2 commands, 1 failed\n",
+        "- Tests: `cargo test --manifest-path ~\\h7\\Cargo.toml`: failed\n",
+        "- Errors: 1\n",
+        "<details><summary>Commands (2)</summary>",
+        "FAILED cargo test --manifest-path ~\\h7\\Cargo.toml\nok     git status",
+        "<details><summary>Failed commands (1)</summary>",
+        "<details><summary>Errors (1)</summary>",
+        "</details>\n<!-- /h7-dispatch-run -->\n\n### Tests\n",
+        "=====\nFixes #1\n\n## Debug\n\nRUN\n",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("old") && !text.contains("alice"), "{text}");
+}
+
+fn fake_claude() -> std::path::PathBuf {
+    let exe = std::env::current_exe().expect("test exe path");
+    let name = format!("fake-claude{}", std::env::consts::EXE_SUFFIX);
+    let dir = exe
+        .ancestors()
+        .find(|d| d.join(&name).is_file())
+        .expect("fake-claude is not built: run `cargo build -p fake-claude`");
+    dir.join(name)
+}
+
+/// The toasts in what the scripts showed.
+fn toasts(scripts: &mut Scripts) -> Vec<String> {
+    scripts
+        .take_output()
+        .into_iter()
+        .map(|ui| serde_json::to_value(&ui.piece).unwrap())
+        .filter(|piece| piece["kind"] == "action" && piece["name"] == "toast")
+        .map(|piece| piece["arg"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// Since #321 `dropped` means a chat went dormant (still listed, resumed on
+// use): it keeps its dispatch. Only `closed` lets it go.
+#[test]
+fn a_dormant_chat_keeps_its_dispatch_and_a_closed_one_lets_it_go() {
+    use std::sync::{Arc, Mutex};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("h7");
+    let plugin = home.join("scripts").join("dispatch");
+    fs::create_dir_all(&plugin).unwrap();
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/dispatch");
+    for entry in fs::read_dir(&registry).unwrap() {
+        let path = entry.unwrap().path();
+        fs::copy(&path, plugin.join(path.file_name().unwrap())).unwrap();
+    }
+    let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
+    fs::write(home.join("config.toml"), format!("claude = \"{fake}\"\n")).unwrap();
+    let chat = temp.path().join("chat");
+    fs::create_dir_all(&chat).unwrap();
+    let core = Arc::new(h7_core::Core::new(home.clone(), temp.path().join("claude")).unwrap());
+    let session = core.open(h7_core::Open::New(chat)).unwrap();
+    // The model never answers: the first dispatch stays "being filed".
+    let asked = Arc::new(Mutex::new(0));
+    let counter = Arc::clone(&asked);
+    let mut scripts = Scripts::load_with(h7_lua::Setup {
+        dirs: vec![home.join("scripts")],
+        core: Some(Arc::clone(&core)),
+        model: Some(h7_lua::ModelAccess {
+            allowed: Arc::new(|_: &str| true),
+            allow: Arc::new(|_: &str| {}),
+            start: Arc::new(move |_, _, _| *counter.lock().unwrap() += 1),
+        }),
+        ..h7_lua::Setup::default()
+    });
+    let _ = scripts.take_output();
+
+    assert!(scripts.run_command("dispatch", "first", Some(&session)));
+    assert_eq!(*asked.lock().unwrap(), 1);
+    assert_eq!(toasts(&mut scripts), Vec::<String>::new());
+
+    scripts.dispatch(&serde_json::json!({"kind": "dropped"}), Some(&session));
+    assert!(scripts.run_command("dispatch", "second", Some(&session)));
+    assert_eq!(
+        toasts(&mut scripts),
+        ["A dispatch from this chat is still being filed"]
+    );
+    assert_eq!(*asked.lock().unwrap(), 1);
+
+    scripts.dispatch(&serde_json::json!({"kind": "closed"}), Some(&session));
+    assert!(scripts.run_command("dispatch", "third", Some(&session)));
+    assert_eq!(toasts(&mut scripts), Vec::<String>::new());
+    assert_eq!(*asked.lock().unwrap(), 2);
 }

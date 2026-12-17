@@ -1,19 +1,26 @@
 --! permissions: model, run, agents, bypass
 --! run: gh, git
--- /dispatch <message>: report a problem with H7 and have it fixed.
+-- /dispatch <message>: report a problem with H7 (or ask for something) and
+-- have a local agent fix it, without anything to watch.
 --
 -- 1. Gathers debug details (H7's version and branch, the system, the
 --    chat's model and state, its recent events) and scrubs them, and the
 --    message, of home paths, user names, emails, tokens and ids.
--- 2. Asks a small model for a title and a summary (h7.complete).
--- 3. Shows the whole issue in a box: enter posts it, e edits it in the
---    input (send it back with /dispatch edit ...), esc cancels.
--- 4. Files it with your own `gh` on hkfe/h7, labelled `dispatch`.
--- 5. Starts a Claude session of yours in the background, in a fresh git
---    worktree on branch dispatch/<n>-<slug>, that reads the issue and the
---    code, fixes it, reviews its own diff (at most 3 rounds), pushes (to a
---    fork when you cannot push) and opens a pull request that references
---    the issue. ctrl+b shows its progress.
+-- 2. Asks a small model for a title, a kind and a summary (h7.complete).
+-- 3. Files `[Dispatch] <title>` on hkfe/h7 with your own `gh`, labelled
+--    `dispatch`, its body opening with the Automated Internal Dispatch
+--    banner.
+-- 4. Starts a Claude session of yours in the background, in a fresh git
+--    worktree on branch dispatch/<n>, that fixes it, runs the tests,
+--    opens `[Dispatch #<n>] Fix: <title>`, watches CI and fixes it (at
+--    most 2 rounds). It never merges.
+-- 5. Shows one toast, "Dispatched #<n>", and gets out of the way. When the
+--    agent is done, one more: the pull request's link, or what failed.
+--    H7 fills the pull request's Debug section with the agent's run.
+--
+-- `/dispatch status` lists this folder's recent dispatches.
+-- `/dispatch edit` + newline + title + blank line + body files that text
+-- as it is (scrubbed), without the model.
 --
 -- config.toml:
 --   [dispatch]
@@ -30,14 +37,14 @@ local sanitize = h7.require("dispatch/sanitize")
 local prompt = h7.require("dispatch/prompt")
 
 local REVIEW_ROUNDS = 3
-local WIDTH = 74
-local SHOWN = 16
+local CI_ROUNDS = 2
+local CI_MINUTES = 60
 local RECENT = 25
+-- The dispatches /dispatch status lists, and the commands a run keeps.
+local KEPT = 20
+local COMMANDS = 200
 
--- ---------------------------------------------------------------- recent events
-
--- The latest events of each session, by `session:key()`, as short lines.
-local recent: { [number]: { string } } = {}
+-- ---------------------------------------------------------------- small parts
 
 local function one_line(text: string?, n: number): string
   local line = string.gsub(text or "", "%s+", " ")
@@ -47,6 +54,54 @@ local function one_line(text: string?, n: number): string
   end
   return line
 end
+
+local function setting(key: string, default: string?): string?
+  local value = h7.config("dispatch." .. key)
+  if type(value) == "string" and value ~= "" then
+    return value
+  end
+  return default
+end
+
+local function ok(result): boolean
+  return result.error == nil and result.code == 0
+end
+
+-- One short line outside the transcript; a notice where H7 has no toasts.
+local function toast(ctx, text: string)
+  if not pcall(ctx.action, "toast", text) then
+    ctx.notify(text)
+  end
+end
+
+local function why(result): string
+  local text = result.error
+  if not text then
+    text = one_line(if (result.stderr or "") ~= "" then result.stderr else result.stdout, 160)
+    text = string.format("exit %s: %s", tostring(result.code), text)
+  end
+  return sanitize.scrub(text)
+end
+
+-- The H7 home in `text` as `<h7-home>`, then scrubbed: what goes public.
+local function redact(text: string): string
+  local home = h7.about().home
+  if home ~= "" then
+    for _, form in { home, (string.gsub(home, "\\", "/")), (string.gsub(home, "/", "\\")) } do
+      local i = string.find(string.lower(text), string.lower(form), 1, true)
+      while i do
+        text = string.sub(text, 1, i - 1) .. "<h7-home>" .. string.sub(text, i + #form)
+        i = string.find(string.lower(text), string.lower(form), i + 9, true)
+      end
+    end
+  end
+  return sanitize.scrub(text)
+end
+
+-- ---------------------------------------------------------------- recent events
+
+-- The latest events of each session, by `session:key()`, as short lines.
+local recent: { [number]: { string } } = {}
 
 local function describe(event): string?
   local kind = event.kind
@@ -72,25 +127,6 @@ local function describe(event): string?
   end
   return nil
 end
-
-h7.on("*", function(event, ctx)
-  if not ctx.session then
-    return
-  end
-  local line = describe(event)
-  if not line then
-    return
-  end
-  local key = ctx.session:key()
-  local list = recent[key] or {}
-  table.insert(list, line)
-  while #list > RECENT do
-    table.remove(list, 1)
-  end
-  recent[key] = list
-end)
-
--- ---------------------------------------------------------------- details
 
 local function details(ctx): string
   local about = h7.about()
@@ -125,170 +161,224 @@ local function details(ctx): string
   return table.concat(lines, "\n")
 end
 
--- ---------------------------------------------------------------- the preview
+-- ---------------------------------------------------------------- the agent's run
 
-local function wrap(text: string, width: number): { string }
-  local out = {}
-  for line in string.gmatch(text .. "\n", "([^\n]*)\n") do
-    if line == "" then
-      table.insert(out, "")
-    end
-    while #line > 0 do
-      if utf8.len(line) and (utf8.len(line) :: number) <= width then
-        table.insert(out, line)
-        break
-      end
-      local cut = width
-      local space = string.find(string.sub(line, 1, width), " [^ ]*$")
-      if space and space > width // 2 then
-        cut = space
-      end
-      table.insert(out, (string.gsub(string.sub(line, 1, cut), "%s+$", "")))
-      line = string.sub(line, cut + 1)
+-- In the agent's own folder (a worktree H7 made for issue <n>), this
+-- plugin also hears the agent's events: it keeps what the pull request's
+-- Debug section says about the run, by session key.
+local runs: { [number]: any } = {}
+
+local TESTS = {
+  "cargo test", "cargo nextest", "bun test", "npm test", "npm run test", "pnpm test", "yarn test",
+  "pytest", "-m unittest", "go test", "registry.py check",
+}
+
+local function is_test(command: string): boolean
+  for _, word in TESTS do
+    if string.find(command, word, 1, true) then
+      return true
     end
   end
-  return out
+  return false
 end
 
--- The issue being written in each chat: its repo, title, body and the
--- scroll offset, by session key. Each chat's box is its own view, so one
--- window's enter never posts another's issue.
-local drafts: { [string]: any } = {}
-
--- Files an issue and starts its agent (below).
-local post
-
-local function chat_key(ctx): string
-  return if ctx.session then ctx.session:key() else ""
+-- The issue a dispatch worktree is for, from the session's folder.
+local function dispatch_number(ctx): number?
+  if not ctx.session then
+    return nil
+  end
+  local cwd = ctx.session:status().cwd or ""
+  return tonumber(string.match(cwd, "[/\\]dispatch[/\\]worktrees[/\\](%d+)[/\\]?$"))
 end
 
--- The box's view key: one per chat.
-local function view(key: string): string
-  return if key == "" then "dispatch" else "dispatch:" .. key
-end
-
-local function show(ctx, key: string)
-  local draft = drafts[key]
-  local name = view(key)
-  local lines = {
-    { { text = "Title  ", fg = "t3" }, { text = draft.title, fg = "t0b", bold = true } },
-    { { text = "Repo   ", fg = "t3" }, { text = draft.repo, fg = "t1" }, { text = "  · label dispatch", fg = "t3" } },
-    "",
+-- Fills the run into the pull request of `run.number` once the turn ends.
+local function finish(run, event, ctx)
+  local about = h7.about()
+  local status = ctx.session:status()
+  local info = {
+    version = about.version,
+    ref = about.ref,
+    os = about.os,
+    arch = about.arch,
+    branch = prompt.branch(run.number),
+    model = status.model,
+    mode = status.mode,
+    effort = status.effort,
+    ended = os.time(),
+    usage = event.usage,
+    cost_usd = event.cost_usd,
+    tools = run.tools,
+    commands = run.commands,
+    tests = run.tests,
+    errors = run.errors,
   }
-  local body = wrap(draft.body, WIDTH)
-  draft.top = math.max(0, math.min(draft.top or 0, #body - SHOWN))
-  for i = draft.top + 1, math.min(#body, draft.top + SHOWN) do
-    table.insert(lines, { { text = body[i], fg = "t1" } })
-  end
-  local more = if #body > SHOWN
-    then string.format("  lines %d-%d of %d  ↑↓", draft.top + 1, math.min(#body, draft.top + SHOWN), #body)
-    else ""
-  ctx.popup(name, {
-    title = "Dispatch an issue",
-    right = draft.repo,
-    footer = "enter post it · e edit · esc cancel" .. more,
-    lines = lines,
-    width = WIDTH + 4,
-  }, function(k, ctx)
-    -- this box's own issue; gone (or replaced by a newer one) means stale
-    if drafts[key] ~= draft then
-      ctx.close(name)
-    elseif k == "enter" then
-      ctx.close(name)
-      drafts[key] = nil
-      post(draft, ctx)
-    elseif k == "e" then
-      -- the edit comes back as a new draft
-      ctx.close(name)
-      drafts[key] = nil
-      ctx.action("compose", "/dispatch edit\n" .. draft.title .. "\n\n" .. draft.body)
-    elseif k == "esc" or k == "q" or k == "close" then
-      -- on "close" too, so every other window showing the box drops it
-      ctx.close(name)
-      drafts[key] = nil
-      ctx.notify("dispatch: cancelled; nothing was posted")
-    elseif k == "down" then
-      draft.top += 1
-      show(ctx, key)
-    elseif k == "up" then
-      draft.top -= 1
-      show(ctx, key)
-    elseif k == "pagedown" then
-      draft.top += SHOWN
-      show(ctx, key)
-    elseif k == "pageup" then
-      draft.top -= SHOWN
-      show(ctx, key)
+  for _, s in h7.sessions() do
+    if s.background and s.cwd == status.cwd then
+      info.thread = s.session_id
+      info.chat = s.chat_id
+      info.started = math.floor((s.background.started_at or 0) / 1000)
     end
+  end
+  if not info.started and event.duration_ms then
+    info.started = info.ended - math.floor(event.duration_ms / 1000)
+  end
+  local repo = setting("repo", "hkfe/h7") :: string
+  h7.run({ cmd = "git", args = { "rev-parse", "--short", "HEAD" } }, function(head, ctx)
+    info.head = if ok(head) then (string.gsub(head.stdout, "%s+$", "")) else "?"
+    local list = { "pr", "list", "--repo", repo, "--head", info.branch, "--state", "all",
+      "--json", "number,baseRefName", "--jq", ".[0] | \"\\(.number) \\(.baseRefName)\"" }
+    h7.run({ cmd = "gh", args = list }, function(found, ctx)
+      local number, base = string.match(if ok(found) then found.stdout else "", "^(%d+) (%S+)")
+      if not number then
+        return
+      end
+      info.base = base
+      local view = { "pr", "view", number, "--repo", repo, "--json", "body", "--jq", ".body" }
+      h7.run({ cmd = "gh", args = view }, function(viewed, ctx)
+        if not ok(viewed) then
+          return
+        end
+        local body = prompt.with_run(viewed.stdout, prompt.run(info))
+        local edit = { "pr", "edit", number, "--repo", repo, "--body-file", "-" }
+        h7.run({ cmd = "gh", args = edit, input = body }, function() end)
+      end)
+    end)
   end)
 end
 
--- A chat that is gone (closed, or dropped as idle) takes its draft, its
--- box and its recent events with it. One whose `claude` only ended keeps
--- them: that may be the very problem being reported.
-local function gone(_, ctx)
+local function track(event, ctx)
+  local n = dispatch_number(ctx)
+  if not n then
+    return
+  end
+  local key = ctx.session:key()
+  local run = runs[key]
+  if not run then
+    run = { number = n, tools = {}, commands = {}, tests = {}, errors = {}, pending = {} }
+    runs[key] = run
+  end
+  local kind = event.kind
+  if kind == "tool_call" then
+    local name = tostring(event.name)
+    run.tools[name] = (run.tools[name] or 0) + 1
+    local input = event.input or {}
+    if name == "Bash" and type(input.command) == "string" and #run.commands < COMMANDS then
+      local entry = { text = one_line(redact(input.command), 200), failed = false }
+      table.insert(run.commands, entry)
+      if is_test(entry.text) then
+        table.insert(run.tests, entry)
+      end
+      run.pending[event.id] = entry
+    else
+      run.pending[event.id] = { tool = name }
+    end
+  elseif kind == "tool_result" then
+    local entry = run.pending[event.id]
+    run.pending[event.id] = nil
+    if event.is_error then
+      if entry and entry.text then
+        entry.failed = true
+      end
+      local output = if type(event.output) == "string" then event.output else ""
+      local what = if entry and entry.tool then entry.tool else "Bash"
+      if #run.errors < COMMANDS then
+        table.insert(run.errors, what .. ": " .. one_line(redact(output), 200))
+      end
+    end
+  elseif kind == "notice" and event.level ~= "info" then
+    table.insert(run.errors, "notice: " .. one_line(redact(event.text or ""), 200))
+  elseif kind == "ended" then
+    table.insert(run.errors, "ended: " .. one_line(redact(event.reason or ""), 200))
+  elseif kind == "turn_ended" and not run.finished then
+    run.finished = true
+    finish(run, event, ctx)
+  end
+end
+
+h7.on("*", function(event, ctx)
   if not ctx.session then
     return
   end
-  recent[ctx.session:key()] = nil
-  local key = chat_key(ctx)
-  if drafts[key] then
-    drafts[key] = nil
-    ctx.close(view(key))
+  track(event, ctx)
+  local line = describe(event)
+  if not line then
+    return
   end
-end
-h7.on("closed", gone)
-h7.on("dropped", gone)
-
--- ---------------------------------------------------------------- filing and fixing
-
-local function setting(key: string, default: string?): string?
-  local value = h7.config("dispatch." .. key)
-  if type(value) == "string" and value ~= "" then
-    return value
+  local key = ctx.session:key()
+  local list = recent[key] or {}
+  table.insert(list, line)
+  while #list > RECENT do
+    table.remove(list, 1)
   end
-  return default
-end
+  recent[key] = list
+end)
 
-local function failed(ctx, step: string, result)
-  local why = result.error
-  if not why then
-    why = one_line(if result.stderr ~= "" then result.stderr else result.stdout, 300)
-    why = string.format("exit %s: %s", tostring(result.code), why)
-  end
-  ctx.notify("dispatch: " .. step .. " failed: " .. sanitize.scrub(why), "error")
+-- ---------------------------------------------------------------- dispatches
+
+-- This folder's dispatches, oldest first: {number, title, url, chat,
+-- session_id, state = filing | running | done | failed, pr, error}.
+local dispatches = {}
+-- Chats with a dispatch being filed: one at a time each.
+local filing: { [string]: boolean } = {}
+
+local function chat_key(ctx): string
+  return if ctx.session then tostring(ctx.session:key()) else ""
 end
 
-local function ok(result): boolean
-  return result.error == nil and result.code == 0
+local function remember(record)
+  table.insert(dispatches, record)
+  while #dispatches > KEPT do
+    table.remove(dispatches, 1)
+  end
+end
+
+local function fail(record, ctx, step: string, text: string)
+  record.state = "failed"
+  record.error = step .. ": " .. text
+  filing[record.chat] = nil
+  local which = if record.number then "Dispatch #" .. record.number else "Dispatch"
+  toast(ctx, which .. " failed: " .. record.error)
 end
 
 -- Starts the agent in a fresh worktree of `clone` for issue `n`.
-local function start_agent(issue, n: number, clone: string, ctx)
+local function start_agent(record, issue, clone: string, ctx)
+  local n = record.number
   local base = issue.base
-  local branch = "dispatch/" .. n .. "-" .. prompt.slug(issue.title)
+  local branch = prompt.branch(n)
   local worktrees = h7.fs.join(h7.fs.join(h7.about().home, "dispatch"), "worktrees")
-  local path = h7.fs.join(worktrees, n .. "-" .. prompt.slug(issue.title))
+  local path = h7.fs.join(worktrees, tostring(n))
   h7.run({ cmd = "git", args = { "fetch", "origin", base }, cwd = clone, timeout = 300 }, function(fetched, ctx)
     if not ok(fetched) then
-      return failed(ctx, "git fetch", fetched)
+      return fail(record, ctx, "git fetch", why(fetched))
     end
     local add = { "worktree", "add", "-b", branch, path, "origin/" .. base }
     h7.run({ cmd = "git", args = add, cwd = clone, timeout = 300 }, function(added, ctx)
       if not ok(added) then
-        return failed(ctx, "git worktree add", added)
+        return fail(record, ctx, "git worktree add", why(added))
       end
       h7.agents.start({
         cwd = path,
-        prompt = prompt.agent({ repo = issue.repo, number = n, branch = branch, base = base, rounds = REVIEW_ROUNDS }),
+        prompt = prompt.agent({
+          repo = issue.repo,
+          number = n,
+          branch = branch,
+          base = base,
+          title = prompt.pr_title(n, issue.kind, issue.title),
+          rounds = REVIEW_ROUNDS,
+          ci_rounds = CI_ROUNDS,
+          ci_minutes = CI_MINUTES,
+        }),
         name = "dispatch #" .. n .. " " .. one_line(issue.title, 40),
         model = setting("agent_model"),
         mode = setting("agent_mode", "bypassPermissions"),
       }, function(started, ctx)
         if started.error then
-          return ctx.notify("dispatch: could not start the agent: " .. started.error, "error")
+          return fail(record, ctx, "the agent", sanitize.scrub(started.error))
         end
-        ctx.notify("dispatch: an agent is fixing #" .. n .. " on " .. branch .. " (ctrl+b shows it)")
+        record.session_id = started.session_id
+        record.state = "running"
+        filing[record.chat] = nil
+        toast(ctx, "Dispatched #" .. n)
       end)
     end)
   end)
@@ -296,7 +386,7 @@ end
 
 -- The clone to make worktrees in: dispatch.clone, this folder if it is a
 -- clone of the repo, else one under the H7 home (cloned the first time).
-local function with_clone(issue, ctx, next)
+local function with_clone(record, issue, ctx, next)
   local configured = setting("clone")
   if configured then
     return next(configured, ctx)
@@ -306,7 +396,7 @@ local function with_clone(issue, ctx, next)
     if ok(remote) and string.find(url, string.lower(issue.repo), 1, true) then
       return h7.run({ cmd = "git", args = { "rev-parse", "--show-toplevel" } }, function(top, ctx)
         if not ok(top) then
-          return failed(ctx, "git rev-parse", top)
+          return fail(record, ctx, "git rev-parse", why(top))
         end
         next((string.gsub(top.stdout, "%s+$", "")), ctx)
       end)
@@ -316,11 +406,10 @@ local function with_clone(issue, ctx, next)
     if h7.fs.read(h7.fs.join(dir, ".git")) or h7.fs.read(h7.fs.join(h7.fs.join(dir, ".git"), "HEAD")) then
       return next(dir, ctx)
     end
-    ctx.notify("dispatch: cloning " .. issue.repo .. " for the agent, once")
     local clone = { "repo", "clone", issue.repo, dir, "--", "--filter=blob:none" }
     h7.run({ cmd = "gh", args = clone, timeout = 600 }, function(cloned, ctx)
       if not ok(cloned) then
-        return failed(ctx, "gh repo clone", cloned)
+        return fail(record, ctx, "gh repo clone", why(cloned))
       end
       next(dir, ctx)
     end)
@@ -344,9 +433,11 @@ local function with_base(issue, ctx, next)
   end)
 end
 
-post = function(issue, ctx)
-  ctx.notify("dispatch: filing the issue on " .. issue.repo .. "…")
-  local args = { "issue", "create", "--repo", issue.repo, "--title", issue.title, "--body-file", "-" }
+-- Files the issue, then starts its agent. `issue` is {repo, title (bare),
+-- kind, body}.
+local function post(record, issue, ctx)
+  local args = { "issue", "create", "--repo", issue.repo, "--title", prompt.issue_title(issue.title),
+    "--body-file", "-" }
   local function created(result, ctx, labelled: boolean)
     if not ok(result) then
       local text = (result.stderr or "") .. (result.error or "")
@@ -356,7 +447,7 @@ post = function(issue, ctx)
           created(again, ctx, false)
         end)
       end
-      return failed(ctx, "gh issue create", result)
+      return fail(record, ctx, "gh issue create", why(result))
     end
     local url = nil
     for line in string.gmatch(result.stdout, "[^\n]+") do
@@ -366,13 +457,14 @@ post = function(issue, ctx)
     end
     local n = url and tonumber(string.match(url, "/issues/(%d+)"))
     if not n then
-      return failed(ctx, "gh issue create", { code = result.code, stderr = "no issue URL in its output", stdout = "" })
+      return fail(record, ctx, "gh issue create", "no issue URL in its output")
     end
-    ctx.notify("dispatch: filed " .. url)
+    record.number = n
+    record.url = url
     with_base(issue, ctx, function(base, ctx)
       issue.base = base
-      with_clone(issue, ctx, function(clone, ctx)
-        start_agent(issue, n, clone, ctx)
+      with_clone(record, issue, ctx, function(clone, ctx)
+        start_agent(record, issue, clone, ctx)
       end)
     end)
   end
@@ -384,7 +476,94 @@ post = function(issue, ctx)
   end)
 end
 
+-- A new dispatch for this chat, unless one is being filed.
+local function begin(ctx, title: string)
+  local key = chat_key(ctx)
+  if filing[key] then
+    toast(ctx, "A dispatch from this chat is still being filed")
+    return nil
+  end
+  filing[key] = true
+  local record = { chat = key, title = title, state = "filing", at = os.time() }
+  remember(record)
+  return record
+end
+
+-- The agent of a dispatch from this folder is done: one toast, with its
+-- pull request or what went wrong.
+h7.on("background_ended", function(event, ctx)
+  if event.by ~= "dispatch" then
+    return
+  end
+  local record = nil
+  for _, r in dispatches do
+    if r.session_id == event.session_id then
+      record = r
+    end
+  end
+  if not record or record.state ~= "running" then
+    return
+  end
+  record.state = "checking"
+  local repo = setting("repo", "hkfe/h7") :: string
+  local list = { "pr", "list", "--repo", repo, "--head", prompt.branch(record.number), "--state", "all",
+    "--json", "url", "--jq", ".[0].url // \"\"" }
+  h7.run({ cmd = "gh", args = list }, function(found, ctx)
+    local url = if ok(found) then string.match(found.stdout, "https://%S+") else nil
+    if url then
+      record.state = "done"
+      record.pr = url
+      return toast(ctx, "Dispatch #" .. record.number .. " done: " .. url)
+    end
+    local reason = if event.reason == "ended" then one_line(event.text, 120) else "no pull request was opened"
+    record.state = "failed"
+    record.error = sanitize.scrub(reason)
+    toast(ctx, "Dispatch #" .. record.number .. " failed: " .. record.error)
+  end)
+end)
+
+-- A closed chat takes its recent events and its filing guard with it. A
+-- `dropped` one only went dormant: it is still listed and resumes on use,
+-- so it keeps them (its dispatch's toast still comes to it).
+h7.on("closed", function(_, ctx)
+  if not ctx.session then
+    return
+  end
+  recent[ctx.session:key()] = nil
+  filing[chat_key(ctx)] = nil
+end)
+
 -- ---------------------------------------------------------------- the command
+
+local function status(ctx)
+  if #dispatches == 0 then
+    return ctx.notify("No dispatches from this folder since H7 started.")
+  end
+  local live = {}
+  for _, s in h7.sessions() do
+    live[s.session_id] = s
+  end
+  local lines = { "Recent dispatches:" }
+  for i = #dispatches, 1, -1 do
+    local r = dispatches[i]
+    local what = r.state
+    if r.state == "running" then
+      local s = live[r.session_id or ""]
+      local b = s and s.background
+      if b then
+        what = string.format("running, %d tools%s", b.tools or 0,
+          if b.action then ", " .. one_line(b.action, 50) else "")
+      end
+    elseif r.state == "done" then
+      what = "done: " .. tostring(r.pr)
+    elseif r.state == "failed" then
+      what = "failed: " .. tostring(r.error)
+    end
+    local number = if r.number then "#" .. r.number else "#?"
+    table.insert(lines, string.format("  %s %s: %s", number, one_line(r.title, 50), what))
+  end
+  ctx.notify(table.concat(lines, "\n"))
+end
 
 local function edit(text: string, ctx)
   local title, body = string.match(text, "^%s*([^\n]+)\n(.*)$")
@@ -393,47 +572,50 @@ local function edit(text: string, ctx)
   if not title or title == "" or not body or body == "" then
     return ctx.notify("dispatch edit: the first line is the title, then the body", "warn")
   end
-  local key = chat_key(ctx)
-  drafts[key] = {
+  -- What the user wrote goes out as they wrote it, scrubbed once more.
+  local clean = sanitize.scrub(title)
+  local record = begin(ctx, clean)
+  if not record then
+    return
+  end
+  post(record, {
     repo = setting("repo", "hkfe/h7") :: string,
-    -- What the user wrote goes out as they wrote it, scrubbed once more.
-    title = sanitize.scrub(title),
-    body = sanitize.scrub(body),
-    top = 0,
-  }
-  show(ctx, key)
+    title = clean,
+    kind = "fix",
+    body = prompt.branded(sanitize.scrub(body)),
+  }, ctx)
 end
 
 h7.command("dispatch", "Report a problem: files an issue and has an agent fix it", function(args, ctx)
   local message = string.gsub(args or "", "^%s+", "")
   message = string.gsub(message, "%s+$", "")
   if message == "" then
-    return ctx.notify("usage: /dispatch <what went wrong>", "warn")
+    return ctx.notify("usage: /dispatch <what went wrong> · /dispatch status", "warn")
+  end
+  if message == "status" then
+    return status(ctx)
   end
   local rest = string.match(message, "^edit%s*\n(.*)$")
   if rest then
     return edit(rest, ctx)
   end
-  local repo = setting("repo", "hkfe/h7") :: string
   local clean = sanitize.scrub(message)
+  local record = begin(ctx, one_line(clean, 70))
+  if not record then
+    return
+  end
+  local repo = setting("repo", "hkfe/h7") :: string
   local info = sanitize.scrub(details(ctx))
-  ctx.notify("dispatch: writing the issue…")
   local model = setting("model", "haiku")
-  local key = chat_key(ctx)
   h7.complete({ model = model, prompt = prompt.summary(clean, info), max_tokens = 300 }, function(answer, ctx)
-    local title, summary = prompt.parse(answer.text)
+    local title, summary, kind = prompt.parse(answer.text)
     title = sanitize.scrub(title or one_line(clean, 70))
     if summary then
       summary = sanitize.scrub(summary)
     else
       summary = "(no summary: " .. sanitize.scrub(answer.error or "the model gave none") .. ")"
     end
-    drafts[key] = {
-      repo = repo,
-      title = title,
-      body = prompt.body(clean, summary, info),
-      top = 0,
-    }
-    show(ctx, key)
+    record.title = title
+    post(record, { repo = repo, title = title, kind = kind, body = prompt.body(clean, summary, info) }, ctx)
   end)
 end)

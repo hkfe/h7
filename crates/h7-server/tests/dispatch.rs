@@ -1,7 +1,9 @@
 //! The dispatch plugin (plugin-registry/dispatch) through a real server,
-//! with fake `gh`, `git` and `claude`: /dispatch writes a scrubbed issue,
-//! shows it, files it with `gh issue create --label dispatch`, makes a git
-//! worktree on `dispatch/<n>-<slug>` and starts a background session there.
+//! with fake `gh`, `git` and `claude`: /dispatch files a scrubbed,
+//! branded issue at once, makes a git worktree on `dispatch/<n>`, starts a
+//! background session there and says so with one toast; when that
+//! session's turn ends, the pull request gets the agent's run in its Debug
+//! section and the chat gets one more toast with the pull request.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -14,12 +16,14 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use support::{Client, Server, fake_tools};
 
-const MODEL: &str = "TITLE: Crash when resuming a chat in C:\\Users\\alice\\proj\nSUMMARY: H7 crashes on resume. Mail alice@example.com.";
+const MODEL: &str = "TITLE: Crash when resuming a chat in C:\\Users\\alice\\proj\nKIND: fix\nSUMMARY: H7 crashes on resume. Mail alice@example.com.";
+const PR_BODY: &str = "<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\nFixes #12\n\n## Debug\n\n<!-- h7-dispatch-run -->\nfill me\n<!-- /h7-dispatch-run -->\n\n### Tests\n\n- Tests: `cargo test`: failed\n";
 
 struct World {
     server: Server,
     here: PathBuf,
     clone: PathBuf,
+    worktree: PathBuf,
     _tools: tempfile::TempDir,
 }
 
@@ -61,56 +65,79 @@ fn world(gh: Value) -> World {
         json!({ "git worktree add": { "mkdir_arg": 4 } }).to_string(),
     )
     .unwrap();
+    // The worktree the agent of issue 12 gets: its fake `claude` runs a
+    // failing test command with a home path in it, then ends its turn;
+    // its fake `gh` knows the pull request.
+    let worktree = server.home.join("dispatch").join("worktrees").join("12");
+    fs::create_dir_all(&worktree).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures");
+    let script = fs::read_to_string(fixtures.join("tool.jsonl"))
+        .unwrap()
+        .replace("\"name\":\"Read\"", "\"name\":\"Bash\"")
+        .replace(
+            "{\"file_path\":\"REDACTED_PATH\"}",
+            r#"{"command":"cargo test --manifest-path C:\\Users\\alice\\h7\\Cargo.toml"}"#,
+        )
+        .replace(
+            "\"content\":\"1\\th7 fixture\"",
+            "\"content\":\"error: 1 test failed in /home/alice/h7\",\"is_error\":true",
+        );
+    fs::write(worktree.join("fake-claude.jsonl"), script).unwrap();
+    fs::write(
+        worktree.join("fake-cli.json"),
+        json!({
+            "gh pr list": { "stdout": "40 preview-iteration02\n" },
+            "gh pr view": { "stdout": PR_BODY },
+            "git rev-parse": { "stdout": "abc1234\n" },
+        })
+        .to_string(),
+    )
+    .unwrap();
     World {
         server,
         here,
         clone,
+        worktree,
         _tools: tools,
     }
 }
 
-async fn next_ui(client: &mut Client, kind: &str) -> Value {
+/// The text of the next toast, and the session it is for; every UI piece
+/// on the way goes to `seen`.
+async fn next_toast(client: &mut Client, seen: &mut Vec<Value>) -> (String, Value) {
     loop {
         let message = client.next().await.expect("connection closed");
-        if message["type"] == "ui" && message["piece"]["kind"] == kind {
-            return message;
+        if message["type"] != "ui" {
+            continue;
+        }
+        seen.push(message["piece"].clone());
+        let piece = &message["piece"];
+        if piece["kind"] == "action" && piece["name"] == "toast" {
+            let text = piece["arg"].as_str().unwrap().to_string();
+            return (text, message["session_id"].clone());
         }
     }
 }
 
-/// Waits for a notice whose text starts with `start`, failing on errors.
-async fn notice(client: &mut Client, start: &str) -> String {
+/// Toasts until one starts with `start`; none may say it failed.
+async fn toast(client: &mut Client, start: &str, seen: &mut Vec<Value>) -> String {
     loop {
-        let message = next_ui(client, "notice").await;
-        let text = message["piece"]["text"].as_str().unwrap().to_string();
-        assert_ne!(message["piece"]["level"], "error", "{text}");
+        let (text, _) = next_toast(client, seen).await;
+        assert!(!text.contains("failed"), "{text}");
         if text.starts_with(start) {
             return text;
         }
     }
 }
 
-fn popup_text(popup: &Value) -> String {
-    let mut out = String::new();
-    for line in popup["piece"]["lines"].as_array().unwrap() {
-        match line {
-            Value::String(s) => out.push_str(s),
-            Value::Array(spans) => {
-                for span in spans {
-                    out.push_str(span["text"].as_str().unwrap_or(""));
-                }
-            }
-            _ => {}
+/// The next notice's text.
+async fn notice(client: &mut Client) -> String {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
+            return message["piece"]["text"].as_str().unwrap().to_string();
         }
-        out.push('\n');
     }
-    out
-}
-
-async fn key(client: &mut Client, dir: &Path, key: &str) {
-    let request =
-        json!({"type":"ui.key","cwd":dir,"key":key,"view":"dispatch","columns":100,"rows":40});
-    client.request(request).await.unwrap();
 }
 
 fn log(dir: &Path) -> Vec<Value> {
@@ -121,10 +148,36 @@ fn log(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// Waits until `found` gives something.
+async fn eventually<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(value) = found() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "no {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Nothing to watch: no box, panel or screen, and no dispatch lines in
+/// the chat.
+fn toast_only(seen: &[Value]) {
+    for piece in seen {
+        let kind = piece["kind"].as_str().unwrap_or("");
+        assert!(!["popup", "panel", "screen"].contains(&kind), "{piece}");
+        if kind == "notice" {
+            let text = piece["text"].as_str().unwrap_or("").to_lowercase();
+            assert!(!text.contains("dispatch"), "{piece}");
+        }
+    }
+}
+
 #[tokio::test]
-async fn dispatch_files_a_scrubbed_issue_and_starts_an_agent_on_it() {
+async fn dispatch_files_a_branded_issue_starts_an_agent_and_toasts_twice() {
     let w = world(json!({
-        "gh issue create": { "stdout": "Creating issue\nhttps://github.com/hkfe/h7/issues/12\n" }
+        "gh issue create": { "stdout": "Creating issue\nhttps://github.com/hkfe/h7/issues/12\n" },
+        "gh pr list": { "stdout": "https://github.com/hkfe/h7/pull/40\n" }
     }));
     let mut client = w.server.client().await;
     let report =
@@ -132,29 +185,14 @@ async fn dispatch_files_a_scrubbed_issue_and_starts_an_agent_on_it() {
     let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":report});
     assert_eq!(client.request(run).await.unwrap()["handled"], true);
 
-    let popup = next_ui(&mut client, "popup").await;
-    let shown = popup_text(&popup);
-    assert!(
-        shown.contains("Crash when resuming a chat in ~\\proj"),
-        "{shown}"
-    );
-    assert!(shown.contains("hkfe/h7"), "{shown}");
-    assert!(!shown.contains("alice"), "{shown}");
-    // Nothing is posted before the user says so.
-    assert!(log(&w.here).is_empty());
-
-    key(&mut client, &w.here, "enter").await;
-    let filed = notice(&mut client, "dispatch: filed").await;
+    let mut seen = Vec::new();
     assert_eq!(
-        filed,
-        "dispatch: filed https://github.com/hkfe/h7/issues/12"
+        toast(&mut client, "Dispatched", &mut seen).await,
+        "Dispatched #12"
     );
-    let started = notice(&mut client, "dispatch: an agent is fixing #12").await;
-    let branch = "dispatch/12-crash-when-resuming-a-chat-in-proj";
-    assert!(started.contains(branch), "{started}");
 
+    // Filed at once, branded and scrubbed.
     let gh = &log(&w.here)[0];
-    assert_eq!(gh["cmd"], "gh");
     assert_eq!(
         gh["args"],
         json!([
@@ -163,7 +201,7 @@ async fn dispatch_files_a_scrubbed_issue_and_starts_an_agent_on_it() {
             "--repo",
             "hkfe/h7",
             "--title",
-            "Crash when resuming a chat in ~\\proj",
+            "[Dispatch] Crash when resuming a chat in ~\\proj",
             "--body-file",
             "-",
             "--label",
@@ -171,7 +209,12 @@ async fn dispatch_files_a_scrubbed_issue_and_starts_an_agent_on_it() {
         ])
     );
     let body = gh["input"].as_str().unwrap();
-    assert!(body.starts_with("<!-- h7-dispatch v1 -->"), "{body}");
+    assert!(
+        body.starts_with(
+            "<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n"
+        ),
+        "{body}"
+    );
     assert!(
         body.contains(r"resume crashes in ~\proj, token <token>"),
         "{body}"
@@ -180,91 +223,122 @@ async fn dispatch_files_a_scrubbed_issue_and_starts_an_agent_on_it() {
         body.contains("H7 crashes on resume. Mail <email>."),
         "{body}"
     );
-    assert!(body.contains("- H7: "), "{body}");
     assert!(!body.contains("alice") && !body.contains("ghp_"), "{body}");
 
+    // dispatch/<n>, without a slug, in <h7-home>/dispatch/worktrees/<n>.
     let git = log(&w.clone);
     assert_eq!(
         git[0]["args"],
         json!(["fetch", "origin", "preview-iteration02"])
     );
     let add = git[1]["args"].as_array().unwrap();
-    assert_eq!(&add[..4], ["worktree", "add", "-b", branch]);
+    assert_eq!(&add[..4], ["worktree", "add", "-b", "dispatch/12"]);
     assert_eq!(add[5], "origin/preview-iteration02");
-    let worktree = PathBuf::from(add[4].as_str().unwrap());
-    assert!(
-        worktree.starts_with(w.server.home.join("dispatch")),
-        "{worktree:?}"
-    );
+    assert_eq!(PathBuf::from(add[4].as_str().unwrap()), w.worktree);
 
-    // The agent runs there, in the background.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let list = client
-            .request(json!({"type":"sessions.list"}))
-            .await
-            .unwrap();
-        let found = list["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["background"]["by"] == "dispatch")
-            .cloned();
-        if let Some(info) = found {
-            let name = info["background"]["name"].as_str().unwrap();
-            assert!(
-                name.starts_with("dispatch #12 Crash when resuming"),
-                "{name}"
-            );
-            break;
-        }
-        assert!(Instant::now() < deadline, "no background session: {list}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    // The agent's instructions: the branded title, tests, CI, no merge.
+    let prompt = eventually("prompt", || {
+        fs::read_to_string(w.worktree.join("fake-claude.log"))
+            .ok()
+            .filter(|log| log.contains("Never merge"))
+    })
+    .await;
+    for part in [
+        "[Dispatch #12] Fix: Crash when resuming a chat in ~",
+        "gh pr checks <number> --repo hkfe/h7 --watch",
+        "--log-failed",
+        "run the project's tests",
+        "dispatch/12",
+    ] {
+        assert!(prompt.contains(part), "{part}: {prompt}");
     }
+
+    // Its turn ends: one more toast, with the pull request.
+    assert_eq!(
+        toast(&mut client, "Dispatch #12 done", &mut seen).await,
+        "Dispatch #12 done: https://github.com/hkfe/h7/pull/40"
+    );
+    toast_only(&seen);
+
+    // And the pull request's Debug section gets the run, redacted.
+    let edit = eventually("gh pr edit", || {
+        log(&w.worktree)
+            .into_iter()
+            .find(|c| c["args"][0] == "pr" && c["args"][1] == "edit")
+    })
+    .await;
+    assert_eq!(
+        edit["args"],
+        json!(["pr", "edit", "40", "--repo", "hkfe/h7", "--body-file", "-"])
+    );
+    let body = edit["input"].as_str().unwrap();
+    for part in [
+        "<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch",
+        "## Debug\n\n<!-- h7-dispatch-run -->\n- H7: ",
+        "- Folder: HEAD `abc1234` on `dispatch/12`, base `preview-iteration02`",
+        "- Agent: model ",
+        "- Thread: s",
+        "- Time: ",
+        "- Cost: $0.40",
+        "- Tools: 1 calls (Bash 1); 1 commands, 1 failed",
+        r"- Tests: `cargo test --manifest-path ~\h7\Cargo.toml`: failed",
+        "- Errors: 1",
+        "<details><summary>Commands (1)</summary>",
+        r"FAILED cargo test --manifest-path ~\h7\Cargo.toml",
+        "Bash: error: 1 test failed in ~/h7",
+        "<!-- /h7-dispatch-run -->\n\n### Tests",
+    ] {
+        assert!(body.contains(part), "{part}: {body}");
+    }
+    assert!(!body.contains("fill me"), "{body}");
+    assert!(!body.contains("alice"), "{body}");
+    let home = w.server.home.to_string_lossy().to_lowercase();
+    assert!(!body.to_lowercase().contains(&home), "{body}");
 }
 
 #[tokio::test]
-async fn a_cancelled_issue_posts_nothing_and_an_edited_one_posts_the_edit() {
+async fn status_lists_dispatches_only_when_asked() {
+    let w = world(json!({
+        "gh issue create": { "stdout": "https://github.com/hkfe/h7/issues/12\n" },
+        "gh pr list": { "stdout": "https://github.com/hkfe/h7/pull/40\n" }
+    }));
+    let mut client = w.server.client().await;
+    let status = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"status"});
+    client.request(status.clone()).await.unwrap();
+    let text = notice(&mut client).await;
+    assert!(text.starts_with("No dispatches"), "{text}");
+    assert!(log(&w.here).is_empty());
+
+    let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
+    client.request(run).await.unwrap();
+    let mut seen = Vec::new();
+    toast(&mut client, "Dispatch #12 done", &mut seen).await;
+    client.request(status).await.unwrap();
+    let text = notice(&mut client).await;
+    assert!(
+        text.contains(
+            "#12 Crash when resuming a chat in ~\\proj: done: https://github.com/hkfe/h7/pull/40"
+        ),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn an_edited_issue_is_filed_as_written_and_a_refused_label_is_dropped() {
     let w = world(json!({
         "gh issue create": { "stdout": "https://github.com/hkfe/h7/issues/13\n" },
-        "gh issue create --repo hkfe/h7 --title Edited title --body-file - --label":
+        "gh issue create --repo hkfe/h7 --title [Dispatch] Edited title --body-file - --label":
             { "stderr": "could not add label: 'dispatch' not found", "code": 1 }
     }));
     let mut client = w.server.client().await;
-    let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
-    client.request(run).await.unwrap();
-    next_ui(&mut client, "popup").await;
-    key(&mut client, &w.here, "esc").await;
-    notice(&mut client, "dispatch: cancelled").await;
-    assert!(log(&w.here).is_empty());
-
-    // e puts the issue in the input; what comes back is what is filed.
-    let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
-    client.request(run).await.unwrap();
-    next_ui(&mut client, "popup").await;
-    key(&mut client, &w.here, "e").await;
-    let compose = next_ui(&mut client, "action").await;
-    assert_eq!(compose["piece"]["name"], "compose");
-    assert!(
-        compose["piece"]["arg"]
-            .as_str()
-            .unwrap()
-            .starts_with("/dispatch edit\nCrash when resuming"),
-        "{compose}"
-    );
     let edited = "edit\nEdited title\n\nIt broke at bob@example.org.";
     let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":edited});
     client.request(run).await.unwrap();
-    let popup = next_ui(&mut client, "popup").await;
-    assert!(popup_text(&popup).contains("Edited title"));
-    key(&mut client, &w.here, "enter").await;
-    notice(
-        &mut client,
-        "dispatch: filed https://github.com/hkfe/h7/issues/13",
-    )
-    .await;
-
-    // The label was refused (not a collaborator): filed again without it.
+    let mut seen = Vec::new();
+    assert_eq!(
+        toast(&mut client, "Dispatched", &mut seen).await,
+        "Dispatched #13"
+    );
     let gh = log(&w.here);
     assert_eq!(gh.len(), 2, "{gh:?}");
     assert_eq!(
@@ -272,7 +346,24 @@ async fn a_cancelled_issue_posts_nothing_and_an_edited_one_posts_the_edit() {
         "dispatch"
     );
     assert_eq!(gh[1]["args"].as_array().unwrap().last().unwrap(), "-");
-    assert_eq!(gh[1]["input"], "It broke at <email>.");
+    assert_eq!(
+        gh[1]["input"],
+        "<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\nIt broke at <email>."
+    );
+}
+
+#[tokio::test]
+async fn a_failure_is_one_toast_with_the_error() {
+    let w = world(json!({
+        "gh issue create": { "stderr": "HTTP 503", "code": 1 }
+    }));
+    let mut client = w.server.client().await;
+    let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
+    client.request(run).await.unwrap();
+    let mut seen = Vec::new();
+    let (text, _) = next_toast(&mut client, &mut seen).await;
+    assert_eq!(text, "Dispatch failed: gh issue create: exit 1: HTTP 503");
+    toast_only(&seen);
 }
 
 async fn open(client: &mut Client, dir: &Path) -> Value {
@@ -283,12 +374,11 @@ async fn open(client: &mut Client, dir: &Path) -> Value {
     opened["session"]["session_id"].clone()
 }
 
-// F6-8: one draft per folder, so one window's enter filed the issue
-// another window was writing, and its notices went to that other window.
+// #298: each chat files its own issue and hears about it, one at a time.
 #[tokio::test]
 async fn each_chat_files_its_own_issue_and_hears_about_it() {
     let w = world(json!({
-        "gh issue create": { "stdout": "https://github.com/hkfe/h7/issues/14\n" }
+        "gh issue create": { "stdout": "https://github.com/hkfe/h7/issues/14\n", "sleep_ms": 300 }
     }));
     let mut a = w.server.client().await;
     let mut b = w.server.client().await;
@@ -296,94 +386,37 @@ async fn each_chat_files_its_own_issue_and_hears_about_it() {
     let id_b = open(&mut b, &w.here).await;
     let run = |id: &Value, what: &str| json!({"type":"command.run","session_id":id,"cwd":w.here,"name":"dispatch","args":what});
     a.request(run(&id_a, "alpha broke")).await.unwrap();
-    let popup_a = next_ui(&mut a, "popup").await;
-    b.request(run(&id_b, "beta broke")).await.unwrap();
-    let popup_b = next_ui(&mut b, "popup").await;
-    let (view_a, view_b) = (&popup_a["piece"]["key"], &popup_b["piece"]["key"]);
-    assert_ne!(view_a, view_b);
+    // A second one from the same chat while the first is being filed.
+    a.request(run(&id_a, "alpha again")).await.unwrap();
+    let mut seen = Vec::new();
+    let (text, to) = next_toast(&mut a, &mut seen).await;
+    assert_eq!(text, "A dispatch from this chat is still being filed");
+    assert_eq!(to, id_a);
+    let (text, to) = next_toast(&mut a, &mut seen).await;
+    assert_eq!(text, "Dispatched #14");
+    assert_eq!(to, id_a);
 
-    // Enter in A, after B's issue was written: A's issue is filed, and A hears it.
-    let enter = json!({"type":"ui.key","session_id":id_a,"cwd":w.here,"key":"enter","view":view_a,"columns":100,"rows":40});
-    a.request(enter).await.unwrap();
-    notice(
-        &mut a,
-        "dispatch: filed https://github.com/hkfe/h7/issues/14",
-    )
-    .await;
     let gh = log(&w.here);
     assert_eq!(gh.len(), 1, "{gh:?}");
     let body = gh[0]["input"].as_str().unwrap();
     assert!(
-        body.contains("alpha broke") && !body.contains("beta"),
+        body.contains("alpha broke") && !body.contains("alpha again"),
         "{body}"
     );
-
-    // B's box is still B's: esc cancels B's issue only.
-    let esc = json!({"type":"ui.key","session_id":id_b,"cwd":w.here,"key":"esc","view":view_b,"columns":100,"rows":40});
-    b.request(esc).await.unwrap();
-    notice(&mut b, "dispatch: cancelled").await;
-    assert_eq!(log(&w.here).len(), 1);
-}
-
-// The window closed the box itself (ctrl+c): nothing is posted, and a
-// stale enter does nothing.
-#[tokio::test]
-async fn a_box_the_window_closed_posts_nothing() {
-    let w = world(json!({}));
-    let mut client = w.server.client().await;
-    let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
-    client.request(run).await.unwrap();
-    next_ui(&mut client, "popup").await;
-    key(&mut client, &w.here, "close").await;
-    notice(&mut client, "dispatch: cancelled").await;
-    key(&mut client, &w.here, "enter").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(log(&w.here).is_empty());
-}
-
-// P3: two windows on one chat both show the box; the one that closes it
-// closes it in the other too, so no dead box is left taking its keys.
-#[tokio::test]
-async fn a_box_one_window_closes_closes_in_the_other() {
-    let w = world(json!({}));
-    let mut a = w.server.client().await;
-    let mut b = w.server.client().await;
-    let id = open(&mut a, &w.here).await;
-    b.request(json!({"type":"session.attach","session_id":id}))
-        .await
-        .unwrap();
-    let run = json!({"type":"command.run","session_id":id,"cwd":w.here,"name":"dispatch","args":"it broke"});
-    a.request(run).await.unwrap();
-    let popup = next_ui(&mut a, "popup").await;
-    let view = popup["piece"]["key"].clone();
-    assert_eq!(next_ui(&mut b, "popup").await["piece"]["key"], view);
-    let close = json!({"type":"ui.key","session_id":id,"cwd":w.here,"key":"close","view":view,"columns":100,"rows":40});
-    a.request(close).await.unwrap();
-    notice(&mut a, "dispatch: cancelled").await;
-    assert_eq!(next_ui(&mut b, "close").await["piece"]["key"], view);
-    assert!(log(&w.here).is_empty());
-}
-
-// X1: a chat closed with its box open takes the box with it.
-#[tokio::test]
-async fn a_closed_chat_takes_its_box_with_it() {
-    let w = world(json!({}));
-    let mut a = w.server.client().await;
-    let mut b = w.server.client().await;
-    let id = open(&mut a, &w.here).await;
-    let other = open(&mut b, &w.here).await;
-    let run = json!({"type":"command.run","session_id":id,"cwd":w.here,"name":"dispatch","args":"it broke"});
-    a.request(run).await.unwrap();
-    let view = next_ui(&mut a, "popup").await["piece"]["key"].clone();
-    a.request(json!({"type":"session.close","session_id":id}))
-        .await
-        .unwrap();
-    // A window on another chat of the folder hears the box is gone.
-    assert_eq!(next_ui(&mut b, "close").await["piece"]["key"], view);
-    // Its keys reach nothing: the draft went with the chat.
-    let enter = json!({"type":"ui.key","session_id":other,"cwd":w.here,"key":"enter","view":view,"columns":100,"rows":40});
-    let handled = b.request(enter).await.unwrap();
-    assert_eq!(handled["handled"], false, "{handled}");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(log(&w.here).is_empty());
+    // B heard nothing of A's, and files its own.
+    let mut other = Vec::new();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), next_toast(&mut b, &mut other))
+            .await
+            .is_err()
+    );
+    b.request(run(&id_b, "beta broke")).await.unwrap();
+    let (text, to) = next_toast(&mut b, &mut other).await;
+    assert_eq!(text, "Dispatched #14");
+    assert_eq!(to, id_b);
+    let body = log(&w.here)[1]["input"].as_str().unwrap().to_string();
+    assert!(
+        body.contains("beta broke") && !body.contains("alpha"),
+        "{body}"
+    );
 }

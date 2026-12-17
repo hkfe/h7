@@ -5,33 +5,56 @@ It is a registry plugin, not a default: `h7 plugin install dispatch`.
 
 ## What it does
 
+`/dispatch <text>` files the issue, starts the agent, shows one toast
+("Dispatched #123") and gets out of the way. There is nothing to watch:
+no box, panel or sidebar. When the agent is done, one more toast gives
+the pull request's link ("Dispatch #123 done: https://...") or what went
+wrong. `/dispatch status` lists this folder's recent dispatches when you
+ask.
+
 1. Gathers debug details: H7's version and the branch it was built from,
    the system, the chat's model, mode and state, and its recent events
    (tool calls, tool errors, warnings). It scrubs them, and your message,
    of home paths, user names, emails, tokens and keys, and account and
    session ids.
-2. Asks a small model (Haiku, with your Claude account) for a title and a
-   summary.
-3. Shows the whole issue. `enter` posts it, `e` puts it in the input to
-   edit (send it back as it is: `/dispatch edit`, the title, a blank line,
-   the body), `esc` or `ctrl+c` cancels. Nothing leaves your computer
-   before you post. Each chat has its own issue and box: `enter` in one
-   window never posts what another chat is writing, and what happens next
-   (`filed ...`, the agent starting, failures) shows in the chat that
-   posted it.
-4. Files it on `hkfe/h7` with your own `gh`, labelled `dispatch` (without
-   the label if you may not add labels).
-5. Starts a Claude session of yours in the background (`ctrl+b` shows it)
-   in a fresh git worktree on `dispatch/<n>-<slug>`. The agent reads the
-   issue and the code, fixes the problem with a test, reviews its own diff
-   for at most 3 rounds, pushes (to your fork when you cannot push to
-   `hkfe/h7`) and opens a pull request that says `Fixes #<n>` and that it
-   came from /dispatch.
+2. Asks a small model (Haiku, with your Claude account) for a title, a
+   kind (fix, feature or chore) and a summary.
+3. Files `[Dispatch] <title>` on `hkfe/h7` with your own `gh`, labelled
+   `dispatch` (without the label if you may not add labels). Its body
+   opens with `<!-- h7-dispatch v2 -->` and the line "Automated Internal
+   Dispatch, filed from H7 by /dispatch". It is filed at once, without a
+   preview, so only send what may be public; the scrubbing above still
+   applies. To file your own text instead, send `/dispatch edit`, the
+   title, a blank line, then the body.
+4. Starts a Claude session of yours in the background, in a fresh git
+   worktree `<h7-home>/dispatch/worktrees/<n>` on branch `dispatch/<n>`
+   (`<n>` is the issue number). The agent reads the issue and the code,
+   fixes the problem with a test, reviews its own diff (at most 3 rounds)
+   and runs the project's tests. It then pushes (to your fork when you
+   cannot push to `hkfe/h7`) and opens `[Dispatch #<n>] Fix: <title>`
+   (or Feature, Chore), whose body opens with the same marker and banner
+   and says `Fixes #<n>`. It watches CI (`gh pr checks --watch`, at most
+   an hour). When a check fails, it reads the failed logs, fixes and
+   pushes again, at most 2 rounds, then leaves a `CI is failing:` note.
+   It never merges.
+5. When the agent's turn ends, H7 fills the pull request's `## Debug`
+   section with its run: H7's version and build branch, the system, the
+   worktree's HEAD and base, the agent's model, mode and effort, its
+   thread and chat ids, start, end and duration, tokens and cost, the
+   tools and commands it ran (counts, then the full list and the failed
+   ones in `<details>`), the test commands it ran and their results, and
+   any errors. Home paths become `~` (the H7 home `<h7-home>`). Secrets
+   and tokens are scrubbed, and command output and the environment are
+   left out. The agent adds its own test results under `### Tests`.
 
-   The agent runs in `bypassPermissions` mode: it edits files and runs
-   commands without asking, so a dispatch finishes while you are away. It
-   works in its own worktree, but nothing stops a command from reaching
-   outside it. Set `agent_mode = "acceptEdits"` to approve its commands.
+Each chat files one dispatch at a time ("A dispatch from this chat is
+still being filed"). The toasts go to the chat that sent it; a chat that
+went dormant keeps its dispatch, and closing the chat lets it go.
+
+The agent runs in `bypassPermissions` mode: it edits files and runs
+commands without asking, so a dispatch finishes while you are away. It
+works in its own worktree, but nothing stops a command from reaching
+outside it. Set `agent_mode = "acceptEdits"` to approve its commands.
 
 The first time, H7 asks whether the plugin may use the model, run `gh`
 and `git`, and start sessions (in `bypassPermissions` mode, which needs
