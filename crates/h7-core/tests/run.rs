@@ -65,6 +65,13 @@ fn a_run_passes_arguments_and_input_and_stops_at_its_time_limit() {
     let line: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
     assert_eq!(line["args"], serde_json::json!(["api", "a b", "\"q\""]));
     assert_eq!(line["input"], "in put");
+    // Nothing may ask for a password: no prompt, no askpass window.
+    assert_eq!(line["env"]["GIT_TERMINAL_PROMPT"], "0");
+    assert_eq!(line["env"]["SSH_ASKPASS_REQUIRE"], "never");
+    for askpass in ["GIT_ASKPASS", "SSH_ASKPASS"] {
+        let value = &line["env"][askpass];
+        assert!(value.is_null() || value == "", "{askpass} is {value}");
+    }
 
     let started = Instant::now();
     let error = run(&gh, &ask(&["slow"], Duration::from_secs(1))).unwrap_err();
