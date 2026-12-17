@@ -31,7 +31,7 @@ Set these under `[discord]` in `config.toml`:
 
 ```toml
 [discord]
-show_title = false     # the chat's title; titles can be private
+show_title = false     # the chat's name (yours or autotitle's), never its first message
 show_folder = false    # the chat's folder name
 show_action = false    # the command or file: "Running cargo test", not "Running Bash"
 show_model = true      # Opus, Sonnet or Haiku, in the logo's tooltip

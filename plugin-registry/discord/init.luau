@@ -16,7 +16,10 @@
 --
 -- Privacy, under [discord] in config.toml:
 --
---   show_title = false     -- the chat's title (titles can be private)
+--   show_title = false     -- the chat's name, given by you or by autotitle
+--                          -- (names can be private); never its first
+--                          -- message, which is what an unnamed chat's
+--                          -- title is
 --   show_folder = false    -- the chat's folder name
 --   show_action = false    -- the command or file ("Running cargo test")
 --                          -- instead of only the tool ("Running Bash")
@@ -171,8 +174,9 @@ function discord.activity(list)
     state = state .. string.format(" · %d agent%s", others, if others == 1 then "" else "s")
   end
   local parts = {}
-  if setting("show_title", false) == true and focus.title ~= nil and focus.title ~= "" then
-    table.insert(parts, focus.title)
+  -- The name only: `title` falls back to the chat's first message.
+  if setting("show_title", false) == true and focus.name ~= nil and focus.name ~= "" then
+    table.insert(parts, focus.name)
   end
   if setting("show_folder", false) == true then
     table.insert(parts, folder_name(focus.cwd))
