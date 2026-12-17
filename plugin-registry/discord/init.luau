@@ -35,6 +35,7 @@ local HEARD = {
   "opened",
   "attached",
   "detached",
+  "closed",
   "dropped",
   "user",
   "status",

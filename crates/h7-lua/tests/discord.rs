@@ -309,4 +309,12 @@ fn the_card_goes_when_no_window_is_open_and_nothing_works() {
     world.set_sessions(Vec::new());
     world.event(&mut scripts, "dropped");
     assert_eq!(world.last(), None);
+
+    // A thread a window closed goes the same way.
+    world.set_sessions(vec![world.info("s3", 1)]);
+    world.event(&mut scripts, "attached");
+    assert!(world.last().is_some());
+    world.set_sessions(Vec::new());
+    world.event(&mut scripts, "closed");
+    assert_eq!(world.last(), None);
 }

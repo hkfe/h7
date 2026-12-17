@@ -226,7 +226,7 @@ end
 -- A chat that is gone (closed, or dropped as idle) takes its draft, its
 -- box and its recent events with it. One whose `claude` only ended keeps
 -- them: that may be the very problem being reported.
-h7.on("dropped", function(_, ctx)
+local function gone(_, ctx)
   if not ctx.session then
     return
   end
@@ -236,7 +236,9 @@ h7.on("dropped", function(_, ctx)
     drafts[key] = nil
     ctx.close(view(key))
   end
-end)
+end
+h7.on("closed", gone)
+h7.on("dropped", gone)
 
 -- ---------------------------------------------------------------- filing and fixing
 
