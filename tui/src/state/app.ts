@@ -1690,9 +1690,10 @@ export class App {
 
   /**
    * An approval: 1 or y allows; 2 allows and stops asking for the rest of
-   * the session, when Claude offers it; the last, n or Esc says no and
-   * stops the turn, so the user can say what to do instead. e edits the
-   * input first.
+   * the session, when Claude offers it; the last, n or Esc says no and,
+   * for the main agent's own request, stops the turn, so the user can say
+   * what to do instead. A subagent's no stops nothing else: the main turn
+   * and the other subagents go on. e edits the input first.
    */
   private approvalKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
     const options = approvalOptions(card)
@@ -1725,7 +1726,7 @@ export class App {
     else if (answer === "always") this.approve(card.requestId, { decision: "always" })
     else if (answer === "no") {
       this.approve(card.requestId, { decision: "deny", reason: "The user said no and will say what to do instead." })
-      if (this.session?.busy) this.interrupt()
+      if (this.session?.busy && card.agentId === undefined) this.interrupt()
     } else {
       this.editDraft = this.composer.save()
       this.composer.set(JSON.stringify(card.input ?? {}, null, 2))

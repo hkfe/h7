@@ -822,6 +822,20 @@ test("the main turn ending keeps an edit of a subagent's approval", async () => 
   expect(w.app.composer.text()).toContain('"content": "abc"')
 })
 
+// Saying no to one subagent's tool call stopped the main turn and every other subagent.
+test("no to a subagent's approval denies it without stopping the turn", async () => {
+  w = await world()
+  w.app.session!.busy = true
+  serverSays(w, { kind: "approval_needed", request_id: "s1", tool: "Bash", input: { command: "ls" }, agent_id: "a1" })
+  w.advance(5 * GUARD_MS)
+  press(w.app, char("n"))
+  await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "s1", decision: "deny" })
+  // An interrupt would go right after the answer, on the same connection.
+  await new Promise((done) => setTimeout(done, 100))
+  expect(sent(w, "session.interrupt")).toEqual([])
+})
+
 // A cut input (too large to send whole) edited and allowed gave Claude the cut text.
 test("e does not edit an approval whose input was cut; y still allows it", async () => {
   w = await world()
