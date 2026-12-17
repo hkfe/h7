@@ -321,6 +321,23 @@ def _write_atomic(path: Path, text: str) -> None:
             time.sleep(0.05)
 
 
+def _replace_folder(staged: Path, target: Path, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Renames a folder of freshly built programs into place. On Windows the
+    rename fails while anything holds a file inside, as an antivirus or the
+    search indexer does with a new exe for a moment: tried again for a few
+    seconds."""
+    delay = 0.05
+    for attempt in range(12):
+        try:
+            os.replace(staged, target)
+            return
+        except PermissionError:
+            if attempt == 11:
+                raise
+            sleep(delay)
+            delay = min(delay * 2, 1.0)
+
+
 class Home:
     def __init__(self, path: Path):
         self.path = path
@@ -376,7 +393,7 @@ class Home:
         target = self.folder(build.name)
         if target.exists():
             shutil.rmtree(target)
-        os.replace(staged, target)
+        _replace_folder(staged, target)
         return build.name
 
     def in_use(self) -> Optional[str]:

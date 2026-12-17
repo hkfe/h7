@@ -1027,8 +1027,9 @@ fn ask_again(r: &mut Registry, id: &PluginId, kind: &str) {
 }
 
 /// Files a script reads: `h7.fs.read(path)` (the text, at most 1 MiB, or
-/// nil), `h7.fs.parent(path)` (nil at the root) and `h7.fs.join(dir,
-/// path)` (`path` itself when it is absolute).
+/// nil; nil too for a network share or a device, see [`readable`]),
+/// `h7.fs.parent(path)` (nil at the root) and `h7.fs.join(dir, path)`
+/// (`path` itself when it is absolute).
 fn fs_table(lua: &Lua) -> Result<Table> {
     const MAX: u64 = 1 << 20;
     let fs = lua.create_table()?;
@@ -1036,6 +1037,9 @@ fn fs_table(lua: &Lua) -> Result<Table> {
         "read",
         lua.create_function(|_, path: String| {
             let path = std::path::Path::new(&path);
+            if !readable(path) {
+                return Ok(None);
+            }
             let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX);
             Ok(small.then(|| std::fs::read_to_string(path).ok()).flatten())
         })?,
@@ -1756,4 +1760,53 @@ fn answer(
         Err(why) => table.set("error", why)?,
     }
     call_back(lua, registry, waiting, table)
+}
+
+/// Whether `h7.fs.read` may open `path`. On Windows it may not open a
+/// network share (`\\host\share\...`), where opening a file connects to
+/// that computer with the user's credentials and can block the plugins'
+/// thread, a `\\?\` or `\\.\` device path, or a drive-relative `C:x`. A
+/// path a plugin reads from a file (a `.git` file's `gitdir:`) can be any.
+fn readable(path: &std::path::Path) -> bool {
+    use std::path::{Component, Prefix};
+    let mut parts = path.components();
+    match parts.next() {
+        Some(Component::Prefix(prefix)) => {
+            matches!(prefix.kind(), Prefix::Disk(_))
+                && matches!(parts.next(), Some(Component::RootDir))
+        }
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::readable;
+    use std::path::Path;
+
+    #[test]
+    fn local_files_are_readable() {
+        assert!(readable(Path::new("src/lib.rs")));
+        assert!(readable(Path::new("/home/me/repo/.git/HEAD")));
+        if cfg!(windows) {
+            assert!(readable(Path::new(r"C:\code\repo\.git\HEAD")));
+            assert!(readable(Path::new("C:/code/repo/.git/HEAD")));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shares_devices_and_drive_relative_paths_are_not() {
+        for path in [
+            r"\\host\share\repo\HEAD",
+            "//host/share/repo/HEAD",
+            r"\\host@SSL\DavWWWRoot\HEAD",
+            r"\\?\UNC\host\share\HEAD",
+            r"\\?\C:\code\HEAD",
+            r"\\.\pipe\x",
+            r"C:code\HEAD",
+        ] {
+            assert!(!readable(Path::new(path)), "{path}");
+        }
+    }
 }

@@ -123,6 +123,32 @@ class Base(unittest.TestCase):
         return "\n".join(lines)
 
 
+class LockWriteTest(unittest.TestCase):
+    def test_the_lockfile_is_written_through_a_temp_file_of_its_own_and_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            real = core.os.replace
+            seen = []
+            held = [2]
+
+            def replace(src, dst):
+                seen.append(Path(src).name)
+                if held[0]:
+                    held[0] -= 1
+                    raise PermissionError(13, "in use")
+                real(src, dst)
+
+            waits = []
+            with mock.patch.object(core.os, "replace", replace):
+                core.write_lock(home, {"version": 1, "plugins": {"a": {}}, "removed": []}, waits.append)
+            self.assertEqual(core.read_lock(home)["plugins"], {"a": {}})
+            self.assertEqual(len(waits), 2)
+            # Never the fixed name another writer (h7-server) would share.
+            self.assertNotEqual(seen[0], "lock.json.tmp")
+            self.assertTrue(seen[0].startswith("lock.json.") and seen[0].endswith(".tmp"))
+            self.assertEqual(sorted(p.name for p in (home / "scripts").iterdir()), ["lock.json"])
+
+
 class HashTest(unittest.TestCase):
     def test_the_hash_matches_seed_rs(self):
         # The same vector is in crates/h7-server/src/seed.rs.

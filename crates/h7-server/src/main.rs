@@ -70,6 +70,12 @@ fn main() -> ExitCode {
         }
         Err(e) => return fail(format!("cannot lock {}: {e}", home.display())),
     };
+    // The server outlives the window that started it: it does not keep
+    // that window's folder as its own (on Windows that folder could not be
+    // deleted or renamed while the server runs).
+    if let Err(e) = std::env::set_current_dir(&home) {
+        log::write(format!("cannot work in {}: {e}", home.display()));
+    }
     // What a client asks this server to prove it knows (see `transport`).
     let key: Arc<str> = match transport::server_key(&home) {
         Ok(key) => key.into(),

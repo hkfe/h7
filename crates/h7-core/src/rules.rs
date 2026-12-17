@@ -81,8 +81,8 @@ const SHELLS: &[&str] = &["Bash", "PowerShell"];
 /// question): they never get a rule, and a kept rule never answers them.
 const CHECKPOINTS: &[&str] = &["ExitPlanMode", "AskUserQuestion"];
 
-/// Tools that write a file: their rule is about the folder it is in.
-const FILE_TOOLS: &[&str] = &["Edit", "MultiEdit", "Write", "NotebookEdit"];
+/// Tools that read or write a file: their rule is about the folder it is in.
+const FILE_TOOLS: &[&str] = &["Read", "Edit", "MultiEdit", "Write", "NotebookEdit"];
 
 /// Folders a file rule never covers: Claude's, H7's and git's settings,
 /// hooks and scripts, and ssh keys. An edit in them is always asked.
@@ -458,6 +458,31 @@ mod tests {
         assert!(Rule::for_request("Edit", &file(&at("../x.rs"))).is_none());
         let drive = if cfg!(windows) { "C:\\x.txt" } else { "/x.txt" };
         assert!(Rule::for_request("Write", &file(drive)).is_none());
+    }
+
+    // Read too: a rule from reading a file of the project does not let
+    // Claude read ssh keys or another folder without asking.
+    #[test]
+    fn read_rules_cover_only_the_approved_folder() {
+        let (file_in, key, other) = if cfg!(windows) {
+            (
+                "C:\\code\\app\\README.md",
+                "C:\\Users\\me\\.ssh\\id_ed25519",
+                "C:\\other\\a.txt",
+            )
+        } else {
+            (
+                "/code/app/README.md",
+                "/home/me/.ssh/id_ed25519",
+                "/other/a.txt",
+            )
+        };
+        let rule = Rule::for_request("Read", &file(file_in)).unwrap();
+        assert!(rule.allows("Read", &file(file_in)));
+        assert!(!rule.allows("Read", &file(key)));
+        assert!(!rule.allows("Read", &file(other)));
+        assert!(Rule::for_request("Read", &file(key)).is_none());
+        assert!(!Rule::Tool("Read".into()).allows("Read", &file(key)));
     }
 
     #[test]

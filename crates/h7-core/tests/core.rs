@@ -487,6 +487,40 @@ fn a_new_effort_restarts_claude_at_the_next_message_resuming_the_chat() {
     assert!(wrong.to_string().contains("low, medium, high, xhigh, max"));
 }
 
+// Without `--permission-mode` Claude starts in its settings' `defaultMode`
+// (acceptEdits, plan...). A mode chosen, `default` too, or one Claude
+// reported, goes on every launch; a new chat nobody chose a mode for
+// leaves Claude's own.
+#[test]
+fn a_chosen_default_mode_goes_on_every_launch() {
+    let world = World::new();
+    let dir = world.folder("mode", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(flag(&log_args(&dir)[0], "--permission-mode"), None);
+    // A relaunch keeps the mode Claude ran in.
+    session.set_effort("high").unwrap();
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(
+        flag(&log_args(&dir)[1], "--permission-mode"),
+        Some("default")
+    );
+
+    let dir = world.folder("chosen", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.set_mode("default").unwrap();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(
+        flag(&log_args(&dir)[0], "--permission-mode"),
+        Some("default")
+    );
+}
+
 // The old `claude` exits before the `--resume` one starts, even when it
 // takes a moment: a chat never has two `claude`s writing it at once.
 #[test]

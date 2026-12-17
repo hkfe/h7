@@ -14,6 +14,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from h7up import cli, core
@@ -438,6 +439,33 @@ class PiecesTest(unittest.TestCase):
             self.assertEqual(cmd, os.path.join(str(tools), "System32", "cmd.exe"))
             self.assertEqual(core.find_program("git", env, windows=False), "git")
             self.assertEqual(core.find_program(str(here / "git.exe"), env, windows=True), str(here / "git.exe"))
+
+    def test_a_new_build_is_renamed_in_once_nothing_holds_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            staged, target = Path(tmp) / ".staging", Path(tmp) / "v1"
+            staged.mkdir()
+            (staged / "h7").write_text("one")
+            real = os.replace
+            held = [2]
+            waits = []
+
+            def replace(src, dst):
+                if held[0]:
+                    held[0] -= 1
+                    raise PermissionError(5, "Access is denied")
+                real(src, dst)
+
+            with unittest.mock.patch.object(core.os, "replace", replace):
+                core._replace_folder(staged, target, waits.append)
+            self.assertEqual((target / "h7").read_text(), "one")
+            self.assertEqual(len(waits), 2)
+
+            held[0] = 100
+            (staged).mkdir()
+            with unittest.mock.patch.object(core.os, "replace", replace):
+                with self.assertRaises(PermissionError):
+                    core._replace_folder(staged, Path(tmp) / "v2", waits.append)
+            self.assertLess(sum(waits), 10)
 
     def test_workspace_version(self):
         text = (REPO / "Cargo.toml").read_text(encoding="utf-8")

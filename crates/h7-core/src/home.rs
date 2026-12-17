@@ -78,16 +78,34 @@ pub fn allowed(home: &Path, plugin: &str, permission: &str) -> bool {
 
 /// Records in config.toml that the user let `plugin` have `permission`:
 /// `name = ["model"]` under `[plugins.allowed]`. The rest of the file,
-/// comments included, stays as it is.
+/// comments included, stays as it is. A file that cannot be read (not
+/// UTF-8, say UTF-16 from Windows PowerShell) or is not valid TOML is an
+/// error, and stays as it is.
 pub fn allow(home: &Path, plugin: &str, permission: &str) -> io::Result<()> {
     let path = home.join("config.toml");
-    let text = fs::read_to_string(&path).unwrap_or_default();
-    let mut list: Vec<String> = setting(home, &format!("plugins.allowed.{plugin}"))
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|v| v.as_str().map(String::from))
-        .collect();
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(unchanged(&path, e)),
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let table: toml::Table = toml::from_str(text).map_err(|e| {
+        unchanged(
+            &path,
+            io::Error::new(io::ErrorKind::InvalidData, e.to_string()),
+        )
+    })?;
+    // From the table: a name with a dot is one key, not two.
+    let mut list: Vec<String> = (table.get("plugins"))
+        .and_then(|p| p.get("allowed"))
+        .and_then(|a| a.get(plugin))
+        .and_then(|v| v.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
     if list.iter().any(|p| p == permission) {
         return Ok(());
     }
@@ -141,7 +159,44 @@ pub fn allow(home: &Path, plugin: &str, permission: &str) -> io::Result<()> {
     // Never write a file H7 cannot read back.
     toml::from_str::<toml::Table>(&out)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-    fs::write(&path, out)
+    write_replacing(&path, out.as_bytes())
+}
+
+/// `error` about `path`, saying that nothing was changed.
+fn unchanged(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("{}: {error}; it was not changed", path.display()),
+    )
+}
+
+/// Writes `path` whole: through a temporary file of this writer's own,
+/// renamed over it, so a reader never sees half of it and two writers
+/// never share a temporary file. On Windows a program that has `path` open
+/// for a moment (an indexer, an antivirus, an editor) makes the rename
+/// fail: it is tried again a few times.
+pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temp = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
+    fs::write(&temp, bytes)?;
+    let mut tries = 0;
+    loop {
+        match fs::rename(&temp, path) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20 * tries));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&temp);
+                return Err(e);
+            }
+        }
+    }
 }
 
 /// A folder as `trusted.json` keys it: resolved, without Windows' `\\?\`
@@ -160,9 +215,15 @@ pub fn folder_key(dir: &Path) -> String {
     }
 }
 
+/// `trusted.json`'s text, without a byte order mark.
+fn trusted_text(home: &Path) -> io::Result<String> {
+    let text = fs::read_to_string(home.join("trusted.json"))?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
+
 /// The folders whose `.h7/scripts` the user trusted, in `trusted.json`.
 fn trusted_folders(home: &Path) -> Vec<String> {
-    fs::read_to_string(home.join("trusted.json"))
+    trusted_text(home)
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v["folders"].as_array().cloned())
@@ -180,29 +241,50 @@ pub fn trusted(home: &Path, dir: &Path) -> bool {
 
 /// `trusted.json` as it is, or a fresh one.
 fn read_trusted(home: &Path) -> serde_json::Value {
-    fs::read_to_string(home.join("trusted.json"))
+    trusted_text(home)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .filter(serde_json::Value::is_object)
         .unwrap_or_else(|| serde_json::json!({"version": 1}))
 }
 
+/// `trusted.json` to change: a fresh one when there is none, an error when
+/// it cannot be read or is not a JSON object, so what it holds is never
+/// written over.
+fn trusted_to_change(home: &Path) -> io::Result<serde_json::Value> {
+    let path = home.join("trusted.json");
+    let text = match trusted_text(home) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Ok(serde_json::json!({"version": 1}));
+        }
+        Err(e) => return Err(unchanged(&path, e)),
+    };
+    let invalid = |why: String| unchanged(&path, io::Error::new(io::ErrorKind::InvalidData, why));
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
+    if !value.is_object() {
+        return Err(invalid("not a JSON object".into()));
+    }
+    Ok(value)
+}
+
 fn write_trusted(home: &Path, value: &serde_json::Value) -> io::Result<()> {
     fs::create_dir_all(home)?;
     let text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
-    fs::write(home.join("trusted.json"), text + "\n")
+    write_replacing(&home.join("trusted.json"), (text + "\n").as_bytes())
 }
 
 /// Records that the user trusts `dir`'s `.h7/scripts`, in `trusted.json`
 /// (`{"version": 1, "folders": [...]}`); other keys are kept.
 pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
-    let mut value = read_trusted(home);
+    let mut value = trusted_to_change(home)?;
     let key = folder_key(dir);
-    let mut folders = trusted_folders(home);
-    if !folders.contains(&key) {
-        folders.push(key);
+    let mut folders = value["folders"].as_array().cloned().unwrap_or_default();
+    if !folders.iter().any(|f| f.as_str() == Some(key.as_str())) {
+        folders.push(serde_json::json!(key));
     }
-    value["folders"] = serde_json::json!(folders);
+    value["folders"] = serde_json::Value::Array(folders);
     write_trusted(home, &value)
 }
 
@@ -222,7 +304,7 @@ pub fn folder_allowed(home: &Path, dir: &Path, plugin: &str, permission: &str) -
 /// Records that plugin `plugin` from folder `dir`'s `.h7/scripts` may have
 /// `permission`, in `trusted.json`; other keys are kept.
 pub fn folder_allow(home: &Path, dir: &Path, plugin: &str, permission: &str) -> io::Result<()> {
-    let mut value = read_trusted(home);
+    let mut value = trusted_to_change(home)?;
     let key = folder_key(dir);
     if !value["allowed"].is_object() {
         value["allowed"] = serde_json::json!({});
@@ -325,6 +407,16 @@ fn copy_aside(home: &Path, path: &Path, text: &str) -> io::Result<PathBuf> {
     Ok(backup)
 }
 
+/// Held while `chats.json` is read, changed and written, so two threads
+/// that change it never lose each other's change.
+static EXTRAS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn extras_held() -> std::sync::MutexGuard<'static, ()> {
+    EXTRAS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Changes one chat's extras: read, change, written through a temporary
 /// file. Refuses, changing nothing, when the file cannot be read.
 pub fn update_extras(
@@ -332,6 +424,7 @@ pub fn update_extras(
     id: &str,
     change: impl FnOnce(&mut ChatExtras),
 ) -> io::Result<()> {
+    let _held = extras_held();
     let mut extras = read_extras(home)?;
     change(extras.entry(id.to_string()).or_default());
     save_extras(home, &extras)
@@ -341,6 +434,7 @@ pub fn update_extras(
 /// new id: its name (and who named it) and pin follow it. What `to`
 /// already has wins.
 pub fn move_extras(home: &Path, from: &str, to: &str) -> io::Result<()> {
+    let _held = extras_held();
     let mut extras = read_extras(home)?;
     let Some(old) = extras.remove(from) else {
         return Ok(());
@@ -360,9 +454,7 @@ pub fn move_extras(home: &Path, from: &str, to: &str) -> io::Result<()> {
 pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
     fs::create_dir_all(home)?;
     let text = serde_json::to_string_pretty(extras).map_err(io::Error::other)?;
-    let tmp = home.join("chats.json.tmp");
-    fs::write(&tmp, text)?;
-    fs::rename(tmp, extras_path(home))
+    write_replacing(&extras_path(home), text.as_bytes())
 }
 
 #[cfg(test)]
@@ -455,6 +547,75 @@ mod tests {
             setting(dir.path(), "working.every_s"),
             Some(toml::Value::Integer(2))
         );
+    }
+
+    // A name with a dot is one key: a second permission adds to the first.
+    #[test]
+    fn a_plugin_with_a_dot_in_its_name_keeps_its_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        allow(dir.path(), "my.tool", "model").unwrap();
+        allow(dir.path(), "my.tool", "agents").unwrap();
+        assert!(allowed(dir.path(), "my.tool", "model"));
+        assert!(allowed(dir.path(), "my.tool", "agents"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            "[plugins.allowed]\n\"my.tool\" = [\"model\", \"agents\"]\n"
+        );
+    }
+
+    // Windows PowerShell 5.1 writes UTF-16: such a file, or one that is not
+    // TOML, is never replaced by one that holds only the new permission.
+    #[test]
+    fn a_config_that_cannot_be_read_is_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        let utf16: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain("model = 'opus'\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        fs::write(&config, &utf16).unwrap();
+        let error = allow(dir.path(), "autotitle", "model").unwrap_err();
+        assert!(error.to_string().contains("config.toml"), "{error}");
+        assert_eq!(fs::read(&config).unwrap(), utf16);
+
+        fs::write(&config, "model = \n").unwrap();
+        assert!(allow(dir.path(), "autotitle", "model").is_err());
+        assert_eq!(fs::read_to_string(&config).unwrap(), "model = \n");
+
+        // A byte order mark is not an error.
+        fs::write(&config, "\u{feff}model = 'opus'\n").unwrap();
+        allow(dir.path(), "autotitle", "model").unwrap();
+        assert!(allowed(dir.path(), "autotitle", "model"));
+        assert_eq!(
+            setting(dir.path(), "model"),
+            Some(toml::Value::String("opus".into()))
+        );
+        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temporary file is left");
+    }
+
+    #[test]
+    fn a_trusted_json_that_cannot_be_read_is_never_written_over() {
+        let home = tempfile::tempdir().unwrap();
+        let (a, b) = (home.path().join("a"), home.path().join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let file = home.path().join("trusted.json");
+        fs::write(&file, "{\"folders\": [").unwrap();
+        assert!(trust(home.path(), &a).is_err());
+        assert!(folder_allow(home.path(), &a, "dispatch", "agents").is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"folders\": [");
+
+        // With a byte order mark it is read, and its folders are kept.
+        let old = format!(
+            "\u{feff}{{\"folders\": [{}]}}",
+            serde_json::json!(folder_key(&a))
+        );
+        fs::write(&file, old).unwrap();
+        assert!(trusted(home.path(), &a));
+        trust(home.path(), &b).unwrap();
+        assert!(trusted(home.path(), &a));
+        assert!(trusted(home.path(), &b));
     }
 
     #[test]
