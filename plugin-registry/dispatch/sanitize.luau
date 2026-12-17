@@ -69,6 +69,11 @@ local SECRET_KEYS = {
   "authorization", "cookie", "session_key", "private_key", "credential",
 }
 
+-- Authorization schemes: the word after one is the credential.
+local SCHEMES = {
+  basic = true, bearer = true, token = true, digest = true, negotiate = true, ntlm = true,
+}
+
 local function secret_key(key: string): boolean
   local lower = string.lower(key)
   for _, k in SECRET_KEYS do
@@ -101,9 +106,42 @@ function sanitize.scrub(text: string?, extra_names: { string }?): string
   out = replace(out, "AKIA[%u%d]+", "<token>", function(s)
     return #s ~= 20
   end)
+  -- Webhook URLs: the path is the secret.
+  out = (string.gsub(out, "(hooks%.slack%.com/services/)[%w/]+", "%1<token>"))
+  out = (string.gsub(out, "(discord[%w%.]*%.com/api/webhooks/)[%w%-_/]+", "%1<token>"))
+  -- `Authorization: <scheme> <anything>`: the credential, whatever its length.
+  out = (string.gsub(out, "([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn][\"']?%s*[=:]%s*[\"']?)(%a+)%s+([^%s\"']+)", function(head, scheme, value)
+    if not SCHEMES[string.lower(scheme)] or value == "<token>" then
+      return nil
+    end
+    return head .. scheme .. " <token>"
+  end))
   out = (string.gsub(out, "([Bb][Ee][Aa][Rr][Ee][Rr])%s+([%w%-%._~%+/]+=*)", function(word, value)
     if #value >= 16 then
       return word .. " <token>"
+    end
+    return nil
+  end))
+  -- `Basic <base64>` outside a header (`alice:hunter2` is 20 characters).
+  out = (string.gsub(out, "([Bb][Aa][Ss][Ii][Cc])%s+([%w%+/]+=*)", function(word, value)
+    if #value >= 8 and (mixed(value) or string.find(value, "=$") ~= nil) then
+      return word .. " <token>"
+    end
+    return nil
+  end))
+  -- `--password hunter2`, `--api-key v`: the argument after a secret flag.
+  out = (string.gsub(out, "(%f[%w%-]%-%-[%w_%-]+)(%s+[\"']?)([^%s\"',;&|)]+)", function(flag, sep, value)
+    if secret_key(flag) and not string.find(value, "^[<%-]") and not string.find(value, "^%d+$") then
+      return flag .. sep .. "<redacted>"
+    end
+    return nil
+  end))
+  -- `aws configure set aws_secret_access_key v`: a secret-named identifier
+  -- and a value that is not a plain word or a number.
+  out = (string.gsub(out, "(%f[%w][%w]+_[%w_]*)(%s+[\"']?)([^%s\"',;&|)]+)", function(name, sep, value)
+    if secret_key(name) and not string.find(value, "^[<%-]") and string.find(value, "%a")
+      and not string.find(value, "^%l+$") then
+      return name .. sep .. "<redacted>"
     end
     return nil
   end))
@@ -111,7 +149,7 @@ function sanitize.scrub(text: string?, extra_names: { string }?): string
   out = (string.gsub(out, "([%w_%-]+)([\"']?%s*[=:]%s*[\"']?)([^%s\"',;&]+)", function(key, sep, value)
     local lower = string.lower(value)
     local scheme = lower == "bearer" or lower == "basic" or lower == "token"
-    if secret_key(key) and not scheme and value ~= "<token>" and value ~= "<redacted>" then
+    if (secret_key(key) or string.lower(key) == "sig") and not scheme and value ~= "<token>" and value ~= "<redacted>" then
       return key .. sep .. "<redacted>"
     end
     return nil
@@ -139,6 +177,19 @@ function sanitize.scrub(text: string?, extra_names: { string }?): string
   -- Long random strings (keys we do not know by name).
   out = replace(out, "[%w%-_%+=]+", "<secret>", function(s)
     return #s < 32 or not mixed(s) or string.find(s, "^<") ~= nil
+  end)
+  -- The same with `/`, `.` and `%` in them (base64 keys, URL-encoded
+  -- signatures), unless a part is a plain lowercase word, as in a path.
+  out = replace(out, "[%w%-_%+=/%.%%]+", "<secret>", function(s)
+    if #s < 32 or not mixed(s) or not string.find(s, "[/%.%%]") then
+      return true
+    end
+    for part in string.gmatch(s, "[^/%.%%]+") do
+      if string.find(part, "^[%l%-_]+$") and #part >= 3 then
+        return true
+      end
+    end
+    return false
   end)
 
   -- Home folders, then the user names in them anywhere else.

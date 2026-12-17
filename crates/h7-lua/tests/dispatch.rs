@@ -125,6 +125,68 @@ fn emails_tokens_and_keys_go() {
     }
 }
 
+// Secrets with no known prefix: Basic auth, flags followed by a space,
+// base64 with `/`, URL-encoded signatures and webhook URLs.
+#[test]
+fn credentials_in_commands_go_but_paths_stay() {
+    let (_temp, mut s) = scripts();
+    let cases = [
+        (
+            r#"curl -H "Authorization: Basic YWxpY2U6aHVudGVyMg==" https://api.internal/x"#,
+            r#"curl -H "Authorization: Basic <token>" https://api.internal/x"#,
+        ),
+        (
+            "curl -H 'Authorization: token abc' x",
+            "curl -H 'Authorization: token <token>' x",
+        ),
+        ("auth Basic YWxpY2U6aHVudGVyMg==", "auth Basic <token>"),
+        (
+            "mysql --password hunter2 --user root",
+            "mysql --password <redacted> --user root",
+        ),
+        (
+            r#"gh auth login --with-token "abc""#,
+            r#"gh auth login --with-token "<redacted>""#,
+        ),
+        (
+            concat!(
+                "aws configure set aws_secret_access_key wJalrXUtnFEMI/K7MDENG/",
+                "bPxRfiCYEXAMPLEKEY"
+            ),
+            "aws configure set aws_secret_access_key <redacted>",
+        ),
+        (
+            concat!("key wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY end"),
+            "key <secret> end",
+        ),
+        (
+            concat!(
+                "https://hooks.slack.com/services/",
+                "T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX"
+            ),
+            "https://hooks.slack.com/services/<token>",
+        ),
+        (
+            concat!(
+                "https://discord.com/api/webhooks/",
+                "123456789012345678/abcDEF-123_xyz"
+            ),
+            "https://discord.com/api/webhooks/<token>",
+        ),
+        (
+            "https://a.blob.core.windows.net/c/f?sv=2022-11-02&sig=AbCdEf%2Bgh12%2Fxyz%3D",
+            "https://a.blob.core.windows.net/c/f?sv=2022-11-02&sig=<redacted>",
+        ),
+    ];
+    for (input, want) in cases {
+        assert_eq!(scrub(&mut s, input), want, "{input}");
+    }
+    let plain = "cargo test --manifest-path crates/h7-server/src/thread/state.rs -p h7-server; \
+                 see D:/work/Project2/MyComponentFile2.tsx; claude --max-tokens 1200; \
+                 GITHUB_TOKEN is set; max_tokens 1200";
+    assert_eq!(scrub(&mut s, plain), plain);
+}
+
 #[test]
 fn account_and_session_ids_go_but_ordinary_text_stays() {
     let (_temp, mut s) = scripts();

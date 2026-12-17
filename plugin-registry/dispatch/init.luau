@@ -114,18 +114,18 @@ local recent: { [number]: { string } } = {}
 local function describe(event): string?
   local kind = event.kind
   if kind == "user" then
-    return "user: " .. one_line(event.text, 100)
+    return "user: " .. one_line(redact(event.text or ""), 100)
   elseif kind == "tool_call" then
     local input = event.input or {}
     local arg = input.command or input.file_path or input.path or input.pattern or input.description or ""
-    return "tool_call: " .. tostring(event.name) .. " " .. one_line(tostring(arg), 80)
+    return "tool_call: " .. tostring(event.name) .. " " .. one_line(redact(tostring(arg)), 80)
   elseif kind == "tool_result" and event.is_error then
     local output = if type(event.output) == "string" then event.output else ""
-    return "tool error: " .. one_line(output, 160)
+    return "tool error: " .. one_line(redact(string.sub(output, 1, 4000)), 160)
   elseif kind == "notice" and event.level ~= "info" then
-    return "notice (" .. tostring(event.level) .. "): " .. one_line(event.text, 160)
+    return "notice (" .. tostring(event.level) .. "): " .. one_line(redact(event.text or ""), 160)
   elseif kind == "ended" then
-    return "ended: " .. one_line(event.reason, 160)
+    return "ended: " .. one_line(redact(event.reason or ""), 160)
   elseif kind == "turn_ended" then
     return string.format("turn ended: %.1fs, $%.3f", (event.duration_ms or 0) / 1000, event.cost_usd or 0)
   elseif kind == "approval_needed" then
