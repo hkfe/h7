@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 
 import type { Event } from "../src/protocol"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
-import { type Line, plain, span, wrap, wrapHanging } from "../src/view/text"
+import { type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
 import { stripAnsi, toolSummary, toolVerb } from "../src/view/tools"
 import { Transcript } from "../src/view/transcript"
 
@@ -375,5 +375,52 @@ describe("a Task's result", () => {
   test("without a usage block, the answer's first line", () => {
     const plain = [events[0]!, { kind: "tool_result", id: "t1", output: "All 3 checks pass.\nDetails follow.", is_error: false } as Event]
     expect(texts(plain)[0]).toMatch(/… All 3 checks pass\.  ▸$/)
+  })
+})
+
+// The owner: a table in an answer showed as raw `| a | b |` text.
+describe("markdown tables", () => {
+  const table = [
+    "Results:",
+    "",
+    "| Language | Greeting | Time |",
+    "|:---------|:--------:|-----:|",
+    "| German | Hallo | 6.3s |",
+    "| Japanese | こんにちは | 12s |",
+    "| a \\| b | ok | 1s |",
+  ].join("\n")
+  const show = (columns: number) => markdownLines(table, columns).map((l) => plain(l))
+
+  test("draw as aligned columns in light box lines", () => {
+    expect(show(60)).toEqual([
+      "Results:",
+      "",
+      "┌──────────┬────────────┬──────┐",
+      "│ Language │  Greeting  │ Time │",
+      "├──────────┼────────────┼──────┤",
+      "│ German   │   Hallo    │ 6.3s │",
+      "│ Japanese │ こんにちは │  12s │",
+      "│ a | b    │     ok     │   1s │",
+      "└──────────┴────────────┴──────┘",
+    ])
+    const lines = markdownLines(table, 60)
+    expect(lines[2]![0]!.style).toEqual({ fg: "t4" })
+    expect(lines[3]!.find((s) => s.text === "Language")?.style).toEqual({ fg: "t0b", bold: true })
+  })
+
+  test("too wide, the widest columns narrow and their cells wrap; nothing passes the edge", () => {
+    const wide = ["| Step | What happens |", "|---|---|", "| 1 | the server starts and reads every plugin it finds in the folder |"].join("\n")
+    const rows = markdownLines(wide, 40).map((l) => plain(l))
+    for (const row of rows) expect(width(row)).toBeLessThanOrEqual(40)
+    expect(rows[0]).toBe("┌──────┬───────────────────────────────┐")
+    expect(rows.slice(3, -1).every((r) => r.startsWith("│ ") && r.endsWith(" │"))).toBe(true)
+    expect(rows.slice(3, -1).map((r) => r.split("│")[2]!.trim()).join(" ")).toBe(
+      "the server starts and reads every plugin it finds in the folder",
+    )
+  })
+
+  test("a row of pipes without its divider is text", () => {
+    expect(show(60).length).toBeGreaterThan(0)
+    expect(markdownLines("a | b", 40).map((l) => plain(l))).toEqual(["a | b"])
   })
 })
