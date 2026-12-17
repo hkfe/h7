@@ -1202,15 +1202,19 @@ impl Hub {
             .and_then(|id| state.sessions.get_mut(id).map(|live| (id, live)));
         let Some((session_id, live)) = live else {
             // About no session: to the client that asked, or, for what
-            // comes later (a model call's answer), to every client. About
-            // a session no longer held (closed, or ended while the plugin
-            // ran): only to the client that asked; nobody else shows it.
+            // comes later (a model call's answer), to every client. A
+            // status or panel about a session no longer held (closed, or
+            // ended while the plugin ran) goes nowhere: every window would
+            // take it as about the thread it shows. A question still goes.
+            let gone = conn.is_none() && shown.session_id.is_some();
             let all: Vec<Conn> = match conn {
                 Some(conn) => vec![conn.clone()],
-                None if shown.session_id.is_some() => return,
                 None => conns,
             };
             for ui in shown.ui {
+                if gone && matches!(ui.piece, UiPiece::Status { .. } | UiPiece::Panel { .. }) {
+                    continue;
+                }
                 for conn in &all {
                     conn.send(ServerMessage::Ui {
                         ui_id: ui.ui_id.clone(),

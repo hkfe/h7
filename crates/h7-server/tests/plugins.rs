@@ -328,7 +328,7 @@ async fn scripts_hear_closed_when_a_window_closes_a_thread() {
     }
 }
 
-// What a plugin shows about a thread that has ended went to every
+// A status a plugin shows about a thread that has ended went to every
 // window as if about the thread each one shows.
 #[tokio::test]
 async fn ui_about_a_thread_that_ended_goes_nowhere() {
