@@ -65,6 +65,40 @@ def _no_window() -> int:
     return getattr(subprocess, "CREATE_NO_WINDOW", 0) if WINDOWS else 0
 
 
+def _env_get(env: dict[str, str], key: str) -> str:
+    """``env[key]``, its case ignored as Windows does; empty if unset."""
+    for name, value in env.items():
+        if name.upper() == key.upper():
+            return value
+    return ""
+
+
+def find_program(name: str, env: dict[str, str], windows: bool = WINDOWS) -> str:
+    """The program to start for ``name``. On Windows a bare name is looked
+    up here, as an absolute path: CreateProcess would try the current
+    folder first, so a ``git.exe`` or ``cmd.exe`` left in the folder
+    ``h7 update`` runs from would run instead. ``cmd.exe`` is System32's;
+    others are looked for in PATH's absolute folders only, with PATHEXT.
+    Elsewhere, and for a path, ``name`` as is."""
+    if not windows or os.path.dirname(name):
+        return name
+    if name.lower() == "cmd.exe":
+        root = _env_get(env, "SystemRoot") or _env_get(dict(os.environ), "SystemRoot") or "C:\\Windows"
+        return os.path.join(root, "System32", "cmd.exe")
+    exts = [""]
+    if not os.path.splitext(name)[1]:
+        exts = [e for e in (_env_get(env, "PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    for folder in _env_get(env, "PATH").split(";"):
+        folder = folder.strip().strip('"')
+        if not folder or not os.path.isabs(folder):
+            continue
+        for ext in exts:
+            candidate = os.path.join(folder, name + ext)
+            if os.path.isfile(candidate):
+                return candidate
+    raise FileNotFoundError(2, f"{name} was not found on the PATH", name)
+
+
 class System:
     """What lies outside Python. Tests subclass it."""
 
@@ -74,7 +108,7 @@ class System:
     def run(self, argv: list[str], cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
         """Runs a program and returns its output (text, both streams)."""
         return subprocess.run(
-            argv,
+            [find_program(argv[0], self.env), *argv[1:]],
             cwd=cwd,
             env=self.env,
             stdin=subprocess.DEVNULL,
@@ -89,7 +123,7 @@ class System:
     def stream(self, argv: list[str], cwd: Path, env: dict[str, str], say: Say) -> int:
         """Runs a program, passing each line of its output to ``say``."""
         with subprocess.Popen(
-            argv,
+            [find_program(argv[0], env), *argv[1:]],
             cwd=cwd,
             env=env,
             stdin=subprocess.DEVNULL,
