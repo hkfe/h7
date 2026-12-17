@@ -391,8 +391,8 @@ impl Hub {
     /// written over them. Called before clients are served, so a window
     /// that reopens its chat, or its thread by id, finds it with its
     /// settings. Nothing of a chat is read here, so it takes a moment
-    /// however many there are; a thread whose chat or folder is gone is
-    /// not held again.
+    /// however many there are; a thread whose chat or folder is surely
+    /// gone is not held again (one that cannot be reached now is).
     pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
         // Claude's chats cannot be listed (its folder is missing or not
         // readable, or this server looks in another one): every thread is
@@ -408,7 +408,7 @@ impl Hub {
         };
         let extras = self.core.chat_extras();
         for thread in threads {
-            if !thread.cwd.is_dir() {
+            if kept::folder_gone(&thread.cwd) {
                 log::write(format!(
                     "chat {}: its folder {} is gone, not held again",
                     thread.chat_id,

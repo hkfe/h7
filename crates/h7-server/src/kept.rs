@@ -200,6 +200,20 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether the folder `dir` is surely gone: it is not a folder, or it is
+/// not found while a folder above it is there. One that cannot be reached
+/// now (a share or a WSL folder not up yet, a drive not mounted, no
+/// access) is not gone: its thread is kept.
+pub fn folder_gone(dir: &Path) -> bool {
+    match fs::metadata(dir) {
+        Ok(meta) => !meta.is_dir(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (dir.ancestors().skip(1))
+            .filter(|above| !above.as_os_str().is_empty())
+            .any(|above| fs::metadata(above).is_ok_and(|m| m.is_dir())),
+        Err(_) => false,
+    }
+}
+
 /// What of a background thread is kept: who started it, what it is, and
 /// whether it ended.
 pub fn background(background: &Background) -> Background {
@@ -217,6 +231,29 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    // A thread whose folder could not be reached at start (a network or
+    // WSL share, a USB drive) was forgotten for good.
+    #[test]
+    fn only_a_folder_surely_gone_is_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(!folder_gone(temp.path()));
+        assert!(folder_gone(&temp.path().join("deleted")));
+        assert!(folder_gone(&temp.path().join("deleted").join("deeper")));
+        let file = temp.path().join("file");
+        fs::write(&file, "").unwrap();
+        assert!(folder_gone(&file));
+        #[cfg(windows)]
+        {
+            // A drive that is not there: nothing above the folder answers.
+            let missing = (b'D'..=b'Z')
+                .map(|letter| PathBuf::from(format!("{}:\\", letter as char)))
+                .find(|root| fs::metadata(root).is_err());
+            if let Some(root) = missing {
+                assert!(!folder_gone(&root.join("work").join("app")));
+            }
+        }
+    }
 
     #[test]
     fn threads_written_are_read_back() {
