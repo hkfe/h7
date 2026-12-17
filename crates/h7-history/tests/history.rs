@@ -151,6 +151,23 @@ fn a_slash_command_turn_shows_as_the_command_typed() {
     );
 }
 
+// A rewind or an edited prompt appends a new branch from an earlier
+// message; the turns it left behind stay in the file. They used to be
+// shown as if they had happened, before the new branch.
+#[test]
+fn a_transcript_shows_only_the_branch_claude_resumes() {
+    let entries = load_transcript(&fixtures().join("sessions/rewound.jsonl")).unwrap();
+    assert_eq!(
+        entries,
+        vec![
+            Entry::User("Hello".into()),
+            Entry::Text("Hi.".into()),
+            Entry::User("Do B instead".into()),
+            Entry::Text("B is done.".into()),
+        ]
+    );
+}
+
 #[test]
 fn commands_and_skills_come_from_the_user_and_the_project() {
     let found = find_commands(&fixtures().join("claude-home"), &fixtures().join("repo"));
