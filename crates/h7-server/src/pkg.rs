@@ -1,8 +1,10 @@
 //! `/plugin <command>`: runs the Python install handler (`tools/h7pkg`),
 //! the same engine as `h7 plugin <command>`. Both find Python the same
-//! way: `py -3`, then `python3`, then `python` on `PATH`, skipping the
-//! Microsoft Store stubs (they open the Store instead of running), and
-//! taking the first that is Python 3.9 or later.
+//! way: `py -3`, then `python3`, then `python` on `PATH`, trying the
+//! `WindowsApps` aliases last (Microsoft Store Python and the Python
+//! install manager live there, next to the stubs that only point to the
+//! Store and fail when run), and taking the first that runs and is
+//! Python 3.9 or later.
 //!
 //! `reset-defaults` needs no Python: the default plugins ship in this
 //! binary, so it runs [`seed::reset`] here.
@@ -18,8 +20,9 @@ use crate::seed;
 pub const CANDIDATES: &[(&str, &[&str])] = &[("py", &["-3"]), ("python3", &[]), ("python", &[])];
 
 pub const NO_PYTHON: &str = "/plugin needs Python 3.9 or later, and none was found (tried py -3, \
-     python3 and python). Install it from https://www.python.org/downloads/ and try again. \
-     The default plugins work without it, and so does /plugin reset-defaults.";
+     python3 and python). Install it from https://www.python.org/downloads/ or the Microsoft \
+     Store and try again; if it is installed, check that it is on PATH or that its app \
+     execution aliases are turned on in Windows settings. The default plugins work without it, and so does /plugin reset-defaults.";
 
 /// What a command printed, and whether it failed.
 pub struct Output {
@@ -141,31 +144,45 @@ pub fn find_python(path: Option<OsString>) -> Option<Python> {
     candidates(path).into_iter().find(Python::works)
 }
 
-/// Every candidate found on `path`, in order, without the Store stubs.
+/// Every candidate found on `path`, in order, with the `WindowsApps`
+/// aliases after all the others: they may be real installs (Microsoft
+/// Store Python, the Python install manager) or stubs, which
+/// [`Python::works`] turns down because they exit with an error.
 pub fn candidates(path: Option<OsString>) -> Vec<Python> {
     let dirs: Vec<PathBuf> = path
         .map(|p| env::split_paths(&p).collect())
         .unwrap_or_default();
     let mut found = Vec::new();
+    let mut aliases = Vec::new();
     for (name, args) in CANDIDATES {
         let file = format!("{name}{}", env::consts::EXE_SUFFIX);
-        let hit = dirs
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let hits: Vec<PathBuf> = dirs
             .iter()
             .map(|d| d.join(&file))
-            .find(|p| p.is_file() && !store_stub(p));
-        if let Some(program) = hit {
+            .filter(|p| present(p))
+            .collect();
+        if let Some(program) = hits.iter().find(|p| !windows_apps(p)) {
             found.push(Python {
-                program,
-                args: args.iter().map(|a| a.to_string()).collect(),
+                program: program.clone(),
+                args,
             });
+        } else if let Some(program) = hits.into_iter().next() {
+            aliases.push(Python { program, args });
         }
     }
+    found.extend(aliases);
     found
 }
 
-/// Windows' `python.exe` and `python3.exe` aliases in `WindowsApps` open
-/// the Microsoft Store when Python is not installed.
-fn store_stub(path: &Path) -> bool {
+/// A file, or an app execution alias (a reparse point that a plain
+/// `is_file` may fail to open).
+fn present(path: &Path) -> bool {
+    path.is_file() || path.symlink_metadata().is_ok_and(|m| !m.is_dir())
+}
+
+/// In a `WindowsApps` folder, where Windows keeps app execution aliases.
+fn windows_apps(path: &Path) -> bool {
     path.components().any(|c| {
         c.as_os_str()
             .to_string_lossy()
@@ -217,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn candidates_come_in_order_and_skip_the_store_stubs() {
+    fn candidates_come_in_order_with_the_windows_apps_aliases_last() {
         let temp = tempfile::tempdir().unwrap();
         let store = temp.path().join("Microsoft").join("WindowsApps");
         let a = temp.path().join("a");
@@ -239,9 +256,35 @@ mod tests {
                     program: a.join(exe("python")),
                     args: vec![]
                 },
+                Python {
+                    program: store.join(exe("python3")),
+                    args: vec![]
+                },
             ]
         );
         assert_eq!(candidates(None), []);
+    }
+
+    #[test]
+    fn store_python_alone_is_a_candidate() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = temp.path().join("Microsoft").join("WindowsApps");
+        touch(&store.join(exe("python3")));
+        touch(&store.join(exe("python")));
+        let found = candidates(Some(store.clone().into()));
+        assert_eq!(
+            found,
+            [
+                Python {
+                    program: store.join(exe("python3")),
+                    args: vec![]
+                },
+                Python {
+                    program: store.join(exe("python")),
+                    args: vec![]
+                },
+            ]
+        );
     }
 
     #[test]

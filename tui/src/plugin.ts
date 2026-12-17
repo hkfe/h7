@@ -1,14 +1,16 @@
 // `h7 plugin <command>`: runs the Python install handler (`tools/h7pkg`),
 // the same engine as `/plugin` in the server. Both find Python the same
-// way: `py -3`, then `python3`, then `python` on PATH, skipping the
-// Microsoft Store stubs (they open the Store instead of running), and
-// taking the first that is Python 3.9 or later.
+// way: `py -3`, then `python3`, then `python` on PATH, trying the
+// `WindowsApps` aliases last (Microsoft Store Python and the Python
+// install manager live there, next to the stubs that only point to the
+// Store and fail when run), and taking the first that runs and is
+// Python 3.9 or later.
 //
 // `reset-defaults` needs no Python: the default plugins ship in
 // h7-server, so it runs `h7-server seed --reset`.
 
 import { spawnSync } from "node:child_process"
-import { existsSync, statSync } from "node:fs"
+import { existsSync, lstatSync, statSync } from "node:fs"
 import { delimiter, dirname, join } from "node:path"
 
 import { h7Home } from "./connection/address"
@@ -23,7 +25,8 @@ export const CANDIDATES: [string, string[]][] = [
 
 export const NO_PYTHON =
   "h7 plugin needs Python 3.9 or later, and none was found (tried py -3, python3 and python). " +
-  "Install it from https://www.python.org/downloads/ and try again. " +
+  "Install it from https://www.python.org/downloads/ or the Microsoft Store and try again; " +
+  "if it is installed, check that it is on PATH or that its app execution aliases are turned on in Windows settings. " +
   "The default plugins work without it, and so does `h7 plugin reset-defaults`."
 
 export interface Python {
@@ -31,29 +34,42 @@ export interface Python {
   args: string[]
 }
 
+/** A file, or an app execution alias (a reparse point a plain stat may fail to open). */
 function isFile(path: string): boolean {
   try {
     return statSync(path).isFile()
   } catch {
-    return false
+    try {
+      return !lstatSync(path).isDirectory()
+    } catch {
+      return false
+    }
   }
 }
 
-/** Windows' `python.exe` and `python3.exe` aliases in `WindowsApps` open the Store. */
-function storeStub(path: string): boolean {
+/** In a `WindowsApps` folder, where Windows keeps app execution aliases. */
+function windowsApps(path: string): boolean {
   return path.split(/[\\/]/).some((part) => part.toLowerCase() === "windowsapps")
 }
 
-/** Every candidate on `path`, in order, without the Store stubs. */
+/**
+ * Every candidate on `path`, in order, with the `WindowsApps` aliases after
+ * all the others: they may be real installs (Microsoft Store Python, the
+ * Python install manager) or stubs, which `works` turns down because they
+ * exit with an error.
+ */
 export function candidates(path: string | undefined, platform = process.platform): Python[] {
   const dirs = (path ?? "").split(platform === "win32" ? ";" : delimiter).filter((d) => d.length > 0)
   const suffix = platform === "win32" ? ".exe" : ""
   const found: Python[] = []
+  const aliases: Python[] = []
   for (const [name, args] of CANDIDATES) {
-    const hit = dirs.map((d) => join(d, name + suffix)).find((p) => isFile(p) && !storeStub(p))
+    const hits = dirs.map((d) => join(d, name + suffix)).filter(isFile)
+    const hit = hits.find((p) => !windowsApps(p))
     if (hit) found.push({ program: hit, args })
+    else if (hits[0]) aliases.push({ program: hits[0], args })
   }
-  return found
+  return [...found, ...aliases]
 }
 
 function works(python: Python): boolean {

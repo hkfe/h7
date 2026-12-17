@@ -10,7 +10,7 @@ function touch(path: string) {
   writeFileSync(path, "")
 }
 
-test("Python is looked for as h7-server does: py -3, python3, python, without Store stubs", () => {
+test("Python is looked for as h7-server does: py -3, python3, python, WindowsApps aliases last", () => {
   expect(CANDIDATES).toEqual([
     ["py", ["-3"]],
     ["python3", []],
@@ -30,8 +30,15 @@ test("Python is looked for as h7-server does: py -3, python3, python, without St
     expect(candidates([store, a, b].join(sep))).toEqual([
       { program: join(b, `py${exe}`), args: ["-3"] },
       { program: join(a, `python${exe}`), args: [] },
+      { program: join(store, `python3${exe}`), args: [] },
     ])
     expect(candidates(undefined)).toEqual([])
+    // Store Python or the install manager alone: its aliases are used.
+    touch(join(store, `python${exe}`))
+    expect(candidates(store)).toEqual([
+      { program: join(store, `python3${exe}`), args: [] },
+      { program: join(store, `python${exe}`), args: [] },
+    ])
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
