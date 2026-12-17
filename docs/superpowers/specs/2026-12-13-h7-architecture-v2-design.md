@@ -432,7 +432,7 @@ server, so it works without Python and ships with the code it installs:
   words of its text (`thinking.summary = "visible"`, the default);
   `"model"` is not built yet and does the same; `"off"` adds nothing. A
   label fades in (`fade_in`).
-- `saver.luau`: on `idle` after 60000 ms, a `saver` screen with Conway's
+- `saver.luau`: on `idle` after 300000 ms, a `saver` screen with Conway's
   Game of Life in braille dots, tinted ember and brighter towards the
   middle, a generation every `generation` (330 ms, `tick_ms`), each
   dissolving into the next in the TUI (`transition: dissolve`, linear,
