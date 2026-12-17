@@ -6,6 +6,10 @@
 //! With `fake-claude.exit` present it exits as soon as the script is done
 //! (like a crash); otherwise it waits for stdin to close.
 //!
+//! When its input ends it logs `"exit"`; with `fake-claude.linger` present
+//! (milliseconds) it waits that long first, like a CLI that takes a moment
+//! to finish writing its chat.
+//!
 //! With `fake-claude.stall` present it never reads stdin (like a hung
 //! `claude`), and exits after 30 seconds.
 //!
@@ -112,6 +116,20 @@ fn headless(fake: &mut Fake) {
     emit(&result.to_string());
 }
 
+/// Logs `"exit"` (after `fake-claude.linger` milliseconds, if present) and
+/// exits with `code`.
+fn finish(fake: &mut Fake, code: i32) -> ! {
+    let linger = std::fs::read_to_string("fake-claude.linger")
+        .ok()
+        .and_then(|l| l.trim().parse().ok())
+        .unwrap_or(0);
+    std::thread::sleep(std::time::Duration::from_millis(linger));
+    if let Some(log) = &mut fake.log {
+        let _ = writeln!(log, "\"exit\"");
+    }
+    std::process::exit(code);
+}
+
 fn emit(line: &str) {
     let mut out = io::stdout().lock();
     let _ = writeln!(out, "{line}");
@@ -154,7 +172,7 @@ fn main() {
     let mut need_message = true;
     for line in lines.iter().filter(|l| !l.trim().is_empty()) {
         if need_message && !fake.wait_for("user") {
-            std::process::exit(code);
+            finish(&mut fake, code);
         }
         need_message = false;
         emit(line);
@@ -165,11 +183,11 @@ fn main() {
         if kind == "result" {
             need_message = true;
         } else if kind == "control_request" && !fake.wait_for("control_response") {
-            std::process::exit(code);
+            finish(&mut fake, code);
         }
     }
     if std::path::Path::new("fake-claude.exit").exists() {
-        std::process::exit(code);
+        finish(&mut fake, code);
     }
     while fake.read().is_some_and(|v| {
         if v["type"] == "control_request" {
@@ -177,5 +195,5 @@ fn main() {
         }
         true
     }) {}
-    std::process::exit(code);
+    finish(&mut fake, code);
 }

@@ -370,6 +370,38 @@ fn a_new_effort_restarts_claude_at_the_next_message_resuming_the_chat() {
     assert!(wrong.to_string().contains("low, medium, high, xhigh, max"));
 }
 
+// The old `claude` exits before the `--resume` one starts, even when it
+// takes a moment: a chat never has two `claude`s writing it at once.
+#[test]
+fn a_new_effort_waits_for_the_old_claude_to_exit_before_the_new_one_starts() {
+    let world = World::new();
+    let dir = world.folder("linger", "text.jsonl");
+    fs::write(dir.join("fake-claude.linger"), "400").unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.set_effort("high").unwrap();
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let order: Vec<&str> = log
+        .lines()
+        .filter_map(|l| {
+            if l.starts_with('[') {
+                Some("launch")
+            } else if l == "\"exit\"" {
+                Some("exit")
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(order, ["launch", "exit", "launch"], "{log}");
+    // The old process's exit is not the session's: it still runs.
+    assert!(session.status().running);
+}
+
 #[test]
 fn a_new_effort_before_the_first_message_is_its_launch_and_config_sets_one() {
     let world = World::new();
