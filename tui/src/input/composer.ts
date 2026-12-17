@@ -103,6 +103,18 @@ export class Composer {
    * order they appear. It is remembered, chips and all, for recall.
    */
   takeMessage(): { text: string; images: Image[] } {
+    const { text, images } = this.message()
+    const present = this.pastes.filter((p) => this._text.includes(p.label))
+    if (text.trim().length > 0) this.sent.push({ text: this._text, chips: present })
+    this._text = ""
+    this.cursor = 0
+    this.recall = undefined
+    this.pastes = []
+    return { text, images }
+  }
+
+  /** The message `takeMessage` would take, left in place. */
+  message(): { text: string; images: Image[] } {
     let text = this._text
     const present = this.pastes.filter((p) => this._text.includes(p.label))
     for (const { label, text: pasted } of present) if (pasted !== undefined) text = text.replace(label, () => pasted)
@@ -110,11 +122,6 @@ export class Composer {
       .filter((p) => p.image)
       .sort((a, b) => this._text.indexOf(a.label) - this._text.indexOf(b.label))
       .map((p) => p.image!)
-    if (text.trim().length > 0) this.sent.push({ text: this._text, chips: present })
-    this._text = ""
-    this.cursor = 0
-    this.recall = undefined
-    this.pastes = []
     return { text, images }
   }
 
