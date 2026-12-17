@@ -3,6 +3,7 @@ name = "h7-lua"
 description = "Runs the user's Luau scripts on top of the core API."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish = false
 
 [dependencies]

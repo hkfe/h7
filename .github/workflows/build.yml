@@ -146,6 +146,7 @@ jobs:
           mkdir -p "$out/$name"
           cp "dist/h7$exe" "dist/h7-server$exe" "$out/$name/"
           cp -R dist/h7pkg "$out/$name/h7pkg"
+          cp -R dist/h7up "$out/$name/h7up"
           cp LICENSE "$out/$name/"
           if [ -f CHANGELOG.md ]; then cp CHANGELOG.md "$out/$name/"; fi
           cat > "$out/$name/README.txt" <<EOF
@@ -155,6 +156,8 @@ jobs:
           h7-server   the server; h7 starts it when needed and finds it
                       next to itself, or at H7_SERVER
           h7pkg/      the plugin install handler (needs Python 3.9+)
+          h7up/       the updater behind h7 update (Python 3.9+); it
+                      updates installs made from a clone with install.py
 
           Keep these together, and put this folder on your PATH.
           h7 needs Claude Code (claude) on the PATH, or set in config.toml.

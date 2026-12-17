@@ -3,6 +3,7 @@ name = "h7-protocol"
 description = "The messages between h7-server and its clients: types, framing, version, transport names."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish = false
 
 [dependencies]

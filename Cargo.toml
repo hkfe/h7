@@ -6,6 +6,9 @@ resolver = "3"
 version = "0.2.0"
 edition = "2024"
 license = "MIT"
+# The oldest Rust H7 builds with (README, CONTRIBUTING); clippy.toml's
+# msrv makes clippy flag std APIs newer than it.
+rust-version = "1.95"
 
 [workspace.dependencies]
 mlua = { version = "~0.12.3", features = ["luau", "serde"] }

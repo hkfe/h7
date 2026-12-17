@@ -2,7 +2,9 @@
 
 ## Setup
 
-- Rust 1.95 or newer.
+- Rust 1.95 or newer (`rust-version` in `Cargo.toml`). In the repo,
+  rustup uses the release `rust-toolchain.toml` pins, the one CI uses;
+  bump it on purpose, in its own pull request.
 - Node.js with npm. The TUI's Bun and TypeScript come from npm:
   `cd tui` then `npm ci`.
 - Python: 3.9 or newer runs the plugin install handler (`tools/h7pkg`)
