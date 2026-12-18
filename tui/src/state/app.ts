@@ -13,6 +13,7 @@ import { FALLBACK, type Palette, themeColors } from "../ui/theme"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../ui/motion"
 import { Blends } from "../ui/blend"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
+import { type ListView, adopt, move as moveList } from "../ui/list"
 import { running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
@@ -128,6 +129,8 @@ export interface PluginScreen {
   tickMs?: number
   /** How it blends into new lines. */
   transition?: Transition
+  /** A list (the `list` piece) in place of the lines. */
+  list?: ListView
 }
 
 /** A script's popup over the chat. */
@@ -139,6 +142,8 @@ export interface PluginPopup {
   lines: Line[]
   width?: number
   transition?: Transition
+  /** A list (the `list` piece, placed as a popup) in place of the lines. */
+  list?: ListView
 }
 
 /** Keys H7 itself uses, which scripts cannot take. */
@@ -274,6 +279,8 @@ export class App {
   private agentHeld = new Map<string, { event: AgentEvent; at: number | undefined }[]>()
   /** The subagent shown full-screen, if one is. */
   viewing: string | undefined
+  /** The key Esc sends the scripts when it closes the subagent view (an `open_agent` action's `back`). */
+  private viewBack: string | undefined
   /** Where the subagent view is scrolled, and which of its items are open. */
   agentScroll = new Scroll()
   agentExpanded = new Set<number>()
@@ -680,6 +687,23 @@ export class App {
     if (!this.agentComplete.has(id)) this.fetchAgent(id)
   }
 
+  /** Moves the window to thread `sessionId`, then shows its subagent `id`. */
+  private async openAgentIn(sessionId: string, id: string, back?: string) {
+    try {
+      await this.openSession(sessionId)
+      if (this.session?.session_id !== sessionId) return
+      if (!this.agents.has(id)) {
+        const result = await this.server.request({ type: "session.agent", session_id: sessionId, agent_id: id })
+        if (this.session?.session_id !== sessionId) return
+        this.agents.set(id, result.agent)
+      }
+      this.openAgent(id)
+      this.viewBack = this.viewing === id ? back : undefined
+    } catch (error) {
+      this.fail("could not open that agent", error)
+    }
+  }
+
   /** Fetches subagent `id`'s whole transcript. */
   private fetchAgent(id: string) {
     const session = this.session
@@ -730,8 +754,22 @@ export class App {
   private viewKey(key: Key) {
     const list = this.agentList()
     const at = list.findIndex((a) => a.id === this.viewing)
-    if (key.name === "escape" || (key.ctrl && key.name === "char" && key.char === "c")) this.viewing = undefined
-    else if (key.name === "char" && key.char === "[" && at > 0) this.openAgent(list[at - 1]!.id)
+    if (key.name === "escape" || (key.ctrl && key.name === "char" && key.char === "c")) {
+      this.viewing = undefined
+      const back = this.viewBack
+      this.viewBack = undefined
+      // Back where it was opened from: the script draws its list again.
+      if (back !== undefined && key.name === "escape") this.sendKey(back)
+      return
+    }
+    // A key a script bound, which the view does not use (ctrl+b, ctrl+t).
+    const name = keyName(key)
+    if ((key.ctrl || key.alt) && !keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) {
+      this.viewing = undefined
+      this.viewBack = undefined
+      return this.sendKey(name)
+    }
+    if (key.name === "char" && key.char === "[" && at > 0) this.openAgent(list[at - 1]!.id)
     else if (key.name === "char" && key.char === "]" && at < list.length - 1) this.openAgent(list[at + 1]!.id)
     else if (key.name === "up") this.agentScroll.by(-1)
     else if (key.name === "down") this.agentScroll.by(1)
@@ -1162,8 +1200,27 @@ export class App {
         } else this.panels.delete(piece.key)
         break
       case "action":
-        this.action(piece.name, piece.arg)
+        this.action(piece.name, piece.arg, piece.session_id, piece.back)
         break
+      case "list": {
+        // A redraw keeps the list's place and its selection; only a new one goes on top.
+        if (piece.placement === "popup") {
+          const old = this.popups.get(piece.key)?.list
+          this.popups.set(piece.key, {
+            key: piece.key,
+            title: piece.title,
+            right: piece.right,
+            lines: [],
+            width: piece.width,
+            transition: piece.transition,
+            list: adopt(old, piece),
+          })
+        } else {
+          const old = this.screens.get(piece.key)?.list
+          this.screens.set(piece.key, { key: piece.key, lines: [], transition: piece.transition, list: adopt(old, piece) })
+        }
+        break
+      }
       case "theme": {
         const { palette, bad } = themeColors(piece.colors)
         this.palette = palette
@@ -1230,10 +1287,16 @@ export class App {
     this.picker = next ? this.titled(next) : undefined
   }
 
-  private action(name: Extract<UiPiece, { kind: "action" }>["name"], arg?: string) {
+  private action(name: Extract<UiPiece, { kind: "action" }>["name"], arg?: string, sessionId?: string, back?: string) {
     switch (name) {
       case "open_agent":
-        if (arg) this.openAgent(arg)
+        if (!arg) return
+        if (sessionId !== undefined && sessionId !== this.session?.session_id) {
+          void this.openAgentIn(sessionId, arg, back)
+          return
+        }
+        this.openAgent(arg)
+        this.viewBack = this.viewing === arg ? back : undefined
         return
       case "compose":
         this.composer.set(arg ?? "")
@@ -1443,6 +1506,8 @@ export class App {
       }
       // A popup just come into sight takes no Enter or characters yet.
       if (guarded && this.popups.has(shown) && (key.name === "enter" || plainChar)) return
+      const list = this.listOf(shown)
+      if (list) return this.listKey(key, shown, list)
       return this.sendKey(keyName(key), shown)
     }
     // Ctrl+C with chat text selected copies it, and does nothing else.
@@ -1485,6 +1550,24 @@ export class App {
     if (files && this.mentionKey(key, files)) return
     if ((key.ctrl || key.alt) && key.name === "char" && key.char === "v") return this.pasteImage()
     this.inputKey(key)
+  }
+
+  /** The list screen or popup `key` shows, if it is one. */
+  listOf(key: string): ListView | undefined {
+    return this.screens.get(key)?.list ?? this.popups.get(key)?.list
+  }
+
+  /** A key in a list: the arrows move its selection here; the rest go to the script with the selected row. */
+  private listKey(key: Key, view: string, list: ListView) {
+    const page = Math.max(1, this.size.rows - 6)
+    if (key.name === "up") moveList(list, -1)
+    else if (key.name === "down") moveList(list, 1)
+    else if (key.name === "pageup") moveList(list, -page)
+    else if (key.name === "pagedown") moveList(list, page)
+    else if (key.name === "home") moveList(list, "first")
+    else if (key.name === "end") moveList(list, "last")
+    else return this.sendKey(keyName(key), view, this.session?.session_id, list.selected)
+    this.changed()
   }
 
   /** The screen or popup keys go to, if one is open: the screen over a popup, the newest of each. */
@@ -1534,8 +1617,12 @@ export class App {
     this.blends.forget(`popup:${key}`)
   }
 
-  /** Sends `key` to the scripts: for screen or popup `view`, or a key they bound; about the shown session unless `sessionId` says another. */
-  private sendKey(key: string, view?: string, sessionId = this.session?.session_id) {
+  /**
+   * Sends `key` to the scripts: for screen or popup `view`, or a key they
+   * bound; about the shown session unless `sessionId` says another; with
+   * the row selected in a list.
+   */
+  private sendKey(key: string, view?: string, sessionId = this.session?.session_id, row?: string) {
     this.server
       .request({
         type: "ui.key",
@@ -1545,6 +1632,7 @@ export class App {
         rows: this.size.rows,
         ...(view ? { view } : {}),
         ...(sessionId ? { session_id: sessionId } : {}),
+        ...(row !== undefined ? { row } : {}),
       })
       .catch(() => {})
   }

@@ -347,3 +347,61 @@ test("redrawing a popup keeps it under a newer one", async () => {
   draw(w, { ...dash, tick_ms: 500 })
   expect(w.app.pluginOnTop()).toBe("other")
 })
+
+const threads: UiPiece = {
+  kind: "list",
+  key: "threads",
+  title: "threads",
+  columns: [{ key: "name", min: 12, flex: true }],
+  rows: [
+    { id: "t:1", glyph: s("⠋"), cells: { name: [s("fix the crash")] } },
+    { id: "h", heading: true, cells: { name: [s("other")] } },
+    { id: "t:2", glyph: s("○"), cells: { name: [s("old refactor")] } },
+  ],
+  keys: [{ key: "enter", label: "open" }],
+}
+const listScript: Script = {
+  ...demo,
+  ui: [{ kind: "keys", bindings: [{ key: "ctrl+b", description: "threads" }, { key: "ctrl+t", description: "plan" }] }],
+  keys: {
+    "ctrl+b": [threads],
+    "ctrl+t": [{ ...threads, key: "plan", title: "plan", placement: "popup", width: 30 }],
+    "threads:enter": [{ kind: "close", key: "threads" }],
+  },
+}
+
+test("a list takes the window; the arrows move its selection here, past headings; enter goes to the script with the row", async () => {
+  w = await world(listScript)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, ctrl("b"))
+  await waitFor(() => w!.app.screens.size > 0, "the list")
+  let rows = frameText(screen(w.app, 40, 8, 0))
+  expect(rows[0]).toBe(" threads")
+  expect(rows[2]).toStartWith("▌  ⠋ fix the crash")
+  expect(rows[7]).toBe(" enter open")
+  press(w.app, "down")
+  rows = frameText(screen(w.app, 40, 8, 0))
+  expect(rows[4]).toStartWith("▌  ○ old refactor")
+  // Up and down never reached the script.
+  expect(keysSent(w)).toEqual(["ctrl+b"])
+  // A redraw keeps the selection.
+  w.server.ui(threads)
+  await Bun.sleep(20)
+  expect(w.app.listOf("threads")?.selected).toBe("t:2")
+  press(w.app, "enter")
+  await waitFor(() => w!.app.screens.size === 0, "the list to close")
+  const sent = w.server.keys.filter((k) => k.type === "ui.key")
+  expect(sent[1]).toMatchObject({ view: "threads", key: "enter", row: "t:2" })
+})
+
+test("a list placed as a popup sits over the chat with its keys on the bottom edge", async () => {
+  w = await world(listScript)
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  press(w.app, ctrl("t"))
+  await waitFor(() => w!.app.popups.size > 0, "the popup")
+  const rows = frameText(screen(w.app, 60, 16, 0))
+  const top = rows.findIndex((r) => r.includes("┌─ plan"))
+  expect(top).toBeGreaterThan(0)
+  expect(rows[top + 1]).toContain("│▌  ⠋ fix the crash")
+  expect(rows[top + 4]).toMatch(/└─+ enter open ─┘$/)
+})
