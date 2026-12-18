@@ -75,14 +75,22 @@ pub fn plugin_h7(
         "on",
         lua.create_function(move |_, (event, f): (String, Function)| {
             let mut registry = r.borrow_mut();
+            let subscription = Subscription {
+                registry: Rc::clone(&r),
+                event: event.clone(),
+                owner: Rc::clone(&owner),
+                function: f.clone(),
+                off: std::cell::Cell::new(true),
+            };
             if registry.library(&owner) {
-                return Ok(());
+                return Ok(subscription);
             }
             let script = script_of(&registry, &owner);
             registry
                 .handlers
                 .push((event, script, Rc::clone(&owner), f));
-            Ok(())
+            subscription.off.set(false);
+            Ok(subscription)
         })?,
     )?;
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
@@ -252,6 +260,7 @@ pub fn plugin_h7(
         "presence",
         presence_table(lua, registry, &id, setup.presence.clone())?,
     )?;
+    h7.set("approvals", approvals_table(lua, registry, &id)?)?;
     h7.set(
         "agents",
         agents_table(lua, registry, &id, setup.agents.clone())?,
@@ -367,6 +376,16 @@ pub fn plugin_h7(
                 Ok(())
             })?,
         )?;
+        // The same, grouped: `h7.chats.rename`, `.pin` and `.get`.
+        let chats = lua.create_table()?;
+        for (new, old) in [
+            ("rename", "rename_chat"),
+            ("pin", "pin_chat"),
+            ("get", "chat"),
+        ] {
+            chats.set(new, h7.get::<Function>(old)?)?;
+        }
+        h7.set("chats", chats)?;
     }
     Ok(h7)
 }
@@ -463,6 +482,36 @@ fn callback_or_future(
         Ok(())
     })?;
     Ok((resolver, Some(future)))
+}
+
+/// What `h7.on` returns: `:off()` stops that handler. Calling it again
+/// does nothing.
+struct Subscription {
+    registry: Rc<RefCell<Registry>>,
+    event: String,
+    owner: Rc<PluginId>,
+    function: Function,
+    off: std::cell::Cell<bool>,
+}
+
+impl UserData for Subscription {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("off", |_, this, ()| {
+            if this.off.replace(true) {
+                return Ok(());
+            }
+            let mut r = this.registry.borrow_mut();
+            let found = r.handlers.iter().position(|(event, _, owner, f)| {
+                *event == this.event
+                    && Rc::ptr_eq(owner, &this.owner)
+                    && f.to_pointer() == this.function.to_pointer()
+            });
+            if let Some(at) = found {
+                r.handlers.remove(at);
+            }
+            Ok(())
+        });
+    }
 }
 
 /// The file of plugin `id` that runs or loads now (`dispatch/sanitize.luau`
@@ -1576,6 +1625,35 @@ fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, w
 /// `clear()` takes it away, and `status()` is `{state, text}`. The first
 /// time, the user is asked whether the plugin may (H7's default plugins
 /// may); until then the latest activity waits.
+/// `h7.approvals.on_request(fn(req))`: the plugin's one approvals hook
+/// (a second call replaces it). It may only narrow: see
+/// [`crate::Scripts::approvals`]. No permission is needed, and a folder's
+/// plugins may have one too.
+fn approvals_table(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
+) -> Result<Table> {
+    let approvals = lua.create_table()?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
+    approvals.set(
+        "on_request",
+        lua.create_function(move |_, f: Function| {
+            let mut registry = r.borrow_mut();
+            if registry.library(&owner) {
+                return Ok(());
+            }
+            // Only the plugin itself, never one it handed this table to.
+            acting_owner(&registry, &owner, "h7.approvals.on_request")?;
+            let script = script_of(&registry, &owner);
+            registry.approvals.retain(|(_, o, _)| **o != *owner);
+            registry.approvals.push((script, Rc::clone(&owner), f));
+            Ok(())
+        })?,
+    )?;
+    Ok(approvals)
+}
+
 fn presence_table(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
