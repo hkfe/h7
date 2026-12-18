@@ -82,84 +82,38 @@ pub fn allowed(home: &Path, plugin: &str, permission: &str) -> bool {
 /// UTF-8, say UTF-16 from Windows PowerShell) or is not valid TOML is an
 /// error, and stays as it is.
 pub fn allow(home: &Path, plugin: &str, permission: &str) -> io::Result<()> {
-    let path = home.join("config.toml");
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(unchanged(&path, e)),
-    };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let table: toml::Table = toml::from_str(text).map_err(|e| {
-        unchanged(
-            &path,
-            io::Error::new(io::ErrorKind::InvalidData, e.to_string()),
-        )
-    })?;
-    // From the table: a name with a dot is one key, not two.
-    let mut list: Vec<String> = (table.get("plugins"))
-        .and_then(|p| p.get("allowed"))
-        .and_then(|a| a.get(plugin))
-        .and_then(|v| v.as_array())
-        .map(|list| {
-            list.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    if list.iter().any(|p| p == permission) {
-        return Ok(());
-    }
-    list.push(permission.into());
-    let key = if plugin
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    crate::config::edit(home, None, |doc| {
+        let table = crate::config::table_at(doc, &["plugins", "allowed"])?;
+        let item = table
+            .entry(plugin)
+            .or_insert(toml_edit::Item::Value(toml_edit::Array::new().into()));
+        let Some(list) = item.as_array_mut() else {
+            return Err(crate::config::ConfigError::NotATable(format!(
+                "plugins.allowed.{plugin}"
+            )));
+        };
+        if !list.iter().any(|v| v.as_str() == Some(permission)) {
+            list.push(permission);
+        }
+        Ok(())
+    })
+    .map(|_| ())
+    .map_err(io::Error::from)
+}
+
+/// Writes a new file only its owner can read (on Unix; elsewhere a plain
+/// write).
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        plugin.to_string()
-    } else {
-        toml::Value::String(plugin.into()).to_string()
-    };
-    let line = format!(
-        "{key} = {}",
-        toml::Value::Array(list.into_iter().map(toml::Value::String).collect())
-    );
-    let mut lines: Vec<String> = text.lines().map(String::from).collect();
-    let header = lines.iter().position(|l| l.trim() == "[plugins.allowed]");
-    match header {
-        Some(at) => {
-            // Its own line, replaced, or a new one at the end of the table.
-            let end = (at + 1..lines.len())
-                .find(|&i| lines[i].trim_start().starts_with('['))
-                .unwrap_or(lines.len());
-            let own = (at + 1..end).find(|&i| {
-                let l = lines[i].trim_start();
-                l.strip_prefix(key.as_str())
-                    .is_some_and(|rest| rest.trim_start().starts_with('='))
-            });
-            match own {
-                Some(i) => lines[i] = line,
-                None => {
-                    let last = (at + 1..end)
-                        .rev()
-                        .find(|&i| !lines[i].trim().is_empty())
-                        .unwrap_or(at);
-                    lines.insert(last + 1, line);
-                }
-            }
-        }
-        None => {
-            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
-                lines.push(String::new());
-            }
-            lines.push("[plugins.allowed]".into());
-            lines.push(line);
-        }
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    let mut out = lines.join("\n");
-    out.push('\n');
-    // Never write a file H7 cannot read back.
-    toml::from_str::<toml::Table>(&out)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-    write_replacing(&path, out.as_bytes())
+    let mut file = options.open(path)?;
+    file.write_all(bytes)
 }
 
 /// `error` about `path`, saying that nothing was changed.
@@ -181,7 +135,12 @@ pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
     crate::testkit::fault("home.write")?;
-    fs::write(&temp, bytes)?;
+    write_private(&temp, bytes)?;
+    // The new file is as private as the one it replaces.
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(path) {
+        let _ = fs::set_permissions(&temp, meta.permissions());
+    }
     let mut tries = 0;
     loop {
         match fs::rename(&temp, path) {
@@ -604,8 +563,12 @@ mod tests {
             setting(dir.path(), "model"),
             Some(toml::Value::String("opus".into()))
         );
-        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
-        assert_eq!(left.len(), 1, "no temporary file is left");
+        // The writers' lock file stays; no temporary file does.
+        let left: Vec<_> = (fs::read_dir(dir.path()).unwrap())
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "config.toml.lock")
+            .collect();
+        assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");
     }
 
     #[test]
