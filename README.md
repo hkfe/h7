@@ -73,6 +73,31 @@ everything Claude does goes through it.
 
 ## Install
 
+Linux and macOS:
+
+```
+curl -fsSL https://h7.dev/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```
+irm https://h7.dev/install.ps1 | iex
+```
+
+The script asks for the latest release or a build from source, and for
+the folder (`~/.h7`). For a release it downloads the archive for your
+machine and `SHA256SUMS`, refuses an archive whose SHA-256 does not
+match, installs it as `h7 update` would and offers to put `~/.h7/bin` on
+your PATH; from source it runs `install.py` (below). It needs Python 3.9
+or newer either way. To ask nothing: `sh -s -- --yes` (options:
+`--version X`, `--dir PATH`, `--from-source`, `--no-path`; `--help` lists
+them), or on Windows
+`& ([scriptblock]::Create((irm https://h7.dev/install.ps1))) -Yes`
+(`-Version`, `-Dir`, `-FromSource`, `-NoPath`). With no terminal to ask
+on, it takes the defaults. The scripts are in
+[`packaging/install/`](packaging/install/).
+
 Prebuilt archives for Windows (x86-64), Linux (x86-64, glibc) and macOS
 (Apple silicon and Intel) are on the
 [Releases](https://github.com/hkfe/h7/releases) page: unpack one and run

@@ -3,3 +3,6 @@
 tui/node_modules
 tui/dist
 __pycache__/
+# Copied in by the site build (vercel.json)
+/site/install.sh
+/site/install.ps1

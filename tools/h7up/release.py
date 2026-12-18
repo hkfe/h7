@@ -233,15 +233,43 @@ class Releases:
                 f"SHA256SUMS says {expected}. Nothing was installed; try again later."
             )
         say(f"checked its SHA-256 ({got[:12]}...)")
-        unpacked = folder / "unpacked"
-        unpacked.mkdir()
-        unpack(archive, unpacked)
+        inner = unpack_build(archive, folder / "unpacked")
         archive.unlink()
-        inner = unpacked / name[: -len(".zip")] if name.endswith(".zip") else unpacked / name[: -len(".tar.gz")]
-        if not inner.is_dir():
-            entries = list(unpacked.iterdir())
-            inner = entries[0] if len(entries) == 1 and entries[0].is_dir() else unpacked
         return inner
+
+
+def archive_parts(name: str) -> Optional[tuple[str, str]]:
+    """``h7-<version>-<target>.zip`` or ``.tar.gz``: (version, target), or
+    None when ``name`` is not a release archive's name."""
+    for ext in (".zip", ".tar.gz"):
+        if name.startswith("h7-") and name.endswith(ext):
+            stem = name[len("h7-") : -len(ext)]
+            for target in sorted(set(TARGETS.values())):
+                version = stem[: -len(target) - 1]
+                if stem.endswith("-" + target) and version_key(version) is not None:
+                    return version, target
+    return None
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def unpack_build(archive: Path, into: Path) -> Path:
+    """Unpacks a release archive into the new folder ``into``; returns the
+    folder in it that holds h7, h7-server, h7pkg/ and h7up/."""
+    into.mkdir()
+    unpack(archive, into)
+    name = archive.name
+    inner = into / (name[: -len(".zip")] if name.endswith(".zip") else name[: -len(".tar.gz")])
+    if not inner.is_dir():
+        entries = list(into.iterdir())
+        inner = entries[0] if len(entries) == 1 and entries[0].is_dir() else into
+    return inner
 
 
 def _inside(root: Path, name: str) -> bool:
