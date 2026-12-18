@@ -166,9 +166,6 @@ jobs:
             echo "No $BRANCH branch yet."
             exit 0
           fi
-          # Every open pull request, all pages, listed in each try (a failed
-          # call stops it).
+          # The open pull requests are listed again in each try.
           trusted/devtools/h7-snap/shots.sh "Remove snapshots of closed pull requests" \
-            bash -euo pipefail -c '
-              open=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" --jq ".[].number" | paste -sd, -)
-              python3 "$1" prune --into . --open "$open"' prune "$PWD/trusted/devtools/h7-snap/publish.py"
+            "$PWD/trusted/devtools/h7-snap/prune-closed.sh"
