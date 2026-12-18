@@ -1610,11 +1610,26 @@ impl Scripts {
             Err(e) => return vec![Check::at(Level::Error, format!("health(): {}", clean(&e)))],
         };
         // What it shows meanwhile is dropped: health answers in checks only.
-        let shown = self.registry.borrow().output.len();
+        // So is anything it leaves to run later (a timer, a task): health
+        // only answers.
+        let (shown, timers, tasks) = {
+            let r = self.registry.borrow();
+            let last = |keys: Option<&u64>| keys.copied().unwrap_or(0);
+            (
+                r.output.len(),
+                last(r.timers.keys().next_back()),
+                last(r.tasks.keys().next_back()),
+            )
+        };
         let armed = self.gate.arm(self.setup.budgets.call);
         let result = hook.call::<()>(check);
         let trip = armed.and_then(|a| a.end());
-        self.registry.borrow_mut().output.truncate(shown);
+        {
+            let mut r = self.registry.borrow_mut();
+            r.output.truncate(shown);
+            r.timers.retain(|id, _| *id <= timers);
+            r.tasks.retain(|id, _| *id <= tasks);
+        }
         let mut checks = std::mem::take(&mut *said.borrow_mut());
         match (trip, result) {
             (Some(trip), _) => {
