@@ -1,0 +1,58 @@
+"""Is a newer Claude CLI out than the fixtures were recorded with?
+
+    python devtools/drift/watch.py <npm version> [README]
+
+Prints the newest version in the "Recorded with" column of
+server/h7-claude/tests/fixtures/README.md, and exits 0 when the npm
+version is newer (the drift check should run), 1 when it is not, 2 on
+bad input. Never runs `claude`.
+"""
+
+import re
+import sys
+from pathlib import Path
+
+README = Path(__file__).resolve().parents[2] / "server/h7-claude/tests/fixtures/README.md"
+VERSION = re.compile(r"\b(\d+)\.(\d+)\.(\d+)\b")
+
+
+def version(text):
+    """(major, minor, patch) of a plain x.y.z, else None."""
+    match = re.fullmatch(r"\s*(\d+)\.(\d+)\.(\d+)\s*", text)
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def newest_recorded(readme):
+    """The newest x.y.z in the "Recorded with" column of the fixtures table."""
+    found = []
+    column = None
+    for line in readme.splitlines():
+        if not line.startswith("|"):
+            column = None
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if "Recorded with" in cells:
+            column = cells.index("Recorded with")
+            continue
+        if column is not None and column < len(cells):
+            found += [tuple(int(p) for p in m.groups()) for m in VERSION.finditer(cells[column])]
+    return max(found) if found else None
+
+
+def main(argv=None):
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) not in (1, 2):
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    latest = version(args[0])
+    readme = Path(args[1]) if len(args) == 2 else README
+    recorded = newest_recorded(readme.read_text(encoding="utf-8"))
+    if latest is None or recorded is None:
+        print(f"no version: npm {args[0]!r}, recorded {recorded}", file=sys.stderr)
+        return 2
+    print(".".join(map(str, recorded)))
+    return 0 if latest > recorded else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

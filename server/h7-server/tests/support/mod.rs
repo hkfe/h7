@@ -2,6 +2,8 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, dead_code)]
 
+pub mod chaos;
+
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,6 +53,12 @@ impl Server {
             env,
             child,
         }
+    }
+
+    /// Leaves out the extra environment variables from the next
+    /// [`Server::restart`] on (a chaos test's faults, say).
+    pub fn clear_env(&mut self) {
+        self.env.clear();
     }
 
     /// Another server process for the same home.
@@ -140,6 +148,8 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
         // Never a real Discord: a pipe or socket nobody listens on, unless
         // a test gives its fake one.
         .env("H7_DISCORD_IPC", claude_dir.join("no-discord-ipc"))
+        // Faults only when a test asks for them.
+        .env_remove("H7_CHAOS")
         .envs(env.iter().map(|(k, v)| (k, v)))
         .spawn()
         .unwrap()
@@ -212,13 +222,23 @@ impl Client {
         }
     }
 
+    /// A protocol-6 hello, as every v0.2.x window says it (the legacy
+    /// profile: every piece, no declaration).
     pub async fn hello(&mut self) -> Value {
         let reply = self
-            .request(json!({"type":"hello","protocol":h7_protocol::PROTOCOL,"client":"test","version":"0"}))
+            .request(json!({"type":"hello","protocol":h7_protocol::MIN_PROTOCOL,"client":"test","version":"0"}))
             .await
             .expect("hello");
         assert_eq!(reply["type"], "hello_ok");
         reply
+    }
+
+    /// A protocol-7 hello with `declaration`: the reply, or the error.
+    pub async fn hello_v7(&mut self, declaration: Value) -> Result<Value, Value> {
+        self.request(json!({"type":"hello","protocol":h7_protocol::PROTOCOL,
+                            "min_protocol":h7_protocol::MIN_PROTOCOL,"client":"test","version":"0",
+                            "declaration":declaration}))
+            .await
     }
 
     pub async fn send_line(&mut self, line: &str) {

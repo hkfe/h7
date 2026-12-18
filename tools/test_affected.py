@@ -71,6 +71,11 @@ class AffectedTest(unittest.TestCase):
             ["h7-claude", "h7-core", "h7-lua", "h7-server"],
         )
 
+    def test_the_drift_manifest_tests_the_parser(self):
+        found = self.check(["devtools/drift/reads.toml", "server/h7-server/src/main.rs"])
+        self.assertIn("h7-claude", found)
+        self.assertIn("h7-server", found)
+
     def test_everything(self):
         for path in [
             "Cargo.toml",
