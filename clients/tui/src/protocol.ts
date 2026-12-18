@@ -12,7 +12,7 @@ export type ClientMessage =
   | { "type": "session.detach", id: number, session_id: string }
   | { "type": "session.close", id: number, session_id: string }
   | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment> }
-  | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string }
+  | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string, scope?: ApproveScope }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
   | { "type": "session.interrupt", id: number, session_id: string }
   | { "type": "session.set_model", id: number, session_id: string, model: string }
@@ -48,12 +48,12 @@ export type Event =
   | { "kind": "tool_output", id: string, text: string }
   | { "kind": "tool_call", id: string, name: string, input: unknown }
   | { "kind": "tool_result", id: string, output: string, is_error: boolean }
-  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, agent_id?: string, tool_use_id?: string, cut?: boolean }
+  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, always_scopes?: Array<ApproveScope>, agent_id?: string, tool_use_id?: string, cut?: boolean }
   | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string, tool_use_id?: string, cut?: boolean }
   | { "kind": "approval_cancelled", request_id: string }
   | { "kind": "approval_resolved", request_id: string }
   | { "kind": "session_updated", session: SessionInfo }
-  | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number }
+  | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number, is_error?: boolean }
   | { "kind": "status", model?: string, mode: string, effort?: string, busy: boolean }
   | { "kind": "ended", reason: string }
   | { "kind": "notice", text: string, level: Level }
@@ -274,6 +274,8 @@ export type Attachment = {
 };
 
 export type Decision = "allow" | "always" | "deny";
+
+export type ApproveScope = "session" | "folder" | "global";
 
 export type ChatsListResult = {
   chats: Array<Chat>,

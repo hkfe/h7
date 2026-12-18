@@ -125,6 +125,11 @@ python scripts\registry.py check
 python -m unittest discover -s tools
 ```
 
+Discord Rich Presence is the `discord` feature of `h7-server` (on by
+default). `cargo build -p h7-server --no-default-features` builds a server
+that never looks for Discord; plugins' `h7.presence` then shows nothing.
+CI builds it so once, on Linux.
+
 Tests never run the real `claude`: they use `fake-claude`, which replays
 recorded output from `server/h7-claude/tests/fixtures`. Run the Rust tests
 with `--workspace` so that binary is built. The TUI's end-to-end test runs
@@ -305,6 +310,24 @@ end)
   `h7.sessions()` no longer lists it;
   `dormant` when an idle one with a chat stops its `claude` but stays
   listed, and `woke` when it reads its chat again; `*` for all).
+  Every event has `at_ms`, the Unix ms the server passed it on. A
+  `turn_ended` also has `is_error` (the turn failed), `cost_delta_usd`
+  (this turn's cost; `cost_usd` is the chat's total), `model`,
+  `chat_id`, `turn` (1, 2, ... in this thread since the server started)
+  and `id`, unique to the turn, to count it once. `session:history()`
+  rows have `at_ms` when their line said; `h7.now_ms()` is the clock.
+- `h7.approvals.on_request(fn(req, ctx))` reviews each tool approval
+  before it is shown (one hook per plugin; no permission needed). `req`
+  is read only: `tool`, `input`, `cwd`, `mode`, `agent_id`, `eligible`
+  (the user's rules that would allow it) and `offer` (the "don't ask
+  again" offer). Return nil to pass, `{verdict = "ask"}` to always show
+  it, `{verdict = "deny", reason = "..."}` to refuse it (Claude and the
+  user are told who and why), and `offer = false` or `offer = {scopes =
+  {...}}` to remove or narrow the offer. A hook can only narrow: `allow`
+  counts as pass. One that errors or takes longer than 250 ms counts as
+  asking; one whose plugin is turned off keeps every request asking until
+  it loads again or is disabled. The default `approvals` plugin is one:
+  `[plugins.approvals] deny`, `ask` and `offer_scopes` in config.toml.
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)` (`bypassPermissions` needs the `bypass` permission, see
   below), `:set_effort(e)` (from the next message), `:status()`,
@@ -336,6 +359,23 @@ end)
   window moves the selection with the arrows (it skips headings and keeps
   it on its row id across redraws); other keys reach `fn`, and `ctx.row`
   is the selected row's id. `selected` counts when the list first shows.
+- `h7.chat(id)` is `{name, pinned, named_by}` or nil. Its `:meta()` is
+  what this plugin keeps about the chat (a table, `{}` at first) and
+  `:set_meta(key, value, {inherit = true}?)` sets a key (`nil` removes
+  it; with `inherit`, a fork of the chat gets it too). A plugin sees only
+  its own, at most 4 KiB per chat; folder plugins keep none
+  (`E_META_FOLDER`). `ctx.session:meta()` and `:set_meta` do the same for
+  the thread's chat, once it has one.
+- `ctx.session:fork({name, at_entry}?)` opens a new thread with the
+  thread's transcript, named `name` or `fork: <the thread's name>`, and
+  returns `{session_id}` or `{error}`. Its first message starts a new
+  chat (`claude --fork-session`); the thread forked keeps its chat. The
+  fork keeps the mode (approvals turned off become `default`), model and
+  effort, not "don't ask again" rules, and of each plugin's meta only the
+  keys marked `inherit`. A fork that never ran is not held again after a
+  restart. `at_entry` (a message's id) needs a `claude` with
+  `--resume-session-at`, else it is an error. Another plugin's thread
+  only with what driving it needs (`sessions`).
 - `ctx.window` is the id of the window a key came from (nil for an
   event); `h7.window(id, fn(ctx))` runs `fn` as in that window, its thread
   as `ctx.session`, so a timer can redraw one window's list. It returns
@@ -343,6 +383,12 @@ end)
   Screens, popups and lists a key opens are that window's alone.
 - `h7.about()` is `{version, ref, os, arch, home}`: H7's version, the
   branch it was built from, the system, and the H7 home.
+- `h7.scrub(text, names?)` takes home paths, user names (those in the
+  text's home paths and `names`), emails, tokens, keys and account ids out
+  of text before it leaves the machine; `h7.scrub_names(text)` lists the
+  user names in its home paths. Pure, so no permission; feature `scrub`.
+  Rust has the same scrubber (`h7_lua::Scrubber`), and so does
+  `h7-server scrub [--json] [--name NAME]` (stdin to stdout).
 - `h7.theme(name, colors)` sets the palette; `h7.key(key, description,
   fn(ctx), {after_ms})` binds a key (`idle` fires after a quiet spell);
   `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box
