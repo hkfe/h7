@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_claude::{Approval, Claude, Event, Image, Launch};
+use h7_backend::{Approval, Backend, Driver, Event, Image, Launch};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
@@ -125,7 +125,8 @@ pub struct Session {
 struct Inner {
     /// Unique in the process: see [`Session::key`].
     key: u64,
-    program: PathBuf,
+    /// The agent CLI the chat runs on.
+    backend: Arc<dyn Backend>,
     /// Held across every change of [`Phase`] that starts or stops
     /// `claude` (a message, a wake, a sleep; see [`Session::transition`]),
     /// so a relaunch that waits for the old process to exit never races
@@ -141,8 +142,11 @@ static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 struct State {
     status: Status,
     history: Vec<Event>,
+    /// When each event of `history` was written, if its line said.
+    stamps: Vec<Option<u64>>,
     slash_commands: Vec<String>,
-    claude: Option<Claude>,
+    /// The running CLI, if it runs.
+    claude: Option<Box<dyn Driver>>,
     /// Open approvals and questions: request id to the tool and the input
     /// Claude asked about.
     pending: HashMap<String, (String, Value)>,
@@ -159,7 +163,7 @@ struct State {
     /// covered them: the attempt, its deadline and the rule the hooks
     /// were shown. Only that attempt's answer counts, and only for that
     /// rule.
-    regating: HashMap<String, (u64, Instant, Rule)>,
+    regating: HashMap<String, (u64, Instant, Rule, RuleScope)>,
     /// Open approvals the hooks did not all pass in time (one asked, or
     /// failed, or was lost, or the deadline came): "don't ask again" on
     /// another request never allows them.
@@ -204,6 +208,7 @@ struct State {
 }
 
 impl Session {
+    /// A session on Claude Code, the `claude` at `program`.
     pub(crate) fn new(
         program: PathBuf,
         cwd: PathBuf,
@@ -213,8 +218,30 @@ impl Session {
         history: Vec<(Option<u64>, Event)>,
         context_tokens: u64,
     ) -> Session {
+        let backend = Arc::new(h7_claude::ClaudeBackend::new(program));
+        Session::on(
+            backend,
+            cwd,
+            session_id,
+            model,
+            mode,
+            history,
+            context_tokens,
+        )
+    }
+
+    /// A session on `backend`.
+    pub(crate) fn on(
+        backend: Arc<dyn Backend>,
+        cwd: PathBuf,
+        session_id: Option<String>,
+        model: Option<String>,
+        mode: Option<String>,
+        history: Vec<(Option<u64>, Event)>,
+        context_tokens: u64,
+    ) -> Session {
         let agents = stored_agents(&cwd, &history);
-        let history = history.into_iter().map(|(_, event)| event).collect();
+        let (stamps, history) = history.into_iter().unzip();
         let status = Status {
             cwd,
             session_id,
@@ -230,6 +257,7 @@ impl Session {
         let state = State {
             status,
             history,
+            stamps,
             slash_commands: Vec::new(),
             claude: None,
             pending: HashMap::new(),
@@ -259,7 +287,7 @@ impl Session {
         Session {
             inner: Arc::new(Inner {
                 key: NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                program,
+                backend,
                 launch: Mutex::new(()),
                 state: Mutex::new(state),
             }),
@@ -342,6 +370,16 @@ impl Session {
         (self.state().offers.get(request_id)).map(|o| o.as_ref().map(|o| o.label.clone()))
     }
 
+    /// Where "don't ask again" may keep the rule for open request
+    /// `request_id`, as hooks left it: empty if it is not offered.
+    pub fn offer_scopes(&self, request_id: &str) -> Vec<RuleScope> {
+        let state = self.state();
+        let Some((tool, input)) = state.pending.get(request_id) else {
+            return Vec::new();
+        };
+        (state.offer_of(request_id, tool, input)).map_or_else(Vec::new, |o| o.scopes)
+    }
+
     /// Holds the session's phase: no wake, sleep, message or relaunch runs
     /// until the guard drops. Taken before any lock of the caller's that a
     /// message might wait on.
@@ -384,9 +422,7 @@ impl Session {
             if state.agents.is_empty() {
                 state.agents = stored_agents(&state.status.cwd, &stored.history);
             }
-            state.history = (stored.history.into_iter())
-                .map(|(_, event)| event)
-                .collect();
+            (state.stamps, state.history) = stored.history.into_iter().unzip();
             state.status.context_tokens = stored.context;
         }
         state.version += 1;
@@ -409,6 +445,14 @@ impl Session {
     /// The stored transcript of the chat this session was opened from.
     pub fn history(&self) -> Vec<Event> {
         self.state().history.clone()
+    }
+
+    /// [`Session::history`], each event with the time (Unix ms) of its
+    /// line, if it had one.
+    pub fn history_timed(&self) -> Vec<(Option<u64>, Event)> {
+        let state = self.state();
+        let stamps = state.stamps.iter().copied().chain(std::iter::repeat(None));
+        stamps.zip(state.history.iter().cloned()).collect()
     }
 
     /// Live events from now on.
@@ -567,7 +611,7 @@ impl Session {
         }
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
-        state.claude_mut()?.send_with(text, images)?;
+        state.claude_mut()?.send(text, images)?;
         state.broadcast(Event::UserMessage { text: text.into() });
         state.status.busy = true;
         Ok(())
@@ -589,16 +633,61 @@ impl Session {
     /// again as if the new rule had covered it from the start: only one
     /// they all pass is allowed, the others stay open.
     pub fn approve_always(&self, request_id: &str) -> io::Result<()> {
+        self.approve_always_in(request_id, RuleScope::Session)
+    }
+
+    /// "Don't ask again" from a client that names no scope (a protocol-6
+    /// window, which shows the offer as "this session" whatever its
+    /// scopes): the session's rule where that is offered. Where the hooks
+    /// left only other scopes, the call is allowed once and no rule is
+    /// kept, rather than refused while the window has already let it go.
+    pub fn approve_always_unscoped(&self, request_id: &str) -> io::Result<()> {
+        let scopes = self.offer_scopes(request_id);
+        if !scopes.is_empty() && !scopes.contains(&RuleScope::Session) {
+            return self.approve(request_id, Approval::Allow);
+        }
+        self.approve_always(request_id)
+    }
+
+    /// [`Session::approve_always`], with the rule kept where `scope` says:
+    /// this session, or in `rules.json` for this folder or everywhere.
+    /// Only a scope the request's offer names (see [`Session::offer_scopes`]);
+    /// nothing is allowed if the rule cannot be kept.
+    pub fn approve_always_in(&self, request_id: &str, scope: RuleScope) -> io::Result<()> {
         let mut state = self.state();
-        if matches!(state.offers.get(request_id), Some(None)) {
-            return Err(io::Error::new(
+        let not_offered = |what: &str| {
+            io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "\"don't ask again\" is not offered for this request",
-            ));
+                format!("\"don't ask again\" {what} is not offered for this request"),
+            )
+        };
+        if matches!(state.offers.get(request_id), Some(None)) {
+            return Err(not_offered(""));
+        }
+        let (tool, input) = (state.pending.get(request_id).cloned())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such request"))?;
+        // A request with no rule to keep is just allowed (no offer to check).
+        let offer = state.offer_of(request_id, &tool, &input);
+        if offer.as_ref().is_some_and(|o| !o.scopes.contains(&scope))
+            || (offer.is_none() && scope != RuleScope::Session)
+        {
+            return Err(not_offered(&format!("for {}", scope.name())));
+        }
+        if scope != RuleScope::Session {
+            let (Some((home, _)), Some(rule)) = (&state.trust, Rule::for_request(&tool, &input))
+            else {
+                return Err(not_offered(&format!("for {}", scope.name())));
+            };
+            let at = match scope {
+                RuleScope::Folder => crate::home::RuleHome::Folder(&state.status.cwd),
+                _ => crate::home::RuleHome::Everywhere,
+            };
+            crate::home::add_rule(home, at, &rule)?;
         }
         let (tool, input) = state.resolve(request_id)?;
         let rule = Rule::for_request(&tool, &input);
-        if let Some(rule) = &rule
+        if scope == RuleScope::Session
+            && let Some(rule) = &rule
             && !state.rules.contains(rule)
         {
             state.rules.push(rule.clone());
@@ -622,7 +711,7 @@ impl Session {
             let eligible = vec![Eligible {
                 label: rule.label(),
                 rule: rule.clone(),
-                scope: RuleScope::Session,
+                scope,
             }];
             let deadline = state.deadline;
             let mut asks = Vec::new();
@@ -635,9 +724,10 @@ impl Session {
                 let ask = state.gate_request(&id, &tool, &input, agent, eligible.clone(), offer);
                 state.attempts += 1;
                 let attempt = state.attempts;
-                state
-                    .regating
-                    .insert(id, (attempt, Instant::now() + deadline, rule.clone()));
+                state.regating.insert(
+                    id,
+                    (attempt, Instant::now() + deadline, rule.clone(), scope),
+                );
                 asks.push((ask, attempt));
             }
             drop(state);
@@ -747,14 +837,13 @@ impl Session {
 
     fn start(&self, state: &mut State) -> io::Result<()> {
         let launch = Launch {
-            program: self.inner.program.clone(),
             cwd: state.status.cwd.clone(),
             resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
                 .or_else(|| state.status.session_id.clone()),
             model: state.status.model.clone(),
             // Always once known, `default` too: without the flag Claude
             // starts in its settings' `defaultMode`, not the chat's.
-            permission_mode: state.mode_known.then(|| state.status.mode.clone()),
+            mode: state.mode_known.then(|| state.status.mode.clone()),
             effort: state.status.effort.clone(),
             context_tokens: state.status.context_tokens,
             project_settings: state.trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
@@ -762,10 +851,10 @@ impl Session {
                 crate::home::trusted(h7_home, cwd)
                     || !crate::home::brings_claude_config(claude_dir, cwd)
             }),
-            fork_session: state.fork.is_some(),
-            resume_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
+            fork: state.fork.is_some(),
+            fork_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
         };
-        let (claude, events) = Claude::spawn(&launch)?;
+        let (claude, events) = self.inner.backend.spawn(&launch)?;
         state.claude = Some(claude);
         // Requests of an earlier process are not answered any more.
         state.forget_gating();
@@ -935,7 +1024,7 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
 fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<Verdicts>) {
     let Some(inner) = inner.upgrade() else { return };
     let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
-    let Some((mine, due, shown)) = state.regating.get(request_id).cloned() else {
+    let Some((mine, due, shown, scope)) = state.regating.get(request_id).cloned() else {
         return;
     };
     if mine != attempt {
@@ -948,7 +1037,7 @@ fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option
     };
     // Only the rule the hooks were shown, if the session still has it.
     let eligible: Vec<Eligible> = (state.eligible(&tool, &input).into_iter())
-        .filter(|e| e.rule == shown && e.scope == RuleScope::Session)
+        .filter(|e| e.rule == shown && e.scope == scope)
         .collect();
     let offer = state.offer_of(request_id, &tool, &input);
     match gate::compose(&eligible, offer.clone(), verdicts.as_ref()) {
@@ -1067,6 +1156,7 @@ impl Transition<'_> {
             state.generation += 1;
             state.status.running = false;
             state.history = Vec::new();
+            state.stamps = Vec::new();
             state.version += 1;
             state.claude.take()
         };
@@ -1111,11 +1201,7 @@ impl State {
         self.vetoed.remove(request_id);
         let policy = self.policy.clone().filter(|p| p.active(&self.status.cwd))?;
         let eligible = self.eligible(tool, input);
-        let offer = Rule::for_request(tool, input).map(|rule| Offer {
-            label: rule.label(),
-            rule,
-            scopes: vec![RuleScope::Session],
-        });
+        let offer = self.default_offer(tool, input);
         let agent_id = (tool_use_id.as_deref()).and_then(|call| self.agents.owner_of_call(call));
         let ask = self.gate_request(request_id, tool, input, agent_id, eligible, offer);
         self.attempts += 1;
@@ -1141,10 +1227,26 @@ impl State {
         if let Some(shaped) = self.offers.get(id) {
             return shaped.clone();
         }
-        Rule::for_request(tool, input).map(|rule| Offer {
-            label: rule.label(),
-            rule,
-            scopes: vec![RuleScope::Session],
+        self.default_offer(tool, input)
+    }
+
+    /// Core's "don't ask again" offer for a request, before hooks.
+    fn default_offer(&self, tool: &str, input: &Value) -> Option<Offer> {
+        Rule::for_request(tool, input).map(|rule| {
+            // Kept beyond the session only with H7's home to keep it in,
+            // and everywhere only if it means the same in every folder.
+            let scopes = (RuleScope::OFFERABLE.into_iter())
+                .filter(|scope| match scope {
+                    RuleScope::Session => true,
+                    RuleScope::Folder => self.trust.is_some(),
+                    _ => self.trust.is_some() && crate::home::everywhere_ok(&rule),
+                })
+                .collect();
+            Offer {
+                label: rule.label(),
+                rule,
+                scopes,
+            }
         })
     }
 
@@ -1246,9 +1348,9 @@ impl State {
             && !matches!(approval, Approval::Deny(_));
         let claude = self.claude_mut()?;
         if !leaves_plan {
-            return claude.approve(request_id, input, approval);
+            return claude.approve(request_id, input, approval, None);
         }
-        claude.approve_setting_mode(request_id, input, approval, "default")?;
+        claude.approve(request_id, input, approval, Some("default"))?;
         self.status.mode = "default".into();
         self.mode_known = true;
         self.broadcast(Event::ModeChanged {
@@ -1354,7 +1456,7 @@ impl State {
             return;
         };
         let sent = match self.claude.as_mut() {
-            Some(claude) => claude.send_with(&text, &images),
+            Some(claude) => claude.send(&text, &images),
             None => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "claude is not running",
@@ -1409,7 +1511,7 @@ impl State {
         Ok(asked)
     }
 
-    fn claude_mut(&mut self) -> io::Result<&mut Claude> {
+    fn claude_mut(&mut self) -> io::Result<&mut Box<dyn Driver>> {
         self.claude
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "claude is not running"))

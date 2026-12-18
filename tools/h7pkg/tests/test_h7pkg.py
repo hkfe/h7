@@ -274,6 +274,147 @@ class InstallTest(Base):
         self.assertIs(sparkle["explicit"], True)
         self.assertEqual(lock["future_top"], [1])
 
+    def failing_swap(self, at):
+        """``place`` that fails on its ``at``-th call (from 1)."""
+        real = core.place
+        calls = [0]
+
+        def place(*args, **kw):
+            calls[0] += 1
+            if calls[0] == at:
+                raise OSError("the disk is full")
+            real(*args, **kw)
+
+        return mock.patch.object(core, "place", place)
+
+    def test_an_install_that_fails_part_way_is_undone(self):
+        plugins = core.plugins_dir(self.w.home)
+        before = self.w.lock()
+        with self.failing_swap(2):
+            self.assertIn("the disk is full", self.fails("install", "celebrate"))
+        # sparkle went in first; it is gone again, and so is its entry.
+        self.assertFalse((plugins / "sparkle").exists())
+        self.assertFalse((plugins / "celebrate").exists())
+        self.assertEqual(self.w.lock()["plugins"], before["plugins"])
+        self.assertFalse(core.journal_path(self.w.home).exists())
+        self.assertFalse((self.w.home / ".installing").exists())
+        self.assertEqual(self.ok("install", "celebrate"), ["installed sparkle 0.1.0", "installed celebrate 0.1.0"])
+
+    def test_an_update_that_fails_part_way_puts_the_old_plugins_back(self):
+        self.ok("install", "celebrate")
+        plugins = core.plugins_dir(self.w.home)
+        before = self.w.lock()
+        old = {n: core.read_dir(plugins / n) for n in ("sparkle", "celebrate")}
+        self.w.plugin("sparkle", version="0.2.0", requires=["motion"], code="-- two\n")
+        self.w.plugin("celebrate", version="0.2.0", requires=["motion", "sparkle"], code="-- two\n")
+        self.w.build()
+        with self.failing_swap(2):
+            self.fails("update")
+        for name in ("sparkle", "celebrate"):
+            self.assertEqual(core.read_dir(plugins / name), old[name], name)
+        self.assertEqual(self.w.lock()["plugins"], before["plugins"])
+        self.assertFalse(core.journal_path(self.w.home).exists())
+
+    def test_an_install_killed_part_way_is_undone_by_the_next_command(self):
+        plugins = core.plugins_dir(self.w.home)
+        before = self.w.lock()
+        # Killed: nothing undoes it then.
+        with self.failing_swap(2), mock.patch.object(core.Txn, "undo"):
+            self.fails("install", "celebrate")
+        self.assertTrue(core.journal_path(self.w.home).exists())
+        self.assertTrue((plugins / "sparkle").exists())
+        lines = self.ok("install", "celebrate")
+        self.assertEqual(
+            lines[0],
+            "h7/txn_recovered: an earlier install stopped part-way; undone (sparkle, celebrate)",
+        )
+        self.assertEqual(lines[1:], ["installed sparkle 0.1.0", "installed celebrate 0.1.0"])
+        self.assertFalse(core.journal_path(self.w.home).exists())
+        self.assertNotEqual(self.w.lock()["plugins"], before["plugins"])
+
+    def test_a_journal_that_cannot_be_read_stops_the_command(self):
+        path = core.journal_path(self.w.home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{ not json", encoding="utf-8")
+        self.assertIn("cannot be read", self.fails("remove", "motion", "--force"))
+        self.assertTrue(path.exists())
+        self.assertTrue((core.plugins_dir(self.w.home) / "motion").exists())
+
+    def test_an_undo_that_stops_part_way_can_run_again(self):
+        self.ok("install", "celebrate")
+        plugins = core.plugins_dir(self.w.home)
+        before = self.w.lock()
+        old = core.read_dir(plugins / "sparkle")
+        self.w.plugin("sparkle", version="0.2.0", requires=["motion"], code="-- two\n")
+        self.w.build()
+        # Killed after the swap, then killed again while undoing, before the
+        # lockfile was put back.
+        with mock.patch.object(core.Txn, "commit"):
+            self.ok("update", "sparkle")
+        self.assertEqual(self.w.lock()["plugins"]["sparkle"]["version"], "0.2.0")
+        with mock.patch.object(core, "write_lock", side_effect=OSError("killed")):
+            self.assertRaises(OSError, core.recover, self.w.home)
+        self.assertEqual(core.read_dir(plugins / "sparkle"), old)
+        lines = core.recover(self.w.home)
+        self.assertIn("undone (sparkle)", lines[0])
+        self.assertEqual(self.w.lock()["plugins"]["sparkle"], before["plugins"]["sparkle"])
+        self.assertEqual(core.read_dir(plugins / "sparkle"), old)
+
+    def test_a_folder_made_after_an_install_was_killed_is_kept(self):
+        plugins = core.plugins_dir(self.w.home)
+        # Killed after the journal, before the swap.
+        with self.failing_swap(1), mock.patch.object(core.Txn, "undo"):
+            self.fails("install", "sparkle")
+        (plugins / "sparkle").mkdir()
+        (plugins / "sparkle" / "init.luau").write_text("-- mine\n")
+        self.assertIn("undone (sparkle)", core.recover(self.w.home)[0])
+        self.assertEqual((plugins / "sparkle" / "init.luau").read_text(), "-- mine\n")
+
+    def test_the_same_files_made_after_an_install_was_killed_are_undone(self):
+        plugins = core.plugins_dir(self.w.home)
+        # Killed after the journal, before the swap made its folder.
+        with self.failing_swap(1), mock.patch.object(core.Txn, "undo"):
+            self.fails("install", "sparkle")
+        # Then the very files it would have installed appear (a seed, a copy).
+        shutil.copytree(self.w.registry / "sparkle", plugins / "sparkle")
+        self.assertIn("undone (sparkle)", core.recover(self.w.home)[0])
+        self.assertFalse(core.journal_path(self.w.home).exists())
+        self.assertFalse((plugins / "sparkle").exists())
+        self.assertEqual(self.ok("install", "sparkle"), ["installed sparkle 0.1.0"])
+
+    def test_a_folder_put_where_a_kept_one_must_come_back_stops_the_undo(self):
+        self.ok("install", "celebrate")
+        plugins = core.plugins_dir(self.w.home)
+        self.w.plugin("sparkle", version="0.2.0", requires=["motion"], code="-- two\n")
+        self.w.build()
+        with mock.patch.object(core.Txn, "commit"):
+            self.ok("update", "sparkle")
+        (plugins / "sparkle" / "mine.txt").write_text("mine\n")
+        with self.assertRaises(core.Failure):
+            core.recover(self.w.home)
+        self.assertEqual((plugins / "sparkle" / "mine.txt").read_text(), "mine\n")
+        self.assertTrue(core.journal_path(self.w.home).exists())
+
+    def test_a_new_folder_with_more_files_than_installed_is_kept(self):
+        plugins = core.plugins_dir(self.w.home)
+        with mock.patch.object(core.Txn, "commit"):
+            self.ok("install", "sparkle")
+        (plugins / "sparkle" / ".git").mkdir()
+        (plugins / "sparkle" / ".git" / "HEAD").write_text("ref\n")
+        core.recover(self.w.home)
+        self.assertTrue((plugins / "sparkle" / ".git" / "HEAD").exists())
+        self.assertNotIn("sparkle", self.w.lock()["plugins"])
+
+    def test_a_journal_with_a_bad_step_stops_the_command(self):
+        with self.failing_swap(2), mock.patch.object(core.Txn, "undo"):
+            self.fails("install", "celebrate")
+        path = core.journal_path(self.w.home)
+        data = json.loads(path.read_text())
+        data["steps"][0]["name"] = 7
+        path.write_text(json.dumps(data))
+        self.assertIn("not one h7 wrote", self.fails("remove", "motion", "--force"))
+        self.assertTrue((core.plugins_dir(self.w.home) / "sparkle").exists())
+
     def test_installing_a_dependency_by_name_makes_it_explicit(self):
         self.ok("install", "celebrate")
         self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], False)
@@ -606,6 +747,33 @@ class ListingTest(Base):
         code, lines = cli.run(["frobnicate"], {"H7_HOME": str(self.w.home)})
         self.assertEqual(code, 2)
 
+    def test_json_mode_takes_argv_on_stdin_and_answers_on_stdout(self):
+        self.w.build()
+        env = {"H7_HOME": str(self.w.home)}
+        out = io.StringIO()
+        code = cli.run_json(io.StringIO(json.dumps(["list"])), out, env)
+        result = json.loads(out.getvalue())
+        self.assertEqual(code, 0)
+        self.assertEqual(result["code"], 0)
+        self.assertEqual(result["lines"], cli.run(["list"], env)[1])
+        # One argument with spaces stays one.
+        out = io.StringIO()
+        argv = ["info", "a b", "--registry", str(self.w.registry)]
+        cli.run_json(io.StringIO(json.dumps(argv)), out, env)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["code"], 1)
+        self.assertIn("a b", result["lines"][-1])
+        # A usage error is in the result, not lost on stderr.
+        out = io.StringIO()
+        cli.run_json(io.StringIO(json.dumps(["install", "x", "--registry"])), out, env)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["code"], 2)
+        self.assertTrue(any("expected one argument" in line for line in result["lines"]), result)
+        for bad in ("not json", "{}", '["list", 1]'):
+            out = io.StringIO()
+            self.assertEqual(cli.run_json(io.StringIO(bad), out, env), 2)
+            self.assertEqual(json.loads(out.getvalue())["code"], 2)
+
     def test_the_registry_comes_from_config_or_github(self):
         home = self.w.home
         r = core.Registry.locate(home, None, None, {})
@@ -764,6 +932,22 @@ class RegistryScriptTest(Base):
         code, err = self.check()
         self.assertEqual(code, 1)
         self.assertIn("index.json is out of date", err)
+
+    def test_scaffold_settings_and_types_are_allowed_but_do_not_change_the_index(self):
+        self.w.plugin("sparkle")
+        self.w.build()
+        plugin = self.w.registry / "sparkle"
+        for rel in (".luaurc", ".gitignore", ".h7-types/h7.d.luau", ".vscode/settings.json"):
+            (plugin / rel).parent.mkdir(exist_ok=True)
+            (plugin / rel).write_text("{}\n")
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_check_still_rejects_other_hidden_and_backup_files(self):
+        self.w.plugin("sparkle", extra={".env": "private", "init.luau~": "backup"})
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        for rel in (".env", "init.luau~"):
+            self.assertIn(f"plugin-registry/sparkle/{rel}: hidden, generated or backup", err)
 
     def test_check_finds_bad_names_dependencies_and_cycles(self):
         self.w.plugin("a", requires=["b"])
@@ -933,6 +1117,13 @@ class RegistrySchema2Test(Base):
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             code = registry_script.main(["check"], self.w.root)
         return code, err.getvalue()
+
+    def test_scaffolded_plugins_pass_the_manifest_and_registry_checks(self):
+        self.w.build()
+        for template in ("minimal", "ui", "hook"):
+            self.ok("new", f"my-{template}", "--template", template, "--dir", str(self.w.registry),
+                    "--editor", "vscode")
+        self.assertEqual(self.check(), (0, ""))
 
     def test_a_mixed_tree_builds_and_index_json_is_unchanged(self):
         self.w.plugin("sparkle", requires=["motion"])

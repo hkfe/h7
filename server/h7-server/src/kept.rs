@@ -281,6 +281,7 @@ fn salvage_epoch(text: &str) -> u64 {
 /// written: the server must not start then, as the next one would read
 /// the old epoch again and give the same thread ids a second time.
 pub fn start(home: &Path) -> io::Result<Held> {
+    remove_temps(home);
     let held = read(home)?;
     let epoch = (held.epoch.checked_add(1))
         .ok_or_else(|| io::Error::other("the epoch is at its largest"))?;
@@ -293,27 +294,74 @@ pub fn start(home: &Path) -> io::Result<Held> {
 /// so a crash or a power loss midway leaves one list or the other.
 pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     let text = serde_json::to_string_pretty(&File { epoch, threads }).map_err(io::Error::other)?;
-    let path = home.join(FILE);
-    let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temp = home.join(format!("{FILE}.{}-{n}.tmp", std::process::id()));
-    let written = (|| {
-        h7_core::testkit::fault("kept.write")?;
-        let mut file = private(&temp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        replace(&temp, &path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    written?;
+    h7_core::testkit::fault("kept.write")?;
+    write_synced(home, FILE, text.as_bytes())?;
     // The rename itself, on disk.
     #[cfg(unix)]
     if let Ok(dir) = fs::File::open(home) {
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+/// Replaces a file with a new private one, synced before renaming it.
+/// The caller syncs the directory after the rename on Unix.
+pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let path = dir.join(name);
+    let (temp, mut file) = new_temp(dir, name, &NEXT_TEMP)?;
+    let written = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        h7_core::testkit::fault("kept.rename")?;
+        replace(&temp, &path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
+}
+
+/// A crashed server with the same pid may have left its temporary file behind.
+fn new_temp(dir: &Path, name: &str, next: &AtomicU64) -> io::Result<(PathBuf, fs::File)> {
+    let mut retries = 0;
+    loop {
+        let n = next.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!("{name}.{}-{n}.tmp", std::process::id()));
+        match private(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if retries < 3 && e.kind() == io::ErrorKind::AlreadyExists => retries += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Removes the temporary files of servers that died writing (killed
+/// between writing one and renaming it). Only at start, with the home's
+/// lock held: no other server is writing.
+fn remove_temps(home: &Path) {
+    let Ok(entries) = fs::read_dir(home) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if is_temp(&entry.file_name().to_string_lossy()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// A name [`write`] or [`keep_aside`] gives its temporary file:
+/// `threads.json.<pid>-<n>.tmp` or `threads.json.bad.<pid>-<n>.tmp`.
+fn is_temp(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(&format!("{FILE}.")) else {
+        return false;
+    };
+    let rest = rest.strip_prefix("bad.").unwrap_or(rest);
+    let Some((pid, n)) = rest.strip_suffix(".tmp").and_then(|r| r.split_once('-')) else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(pid) && digits(n)
 }
 
 /// A new file only its owner reads (first messages and rules are in it).
@@ -375,6 +423,26 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn only_its_own_temporary_files_are_temporary() {
+        for name in ["threads.json.12-0.tmp", "threads.json.bad.12-345.tmp"] {
+            assert!(is_temp(name), "{name}");
+        }
+        for name in [
+            "threads.json",
+            "threads.json.backup.tmp",
+            "threads.json.12.tmp",
+            "threads.json.12-.tmp",
+            "threads.json.-1.tmp",
+            "threads.json.a-1.tmp",
+            "threads.json.bad.backup.tmp",
+            "threads.json.12-0.tmp.keep",
+            "other.json.12-0.tmp",
+        ] {
+            assert!(!is_temp(name), "{name}");
+        }
+    }
 
     /// v0.2.0's thread, frozen: a server rolled back to v0.2.x must still
     /// read every thread this one writes (it skips one that does not parse).
@@ -863,6 +931,18 @@ mod tests {
                 host("docs.rs"),
             ]
         );
+    }
+
+    #[test]
+    fn a_stale_temporary_file_is_skipped_and_left_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let stale = home
+            .path()
+            .join(format!("{FILE}.{}-0.tmp", std::process::id()));
+        fs::write(&stale, "old").unwrap();
+        let (temp, _file) = new_temp(home.path(), FILE, &AtomicU64::new(0)).unwrap();
+        assert_ne!(temp, stale);
+        assert_eq!(fs::read_to_string(stale).unwrap(), "old");
     }
 
     #[test]

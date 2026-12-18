@@ -6,11 +6,13 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
+import { runBug } from "./bug"
 import { h7Home, serverAddress, serverKey } from "./connection/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
 import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
 import { stopServer } from "./connection/stop"
+import { installCrashHandlers, isCrashing } from "./crash"
 import { runPlugin } from "./plugin"
 import { runUpdate } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
@@ -32,6 +34,14 @@ async function newestChatHere(client: Link, cwd: string): Promise<string | undef
 }
 
 async function run(args: Extract<Args, { kind: "run" }>) {
+  // The window is drawn later: until then leaving has no screen to put back.
+  let renderer: CliRenderer | undefined
+  // An error nobody caught: recorded, the terminal put back, exit 1.
+  installCrashHandlers(() => h7Home(), {
+    restore: () => Promise.race([shutdown(renderer), Bun.sleep(1_000)]),
+    exit: (code) => process.exit(code),
+    stderr: (text) => void process.stderr.write(text),
+  })
   const cwd = process.cwd()
   const address = serverAddress(h7Home())
   // Only our own server is used: the pipe's name can be taken by another user.
@@ -43,11 +53,10 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   const find = () => Client.connect(address, undefined, key)
   const client = new Link(await connect(), { connect, find })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir() })
-  // The window is drawn later: until then leaving has no screen to put back.
-  let renderer: CliRenderer | undefined
   let leaving = false
   const leave = async (code: number, message?: string) => {
-    if (leaving) return
+    // A crash being handled leaves with 1, whatever comes next.
+    if (leaving || isCrashing()) return
     leaving = true
     // The window's thread lets it go as the connection closes.
     // A message not sent yet is not lost with the window.
@@ -113,6 +122,8 @@ async function main() {
       return process.exit(runPlugin(args.argv))
     case "update":
       return process.exit(runUpdate(args.argv))
+    case "bug":
+      return process.exit(runBug(args.argv))
     case "run":
       return run(args)
   }

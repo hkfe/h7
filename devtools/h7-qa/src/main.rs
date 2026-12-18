@@ -1,14 +1,16 @@
-//! `h7-qa`: runs TOML scenarios against a real `h7-server`, each on its
-//! own temp home with fake-claude. Never installed, never released.
+//! `h7-qa`: drives a real `h7-server` from TOML scenarios or stdin.
+//! Never installed, never released.
 //!
 //! ```text
 //! h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
+//! h7-qa repl [--home DIR] [--client NAME]... [--server BIN]
 //! ```
 //!
 //! PATH is a scenario file or a folder of them (`protocol/conformance`,
 //! `qa/scenarios/smoke`). It exits 0 when every scenario passed.
 
 mod matcher;
+mod repl;
 mod runner;
 mod scenario;
 mod spawn;
@@ -16,7 +18,8 @@ mod spawn;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]";
+const USAGE: &str = "usage: h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
+       h7-qa repl [--home DIR] [--client NAME]... [--server BIN]";
 
 struct Args {
     paths: Vec<PathBuf>,
@@ -61,6 +64,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some((command, rest)) = args.split_first()
+        && command == "repl"
+    {
+        return repl::run(rest).await;
+    }
     let args = match parse(&args) {
         Ok(args) => args,
         Err(why) => {

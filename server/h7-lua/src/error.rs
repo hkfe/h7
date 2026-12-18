@@ -214,6 +214,16 @@ fn meta(lua: &Lua) -> Result<Table> {
 /// `{name}` in it is replaced by `vars.name`. `vars.retry` and
 /// `vars.after_ms` become the error's own fields.
 pub fn plugin_error(lua: &Lua, plugin: &str, code: &str, vars: Option<Table>) -> Result<Table> {
+    plugin_h7error(lua, plugin, code, vars)?.to_lua(lua)
+}
+
+/// [`plugin_error`] before it becomes a table.
+pub(crate) fn plugin_h7error(
+    lua: &Lua,
+    plugin: &str,
+    code: &str,
+    vars: Option<Table>,
+) -> Result<H7Error> {
     let own = match code.split_once('/') {
         None => code,
         Some((prefix, rest)) if prefix == plugin => rest,
@@ -259,12 +269,12 @@ pub fn plugin_error(lua: &Lua, plugin: &str, code: &str, vars: Option<Table>) ->
         }
         error.details = Some(details);
     }
-    error.to_lua(lua)
+    Ok(error)
 }
 
 /// `template` with each `{name}` replaced by `vars.name` when that is a
 /// string, number or boolean; anything else stays as written.
-fn fill(template: &str, vars: &serde_json::Map<String, serde_json::Value>) -> String {
+pub(crate) fn fill(template: &str, vars: &serde_json::Map<String, serde_json::Value>) -> String {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(open) = rest.find('{') {

@@ -3,8 +3,8 @@
 
     changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, e2e, qa, python, index, luau, actionlint, build, upload,
-        coverage) and `full`. FILE holds the changed paths (or the labels),
+        (rust, tui, e2e, qa, snap, python, index, luau, actionlint, build,
+        upload, coverage) and `full`. FILE holds the changed paths (or the labels),
         one per line. A Markdown table of the plan goes to $GITHUB_STEP_SUMMARY
         when that is set.
     changes.py gate NEEDS_JSON
@@ -36,6 +36,11 @@ RUST_INPUTS = [
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
     "devtools/h7-qa/*",
+    # Workspace tests run the fuzz targets on seeds and saved regressions.
+    "devtools/h7-fuzz-targets/*",
+    "devtools/fuzz/regressions/*",
+    # h7-claude's reads test checks the parser against it.
+    "devtools/drift/reads.toml",
     # h7-qa's scenarios and stored chats: its tests parse every one.
     "qa/scenarios/*",
     "qa/fixtures/*.jsonl",
@@ -59,22 +64,37 @@ GROUPS = {
     # generated protocol.ts.
     "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts", "qa/fixtures/*"],
     # The TUI, and the protocol it is generated from (ts-rs).
-    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*"],
+    # The snapshot corpus: the TUI's `.snap` writer must read and write it.
+    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.
     "e2e": RUST_INPUTS + ["plugin-registry/*", "clients/tui/*", "tui/*"],
+    # The snapshot scenes (clients/tui/snap): whatever can change a frame
+    # (the TUI, the server and its plugins, fake-claude) or how frames are
+    # compared and drawn (h7-snap, which RUST_INPUTS has).
+    "snap": RUST_INPUTS + ["plugin-registry/*", "clients/tui/*"],
     # install.py, tools/ (h7up, h7pkg, the tests of .github/scripts) and what
     # those tests read.
     "python": [
         "install.py",
         "tools/*",
+        "devtools/drift/*",
+        # Drift checks the recorded lines against their fingerprint.
+        "server/h7-claude/tests/fixtures/*.jsonl",
+        "server/h7-claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "scripts/registry.py",
         ".github/workflows/dispatch-bot.yml",
         ".github/dispatch-app.json",
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
+        # The editor definitions and the reference made from them
+        # (tools/test_gen_plugin_docs.py checks it is up to date).
+        "server/h7-lua/types/*",
+        "docs/plugins/api.md",
+        # The docs generator (h7.dev/docs) and its tests.
+        "devtools/docs/*",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.
@@ -108,6 +128,8 @@ GROUPS = {
 # tests read this list (every tracked path either plans a job or is here),
 # so a new top-level path is placed by a person, deliberately.
 NO_JOB = [
+    # Regressions plan jobs above. The rest of cargo-fuzz runs locally.
+    "devtools/fuzz/*",
     "docs/*",
     "*.md",
     "site/*",
@@ -117,6 +139,7 @@ NO_JOB = [
     ".gitignore",
     ".gitattributes",
     "scripts/check-site-links.sh",
+    "scripts/site-build.sh",
     "scripts/pr-label.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",
@@ -142,7 +165,7 @@ FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 # The pulls/N/files API lists at most 3000 files: more may be missing.
 MAX_FILES = 3000
 
-KEYS = ["rust", "tui", "e2e", "qa", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
+KEYS = ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
 
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
@@ -151,6 +174,7 @@ JOB_KEYS = {
     "tui": "tui",
     "e2e": "e2e",
     "qa": "qa",
+    "snap": "snap",
     "python": "python",
     "index": "index",
     "luau": "luau",
@@ -169,9 +193,13 @@ def plan(event, files, labels, ref=""):
     labels = set(labels)
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
     result = {}
-    for key in ["rust", "tui", "e2e", "qa", "python", "index", "luau", "actionlint"]:
+    for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint"]:
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, GROUPS[key]) for f in files)
-    result["build"] = full or bool(labels & {"build", "preview"}) or any(matches(f, GROUPS["build"]) for f in files)
+    # A staging push builds only when a build input changed: the pull request
+    # already ran the tests, the nightly builds staging anyway, and four
+    # release builds per merge starved the pull requests' runners.
+    staging_push = event == "push" and ref == "refs/heads/staging"
+    result["build"] = (full and not staging_push) or bool(labels & {"build", "preview"}) or any(matches(f, GROUPS["build"]) for f in files)
     # Archives are uploaded except on pull requests, where `preview` asks
     # for them (h7 update --pr N fetches them).
     result["upload"] = result["build"] and (event != "pull_request" or "preview" in labels)

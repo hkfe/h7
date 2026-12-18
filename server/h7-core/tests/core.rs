@@ -114,12 +114,10 @@ fn log_args(dir: &Path) -> Vec<Vec<String>> {
 }
 
 fn log_lines(dir: &Path) -> Vec<Value> {
-    fs::read_to_string(dir.join("fake-claude.log"))
-        .unwrap()
-        .lines()
-        .filter(|l| l.starts_with('{'))
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect()
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let mut lines = log.lines().filter(|l| l.starts_with('{')).peekable();
+    let _ = lines.next_if_eq(&h7_claude::initialize(&[]));
+    lines.map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
 #[test]
@@ -150,6 +148,36 @@ fn a_new_chat_starts_claude_on_the_first_message() {
     assert!(status.cost_usd > 0.0);
     assert!(!log_args(&dir)[0].contains(&"--resume".to_string()));
     assert_eq!(session.slash_commands(), ["example-command", "review"]);
+}
+
+#[test]
+fn an_old_chat_keeps_the_time_of_each_line() {
+    let world = World::new();
+    let dir = world.folder("old", "resume.jsonl");
+    world.stored_chat(&dir, "chat-1");
+    // The question says when it was asked; the answer says nothing.
+    let project = world
+        .temp
+        .path()
+        .join("claude/projects")
+        .join(h7_history_key(&dir));
+    let file = project.join("chat-1.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    let mut lines: Vec<Value> = (text.lines())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    lines[0]["timestamp"] = json!("2026-12-18T00:00:01.000Z");
+    let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let session = world.core.open(Open::Chat("chat-1".into())).unwrap();
+    let timed = session.history_timed();
+    assert_eq!(timed.len(), 2);
+    assert_eq!(timed[0].0, Some(1_797_552_001_000));
+    assert_eq!(timed[1].0, None);
+    assert_eq!(
+        timed.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>(),
+        session.history()
+    );
 }
 
 #[test]

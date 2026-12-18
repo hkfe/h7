@@ -77,10 +77,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "24a7464a65cc09a94c1f69e51551c41229fd5e735467d9e6f843247c6f436323",
+      "hash": "86b1c7f0261e67c39b7b35bdd0c777976f3c3132b1d875d9966a15d2b50e17ef",
       "min_h7": "0.2.0",
       "requires": [],
-      "version": "0.2.3"
+      "version": "0.2.4"
     },
     "dispatch": {
       "author": "h7",
@@ -91,10 +91,10 @@
         "prompt.luau",
         "sanitize.luau"
       ],
-      "hash": "2635512e9253eabbf20d048e149e5eb3ace0318e63773aa3bcae83d2df0a66dd",
+      "hash": "a747f55519510619c31845c9d36441a331b7cedd04d531b52189c391fc99d8ed",
       "min_h7": "0.2.0",
       "requires": [],
-      "version": "0.4.6"
+      "version": "0.4.7"
     },
     "fork": {
       "author": "h7",
@@ -220,6 +220,31 @@
         "motion"
       ],
       "version": "0.2.1"
+    },
+    "timeline": {
+      "author": "h7",
+      "description": "/timeline: this thread's turns, tool calls, approval waits and subagents on a time line",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "89cdcc3233c15522556ead69c7c40d0bfb953673185a553b3ab13c420795befb",
+      "min_h7": "0.2.1",
+      "requires": [],
+      "version": "0.1.0"
+    },
+    "usage": {
+      "author": "h7",
+      "description": "/usage [days]: tokens Claude used, by day and by model, with estimated cost",
+      "files": [
+        "init.luau",
+        "plugin.toml",
+        "prices.luau"
+      ],
+      "hash": "60772659f18237a69fbf6060c70383d90f8222948764e2f6191154969aad7ea6",
+      "min_h7": "0.2.1",
+      "requires": [],
+      "version": "0.1.0"
     },
     "working": {
       "author": "h7",

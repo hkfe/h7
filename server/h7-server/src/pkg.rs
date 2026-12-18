@@ -48,12 +48,48 @@ pub const REGISTRY_REF: &str = env!("H7_REGISTRY_REF");
 /// first and writes it back last, so two at once would lose one's change.
 static RUNNING: Mutex<()> = Mutex::new(());
 
+/// The `/plugin` subcommands the app may run. Anything else (granting a
+/// plugin a permission, say: `h7-server plugin allow`, in a shell) is
+/// refused before Python runs.
+pub const ALLOWED: &[&str] = &[
+    "search",
+    "info",
+    "install",
+    "update",
+    "remove",
+    "list",
+    "reset-defaults",
+    "help",
+];
+
 /// Runs `/plugin <args>` for the H7 home `home`, after any other running.
+/// The text is split like a shell would split it: `"C:\My Plugins"` or
+/// `'>=1.0, <2.0'` is one argument.
 pub fn run(home: &Path, args: &str) -> Output {
+    match split(args) {
+        Ok(words) => run_argv(home, &words),
+        Err(e) => Output::failed(format!("error: {e}")),
+    }
+}
+
+/// Runs `/plugin` with its arguments as given.
+pub fn run_argv(home: &Path, words: &[String]) -> Output {
     let _one_at_a_time = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
-    let words: Vec<String> = args.split_whitespace().map(String::from).collect();
-    if words.first().map(String::as_str) == Some("reset-defaults") {
-        return reset_defaults(home, &words[1..]);
+    match command_of(words) {
+        Some("reset-defaults") => return reset_defaults(home, &reset_words(words)),
+        Some("allow") => {
+            return Output::failed(
+                "error: /plugin cannot grant permissions; a plugin asks when it needs one \
+                 (or run `h7-server plugin allow <name> <permission>` in a shell)",
+            );
+        }
+        Some(command) if command.starts_with('-') || !ALLOWED.contains(&command) => {
+            return Output::failed(format!(
+                "error: unknown /plugin command: {command} (they are {})",
+                ALLOWED.join(", ")
+            ));
+        }
+        _ => {}
     }
     let Some(python) = find_python(env::var_os("PATH")) else {
         return Output::failed(NO_PYTHON);
@@ -65,7 +101,7 @@ pub fn run(home: &Path, args: &str) -> Output {
         );
     };
     let mut command = python.command();
-    command.args(["-I", "-B"]).arg(&handler).args(&words);
+    command.args(["-I", "-B"]).arg(&handler).arg("--json");
     command
         .env("H7_HOME", home)
         .env("H7_VERSION", env!("CARGO_PKG_VERSION"))
@@ -75,24 +111,141 @@ pub fn run(home: &Path, args: &str) -> Output {
     if let Ok(exe) = env::current_exe() {
         command.env("H7_SERVER", exe);
     }
-    match command.stdin(Stdio::null()).output() {
-        Ok(out) => {
-            let text = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            Output {
-                lines: text
-                    .lines()
-                    .filter(|l| !l.trim().is_empty())
-                    .map(String::from)
-                    .collect(),
-                failed: !out.status.success(),
-            }
-        }
+    let argv = serde_json::to_string(words).unwrap_or_else(|_| "[]".into());
+    match exchange(command, &argv) {
+        Ok(out) => read_result(&out),
         Err(e) => Output::failed(format!("could not run {}: {e}", python.describe())),
     }
+}
+
+/// The subcommand in `words`: the first word that is not an option
+/// (`--registry` and `--ref` take the word after them). `None`: help.
+fn command_of(words: &[String]) -> Option<&str> {
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--registry" | "--ref" => {
+                words.next();
+            }
+            "--force" | "-h" | "--help" => {}
+            w if w.starts_with("--registry=") || w.starts_with("--ref=") => {}
+            w => return Some(w),
+        }
+    }
+    None
+}
+
+/// The words of `/plugin reset-defaults` after its command, wherever the
+/// options came (`--force reset-defaults saver`): the command and the
+/// registry options, which it does not use, left out.
+fn reset_words(words: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut command = false;
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--registry" | "--ref" => {
+                words.next();
+            }
+            w if w.starts_with("--registry=") || w.starts_with("--ref=") => {}
+            w if !command && !w.starts_with('-') => command = true,
+            _ => kept.push(word.clone()),
+        }
+    }
+    kept
+}
+
+/// Runs `command` with `input` on its stdin; what it wrote to stdout and
+/// stderr, and its status.
+fn exchange(mut command: Command, input: &str) -> std::io::Result<std::process::Output> {
+    use std::io::Write;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A handler that exits without reading is reported by its output.
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    child.wait_with_output()
+}
+
+/// The handler's result: its JSON on stdout. Without it (an older handler,
+/// or a crash), its exit and the last lines it wrote to stderr.
+fn read_result(out: &std::process::Output) -> Output {
+    #[derive(serde::Deserialize)]
+    struct Result {
+        code: i32,
+        lines: Vec<String>,
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed = (stdout.lines().rev())
+        .find(|l| l.trim_start().starts_with('{'))
+        .and_then(|l| serde_json::from_str::<Result>(l).ok());
+    if let Some(result) = parsed {
+        return Output {
+            // One notice per line (the help is one string of many).
+            lines: (result.lines.iter())
+                .flat_map(|l| l.lines())
+                .filter(|l| !l.trim().is_empty())
+                .map(String::from)
+                .collect(),
+            failed: result.code != 0 || !out.status.success(),
+        };
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let mut lines: Vec<String> = (stderr.lines().rev())
+        .filter(|l| !l.trim().is_empty())
+        .take(5)
+        .map(String::from)
+        .collect();
+    lines.reverse();
+    lines.insert(
+        0,
+        format!("error: the plugin handler failed ({})", out.status),
+    );
+    Output {
+        lines,
+        failed: true,
+    }
+}
+
+/// Splits `/plugin` text into arguments: on whitespace, except inside
+/// `"..."` or `'...'`; a backslash is an ordinary character (Windows
+/// paths).
+pub fn split(text: &str) -> std::result::Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    for c in text.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => word.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                in_word = true;
+            }
+            None if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            None => {
+                word.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if let Some(q) = quote {
+        return Err(format!("a {q} is not closed"));
+    }
+    if in_word {
+        words.push(word);
+    }
+    Ok(words)
 }
 
 /// `/plugin reset-defaults [--force] [name...]`, without Python.
@@ -312,6 +465,12 @@ mod tests {
         let out = run(home.path(), "reset-defaults saver");
         assert!(!out.failed);
         assert_eq!(out.lines, ["restored saver"]);
+        // Options before the command, as Python takes them.
+        fs::remove_dir_all(home.path().join("scripts/saver")).unwrap();
+        let out = run(home.path(), "--force reset-defaults saver");
+        assert!(!out.failed, "{:?}", out.lines);
+        // --force counted: what saver needs is put back as shipped too.
+        assert_eq!(out.lines[0], "restored saver");
         let out = run(home.path(), "reset-defaults nope");
         assert!(out.failed);
         assert!(out.lines[0].starts_with("error: nope is not a default plugin"));
@@ -333,5 +492,106 @@ mod tests {
         assert!(!home.path().join("scripts/saver").exists());
         drop(running);
         assert_eq!(second.join().unwrap().lines, ["restored saver"]);
+    }
+
+    #[test]
+    fn arguments_split_like_a_shell_keeping_backslashes() {
+        let words = split(r#"install "C:\My Plugins\x" '>=1.0, <2.0'  a"b c"d"#).unwrap();
+        assert_eq!(
+            words,
+            ["install", r"C:\My Plugins\x", ">=1.0, <2.0", "ab cd"]
+        );
+        assert_eq!(split("  ").unwrap(), Vec::<String>::new());
+        assert_eq!(split("''").unwrap(), [""]);
+        assert!(split("info \"open").is_err());
+    }
+
+    #[test]
+    fn only_the_listed_commands_run() {
+        let home = tempfile::tempdir().unwrap();
+        let out = run(home.path(), "allow discord manage");
+        assert!(out.failed);
+        assert!(
+            out.lines[0].contains("cannot grant permissions"),
+            "{:?}",
+            out.lines
+        );
+        let out = run(home.path(), "frobnicate");
+        assert!(out.failed);
+        assert!(
+            out.lines[0].contains("unknown /plugin command"),
+            "{:?}",
+            out.lines
+        );
+    }
+
+    #[test]
+    fn the_result_is_read_from_stdout_and_stderr_stays_out() {
+        let mut out = std::process::Output {
+            status: ok_status(),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        out.stdout = b"noise\n{\"code\": 0, \"lines\": [\"installed a 1.0.0\", \"\"]}\n".to_vec();
+        out.stderr = b"Traceback: a warning\n".to_vec();
+        let result = read_result(&out);
+        assert!(!result.failed);
+        assert_eq!(result.lines, ["installed a 1.0.0"]);
+        out.stdout = b"{\"code\": 1, \"lines\": [\"error: nope\"]}\n".to_vec();
+        assert!(read_result(&out).failed);
+        // No result: a failure, with the end of stderr.
+        out.stdout = Vec::new();
+        out.stderr = b"Traceback\n  boom\nValueError: x\n".to_vec();
+        let result = read_result(&out);
+        assert!(result.failed);
+        assert!(result.lines[0].starts_with("error: the plugin handler failed"));
+        assert_eq!(result.lines.last().unwrap(), "ValueError: x");
+    }
+
+    fn ok_status() -> std::process::ExitStatus {
+        std::process::ExitStatus::default()
+    }
+
+    #[test]
+    fn options_before_the_command_and_help_are_fine() {
+        let words = |t: &str| split(t).unwrap();
+        assert_eq!(
+            command_of(&words("--registry 'C:\\a b' install x")),
+            Some("install")
+        );
+        assert_eq!(command_of(&words("--force remove x")), Some("remove"));
+        assert_eq!(command_of(&words("--help")), None);
+        assert_eq!(command_of(&words("")), None);
+        assert_eq!(command_of(&words("--ref=main allow x y")), Some("allow"));
+        let home = tempfile::tempdir().unwrap();
+        let out = run(home.path(), "--registry x allow a manage");
+        assert!(
+            out.lines[0].contains("cannot grant permissions"),
+            "{:?}",
+            out.lines
+        );
+        let out = run(home.path(), "--bogus");
+        assert!(out.failed);
+    }
+
+    #[test]
+    fn many_lines_in_one_are_split_and_a_failed_exit_is_a_failure() {
+        let mut out = std::process::Output {
+            status: ok_status(),
+            stdout: b"{\"code\": 0, \"lines\": [\"usage\\n\\n  search\\n  info\"]}\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(read_result(&out).lines, ["usage", "  search", "  info"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            out.status = std::process::ExitStatus::from_raw(1 << 8);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            out.status = std::process::ExitStatus::from_raw(1);
+        }
+        assert!(read_result(&out).failed);
     }
 }

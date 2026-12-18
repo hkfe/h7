@@ -11,11 +11,13 @@ too: the index marks them ``"default": true``.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -168,6 +170,15 @@ def h7_home(env: dict[str, str] | None = None) -> Path:
 def plugins_dir(home: Path) -> Path:
     """The user's plugin folder: loose scripts and plugin folders."""
     return home / "scripts"
+
+
+def directory_name(name: str) -> str:
+    """Plugin data folder name. Must match server/h7-lua/src/store.rs (directory_name)."""
+    if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name) and not re.fullmatch(
+        r"con|prn|aux|nul|(?:com|lpt)[1-9]", name
+    ):
+        return name
+    return "~" + name.encode("utf-8").hex()
 
 
 def lock_path(home: Path) -> Path:
@@ -610,7 +621,9 @@ def built_ref(env) -> str:
     return ref if REF.match(ref) else DEFAULT_REF
 
 
-def reset_defaults(names: list[str], server: str | None, *, force: bool = False) -> list[str]:
+def reset_defaults(
+    names: list[str], server: str | None, *, force: bool = False, home: Path | None = None
+) -> list[str]:
     """Asks h7-server, which carries the defaults, to bring them back
     (``h7-server seed --reset``): all of them without ``names``."""
     if not server or not Path(server).exists():
@@ -626,14 +639,19 @@ def reset_defaults(names: list[str], server: str | None, *, force: bool = False)
         capture_output=True,
         text=True,
         creationflags=flags,
+        # This command holds this home's plugin folder lock (WRITES):
+        # h7-server works on the same home and must not wait for it.
+        env={**os.environ, **({"H7_HOME": str(home), "H7_PLUGINS_LOCKED": str(home)} if home else {})},
     )
     if done.returncode != 0:
         raise Failure((done.stderr or done.stdout).strip().removeprefix("h7-server: "))
     return [line for line in done.stdout.splitlines() if line.strip()]
 
 
-def place(home: Home, name: str, files: dict[str, bytes]) -> None:
-    """Writes a plugin's files into a fresh folder, then swaps it in."""
+def place(home: Home, name: str, files: dict[str, bytes], keep: Path | None = None) -> None:
+    """Writes a plugin's files into a fresh folder, then swaps it in. With
+    ``keep``, the old folder (if any) moves there and stays, for a
+    transaction to put back."""
     safe_name(name)
     root = plugins_dir(home.path)
     root.mkdir(parents=True, exist_ok=True)
@@ -648,10 +666,11 @@ def place(home: Home, name: str, files: dict[str, bytes]) -> None:
         target.write_bytes(data)
     # The old folder moves aside first and comes back if the new one cannot
     # go in, so a failed swap never leaves the plugin missing.
-    old = temp.parent / f"{name}.old"
-    if old.exists():
-        shutil.rmtree(old)
-    had_old = final.exists()
+    old = keep or temp.parent / f"{name}.old"
+    if os.path.lexists(old):
+        _remove(old)
+    old.parent.mkdir(parents=True, exist_ok=True)
+    had_old = os.path.lexists(final)
     if had_old:
         rename(final, old)
     try:
@@ -660,12 +679,217 @@ def place(home: Home, name: str, files: dict[str, bytes]) -> None:
         if had_old:
             rename(old, final)
         raise
-    if had_old:
+    if had_old and keep is None:
         shutil.rmtree(old, ignore_errors=True)
     try:
         temp.parent.rmdir()
     except OSError:
         pass
+
+
+# ------------------------------------------------------------ transactions
+
+
+def journal_path(home: Path) -> Path:
+    return home / "pkg" / "txn.json"
+
+
+class Txn:
+    """An install's journal (``<home>/pkg/txn.json``): each plugin folder it
+    swaps, the old one kept aside (in a folder of this transaction's own)
+    and the lock entry it had. If the install stops part-way (an error, or
+    the process killed), every swap is undone, so the plugins are as they
+    were. Kept folders go once it is done."""
+
+    def __init__(self, home: Home, op: str):
+        self.home = home
+        self.path = journal_path(home.path)
+        self.data = {"op": op, "started": now_utc(), "id": uuid.uuid4().hex[:12], "steps": []}
+        self.write()
+
+    def kept(self, name: str) -> Path:
+        return txn_dir(self.home.path, self.data["id"]) / name
+
+    def swap(self, name: str, files: dict[str, bytes]) -> None:
+        """``place``, journaled first."""
+        folder = plugin_folder(self.home.path, name)
+        self.data["steps"].append(
+            {
+                "name": name,
+                "had": os.path.lexists(folder),
+                "entry": copy.deepcopy(self.home.lock["plugins"].get(name)),
+                "removed": name in self.home.lock["removed"],
+                "hash": hash_files(files),
+                "files": sorted(files),
+                "done": False,
+            }
+        )
+        self.write()
+        place(self.home, name, files, keep=self.kept(name))
+        self.data["steps"][-1]["done"] = True
+        self.write()
+
+    def write(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.path.with_name(f"txn.{os.getpid()}.tmp")
+        with open(temp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        rename(temp, self.path)
+
+    def commit(self) -> None:
+        """Done: the journal goes first (then nothing is undone), then
+        what was kept."""
+        _unlink(self.path)
+        shutil.rmtree(txn_dir(self.home.path, self.data["id"]), ignore_errors=True)
+        _tidy(self.home.path)
+
+    def undo(self) -> list[str]:
+        names = undo(self.home.path, self.data)
+        self.home.lock = read_lock(self.home.path)
+        return names
+
+
+def txn_dir(home: Path, txn_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{1,32}", txn_id or ""):
+        raise Failure(f"the install journal {journal_path(home)} is not one h7 wrote")
+    return home / ".installing" / f".txn-{txn_id}"
+
+
+def _unlink(path: Path) -> None:
+    """``unlink``, tried again for a moment while Windows refuses it."""
+    for attempt in range(10):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def _tidy(home: Path) -> None:
+    try:
+        (home / ".installing").rmdir()
+    except OSError:
+        pass
+
+
+def undo(home: Path, data: dict) -> list[str]:
+    """Puts back what a journal says was swapped, the last first: each
+    folder, then every step's lock entry. Safe to run again if it stops
+    part-way: a folder goes by a rename into the transaction's own folder,
+    and the journal goes last. Anything it cannot be sure of (a journal
+    it does not understand, a folder that is not the one installed where an
+    old one must come back) stops it, with nothing thrown away. Returns the
+    plugins put back."""
+    kept_dir = txn_dir(home, data.get("id", ""))
+    steps = data.get("steps")
+    if not isinstance(steps, list) or not all(_valid_step(step) for step in steps):
+        raise Failure(f"the install journal {journal_path(home)} is not one h7 wrote; look at it, then delete it")
+    lock = read_lock(home)
+    names = []
+    for n, step in reversed(list(enumerate(steps))):
+        name = step["name"]
+        safe_name(name)
+        final = plugin_folder(home, name)
+        kept = kept_dir / name
+        gone = kept_dir / f".gone-{n}"
+        ours = os.path.lexists(final) and _is_installed(final, step)
+        if ours:
+            # A step killed before its swap began has no folder of its own
+            # yet: what goes, goes there.
+            kept_dir.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(kept):
+            # The swap started: what is there now is the new one (or nothing).
+            if os.path.lexists(final):
+                if not ours:
+                    raise Failure(
+                        f"{final} is not what the stopped install put there, and the old"
+                        f" {name} is kept in {kept}: put back what you need, then delete"
+                        f" {journal_path(home)}"
+                    )
+                rename(final, gone)
+            rename(kept, final)
+        elif not step["had"] and ours:
+            # A new plugin goes (a folder made since, or edited, stays).
+            rename(final, gone)
+        entry = step["entry"]
+        if entry is None:
+            lock["plugins"].pop(name, None)
+        else:
+            lock["plugins"][name] = entry
+        removed = [r for r in lock["removed"] if r != name]
+        if step["removed"]:
+            removed.append(name)
+        lock["removed"] = removed
+        names.append(name)
+    write_lock(home, lock)
+    _unlink(journal_path(home))
+    shutil.rmtree(kept_dir, ignore_errors=True)
+    _tidy(home)
+    return list(reversed(names))
+
+
+def _valid_step(step) -> bool:
+    return (
+        isinstance(step, dict)
+        and isinstance(step.get("name"), str)
+        and isinstance(step.get("had"), bool)
+        and isinstance(step.get("removed"), bool)
+        and isinstance(step.get("hash"), str)
+        and isinstance(step.get("files"), list)
+        and (step.get("entry") is None or isinstance(step.get("entry"), dict))
+    )
+
+
+def _is_installed(folder: Path, step: dict) -> bool:
+    """The folder holds exactly the files a step installed: none more (not
+    even clutter such as ``.git``), none changed."""
+    if folder.is_symlink() or not folder.is_dir():
+        return False
+    found = read_dir(folder, everything=True)
+    return sorted(found) == sorted(step["files"]) and hash_files(found) == step["hash"]
+
+
+def _remove(path: Path) -> None:
+    """A plugin folder, or a link to one (the link only)."""
+    if path.is_symlink() or _is_junction(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            os.rmdir(path)  # A link to a folder, on Windows.
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def _is_junction(path: Path) -> bool:
+    is_junction = getattr(os.path, "isjunction", None)
+    return bool(is_junction and is_junction(path))
+
+
+def recover(home: Path) -> list[str]:
+    """Undoes an install that stopped part-way (its journal is still
+    there). Run first by every command that changes the plugins, holding
+    the lock. Returns a notice, or nothing. A journal that cannot be read
+    stops the command: what it kept is never thrown away unread."""
+    path = journal_path(home)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Failure(
+            f"an earlier install stopped part-way and its journal {path} cannot be read ({e});"
+            f" the old plugins it kept are in {home / '.installing'}. Put back what you need,"
+            " then delete the journal"
+        ) from None
+    if not isinstance(data, dict):
+        raise Failure(f"the install journal {path} is not one h7 wrote; look at it, then delete it")
+    names = undo(home, data)
+    what = ", ".join(names) if names else "nothing to put back"
+    return [f"h7/txn_recovered: an earlier {data.get('op', 'install')} stopped part-way; undone ({what})"]
 
 
 def rename(source: Path, target: Path, sleep=None) -> None:
@@ -729,16 +953,33 @@ def install(
                 continue
         downloads[step.name] = registry.download(step.name)
 
+    if not downloads and not any(step.kind == "restore" for step in plan):
+        return report
+    txn = Txn(home, "update" if upgrade_only else "install")
+    try:
+        _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only)
+    except BaseException:
+        try:
+            txn.undo()
+        except OSError:
+            pass  # The journal stays: the next command undoes it.
+        raise
+    txn.commit()
+    return report
+
+
+def _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only) -> None:
+    """Install's writes, each folder swap journaled in ``txn``."""
     for step in plan:
         if step.kind == "restore":
-            report.extend(reset_defaults([step.name], server))
+            report.extend(reset_defaults([step.name], server, home=home.path))
             home.lock = read_lock(home.path)  # h7-server wrote it
             continue
         if step.name not in downloads:
             continue
         entry = available[step.name]
         before = home.lock["plugins"].get(step.name)
-        place(home, step.name, downloads[step.name])
+        txn.swap(step.name, downloads[step.name])
         recorded = record(
             home.lock,
             step.name,
@@ -768,7 +1009,6 @@ def install(
             report.append(f"reinstalled {step.name} {entry['version']}")
         else:
             report.append(f"installed {step.name} {entry['version']}")
-    return report
 
 
 def update(
@@ -829,14 +1069,89 @@ def update(
     return report
 
 
-def remove(names: list[str], home: Home, *, force: bool = False) -> list[str]:
+def _data_size(folder: Path) -> str | None:
+    """Total file size, or None for an empty folder."""
+    if not any(folder.iterdir()):
+        return None
+    size = 0
+    for path in folder.rglob("*"):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue  # The server may have replaced a file while we counted.
+        if stat.S_ISREG(info.st_mode):
+            size += info.st_size
+    if size < 1024:
+        return f"{size} B"
+    for unit in ("KiB", "MiB", "GiB", "TiB"):
+        size /= 1024
+        if size < 1024:
+            break
+    return f"{size:.1f} {unit}"
+
+
+def _remove_readonly(func, path, exc_info):
+    """Retry a Windows deletion after clearing the read-only attribute."""
+    error = exc_info[1]
+    if (
+        sys.platform != "win32"
+        or not isinstance(error, PermissionError)
+        or func not in (os.unlink, os.rmdir)
+    ):
+        raise error
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def _check_purge(home: Path, folder: Path) -> None:
+    """Refuses a data folder that is a link, or under one."""
+    if folder.is_symlink() or folder.resolve() != home.resolve() / "plugin-data" / folder.name:
+        raise Failure(f"refusing to purge a linked data folder: {folder}")
+
+
+def _purge_data(home: Path, name: str, folder: Path) -> str:
+    _check_purge(home, folder)
+    # The server holds server.lock for its lifetime (h7-server/src/lock.rs).
+    # Under it the folder moves aside, which is quick, so a server that
+    # starts meanwhile neither waits long nor sees it; the delete follows.
+    retired = None
+    with (home / "server.lock").open("a+b") as handle:
+        if _try_lock(handle):
+            retired = folder.with_name(f".purged-{folder.name}-{os.getpid()}")
+            os.replace(folder, retired)
+    if retired is not None:
+        shutil.rmtree(retired, onerror=_remove_readonly)
+        return f"deleted {name}'s data in {folder}"
+    marker = folder / ".purge"
+    try:
+        marker.touch(exist_ok=False)
+    except FileExistsError:
+        if not marker.is_file():
+            raise
+    return (
+        f"marked {name}'s data in {folder} for deletion. H7 is running, so "
+        "the data is deleted when H7 next writes it; or run this again once H7 is stopped."
+    )
+
+
+def remove(
+    names: list[str], home: Home, *, force: bool = False, purge: bool = False
+) -> list[str]:
     """Removes plugins. Refuses if another installed plugin needs one, or
     if the user edited one, unless ``force``. A default stays removed:
-    seeding does not bring it back."""
+    seeding does not bring it back. With ``purge``, also remove data left
+    by a previously removed plugin."""
     installed = home.installed()
-    for name in names:
-        if name not in installed:
+    data = {name: home.path / "plugin-data" / directory_name(name) for name in names}
+    for name, folder in data.items():
+        if name not in installed and not (purge and folder.is_dir()):
             raise Failure(f"{name} is not installed")
+    if purge:
+        # Before anything is removed: a refusal leaves everything as it was.
+        for folder in data.values():
+            if folder.is_dir() or folder.is_symlink():
+                _check_purge(home.path, folder)
+    names = [name for name in data if name in installed]
     if not force:
         for name in names:
             needing = sorted(
@@ -869,6 +1184,22 @@ def remove(names: list[str], home: Home, *, force: bool = False) -> list[str]:
         else:
             report.append(f"removed {name}")
         home.save()
+    for name, folder in data.items():
+        if not folder.is_dir():
+            continue
+        if purge:
+            report.append(_purge_data(home.path, name, folder))
+        else:
+            try:
+                size = _data_size(folder)
+            except OSError:
+                # The plugin is removed; what is left is only a hint.
+                size = "size unknown"
+            if size is not None:
+                report.append(
+                    f"kept {name}'s data ({size}) in {folder}. "
+                    f"You can remove it with h7 plugin remove {name} --purge"
+                )
     return report
 
 

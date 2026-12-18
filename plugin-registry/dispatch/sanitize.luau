@@ -236,15 +236,34 @@ function sanitize.scrub(text: string?, extra_names: { string }?): string
     end
     return nil
   end))
-  -- `token=...`, `"password": "..."`, `API_KEY: ...`
-  out = (string.gsub(out, "([%w_%-]+)([\"']?%s*[=:]%s*[\"']?)([^%s\"',;&]+)", function(key, sep, value)
-    local lower = string.lower(value)
-    local scheme = lower == "bearer" or lower == "basic" or lower == "token"
-    if (secret_key(key) or string.lower(key) == "sig") and not scheme and value ~= "<token>" and value ~= "<redacted>" then
-      return key .. sep .. "<redacted>"
+  -- `token=...`, `"password": "..."`, `API_KEY: ...`. A value that is not
+  -- a secret's is looked at again: in `Error: password=x` or
+  -- `url: https://h/?token=x` the secret's key is inside it.
+  local function keyed(text: string): string
+    local pattern = "([%w_%-]+)([\"']?%s*[=:]%s*[\"']?)([^%s\"',;&]+)"
+    local parts = {}
+    local at = 1
+    while true do
+      local first, last, key, sep, value = string.find(text, pattern, at)
+      if first == nil then
+        break
+      end
+      local lower = string.lower(value)
+      local scheme = lower == "bearer" or lower == "basic" or lower == "token"
+      if (secret_key(key) or string.lower(key) == "sig") and not scheme and value ~= "<token>" and value ~= "<redacted>" then
+        table.insert(parts, string.sub(text, at, first - 1) .. key .. sep .. "<redacted>")
+        at = last + 1
+      else
+        -- Keep the key and its separator; the value is searched next.
+        local value_at = first + #key + #sep
+        table.insert(parts, string.sub(text, at, value_at - 1))
+        at = value_at
+      end
     end
-    return nil
-  end))
+    table.insert(parts, string.sub(text, at))
+    return table.concat(parts)
+  end
+  out = keyed(out)
   -- `mysql -phunter2`: the password glued to `-p`.
   out = (string.gsub(out, "(mysql[%w%-]*%s[^\r\n|;&]-%s%-p)([^%s\"';&|]+)", "%1<redacted>"))
   -- URLs with a user and password in them.

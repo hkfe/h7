@@ -110,8 +110,8 @@ async fn a_session_streams_numbered_events_from_claude() {
 }
 
 #[tokio::test]
-async fn approvals_are_answered_through_the_server() {
-    let server = Server::start();
+async fn initialize_precedes_the_user_message_and_approvals_still_work() {
+    let server = Server::start_with(&[("H7_CLAUDE_INITIALIZE", "1")]);
     let dir = server.folder("chat", "approval_allow.jsonl");
     let mut client = server.client().await;
     let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
@@ -129,8 +129,35 @@ async fn approvals_are_answered_through_the_server() {
         .unwrap();
     let rest = client.events_until("turn_ended").await;
     assert!(kinds(&rest).contains(&"tool_result".to_string()));
+    assert_ne!(rest.last().unwrap()["event"]["is_error"], true);
+
+    let server_log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(
+        server_log.contains("claude initialize: success"),
+        "{server_log}"
+    );
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
-    assert!(log.contains("\"behavior\":\"allow\""));
+    // Skip argv and stop before any later writes from autotitle.
+    let lines: Vec<Value> = log
+        .lines()
+        .skip(1)
+        .take(3)
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["type"], "control_request");
+    assert!(!lines[0]["request_id"].as_str().unwrap().is_empty());
+    assert_eq!(
+        lines[0]["request"],
+        json!({"subtype":"initialize","hooks":null})
+    );
+    assert_eq!(lines[1]["type"], "user");
+    assert_eq!(
+        lines[2],
+        json!({"type":"control_response","response":{
+            "subtype":"success","request_id":approval["request_id"],
+            "response":{"behavior":"allow","updatedInput":approval["input"]}
+        }})
+    );
 }
 
 // Item 5: `session.send` passes images on to the CLI as content blocks,
@@ -246,6 +273,39 @@ async fn dont_ask_again_allows_the_same_command_for_the_rest_of_the_session() {
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
     assert!(log.contains("req-always-1"));
     assert_eq!(log.matches("\"behavior\":\"allow\"").count(), 2);
+}
+
+#[tokio::test]
+async fn dont_ask_again_everywhere_keeps_the_rule_in_rules_json() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_always.jsonl");
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"run the tests"}))
+        .await
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    let approval = &events.last().unwrap()["event"];
+    assert_eq!(approval["always"], "cargo test");
+    assert_eq!(
+        approval["always_scopes"],
+        json!(["session", "folder", "global"])
+    );
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":approval["request_id"],"decision":"always",
+                        "scope":"global"}))
+        .await
+        .unwrap();
+    let rest = client.events_until("turn_ended").await;
+    assert!(!kinds(&rest).contains(&"approval_needed".to_string()));
+    let kept: Value =
+        serde_json::from_str(&fs::read_to_string(server.home.join("rules.json")).unwrap()).unwrap();
+    assert_eq!(
+        kept["global"],
+        json!([{"command": {"tool": "Bash", "words": ["cargo", "test"]}}])
+    );
 }
 
 // "Don't ask again" covered only calls asked after it: a parallel call
@@ -433,7 +493,7 @@ async fn hello_proves_the_server_knows_the_homes_key() {
     let server = Server::start();
     let mut client = support::Client::connect(&server.endpoint).await;
     let reply = client
-        .request(json!({"type":"hello","protocol":h7_protocol::PROTOCOL,
+        .request(json!({"type":"hello","protocol":h7_protocol::MIN_PROTOCOL,
             "client":"t","version":"0","nonce":"0123abcd"}))
         .await
         .unwrap();

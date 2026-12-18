@@ -7,7 +7,10 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+h7-acp = { path = "../h7-acp" }
+h7-backend = { path = "../h7-backend" }
 h7-claude = { path = "../h7-claude" }
+h7-codex = { path = "../h7-codex" }
 h7-history = { path = "../h7-history" }
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +26,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 testkit = []
 
 [dev-dependencies]
+h7-backend = { path = "../h7-backend", features = ["fake"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 
