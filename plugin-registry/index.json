@@ -221,6 +221,19 @@
       ],
       "version": "0.2.1"
     },
+    "usage": {
+      "author": "h7",
+      "description": "/usage [days]: tokens Claude used, by day and by model, with estimated cost",
+      "files": [
+        "init.luau",
+        "plugin.toml",
+        "prices.luau"
+      ],
+      "hash": "60772659f18237a69fbf6060c70383d90f8222948764e2f6191154969aad7ea6",
+      "min_h7": "0.2.1",
+      "requires": [],
+      "version": "0.1.0"
+    },
     "working": {
       "author": "h7",
       "default": true,

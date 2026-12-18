@@ -140,3 +140,12 @@ parser quotes (`["name"]`, `.get("name")`) appears somewhere in
 `reads.toml`. It does not check the path a name sits on, names the
 parser builds (`usage[k]`), or entries the parser no longer reads: a
 change to `reads.toml` still needs a look at `parse.rs`.
+
+## Watch
+
+`.github/workflows/claude-version-watch.yml` runs every day. When npm
+has a newer `@anthropic-ai/claude-code` than the newest "Recorded with"
+version in `server/h7-claude/tests/fixtures/README.md`
+(`devtools/drift/watch.py`), it opens or updates one issue labelled
+`drift`. It never runs `claude`. After recording new fixtures, update
+that column and close the issue.

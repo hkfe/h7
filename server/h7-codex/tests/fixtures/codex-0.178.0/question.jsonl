@@ -1,0 +1,4 @@
+{"id":"q","method":"item/tool/requestUserInput","params":{"threadId":"t","turnId":"b","itemId":"ask","isBlocking":true,"questions":[{"id":"fmt","header":"Format","question":"Which format?","options":[{"label":"JSON","description":"Structured data"},{"label":"CSV","description":"Table"}]},{"id":"out","header":"Destination","question":"Where?","options":null}]}}
+{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":"other"}}
+{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":"q"}}
+{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":"q"}}

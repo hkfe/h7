@@ -6,6 +6,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
+import { runBug } from "./bug"
 import { h7Home, serverAddress, serverKey } from "./connection/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
 import { Link } from "./connection/link"
@@ -121,6 +122,8 @@ async function main() {
       return process.exit(runPlugin(args.argv))
     case "update":
       return process.exit(runUpdate(args.argv))
+    case "bug":
+      return process.exit(runBug(args.argv))
     case "run":
       return run(args)
   }
