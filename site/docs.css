@@ -75,6 +75,11 @@
 .content th, .content td { text-align: left; padding: 5px 14px 5px 0; border-bottom: 1px solid var(--hair); vertical-align: top; }
 .content th { color: var(--t2); font-weight: 400; }
 
+.content .tag { color: var(--accent); font-size: 13px; }
+.content .tag::before { content: "["; color: var(--t2); }
+.content .tag::after { content: "]"; color: var(--t2); }
+.content .hash code { word-break: break-all; font-size: 13px; }
+
 .content .pages { list-style: none; padding: 0; }
 .content .pages li { margin: 6px 0; }
 .content .pages span { color: var(--t2); }

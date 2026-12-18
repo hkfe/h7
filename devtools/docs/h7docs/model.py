@@ -45,6 +45,8 @@ class Page:
 
     @property
     def url(self) -> str:
+        if self.slug == "index":
+            return f"/docs/{self.section}"
         return f"/docs/{self.section}/{self.slug}"
 
 
