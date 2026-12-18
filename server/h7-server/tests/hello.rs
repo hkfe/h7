@@ -289,7 +289,7 @@ async fn a_qa_client_watching_a_thread_is_not_a_window_on_it() {
         .request(json!({"type":"session.open","cwd":dir}))
         .await
         .unwrap();
-    let id = opened["session_id"].clone();
+    let id = opened["session"]["session_id"].clone();
     let attached = |listed: &Value| {
         (listed["sessions"].as_array().unwrap().iter())
             .find(|s| s["session_id"] == id)
