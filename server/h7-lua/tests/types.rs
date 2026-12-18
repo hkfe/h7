@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use h7_core::{Core, Open};
 use h7_lua::{Level, Scripts, Setup, Size, TYPES, UiPiece};
-use h7_protocol::{Agent, AgentState, Event};
+use h7_protocol::{Agent, AgentState, ApproveScope, Event};
 use serde_json::json;
 
 /// One field per line. Only a bare opening brace starts a nested table,
@@ -265,6 +265,7 @@ fn protocol_events() -> Vec<Event> {
             tool: "Read".into(),
             input: json!({}),
             always: Some("Read".into()),
+            always_scopes: Some(vec![ApproveScope::Session]),
             agent_id: Some("a".into()),
             tool_use_id: Some("t".into()),
             cut: true,
@@ -288,6 +289,7 @@ fn protocol_events() -> Vec<Event> {
             duration_ms: 10,
             context_used: 1,
             context_window: 2,
+            is_error: true,
         },
         Event::Status {
             model: Some("sonnet".into()),

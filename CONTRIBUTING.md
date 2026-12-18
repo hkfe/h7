@@ -310,6 +310,12 @@ end)
   `h7.sessions()` no longer lists it;
   `dormant` when an idle one with a chat stops its `claude` but stays
   listed, and `woke` when it reads its chat again; `*` for all).
+  Every event has `at_ms`, the Unix ms the server passed it on. A
+  `turn_ended` also has `is_error` (the turn failed), `cost_delta_usd`
+  (this turn's cost; `cost_usd` is the chat's total), `model`,
+  `chat_id`, `turn` (1, 2, ... in this thread since the server started)
+  and `id`, unique to the turn, to count it once. `session:history()`
+  rows have `at_ms` when their line said; `h7.now_ms()` is the clock.
 - `h7.approvals.on_request(fn(req, ctx))` reviews each tool approval
   before it is shown (one hook per plugin; no permission needed). `req`
   is read only: `tool`, `input`, `cwd`, `mode`, `agent_id`, `eligible`
