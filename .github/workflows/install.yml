@@ -1,0 +1,62 @@
+name: Install scripts
+
+# packaging/install/install.sh and install.ps1 (served at h7.dev/install.sh
+# and /install.ps1) against a fake release on 127.0.0.1: a generated
+# archive for every target around this checkout's tools/h7up, and its
+# SHA256SUMS. install.sh on Linux and macOS, install.ps1 on Windows, each
+# also piped as the site tells people to run it. No network.
+
+on:
+  pull_request:
+    paths:
+      - "packaging/install/**"
+      - "tools/h7up/**"
+      - ".github/workflows/install.yml"
+  push:
+    branches: [staging, master]
+    paths:
+      - "packaging/install/**"
+      - "tools/h7up/**"
+      - ".github/workflows/install.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck (POSIX sh)
+        run: shellcheck --shell=sh packaging/install/install.sh
+      - name: Runs under dash
+        run: dash -n packaging/install/install.sh
+
+  scripts:
+    name: scripts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.ps1 parses in Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\packaging\install\install.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors | ForEach-Object { Write-Host $_ }; exit 1 }
+          Write-Host "PowerShell $($PSVersionTable.PSVersion): install.ps1 parses"
+      - name: Install against a fake release
+        run: python packaging/install/tests/test_install.py -v

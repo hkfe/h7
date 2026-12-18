@@ -359,5 +359,68 @@ class ReleasePiecesTest(unittest.TestCase):
             self.assertFalse((root / "evil.txt").exists())
 
 
+class InstallArchiveTest(ReleaseCase):
+    """``h7up install-archive``, which install.sh and install.ps1 run."""
+
+    def write_archive(self, version: str, corrupt: bool = False) -> tuple[Path, Path]:
+        name, data = archive_bytes(version, TARGET)
+        folder = self.root / "download"
+        folder.mkdir(exist_ok=True)
+        (folder / "SHA256SUMS").write_text(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+        (folder / name).write_bytes(data + (b"tampered" if corrupt else b""))
+        return folder / name, folder / "SHA256SUMS"
+
+    def install(self, *argv: str) -> int:
+        self.out.clear()
+        return cli.run(["install-archive", *argv], self.system, self.out.append, lambda q: False)
+
+    def test_installs_a_release_as_h7_update_would(self):
+        archive, sums = self.write_archive("0.3.0")
+        self.assertEqual(self.install(str(archive), "--sums", str(sums), "--no-path"), 0, self.text())
+        self.assertEqual(self.versions(), ["0.3.0"])
+        self.assertEqual(self.in_use(), "0.3.0")
+        state = self.state()
+        self.assertEqual((state["mode"], state["channel"], state["version"]), ("release", "stable", "0.3.0"))
+        self.assertEqual((state["current"], state["previous"], state["clone"]), ("0.3.0", [], None))
+        self.assertTrue((self.home / "bin" / ("h7.cmd" if WINDOWS else "h7")).exists())
+        self.assertIn("h7-server seed 0.3.0", self.log_lines())
+        self.assertIn("left your PATH alone", self.text())
+        # Then h7 update takes it from there.
+        self.github.publish("0.3.1")
+        self.assertEqual(self.run_update("--check"), 0, self.text())
+        self.assertIn("0.3.0 \u2192 0.3.1", self.text())
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertEqual((self.state()["current"], self.state()["previous"]), ("0.3.1", ["0.3.0"]))
+
+    def test_a_bad_checksum_installs_nothing(self):
+        archive, sums = self.write_archive("0.3.0", corrupt=True)
+        self.assertEqual(self.install(str(archive), "--sums", str(sums)), 1)
+        self.assertIn("Nothing was installed", self.text())
+        self.assertFalse(self.home.exists())
+
+    def test_refuses_a_source_install(self):
+        self.home.mkdir()
+        (self.home / "install.json").write_text(json.dumps({"mode": "source", "clone": "/src/h7"}))
+        archive, _ = self.write_archive("0.3.0")
+        self.assertEqual(self.install(str(archive)), 1)
+        self.assertIn("built from source", self.text())
+        self.assertEqual(self.versions(), [])
+
+    def test_a_name_that_is_no_release_archive(self):
+        bad = self.root / "h7.zip"
+        bad.write_bytes(b"")
+        self.assertEqual(self.install(str(bad)), 1)
+        self.assertIn("not named like a release archive", self.text())
+
+    def test_archive_parts(self):
+        self.assertEqual(
+            release.archive_parts("h7-0.3.0-rc.1-x86_64-pc-windows-msvc.zip"), ("0.3.0-rc.1", "x86_64-pc-windows-msvc")
+        )
+        self.assertEqual(
+            release.archive_parts("h7-0.3.0-aarch64-apple-darwin.tar.gz"), ("0.3.0", "aarch64-apple-darwin")
+        )
+        self.assertIsNone(release.archive_parts("h7-0.3.0-riscv64-linux.tar.gz"))
+
+
 if __name__ == "__main__":
     unittest.main()

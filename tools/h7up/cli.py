@@ -10,7 +10,18 @@ from typing import Callable, Optional
 
 from . import core
 from .core import Failure, Home, Say, State, System
-from .release import CHANNELS, Release, Releases, newer, no_build_message, target_for
+from .release import (
+    CHANNELS,
+    Release,
+    Releases,
+    archive_parts,
+    newer,
+    no_build_message,
+    parse_sums,
+    sha256_of,
+    target_for,
+    unpack_build,
+)
 from .source import Source, short
 
 INSTALL_USAGE = """\
@@ -41,6 +52,24 @@ Then both stop the server and switch <home>/bin to the new version.
   --pre          Releases: take pre-releases (-rc) too
   --path         Releases: put <home>/bin on your PATH, as install.py does
   --timeout SEC  How long to wait for the server to stop (30)
+"""
+
+INSTALL_ARCHIVE_USAGE = """\
+h7up install-archive ARCHIVE [--sums FILE] [--home PATH] [--channel stable|pre]
+                     [--path | --no-path] [--timeout SEC]
+
+Installs a release archive (h7-<version>-<target>.zip or .tar.gz) into
+<home>/versions/<version> and switches <home>/bin to it, as h7 update does,
+recording a release install in install.json so h7 update keeps it up to
+date. install.sh and install.ps1 (https://h7.dev) run it from the archive
+they downloaded.
+
+  --sums FILE    The release's SHA256SUMS: refuse the archive unless it matches
+  --home PATH    Install here instead of H7_HOME or ~/.h7
+  --channel      Which releases h7 update takes later (stable)
+  --path         Put <home>/bin on your PATH without asking
+  --no-path      Leave your PATH alone
+  --timeout SEC  How long to wait for a running server to stop (30)
 """
 
 Ask = Callable[[str], bool]
@@ -254,6 +283,71 @@ def update(argv: list[str], system: System, say: Say) -> int:
     return 0
 
 
+def install_archive(argv: list[str], system: System, say: Say, ask: Ask) -> int:
+    p = _parser("h7up install-archive", INSTALL_ARCHIVE_USAGE)
+    p.add_argument("archive", nargs="?")
+    p.add_argument("--sums")
+    p.add_argument("--home")
+    p.add_argument("--channel", default="stable")
+    p.add_argument("--path", action="store_true")
+    p.add_argument("--no-path", action="store_true")
+    args = p.parse_args(argv)
+    if args.help:
+        say(INSTALL_ARCHIVE_USAGE.rstrip())
+        return 0
+    if not args.archive:
+        say("h7up install-archive: the archive is missing")
+        return 2
+    if args.channel not in CHANNELS:
+        say(f"h7up install-archive: unknown channel {args.channel!r} (known: {', '.join(CHANNELS)})")
+        return 2
+    archive = Path(args.archive).resolve()
+    parts = archive_parts(archive.name)
+    if parts is None:
+        raise Failure(f"{archive.name} is not named like a release archive (h7-<version>-<target>.zip or .tar.gz)")
+    if not archive.is_file():
+        raise Failure(f"{archive} does not exist")
+    version, target = parts
+    if args.sums:
+        expected = parse_sums(Path(args.sums).read_text(encoding="utf-8", errors="replace")).get(archive.name)
+        if not expected:
+            raise Failure(f"{args.sums} does not list {archive.name}")
+        got = sha256_of(archive)
+        if got != expected:
+            raise Failure(
+                f"{archive.name} is not the file SHA256SUMS lists: its SHA-256 is {got}, "
+                f"SHA256SUMS says {expected}. Nothing was installed."
+            )
+    home = Home(Path(args.home).resolve() if args.home else core.h7_home(system.env))
+    if args.home:
+        system.env["H7_HOME"] = str(home.path)
+    state = home.load()
+    if state is not None and state.mode != "release":
+        raise Failure(
+            f"{home.state_file} says H7 there is built from source ({state.clone or 'a clone'}); "
+            "h7 update keeps that one up to date. Install the release into another folder, "
+            "or delete that install first."
+        )
+    state = state or State(mode="release")
+    state.mode, state.channel, state.clone, state.branch = "release", args.channel, None, None
+    build = core.Build(version, "")
+    if home.complete(build.name) and home.build_of(build.name) is not None:
+        say(f"{build.name} is installed already")
+        name = build.name
+    else:
+        staged = home.staging()
+        try:
+            folder = unpack_build(archive, staged / "unpacked")
+            name = home.adopt(folder, build)
+        finally:
+            shutil.rmtree(staged, ignore_errors=True)
+    core.switch(home, state, name, system, say, args.timeout)
+    core.seed(home, name, system, say)
+    say(f"installed h7 {version} ({target}) in {home.folder(name)}")
+    put_on_path(home, system, say, ask, args.path, args.no_path)
+    return 0
+
+
 def running_version(folder: Path, system: System) -> str:
     """What ``h7 --version`` in ``folder`` says it is."""
     try:
@@ -391,6 +485,8 @@ def run(
             return install(rest, system, say, ask or ask_terminal)
         if command == "update":
             return update(rest, system, say)
+        if command == "install-archive":
+            return install_archive(rest, system, say, ask or ask_terminal)
     except SystemExit as e:  # argparse on a bad option
         return int(e.code or 2)
     except Failure as e:
@@ -402,6 +498,8 @@ def run(
     say(INSTALL_USAGE.rstrip())
     say("")
     say(UPDATE_USAGE.rstrip())
+    say("")
+    say(INSTALL_ARCHIVE_USAGE.rstrip())
     return 0 if command in ("help", "-h", "--help") else 2
 
 
