@@ -147,9 +147,6 @@ impl Scenario {
     }
 
     fn check(&self) -> Result<(), String> {
-        if self.clients.is_empty() {
-            return Err("a scenario needs a client".into());
-        }
         if let Some(config) = &self.config {
             for key in ["claude", "discord"] {
                 if config.contains_key(key) {
@@ -158,6 +155,31 @@ impl Scenario {
                     ));
                 }
             }
+            // Nor anything else that names claude: a plugin grant
+            // `run:claude` would run the real one from PATH.
+            if mentions_claude(&toml::Value::Table(config.clone())) {
+                return Err("config may not mention claude: QA runs fake-claude only".into());
+            }
+        }
+        for name in self.scripts.keys() {
+            if !plain_name(name) {
+                return Err(format!(
+                    "scripts: {name:?} is not a plain file name (a-z 0-9 . _ -)"
+                ));
+            }
+        }
+        for (id, fixture) in &self.chats {
+            if !plain_name(id) {
+                return Err(format!("chats: {id:?} is not a plain id (a-z 0-9 . _ -)"));
+            }
+            if !relative(fixture) {
+                return Err(format!("chats.{id}: {fixture:?} is not a relative path"));
+            }
+        }
+        if let Some(fixture) = &self.fake_claude
+            && !relative(fixture)
+        {
+            return Err(format!("fake_claude: {fixture:?} is not a relative path"));
         }
         for name in self.client.keys() {
             if !self.clients.contains(name) {
@@ -193,6 +215,12 @@ impl Scenario {
             if !step.save.is_empty() && step.expect.is_none() && step.send.is_none() {
                 return Err(format!("step {n}: save needs a send or an expect"));
             }
+            if !step.expect_absent.is_empty() && step.expect.is_none() && step.send.is_none() {
+                return Err(format!("step {n}: expect_absent needs a send or an expect"));
+            }
+        }
+        if self.clients.is_empty() {
+            return Err("a scenario needs a client".into());
         }
         Ok(())
     }
@@ -231,6 +259,33 @@ fn walk(dir: &Path, found: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A single file name: ASCII letters, digits, `.`, `_` and `-`, not
+/// starting with `.`.
+pub fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && name.len() <= 128
+        && (name.chars()).all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// A relative path that stays below where it starts.
+pub fn relative(path: &str) -> bool {
+    let path = Path::new(path);
+    !path.as_os_str().is_empty()
+        && (path.components()).all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
+/// Whether a TOML value says `claude` anywhere, in a key or a string.
+fn mentions_claude(value: &toml::Value) -> bool {
+    let says = |text: &str| text.to_ascii_lowercase().contains("claude");
+    match value {
+        toml::Value::String(s) => says(s),
+        toml::Value::Array(items) => items.iter().any(mentions_claude),
+        toml::Value::Table(table) => table.iter().any(|(k, v)| says(k) || mentions_claude(v)),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -266,6 +321,31 @@ expect = { type = "ok" }
             let error = Scenario::parse(&text).unwrap_err();
             assert!(error.contains("may not set"), "{error}");
         }
+    }
+
+    #[test]
+    fn nothing_may_reach_outside_the_sandbox() {
+        let refused = [
+            (
+                "[config.plugins.allowed]\nrunner = [\"run:claude\"]\n",
+                "mention claude",
+            ),
+            ("[scripts]\n\"../config.toml\" = \"\"\n", "plain file name"),
+            ("[scripts]\n\"/etc/x.luau\" = \"\"\n", "plain file name"),
+            ("[chats]\n\"../x\" = \"stored-chat.jsonl\"\n", "plain id"),
+            ("[chats]\nc1 = \"../../secret.jsonl\"\n", "relative path"),
+            (
+                "fake_claude = \"/home/me/.claude/x.jsonl\"\n",
+                "relative path",
+            ),
+        ];
+        for (part, why) in refused {
+            let text = format!("name = \"x\"\nclients = [\"a\"]\n{part}");
+            let error = Scenario::parse(&text).unwrap_err();
+            assert!(error.contains(why), "{part}: {error}");
+        }
+        let fine = "name = \"x\"\nclients = [\"a\"]\n[scripts]\n\"hi.luau\" = \"\"\n";
+        Scenario::parse(fine).unwrap();
     }
 
     #[test]

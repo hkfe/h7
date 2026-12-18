@@ -26,11 +26,13 @@ expect_absent = ["proof"]
 [[step]]
 client = "a"
 expect = { type = "sessions_changed", full = true, sessions = [] }
+expect_absent = ["sessions.0"]
 
 [[step]]
 client = "a"
 send = { type = "sessions.list" }
 expect = { type = "ok", result = { sessions = [] } }
+expect_absent = ["result.sessions.0"]
 
 # A protocol the server does not speak is refused, in words `h7 stop`
 # reads, and the connection closes.
