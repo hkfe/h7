@@ -6,7 +6,7 @@ by `python scripts/registry.py build`.
 
 - **Defaults.** Plugins whose `plugin.toml` says `default = true` ship
   inside H7: `h7-server` embeds them at build time
-  (`crates/h7-server/build.rs`) and seeds them into `<H7 home>/scripts`
+  (`server/h7-server/build.rs`) and seeds them into `<H7 home>/scripts`
   on first start. Edit them here to change the defaults for everyone. A
   default may require only other defaults.
 - **Everything else** is installed on demand, with `/plugin install <name>`

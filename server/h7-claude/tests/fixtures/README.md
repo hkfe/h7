@@ -1,0 +1,37 @@
+# Claude CLI fixtures
+
+Recorded stdout of the real `claude` CLI in stream-json mode, sanitized:
+absolute paths are `REDACTED_PATH`, thinking signatures `REDACTED`, account
+data and hook lines removed, and the `init` line's inventories (tools, MCP
+servers, slash commands, skills, plugins) cut to generic entries. No user
+names, home paths, emails, tokens or account ids.
+
+`fake-claude` (devtools/fake-claude) replays these files in tests.
+
+| File | Recorded with | What it shows |
+|---|---|---|
+| `text.jsonl`, `tool.jsonl` | 2.1.337, iteration 01 | a plain reply; a `Read` call and its result |
+| `approval_allow.jsonl`, `approval_deny.jsonl` | 2.1.346, iteration 01 | a `can_use_tool` request answered allow / deny |
+| `ask_user_question.jsonl` | iteration 01, shortened | an `AskUserQuestion` request |
+| `control_responses.jsonl` | 2.1.346, iteration 01 | answers to `set_permission_mode` and `set_model` |
+| `partial_thinking_tool.jsonl` | 2.1.346, iteration 01 | `--include-partial-messages`: thinking, tool input and text deltas |
+| `resume.jsonl` | 2.1.346, iteration 01 | a turn after `--resume` |
+| `slash_command.jsonl` | 2.1.346, iteration 02 spike | `/h7probe alpha`: a project command expanded by the CLI |
+| `compact.jsonl` | 2.1.346, iteration 02 spike | `/compact`, then a turn that still knows the earlier answer |
+
+The iteration 02 spike ran
+`claude -p --input-format stream-json --output-format stream-json --verbose
+--include-partial-messages --permission-prompt-tool stdio --model haiku`
+in a scratch folder holding only `.claude/commands/h7probe.md`
+(`Reply with exactly this text and nothing else: PROBE-OK $ARGUMENTS`),
+in the default permission mode, with prompts that use no tools. The
+compact summary text was replaced with a one-line stand-in.
+
+Hand-built in the recorded line format (no recording), for H7's own tests:
+
+| File | What it shows |
+|---|---|
+| `approval_always.jsonl` | two `can_use_tool` requests for `cargo test a` and `cargo test b` |
+| `approval_parallel.jsonl` | one message with two `Bash` calls, `cargo test a` and `cargo test b`, whose `can_use_tool` requests both come before any answer |
+| `subagents.jsonl` | a `TodoWrite`, then a `Task` subagent: its own `TodoWrite`, a `Bash` call behind a `can_use_tool` request, its text, and the Task's result (subagent lines carry `parent_tool_use_id`). Like a recorded `--include-partial-messages` stream, each subagent message has a `message_start` and its assistant line carries only that early usage snapshot (`output_tokens` 1); the final count is in its `message_delta` |
+| `subagents_background.jsonl` | a `Task` with `run_in_background`: its call answered at once with the launch notice, the turn ending, then the agent's `Bash` call behind a `can_use_tool` request and the `task_notification` that ends it |
