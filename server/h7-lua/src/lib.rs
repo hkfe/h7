@@ -69,7 +69,8 @@ use std::time::{Duration, Instant, SystemTime};
 use budget::{Gate, Stamps, Trip, Verdict};
 use h7_core::{Completion, Core, Session};
 pub use h7_protocol::{KeyBinding, Level, SessionInfo, UiPiece};
-use mlua::{Function, IntoLuaMulti, Lua, LuaSerdeExt, MultiValue, Table, ThreadStatus, Value};
+use mlua::thread::ThreadStatus;
+use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Table, Value};
 use serde::Serialize;
 
 /// Where a plugin comes from.
