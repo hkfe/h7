@@ -51,11 +51,13 @@ mod consent;
 mod env;
 pub mod error;
 pub mod json;
+pub mod scrub;
 mod ui;
 
 pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
+pub use scrub::{ScrubError, Scrubber};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
