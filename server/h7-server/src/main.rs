@@ -270,6 +270,11 @@ fn scrub_command(args: &[String]) -> ExitCode {
         },
         Err(e) => {
             eprintln!("h7-server scrub: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 const CONFIG_USAGE: &str = "usage: h7-server config get <key> | set <key> <value> | unset <key>";
 
 /// `h7-server config`: reads and writes `config.toml` by dotted key, keeping
