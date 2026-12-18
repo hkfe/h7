@@ -432,6 +432,10 @@ fn an_interrupt_before_the_session_drops_the_waiting_message() {
     let (mut driver, events, mut agent) = start(&launch());
     driver.send("never mind", &[]).unwrap();
     driver.interrupt().unwrap();
+    agent.handshake(false);
+    session_new(&mut agent);
+    until(&events, |e| matches!(e, Event::Started { .. }));
+    // Its turn ends once the session runs, and nothing is sent.
     assert!(matches!(
         until(&events, |e| matches!(e, Event::TurnEnded { .. })),
         Event::TurnEnded {
@@ -439,9 +443,6 @@ fn an_interrupt_before_the_session_drops_the_waiting_message() {
             ..
         }
     ));
-    agent.handshake(false);
-    session_new(&mut agent);
-    until(&events, |e| matches!(e, Event::Started { .. }));
     assert!(
         agent
             .from_driver
