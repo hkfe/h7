@@ -51,7 +51,7 @@ pub fn access(grants: &Grants, presence: &Arc<Presence>) -> PresenceAccess {
     PresenceAccess {
         allowed: Arc::new(move |id: &PluginId| a.allowed(id, "presence")),
         allow: Arc::new(move |id: &PluginId| b.allow(id, "presence", "show a Discord activity")),
-        set: Arc::new(|_| {}),
+        set: Arc::new(|_: Option<h7_lua::Activity>| {}),
         status: Arc::new(move || ("off".to_string(), p.describe())),
     }
 }
