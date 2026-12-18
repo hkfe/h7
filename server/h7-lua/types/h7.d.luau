@@ -1773,6 +1773,7 @@ declare h7: {
     --- A future resolved once what was set is on disk.
     --- @since 1.0
     flush: () -> Future<boolean>,
+  },
   --- Read every Claude chat on this computer with the history permission
   --- (asked once; never for folder plugins), a batch at a time.
   --- @since 1.0
