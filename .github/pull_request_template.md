@@ -8,7 +8,7 @@
 
 ## UI preview
 
-<!-- For PRs that change the TUI (tui/): the screen before and after, as text or images. -->
+<!-- For PRs that change a client (clients/): the screen before and after, as text or images. -->
 
 ## Tests
 

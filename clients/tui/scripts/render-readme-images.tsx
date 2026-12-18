@@ -31,7 +31,7 @@ if (!SERVER) {
   process.exit(2)
 }
 const exe = process.platform === "win32" ? ".exe" : ""
-const OUT = join(import.meta.dir, "..", "..", "docs", "images")
+const OUT = join(import.meta.dir, "..", "..", "..", "docs", "images")
 const COLUMNS = 128
 const ROWS = 38
 

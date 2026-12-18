@@ -18,7 +18,7 @@ import { plain as plainText } from "../src/view/text"
 import { hasReply, hasText, press, type, waitFor } from "./helpers"
 
 const SERVER = process.env.H7_SERVER
-const FIXTURES = join(import.meta.dir, "..", "..", "crates", "h7-claude", "tests", "fixtures")
+const FIXTURES = join(import.meta.dir, "..", "..", "..", "server", "h7-claude", "tests", "fixtures")
 const exe = process.platform === "win32" ? ".exe" : ""
 
 /** Waits longer than the unit tests do: a real process answers. */

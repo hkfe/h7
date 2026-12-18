@@ -20,15 +20,15 @@ class ReleaseTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
-        (self.dir / "tui").mkdir()
-        for name in ["Cargo.toml", "CHANGELOG.md", "tui/package.json", "tui/package-lock.json"]:
+        (self.dir / "clients" / "tui").mkdir(parents=True)
+        for name in ["Cargo.toml", "CHANGELOG.md", "clients/tui/package.json", "clients/tui/package-lock.json"]:
             shutil.copy(ROOT / name, self.dir / name)
         for attr, name in [
             ("ROOT", ""),
             ("CARGO_TOML", "Cargo.toml"),
             ("CHANGELOG", "CHANGELOG.md"),
-            ("TUI_PACKAGE", "tui/package.json"),
-            ("TUI_LOCK", "tui/package-lock.json"),
+            ("TUI_PACKAGE", "clients/tui/package.json"),
+            ("TUI_LOCK", "clients/tui/package-lock.json"),
         ]:
             old = getattr(release, attr)
             setattr(release, attr, self.dir / name if name else self.dir)
@@ -37,13 +37,13 @@ class ReleaseTest(unittest.TestCase):
     def test_set_version_moves_cargo_and_the_tui_together(self):
         release.set_version("9.8.7-rc.1")
         self.assertEqual(release.current_version(), "9.8.7-rc.1")
-        package = json.loads((self.dir / "tui/package.json").read_text(encoding="utf-8"))
-        lock = json.loads((self.dir / "tui/package-lock.json").read_text(encoding="utf-8"))
+        package = json.loads((self.dir / "clients/tui/package.json").read_text(encoding="utf-8"))
+        lock = json.loads((self.dir / "clients/tui/package-lock.json").read_text(encoding="utf-8"))
         self.assertEqual(package["version"], "9.8.7-rc.1")
         self.assertEqual(lock["version"], "9.8.7-rc.1")
         self.assertEqual(lock["packages"][""]["version"], "9.8.7-rc.1")
         # Only the root's versions change, never a dependency's.
-        before = json.loads((ROOT / "tui/package-lock.json").read_text(encoding="utf-8"))
+        before = json.loads((ROOT / "clients/tui/package-lock.json").read_text(encoding="utf-8"))
         for name, entry in before["packages"].items():
             if name:
                 self.assertEqual(lock["packages"][name].get("version"), entry.get("version"), name)

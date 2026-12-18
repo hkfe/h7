@@ -54,5 +54,5 @@ test("the compiled h7 never looks for the tools in the folder it was built from"
   expect(repoTool("h7pkg", "/$bunfs/root")).toBeUndefined()
   expect(repoTool("h7up", "B:\\~BUN\\root")).toBeUndefined()
   expect(repoTool("h7up", "B:/~BUN/root")).toBeUndefined()
-  expect(repoTool("h7pkg", join("/work", "h7", "tui", "src"))).toBe(join("/work", "h7", "tools", "h7pkg"))
+  expect(repoTool("h7pkg", join("/work", "h7", "clients", "tui", "src"))).toBe(join("/work", "h7", "tools", "h7pkg"))
 })

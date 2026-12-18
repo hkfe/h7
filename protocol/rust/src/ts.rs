@@ -1,4 +1,4 @@
-//! Generates the TUI's `tui/src/protocol.ts` from the types here.
+//! Generates the TUI's `clients/tui/src/protocol.ts` from the types here.
 //!
 //! The test fails when the checked-in file is stale. To write it:
 //! `H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`.
@@ -146,7 +146,7 @@ fn split_top(text: &str, separator: char) -> Vec<String> {
 
 #[test]
 fn protocol_ts_is_current() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tui/src/protocol.ts");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients/tui/src/protocol.ts");
     let wanted = generate();
     if std::env::var_os("H7_WRITE_PROTOCOL_TS").is_some() {
         fs::write(&path, &wanted).unwrap();
@@ -156,7 +156,7 @@ fn protocol_ts_is_current() {
         .replace("\r\n", "\n");
     assert!(
         found == wanted,
-        "tui/src/protocol.ts is stale; regenerate it with \
+        "clients/tui/src/protocol.ts is stale; regenerate it with \
          `H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`"
     );
 }

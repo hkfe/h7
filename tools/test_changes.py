@@ -26,16 +26,16 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs([]), set())
 
     def test_a_crate_runs_rust_and_e2e(self):
-        self.assertEqual(runs(["crates/h7-core/src/lib.rs"]), {"rust", "e2e"})
+        self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e"})
 
     def test_the_protocol_runs_the_tui_too(self):
-        self.assertEqual(runs(["crates/h7-protocol/src/message.rs"]), {"rust", "e2e", "tui"})
+        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "tui"})
 
     def test_tui_source(self):
-        self.assertEqual(runs(["tui/src/view/app.tsx"]), {"tui", "e2e"})
+        self.assertEqual(runs(["clients/tui/src/view/app.tsx"]), {"tui", "e2e"})
 
     def test_generated_protocol_is_checked_from_rust(self):
-        self.assertEqual(runs(["tui/src/protocol.ts"]), {"tui", "e2e", "rust"})
+        self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "rust"})
 
     def test_plugin_registry(self):
         self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "index", "luau"})
@@ -58,16 +58,16 @@ class PlanTest(unittest.TestCase):
     def test_build_inputs(self):
         for path in [
             "Cargo.lock",
-            "crates/h7-server/build.rs",
+            "server/h7-server/build.rs",
             "scripts/build",
             "scripts/build.cmd",
-            "tui/package.json",
-            "tui/scripts/build.ts",
+            "clients/tui/package.json",
+            "clients/tui/scripts/build.ts",
             ".github/workflows/release.yml",
             ".github/scripts/release.py",
         ]:
             self.assertIn("build", runs([path]), path)
-        for path in ["crates/h7-server/src/main.rs", "tui/src/main.tsx", "README.md"]:
+        for path in ["server/h7-server/src/main.rs", "clients/tui/src/main.tsx", "README.md"]:
             self.assertNotIn("build", runs([path]), path)
 
     def test_build_and_preview_labels(self):
@@ -75,6 +75,37 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["README.md"], labels=["preview"]), {"build", "upload"})
         # A build input alone builds, but uploads only with `preview`.
         self.assertEqual(runs(["Cargo.lock"]) & {"build", "upload"}, {"build"})
+
+    def test_fake_claude_runs_rust_and_e2e(self):
+        self.assertEqual(runs(["devtools/fake-claude/src/main.rs"]), {"rust", "e2e"})
+
+    def test_legacy_paths_still_plan(self):
+        # Branches from before the move to layout C (check-deps fails them).
+        self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e"})
+        self.assertEqual(runs(["tui/src/main.tsx"]), {"tui", "e2e"})
+
+    def test_every_tracked_path_is_planned(self):
+        """Every tracked file either plans a job or is listed in NO_JOB: a
+        path no group matches would silently run nothing."""
+        import subprocess
+
+        out = subprocess.run(
+            ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
+        ).stdout.decode("utf-8")
+        unplanned = []
+        for path in filter(None, out.split("\0")):
+            if runs([path]) or changes.matches(path, changes.NO_JOB):
+                continue
+            unplanned.append(path)
+        self.assertEqual(unplanned, [], "add these to a group in changes.py, or to NO_JOB")
+
+    def test_every_member_is_a_rust_input(self):
+        import tomllib
+
+        data = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+        for member in data["workspace"]["members"]:
+            path = f"{member}/src/lib.rs"
+            self.assertTrue(changes.matches(path, changes.RUST_INPUTS), path)
 
     def test_full_events_run_everything(self):
         every = set(changes.KEYS) - {"coverage"}
@@ -99,7 +130,7 @@ class PlanTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d:
             files = Path(d) / "files"
-            files.write_text("tui/src/main.tsx\n", encoding="utf-8")
+            files.write_text("clients/tui/src/main.tsx\n", encoding="utf-8")
             out = io.StringIO()
             old = os.environ.pop("GITHUB_STEP_SUMMARY", None)
             try:
