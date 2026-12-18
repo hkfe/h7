@@ -10,6 +10,7 @@ const HARNESSES: &[&str] = &[
     "clients/tui/test/server.e2e.test.ts",
     "clients/tui/test/threads.e2e.test.ts",
     "devtools/h7-qa/src/spawn.rs",
+    "clients/tui/scripts/render-readme-images.tsx",
 ];
 
 #[test]
