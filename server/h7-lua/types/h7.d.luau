@@ -1466,6 +1466,18 @@ export type ApprovalVerdict = {
   offer: (boolean | {scopes: {string}})?,
 }
 
+--- Work under way: h7.spawn, and h7.complete, h7.run and h7.agents.start
+--- called without a callback, return one. Inside a task (any entry point,
+--- or a spawned function), :await() waits for it and returns
+--- (value, nil) or (nil, error). It is userdata, not a table.
+--- @since 1.0
+export type Future<T> = {
+  await: (self: Future<T>) -> (T?, H7Error?),
+  done: (self: Future<T>) -> boolean,
+  cancel: (self: Future<T>) -> (),
+  on_done: (self: Future<T>, callback: (value: T?, err: H7Error?) -> ()) -> (),
+}
+
 --- What h7.on returns: off() stops that handler; calling it again does nothing.
 --- @since 1.0
 export type Subscription = {
@@ -1585,7 +1597,7 @@ declare h7: {
   about: () -> About,
   --- Ask a model outside the chat. Requires the model permission.
   --- @since 1.0
-  complete: (spec: Completion, callback: (answer: Answer, ctx: Context) -> ()) -> (),
+  complete: ((spec: Completion, callback: (answer: Answer, ctx: Context) -> ()) -> ()) & ((spec: Completion) -> Future<Answer>),
   --- Manage Discord Rich Presence with the presence permission.
   --- @since 1.0
   presence: {
@@ -1604,11 +1616,11 @@ declare h7: {
   agents: {
     --- Start a session and receive its id or an error. Listen for background_ended for results.
     --- @since 1.0
-    start: (spec: AgentStart, callback: (result: AgentResult, ctx: Context) -> ()) -> (),
+    start: ((spec: AgentStart, callback: (result: AgentResult, ctx: Context) -> ()) -> ()) & ((spec: AgentStart) -> Future<AgentResult>),
   },
   --- Run a declared program with the run permission.
   --- @since 1.0
-  run: (spec: Run, callback: (result: RunResult, ctx: Context) -> ()) -> (),
+  run: ((spec: Run, callback: (result: RunResult, ctx: Context) -> ()) -> ()) & ((spec: Run) -> Future<RunResult>),
   --- Load a plugin or module by name and return its value.
   --- @since 1.0
   require: (name: string) -> any,
@@ -1633,6 +1645,11 @@ declare h7: {
   --- Pin or unpin a chat by Claude chat id.
   --- @since 1.0
   pin_chat: (id: string, pinned: boolean) -> (),
+  --- Run a function as a task of its own, once the entry point under way
+  --- returns. Its future gets what the function returns, or its error.
+  --- At most 32 tasks per plugin.
+  --- @since 1.0
+  spawn: <T>(fn: () -> T) -> Future<T>,
   --- Approval hooks: one per plugin, which may only narrow what H7 does.
   approvals: {
     --- Set this plugin's hook (a second call replaces it). It answers at
