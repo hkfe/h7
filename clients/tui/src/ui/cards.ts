@@ -10,14 +10,18 @@
 // │ Do you want to proceed?                                           │
 // │ ❯ 1. Yes                                                          │
 // │   2. Yes, and don't ask again for rm -rf build this session       │
-// │   3. No, and tell it what to do differently (esc)                 │
-// ╰──────────────────────────────────────────────── 1-3 or ↑↓ enter ──╯
+// │   3. Yes, and don't ask again for rm -rf build in this folder     │
+// │   4. No, and tell it what to do differently (esc)                 │
+// ╰──────────────────────────────────────────────── 1-4 or ↑↓ enter ──╯
+//
+// "Don't ask again" is offered where the server says it may keep the rule:
+// this session first, then this folder and everywhere.
 //
 // A question reads the same way: the questions as steps along the top,
 // the options with what they mean under them, an `Other` to type into,
 // and with several questions a last step to review the answers.
 
-import type { Agent } from "../protocol"
+import type { Agent, ApproveScope } from "../protocol"
 import type { Card } from "../state/app"
 import type { Questions } from "../state/questions"
 import { type Line, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "../view/text"
@@ -40,11 +44,23 @@ const str = (input: unknown, key: string) => {
   return typeof value === "string" ? value : ""
 }
 
+/** How an approval is answered: "always" keeps its rule where `scope` says. */
+export type ApprovalAnswer = "yes" | "always" | "no"
+
+const WHERE: Record<ApproveScope, string> = { session: "this session", folder: "in this folder", global: "everywhere" }
+
 /** The options an approval offers, in order: their keys are their numbers. */
-export function approvalOptions(card: Approval): { label: string; answer: "yes" | "always" | "no" }[] {
+export function approvalOptions(card: Approval): { label: string; answer: ApprovalAnswer; scope?: ApproveScope }[] {
+  const always = card.always
+  // A server that names no scopes keeps the rule for the session only.
+  const scopes: ApproveScope[] = (card.scopes ?? ["session"]).filter((s) => s in WHERE)
   return [
     { label: "Yes", answer: "yes" },
-    ...(card.always ? [{ label: `Yes, and don't ask again for ${card.always} this session`, answer: "always" as const }] : []),
+    ...(always
+      ? (["session", "folder", "global"] as const)
+          .filter((s) => scopes.includes(s))
+          .map((scope) => ({ label: `Yes, and don't ask again for ${always} ${WHERE[scope]}`, answer: "always" as const, scope }))
+      : []),
     { label: "No, and tell it what to do differently (esc)", answer: "no" },
   ]
 }
@@ -139,7 +155,9 @@ export function approvalBox(
   const { tool, input } = card
   const inner = Math.max(8, columns - 3)
   const path = relative(str(input, "file_path"), cwd)
-  const room = Math.max(3, rows - 9)
+  // The body gets what the borders, the question and the options leave.
+  const options = approvalOptions(card)
+  const room = Math.max(3, rows - 6 - options.length)
   let title = tool
   let question = "Do you want to proceed?"
   let body: Line[] = []
@@ -226,7 +244,6 @@ export function approvalBox(
       body = cap(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)
     } else body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
   }
-  const options = approvalOptions(card)
   const content: Line[] = [
     [],
     ...body,
