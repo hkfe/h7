@@ -17,10 +17,17 @@
 //! h7 bug --crash <id>    that crash instead of the newest
 //! h7 bug --with-log      add the last 300 lines of server.log
 //! h7 bug --out <file>    write there (default <home>/bug-reports/bug-<time>.md)
+//! h7 bug --issue         then, asked first, file that file as a public issue
 //! ```
+//!
+//! `--issue` only ever runs in a terminal, and asks first: it shows the
+//! file and files it with `gh issue create --body-file` only on `y`.
+//! Without `gh` (or when it fails) it prints the new-issue address and
+//! the file to paste. It never opens a browser.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::ffi::OsString;
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -57,6 +64,7 @@ pub struct BugOptions {
     pub crash: Option<String>,
     pub with_log: bool,
     pub out: Option<PathBuf>,
+    pub issue: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,7 +80,11 @@ pub struct Report {
     pub redactions: BTreeMap<&'static str, usize>,
 }
 
-pub const USAGE: &str = "usage: h7 bug [--list] [--crash <id>] [--with-log] [--out <file>]";
+pub const USAGE: &str =
+    "usage: h7 bug [--list] [--crash <id>] [--with-log] [--out <file>] [--issue]";
+
+/// Where issues go.
+const REPO: &str = "hkfe/h7";
 
 pub fn parse(args: &[String]) -> Result<BugOptions, String> {
     let mut opts = BugOptions::default();
@@ -81,6 +93,7 @@ pub fn parse(args: &[String]) -> Result<BugOptions, String> {
         match arg.as_str() {
             "--list" => opts.list = true,
             "--with-log" => opts.with_log = true,
+            "--issue" => opts.issue = true,
             "--crash" => opts.crash = Some(args.next().ok_or(USAGE)?.clone()),
             "--out" => opts.out = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             _ => return Err(USAGE.to_string()),
@@ -452,14 +465,127 @@ pub fn run(home: &Path, args: &[String]) -> ExitCode {
         let scrubber = Scrubber::new().map_err(|e| e.to_string())?;
         scrub(report, &scrubber, home)
     });
+    let title = report.as_ref().map(issue_title).unwrap_or_default();
     match write(report, &out) {
         Ok(said) => {
             print!("{said}");
-            ExitCode::SUCCESS
+            if !opts.issue {
+                return ExitCode::SUCCESS;
+            }
+            let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+            let filed = file_issue(
+                &out,
+                &title,
+                interactive,
+                &mut io::stdin().lock(),
+                &mut io::stdout(),
+                std::env::var_os("PATH"),
+            );
+            match filed {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("h7 bug: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Err(e) => {
             eprintln!("h7 bug: {e}; no report was written");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// `h7 bug: <the crash's message>` (scrubbed, at most 80 characters),
+/// or `h7 bug report` without a crash.
+fn issue_title(report: &Report) -> String {
+    let message = (report.sections.iter())
+        .find(|s| s.title == "Crash")
+        .and_then(|s| s.body.lines().find_map(|l| l.strip_prefix("message ")))
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    match message {
+        Some(m) => format!("h7 bug: {}", m.chars().take(80).collect::<String>()),
+        None => "h7 bug report".into(),
+    }
+}
+
+/// The new-issue page, for filing by hand.
+fn new_issue_url() -> String {
+    format!("https://github.com/{REPO}/issues/new?labels=bug-report")
+}
+
+/// Files the report at `out` as a public issue, if the user says yes in a
+/// terminal (`interactive`). `path` is where `gh` is looked for.
+fn file_issue(
+    out: &Path,
+    title: &str,
+    interactive: bool,
+    input: &mut dyn BufRead,
+    output: &mut dyn Write,
+    path: Option<OsString>,
+) -> Result<(), String> {
+    if !interactive {
+        return Err(format!(
+            "--issue asks before filing, so it needs a terminal; nothing was filed. \
+             The report is {}",
+            out.display()
+        ));
+    }
+    let ask = format!(
+        "File {} as a PUBLIC issue on {REPO}, titled \"{title}\"? Read it first. [y/N] ",
+        out.display()
+    );
+    output
+        .write_all(ask.as_bytes())
+        .map_err(|e| e.to_string())?;
+    output.flush().map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    input.read_line(&mut answer).map_err(|e| e.to_string())?;
+    if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
+        let _ = writeln!(output, "Not filed.");
+        return Ok(());
+    }
+    let by_hand = format!(
+        "File it by hand at {} and paste {}.",
+        new_issue_url(),
+        out.display()
+    );
+    let Some(gh) = h7_core::run::find("gh", path) else {
+        let _ = writeln!(output, "gh was not found. {by_hand}");
+        return Ok(());
+    };
+    let run = h7_core::run::Run {
+        cmd: "gh".into(),
+        args: vec![
+            "issue".into(),
+            "create".into(),
+            "--repo".into(),
+            REPO.into(),
+            "--label".into(),
+            "bug-report".into(),
+            "--title".into(),
+            title.into(),
+            "--body-file".into(),
+            out.display().to_string(),
+        ],
+        cwd: out.parent().unwrap_or(Path::new(".")).to_path_buf(),
+        timeout: Duration::from_secs(60),
+        input: None,
+    };
+    match h7_core::run::run(&gh, &run) {
+        Ok(done) if done.code == Some(0) => {
+            let _ = writeln!(output, "Filed: {}", done.stdout.trim());
+            Ok(())
+        }
+        Ok(done) => {
+            let why = done.stderr.trim();
+            let _ = writeln!(output, "gh could not file it ({why}). {by_hand}");
+            Ok(())
+        }
+        Err(e) => {
+            let _ = writeln!(output, "gh did not run ({e}). {by_hand}");
+            Ok(())
         }
     }
 }
@@ -483,6 +609,138 @@ mod tests {
         assert_eq!(opts.out, Some(PathBuf::from("r.md")));
         assert!(parse(&args(&["--crash"])).is_err());
         assert!(parse(&args(&["--with-chat", "t"])).is_err());
+    }
+
+    #[test]
+    fn issue_is_an_option() {
+        assert!(parse(&args(&["--issue"])).unwrap().issue);
+        assert!(!parse(&[]).unwrap().issue);
+    }
+
+    #[test]
+    fn the_issue_title_is_the_crash_message_cut() {
+        let crash = |body: &str| Report {
+            sections: vec![Section {
+                title: "Crash",
+                body: body.into(),
+            }],
+            ..Report::default()
+        };
+        let long = format!("id x\nmessage {}\nlocation y", "z".repeat(200));
+        let title = issue_title(&crash(&long));
+        assert_eq!(title, format!("h7 bug: {}", "z".repeat(80)));
+        assert_eq!(issue_title(&Report::default()), "h7 bug report");
+        assert_eq!(issue_title(&crash("message ")), "h7 bug report");
+    }
+
+    /// A `gh` that records its arguments next to itself (Unix: a script).
+    #[cfg(unix)]
+    fn fake_gh(dir: &Path, code: i32) -> Option<OsString> {
+        use std::os::unix::fs::PermissionsExt;
+        let gh = dir.join("gh");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho https://github.com/hkfe/h7/issues/1\nexit {code}\n",
+            dir.join("gh-args").display()
+        );
+        std::fs::write(&gh, script).unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Some(dir.as_os_str().to_owned())
+    }
+
+    #[test]
+    fn filing_needs_a_terminal() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("bug.md");
+        let mut said = Vec::new();
+        let mut input: &[u8] = b"y\n";
+        let filed = file_issue(&out, "t", false, &mut input, &mut said, None);
+        assert!(filed.unwrap_err().contains("needs a terminal"));
+        assert!(said.is_empty(), "nothing is asked");
+        assert_eq!(input, b"y\n", "nothing is read");
+    }
+
+    #[test]
+    fn anything_but_yes_files_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("bug.md");
+        #[cfg(unix)]
+        let path = fake_gh(temp.path(), 0);
+        #[cfg(not(unix))]
+        let path = Some(temp.path().as_os_str().to_owned());
+        for answer in ["n\n", "\n", "", "no\n", "yy\n"] {
+            let mut said = Vec::new();
+            let mut input = answer.as_bytes();
+            file_issue(&out, "t", true, &mut input, &mut said, path.clone()).unwrap();
+            let said = String::from_utf8(said).unwrap();
+            assert!(said.contains("PUBLIC issue"), "{said}");
+            assert!(said.ends_with("Not filed.\n"), "{answer:?}: {said}");
+            assert!(!temp.path().join("gh-args").exists(), "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn without_gh_the_way_by_hand_is_said() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("bug.md");
+        let mut said = Vec::new();
+        let mut input: &[u8] = b"y\n";
+        let empty = Some(temp.path().as_os_str().to_owned());
+        file_issue(&out, "t", true, &mut input, &mut said, empty).unwrap();
+        let said = String::from_utf8(said).unwrap();
+        assert!(said.contains("gh was not found"), "{said}");
+        assert!(
+            said.contains("https://github.com/hkfe/h7/issues/new"),
+            "{said}"
+        );
+        assert!(said.contains("bug.md"), "{said}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn yes_files_that_file_with_gh() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("bug.md");
+        std::fs::write(&out, "report").unwrap();
+        let mut said = Vec::new();
+        let mut input: &[u8] = b"y\n";
+        let path = fake_gh(temp.path(), 0);
+        file_issue(&out, "h7 bug: boom", true, &mut input, &mut said, path).unwrap();
+        let args = std::fs::read_to_string(temp.path().join("gh-args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(
+            args,
+            [
+                "issue",
+                "create",
+                "--repo",
+                "hkfe/h7",
+                "--label",
+                "bug-report",
+                "--title",
+                "h7 bug: boom",
+                "--body-file",
+                out.to_str().unwrap(),
+            ]
+        );
+        let said = String::from_utf8(said).unwrap();
+        assert!(
+            said.contains("Filed: https://github.com/hkfe/h7/issues/1"),
+            "{said}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_gh_leaves_the_way_by_hand() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("bug.md");
+        let mut said = Vec::new();
+        let mut input: &[u8] = b"yes\n";
+        let path = fake_gh(temp.path(), 1);
+        file_issue(&out, "t", true, &mut input, &mut said, path).unwrap();
+        let said = String::from_utf8(said).unwrap();
+        assert!(said.contains("gh could not file it"), "{said}");
+        assert!(said.contains("issues/new"), "{said}");
     }
 
     #[test]
