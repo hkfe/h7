@@ -254,6 +254,9 @@ effort = "high"                     # low, medium, high, xhigh or max
 [plugins]
 disabled = ["saver"]                # plugins to leave off
 
+[approvals]
+allow = ["Bash(cargo test)", "WebFetch(docs.rs)", "Edit(src)"]  # never asked
+
 [motion]
 reduced = true                      # no movement
 
@@ -291,6 +294,16 @@ A plugin that asks a model (`autotitle`, `thinking` with
 `summary = "model"`) runs your own `claude` headless: no tools, at most
 $0.05 and 60 seconds a call. A plugin you install asks you once before it
 may, and your answer is kept under `[plugins.allowed]`.
+
+`[approvals] allow` takes only rules "don't ask again" could have made:
+a command and its subcommand (`Bash(cargo test)`), a file tool and a
+folder, a WebFetch host, or a bare tool. A compound command, a wrapper
+such as `bash -c` or `timeout`, an MCP tool, or a protected folder
+(`.git`, `.h7`, `.claude`, `.ssh`) is refused with a notice and allows
+nothing. Only the config.toml in H7's home counts, never a project's
+`.h7`. Rules kept for a folder or for every thread are in `rules.json`
+in H7's home; if it cannot be read, a copy is put aside as
+`rules.json.bad-<time>`, it allows nothing, and H7 leaves it as it is.
 
 ### Keys
 
