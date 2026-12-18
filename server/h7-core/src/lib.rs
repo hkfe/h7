@@ -7,6 +7,7 @@ mod home;
 pub mod rules;
 pub mod run;
 mod session;
+pub mod testkit;
 
 use std::io;
 use std::path::{Path, PathBuf};

@@ -41,7 +41,9 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("seed") => return seed_command(&args[1..]),
         Some("--version" | "-V") => {
-            println!("h7-server {}", env!("CARGO_PKG_VERSION"));
+            // A testkit build says so: a release must never be one.
+            let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
+            println!("h7-server {}{testkit}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Some("--registry-ref") => {

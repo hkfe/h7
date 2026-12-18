@@ -987,7 +987,7 @@ fn stored_agents(cwd: &Path, history: &[(Option<u64>, Event)]) -> Agents {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
+    crate::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)

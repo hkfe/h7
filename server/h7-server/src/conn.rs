@@ -525,7 +525,8 @@ async fn write_all(
         let cost = outgoing.cost();
         match outgoing {
             Outgoing::Line(line) => {
-                let sent = write.write_all(line.as_bytes()).await.is_ok();
+                let sent = h7_core::testkit::fault("conn.write").is_ok()
+                    && write.write_all(line.as_bytes()).await.is_ok();
                 backlog.written(cost);
                 if !sent {
                     return;
@@ -539,7 +540,8 @@ async fn write_all(
                 backlog.queued_reply(lines.iter().map(String::len).sum());
                 backlog.written(cost);
                 for line in lines {
-                    let sent = write.write_all(line.as_bytes()).await.is_ok();
+                    let sent = h7_core::testkit::fault("conn.write").is_ok()
+                        && write.write_all(line.as_bytes()).await.is_ok();
                     backlog.written(line.len());
                     if !sent {
                         return;

@@ -1867,7 +1867,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
 
 /// Unix time in milliseconds.
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
+    h7_core::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
