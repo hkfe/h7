@@ -1,0 +1,11 @@
+schema = 2
+name = "renamed-self"
+version = "0.1.0"
+description = "Fixture"
+
+[h7]
+api = "^1.0"
+[settings.a]
+type = "bool"
+default = true
+renamed_from = "a"
