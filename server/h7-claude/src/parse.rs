@@ -33,6 +33,8 @@ pub struct Parser {
     /// Lines to write back to the CLI's stdin: the answers to control
     /// requests H7 does not handle (see [`Parser::take_replies`]).
     replies: Vec<String>,
+    /// Waiting for the answer to this process's optional `initialize`.
+    initializing: bool,
 }
 
 impl Parser {
@@ -55,6 +57,13 @@ impl Parser {
     /// does not wait for one forever.
     pub fn take_replies(&mut self) -> Vec<String> {
         std::mem::take(&mut self.replies)
+    }
+
+    /// The first stdin line when initialization is enabled. Its answer
+    /// belongs to the driver, even if the CLI refuses the request.
+    pub(crate) fn initialize(&mut self) -> String {
+        self.initializing = true;
+        crate::wire::initialize(&[])
     }
 
     /// The events in one stdout line.
@@ -155,6 +164,16 @@ impl Parser {
     }
 
     fn control_response(&mut self, response: &Value) -> Vec<Event> {
+        if self.initializing && response["request_id"] == crate::wire::INITIALIZE_ID {
+            self.initializing = false;
+            // The payload can include account details. Log only the outcome.
+            crate::log(match response["subtype"].as_str() {
+                Some("success") => "claude initialize: success",
+                Some("error") => "claude initialize: error",
+                _ => "claude initialize: unknown response",
+            });
+            return Vec::new();
+        }
         let events = control_response(response);
         for event in &events {
             match event {

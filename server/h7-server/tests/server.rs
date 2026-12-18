@@ -110,8 +110,8 @@ async fn a_session_streams_numbered_events_from_claude() {
 }
 
 #[tokio::test]
-async fn approvals_are_answered_through_the_server() {
-    let server = Server::start();
+async fn initialize_precedes_the_user_message_and_approvals_still_work() {
+    let server = Server::start_with(&[("H7_CLAUDE_INITIALIZE", "1")]);
     let dir = server.folder("chat", "approval_allow.jsonl");
     let mut client = server.client().await;
     let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
@@ -129,8 +129,34 @@ async fn approvals_are_answered_through_the_server() {
         .unwrap();
     let rest = client.events_until("turn_ended").await;
     assert!(kinds(&rest).contains(&"tool_result".to_string()));
+    assert_ne!(rest.last().unwrap()["event"]["is_error"], true);
+
+    let server_log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(
+        server_log.contains("claude initialize: success"),
+        "{server_log}"
+    );
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
-    assert!(log.contains("\"behavior\":\"allow\""));
+    // Skip the arguments to get the stdin lines in order.
+    let lines: Vec<Value> = log
+        .lines()
+        .skip(1)
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines[0]["type"], "control_request");
+    assert!(!lines[0]["request_id"].as_str().unwrap().is_empty());
+    assert_eq!(
+        lines[0]["request"],
+        json!({"subtype":"initialize","hooks":null})
+    );
+    assert_eq!(lines[1]["type"], "user");
+    assert_eq!(
+        lines[2],
+        json!({"type":"control_response","response":{
+            "subtype":"success","request_id":approval["request_id"],
+            "response":{"behavior":"allow","updatedInput":approval["input"]}
+        }})
+    );
 }
 
 // Item 5: `session.send` passes images on to the CLI as content blocks,

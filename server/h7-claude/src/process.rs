@@ -137,8 +137,8 @@ pub struct Claude {
     child: Option<(Child, Tree)>,
     /// Lines for the writer thread; `None` once stdin is closed. Shared
     /// with the stdout reader, which answers the control requests H7 does
-    /// not handle; it is the only sender, so setting it to `None` closes
-    /// stdin.
+    /// not handle. Setting it to `None` closes stdin after any reply
+    /// already waiting for space.
     stdin: Stdin,
     /// When the writer thread began the line it is writing, if it is
     /// writing one: `claude` has not read it yet.
@@ -150,7 +150,8 @@ pub struct Claude {
 
 impl Claude {
     /// Starts `claude`. Its events arrive on the receiver, ending with
-    /// [`Event::Ended`] when the process exits.
+    /// [`Event::Ended`] when the process exits. With `H7_CLAUDE_INITIALIZE=1`
+    /// the first line to the CLI is `initialize` with no hooks.
     pub fn spawn(launch: &Launch) -> io::Result<(Claude, Receiver<Event>)> {
         let mut command = Command::new(&launch.program);
         command
@@ -180,18 +181,20 @@ impl Claude {
         let errors = Arc::new(Mutex::new(String::new()));
         let stderr_thread = drain_stderr(stderr, Arc::clone(&errors));
         let replies = Arc::clone(&stdin);
-        let parser = Parser::with_context(launch.context_tokens);
+        let mut parser = Parser::with_context(launch.context_tokens);
+        let mut claude = Claude {
+            child: Some((child, tree)),
+            stdin,
+            writing,
+            stall: STALL,
+            next_request: 0,
+        };
+        // Queue this before the stdout reader or the caller can send a line.
+        if std::env::var_os("H7_CLAUDE_INITIALIZE").is_some_and(|v| v == "1") {
+            claude.write(&parser.initialize())?;
+        }
         thread::spawn(move || read_stdout(stdout, parser, events, replies, stderr_thread, errors));
-        Ok((
-            Claude {
-                child: Some((child, tree)),
-                stdin,
-                writing,
-                stall: STALL,
-                next_request: 0,
-            },
-            receiver,
-        ))
+        Ok((claude, receiver))
     }
 
     /// How long a line may wait for `claude` to read it (see [`STALL`]).
@@ -409,9 +412,16 @@ fn read_stdout(
         let line = String::from_utf8_lossy(&bytes);
         let line_events = parser.line(&line);
         for reply in parser.take_replies() {
-            let stdin = stdin.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(stdin) = stdin.as_ref() {
-                let _ = stdin.try_send(format!("{reply}\n"));
+            // The writer drains independently. Leave the lock free for
+            // close and stop while this reply waits for a slot.
+            let sender = stdin.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if sender.is_none_or(|tx| tx.send(format!("{reply}\n")).is_err()) {
+                let reason = "claude stdin closed before a control reply";
+                crate::log(reason);
+                let _ = events.send(Event::Ended {
+                    reason: reason.into(),
+                });
+                return;
             }
         }
         for event in line_events {
@@ -503,6 +513,43 @@ pub(crate) fn hide_console(_command: &mut Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_reply_waits_for_space_in_the_stdin_queue() {
+        let (sender, queue) = mpsc::sync_channel(1);
+        let stdin = Arc::new(Mutex::new(Some(sender)));
+        let (events, received) = mpsc::channel();
+        let stdout =
+            br#"{"type":"control_request","request_id":"r1","request":{"subtype":"elicitation"}}
+{"type":"control_request","request_id":"r2","request":{"subtype":"elicitation"}}"#;
+        let reader = thread::spawn(move || {
+            read_stdout(
+                &stdout[..],
+                Parser::new(),
+                events,
+                stdin,
+                thread::spawn(|| {}),
+                Arc::new(Mutex::new(String::new())),
+            )
+        });
+        // The first notice follows its reply, so the one slot is full.
+        // The second notice must wait until the writer takes that line.
+        let wait = Duration::from_secs(5);
+        assert!(matches!(
+            received.recv_timeout(wait),
+            Ok(Event::Notice { .. })
+        ));
+        assert_eq!(
+            received.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        for id in ["r1", "r2"] {
+            let line = queue.recv_timeout(wait).unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["response"]["request_id"], id);
+        }
+        reader.join().unwrap();
+    }
 
     #[test]
     fn a_fork_resumes_as_a_new_chat_maybe_at_a_message() {

@@ -175,6 +175,26 @@ fn ask_user_question_becomes_a_question() {
 }
 
 #[test]
+fn only_the_pending_initialize_response_is_consumed() {
+    let refused = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"error","error":"unsupported"}}"#;
+    let success = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"success","response":{"model":"m"}}}"#;
+    let other = r#"{"type":"control_response","response":{"request_id":"h7-1","subtype":"error","error":"refused"}}"#;
+    for reply in [refused, success] {
+        let mut parser = Parser::new();
+        parser.initialize();
+        assert!(matches!(
+            parser.line(other).as_slice(),
+            [Event::Notice { .. }]
+        ));
+        assert!(parser.line(reply).is_empty());
+        assert!(matches!(
+            parser.line(refused).as_slice(),
+            [Event::Notice { .. }]
+        ));
+    }
+}
+
+#[test]
 fn control_responses_report_model_mode_and_refusals() {
     let events = parse_all(CONTROL);
     assert_eq!(
