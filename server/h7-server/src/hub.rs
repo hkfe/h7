@@ -13,7 +13,7 @@
 //! The sessions that have a chat are kept in the H7 home (see [`kept`]):
 //! the next server holds them again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -25,7 +25,7 @@ use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
 use h7_lua::{Ui, UiPiece};
 use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
 
-use crate::conn::{self, Attach, Conn};
+use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::kept::{self, Kept};
 use crate::log;
@@ -110,7 +110,13 @@ struct State {
     /// Kept threads that could not be held again: the first window to
     /// say hello is told.
     unopened: Vec<String>,
+    /// Each client instance's last connection (protocol 7), oldest
+    /// first: a reconnect names the connection it had.
+    instances: VecDeque<(String, u64)>,
 }
+
+/// The most client instances [`Hub::note_instance`] remembers.
+const INSTANCES: usize = 256;
 
 struct Live {
     session: Session,
@@ -875,6 +881,13 @@ impl Hub {
     /// has not said hello, or speaks another protocol, hears nothing).
     pub fn greet(&self, conn: &Conn) {
         let mut state = self.state();
+        let warnings = if conn.is_window() {
+            std::mem::take(&mut state.unopened)
+        } else {
+            // A QA, debug or command-line client is no window: the
+            // warnings wait for one.
+            Vec::new()
+        };
         state.conns.insert(conn.id, conn.clone());
         let sessions = (state.sessions.iter_mut())
             .map(|(id, live)| update(id, live, None))
@@ -885,7 +898,7 @@ impl Hub {
             removed: Vec::new(),
             full: true,
         });
-        for text in std::mem::take(&mut state.unopened) {
+        for text in warnings {
             conn.send(ServerMessage::Ui {
                 ui_id: h7_lua::next_ui_id(),
                 session_id: None,
@@ -895,6 +908,27 @@ impl Hub {
                 },
             });
         }
+    }
+
+    /// Notes client `info`'s instance on its connection; the connection
+    /// the instance had before, if it had one. Protocol-6 clients have no
+    /// instance.
+    pub fn note_instance(&self, info: &ClientInfo) -> Option<u64> {
+        if info.legacy() {
+            return None;
+        }
+        let instance = &info.declaration.instance;
+        let mut state = self.state();
+        let instances = &mut state.instances;
+        let before = (instances.iter())
+            .position(|(known, _)| known == instance)
+            .and_then(|at| instances.remove(at))
+            .map(|(_, conn)| conn);
+        instances.push_back((instance.clone(), info.conn));
+        while instances.len() > INSTANCES {
+            instances.pop_front();
+        }
+        before
     }
 
     /// Tells every client of the sessions changed or removed since it
@@ -1866,7 +1900,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
 }
 
 /// Unix time in milliseconds.
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)

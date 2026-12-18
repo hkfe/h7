@@ -433,7 +433,7 @@ async fn hello_proves_the_server_knows_the_homes_key() {
     let server = Server::start();
     let mut client = support::Client::connect(&server.endpoint).await;
     let reply = client
-        .request(json!({"type":"hello","protocol":h7_protocol::PROTOCOL,
+        .request(json!({"type":"hello","protocol":h7_protocol::MIN_PROTOCOL,
             "client":"t","version":"0","nonce":"0123abcd"}))
         .await
         .unwrap();
