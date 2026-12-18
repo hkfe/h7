@@ -157,18 +157,59 @@ fn base(session: Option<&Session>, here: &Here) -> Option<PathBuf> {
 /// stopped well before (see [`Budgets`]), so this only bounds the rest.
 const CALL_WAIT: Duration = Duration::from_secs(5);
 
-/// The answer to `job`, or `None` after [`CALL_WAIT`], logged.
+/// [`CALL_WAIT`], or `H7_PLUGIN_CALL_WAIT_MS` (for tests).
+fn call_wait() -> Duration {
+    std::env::var("H7_PLUGIN_CALL_WAIT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(CALL_WAIT, Duration::from_millis)
+}
+
+/// The answer to `job`, or `None` after [`call_wait`], logged.
 fn wait<T>(answer: &mpsc::Receiver<T>, job: &str) -> Option<T> {
-    match answer.recv_timeout(CALL_WAIT) {
+    let limit = call_wait();
+    match answer.recv_timeout(limit) {
         Ok(answer) => Some(answer),
         Err(RecvTimeoutError::Timeout) => {
             log::write(format!(
-                "plugins: {job} got no answer in {} s",
-                CALL_WAIT.as_secs()
+                "plugins: {job} got no answer in {} ms",
+                limit.as_millis()
             ));
             None
         }
         Err(RecvTimeoutError::Disconnected) => None,
+    }
+}
+
+/// What a command or key got from the plugin thread.
+#[derive(Debug)]
+pub enum Call<T> {
+    /// A script took it and showed this.
+    Done(T),
+    /// No script has it.
+    NotFound,
+    /// The plugin thread did not answer in time. A command still queued
+    /// then never runs; one that had started runs to its end, and what it
+    /// shows is dropped (as it always was).
+    TimedOut,
+}
+
+/// The answer to a command or key `job`, waited for as [`wait`] does. On a
+/// timeout the job is marked `given_up`: the plugin thread skips a command
+/// that has not started.
+fn wait_call<T>(answer: &mpsc::Receiver<Option<T>>, given_up: &AtomicBool, job: &str) -> Call<T> {
+    match wait(answer, job) {
+        Some(Some(shown)) => Call::Done(shown),
+        Some(None) => Call::NotFound,
+        None => {
+            given_up.store(true, Ordering::SeqCst);
+            // It may have answered as it was given up.
+            match answer.try_recv() {
+                Ok(Some(shown)) => Call::Done(shown),
+                Ok(None) => Call::NotFound,
+                Err(_) => Call::TimedOut,
+            }
+        }
     }
 }
 
@@ -558,6 +599,8 @@ enum Job {
         /// The window that sent it.
         window: u64,
         reply: Sender<Option<Shown>>,
+        /// Set when the caller stopped waiting: not run if not started.
+        given_up: Arc<AtomicBool>,
     },
     /// A model call a script made has its answer.
     Completed {
@@ -695,7 +738,7 @@ impl Plugins {
         wait(&answer, "commands").unwrap_or_default()
     }
 
-    /// Runs a command. `None` if no script has it.
+    /// Runs a command: [`Call::NotFound`] if no script has it.
     pub fn run(
         &self,
         cwd: PathBuf,
@@ -703,8 +746,9 @@ impl Plugins {
         args: String,
         session: Option<(String, Session)>,
         window: u64,
-    ) -> Option<Shown> {
+    ) -> Call<Shown> {
         let (reply, answer) = mpsc::channel();
+        let given_up = Arc::new(AtomicBool::new(false));
         let job = Job::Run {
             cwd,
             name,
@@ -712,9 +756,10 @@ impl Plugins {
             session,
             window,
             reply,
+            given_up: Arc::clone(&given_up),
         };
         let _ = self.jobs.send(job);
-        wait(&answer, "command").flatten()
+        wait_call(&answer, &given_up, "command")
     }
 
     /// Passes a session's event to the scripts; what they show goes to the
@@ -801,9 +846,12 @@ impl Plugins {
         }
     }
 
-    /// Passes a key to the scripts. `None` if none took it.
-    pub fn key(&self, key: Key) -> Option<Shown> {
+    /// Passes a key to the scripts: [`Call::NotFound`] if none took it. A
+    /// key whose caller gave up still runs (a view's `close` must reach its
+    /// plugin).
+    pub fn key(&self, key: Key) -> Call<Shown> {
         let (reply, answer) = mpsc::channel();
+        let given_up = Arc::new(AtomicBool::new(false));
         let _ = self.jobs.send(Job::Key {
             window: key.window,
             row: key.row,
@@ -814,7 +862,7 @@ impl Plugins {
             session: key.session,
             reply,
         });
-        wait(&answer, "key").flatten()
+        wait_call(&answer, &given_up, "key")
     }
 
     /// Answers a pick-list. `None` if none waits under `ui_id`.
@@ -956,7 +1004,12 @@ impl Host {
                 session,
                 window,
                 reply,
+                given_up,
             } => {
+                if given_up.load(Ordering::SeqCst) {
+                    log::write(format!("plugins: /{name} was given up before it ran"));
+                    return;
+                }
                 let (session_id, session) = session.unzip();
                 self.at(Some(&cwd));
                 let runtime = self.command_runtime(&cwd, &name);

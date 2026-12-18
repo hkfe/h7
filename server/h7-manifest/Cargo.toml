@@ -1,0 +1,19 @@
+[package]
+name = "h7-manifest"
+description = "Plugin manifests (plugin.toml): parsing, validation, settings and dependency checks. No Luau, no async."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+regex-lite = "0.1"
+semver = "1.0"
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
