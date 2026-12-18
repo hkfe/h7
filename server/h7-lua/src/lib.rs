@@ -52,6 +52,7 @@ mod env;
 pub mod error;
 pub mod json;
 mod problems;
+pub mod scrub;
 mod settings;
 mod ui;
 
@@ -59,6 +60,7 @@ pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
 pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
+pub use scrub::{ScrubError, Scrubber};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1025,6 +1027,13 @@ impl Scripts {
         fs::metadata(core.h7_home().join("config.toml"))
             .and_then(|m| m.modified())
             .ok()
+    }
+
+    /// Takes over what `old`'s plugins raised (a runtime built again in
+    /// its place), with their rate limit.
+    pub fn adopt_problems(&mut self, old: &Scripts) {
+        let problems = std::mem::take(&mut old.registry.borrow_mut().problems);
+        self.registry.borrow_mut().problems = problems;
     }
 
     /// The last problems plugin `name` raised (`ctx.problem`, `h7.fail`),
@@ -2115,6 +2124,9 @@ impl Scripts {
                 self.notice(script, error, more);
                 self.turn_off(id, "5 errors within a minute", error);
             }
+            // An h7.fail not caught: its problem was shown already.
+            Verdict::Notice(0)
+                if (self.registry.borrow_mut().problems).was_failing(&id.name, error) => {}
             Verdict::Notice(more) => self.notice(script, error, more),
             Verdict::Quiet => {}
         }

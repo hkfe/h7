@@ -34,6 +34,10 @@ RUST_INPUTS = [
     "protocol/*",
     "server/*",
     "devtools/fake-claude/*",
+    "devtools/h7-qa/*",
+    # h7-qa's scenarios and stored chats: its tests parse every one.
+    "qa/scenarios/*",
+    "qa/fixtures/*.jsonl",
     # Legacy (branches from before the move to layout C); check-deps L1
     # fails them. Remove after v0.3.1.
     "crates/*",
@@ -71,7 +75,8 @@ GROUPS = {
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
     ],
-    "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*"],
+    # registry.py checks schema-2 manifests with the h7-manifest binary.
+    "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*", "server/h7-manifest/*"],
     "luau": ["plugin-registry/*"],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.

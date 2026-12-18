@@ -1,0 +1,45 @@
+# Two windows on one thread both see an approval; the second answers it,
+# and both see it resolved.
+name = "approval-two-windows"
+fake_claude = "approval_allow.jsonl"
+clients = ["a", "b"]
+
+[[step]]
+client = "a"
+send = { type = "session.open", cwd = "$WORK" }
+save = { sid = "result.session.session_id" }
+
+[[step]]
+client = "b"
+send = { type = "session.open", session_id = "$sid", cwd = "" }
+expect = { result = { session = { session_id = "$sid" } } }
+
+[[step]]
+client = "a"
+send = { type = "session.send", session_id = "$sid", text = "write it" }
+
+[[step]]
+client = "a"
+expect = { type = "event", event = { kind = "approval_needed", tool = "Write" } }
+save = { rid = "event.request_id" }
+
+[[step]]
+client = "b"
+expect = { type = "event", event = { kind = "approval_needed", request_id = "$rid" } }
+
+[[step]]
+client = "b"
+send = { type = "session.approve", session_id = "$sid", request_id = "$rid", decision = "allow" }
+expect = { type = "ok" }
+
+[[step]]
+client = "a"
+expect = { type = "event", event = { kind = "approval_resolved", request_id = "$rid" } }
+
+[[step]]
+client = "b"
+expect = { type = "event", event = { kind = "approval_resolved", request_id = "$rid" } }
+
+[[step]]
+client = "a"
+expect = { type = "event", event = { kind = "turn_ended" } }

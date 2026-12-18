@@ -239,6 +239,10 @@ pub fn plugin_h7(
     settings.set_readonly(true);
     h7.set("settings", settings)?;
     h7.set("fs", fs_table(lua)?)?;
+    // The scrubber (lua/scrub.luau): pure, so no permission.
+    let scrub = crate::scrub::load(lua)?;
+    h7.set("scrub", scrub.get::<Function>("scrub")?)?;
+    h7.set("scrub_names", scrub.get::<Function>("names")?)?;
     h7.set("null", crate::json::null(lua))?;
     h7.set(
         "array",
@@ -270,7 +274,7 @@ pub fn plugin_h7(
                 "h7.fail takes a code such as \"not_found\"",
             ));
         };
-        crate::problems::raise(lua, &r, &owner, &code.to_str()?, vars)
+        crate::problems::raise(lua, &r, &owner, &code.to_str()?, vars, true)
     })?;
     let fail: Function = lua
         .load("local problem = ...\nreturn function(code, vars) error(problem(code, vars), 2) end")
@@ -610,7 +614,7 @@ pub fn context(
                     "ctx.problem takes a code such as \"not_found\"",
                 ));
             };
-            crate::problems::raise(lua, &r, &owner, &code.to_str()?, vars)
+            crate::problems::raise(lua, &r, &owner, &code.to_str()?, vars, false)
         })?,
     )?;
     let r = Rc::clone(registry);

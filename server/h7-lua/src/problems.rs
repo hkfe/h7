@@ -45,7 +45,13 @@ pub(crate) struct Book {
     shown: BTreeMap<String, VecDeque<Instant>>,
     /// Undeclared codes already said, by plugin: said once each.
     undeclared: BTreeMap<String, Vec<String>>,
+    /// What the last `h7.fail` raised, by plugin: shown already, so the
+    /// error it becomes is not shown again.
+    failing: BTreeMap<String, String>,
 }
+
+/// Undeclared codes remembered per plugin.
+const UNDECLARED_KEPT: usize = 64;
 
 impl Book {
     /// Whether `plugin` may show one more problem now; counts it if so.
@@ -75,11 +81,19 @@ impl Book {
     /// Whether `code` is said undeclared for the first time.
     pub fn first_undeclared(&mut self, plugin: &str, code: &str) -> bool {
         let said = self.undeclared.entry(plugin.to_string()).or_default();
-        if said.iter().any(|c| c == code) {
+        if said.iter().any(|c| c == code) || said.len() >= UNDECLARED_KEPT {
             return false;
         }
         said.push(code.to_string());
         true
+    }
+
+    /// Whether `error`, the error a call of `plugin` ended with, is the
+    /// problem its last `h7.fail` raised (and showed already).
+    pub fn was_failing(&mut self, plugin: &str, error: &str) -> bool {
+        self.failing
+            .remove(plugin)
+            .is_some_and(|text| error.contains(&text))
     }
 
     pub fn recent(&self, plugin: &str) -> Vec<Problem> {
@@ -110,12 +124,14 @@ pub(crate) fn text(problem: &Problem) -> String {
 
 /// Raises problem `code` of plugin `id`: shows it (within the rate limit)
 /// and records it. Returns it as an error value, as `h7.error` makes one.
+/// `failing`: for `h7.fail`, which raises it next.
 pub(crate) fn raise(
     lua: &mlua::Lua,
     registry: &std::cell::RefCell<crate::Registry>,
     id: &crate::PluginId,
     code: &str,
     vars: Option<mlua::Table>,
+    failing: bool,
 ) -> mlua::Result<mlua::Table> {
     let mut error = crate::error::plugin_h7error(lua, &id.name, code, vars)?;
     let own = error.code[id.name.len() + 1..].to_string();
@@ -132,7 +148,10 @@ pub(crate) fn raise(
         level: doc.map_or(Level::Warn, |d| level(d.level)),
         message: match doc {
             // The plugin's own words for this time win over the catalog's.
-            Some(d) if !vars.contains_key("message") && !d.message.is_empty() => {
+            Some(d)
+                if !matches!(vars.get("message"), Some(serde_json::Value::String(_)))
+                    && !d.message.is_empty() =>
+            {
                 crate::error::fill(&d.message, vars)
             }
             _ => error.message.clone(),
@@ -158,6 +177,7 @@ pub(crate) fn raise(
         && doc.is_none()
         && developing
         && r.problems.first_undeclared(&id.name, &own)
+        && r.problems.admit(&id.name, Instant::now())
     {
         r.show(crate::UiPiece::Notice {
             text: format!(
@@ -167,6 +187,10 @@ pub(crate) fn raise(
             ),
             level: Level::Warn,
         });
+    }
+    if failing {
+        let shown = format!("{}: {}", problem.code, problem.message);
+        r.problems.failing.insert(id.name.clone(), shown);
     }
     r.problems.record(&id.name, problem);
     drop(r);

@@ -51,6 +51,12 @@ h7.command("other", "x", function(args, ctx)
     local ok, err = pcall(ctx.problem, "discord/no_client")
     ctx.notify(tostring(ok) .. " " .. tostring(err))
 end)
+h7.command("many", "x", function(args, ctx)
+    for i = 1, 8 do ctx.problem("code_" .. i) end
+end)
+h7.command("odd", "x", function(args, ctx)
+    ctx.problem("quiet", { message = false })
+end)
 h7.command("flood", "x", function(args, ctx)
     for i = 1, 8 do ctx.problem("quiet") end
 end)
@@ -145,15 +151,19 @@ fn an_undeclared_code_still_shows_and_is_said_once() {
     let mut scripts = world.scripts();
     let said = run(&mut scripts, "undeclared");
     let texts: Vec<&str> = said.iter().map(|(t, _)| t.as_str()).collect();
-    // Tests are a development build: the missing declaration is said, once.
-    assert_eq!(texts.len(), 3, "{said:?}");
     assert_eq!(texts[0], "pipe/gone: the pipe went away");
-    assert!(
-        texts[1].starts_with("h7/undeclared_code: pipe raised pipe/gone"),
-        "{said:?}"
-    );
-    assert!(texts[1].contains("[errors.gone]"), "{said:?}");
-    assert_eq!(texts[2], "pipe/gone: again");
+    assert_eq!(texts.last().unwrap(), &"pipe/gone: again");
+    if cfg!(debug_assertions) {
+        // A development build: the missing declaration is said, once.
+        assert_eq!(texts.len(), 3, "{said:?}");
+        assert!(
+            texts[1].starts_with("h7/undeclared_code: pipe raised pipe/gone"),
+            "{said:?}"
+        );
+        assert!(texts[1].contains("[errors.gone]"), "{said:?}");
+    } else {
+        assert_eq!(texts.len(), 2, "{said:?}");
+    }
     assert!(scripts.problems("pipe").iter().all(|p| !p.declared));
 }
 
@@ -188,14 +198,10 @@ fn fail_shows_the_problem_and_raises_it() {
         said[1].0,
         "false pipe/no_client pipe/no_client: Slack is not running."
     );
-    // Not caught: the command fails with it, as any error.
-    let said = run(&mut scripts, "uncaught");
-    assert_eq!(said[0].0, "pipe/quiet: Nothing to say.");
-    assert!(
-        said[1..]
-            .iter()
-            .any(|(t, _)| t.contains("pipe/quiet: Nothing to say.")),
-        "{said:?}"
+    // Not caught: the command fails with it, shown once.
+    assert_eq!(
+        run(&mut scripts, "uncaught"),
+        [("pipe/quiet: Nothing to say.".to_string(), Level::Info)]
     );
 }
 
@@ -223,15 +229,47 @@ fn a_flood_of_problems_is_held_back_but_recorded() {
         h7_lua::PROBLEMS_SHOWN
     );
     // The limit is shared with h7.fail, and lasts across a reload.
-    fs::write(
-        world.home.join("scripts").join("pipe").join("init.luau"),
-        format!("{CODE}\n-- changed\n"),
-    )
-    .unwrap();
+    let init = world.home.join("scripts").join("pipe").join("init.luau");
+    fs::write(&init, format!("{CODE}\n-- changed\n")).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    (fs::File::options().write(true).open(&init).unwrap())
+        .set_modified(later)
+        .unwrap();
     assert!(scripts.reload_if_changed());
     notices(&mut scripts);
     let said = run(&mut scripts, "fail");
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].0.starts_with("false pipe/no_client"), "{said:?}");
     assert_eq!(scripts.problems("pipe").len(), 9);
+}
+
+/// Undeclared codes count against the same limit as the problems.
+#[test]
+fn undeclared_notices_share_the_limit() {
+    let world = World::new(Some(MANIFEST));
+    let mut scripts = world.scripts();
+    let said = run(&mut scripts, "many");
+    assert_eq!(said.len(), h7_lua::PROBLEMS_SHOWN, "{said:?}");
+    assert_eq!(scripts.problems("pipe").len(), 8);
+}
+
+/// An h7.fail held back by the limit is not shown as an error either.
+#[test]
+fn a_held_back_fail_is_not_shown_as_an_error() {
+    let world = World::new(Some(MANIFEST));
+    let mut scripts = world.scripts();
+    run(&mut scripts, "flood");
+    assert_eq!(run(&mut scripts, "uncaught"), []);
+    assert!(!scripts.problems("pipe").last().unwrap().shown);
+}
+
+/// A message that is not text does not replace the catalog's.
+#[test]
+fn a_message_that_is_not_text_keeps_the_catalogs() {
+    let world = World::new(Some(MANIFEST));
+    let mut scripts = world.scripts();
+    assert_eq!(
+        run(&mut scripts, "odd"),
+        [("pipe/quiet: Nothing to say.".to_string(), Level::Info)]
+    );
 }
