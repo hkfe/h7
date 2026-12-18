@@ -111,6 +111,40 @@ fn turns_calls_and_approval_waits_are_measured() {
 }
 
 #[test]
+fn a_stopped_claude_ends_the_turn_and_a_woken_thread_starts_over() {
+    let temp = tempfile::tempdir().unwrap();
+    let session = session(temp.path());
+    let mut scripts = load();
+    let events = [
+        json!({"kind": "user", "text": "long job", "at_ms": 1_000}),
+        json!({"kind": "tool_call", "id": "c1", "name": "Bash", "input": {}, "at_ms": 2_000}),
+        json!({"kind": "approval_needed", "request_id": "r1", "tool": "Bash", "input": {}, "at_ms": 2_000}),
+        json!({"kind": "ended", "reason": "exit", "at_ms": 12_000}),
+    ];
+    for mut event in events {
+        event["session_id"] = json!("s1");
+        scripts.dispatch(&event, Some(&session));
+    }
+    assert!(scripts.run_command("timeline", "", Some(&session)));
+    let ended: Vec<_> = rows(&mut scripts).into_iter().map(|r| (r.1, r.2)).collect();
+    assert_eq!(
+        ended,
+        [
+            ("long job".to_string(), "11s".to_string()),
+            ("Bash".to_string(), "10s".to_string()),
+            ("waiting for you: Bash".to_string(), "10s".to_string()),
+        ]
+    );
+    // Woken, the thread reads its chat again: the turns come from there.
+    scripts.dispatch(
+        &json!({"kind": "woke", "cwd": "dir", "session_id": "s1", "at_ms": 20_000}),
+        Some(&session),
+    );
+    assert!(scripts.run_command("timeline", "", Some(&session)));
+    assert_eq!(rows(&mut scripts), []);
+}
+
+#[test]
 fn no_thread_or_no_turns() {
     let temp = tempfile::tempdir().unwrap();
     let session = session(temp.path());
