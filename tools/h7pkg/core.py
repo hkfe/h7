@@ -878,25 +878,35 @@ def _remove_readonly(func, path, exc_info):
     func(path)
 
 
-def _purge_data(home: Path, name: str, folder: Path) -> str:
-    if folder.resolve() != home.resolve() / "plugin-data" / folder.name:
+def _check_purge(home: Path, folder: Path) -> None:
+    """Refuses a data folder that is a link, or under one."""
+    if folder.is_symlink() or folder.resolve() != home.resolve() / "plugin-data" / folder.name:
         raise Failure(f"refusing to purge a linked data folder: {folder}")
+
+
+def _purge_data(home: Path, name: str, folder: Path) -> str:
+    _check_purge(home, folder)
     # The server holds server.lock for its lifetime (h7-server/src/lock.rs).
-    # Keep it through deletion so a new server cannot start writing midway.
+    # Under it the folder moves aside, which is quick, so a server that
+    # starts meanwhile neither waits long nor sees it; the delete follows.
+    retired = None
     with (home / "server.lock").open("a+b") as handle:
         if _try_lock(handle):
-            shutil.rmtree(folder, onerror=_remove_readonly)
-            return f"deleted {name}'s data in {folder}"
-        marker = folder / ".purge"
-        try:
-            marker.touch(exist_ok=False)
-        except FileExistsError:
-            if not marker.is_file():
-                raise
-        return (
-            f"marked {name}'s data in {folder} for deletion. H7 is running, so "
-            "the data is deleted when H7 next writes it; or run this again once H7 is stopped."
-        )
+            retired = folder.with_name(f".purged-{folder.name}-{os.getpid()}")
+            os.replace(folder, retired)
+    if retired is not None:
+        shutil.rmtree(retired, onerror=_remove_readonly)
+        return f"deleted {name}'s data in {folder}"
+    marker = folder / ".purge"
+    try:
+        marker.touch(exist_ok=False)
+    except FileExistsError:
+        if not marker.is_file():
+            raise
+    return (
+        f"marked {name}'s data in {folder} for deletion. H7 is running, so "
+        "the data is deleted when H7 next writes it; or run this again once H7 is stopped."
+    )
 
 
 def remove(
@@ -911,6 +921,11 @@ def remove(
     for name, folder in data.items():
         if name not in installed and not (purge and folder.is_dir()):
             raise Failure(f"{name} is not installed")
+    if purge:
+        # Before anything is removed: a refusal leaves everything as it was.
+        for folder in data.values():
+            if folder.is_dir() or folder.is_symlink():
+                _check_purge(home.path, folder)
     names = [name for name in data if name in installed]
     if not force:
         for name in names:
@@ -950,7 +965,11 @@ def remove(
         if purge:
             report.append(_purge_data(home.path, name, folder))
         else:
-            size = _data_size(folder)
+            try:
+                size = _data_size(folder)
+            except OSError:
+                # The plugin is removed; what is left is only a hint.
+                size = "size unknown"
             if size is not None:
                 report.append(
                     f"kept {name}'s data ({size}) in {folder}. "

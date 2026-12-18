@@ -125,3 +125,14 @@ class RemoveDataTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("--force", lines[0])
         self.assertTrue(self.data.is_dir())
+
+
+class OptionOrderTest(RemoveDataTest):
+    def test_purge_before_the_name(self):
+        self.data.mkdir(parents=True)
+        (self.data / "store").write_bytes(b"data")
+        code, lines = cli.run(["remove", "--purge", "sparkle"], self.env)
+        self.assertEqual(code, 0, lines)
+        self.assertFalse(self.data.exists())
+        # Nothing is left beside it either.
+        self.assertEqual(list((self.home / "plugin-data").iterdir()), [])

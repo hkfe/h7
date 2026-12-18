@@ -50,7 +50,8 @@ def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[s
     """Runs a command; returns its exit code and output lines."""
     env = dict(os.environ) if env is None else env
     try:
-        args = parser().parse_args(argv)
+        # Options may come anywhere: `remove --purge name` as `remove name --purge`.
+        args = parser().parse_intermixed_args(argv)
     except SystemExit:
         return 2, [USAGE.rstrip()]
     if args.help or not args.command or args.command == "help":
