@@ -141,7 +141,7 @@ class LockWriteTest(unittest.TestCase):
 
             waits = []
             with mock.patch.object(core.os, "replace", replace):
-                core.write_lock(home, {"version": 1, "plugins": {"a": {}}, "removed": []}, waits.append)
+                core.write_lock(home, {"version": 2, "plugins": {"a": {}}, "removed": []}, waits.append)
             self.assertEqual(core.read_lock(home)["plugins"], {"a": {}})
             self.assertEqual(len(waits), 2)
             # Never the fixed name another writer (h7-server) would share.
@@ -245,6 +245,57 @@ class InstallTest(Base):
             self.assertEqual(entry["hash"], core.hash_dir(plugins / name))
         self.assertEqual(lock["plugins"]["motion"]["source"], "default")
         self.assertEqual(self.ok("install", "celebrate"), ["celebrate 0.1.0 is already installed"])
+
+    def test_the_lockfile_is_version_2_and_keeps_what_it_does_not_know(self):
+        self.ok("install", "celebrate")
+        lock = self.w.lock()
+        self.assertEqual(lock["version"], 2)
+        self.assertIs(lock["plugins"]["celebrate"]["explicit"], True)
+        self.assertIs(lock["plugins"]["sparkle"]["explicit"], False)
+        self.assertRegex(lock["plugins"]["sparkle"]["installed_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        # A newer H7's fields survive a reinstall; those about the old files go.
+        lock["plugins"]["sparkle"]["future"] = {"a": 1}
+        lock["plugins"]["sparkle"]["commit"] = "abc"
+        lock["plugins"]["sparkle"]["installed_at"] = "2000-01-01T00:00:00Z"
+        lock["plugins"]["sparkle"]["hash"] = "outdated"
+        lock["future_top"] = [1]
+        core.write_lock(self.w.home, lock)
+        (core.plugins_dir(self.w.home) / "sparkle").joinpath("init.luau").write_text("-- old\n")
+        lock = self.w.lock()
+        lock["plugins"]["sparkle"]["hash"] = core.hash_dir(core.plugins_dir(self.w.home) / "sparkle")
+        core.write_lock(self.w.home, lock)
+        self.ok("install", "sparkle")
+        lock = self.w.lock()
+        sparkle = lock["plugins"]["sparkle"]
+        self.assertEqual(sparkle["future"], {"a": 1})
+        self.assertNotIn("commit", sparkle)
+        self.assertEqual(sparkle["installed_at"], "2000-01-01T00:00:00Z")
+        # Asked for by name now.
+        self.assertIs(sparkle["explicit"], True)
+        self.assertEqual(lock["future_top"], [1])
+
+    def test_a_version_1_lock_reads_as_version_2(self):
+        core.write_lock(
+            self.w.home,
+            {
+                "version": 1,
+                "plugins": {
+                    "motion": {"version": "1.0.0", "hash": "x", "source": "default"},
+                    "mine": {"version": "0.1.0", "hash": "y", "source": "registry"},
+                    "dep": {"version": "0.1.0", "hash": "z", "source": "registry", "explicit": False},
+                },
+                "removed": [],
+            },
+        )
+        lock = core.read_lock(self.w.home)
+        self.assertEqual(lock["version"], 2)
+        self.assertIs(lock["plugins"]["mine"]["explicit"], True)
+        self.assertEqual(lock["plugins"]["mine"]["installed_at"], core.UNKNOWN_TIME)
+        self.assertNotIn("explicit", lock["plugins"]["motion"])
+        self.assertIs(lock["plugins"]["dep"]["explicit"], False)
+        # A newer format is left as it is.
+        core.write_lock(self.w.home, {"version": 3, "plugins": {"x": {}}, "removed": []})
+        self.assertEqual(core.read_lock(self.w.home), {"version": 3, "plugins": {"x": {}}, "removed": []})
 
     def test_installing_a_seeded_default_is_a_no_op_or_an_update(self):
         plugins = core.plugins_dir(self.w.home)

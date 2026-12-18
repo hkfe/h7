@@ -40,7 +40,15 @@ COMMIT_URL = "https://api.github.com/repos/{repo}/commits/{ref}"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
 INDEX_FORMAT = 1
-LOCK_VERSION = 1
+#: The lockfile format written. Version 2 adds optional fields per entry
+#: (``explicit``, ``installed_at``, ``pinned``, ``dependencies``, ``commit``,
+#: ``api``, ``registry``); h7-server reads and writes the same (seed.rs).
+LOCK_VERSION = 2
+#: When a version-1 lock's plugins were installed: unknown.
+UNKNOWN_TIME = "1970-01-01T00:00:00Z"
+#: Entry fields about where its files came from: they go when the files
+#: are replaced. Every other field of an entry is kept.
+OF_THE_FILES = ("commit", "registry", "dependencies", "api", "pinned")
 FROM_DEFAULTS = "default"
 FROM_REGISTRY = "registry"
 
@@ -171,13 +179,46 @@ def read_lock(home: Path) -> dict:
     try:
         lock = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        lock = {}
+        lock = {"version": LOCK_VERSION}
     except (OSError, ValueError) as e:
         raise Failure(f"cannot read {path}: {e}") from e
-    lock.setdefault("version", LOCK_VERSION)
+    if not isinstance(lock, dict):
+        raise Failure(f"cannot read {path}: it is not a JSON object")
     lock.setdefault("plugins", {})
     lock.setdefault("removed", [])
+    upgrade_lock(lock)
     return lock
+
+
+def upgrade_lock(lock: dict) -> None:
+    """A version-1 lock (or one without ``version``), as version 2: a
+    plugin that is not a default was asked for by the user (version 1
+    cannot tell), at an unknown time."""
+    version = lock.get("version", 1)
+    if isinstance(version, int) and version >= LOCK_VERSION:
+        return
+    for entry in lock["plugins"].values():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("source") != FROM_DEFAULTS:
+            entry.setdefault("explicit", True)
+        entry.setdefault("installed_at", UNKNOWN_TIME)
+    lock["version"] = LOCK_VERSION
+
+
+def now_utc() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def record(lock: dict, name: str, fresh: dict) -> dict:
+    """Records ``name`` as ``fresh`` says, keeping what its old entry had
+    that is not about its old files (fields a newer H7 wrote, say)."""
+    old = lock["plugins"].get(name)
+    entry = {k: v for k, v in (old or {}).items() if k not in OF_THE_FILES} if isinstance(old, dict) else {}
+    entry.update(fresh)
+    entry.setdefault("installed_at", now_utc())
+    lock["plugins"][name] = entry
+    return entry
 
 
 def write_lock(home: Path, lock: dict, sleep=time.sleep) -> None:
@@ -686,14 +727,24 @@ def install(
         entry = available[step.name]
         before = home.lock["plugins"].get(step.name)
         place(home, step.name, downloads[step.name])
-        home.lock["plugins"][step.name] = {
-            "version": entry["version"],
-            "hash": entry["hash"],
-            "source": FROM_REGISTRY,
-            "requires": list(entry.get("requires", [])),
-        }
+        recorded = record(
+            home.lock,
+            step.name,
+            {
+                "version": entry["version"],
+                "hash": entry["hash"],
+                "source": FROM_REGISTRY,
+                "requires": list(entry.get("requires", [])),
+            },
+        )
         if entry.get("default"):
-            home.lock["plugins"][step.name]["default"] = True
+            recorded["default"] = True
+        else:
+            recorded.pop("default", None)
+        if step.name in names and not upgrade_only:
+            recorded["explicit"] = True
+        else:
+            recorded.setdefault("explicit", False)
         home.lock["removed"] = [r for r in home.lock["removed"] if r != step.name]
         home.save()
         loose = plugins_dir(home.path) / f"{step.name}.luau"
