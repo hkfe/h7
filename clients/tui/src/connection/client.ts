@@ -185,8 +185,8 @@ export class Client {
   /** Says hello: from protocol 7 on with the protocols this client speaks and who it is. */
   async hello(protocol = PROTOCOL, key?: string, kind: ClientKind = "tui"): Promise<void> {
     const nonce = key === undefined ? undefined : randomBytes(16).toString("hex")
-    const declared =
-      protocol >= 7 ? { min_protocol: Math.min(MIN_PROTOCOL, protocol), declaration: declaration(kind, CLIENT_VERSION) } : {}
+    const lowest = protocol >= 7 ? Math.min(MIN_PROTOCOL, protocol) : protocol
+    const declared = protocol >= 7 ? { min_protocol: lowest, declaration: declaration(kind, CLIENT_VERSION) } : {}
     const reply = (await this.send({
       type: "hello",
       id: this.nextId++,
@@ -202,9 +202,13 @@ export class Client {
           "another user may have taken the pipe's name. If you just updated H7, stop the old server with `h7 stop`",
       )
     }
+    const spoken = reply.protocol ?? protocol
+    if (!Number.isInteger(spoken) || spoken < lowest || spoken > protocol) {
+      throw new Error(`the server chose protocol ${spoken}, outside the ${lowest} to ${protocol} this client asked for`)
+    }
     this.serverVersion = reply.server_version
     this.serverEpoch = reply.epoch
-    this.protocol = reply.protocol ?? protocol
+    this.protocol = spoken
     this.conn = reply.conn
   }
 

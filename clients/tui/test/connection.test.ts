@@ -243,7 +243,7 @@ async function prover(address: string, proof: (nonce: string) => string | undefi
         hellos.push(message)
         const answer = proof(message.nonce)
         socket.write(
-          encode({ type: "hello_ok", id: message.id, protocol: 4, server_version: "x", ...(answer ? { proof: answer } : {}) }),
+          encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", ...(answer ? { proof: answer } : {}) }),
         )
       }
     })
@@ -361,6 +361,28 @@ test("h7 stop reaches a server of another version by speaking its protocol", asy
 })
 
 /** A server that speaks only `speaks` and refuses other hellos as h7-server does, recording each hello. */
+test("a hello_ok outside the protocols asked for is refused", async () => {
+  for (const chosen of [4, 9]) {
+    const address = freshAddress()
+    const server = createServer((socket) => {
+      socket.on("data", (chunk) => {
+        const message = JSON.parse(chunk.toString().split("\n")[0]!)
+        socket.write(encode({ type: "hello_ok", id: message.id, protocol: chosen, server_version: "x", epoch: 1 }))
+      })
+    })
+    await new Promise<void>((r) => server.listen(address, () => r()))
+    try {
+      const client = await Client.connect(address)
+      client.close()
+      throw new Error(`protocol ${chosen} was accepted`)
+    } catch (error) {
+      expect(String(error)).toContain(`protocol ${chosen}, outside`)
+    } finally {
+      server.close()
+    }
+  }
+})
+
 async function speaking(address: string, speaks: number, refusal: (theirs: number) => string) {
   const hellos: Record<string, unknown>[] = []
   const server = createServer((socket) => {
@@ -399,7 +421,7 @@ describe("protocol 7", () => {
       const declared = hello.declaration
       expect(declared.kind).toBe("tui")
       expect(declared.name).toBe("h7-tui")
-      expect(declared.caps).toEqual(CAPS)
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images"])
       expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
       expect(declared.pid).toBe(process.pid)
       expect((declared.platform as { os: string }).os).not.toBe("")
