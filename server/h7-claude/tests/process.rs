@@ -56,13 +56,12 @@ fn until(events: &Receiver<Event>, stop: impl Fn(&Event) -> bool) -> Vec<Event> 
     }
 }
 
-/// The stdin lines fake-claude logged (its argv line skipped), as JSON.
+/// The stdin lines after argv and the optional initialize request.
 fn logged(dir: &Path) -> Vec<Value> {
     let log = std::fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
-    log.lines()
-        .skip(1)
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect()
+    let mut lines = log.lines().skip(1).peekable();
+    let _ = lines.next_if_eq(&h7_claude::initialize(&[]));
+    lines.map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
 fn logged_args(dir: &Path) -> Vec<String> {
@@ -340,4 +339,98 @@ fn a_control_request_h7_does_not_handle_is_answered_with_an_error() {
     assert_eq!(reply["type"], "control_response");
     assert_eq!(reply["response"]["subtype"], "error");
     assert_eq!(reply["response"]["request_id"], "req-1");
+}
+
+#[test]
+fn all_control_replies_arrive_when_both_pipes_fill() {
+    let dir = tempfile::tempdir().unwrap();
+    // The fake emits every consecutive request before reading a single
+    // reply. The first echoed id fills stdin, and the last request fills
+    // stdout if the reader waits for space in the writer's queue.
+    let mut ids = vec!["x".repeat(2 * 1024 * 1024)];
+    ids.extend((1..=1030).map(|i| format!("req-{i}")));
+    ids.push("y".repeat(2 * 1024 * 1024));
+    let mut script = String::new();
+    for id in &ids {
+        let request = json!({"type":"control_request","request_id":id,
+                             "request":{"subtype":"elicitation"}});
+        script.push_str(&format!("{request}\n"));
+    }
+    script.push_str(r#"{"type":"result","subtype":"success","is_error":false}"#);
+    std::fs::write(dir.path().join("fake-claude.jsonl"), script).unwrap();
+
+    let (mut claude, events) = start(dir.path());
+    claude.send("hi").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(
+        seen.iter()
+            .filter(|e| matches!(e, Event::Notice { .. }))
+            .count(),
+        ids.len()
+    );
+    claude.stop();
+    let log = logged(dir.path());
+    let replies: Vec<_> = log
+        .iter()
+        .filter(|l| l["type"] == "control_response")
+        .collect();
+    assert_eq!(replies.len(), ids.len());
+    for (i, (reply, id)) in replies.iter().zip(ids).enumerate() {
+        assert_eq!(reply["response"]["subtype"], "error");
+        assert!(
+            reply["response"]["request_id"] == id,
+            "reply {i} out of order"
+        );
+    }
+}
+
+#[test]
+fn approvals_and_answers_bypass_a_full_input_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    // The first reply fills the pipe. Pause the fake before it starts
+    // reading so the user messages stay queued until we release it.
+    let script = [
+        json!({"type":"control_request","request_id":"x".repeat(2 * 1024 * 1024),
+               "request":{"subtype":"elicitation"}}),
+        json!({"type":"control_request","request_id":"a",
+               "request":{"subtype":"can_use_tool","tool_name":"Write"}}),
+        json!({"type":"control_request","request_id":"b",
+               "request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode"}}),
+        json!({"type":"control_request","request_id":"q",
+               "request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion"}}),
+        json!({"type":"result","subtype":"success","is_error":false}),
+    ];
+    let lines: String = script.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(dir.path().join("fake-claude.jsonl"), lines).unwrap();
+    std::fs::write(
+        dir.path().join("fake-claude.chaos.json"),
+        r#"{"pause_after_lines":4}"#,
+    )
+    .unwrap();
+    let (mut claude, events) = start(dir.path());
+    claude.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::Question { .. }));
+    for _ in 0..h7_claude::STDIN_QUEUE {
+        claude.send("queued").unwrap();
+    }
+    // Neither the input limit nor the stall timeout applies to replies.
+    claude.set_stall_timeout(Duration::ZERO);
+    claude.approve("a", &json!({}), Approval::Allow).unwrap();
+    claude
+        .approve_setting_mode("b", &json!({}), Approval::Allow, "default")
+        .unwrap();
+    claude.answer("q", &json!({}), &BTreeMap::new()).unwrap();
+    claude.close();
+    std::fs::write(dir.path().join("fake-claude.go"), "").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(matches!(seen.first(), Some(Event::TurnEnded { .. })));
+    claude.stop();
+
+    let log = logged(dir.path());
+    assert_eq!(log[1]["response"]["subtype"], "error");
+    for (line, id) in log[2..5].iter().zip(["a", "b", "q"]) {
+        assert_eq!(line["response"]["request_id"], id);
+    }
+    let queued = &log[5..5 + h7_claude::STDIN_QUEUE];
+    assert!(queued.iter().all(|l| l["message"]["content"] == "queued"));
 }

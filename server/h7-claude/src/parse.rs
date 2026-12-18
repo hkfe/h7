@@ -75,12 +75,15 @@ impl Parser {
         let value = serde_json::from_str::<Value>(line)
             .or_else(|_| serde_json::from_str::<Value>(&replace_lone_surrogates(line)));
         let Ok(value) = value else {
-            return vec![Event::Notice {
-                text: format!(
-                    "skipped a line from claude that is not JSON: {}",
-                    cut(line, 120)
-                ),
-            }];
+            // A truncated initialize answer can contain private account
+            // details even when we cannot read its request id.
+            let message = "skipped a line from claude that is not JSON";
+            let text = if self.initializing {
+                message.to_owned()
+            } else {
+                format!("{message}: {}", cut(line, 120))
+            };
+            return vec![Event::Notice { text }];
         };
         match value["type"].as_str().unwrap_or_default() {
             "system" => self.system(&value),
