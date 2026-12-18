@@ -30,8 +30,9 @@ true` (through the root [workspace.dependencies]).
     R6  nothing but a devtools crate depends on h7-server
     R7  every dependency on an h7-* name is a path dependency into a member
     R8  the root `members` is exactly the folders under protocol/, server/,
-        clients/ and devtools/ that hold a tracked Cargo.toml; no other
-        Cargo.toml is tracked except the root's
+        clients/ and devtools/ that hold a tracked Cargo.toml, except the
+        excluded cargo-fuzz workspace; no other Cargo.toml is tracked
+        except the root's
     R9  a leaf crate (LEAVES: the backend seam, server/h7-backend) depends
         on no internal crate, so every driver can use it without a cycle
 
@@ -157,7 +158,7 @@ def _norm(crate_dir: str, rel: str) -> str:
     return "" if joined == "." else joined
 
 
-def _deps(crate_dir: str, data: dict, workspace_deps: dict) -> list[Dep]:
+def _deps(crate_dir: str, data: dict, workspace_deps: dict, workspace_dir: str = "") -> list[Dep]:
     tables = [data] + [t for t in (data.get("target") or {}).values() if isinstance(t, dict)]
     deps = []
     for table in tables:
@@ -166,12 +167,13 @@ def _deps(crate_dir: str, data: dict, workspace_deps: dict) -> list[Dep]:
                 base_dir = crate_dir
                 source = "registry"
                 if isinstance(spec, dict) and spec.get("workspace") is True:
-                    # Resolved through the root, whose paths are root-relative.
+                    # Resolved through the crate's workspace, whose paths are
+                    # relative to that workspace's folder.
                     root_spec = workspace_deps.get(key, {})
                     merged = dict(root_spec) if isinstance(root_spec, dict) else {"version": root_spec}
                     if "package" in spec:
                         merged["package"] = spec["package"]
-                    spec, base_dir, source = merged, "", "workspace"
+                    spec, base_dir, source = merged, workspace_dir, "workspace"
                 name = key
                 path = None
                 if isinstance(spec, dict):
@@ -198,28 +200,32 @@ def crates(root: Path, files: list[str]) -> list[Crate]:
         if not package:
             continue
         crate_dir = posixpath.dirname(rel)
+        # A crate that is its own workspace (cargo-fuzz's) inherits from itself.
+        own = data.get("workspace")
+        if isinstance(own, dict):
+            deps = _deps(crate_dir, data, own.get("dependencies") or {}, crate_dir)
+        else:
+            deps = _deps(crate_dir, data, workspace_deps)
         found.append(
             Crate(
                 name=package.get("name", crate_dir),
                 dir=crate_dir,
                 zone=zone_of(crate_dir + "/") or "",
-                deps=tuple(_deps(crate_dir, data, workspace_deps)),
+                deps=tuple(deps),
             )
         )
     return found
 
 
-def members(root: Path) -> list[str]:
-    data = _load(root / "Cargo.toml")
-    return [m.rstrip("/") for m in (data.get("workspace") or {}).get("members") or []]
-
-
-def rust_problems(crates: list[Crate], members: list[str], files: list[str]) -> list[str]:
+def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str]:
     problems = []
-    member_set = set(members)
+    workspace = _load(root / "Cargo.toml").get("workspace", {})
+    member_set = {m.rstrip("/") for m in workspace.get("members", [])}
+    # Only cargo-fuzz has its own workspace. Still check its dependencies.
+    standalone = {"devtools/fuzz"}.intersection(workspace.get("exclude", []))
     by_dir = {c.dir: c for c in crates if c.dir in member_set}
     for crate in crates:
-        if crate.dir not in member_set:
+        if crate.dir not in member_set and crate.dir not in standalone:
             continue
         zone = _base(crate.zone)
         for dep in crate.deps:
@@ -264,7 +270,7 @@ def rust_problems(crates: list[Crate], members: list[str], files: list[str]) -> 
             f"check-deps: {d}/Cargo.toml: R8: a crate must live under protocol/, server/, clients/ or devtools/. "
             "Move it there and list it in the root members."
         )
-    for d in sorted(expected - member_set):
+    for d in sorted(expected - member_set - standalone):
         problems.append(
             f"check-deps: {d}: R8: has a Cargo.toml but is not in the root Cargo.toml's members. Add it to members."
         )
@@ -372,7 +378,7 @@ def main(argv: list[str]) -> int:
     files = tracked(root)
     found = crates(root, files)
     problems = (
-        rust_problems(found, members(root), files) + ts_problems(root, files) + layout_problems(root, files)
+        rust_problems(root, found, files) + ts_problems(root, files) + layout_problems(root, files)
     )
     for line in problems:
         print(line)

@@ -169,6 +169,10 @@ pub enum ClientMessage {
     },
     #[serde(rename = "server.stop")]
     ServerStop { id: u64 },
+    /// Protocol 7: the agent CLIs a thread can run on, from the server's
+    /// `config.toml` (`[backends.<id>]`). Claude Code is always first.
+    #[serde(rename = "backends.list")]
+    BackendsList { id: u64 },
 }
 
 impl ClientMessage {
@@ -192,7 +196,8 @@ impl ClientMessage {
             | ClientMessage::UiReply { id, .. }
             | ClientMessage::UiLoad { id, .. }
             | ClientMessage::UiKey { id, .. }
-            | ClientMessage::ServerStop { id } => *id,
+            | ClientMessage::ServerStop { id }
+            | ClientMessage::BackendsList { id } => *id,
         }
     }
 }
@@ -241,6 +246,18 @@ pub enum ServerMessage {
         id: Option<u64>,
         code: ErrorCode,
         message: String,
+        /// `errors.v2`: the same request may work if sent again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+        retry: bool,
+        /// `errors.v2`: wait at least this long before sending it again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_ms: Option<u64>,
+        /// `errors.v2`: what the code is about (a limit, both protocol
+        /// ranges).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(type = "unknown"))]
+        details: Option<Value>,
     },
     Event {
         session_id: String,
@@ -309,6 +326,39 @@ pub enum ErrorCode {
     Busy,
     ClaudeFailed,
     Internal,
+    /// `errors.v2` from here on; a client without it gets the older code
+    /// [`ErrorCode::older`] gives.
+    Unauthorized,
+    Forbidden,
+    /// The server has too much to do; try again later.
+    Overloaded,
+    DeadlineExceeded,
+    Cancelled,
+    /// Over a limit (`details.limit`).
+    TooLarge,
+    /// The server cannot serve it now (it is stopping).
+    Unavailable,
+    /// A code this build does not know (from a newer server). Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ErrorCode {
+    /// What a client without `errors.v2` is sent instead: one of the six
+    /// codes it knows.
+    pub fn older(self) -> ErrorCode {
+        match self {
+            ErrorCode::Overloaded | ErrorCode::DeadlineExceeded | ErrorCode::Unavailable => {
+                ErrorCode::Busy
+            }
+            ErrorCode::Unauthorized
+            | ErrorCode::Forbidden
+            | ErrorCode::Cancelled
+            | ErrorCode::TooLarge => ErrorCode::BadRequest,
+            ErrorCode::Unknown => ErrorCode::Internal,
+            old => old,
+        }
+    }
 }
 
 /// Something sent with a message.
@@ -355,6 +405,31 @@ pub enum Decision {
     /// without asking for the rest of the session.
     Always,
     Deny,
+}
+
+/// `result` of `backends.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackendsListResult {
+    pub backends: Vec<BackendEntry>,
+}
+
+/// One agent CLI in `backends.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackendEntry {
+    /// `claude`, `codex`, `gemini`, `opencode`, or a `config.toml` name.
+    pub id: String,
+    /// The name to show.
+    pub name: String,
+    /// A thread may run on it.
+    pub enabled: bool,
+    /// Its driver is not proven against the real CLI yet.
+    pub experimental: bool,
+    /// Why it is off, if it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// `result` of `chats.list`.

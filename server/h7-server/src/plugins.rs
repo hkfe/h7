@@ -12,6 +12,9 @@
 //! `ui.load` for a folder that has some asks, until the user answers; the
 //! answer is kept in `<home>/trusted.json`. In a folder that brings plugins, its
 //! commands and keys replace the global ones of the same name there.
+//!
+//! The bus carries built-in and home events to every runtime. A folder's
+//! events go only to its own runtime and global handlers that opt in.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,9 +28,10 @@ use std::time::{Duration, Instant};
 use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
 use h7_lua::{
-    AgentStart, AgentsAccess, Budgets, BypassAccess, ClientView, Consent, FaultBook, HistoryAccess,
-    HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess, RunOutput,
-    ScriptCommand, Scripts, SessionsAccess, Setup, Size, Ui, UiPiece, next_ui_id,
+    AgentStart, AgentsAccess, Budgets, BypassAccess, Check, ClientView, Consent, FaultBook,
+    HistoryAccess, HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess,
+    RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, StatsBook, Ui, UiPiece, bus,
+    next_ui_id,
 };
 use h7_protocol::{ClientKind, Event, Level};
 
@@ -760,6 +764,13 @@ enum Job {
         cwd: PathBuf,
         reply: Sender<Vec<ScriptCommand>>,
     },
+    /// A home plugin's health (`/plugin info`), one line per check.
+    Health {
+        name: String,
+        reply: Sender<Option<Vec<Check>>>,
+        /// Set when the caller stopped waiting: not run if not started.
+        given_up: Arc<AtomicBool>,
+    },
     Run {
         cwd: PathBuf,
         name: String,
@@ -875,6 +886,7 @@ impl Plugins {
                 match queue.recv_timeout(wait) {
                     Ok(job) => {
                         host.run(job);
+                        host.fan_out();
                         host.forget_dropped();
                     }
                     Err(RecvTimeoutError::Timeout) => {}
@@ -914,6 +926,20 @@ impl Plugins {
         let (reply, answer) = mpsc::channel();
         let _ = self.jobs.send(Job::Commands { cwd, reply });
         wait(&answer, "commands").unwrap_or_default()
+    }
+
+    /// The health of plugin `name` in the user's plugin folder:
+    /// [`Call::NotFound`] when it is not there.
+    pub fn health(&self, name: String) -> Call<Vec<Check>> {
+        let (reply, answer) = mpsc::channel();
+        let given_up = Arc::new(AtomicBool::new(false));
+        let job = Job::Health {
+            name,
+            reply,
+            given_up: Arc::clone(&given_up),
+        };
+        let _ = self.jobs.send(job);
+        wait_call(&answer, &given_up, "health")
     }
 
     /// Runs a command: [`Call::NotFound`] if no script has it.
@@ -1122,6 +1148,8 @@ struct Host {
     budgets: Budgets,
     /// Each plugin's errors and overruns, across reloads and runtimes.
     faults: FaultBook,
+    /// What each plugin costs, across reloads and runtimes.
+    stats: StatsBook,
     /// The user's answers about permissions, across reloads and runtimes.
     consent: Consent,
     defaults: DefaultCache,
@@ -1158,6 +1186,7 @@ impl Host {
             disabled,
             budgets: budgets(),
             faults: FaultBook::new(),
+            stats: StatsBook::new(),
             consent: Consent::new(),
             defaults: DefaultCache::default(),
             here: Here::default(),
@@ -1169,6 +1198,8 @@ impl Host {
         let whole = h7_core::plugins_lock::try_hold(host.core.h7_home());
         host.global = Scripts::load_with(host.setup(&RuntimeKey::Global));
         drop(whole);
+        // There are no other runtimes yet to hear load-time emits.
+        drop(host.global.take_outgoing());
         host.listen();
         host
     }
@@ -1214,6 +1245,17 @@ impl Host {
             Job::Commands { cwd, reply } => {
                 self.at(Some(&cwd));
                 let _ = reply.send(self.commands(&cwd));
+            }
+            Job::Health {
+                name,
+                reply,
+                given_up,
+            } => {
+                if given_up.load(Ordering::SeqCst) {
+                    return;
+                }
+                self.at(None);
+                let _ = reply.send(self.global.health(&name));
             }
             Job::Run {
                 cwd,
@@ -1478,15 +1520,7 @@ impl Host {
         // What its scripts showed as they loaded goes to the folder's
         // threads, its questions noted so they can be answered. With no
         // thread there it waits in the runtime for the next one.
-        let threads =
-            (self.hub.upgrade()).is_some_and(|hub| !hub.sessions_in_folder(&folder).is_empty());
-        if threads {
-            let ui = (self.runtime(&key))
-                .map(Scripts::take_output)
-                .unwrap_or_default();
-            let ui = self.shown(&key, None, ui).ui;
-            self.to_folder(&folder, ui);
-        }
+        self.flush(&key);
         Some(key)
     }
 
@@ -1556,18 +1590,15 @@ impl Host {
         }
     }
 
-    /// Sends `ui` to every thread in `folder`.
-    fn to_folder(&self, folder: &Path, ui: Vec<Ui>) {
+    /// Sends `ui` to each of a folder's threads.
+    fn to_threads(hub: &Hub, threads: Vec<String>, ui: &[Ui]) {
         if ui.is_empty() {
             return;
         }
-        let Some(hub) = self.hub.upgrade() else {
-            return;
-        };
-        for session_id in hub.sessions_in_folder(folder) {
+        for session_id in threads {
             let shown = Shown {
                 session_id: Some(session_id),
-                ui: ui.clone(),
+                ui: ui.to_vec(),
                 ..Shown::default()
             };
             hub.deliver(None, shown);
@@ -1721,7 +1752,9 @@ impl Host {
                 scripts.adopt_presence(owner);
             }
             let lasting = self.lasting(cwd);
-            self.to_folder(&folder_of(cwd), lasting.clone());
+            if let Some(hub) = self.hub.upgrade() {
+                Self::to_threads(&hub, hub.sessions_in_folder(&folder_of(cwd)), &lasting);
+            }
             ui.extend(lasting);
         } else if owner.is_some() {
             self.presence.clear();
@@ -1900,6 +1933,7 @@ impl Host {
             }),
             budgets: self.budgets,
             faults: Some(self.faults.clone()),
+            stats: Some(self.stats.clone()),
             consent: Some(self.consent.clone()),
             log: Some(Arc::new(|line: String| log::write(line))),
         }
@@ -1920,6 +1954,54 @@ impl Host {
         all.filter_map(Scripts::next_timer).min()
     }
 
+    /// Runs work about no thread in the receiving runtime's folder.
+    /// What it shows goes to that runtime's threads, or to the thread
+    /// or window it named with `h7.with` or `h7.window`.
+    fn run_without_session(&mut self, key: &RuntimeKey, run: impl FnOnce(&mut Scripts)) {
+        self.at(match key {
+            RuntimeKey::Global => None,
+            RuntimeKey::Folder(folder) => Some(folder),
+        });
+        let Some(scripts) = self.runtime(key) else {
+            return;
+        };
+        run(scripts);
+        self.flush(key);
+    }
+
+    /// Drains the runtimes' outgoing queues in order. A handler's emits
+    /// join its own queue, never a recursive call. Each pass reaches at
+    /// least one more level of replies, up to the bus depth limit.
+    fn fan_out(&mut self) {
+        let keys = self.keys();
+        for _ in 0..bus::MAX_DEPTH {
+            let mut sent = false;
+            for source in &keys {
+                let Some(scripts) = self.runtime(source) else {
+                    continue;
+                };
+                for event in scripts.take_outgoing() {
+                    sent = true;
+                    let targets: &[RuntimeKey] = match event.from.origin {
+                        Origin::Folder(_) => &[RuntimeKey::Global],
+                        Origin::Builtin | Origin::Home => &keys,
+                    };
+                    for target in targets {
+                        // The source already delivered this event locally.
+                        if target != source && self.has(target, |s| s.hears_bus(&event)) {
+                            self.run_without_session(target, |s| {
+                                s.deliver_from_elsewhere(event.clone());
+                            });
+                        }
+                    }
+                }
+            }
+            if !sent {
+                break;
+            }
+        }
+    }
+
     /// Runs every runtime's due timers. What they show about no thread
     /// goes to the runtime's threads (every window, for the global one);
     /// what they show inside `h7.with`, to that thread.
@@ -1934,39 +2016,44 @@ impl Host {
                 continue;
             }
             ran = true;
-            match &key {
-                RuntimeKey::Global => self.at(None),
-                RuntimeKey::Folder(folder) => self.at(Some(&folder.clone())),
-            }
-            let Some(scripts) = self.runtime(&key) else {
-                continue;
-            };
-            scripts.run_timers();
-            self.flush(&key);
+            self.run_without_session(&key, |scripts| {
+                scripts.run_timers();
+            });
         }
         if ran {
+            self.fan_out();
             self.forget_dropped();
         }
     }
 
     /// Sends what runtime `key`'s scripts showed about no thread to its
     /// threads (every window, for the global one); what they showed inside
-    /// `h7.with`, to that thread.
+    /// `h7.with`, to that thread. With no threads in the folder, only
+    /// pieces addressed to a thread or window go out now.
     fn flush(&mut self, key: &RuntimeKey) {
+        let hub = self.hub.upgrade();
         let Some(scripts) = self.runtime(key) else {
             return;
         };
-        let ui = scripts.take_output();
+        let RuntimeKey::Folder(folder) = key else {
+            let ui = scripts.take_output();
+            self.deliver(key, None, ui);
+            return;
+        };
+        let mut threads = Vec::new();
+        let ui = scripts.take_output_for(|| {
+            if let Some(hub) = &hub {
+                threads = hub.sessions_in_folder(folder);
+            }
+            !threads.is_empty()
+        });
         if ui.is_empty() {
             return;
         }
-        match key {
-            RuntimeKey::Global => self.deliver(key, None, ui),
-            RuntimeKey::Folder(folder) => {
-                let shown = self.shown(key, None, ui);
-                let ui = self.windowed(shown);
-                self.to_folder(&folder.clone(), ui);
-            }
+        let shown = self.shown(key, None, ui);
+        let ui = self.windowed(shown);
+        if let Some(hub) = hub {
+            Self::to_threads(&hub, threads, &ui);
         }
     }
 
@@ -2026,7 +2113,7 @@ impl Host {
         // A plugin command is changing the plugin folder: what is there
         // may be half of it. Nothing reloads until it is done; the lock is
         // held while the files are read, so none starts meanwhile.
-        let Some(_whole) = h7_core::plugins_lock::try_hold(self.core.h7_home()) else {
+        let Some(whole) = h7_core::plugins_lock::try_hold(self.core.h7_home()) else {
             return;
         };
         let rebuild = match disabled_plugins(&self.core) {
@@ -2045,7 +2132,7 @@ impl Host {
         if changed {
             self.defaults.clear();
         }
-        let mut reloaded = false;
+        let mut ran_scripts = false;
         for key in self.keys() {
             if rebuild {
                 let mut scripts = Scripts::load_with(self.setup(&key));
@@ -2090,13 +2177,14 @@ impl Host {
                 match scripts.settings_if_changed() {
                     h7_lua::SettingsPoll::Reloaded => {}
                     h7_lua::SettingsPoll::Raised => {
+                        ran_scripts = true;
                         self.flush(&key);
                         continue;
                     }
                     h7_lua::SettingsPoll::Same => continue,
                 }
             }
-            reloaded = true;
+            ran_scripts = true;
             // An edited default plugin is no longer H7's own (cleared above,
             // before it loaded, and again for what it did as it loaded).
             self.defaults.clear();
@@ -2139,7 +2227,10 @@ impl Host {
                 );
             }
         }
-        if reloaded {
+        drop(whole);
+        if ran_scripts {
+            self.fan_out();
+            self.forget_dropped();
             self.listen();
         }
     }

@@ -1,0 +1,43 @@
+[package]
+name = "h7-fuzz"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+h7-fuzz-targets = { path = "../h7-fuzz-targets" }
+libfuzzer-sys = "0.4"
+
+[workspace]
+
+[[bin]]
+name = "claude_lines"
+path = "fuzz_targets/claude_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lenient_json"
+path = "fuzz_targets/lenient_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rules"
+path = "fuzz_targets/rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scrub"
+path = "fuzz_targets/scrub.rs"
+test = false
+doc = false
+bench = false

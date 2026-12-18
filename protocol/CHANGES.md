@@ -26,6 +26,19 @@ client declares (`protocol/rust/src/caps.rs`).
 - `protocol_mismatch` says "speaks protocol 6 to 7": a client of any
   version that only wants to stop the server says hello again with the
   first number.
+- `backends.list` lists the agent CLIs a thread can run on (`id`,
+  `name`, `enabled`, `experimental`, `why`), from `config.toml`'s
+  `[backends.<id>]` tables; Claude Code is always first and on. Nothing
+  starts a thread on another one yet.
+- Capability `errors.v2`: error codes `unauthorized`, `forbidden`,
+  `overloaded`, `deadline_exceeded`, `cancelled`, `too_large` and
+  `unavailable`, and `retry`, `after_ms` and `details` on errors. A client
+  without it gets the older code (`busy` for overloaded, deadline and
+  unavailable; `bad_request` for the rest) and none of the fields. A
+  client decodes a code it does not know as `unknown` (Rust) or
+  `internal` (the TUI). A line over 16 MiB is `too_large` with
+  `details.limit`; a refused hello has `details.server` and
+  `details.client`, the two ranges.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 

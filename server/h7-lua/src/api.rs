@@ -23,7 +23,7 @@ use h7_core::Completion;
 use h7_protocol::PickOption;
 
 /// Plugin `id`'s own `h7` table: `h7.command(name, description, fn)`,
-/// `h7.on(event_kind, fn)`, `h7.theme(name, colors)`, `h7.motion(spec)`,
+/// `h7.on(event_kind, fn, opts?)`, `h7.theme(name, colors)`, `h7.motion(spec)`,
 /// `h7.key(key, description, fn(ctx), opts?)`, `h7.config(key)`,
 /// `h7.sessions()`, `h7.clients()`, `h7.require(name)` (another script's
 /// module), and with a core `h7.rename_chat(id, name)` and
@@ -75,25 +75,37 @@ pub fn plugin_h7(
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
         "on",
-        lua.create_function(move |_, (event, f): (String, Function)| {
-            let mut registry = r.borrow_mut();
-            let subscription = Subscription {
-                registry: Rc::clone(&r),
-                event: event.clone(),
-                owner: Rc::clone(&owner),
-                function: f.clone(),
-                off: std::cell::Cell::new(true),
-            };
-            if registry.library(&owner) {
-                return Ok(subscription);
-            }
-            let script = script_of(&registry, &owner);
-            registry
-                .handlers
-                .push((event, script, Rc::clone(&owner), f));
-            subscription.off.set(false);
-            Ok(subscription)
-        })?,
+        lua.create_function(
+            move |_, (event, f, opts): (String, Function, Option<Table>)| {
+                let from_folders = match opts.map(|t| t.raw_get("from_folders")).transpose()? {
+                    None | Some(Value::Nil) => false,
+                    Some(Value::Boolean(flag)) => flag,
+                    _ => {
+                        return Err(crate::error::bad_argument(
+                            "h7.on from_folders must be a boolean",
+                        ));
+                    }
+                };
+                let mut registry = r.borrow_mut();
+                let subscription = Subscription {
+                    registry: Rc::clone(&r),
+                    event: event.clone(),
+                    owner: Rc::clone(&owner),
+                    function: f.clone(),
+                    from_folders,
+                    off: std::cell::Cell::new(true),
+                };
+                if registry.library(&owner) {
+                    return Ok(subscription);
+                }
+                let script = script_of(&registry, &owner);
+                registry
+                    .handlers
+                    .push((event, script, Rc::clone(&owner), f, from_folders));
+                subscription.off.set(false);
+                Ok(subscription)
+            },
+        )?,
     )?;
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
@@ -659,6 +671,7 @@ struct Subscription {
     event: String,
     owner: Rc<PluginId>,
     function: Function,
+    from_folders: bool,
     off: std::cell::Cell<bool>,
 }
 
@@ -669,11 +682,15 @@ impl UserData for Subscription {
                 return Ok(());
             }
             let mut r = this.registry.borrow_mut();
-            let found = r.handlers.iter().position(|(event, _, owner, f)| {
-                *event == this.event
-                    && Rc::ptr_eq(owner, &this.owner)
-                    && f.to_pointer() == this.function.to_pointer()
-            });
+            let found = r
+                .handlers
+                .iter()
+                .position(|(event, _, owner, f, from_folders)| {
+                    *event == this.event
+                        && *from_folders == this.from_folders
+                        && Rc::ptr_eq(owner, &this.owner)
+                        && f.to_pointer() == this.function.to_pointer()
+                });
             if let Some(at) = found {
                 r.handlers.remove(at);
             }
@@ -1089,11 +1106,13 @@ fn timer(
     r.next_timer += 1;
     let id = r.next_timer;
     let due = r.now() + wait;
+    let depth = if repeat { 0 } else { r.bus_depth };
     r.timers.insert(
         id,
         crate::Timer {
             due,
             every: repeat.then_some(wait),
+            depth,
             script,
             owner,
             function,

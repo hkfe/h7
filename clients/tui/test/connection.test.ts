@@ -421,7 +421,7 @@ describe("protocol 7", () => {
       const declared = hello.declaration
       expect(declared.kind).toBe("tui")
       expect(declared.name).toBe("h7-tui")
-      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images"])
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2"])
       expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
       expect(declared.pid).toBe(process.pid)
       expect((declared.platform as { os: string }).os).not.toBe("")
@@ -473,6 +473,14 @@ describe("protocol 7", () => {
     } finally {
       server.close()
     }
+  })
+
+  test("an unknown error code is internal, and errors.v2 hints are kept", () => {
+    expect(new ServerError("a_code_from_later", "x").code).toBe("internal")
+    expect(new ServerError("too_large", "x").code).toBe("too_large")
+    const hinted = new ServerError("overloaded", "x", true, 250, { limit: 4 })
+    expect([hinted.retry, hinted.afterMs, hinted.details]).toEqual([true, 250, { limit: 4 }])
+    expect(CAPS).toContain("errors.v2")
   })
 
   test("text fields lose control characters and stay within the server's limit", () => {

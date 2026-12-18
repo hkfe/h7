@@ -154,6 +154,17 @@ H7 also says `h7/undeclared_code` once per code. Each plugin shows at most
 5 problems every 10 s; the rest are only recorded. The last 50 are kept,
 across reloads, for its health page.
 
+### Health
+
+`/plugin info <name>` ends with the plugin's health. H7's own checks come
+first: its `plugin.toml`, whether it loaded (and why not), its settings,
+its permissions, whether the programs it runs are on `PATH`, how long it
+takes to load, its errors and overruns, and its last problems. Then come
+the plugin's own checks: a module that has `health(check)` calls
+`check.ok`, `check.info`, `check.warn` or `check.error`, each with
+`(text, code?)`. That function runs under the call budget, and an error
+or an overrun shows as a failed check. Health never loads a plugin.
+
 ## Schema 1
 
 No `schema` key. Only `name` is required; `version`, `description`,

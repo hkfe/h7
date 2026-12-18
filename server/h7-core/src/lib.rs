@@ -4,6 +4,7 @@
 pub mod agents;
 #[cfg(test)]
 mod backend_tests;
+pub mod backends;
 pub mod config;
 pub mod gate;
 mod home;
@@ -20,6 +21,7 @@ pub use agents::{Agent, AgentState, Change, Todo};
 pub use h7_claude::complete;
 pub use h7_claude::help_has as claude_help_has;
 pub use h7_claude::json::lenient as lenient_json;
+pub use h7_claude::set_log as set_claude_log;
 pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
 pub use h7_history::scan as history_scan;
 pub use h7_history::usage as history_usage;

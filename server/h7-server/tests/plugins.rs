@@ -1347,3 +1347,91 @@ end)"#,
     let texts = notices_until(&mut client, |t| t.starts_with("changed")).await;
     assert_eq!(texts.last().unwrap(), "changed greeting to yo");
 }
+
+/// `/plugin info <name>` ends with the plugin's health, each check at its
+/// level: H7's checks of it, then what its own `health()` says.
+#[tokio::test]
+async fn plugin_info_shows_the_plugins_health() {
+    let server = Server::start();
+    // A plugin the registry has, here written by hand.
+    let plugin = server.home.join("scripts").join("celebrate");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("init.luau"),
+        r#"h7.command("pipe", "x", function() end)
+return { health = function(check)
+  check.warn("the pipe is slow", "celebrate/slow")
+  h7.fail("broken", { message = "and then it broke" })
+end }"#,
+    )
+    .unwrap();
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        if (listed["commands"].as_array().unwrap().iter()).any(|c| c["name"] == "pipe") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the plugin never loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let registry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
+    let line = format!("info celebrate --registry {}", registry.display());
+    let run = json!({"type":"command.run","cwd":dir,"name":"plugin","args":line});
+    let _ = client.request(run).await;
+    let mut notices: Vec<(String, String)> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = client.next_within(left).await.expect("connection closed");
+        if message["type"] != "ui" || message["piece"]["kind"] != "notice" {
+            continue;
+        }
+        let text = message["piece"]["text"].as_str().unwrap().to_string();
+        let level = message["piece"]["level"].as_str().unwrap().to_string();
+        let done = text.contains("health()") || text.contains("Python");
+        notices.push((text, level));
+        if done {
+            break;
+        }
+    }
+    if notices[0].0.starts_with("/plugin needs Python") {
+        eprintln!("skipped: no Python here");
+        return;
+    }
+    let find = |text: &str| notices.iter().find(|(t, _)| t == text).cloned();
+    assert_eq!(notices[0].0, "celebrate", "{notices:?}");
+    assert!(
+        notices.iter().all(|(t, _)| !t.starts_with("error")),
+        "{notices:?}"
+    );
+    let head = notices.iter().position(|(t, _)| t == "  health:").unwrap();
+    assert!(
+        notices[..head]
+            .iter()
+            .any(|(t, _)| t.starts_with("  installed:"))
+    );
+    assert_eq!(find("    ok    loaded").unwrap().1, "info", "{notices:?}");
+    assert_eq!(
+        find("    warn  the pipe is slow (celebrate/slow)")
+            .unwrap()
+            .1,
+        "warn",
+        "{notices:?}"
+    );
+    let (last, level) = notices.last().unwrap();
+    assert!(last.contains("and then it broke"), "{notices:?}");
+    assert_eq!(level, "error");
+    // What health() raised stays in its answer: the next command shows
+    // only its own output.
+    let run = json!({"type":"command.run","cwd":dir,"name":"pipe","args":""});
+    let answer = client.request(run).await.unwrap();
+    assert!(
+        !answer.to_string().contains("and then it broke"),
+        "{answer}"
+    );
+}

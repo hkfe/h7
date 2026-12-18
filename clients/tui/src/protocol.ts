@@ -26,11 +26,12 @@ export type ClientMessage =
   | { "type": "ui.load", id: number, cwd: string }
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
   | { "type": "server.stop", id: number }
+  | { "type": "backends.list", id: number }
 
 export type ServerMessage =
   | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }
   | { "type": "ok", id: number, result: unknown }
-  | { "type": "error", id?: number, code: ErrorCode, message: string }
+  | { "type": "error", id?: number, code: ErrorCode, message: string, retry?: boolean, after_ms?: number, details?: unknown }
   | { "type": "event", session_id: string, seq: number, event: Event }
   | { "type": "ui", ui_id: string, session_id?: string, piece: UiPiece }
   | { "type": "chats_changed", chat: Chat }
@@ -271,7 +272,7 @@ export type Hint = {
   label: string,
 };
 
-export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal";
+export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal" | "unauthorized" | "forbidden" | "overloaded" | "deadline_exceeded" | "cancelled" | "too_large" | "unavailable" | "unknown";
 
 export type Scope = "here" | "all";
 
@@ -352,4 +353,16 @@ export type Limits = {
   max_line: number,
   backlog: number,
   max_backlog: number,
+};
+
+export type BackendsListResult = {
+  backends: Array<BackendEntry>,
+};
+
+export type BackendEntry = {
+  id: string,
+  name: string,
+  enabled: boolean,
+  experimental: boolean,
+  why?: string,
 };
