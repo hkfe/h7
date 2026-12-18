@@ -305,7 +305,9 @@ impl Session {
     /// [`gate::GATE_DEADLINE`] passes, and only then allowed, asked or
     /// denied. With none, or none active, nothing waits.
     pub fn set_policy(&self, policy: Arc<dyn Policy>) {
-        self.state().policy = Some(policy);
+        // The old one goes after the lock: it may still answer.
+        let old = self.state().policy.replace(policy);
+        drop(old);
     }
 
     /// The "don't ask again" label clients show for an open request, when
@@ -586,6 +588,7 @@ impl Session {
                 tool != h7_claude::QUESTION_TOOL
                     && rule.allows(tool, input)
                     && !state.vetoed.contains(*id)
+                    && !state.regating.contains_key(*id)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -599,14 +602,12 @@ impl Session {
             let deadline = state.deadline;
             let mut asks = Vec::new();
             for id in covered {
-                if state.regating.contains_key(&id) {
-                    continue;
-                }
                 let Some((tool, input)) = state.pending.get(&id).cloned() else {
                     continue;
                 };
                 let agent = state.agents.for_request(&id);
-                let ask = state.gate_request(&id, &tool, &input, agent, eligible.clone(), None);
+                let offer = state.offer_of(&id, &tool, &input);
+                let ask = state.gate_request(&id, &tool, &input, agent, eligible.clone(), offer);
                 state.attempts += 1;
                 let attempt = state.attempts;
                 state
@@ -863,7 +864,13 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
         return;
     };
     let verdicts = verdicts.filter(|_| Instant::now() <= held.due);
-    match gate::compose(&held.eligible, held.offer.clone(), verdicts.as_ref()) {
+    // Only rules the session still has: one taken back meanwhile allows
+    // nothing.
+    let eligible: Vec<Eligible> = (held.eligible.iter())
+        .filter(|e| state.rules.contains(&e.rule))
+        .cloned()
+        .collect();
+    match gate::compose(&eligible, held.offer.clone(), verdicts.as_ref()) {
         Final::Allow { .. } => {
             // A `claude` that went meanwhile has nothing to answer.
             let _ = state.approve(request_id, &held.tool, &held.input, Approval::Allow);
@@ -917,7 +924,8 @@ fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option
             scope: RuleScope::Session,
         })
         .collect();
-    match gate::compose(&eligible, None, verdicts.as_ref()) {
+    let offer = state.offer_of(request_id, &tool, &input);
+    match gate::compose(&eligible, offer.clone(), verdicts.as_ref()) {
         Final::Allow { .. } => {
             if state.resolve(request_id).is_ok() {
                 let _ = state.approve(request_id, &tool, &input, Approval::Allow);
@@ -931,8 +939,12 @@ fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option
                 state.broadcast(Event::Notice { text });
             }
         }
-        Final::Ask { .. } => {
+        Final::Ask { offer: shaped } => {
             state.vetoed.insert(request_id.to_string());
+            // Narrowed further: "don't ask again" on it follows.
+            if shaped != offer {
+                state.offers.insert(request_id.to_string(), shaped);
+            }
         }
     }
 }
@@ -1067,6 +1079,10 @@ impl State {
         else {
             return None;
         };
+        // A request that reuses an open one's id replaces it: what the
+        // hooks said of the old one no longer counts.
+        self.regating.remove(request_id);
+        self.vetoed.remove(request_id);
         let policy = self.policy.clone().filter(|p| p.active(&self.status.cwd))?;
         let eligible: Vec<Eligible> = (self.rules.iter())
             .filter(|r| r.allows(tool, input))
@@ -1098,6 +1114,19 @@ impl State {
             },
         );
         Some((policy, ask, attempt))
+    }
+
+    /// The "don't ask again" offer of open request `id` as it stands: as
+    /// hooks shaped it, else core's.
+    fn offer_of(&self, id: &str, tool: &str, input: &Value) -> Option<Offer> {
+        if let Some(shaped) = self.offers.get(id) {
+            return shaped.clone();
+        }
+        Rule::for_request(tool, input).map(|rule| Offer {
+            label: rule.label(),
+            rule,
+            scopes: vec![RuleScope::Session],
+        })
     }
 
     /// Requests held or re-checked for a process that is gone: their
@@ -1204,6 +1233,8 @@ impl State {
             } => {
                 let asked = (tool.clone(), input.clone());
                 self.pending.insert(request_id.clone(), asked);
+                // An old re-check of the same id does not answer this one.
+                self.regating.remove(request_id);
             }
             Event::Question {
                 request_id, input, ..
@@ -1676,6 +1707,24 @@ mod tests {
         let state = session.state();
         assert!(state.vetoed.contains("r1") && state.vetoed.contains("r2"));
         assert_eq!(stub.asked.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_rule_taken_back_while_held_allows_nothing() {
+        let (session, _stub, updates) = gated_session(None);
+        session.set_rules(vec![Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["cargo".into(), "test".into()],
+        }]);
+        follow(&session.inner, 0, asks("r1", "cargo test"));
+        session.set_rules(Vec::new());
+        let pass = answers(gate::Narrow::Pass, Default::default());
+        gated(&Arc::downgrade(&session.inner), "r1", 1, pass);
+        assert!(matches!(
+            &heard(&updates)[..],
+            [Event::ApprovalNeeded { .. }]
+        ));
+        assert!(session.waiting());
     }
 
     #[test]
