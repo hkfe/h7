@@ -53,6 +53,9 @@ pub(crate) struct EntryCtx {
     pub window: Option<u64>,
     pub row: Option<String>,
     pub within: Option<(Session, String)>,
+    /// The depth of the bus event it handles, or that the entry point
+    /// that made it handled (0: none).
+    pub depth: u32,
 }
 
 /// A task: an entry point's thread, parked or about to run.
@@ -336,6 +339,7 @@ impl Registry {
                 .within
                 .as_ref()
                 .map(|(session, to)| (session.clone(), to.clone())),
+            depth: self.bus_depth,
         }
     }
 

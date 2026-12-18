@@ -735,6 +735,8 @@ impl Registered {
         r.handlers.retain(|(_, script, ..)| script != file);
         // What it spawned before it failed never runs.
         r.tasks.retain(|_, task| task.script != file);
+        // What it emitted is not delivered: it never loaded.
+        r.bus.retain(|emitted| emitted.script != file);
         r.keys.retain(|(_, script, ..)| script != file);
         r.approvals.retain(|(script, ..)| script != file);
         for entry in self.approvals {
@@ -1798,7 +1800,7 @@ impl Scripts {
     /// ([`WALL`]), if one waits.
     pub fn next_timer(&self) -> Option<Instant> {
         let r = self.registry.borrow();
-        if !r.ready.is_empty() {
+        if !r.ready.is_empty() || !r.bus.is_empty() {
             // Left over from a settle that ran its fill.
             return Some(Instant::now());
         }
@@ -2063,6 +2065,7 @@ impl Scripts {
                 std::mem::replace(&mut r.within, task.ctx.within.clone()),
                 r.current_task
                     .replace((id, task.thread.clone(), Rc::clone(&task.owner))),
+                std::mem::replace(&mut r.bus_depth, task.ctx.depth),
             )
         };
         let budgets = &self.setup.budgets;
@@ -2091,8 +2094,20 @@ impl Scripts {
         let trip = armed.and_then(|a| a.end());
         {
             let mut r = self.registry.borrow_mut();
-            let (route, resuming, running, session, acting, own, window, row, within, current) =
-                outer;
+            let (
+                route,
+                resuming,
+                running,
+                session,
+                acting,
+                own,
+                window,
+                row,
+                within,
+                current,
+                bus_depth,
+            ) = outer;
+            r.bus_depth = bus_depth;
             r.route = route;
             r.resuming = resuming;
             r.running = running;
@@ -2183,18 +2198,26 @@ impl Scripts {
             }
             r.settling = true;
         }
-        for _ in 0..SETTLE_SLICES {
-            let next = self.registry.borrow_mut().ready.pop_front();
-            let Some(next) = next else {
-                // Tasks first; then the next bus event, if any.
-                let emitted = self.registry.borrow_mut().bus.pop_front();
-                match emitted {
-                    Some(emitted) => {
-                        self.deliver(emitted);
-                        continue;
-                    }
-                    None => break,
+        let mut slices = 0;
+        // Ready work and bus events take turns, so neither starves.
+        let mut bus_turn = false;
+        while slices < SETTLE_SLICES {
+            slices += 1;
+            bus_turn = !bus_turn;
+            let (next, emitted) = {
+                let mut r = self.registry.borrow_mut();
+                match (bus_turn || r.ready.is_empty()).then(|| r.bus.pop_front()) {
+                    Some(Some(emitted)) => (None, Some(emitted)),
+                    _ => (r.ready.pop_front(), None),
                 }
+            };
+            if let Some(emitted) = emitted {
+                // Each handler counts as a slice.
+                slices += self.deliver(emitted).saturating_sub(1);
+                continue;
+            }
+            let Some(next) = next else {
+                break;
             };
             let (id, args) = match next {
                 task::Ready::Start(id) => (id, MultiValue::new()),
@@ -2221,11 +2244,13 @@ impl Scripts {
     /// Hands bus event `emitted` to every handler of its kind, each as a
     /// task with its own read-only copy of the payload, and `ctx.from`
     /// and `ctx.depth`.
-    fn deliver(&self, emitted: bus::Emitted) {
+    /// How many handlers it ran: each counts as a slice.
+    fn deliver(&self, emitted: bus::Emitted) -> usize {
         let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
             .filter(|(wanted, ..)| *wanted == emitted.kind)
             .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()))
             .collect();
+        let count = handlers.len();
         for (script, owner, function) in handlers {
             let thread = match self.lua.create_thread(function) {
                 Ok(thread) => thread,
@@ -2239,12 +2264,14 @@ impl Scripts {
                 owner,
                 script,
                 thread,
-                ctx: task::EntryCtx::default(),
+                ctx: task::EntryCtx {
+                    depth: emitted.depth,
+                    ..task::EntryCtx::default()
+                },
                 entry: Entry::Event,
                 wall: Instant::now() + task::WALL,
                 future: None,
             };
-            let outer = std::mem::replace(&mut self.registry.borrow_mut().bus_depth, emitted.depth);
             let (lua, from, payload, depth) =
                 (&self.lua, &emitted.from, &emitted.payload, emitted.depth);
             self.slice(id, task, Some(None), |ctx| {
@@ -2258,8 +2285,8 @@ impl Scripts {
                 }
                 Ok(args)
             });
-            self.registry.borrow_mut().bus_depth = outer;
         }
+        count
     }
 
     /// Runs a callback from [`Scripts::settle`] as a task of its own.

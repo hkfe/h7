@@ -282,6 +282,9 @@ pub fn plugin_h7(
     h7.set(
         "emit",
         lua.create_function(move |lua, (name, payload): (String, Value)| {
+            if let Err(e) = crate::bus::check(&mut r.borrow_mut(), &owner, &name)? {
+                return Ok((false, Value::Table(e.to_lua(lua)?)));
+            }
             let payload = crate::json::encode(lua, &payload)
                 .map_err(|e| crate::error::bad_argument(format!("h7.emit payload: {e}")))?;
             let sent = crate::bus::emit(&mut r.borrow_mut(), &owner, &name, payload)?;

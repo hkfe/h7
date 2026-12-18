@@ -129,3 +129,36 @@ fn bus_kinds_are_not_asked_of_the_server() {
     let (_, kinds) = scripts.wants();
     assert!(!kinds.contains("a.pushed"), "{kinds:?}");
 }
+
+#[test]
+fn another_plugin_cannot_emit_with_a_borrowed_emit() {
+    let (_dir, mut scripts) = load(&[
+        ("a", r#"return {emit = h7.emit}"#),
+        (
+            "b",
+            r#"h7.command("go", "go", function(args, ctx)
+  local ok, err = pcall(h7.require("a").emit, "changed")
+  ctx.notify(tostring(ok) .. " " .. tostring(err):match("sends as the plugin it belongs to") )
+end)
+h7.on("a.changed", function(_, ctx) ctx.notify("heard") end)"#,
+        ),
+    ]);
+    assert_eq!(
+        run(&mut scripts, "go"),
+        ["false sends as the plugin it belongs to"]
+    );
+}
+
+#[test]
+fn awaiting_in_a_handler_keeps_its_depth() {
+    let (_dir, mut scripts) = load(&[(
+        "a",
+        r#"h7.on("a.ping", function(payload, ctx)
+  h7.spawn(function() end):await()
+  local ok, err = h7.emit("ping", {})
+  if not ok then ctx.notify("stopped at " .. ctx.depth .. " " .. err.code) end
+end)
+h7.command("deep", "deep", function(args, ctx) h7.emit("ping") end)"#,
+    )]);
+    assert_eq!(run(&mut scripts, "deep"), ["stopped at 8 h7/bus_too_deep"]);
+}

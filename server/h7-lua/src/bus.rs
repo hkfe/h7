@@ -28,6 +28,8 @@ pub const MAX_PAYLOAD: usize = 64 * 1024;
 pub const MAX_DEPTH: u32 = 8;
 /// Emits a second, per plugin.
 pub const MAX_RATE: usize = 200;
+/// Events waiting to be delivered, in a runtime.
+pub const MAX_QUEUED: usize = 1024;
 
 /// An emitted event on its way.
 pub(crate) struct Emitted {
@@ -35,6 +37,8 @@ pub(crate) struct Emitted {
     pub kind: String,
     pub payload: serde_json::Value,
     pub from: Rc<PluginId>,
+    /// The file that emitted it: one that fails to load takes it back.
+    pub script: String,
     pub depth: u32,
 }
 
@@ -54,31 +58,46 @@ pub fn is_bus_kind(kind: &str) -> bool {
     kind.contains('.')
 }
 
-/// `h7.emit(name, payload)` for plugin `from`: queued, or why not.
-pub(crate) fn emit(
+/// Whether plugin `from` may emit `name` now, before its payload is
+/// encoded: the name, the sender (only a plugin's own `h7.emit`, from its
+/// own code), the depth, the queue and the rate.
+pub(crate) fn check(
     registry: &mut Registry,
     from: &Rc<PluginId>,
     name: &str,
-    payload: serde_json::Value,
 ) -> mlua::Result<Result<(), H7Error>> {
     if !valid_name(name) {
         return Err(bad_argument(format!(
             "event name {name:?} must be lowercase letters, digits, _ . -, starting with a letter"
         )));
     }
-    let size = serde_json::to_vec(&payload).map(|v| v.len()).unwrap_or(0);
-    if size > MAX_PAYLOAD {
-        return Ok(Err(H7Error::new(
-            Code::BusTooLarge,
-            format!("the payload is {size} bytes; at most {MAX_PAYLOAD}"),
+    match &registry.acting {
+        Some(acting) if **acting == **from => {}
+        _ => {
+            return Err(bad_argument(
+                "h7.emit sends as the plugin it belongs to, from that plugin's own code only",
+            ));
+        }
+    }
+    if from.name.contains('.') {
+        // `a.b` emitting `c` would be `a.b.c`, as `a` emitting `b.c`.
+        return Err(bad_argument(format!(
+            "the {} plugin cannot emit: a dot in its name makes its events ambiguous",
+            from.label()
         )));
     }
-    let depth = registry.bus_depth + 1;
-    if depth > MAX_DEPTH {
+    if registry.bus_depth + 1 > MAX_DEPTH {
         return Ok(Err(H7Error::new(
             Code::BusTooDeep,
             format!("events emitted from bus handlers go at most {MAX_DEPTH} deep"),
         )));
+    }
+    if registry.bus.len() >= MAX_QUEUED {
+        return Ok(Err(H7Error::new(
+            Code::BusRate,
+            format!("{MAX_QUEUED} events are waiting to be delivered"),
+        )
+        .retry(Some(1000))));
     }
     let now = Instant::now();
     let sent = registry.bus_rate.entry(from.key()).or_default();
@@ -95,11 +114,36 @@ pub(crate) fn emit(
         )
         .retry(Some(1000))));
     }
-    sent.push_back(now);
+    Ok(Ok(()))
+}
+
+/// `h7.emit(name, payload)` for plugin `from`, once [`check`]ed: queued,
+/// or why not.
+pub(crate) fn emit(
+    registry: &mut Registry,
+    from: &Rc<PluginId>,
+    name: &str,
+    payload: serde_json::Value,
+) -> mlua::Result<Result<(), H7Error>> {
+    let size = serde_json::to_vec(&payload).map(|v| v.len()).unwrap_or(0);
+    if size > MAX_PAYLOAD {
+        return Ok(Err(H7Error::new(
+            Code::BusTooLarge,
+            format!("the payload is {size} bytes; at most {MAX_PAYLOAD}"),
+        )));
+    }
+    let depth = registry.bus_depth + 1;
+    registry
+        .bus_rate
+        .entry(from.key())
+        .or_default()
+        .push_back(Instant::now());
+    let script = registry.running.clone();
     registry.bus.push_back(Emitted {
         kind: format!("{}.{name}", from.name),
         payload,
         from: Rc::clone(from),
+        script,
         depth,
     });
     Ok(Ok(()))
