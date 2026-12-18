@@ -226,7 +226,8 @@ mod tests {
 
     #[test]
     fn check_enforces_the_limits() {
-        let bad: Vec<(&str, Box<dyn Fn(&mut ClientDeclaration)>)> = vec![
+        type Spoil = Box<dyn Fn(&mut ClientDeclaration)>;
+        let bad: Vec<(&str, Spoil)> = vec![
             ("name", Box::new(|d| d.name = String::new())),
             ("name", Box::new(|d| d.name = "x".repeat(65))),
             ("version", Box::new(|d| d.version = "0.3\n0".into())),
