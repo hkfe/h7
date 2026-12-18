@@ -114,12 +114,10 @@ fn log_args(dir: &Path) -> Vec<Vec<String>> {
 }
 
 fn log_lines(dir: &Path) -> Vec<Value> {
-    fs::read_to_string(dir.join("fake-claude.log"))
-        .unwrap()
-        .lines()
-        .filter(|l| l.starts_with('{'))
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect()
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let mut lines = log.lines().filter(|l| l.starts_with('{')).peekable();
+    let _ = lines.next_if_eq(&h7_claude::initialize(&[]));
+    lines.map(|l| serde_json::from_str(l).unwrap()).collect()
 }
 
 #[test]

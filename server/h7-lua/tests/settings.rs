@@ -310,7 +310,7 @@ h7.command("try", "x", function(args, ctx) ctx.notify(tostring(ok) .. " " .. tos
     texts(&mut scripts);
     let said = run(&mut scripts, "try");
     assert!(said[0].starts_with("false "), "{said:?}");
-    assert!(said[0].contains("plugin.toml is not valid"), "{said:?}");
+    assert!(said[0].contains("nope"), "{said:?}");
 }
 
 /// A project folder's copy of a plugin uses its own manifest, not the

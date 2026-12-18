@@ -25,9 +25,10 @@ use std::time::{Duration, Instant};
 use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
 use h7_lua::{
-    AgentStart, AgentsAccess, Budgets, BypassAccess, ClientView, Consent, FaultBook, HistoryAccess,
-    HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess, RunOutput,
-    ScriptCommand, Scripts, SessionsAccess, Setup, Size, StatsBook, Ui, UiPiece, next_ui_id,
+    AgentStart, AgentsAccess, Budgets, BypassAccess, Check, ClientView, Consent, FaultBook,
+    HistoryAccess, HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess,
+    RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, StatsBook, Ui, UiPiece,
+    next_ui_id,
 };
 use h7_protocol::{ClientKind, Event, Level};
 
@@ -760,6 +761,13 @@ enum Job {
         cwd: PathBuf,
         reply: Sender<Vec<ScriptCommand>>,
     },
+    /// A home plugin's health (`/plugin info`), one line per check.
+    Health {
+        name: String,
+        reply: Sender<Option<Vec<Check>>>,
+        /// Set when the caller stopped waiting: not run if not started.
+        given_up: Arc<AtomicBool>,
+    },
     Run {
         cwd: PathBuf,
         name: String,
@@ -914,6 +922,20 @@ impl Plugins {
         let (reply, answer) = mpsc::channel();
         let _ = self.jobs.send(Job::Commands { cwd, reply });
         wait(&answer, "commands").unwrap_or_default()
+    }
+
+    /// The health of plugin `name` in the user's plugin folder:
+    /// [`Call::NotFound`] when it is not there.
+    pub fn health(&self, name: String) -> Call<Vec<Check>> {
+        let (reply, answer) = mpsc::channel();
+        let given_up = Arc::new(AtomicBool::new(false));
+        let job = Job::Health {
+            name,
+            reply,
+            given_up: Arc::clone(&given_up),
+        };
+        let _ = self.jobs.send(job);
+        wait_call(&answer, &given_up, "health")
     }
 
     /// Runs a command: [`Call::NotFound`] if no script has it.
@@ -1217,6 +1239,17 @@ impl Host {
             Job::Commands { cwd, reply } => {
                 self.at(Some(&cwd));
                 let _ = reply.send(self.commands(&cwd));
+            }
+            Job::Health {
+                name,
+                reply,
+                given_up,
+            } => {
+                if given_up.load(Ordering::SeqCst) {
+                    return;
+                }
+                self.at(None);
+                let _ = reply.send(self.global.health(&name));
             }
             Job::Run {
                 cwd,

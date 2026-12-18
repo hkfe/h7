@@ -175,6 +175,47 @@ fn ask_user_question_becomes_a_question() {
 }
 
 #[test]
+fn only_the_pending_initialize_response_is_consumed() {
+    let refused = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"error","error":"unsupported"}}"#;
+    let success = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"success","response":{"model":"m"}}}"#;
+    let other = r#"{"type":"control_response","response":{"request_id":"h7-1","subtype":"error","error":"refused"}}"#;
+    for reply in [refused, success] {
+        let mut parser = Parser::new();
+        parser.initialize();
+        assert!(matches!(
+            parser.line(other).as_slice(),
+            [Event::Notice { .. }]
+        ));
+        assert!(parser.line(reply).is_empty());
+        assert!(matches!(
+            parser.line(refused).as_slice(),
+            [Event::Notice { .. }]
+        ));
+    }
+}
+
+#[test]
+fn malformed_lines_omit_excerpts_while_initialize_is_pending() {
+    let mut parser = Parser::new();
+    parser.initialize();
+    let truncated = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"error","error":"PRIVATE_SENTINEL"#;
+    for line in [truncated, "other malformed line"] {
+        assert_eq!(
+            parser.line(line),
+            [Event::Notice {
+                text: "skipped a line from claude that is not JSON".into(),
+            }]
+        );
+    }
+    let reply = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"success"}}"#;
+    assert!(parser.line(reply).is_empty());
+    assert!(matches!(
+        parser.line("oops").as_slice(),
+        [Event::Notice { text }] if text.contains("oops")
+    ));
+}
+
+#[test]
 fn control_responses_report_model_mode_and_refusals() {
     let events = parse_all(CONTROL);
     assert_eq!(
