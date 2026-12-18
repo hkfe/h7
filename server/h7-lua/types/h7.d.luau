@@ -1640,6 +1640,13 @@ declare h7: {
     --- @since 1.0
     on_request: (callback: (req: ApprovalRequest, ctx: Context) -> ApprovalVerdict?) -> (),
   },
+  --- Take home paths, user names, emails, tokens and keys, and account or
+  --- session ids out of text, also the extra names given.
+  --- @since 1.0
+  scrub: (text: string?, extra_names: {string}?) -> string,
+  --- The user names in the home paths of text, to pass to scrub.
+  --- @since 1.0
+  scrub_names: (text: string?) -> {string},
   --- The chat functions, grouped: rename, pin and get.
   --- @since 1.0
   chats: {
