@@ -24,9 +24,9 @@ use std::time::{Duration, Instant};
 use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
 use h7_lua::{
-    AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, ModelAccess, Origin,
-    PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, Ui,
-    UiPiece, next_ui_id,
+    AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, HistoryAccess,
+    ModelAccess, Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts,
+    SessionsAccess, Setup, Size, Ui, UiPiece, next_ui_id,
 };
 use h7_protocol::{Event, Level};
 
@@ -560,6 +560,52 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> RunAccess {
     }
 }
 
+/// How plugins of a runtime read every Claude chat (`h7.history.scan`):
+/// once the user let the plugin (`history` under `[plugins.allowed]`;
+/// H7's defaults are asked too). Each scan reads on a thread of its own.
+fn history_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> HistoryAccess {
+    let (a, b) = (grants.clone(), grants.clone());
+    let allowed = move |id: &PluginId| a.allowed(id, "history");
+    let allow = move |id: &PluginId| b.allow(id, "history", "read every chat");
+    let scan = {
+        let (claude_dir, hub, at) = (core.claude_dir().to_path_buf(), hub.clone(), at.clone());
+        move |id: u64, cursor: Option<String>, session: Option<&Session>| {
+            let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
+            let (claude_dir, jobs, runtime, here) = (
+                claude_dir.clone(),
+                at.jobs.clone(),
+                at.key.clone(),
+                at.now(),
+            );
+            let spawned = thread::Builder::new()
+                .name("h7-history-scan".into())
+                .spawn(move || {
+                    let result =
+                        h7_core::history_scan(&claude_dir, cursor.as_deref(), h7_lua::SCAN_BYTES)
+                            .map_err(|e| format!("cannot read Claude's chats: {e}"));
+                    if let Err(e) = &result {
+                        log::write(format!("a plugin scanned the chats: {e}"));
+                    }
+                    let _ = jobs.send(Job::Scanned {
+                        runtime,
+                        here,
+                        session_id,
+                        id,
+                        result,
+                    });
+                });
+            if let Err(e) = spawned {
+                log::write(format!("cannot start a scan of the chats: {e}"));
+            }
+        }
+    };
+    HistoryAccess {
+        allowed: Arc::new(allowed),
+        allow: Arc::new(allow),
+        scan: Arc::new(scan),
+    }
+}
+
 /// How plugins of a runtime start background sessions
 /// (`h7.agents.start`): once the user let the plugin (`agents` under
 /// `[plugins.allowed]`; H7's defaults may). The session opens in its
@@ -709,6 +755,15 @@ enum Job {
         session_id: Option<String>,
         id: u64,
         result: Result<RunOutput, String>,
+    },
+    /// A scan of Claude's chats a script started has its batch.
+    Scanned {
+        runtime: RuntimeKey,
+        /// The folder of the job that started it.
+        here: Option<PathBuf>,
+        session_id: Option<String>,
+        id: u64,
+        result: Result<h7_lua::ScanBatch, String>,
     },
     Event {
         session_id: String,
@@ -1146,6 +1201,24 @@ impl Host {
                     return;
                 };
                 scripts.ran(id, result);
+                let ui = scripts.take_output();
+                self.deliver(&runtime, session_id, ui);
+            }
+            Job::Scanned {
+                runtime,
+                here,
+                session_id,
+                id,
+                result,
+            } => {
+                self.at(here.as_deref());
+                let Some(scripts) = self.runtime(&runtime) else {
+                    log::write(format!(
+                        "plugins: a scan ended for a runtime that is gone ({runtime:?})"
+                    ));
+                    return;
+                };
+                scripts.scanned(id, result);
                 let ui = scripts.take_output();
                 self.deliver(&runtime, session_id, ui);
             }
@@ -1751,6 +1824,7 @@ impl Host {
             presence: Some(crate::presence::access(&grants, &self.presence)),
             run: Some(run_access(&grants, &hub, &at)),
             agents: Some(agents_access(&grants, &hub, &at)),
+            history: Some(history_access(&grants, core, &hub, &at)),
             bypass: Some(bypass_access(&grants)),
             about: Some(h7_lua::About {
                 version: env!("CARGO_PKG_VERSION").into(),
