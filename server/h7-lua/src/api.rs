@@ -73,14 +73,22 @@ pub fn plugin_h7(
         "on",
         lua.create_function(move |_, (event, f): (String, Function)| {
             let mut registry = r.borrow_mut();
+            let subscription = Subscription {
+                registry: Rc::clone(&r),
+                event: event.clone(),
+                owner: Rc::clone(&owner),
+                function: f.clone(),
+                off: std::cell::Cell::new(true),
+            };
             if registry.library(&owner) {
-                return Ok(());
+                return Ok(subscription);
             }
             let script = script_of(&registry, &owner);
             registry
                 .handlers
                 .push((event, script, Rc::clone(&owner), f));
-            Ok(())
+            subscription.off.set(false);
+            Ok(subscription)
         })?,
     )?;
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
@@ -176,6 +184,41 @@ pub fn plugin_h7(
         })?,
     )?;
     h7.set("fs", fs_table(lua)?)?;
+    h7.set("null", crate::json::null(lua))?;
+    h7.set(
+        "array",
+        lua.create_function(|lua, t: Value| {
+            let t = match t {
+                Value::Nil => lua.create_table()?,
+                Value::Table(t) if t.is_readonly() => {
+                    return Err(crate::error::bad_argument(
+                        "h7.array cannot mark a read-only table; copy it first",
+                    ));
+                }
+                Value::Table(t) => t,
+                other => {
+                    return Err(crate::error::bad_argument(format!(
+                        "h7.array takes a table, not a {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            crate::json::mark_array(lua, &t)?;
+            Ok(t)
+        })?,
+    )?;
+    let name = id.name.clone();
+    h7.set(
+        "error",
+        lua.create_function(move |lua, (code, vars): (Value, Option<Table>)| {
+            let Value::String(code) = code else {
+                return Err(crate::error::bad_argument(
+                    "h7.error takes a code such as \"not_found\"",
+                ));
+            };
+            crate::error::plugin_error(lua, &name, &code.to_str()?, vars)
+        })?,
+    )?;
     let api = lua.create_table()?;
     api.set("version", crate::api_version::API_VERSION)?;
     api.set(
@@ -321,8 +364,48 @@ pub fn plugin_h7(
                 Ok(())
             })?,
         )?;
+        // The same, grouped: `h7.chats.rename`, `.pin` and `.get`.
+        let chats = lua.create_table()?;
+        for (new, old) in [
+            ("rename", "rename_chat"),
+            ("pin", "pin_chat"),
+            ("get", "chat"),
+        ] {
+            chats.set(new, h7.get::<Function>(old)?)?;
+        }
+        h7.set("chats", chats)?;
     }
     Ok(h7)
+}
+
+/// What `h7.on` returns: `:off()` stops that handler. Calling it again
+/// does nothing.
+struct Subscription {
+    registry: Rc<RefCell<Registry>>,
+    event: String,
+    owner: Rc<PluginId>,
+    function: Function,
+    off: std::cell::Cell<bool>,
+}
+
+impl UserData for Subscription {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("off", |_, this, ()| {
+            if this.off.replace(true) {
+                return Ok(());
+            }
+            let mut r = this.registry.borrow_mut();
+            let found = r.handlers.iter().position(|(event, _, owner, f)| {
+                *event == this.event
+                    && Rc::ptr_eq(owner, &this.owner)
+                    && f.to_pointer() == this.function.to_pointer()
+            });
+            if let Some(at) = found {
+                r.handlers.remove(at);
+            }
+            Ok(())
+        });
+    }
 }
 
 /// The file of plugin `id` that runs or loads now (`dispatch/sanitize.luau`
