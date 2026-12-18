@@ -211,6 +211,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
+| `server/h7-manifest/` | rust, e2e, index (`registry.py` runs it) |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
@@ -310,6 +311,18 @@ end)
   `chat_id`, `turn` (1, 2, ... in this thread since the server started)
   and `id`, unique to the turn, to count it once. `session:history()`
   rows have `at_ms` when their line said; `h7.now_ms()` is the clock.
+- `h7.approvals.on_request(fn(req, ctx))` reviews each tool approval
+  before it is shown (one hook per plugin; no permission needed). `req`
+  is read only: `tool`, `input`, `cwd`, `mode`, `agent_id`, `eligible`
+  (the user's rules that would allow it) and `offer` (the "don't ask
+  again" offer). Return nil to pass, `{verdict = "ask"}` to always show
+  it, `{verdict = "deny", reason = "..."}` to refuse it (Claude and the
+  user are told who and why), and `offer = false` or `offer = {scopes =
+  {...}}` to remove or narrow the offer. A hook can only narrow: `allow`
+  counts as pass. One that errors or takes longer than 250 ms counts as
+  asking; one whose plugin is turned off keeps every request asking until
+  it loads again or is disabled. The default `approvals` plugin is one:
+  `[plugins.approvals] deny`, `ask` and `offer_scopes` in config.toml.
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)` (`bypassPermissions` needs the `bypass` permission, see
   below), `:set_effort(e)` (from the next message), `:status()`,
