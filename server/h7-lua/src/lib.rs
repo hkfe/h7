@@ -54,6 +54,7 @@ pub mod json;
 mod problems;
 pub mod scrub;
 mod settings;
+pub mod stats;
 mod task;
 mod ui;
 
@@ -62,6 +63,7 @@ pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
 pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 pub use scrub::{ScrubError, Scrubber};
+pub use stats::{PluginStats, StatsBook, Times};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};
 
 use std::cell::RefCell;
@@ -224,6 +226,9 @@ pub struct Setup {
     /// Each plugin's faults, kept across reloads (and shared by every
     /// runtime H7 has). Without one, the runtime keeps its own.
     pub faults: Option<FaultBook>,
+    /// What each plugin costs, kept across reloads (and shared by every
+    /// runtime H7 has). Without one, the runtime keeps its own.
+    pub stats: Option<StatsBook>,
     /// The user's answers and open questions about permissions, kept
     /// across reloads (and shared by every runtime H7 has). Without one,
     /// the runtime keeps its own.
@@ -1050,6 +1055,7 @@ pub struct Scripts {
     /// The deadline of the entry point that runs.
     gate: Rc<Gate>,
     faults: FaultBook,
+    stats: StatsBook,
     consent: Consent,
 }
 
@@ -1064,6 +1070,19 @@ pub(crate) enum Entry {
     /// An approvals hook: an event's budget, cut to the time left before
     /// the gate's deadline.
     Approval(Duration),
+}
+
+impl Entry {
+    /// Its name in a plugin's stats.
+    fn kind(&self) -> &'static str {
+        match self {
+            Entry::Event => "event",
+            Entry::Key => "key",
+            Entry::Call => "call",
+            Entry::Timer => "timer",
+            Entry::Approval(_) => "approval",
+        }
+    }
 }
 
 /// Where an entry point comes from: a window's key (its size), or none.
@@ -1110,6 +1129,7 @@ impl Scripts {
 
     pub fn load_with(setup: Setup) -> Scripts {
         let faults = setup.faults.clone().unwrap_or_default();
+        let stats = setup.stats.clone().unwrap_or_default();
         let consent = setup.consent.clone().unwrap_or_default();
         let mut scripts = Scripts {
             setup: Rc::new(setup),
@@ -1121,6 +1141,7 @@ impl Scripts {
             manifest_stamps: Vec::new(),
             gate: Rc::default(),
             faults,
+            stats,
             consent,
         };
         scripts.reload();
@@ -1311,6 +1332,12 @@ impl Scripts {
     pub fn adopt_problems(&mut self, old: &Scripts) {
         let problems = std::mem::take(&mut old.registry.borrow_mut().problems);
         self.registry.borrow_mut().problems = problems;
+    }
+
+    /// What plugin `id` costs (load and entry times, overruns, errors, its
+    /// last log lines).
+    pub fn stats(&self, id: &PluginId) -> Option<PluginStats> {
+        self.stats.get(id)
     }
 
     /// The last problems plugin `name` raised (`ctx.problem`, `h7.fail`),
@@ -1630,8 +1657,13 @@ impl Scripts {
                 continue;
             }
             let armed = self.gate.arm(self.setup.budgets.load);
+            let started = Instant::now();
             let loaded = load_module(&self.lua, &self.registry, &name);
             let trip = armed.and_then(|a| a.end());
+            if !name.contains('/') {
+                let owner = self.plugin_id(&name);
+                self.stats.loaded(&owner, started.elapsed());
+            }
             if let Err(e) = loaded {
                 // A file that could not be read; script errors are reported as they happen.
                 if self.registry.borrow_mut().failed.insert(name.clone()) {
@@ -2417,9 +2449,14 @@ impl Scripts {
             Entry::Approval(left) => budgets.event.min(left),
         };
         let armed = self.gate.arm(budget);
+        let outer_entry = armed.is_some();
+        let started = Instant::now();
         let result =
             api::context(&self.lua, &self.registry, owner, script, session, None).and_then(f);
         let trip = armed.and_then(|a| a.end());
+        if outer_entry {
+            self.stats.entered(owner, entry.kind(), started.elapsed());
+        }
         {
             let mut r = self.registry.borrow_mut();
             let (running, session, acting, own, window, row) = outer;
@@ -2504,6 +2541,8 @@ impl Scripts {
             Entry::Approval(left) => budgets.event.min(left),
         };
         let armed = self.gate.arm(budget);
+        let outer_entry = armed.is_some();
+        let started = Instant::now();
         let ctx = match ctx {
             Some(size) => api::context(
                 &self.lua,
@@ -2520,6 +2559,10 @@ impl Scripts {
             .and_then(args)
             .and_then(|args| task.thread.resume::<MultiValue>(args));
         let trip = armed.and_then(|a| a.end());
+        if outer_entry {
+            self.stats
+                .entered(&task.owner, task.entry.kind(), started.elapsed());
+        }
         {
             let mut r = self.registry.borrow_mut();
             let (route, resuming, running, session, acting, own, window, row, within, current) =
@@ -2739,6 +2782,8 @@ impl Scripts {
             api::script_of(&r, &id)
         });
         let why = format!("took longer than {} ms", trip.budget.as_millis());
+        self.stats.overran(&id);
+        self.stats.log(&id, &format!("overrun: {script}: {why}"));
         if let Some(log) = &self.setup.log {
             log(format!("plugins: the {} plugin {why}", id.label()));
         }
@@ -2752,6 +2797,8 @@ impl Scripts {
 
     /// An entry point of `id` raised an error.
     fn faulted(&self, id: &Rc<PluginId>, script: &str, error: &str, quiet: Duration) {
+        self.stats.failed(id);
+        self.stats.log(id, &format!("error: {script}: {error}"));
         match self.faults.error(id, self.stamps_of(&id.name), quiet) {
             Verdict::Off(more) => {
                 self.notice(script, error, more);
