@@ -107,6 +107,9 @@ struct State {
     loaded: BTreeMap<u64, PathBuf>,
     /// Sessions removed since every client last heard.
     removed: Vec<String>,
+    /// Kept threads that could not be held again: the first window to
+    /// say hello is told.
+    unopened: Vec<String>,
 }
 
 struct Live {
@@ -285,9 +288,25 @@ impl Hub {
             (state.sessions.get(session_id))
                 .and_then(|live| Some((live.origin.clone()?, live.background.clone()?)))
         };
-        let Some((origin, background)) = found else {
-            return;
-        };
+        if let Some((origin, background)) = found {
+            self.tell_origin(session_id, origin, background, ends);
+        }
+    }
+
+    /// [`Hub::background_ended`] for a session no longer held.
+    fn background_ended_of(&self, session_id: &str, live: &Live, ends: Vec<serde_json::Value>) {
+        if let (Some(origin), Some(background)) = (&live.origin, &live.background) {
+            self.tell_origin(session_id, origin.clone(), background.clone(), ends);
+        }
+    }
+
+    fn tell_origin(
+        &self,
+        session_id: &str,
+        origin: Origin,
+        background: Background,
+        ends: Vec<serde_json::Value>,
+    ) {
         let from =
             (origin.session_id).and_then(|id| self.session(&id).map(|session| (id, session)));
         for end in ends {
@@ -448,7 +467,14 @@ impl Hub {
             };
             match self.reopen_one(&thread, naming) {
                 Ok(id) => log::write(format!("session {id}: chat {} held again", thread.chat_id)),
-                Err(e) => log::write(format!("cannot reopen chat {}: {e}", thread.chat_id)),
+                Err(e) => {
+                    log::write(format!("cannot reopen chat {}: {e}", thread.chat_id));
+                    let title = (thread.title.as_deref())
+                        .or(thread.background.as_ref().map(|b| b.name.as_str()))
+                        .unwrap_or(&thread.chat_id);
+                    let notice = format!("could not reopen {}: {e}", h7_core::one_line(title));
+                    self.state().unopened.push(notice);
+                }
             }
         }
         self.memory().serving = true;
@@ -855,6 +881,16 @@ impl Hub {
             removed: Vec::new(),
             full: true,
         });
+        for text in std::mem::take(&mut state.unopened) {
+            conn.send(ServerMessage::Ui {
+                ui_id: h7_lua::next_ui_id(),
+                session_id: None,
+                piece: UiPiece::Notice {
+                    text,
+                    level: h7_protocol::Level::Warn,
+                },
+            });
+        }
     }
 
     /// Tells every client of the sessions changed or removed since it
@@ -1457,7 +1493,13 @@ impl Hub {
         let mut state = self.state();
         let mut ended: Vec<(String, Live)> = Vec::new();
         for (id, snapshot) in now {
-            if state.sessions.get(&id).is_some_and(|l| idle(l, &snapshot))
+            // A background one goes only once its `claude` ended: until
+            // then it may still give its chat.
+            let working = |live: &Live| (live.background.as_ref()).is_some_and(|b| !b.ended);
+            if state
+                .sessions
+                .get(&id)
+                .is_some_and(|l| idle(l, &snapshot) && !working(l))
                 && let Some(live) = state.sessions.remove(&id)
             {
                 state.removed.push(id.clone());
@@ -1467,6 +1509,14 @@ impl Hub {
         drop(state);
         if !ended.is_empty() {
             self.news.wake();
+        }
+        // The chat that started a background one hears it is gone.
+        for (id, live) in &ended {
+            let end = serde_json::json!({
+                "reason": "dropped",
+                "text": "it ended with no chat, and was dropped",
+            });
+            self.background_ended_of(id, live, vec![end]);
         }
         let closed: Vec<(String, Session)> = thread::scope(|scope| {
             let closing: Vec<_> = (ended.into_iter())
