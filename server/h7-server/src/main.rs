@@ -248,10 +248,7 @@ fn config_command(args: &[String]) -> ExitCode {
             };
             let parts: Vec<&str> = key.iter().map(String::as_str).collect();
             match config::get(&home, &parts) {
-                Ok(Some(toml::Value::Table(table))) => {
-                    print!("{}", toml::to_string(&table).unwrap_or_default());
-                    Ok(())
-                }
+                // A table prints inline, so it can be set back as it is.
                 Ok(Some(value)) => {
                     println!("{value}");
                     Ok(())

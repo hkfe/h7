@@ -172,7 +172,71 @@ pub const RESERVED: &[&str] = &[
     "permission_mode",
     "effort",
     "theme",
+    "hooks",
+    "approvals",
+    "registry_ref",
+    "registry_repo",
 ];
+
+/// How long a writer waits for another to finish (a stopped `h7-server
+/// config` holding the lock must not hang the server).
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Takes `<home>/config.toml.lock`, waiting at most [`LOCK_WAIT`].
+fn lock_file(home: &Path) -> Result<fs::File, ConfigError> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(home.join("config.toml.lock"))
+        .map_err(ConfigError::Io)?;
+    let deadline = std::time::Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(ConfigError::Io(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "another program is writing it (config.toml.lock)",
+                )));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(ConfigError::Io(e)),
+        }
+    }
+}
+
+/// What H7 reads under `[plugins]` has the shape it expects: a wrong one
+/// would quietly turn plugins back on (`disabled = "saver"`) or break the
+/// install handler.
+fn check_owned(table: &toml::Table) -> Result<(), String> {
+    let Some(plugins) = table.get("plugins") else {
+        return Ok(());
+    };
+    let Some(plugins) = plugins.as_table() else {
+        return Err("plugins must be a table".into());
+    };
+    let strings = |v: &toml::Value| v.as_array().is_some_and(|a| a.iter().all(|x| x.is_str()));
+    if let Some(disabled) = plugins.get("disabled")
+        && !strings(disabled)
+    {
+        return Err("plugins.disabled must be a list of names".into());
+    }
+    if let Some(allowed) = plugins.get("allowed") {
+        let ok = allowed.as_table().is_some_and(|t| t.values().all(strings));
+        if !ok {
+            return Err("plugins.allowed must be a table of lists of permissions".into());
+        }
+    }
+    for key in ["registry", "registry_ref", "registry_repo"] {
+        if plugins.get(key).is_some_and(|v| !v.is_str()) {
+            return Err(format!("plugins.{key} must be a string"));
+        }
+    }
+    Ok(())
+}
 
 /// Applies `change` to the document and writes it, unless the file
 /// changed since `based_on`. The new revision. Nothing is written when the
@@ -185,13 +249,7 @@ pub fn edit(
 ) -> Result<Rev, ConfigError> {
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     fs::create_dir_all(home).map_err(ConfigError::Io)?;
-    let guard = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(home.join("config.toml.lock"))
-        .map_err(ConfigError::Io)?;
-    guard.lock().map_err(ConfigError::Io)?;
+    let guard = lock_file(home)?;
     let bytes = read(home)?;
     let current = Rev::of(&bytes);
     if let Some(based_on) = based_on
@@ -203,22 +261,25 @@ pub fn edit(
     let mut doc: DocumentMut = text
         .parse()
         .map_err(|e: toml_edit::TomlError| ConfigError::Invalid(e.message().to_string()))?;
-    let before = doc.to_string();
+    let before: Option<toml::Table> = toml::from_str(text).ok();
     change(&mut doc)?;
     let mut out = doc.to_string();
-    if out == before {
-        return Ok(current);
-    }
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
     // Never write a file H7 cannot read back, or one it would refuse.
-    toml::from_str::<toml::Table>(&out).map_err(|e| {
+    let after: toml::Table = toml::from_str(&out).map_err(|e| {
         ConfigError::Invalid(format!("the change would not parse: {}", e.message()))
     })?;
     toml::from_str::<crate::home::Config>(&out).map_err(|e| {
         ConfigError::Invalid(format!("H7 would not accept the change: {}", e.message()))
     })?;
+    check_owned(&after).map_err(ConfigError::Invalid)?;
+    // The same values (`'opus'` set to `"opus"`): the file stays as it is,
+    // and so does its revision.
+    if before.as_ref() == Some(&after) {
+        return Ok(current);
+    }
     if bytes.starts_with("\u{feff}".as_bytes()) {
         out.insert(0, '\u{feff}');
     }
@@ -279,12 +340,40 @@ pub fn set(
             }
             None => {
                 if let Some(table) = existing_table(doc, parents) {
-                    table.remove(last);
+                    remove_keeping_comments(table, last);
                 }
             }
         }
         Ok(())
     })
+}
+
+/// Removes `key`; the comments above it stay, above the key after it.
+fn remove_keeping_comments(table: &mut dyn TableLike, key: &str) {
+    let prefix = (table.key(key))
+        .and_then(|k| k.leaf_decor().prefix())
+        .and_then(|p| p.as_str())
+        .map(String::from)
+        .unwrap_or_default();
+    let keys: Vec<String> = table.iter().map(|(k, _)| k.to_string()).collect();
+    let next = (keys.iter())
+        .skip_while(|k| *k != key)
+        .nth(1)
+        .filter(|k| table.get(k).is_some_and(Item::is_value))
+        .cloned();
+    table.remove(key);
+    if !prefix.contains('#') {
+        return;
+    }
+    if let Some(next) = next
+        && let Some(mut k) = table.key_mut(&next)
+    {
+        let own = (k.leaf_decor().prefix())
+            .and_then(|p| p.as_str())
+            .unwrap_or_default()
+            .to_string();
+        k.leaf_decor_mut().set_prefix(format!("{prefix}{own}"));
+    }
 }
 
 fn existing_table<'a>(doc: &'a mut DocumentMut, key: &[&str]) -> Option<&'a mut dyn TableLike> {
@@ -331,7 +420,7 @@ pub fn reset(
         for at in [vec!["plugins", plugin], vec![plugin]] {
             if let Some(table) = existing_table(doc, &at) {
                 for key in keys {
-                    table.remove(key);
+                    remove_keeping_comments(table, key);
                 }
             }
         }
@@ -551,5 +640,58 @@ mod tests {
         }
         let (table, _) = get_all(h.path()).unwrap();
         assert_eq!(table["plugins"]["t"].as_table().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn what_h7_reads_under_plugins_keeps_its_shape() {
+        let h = home("[plugins]\ndisabled = ['saver', 'other']\n");
+        let before = text(&h);
+        for (key, value) in [
+            (vec!["plugins", "disabled"], toml_edit::Value::from("saver")),
+            (vec!["plugins", "registry_ref"], 123.into()),
+            (vec!["plugins", "allowed", "x"], "model".into()),
+            (vec!["plugins"], 3.into()),
+        ] {
+            let err = set(h.path(), &key, Some(value), None).unwrap_err();
+            assert!(matches!(err, ConfigError::Invalid(_)), "{key:?}: {err}");
+        }
+        assert_eq!(text(&h), before);
+    }
+
+    #[test]
+    fn the_same_value_written_differently_is_no_change() {
+        let h = home("model = 'opus'\n");
+        let before = rev(h.path()).unwrap();
+        set(h.path(), &["model"], Some("opus".into()), None).unwrap();
+        assert_eq!(rev(h.path()).unwrap(), before);
+        assert_eq!(text(&h), "model = 'opus'\n");
+        // A file H7 already refuses is not made "fine" by a no-op.
+        let h = home("model = 1\n");
+        assert!(set(h.path(), &["model"], Some(1.into()), None).is_err());
+    }
+
+    #[test]
+    fn removing_a_key_keeps_the_comments_above_it() {
+        let h = home(
+            "# H7 home settings\n# Keep this file private\n\nmodel = 'opus'\neffort = 'high'\n",
+        );
+        set(h.path(), &["model"], None, None).unwrap();
+        assert_eq!(
+            text(&h),
+            "# H7 home settings\n# Keep this file private\n\neffort = 'high'\n"
+        );
+    }
+
+    #[test]
+    fn a_writer_waits_for_the_lock_file_held_elsewhere() {
+        let h = home("");
+        let held = lock_file(h.path()).unwrap();
+        let dir = h.path().to_path_buf();
+        let writer = std::thread::spawn(move || set(&dir, &["model"], Some("opus".into()), None));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!writer.is_finished(), "the writer did not wait");
+        drop(held);
+        writer.join().unwrap().unwrap();
+        assert_eq!(text(&h), "model = \"opus\"\n");
     }
 }

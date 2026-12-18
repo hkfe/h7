@@ -57,6 +57,17 @@ fn get_set_and_unset() {
     );
     assert!(!fs::read_to_string(&file).unwrap().contains("big"));
 
+    // A table prints inline, and sets back as it was.
+    let table = out(&config(home, &["get", "plugins.discord"]));
+    assert_eq!(table.trim(), "{ client_id = \"123\" }");
+    assert!(
+        config(home, &["set", "plugins.discord", table.trim()])
+            .status
+            .success()
+    );
+    let got = config(home, &["get", "plugins.discord.client_id"]);
+    assert_eq!(out(&got).trim(), "\"123\"");
+
     // A file that does not parse is an error, and stays as it is.
     fs::write(&file, "model = \n").unwrap();
     let failed = config(home, &["set", "model", "x"]);

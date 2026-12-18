@@ -101,6 +101,21 @@ pub fn allow(home: &Path, plugin: &str, permission: &str) -> io::Result<()> {
     .map_err(io::Error::from)
 }
 
+/// Writes a new file only its owner can read (on Unix; elsewhere a plain
+/// write).
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)
+}
+
 /// `error` about `path`, saying that nothing was changed.
 fn unchanged(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(
@@ -119,7 +134,12 @@ pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
-    fs::write(&temp, bytes)?;
+    write_private(&temp, bytes)?;
+    // The new file is as private as the one it replaces.
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(path) {
+        let _ = fs::set_permissions(&temp, meta.permissions());
+    }
     let mut tries = 0;
     loop {
         match fs::rename(&temp, path) {
