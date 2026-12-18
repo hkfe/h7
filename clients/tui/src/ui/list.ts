@@ -136,7 +136,9 @@ function one(s: { text: string; style?: Parameters<typeof pluginStyle>[0] } | un
 /**
  * A bar `w` cells wide, drawn in half cells (`▌`, `█`, `▐`): it starts
  * `start` of the way in and fills `len`, both kept in 0..1 and the end at
- * most 1. A bar with any length shows at least half a cell.
+ * most 1. A bar with any length shows at least half a cell. It is always
+ * `w` cells, so a column's alignment does not move it, and takes only
+ * `fg` from the style: nothing animates it wider.
  */
 export function barSpans(bar: BarCell, w: number): Line {
   if (w <= 0) return []
@@ -155,8 +157,13 @@ export function barSpans(bar: BarCell, w: number): Line {
     text += left && right ? "█" : left ? "▌" : "▐"
   }
   const lead = Math.floor(a / 2)
-  const style: Style = { ...pluginStyle(bar.style), fg: bar.style?.fg || "accent" }
-  return lead > 0 ? [span(" ".repeat(lead)), span(text, style)] : [span(text, style)]
+  const trail = w - lead - text.length
+  const style: Style = { fg: bar.style?.fg || "accent" }
+  return [
+    ...(lead > 0 ? [span(" ".repeat(lead))] : []),
+    span(text, style),
+    ...(trail > 0 ? [span(" ".repeat(trail))] : []),
+  ]
 }
 
 /** A cell's spans now, `w` cells wide: an `ago` cell is its time, a bar its blocks. */
@@ -275,7 +282,8 @@ function rowLine(rows: Row[], i: number, placed: Placed[], w: number, selected: 
     line.push(...pad(text, cw, p.column.align === "right"))
   })
   let out = pad(clip(line, w), w)
-  if (row.dim) out = out.map((s) => (s.text.trim() && s.text !== "▌" ? span(s.text, { ...s.style, fg: "t4", bold: false }) : s))
+  // The selection's `▌` is the first span; a bar's `▌` dims with the rest.
+  if (row.dim) out = out.map((s, k) => (s.text.trim() && !(k === 0 && selected) ? span(s.text, { ...s.style, fg: "t4", bold: false }) : s))
   if (selected) out = out.map((s) => span(s.text, { ...s.style, bg: "sel_bg" }))
   return out
 }

@@ -159,7 +159,12 @@ fn row(lua: &Lua, row: Table) -> Result<Row> {
                 Value::Table(t) if t.contains_key("ago_ms")? => Cell::Ago {
                     ago_ms: t.get::<f64>("ago_ms")?.max(0.0) as u64,
                 },
-                Value::Table(t) if t.contains_key("len")? => Cell::Bar(bar(lua, t)?),
+                // Not a span (`text`) or a list of them.
+                Value::Table(t)
+                    if t.contains_key("len")? && !t.contains_key("text")? && t.raw_len() == 0 =>
+                {
+                    Cell::Bar(Box::new(bar(lua, t)?))
+                }
                 _ => Cell::Spans(spans(lua, value)?),
             };
             cells.insert(key, cell);

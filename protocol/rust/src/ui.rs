@@ -279,13 +279,14 @@ pub struct Row {
 #[serde(untagged)]
 pub enum Cell {
     Ago { ago_ms: u64 },
-    Bar(BarCell),
+    Bar(Box<BarCell>),
     Spans(Vec<Span>),
 }
 
 /// A bar across its cell: it starts `start` of the way in and fills `len`
 /// of the width, both fractions 0..=1. The client clamps the end to the
-/// cell. `style.fg` colours it (`accent` if none).
+/// cell. `style.fg` colours it (`accent` if none); the rest of the style
+/// is not used.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(optional_fields))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -581,14 +582,14 @@ mod tests {
         let cells = BTreeMap::from([
             (
                 "bar".to_string(),
-                Cell::Bar(BarCell {
+                Cell::Bar(Box::new(BarCell {
                     start: 0.25,
                     len: 0.5,
                     style: Some(Style {
                         fg: Some("ok".into()),
                         ..Style::default()
                     }),
-                }),
+                })),
             ),
             ("at".to_string(), Cell::Ago { ago_ms: 5 }),
             ("name".to_string(), Cell::Spans(vec![])),
@@ -603,11 +604,11 @@ mod tests {
         // `start` may be left out.
         assert_eq!(
             serde_json::from_value::<Cell>(json!({"len":1})).unwrap(),
-            Cell::Bar(BarCell {
+            Cell::Bar(Box::new(BarCell {
                 start: 0.0,
                 len: 1.0,
                 style: None
-            })
+            }))
         );
     }
 

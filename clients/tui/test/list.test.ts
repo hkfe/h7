@@ -151,12 +151,12 @@ test("a heading with a glyph keeps the glyph column (a plan's todo); the selecti
 })
 
 test("a bar fills its fraction of the cell in half cells, and stops at the cell's edge", () => {
-  expect(plain(barSpans({ start: 0, len: 0.5 }, 10))).toBe("█████")
-  expect(plain(barSpans({ start: 0.25, len: 0.5 }, 10))).toBe("  ▐████▌")
+  expect(plain(barSpans({ start: 0, len: 0.5 }, 10))).toBe("█████     ")
+  expect(plain(barSpans({ start: 0.25, len: 0.5 }, 10))).toBe("  ▐████▌  ")
   expect(plain(barSpans({ start: 0.5, len: 0.9 }, 10))).toBe("     █████")
   expect(plain(barSpans({ start: -1, len: 3 }, 4))).toBe("████")
   // Any length shows at least half a cell; none, or not a number, nothing.
-  expect(plain(barSpans({ start: 0, len: 0.001 }, 10))).toBe("▌")
+  expect(plain(barSpans({ start: 0, len: 0.001 }, 10))).toBe("▌         ")
   expect(plain(barSpans({ start: 1, len: 0.5 }, 10))).toBe("")
   expect(plain(barSpans({ start: 0, len: 0 }, 10))).toBe("")
   expect(plain(barSpans({ start: Number.NaN, len: Number.NaN }, 10))).toBe("")
@@ -164,6 +164,23 @@ test("a bar fills its fraction of the cell in half cells, and stops at the cell'
   // Accent unless the plugin gives a colour.
   expect(barSpans({ start: 0, len: 1 }, 2)[0]!.style?.fg).toBe("accent")
   expect(barSpans({ start: 0, len: 1, style: { fg: "ok" } }, 2)[0]!.style?.fg).toBe("ok")
+  // Only the colour: a spinner would make it wider than its cell.
+  expect(plain(barSpans({ start: 0, len: 0.5, style: { fg: "ok", spin: true } }, 4))).toBe("██  ")
+  expect(barSpans({ start: 0, len: 0.5, style: { fg: "ok", spin: true } }, 4)[0]!.style).toEqual({ fg: "ok" })
+})
+
+test("a bar keeps its place in a right-aligned column, and dims with its row", () => {
+  const cols: Column[] = [{ key: "bar", min: 10, align: "right" }]
+  const two: Row[] = [
+    { id: "a", cells: { bar: [{ text: "x" }] } },
+    { id: "b", dim: true, cells: { bar: { start: 0, len: 0.05 } } },
+  ]
+  const view = adopt(undefined, piece({ columns: cols, rows: two }))
+  const [, dim] = listBody(view, 20, 5, NOW)
+  // The bar is at the column's left, where start 0 puts it.
+  expect(plain(dim!).slice(5, 6)).toBe("▌")
+  const half = dim!.find((s) => s.text === "▌")
+  expect(half?.style?.fg).toBe("t4")
 })
 
 test("a bar column keeps to its width at 60, 100 and 160 columns", () => {

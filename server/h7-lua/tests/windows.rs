@@ -255,6 +255,7 @@ h7.key("ctrl+b", "bars", function(ctx)
       { id = "past", cells = { bar = { start = 0.5, len = 0.75 } } },
       { id = "wide", cells = { bar = { start = -1, len = 2, style = { fg = "ok" } } } },
       { id = "nan", cells = { bar = { start = 0 / 0, len = 0 / 0 } } },
+      { id = "text", cells = { bar = { "label", len = 5 } } },
     },
   })
 end)
@@ -277,6 +278,8 @@ end)
             serde_json::json!({"start":0.5,"len":0.5}),
             serde_json::json!({"start":0.0,"len":1.0,"style":{"fg":"ok"}}),
             serde_json::json!({"start":0.0,"len":0.0}),
+            // Text that happens to have `len` stays text.
+            serde_json::json!([{"text":"label"}]),
         ]
     );
 }
