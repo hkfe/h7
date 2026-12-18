@@ -82,6 +82,16 @@ struct Store {
     retry: bool,
 }
 
+/// Deletes `dir` if `h7 plugin remove --purge` marked it (`.purge`) while
+/// a server ran and no write consumed the mark: the data is gone before
+/// anyone reads it, and a later write is not thrown away with it.
+fn purge_pending(dir: &Path) -> io::Result<()> {
+    if dir.join(".purge").try_exists()? {
+        fs::remove_dir_all(dir)?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// A missing file starts empty. Leave an unreadable file alone.
     fn load(path: Option<&Path>) -> io::Result<Self> {
@@ -310,7 +320,13 @@ impl StoreBook {
             return f(store, draining);
         }
         drop(book);
-        let path = self.0.root.as_ref().map(|_| dir.join("store.json"));
+        let path = match self.0.root {
+            Some(_) => {
+                purge_pending(&dir)?;
+                Some(dir.join("store.json"))
+            }
+            None => None,
+        };
         let loaded = Store::load(path.as_deref())?;
         let mut book = self.book();
         let draining = book.writer != WriterState::Running;
