@@ -1,0 +1,7 @@
+name = "motion"
+version = "0.2.0"
+description = "How H7 moves: timings, easings and named animations"
+author = "h7"
+requires = []
+min_h7 = "0.2.0"
+default = true

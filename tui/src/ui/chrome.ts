@@ -1,0 +1,182 @@
+// The frame around the chat: the top line, the working line over the
+// composer, and the status line under it.
+//
+//  h7.dev  run the tests and fix what fails                                      main
+//  ...
+//  ⠹ Running pytest…  (0:06 · ↓ 1.5k tokens · esc to interrupt)
+// ┌──────────────────────────────────────────────────────────────────────────────────┐
+// │ ❯ now run the tests                                                              │
+// └──────────────────────────────────────────────────────────────────────────────────┘
+//   default                 opus 5.5 · ────── 8% · $0.02 · 2/5 tasks  ctrl+t   │   ...
+
+
+import type { App } from "../state/app"
+import { type Line, type Span, type Style, clip, cutTo, plain, span, width } from "../view/text"
+
+const T1: Style = { fg: "t1" }
+const T2: Style = { fg: "t2" }
+const T3: Style = { fg: "t3" }
+const T4: Style = { fg: "t4" }
+const ACC: Style = { fg: "accent" }
+const ACCB: Style = { fg: "accent", bold: true }
+
+/** `0:08`, `12:34`. */
+export function clock(ms: number): string {
+  const secs = Math.max(0, Math.floor(ms / 1000))
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`
+}
+
+/** `292`, `1.5k`. */
+export function tokens(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
+}
+
+/** `claude-opus-5-5[1m]` → `opus 5.5`, `claude-3-5-haiku-20241022` → `haiku 3.5`. */
+export function shortModel(model: string | undefined): string {
+  if (!model) return ""
+  const name = model
+    .toLowerCase()
+    .replace(/\[.*\]$/, "")
+    .replace(/^claude-/, "")
+    .replace(/-\d{8}$/, "")
+  const a = /^([a-z]+)-([\d-]+)$/.exec(name)
+  if (a) return `${a[1]} ${a[2]!.replace(/-/g, ".")}`
+  const b = /^([\d-]+)-([a-z]+)$/.exec(name)
+  if (b) return `${b[2]} ${b[1]!.replace(/-/g, ".")}`
+  return name
+}
+
+/** The terminal tab's title: the chat's title, then `h7`. */
+export function tabTitle(app: App): string {
+  const title = app.title()
+  return title ? `${cutTo(title, 60)} · h7` : "h7"
+}
+
+/** ` h7.dev  <title> ……… main`: on the right, the plugins' top segments (the git branch). */
+export function topLine(app: App, columns: number, _now?: number): Line {
+  const left: Line = [span(" "), span("h7", ACCB), span(".dev", { fg: "accent_dim" })]
+  const corner = [...app.corner.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s.spans)
+  const fitted = fitParts(corner, Math.max(0, Math.floor(columns / 3)))
+  const right: Line = fitted.length > 0 ? [...fitted, span("  ")] : []
+  const title = app.title()
+  const room = columns - 9 - width(plain(right)) - 3
+  if (title && room > 4) left.push(span("  "), span(cutTo(title, room), T2))
+  const gap = Math.max(1, columns - width(plain(left)) - width(plain(right)))
+  return clip([...left, span(" ".repeat(gap)), ...right], columns)
+}
+
+/** What joins the parts of a segment, and segments. */
+const PART_GAP = " · "
+const SEGMENT_GAP = "   │   "
+
+/**
+ * The segments joined by a bar, in `room` columns. When they do not fit,
+ * parts go one at a time, the first ones first (a part is what lies
+ * between ` · ` or the bar): the model before the agents waiting on you.
+ * The last part left is cut with `…` rather than lost.
+ */
+export function fitParts(segments: Line[], room: number): Line {
+  // Parts, each with the gap before it.
+  const parts: { gap?: Span; part: Line }[] = []
+  segments.forEach((segment, i) => {
+    let part: Line = []
+    let gap: Span | undefined = i > 0 ? span(SEGMENT_GAP, T4) : undefined
+    for (const s of segment) {
+      if (s.text === PART_GAP || s.text === SEGMENT_GAP) {
+        if (part.length > 0) parts.push({ gap, part })
+        part = []
+        gap = s
+      } else part.push(s)
+    }
+    if (part.length > 0) parts.push({ gap, part })
+  })
+  const join = (from: number): Line => parts.slice(from).flatMap(({ gap, part }, i) => [...(i > 0 && gap ? [gap] : []), ...part])
+  for (let from = 0; from < parts.length; from++) {
+    const line = join(from)
+    if (width(plain(line)) <= room) return line
+  }
+  if (parts.length === 0 || room < 2) return []
+  // One part, still too wide: its start, and `…`.
+  return [...clip(parts[parts.length - 1]!.part, room - 1), span("…", T3)]
+}
+
+/** Names for the permission modes. */
+export function modeName(mode: string | undefined): string {
+  const names: Record<string, string> = {
+    acceptEdits: "accept edits",
+    plan: "plan mode",
+    bypassPermissions: "bypass permissions",
+  }
+  return mode ? (names[mode] ?? mode) : "default"
+}
+
+/**
+ * The status line: the permission mode (or a toast, or that the window
+ * reconnects) on the left; the scripts' segments on the right, in order
+ * of their keys, joined by `│`, then `◆ 2 need you ctrl+n` while threads
+ * no window shows wait for an answer (it goes last when room is short).
+ */
+export function statusLine(app: App, columns: number, own?: Line): Line {
+  const toast = app.toastText()
+  const left: Line = app.reconnecting
+    ? [span("  "), span(app.serverStopped ? "h7-server stopped, waiting for it to start again…" : "reconnecting to h7-server…", T2)]
+    : toast
+      ? [span("  "), span(toast, T1)]
+      : [span("  "), ...(own ?? [span(modeName(app.session?.mode), ACCB)])]
+  const segments = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s.spans)
+  const waiting = app.needYou()
+  if (waiting > 0) segments.push([span("◆", ACCB), span(` ${waiting} need you`, T1), span(" ctrl+n", T3)])
+  const room = Math.max(0, columns - width(plain(left)) - 4)
+  const right = fitParts(segments, room)
+  if (right.length === 0) return clip(left, columns)
+  const gap = Math.max(1, columns - 2 - width(plain(left)) - width(plain(right)))
+  return clip([...left, span(" ".repeat(gap)), ...right], columns)
+}
+
+/** The spinner's colour: the accent, breathing towards gold (the `flicker` preset). */
+const FLICKER: Style = { fg: "accent", anim: { preset: "flicker" } }
+
+/** `0:12` changes on the second: the frame clock comes back then. */
+function nextSecond(app: App, ms: number) {
+  app.animator.need(1000 - (Math.max(0, ms) % 1000))
+}
+
+/**
+ * Over the composer while a turn runs:
+ * `⠹ Thinking…  (0:12 · ↓ 1.2k tokens · esc to interrupt)`; while a box
+ * waits on the user: `◆ waiting for you · 0:04  ─────`.
+ */
+export function workingLine(app: App, now: number, columns = 80): Line | undefined {
+  const elapsed = app.workingFor(now)
+  if (elapsed === undefined) {
+    const done = app.worked
+    if (!done) return undefined
+    const tokensWritten = done.tokens > 0 ? ` · ${tokens(done.tokens)} tokens` : ""
+    return [span(" "), span("✓", { fg: "ok" }), span(" "), span(`Worked for ${clock(done.ms)}${tokensWritten}`, T3)]
+  }
+  if (app.cards.length > 0) {
+    const waited = app.waitingFor(now)
+    nextSecond(app, waited)
+    const head = [span(" "), span("◆", ACCB), span(" waiting for you", T1), span(" · ", T4), span(clock(waited), T2), span("  ")]
+    return [...head, span("─".repeat(Math.max(0, columns - 2 - width(plain(head)))), T4)]
+  }
+  nextSecond(app, elapsed)
+  let doing = span(`${app.activity()}…`, ACC)
+  if (doing.text === "Thinking…" && app.words) {
+    // A plugin's word, a new one every so often, with its look (a fade in).
+    doing = span(`${app.thinkingWord(elapsed)}…`, { ...ACC, ...app.words.style })
+    const every = app.words.everyMs
+    if (every && every > 0) app.animator.need(every - (Math.max(0, elapsed) % every))
+  }
+  const line: Span[] = [
+    span(" "),
+    span(app.spin(elapsed), FLICKER),
+    span(" "),
+    doing,
+    span("  (", T3),
+    span(clock(elapsed), T2),
+  ]
+  if (app.turnTokens > 0) line.push(span(" · ", T4), span(`↓ ${tokens(app.turnTokens)} tokens`, T2))
+  line.push(span(" · ", T4), span("esc", T2), span(" to interrupt", T3), span(")", T3))
+  return line
+}

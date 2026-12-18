@@ -1,0 +1,314 @@
+//! `h7-server`: one per H7 home. It owns every session and serves clients
+//! JSON lines over a local pipe (see `h7-protocol`). Sessions keep running
+//! when clients go away; `server.stop` ends it.
+//!
+//! `h7-server --version` prints its version, and `h7-server
+//! --registry-ref` the branch it was built from (the plugin registry's
+//! default ref).
+//! `h7-server seed [--reset] [--force] [name...]` installs the default
+//! plugins into the H7 home and exits (see [`seed`]); the server seeds by
+//! itself at every start.
+
+mod commands;
+mod conn;
+mod events;
+mod hub;
+mod job;
+mod kept;
+mod listener;
+mod lock;
+mod log;
+mod pkg;
+mod plugins;
+mod presence;
+mod requests;
+mod seed;
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use h7_core::Core;
+use h7_protocol::transport;
+use tokio::sync::Notify;
+
+use crate::hub::Hub;
+use crate::listener::Listener;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("seed") => return seed_command(&args[1..]),
+        Some("--version" | "-V") => {
+            println!("h7-server {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        Some("--registry-ref") => {
+            println!("{}", pkg::REGISTRY_REF);
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+    let home = match transport::canonical_home(&transport::resolve_home()) {
+        Ok(home) => home,
+        Err(e) => {
+            eprintln!("h7-server: cannot use the H7 home: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    private_home(&home);
+    log::init(&home);
+    // The home is this server's before anything in it changes.
+    let endpoint = transport::endpoint(&home);
+    let _lock = match lock::take(&home, &endpoint, lock::WAIT) {
+        Ok(Ok(lock)) => lock,
+        Ok(Err(lock::Refused::Served)) => {
+            return fail(format!("another server listens on {}", endpoint.display()));
+        }
+        Ok(Err(lock::Refused::Held)) => {
+            return fail(format!("another server holds {}", home.display()));
+        }
+        Err(e) => return fail(format!("cannot lock {}: {e}", home.display())),
+    };
+    // The server outlives the window that started it: it does not keep
+    // that window's folder as its own (on Windows that folder could not be
+    // deleted or renamed while the server runs).
+    if let Err(e) = std::env::set_current_dir(&home) {
+        log::write(format!("cannot work in {}: {e}", home.display()));
+    }
+    // What a client asks this server to prove it knows (see `transport`).
+    let key: Arc<str> = match transport::server_key(&home) {
+        Ok(key) => key.into(),
+        Err(e) => return fail(format!("cannot read the server key: {e}")),
+    };
+    job::contain_children();
+    match seed::seed(&home) {
+        Ok(report) => report
+            .into_iter()
+            .for_each(|line| log::write(format!("default plugins: {line}"))),
+        Err(e) => log::write(format!("cannot install the default plugins: {e}")),
+    }
+    let core = match Core::with_home(home.clone()) {
+        Ok(core) => core,
+        Err(e) => return fail(format!("cannot read the config: {e}")),
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build();
+    match runtime {
+        Ok(runtime) => runtime.block_on(serve(&home, core, key)),
+        Err(e) => fail(format!("cannot start: {e}")),
+    }
+}
+
+async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
+    let endpoint = transport::endpoint(home);
+    // The home's lock is held: nobody else binds or cleans up the pipe.
+    let mut listener = match Listener::bind(&endpoint) {
+        Ok(Some(listener)) => listener,
+        Ok(None) => {
+            return fail(format!(
+                "{} is taken: another server, or another program, has it",
+                endpoint.display()
+            ));
+        }
+        Err(e) => return fail(format!("cannot listen on {}: {e}", endpoint.display())),
+    };
+    log::write(format!(
+        "h7-server {} listening on {} (pid {})",
+        env!("CARGO_PKG_VERSION"),
+        endpoint.display(),
+        std::process::id()
+    ));
+    // A new epoch, written before anything is held: no id this server
+    // gives was an earlier server's.
+    let held = kept::start(home);
+    let hub = Hub::new(core, &held);
+    // The last server's threads are back before any client is served: one
+    // that reopens its chat, or its thread by id, finds it as it was.
+    // Clients that connect meanwhile wait.
+    let reopening = Arc::clone(&hub);
+    let _ = tokio::task::spawn_blocking(move || reopening.reopen(held.threads)).await;
+    let stop = Arc::new(Notify::new());
+    let mut failing = Failing::default();
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok(stream) => {
+                    failing.succeeded();
+                    tokio::spawn(conn::serve(
+                        stream,
+                        Arc::clone(&hub),
+                        Arc::clone(&stop),
+                        Arc::clone(&key),
+                    ));
+                }
+                Err(e) => {
+                    // One that keeps failing (too many open files) would
+                    // spin and fill the log: wait, and log it now and then.
+                    let (wait, line) = failing.failed(&e.to_string(), Instant::now());
+                    if let Some(line) = line {
+                        log::write(line);
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        _ = stop.notified() => break,
+                    }
+                }
+            },
+            _ = stop.notified() => break,
+        }
+    }
+    log::write("stopping");
+    let bound = listener.close();
+    let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
+    bound.cleanup();
+    ExitCode::SUCCESS
+}
+
+/// Accept errors in a row: each waits longer (up to [`Failing::MAX`]), and
+/// the same error is logged at most once a [`Failing::LOG_EVERY`].
+#[derive(Default)]
+struct Failing {
+    /// The next wait; none after a success.
+    wait: Option<Duration>,
+    /// The error last logged, and when.
+    logged: Option<(String, Instant)>,
+    /// How often it came since.
+    repeats: u64,
+}
+
+impl Failing {
+    const FIRST: Duration = Duration::from_millis(50);
+    const MAX: Duration = Duration::from_secs(1);
+    const LOG_EVERY: Duration = Duration::from_secs(60);
+
+    /// An accept failed with `error`: how long to wait, and a line to log.
+    fn failed(&mut self, error: &str, now: Instant) -> (Duration, Option<String>) {
+        let wait = self.wait.unwrap_or(Self::FIRST);
+        self.wait = Some((wait * 2).min(Self::MAX));
+        let line = match &self.logged {
+            Some((last, at)) if last == error && now.duration_since(*at) < Self::LOG_EVERY => {
+                self.repeats += 1;
+                None
+            }
+            _ => {
+                let again = match self.repeats {
+                    0 => String::new(),
+                    n => format!(" (the last error came {n} more times)"),
+                };
+                self.logged = Some((error.to_string(), now));
+                self.repeats = 0;
+                Some(format!("accept failed: {error}{again}"))
+            }
+        };
+        (wait, line)
+    }
+
+    fn succeeded(&mut self) {
+        self.wait = None;
+    }
+}
+
+/// `h7-server seed [--reset] [--force] [name...]`: installs the default
+/// plugins (as at every start), or with `--reset` brings them back as
+/// shipped. Prints what it did.
+fn seed_command(args: &[String]) -> ExitCode {
+    let mut reset = false;
+    let mut force = false;
+    let mut names = Vec::new();
+    for arg in args {
+        match arg.as_str() {
+            "--reset" => reset = true,
+            "--force" => force = true,
+            other if other.starts_with('-') => {
+                eprintln!("usage: h7-server seed [--reset] [--force] [name...]");
+                return ExitCode::from(2);
+            }
+            name => names.push(name.to_string()),
+        }
+    }
+    let home = match transport::canonical_home(&transport::resolve_home()) {
+        Ok(home) => home,
+        Err(e) => {
+            eprintln!("h7-server: cannot use the H7 home: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let report = if reset || !names.is_empty() || force {
+        seed::reset(&home, &names, force)
+    } else {
+        seed::seed(&home)
+    };
+    match report {
+        Ok(report) => {
+            for line in report {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("h7-server: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn fail(text: String) -> ExitCode {
+    log::write(&text);
+    eprintln!("h7-server: {text}");
+    ExitCode::FAILURE
+}
+
+/// On Unix, a home other users may enter (made by an older H7, which left
+/// its mode to the umask) is made the owner's only: it holds the socket,
+/// the server key and the log.
+fn private_home(home: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = std::fs::metadata(home) else {
+            return;
+        };
+        let mode = meta.permissions().mode();
+        if mode & 0o077 != 0 {
+            let _ = std::fs::set_permissions(home, std::fs::Permissions::from_mode(mode & 0o700));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = home;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // An accept that kept failing was retried at once, forever, with a log
+    // line each time.
+    #[test]
+    fn accept_errors_wait_longer_and_are_logged_now_and_then() {
+        let mut failing = Failing::default();
+        let start = Instant::now();
+        let mut waits = Vec::new();
+        let mut lines = Vec::new();
+        for n in 0..7 {
+            let (wait, line) =
+                failing.failed("too many open files", start + Duration::from_secs(n));
+            waits.push(wait.as_millis());
+            lines.extend(line);
+        }
+        assert_eq!(waits, [50, 100, 200, 400, 800, 1000, 1000]);
+        assert_eq!(lines, ["accept failed: too many open files"]);
+        let (_, line) = failing.failed("too many open files", start + Duration::from_secs(70));
+        assert_eq!(
+            line.as_deref(),
+            Some("accept failed: too many open files (the last error came 6 more times)")
+        );
+        let (_, line) = failing.failed("another", start + Duration::from_secs(71));
+        assert_eq!(line.as_deref(), Some("accept failed: another"));
+        failing.succeeded();
+        assert_eq!(failing.failed("again", start).0, Failing::FIRST);
+    }
+}

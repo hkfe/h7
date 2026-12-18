@@ -1,0 +1,867 @@
+"""The install engine: the registry index, content hashes, the lockfile,
+dependency resolution, and install, update and remove.
+
+Everything here works on an H7 home (``$H7_HOME``, else ``~/.h7``).
+Plugins live in the user's plugin folder, ``<home>/scripts/<name>/``,
+next to loose scripts; the lockfile is ``<home>/scripts/lock.json``,
+shared with h7-server, which seeds the default plugins
+(``crates/h7-server/src/seed.rs``). The defaults are registry plugins
+too: the index marks them ``"default": true``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+#: Where the registry is: ``plugin-registry/`` of this repo, at a branch or
+#: tag. The ref defaults to the branch h7-server was built from
+#: (``H7_DEFAULT_REF``, else ``$H7_SERVER --registry-ref``), else this.
+DEFAULT_REPO = "hkfe/h7"
+DEFAULT_REF = "master"
+REF = re.compile(r"^[A-Za-z0-9._/-]+$")
+RAW_URL = "https://raw.githubusercontent.com/{repo}/{ref}/plugin-registry"
+RAW_BASE = re.compile(r"^https://raw\.githubusercontent\.com/([^/]+/[^/]+)/([^/]+)/plugin-registry$")
+#: Answers a ref's commit SHA (``Accept: application/vnd.github.sha``).
+COMMIT_URL = "https://api.github.com/repos/{repo}/commits/{ref}"
+SHA = re.compile(r"^[0-9a-f]{40}$")
+
+INDEX_FORMAT = 1
+LOCK_VERSION = 1
+FROM_DEFAULTS = "default"
+FROM_REGISTRY = "registry"
+
+NAME = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
+VERSION = re.compile(r"^\d+\.\d+\.\d+$")
+
+#: Spawning h7-server from a console-less parent must not open a window.
+CREATE_NO_WINDOW = 0x08000000
+
+
+class Failure(Exception):
+    """A clear, expected failure: shown to the user as is."""
+
+
+# ---------------------------------------------------------------- hashing
+
+
+def hash_files(files: dict[str, bytes]) -> str:
+    """A plugin's content hash.
+
+    SHA-256 over its files sorted by path (relative, ``/``-separated). Each
+    file adds ``<path>\\0<sha256 of its bytes>\\n``; CRLF is read as LF so a
+    checkout's line ends do not count as an edit. ``seed.rs`` computes the
+    same.
+    """
+    total = hashlib.sha256()
+    for path in sorted(files):
+        data = files[path].replace(b"\r\n", b"\n")
+        total.update(path.encode("utf-8") + b"\0")
+        total.update(hashlib.sha256(data).hexdigest().encode("ascii") + b"\n")
+    return total.hexdigest()
+
+
+#: Files the system or an editor leaves in a folder, never part of a
+#: plugin: ``seed.rs`` skips the same.
+CLUTTER = {"thumbs.db", "desktop.ini", "__pycache__"}
+
+
+def clutter(rel: str) -> bool:
+    """Whether a file at ``rel`` (``/``-separated) is clutter, not plugin
+    code: under a hidden or generated folder, hidden itself (``.DS_Store``,
+    ``.init.luau.swp``), ``Thumbs.db``, ``desktop.ini`` or a backup
+    (``init.luau~``). The registry refuses such files, so no plugin has
+    one; one that appears later does not count as an edit."""
+    return any(
+        part.startswith(".") or part.lower() in CLUTTER or part.endswith("~")
+        for part in rel.split("/")
+    )
+
+
+def read_dir(path: Path, everything: bool = False) -> dict[str, bytes]:
+    """Every file under ``path``, by its relative ``/`` path; clutter (see
+    :func:`clutter`) only with ``everything``."""
+    found = {}
+    for p in sorted(path.rglob("*")):
+        rel = p.relative_to(path).as_posix()
+        if p.is_file() and (everything or not clutter(rel)):
+            found[rel] = p.read_bytes()
+    return found
+
+
+def hash_dir(path: Path) -> str:
+    """:func:`hash_files` of a plugin folder's files, clutter left out."""
+    return hash_files(read_dir(path))
+
+
+# --------------------------------------------------------------- versions
+
+
+def parse_version(text: str) -> tuple[int, ...]:
+    if not VERSION.match(text or ""):
+        raise Failure(f"not a version: {text!r} (expected MAJOR.MINOR.PATCH)")
+    return tuple(int(part) for part in text.split("."))
+
+
+def safe_path(rel: str) -> PurePosixPath:
+    """A file path from the index, refused if it could leave the plugin."""
+    path = PurePosixPath(rel)
+    if (
+        not rel
+        or path.is_absolute()
+        or "\\" in rel
+        or ":" in rel
+        or any(part in ("", ".", "..") for part in rel.split("/"))
+    ):
+        raise Failure(f"the registry lists an unsafe file path: {rel!r}")
+    return path
+
+
+def safe_name(name) -> str:
+    """A plugin name from the index or the user, refused unless it is a
+    plain name: it becomes a folder that install and remove delete."""
+    if not isinstance(name, str) or not NAME.match(name):
+        raise Failure(f"not a valid plugin name: {name!r}")
+    return name
+
+
+def plugin_folder(home: Path, name: str) -> Path:
+    """``<home>/scripts/<name>``, refused if it is not directly inside."""
+    root = plugins_dir(home)
+    path = root / name
+    # Lexical, not resolve(): a plugin folder the user symlinked stays allowed.
+    if name in ("", ".", "..") or os.path.dirname(os.path.abspath(path)) != os.path.abspath(root):
+        raise Failure(f"not a valid plugin name: {name!r}")
+    return path
+
+
+# ------------------------------------------------------------------- home
+
+
+def h7_home(env: dict[str, str] | None = None) -> Path:
+    env = os.environ if env is None else env
+    home = env.get("H7_HOME")
+    return Path(home) if home else Path.home() / ".h7"
+
+
+def plugins_dir(home: Path) -> Path:
+    """The user's plugin folder: loose scripts and plugin folders."""
+    return home / "scripts"
+
+
+def lock_path(home: Path) -> Path:
+    return plugins_dir(home) / "lock.json"
+
+
+def read_lock(home: Path) -> dict:
+    path = lock_path(home)
+    try:
+        lock = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        lock = {}
+    except (OSError, ValueError) as e:
+        raise Failure(f"cannot read {path}: {e}") from e
+    lock.setdefault("version", LOCK_VERSION)
+    lock.setdefault("plugins", {})
+    lock.setdefault("removed", [])
+    return lock
+
+
+def write_lock(home: Path, lock: dict, sleep=time.sleep) -> None:
+    """Writes the lockfile through a temporary file of its own: h7-server
+    may write it at the same time (``/plugin reset-defaults``). On Windows a
+    reader holding it for a moment makes the rename fail: tried again."""
+    path = lock_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f"{path.name}.{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp")
+    temp.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+    for attempt in range(10):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError:
+            if attempt == 9:
+                temp.unlink(missing_ok=True)
+                raise
+            sleep(0.02 * (attempt + 1))
+
+
+#: How long a command waits for another one on the same home to end.
+LOCK_WAIT = 120.0
+
+
+@contextmanager
+def exclusive(home: Path, wait: float | None = None):
+    """Holds the H7 home's plugins for one command at a time
+    (``<home>/scripts/.lock``): two that overlap (two windows' ``/plugin``,
+    or ``h7 plugin`` beside one) would each write back the lockfile they
+    read, and one install would be lost."""
+    root = plugins_dir(home)
+    root.mkdir(parents=True, exist_ok=True)
+    handle = open(root / ".lock", "a+b")
+    try:
+        deadline = time.monotonic() + (LOCK_WAIT if wait is None else wait)
+        while not _try_lock(handle):
+            if time.monotonic() >= deadline:
+                raise Failure("another plugin command is still running; try again once it ends")
+            time.sleep(0.1)
+        try:
+            yield
+        finally:
+            _unlock(handle)
+    finally:
+        handle.close()
+
+
+def _try_lock(handle) -> bool:
+    if sys.platform == "win32":
+        import msvcrt
+
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    import fcntl
+
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _unlock(handle) -> None:
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def read_config(home: Path) -> dict:
+    """``config.toml``'s ``[plugins]`` table (only what the handler needs).
+    A config.toml that cannot be read is warned about on stderr, and the
+    defaults are used."""
+    path = home / "config.toml"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        _warn(f"cannot read {path} ({e}); its [plugins] settings are not used")
+        return {}
+    try:
+        import tomllib  # Python 3.11+
+    except ImportError:
+        return simple_plugins_table(text)
+    try:
+        plugins = tomllib.loads(text).get("plugins", {})
+    except ValueError as e:
+        _warn(f"{path} is not valid TOML ({e}); its [plugins] settings are not used")
+        return {}
+    return plugins if isinstance(plugins, dict) else {}
+
+
+def _warn(message: str) -> None:
+    print(f"warning: {message}", file=sys.stderr)
+
+
+_TABLE = re.compile(r"^\[\s*([A-Za-z0-9_.-]+)\s*\]\s*(?:#.*)?$")
+_STRING_KEY = re.compile(
+    r"""^(plugins\s*\.\s*)?([A-Za-z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$"""
+)
+
+
+def simple_plugins_table(text: str) -> dict:
+    """The string keys of ``[plugins]`` (or ``plugins.<key>`` at the top),
+    for Pythons without tomllib: basic and literal strings, comments."""
+    found, table = {}, ""
+    for line in text.splitlines():
+        line = line.strip()
+        header = _TABLE.match(line)
+        if header:
+            table = header.group(1)
+            continue
+        if line.startswith("["):
+            table = "?"
+            continue
+        m = _STRING_KEY.match(line)
+        if not m:
+            continue
+        dotted = m.group(1) is not None
+        if (table == "plugins" and not dotted) or (table == "" and dotted):
+            if m.group(3) is not None:
+                value = re.sub(r'\\(["\\])', r"\1", m.group(3))
+            else:
+                value = m.group(4)
+            found[m.group(2)] = value
+    return found
+
+
+# --------------------------------------------------------------- registry
+
+
+class Registry:
+    """The index and files of a registry: a folder, or a URL."""
+
+    def __init__(self, base: str, fallback: tuple[str, str] | None = None):
+        self.base = base.rstrip("/")
+        self.remote = self.base.startswith(("http://", "https://"))
+        self._index: dict | None = None
+        self._pinned = False
+        #: Where to read the registry instead when there is no index at
+        #: ``base``: (the ref ``base`` is at, the other base).
+        self.fallback = fallback
+        #: What the user should know, such as the ref read instead.
+        self.notes: list[str] = []
+
+    def _pin(self) -> None:
+        """A GitHub registry at a branch is read at one commit: the raw
+        files of a branch are cached one by one for minutes, so right after
+        a push the index and the files could come from different commits.
+        Without an answer from the API the branch is read as it is."""
+        if self._pinned:
+            return
+        self._pinned = True
+        m = RAW_BASE.match(self.base)
+        if not m or SHA.match(m.group(2)):
+            return
+        repo, ref = m.groups()
+        request = urllib.request.Request(
+            COMMIT_URL.format(repo=repo, ref=urllib.parse.quote(urllib.parse.unquote(ref), safe="/")),
+            headers={"User-Agent": "h7-plugin", "Accept": "application/vnd.github.sha"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                sha = response.read().decode("ascii", "replace").strip()
+        except (urllib.error.URLError, OSError, ValueError):
+            return
+        if SHA.match(sha):
+            self.base = RAW_URL.format(repo=repo, ref=sha)
+
+    @staticmethod
+    def locate(home: Path, registry: str | None, ref: str | None, env=None) -> "Registry":
+        env = os.environ if env is None else env
+        config = read_config(home)
+        base = registry or env.get("H7_REGISTRY") or config.get("registry")
+        if base:
+            return Registry(base)
+        chosen = ref or env.get("H7_REGISTRY_REF") or config.get("registry_ref")
+        ref = chosen or built_ref(env)
+        repo = config.get("registry_repo") or DEFAULT_REPO
+        url = lambda r: RAW_URL.format(repo=repo, ref=urllib.parse.quote(r, safe=""))  # noqa: E731
+        # The branch H7 was built from may not be on GitHub (a local or a
+        # deleted branch): then the registry is read from the default one.
+        fallback = None if chosen or ref == DEFAULT_REF else (ref, url(DEFAULT_REF))
+        return Registry(url(ref), fallback)
+
+    def fetch(self, rel: str) -> bytes:
+        if not self.remote:
+            path = Path(self.base) / Path(*safe_path(rel).parts)
+            try:
+                return path.read_bytes()
+            except OSError as e:
+                raise Failure(f"cannot read {path}: {e.strerror or e}") from e
+        self._pin()
+        url = self.base + "/" + urllib.parse.quote(rel)
+        request = urllib.request.Request(url, headers={"User-Agent": "h7-plugin"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and rel == "index.json" and self.fallback:
+                ref, self.base = self.fallback
+                self.fallback, self._pinned = None, False
+                self.notes.append(f"no plugin registry on GitHub at {ref}; using {DEFAULT_REF}'s")
+                return self.fetch(rel)
+            hint = ""
+            if e.code == 404 and rel == "index.json":
+                hint = (
+                    " (no registry at that branch: set plugins.registry_ref in"
+                    " config.toml, or pass --ref)"
+                )
+            raise Failure(f"could not fetch {url}: HTTP {e.code}{hint}") from e
+        except (urllib.error.URLError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            raise Failure(f"could not fetch {url}: {reason}") from e
+
+    def index(self) -> dict:
+        if self._index is None:
+            try:
+                index = json.loads(self.fetch("index.json").decode("utf-8"))
+            except ValueError as e:
+                raise Failure(f"the registry index is not valid JSON: {e}") from e
+            if index.get("format") != INDEX_FORMAT:
+                raise Failure(
+                    f"the registry index has format {index.get('format')!r};"
+                    f" this handler reads format {INDEX_FORMAT}: update H7"
+                )
+            self._index = index
+        return self._index
+
+    def plugins(self) -> dict:
+        return self.index().get("plugins", {})
+
+    def download(self, name: str) -> dict[str, bytes]:
+        """A plugin's files, checked against the index's hash."""
+        safe_name(name)
+        entry = self.plugins()[name]
+        files = {}
+        for rel in entry["files"]:
+            safe_path(rel)
+            files[rel] = self.fetch(f"{name}/{rel}")
+        got = hash_files(files)
+        if got != entry["hash"]:
+            raise Failure(
+                f"{name} {entry['version']}: its files do not match the registry's"
+                f" hash (expected {entry['hash'][:12]}, got {got[:12]});"
+                " nothing was installed"
+            )
+        return files
+
+
+# ------------------------------------------------------------------ state
+
+
+@dataclass
+class Home:
+    """An H7 home's plugins and lockfile."""
+
+    path: Path
+    lock: dict = field(default_factory=dict)
+
+    @staticmethod
+    def open(path: Path) -> "Home":
+        return Home(path, read_lock(path))
+
+    def save(self) -> None:
+        write_lock(self.path, self.lock)
+
+    def dir(self, name: str) -> Path:
+        return plugins_dir(self.path) / name
+
+    def installed(self) -> dict[str, dict]:
+        """Every plugin folder present, with its lock entry (or ``{}``)."""
+        found = {}
+        root = plugins_dir(self.path)
+        if root.is_dir():
+            for d in sorted(root.iterdir()):
+                if d.is_dir() and (d / "init.luau").is_file():
+                    found[d.name] = self.lock["plugins"].get(d.name, {})
+        return found
+
+    def edited(self, name: str) -> bool:
+        """Its files differ from what was installed (or H7 never installed it)."""
+        entry = self.lock["plugins"].get(name)
+        return entry is None or hash_dir(self.dir(name)) != entry.get("hash")
+
+    def is_default(self, name: str) -> bool:
+        """H7 seeded it, or the registry marked it a default when it was installed."""
+        entry = self.lock["plugins"].get(name) or {}
+        return entry.get("source") == FROM_DEFAULTS or bool(entry.get("default"))
+
+    def requires(self, name: str) -> list[str]:
+        entry = self.lock["plugins"].get(name) or {}
+        return list(entry.get("requires", []))
+
+
+# ------------------------------------------------------------- operations
+
+
+@dataclass
+class Step:
+    name: str
+    #: "install" from the registry, or "restore" a removed default.
+    kind: str
+
+
+def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | None) -> list[Step]:
+    """What to install for ``names``, dependencies first.
+
+    A dependency already installed is kept as is; a default the user
+    removed is restored by h7-server (``"default": true`` in the index);
+    anything else comes from the registry.
+    """
+    available = registry.plugins()
+    installed = home.installed()
+    plan: list[Step] = []
+    planned: set[str] = set()
+
+    def visit(name: str, stack: list[str], wanted: bool) -> None:
+        safe_name(name)
+        if name in stack:
+            raise Failure("plugins need each other in a cycle: " + " -> ".join(stack + [name]))
+        if name in planned:
+            return
+        if name in installed and not wanted:
+            return
+        entry = available.get(name)
+        if entry and entry.get("default") and name in home.lock["removed"] and name not in installed:
+            # What it needs comes first, as for an install.
+            for dep in entry.get("requires", []):
+                visit(dep, stack + [name], False)
+            plan.append(Step(name, "restore"))
+            planned.add(name)
+            return
+        if entry is None:
+            if stack:
+                raise Failure(f"{stack[-1]} needs {name}, which is not in the registry")
+            raise Failure(f"no plugin {name} in the registry (h7 plugin search lists them)")
+        need = entry.get("min_h7")
+        if need and h7_version and VERSION.match(h7_version):
+            if parse_version(h7_version) < parse_version(need):
+                raise Failure(f"{name} {entry['version']} needs h7 {need} or later (this is {h7_version})")
+        for dep in entry.get("requires", []):
+            visit(dep, stack + [name], False)
+        plan.append(Step(name, "install"))
+        planned.add(name)
+
+    for name in names:
+        visit(name, [], True)
+    return plan
+
+
+def built_ref(env) -> str:
+    """The branch h7-server was built from: ``H7_DEFAULT_REF`` (the server
+    passes it), else what ``$H7_SERVER --registry-ref`` says (``h7 plugin``),
+    else ``master``."""
+    ref = (env.get("H7_DEFAULT_REF") or "").strip()
+    server = env.get("H7_SERVER")
+    if not ref and server and Path(server).exists():
+        flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        try:
+            done = subprocess.run(
+                [server, "--registry-ref"], capture_output=True, text=True, creationflags=flags, timeout=10
+            )
+            if done.returncode == 0:
+                ref = done.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            ref = ""
+    return ref if REF.match(ref) else DEFAULT_REF
+
+
+def reset_defaults(names: list[str], server: str | None, *, force: bool = False) -> list[str]:
+    """Asks h7-server, which carries the defaults, to bring them back
+    (``h7-server seed --reset``): all of them without ``names``."""
+    if not server or not Path(server).exists():
+        which = " ".join(names)
+        raise Failure(
+            (f"{which} is a default plugin you removed; bring it back with" if names
+             else "resetting the defaults needs h7-server; run")
+            + f" `h7 plugin reset-defaults{' ' + which if which else ''}`"
+        )
+    flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    done = subprocess.run(
+        [server, "seed", "--reset"] + (["--force"] if force else []) + list(names),
+        capture_output=True,
+        text=True,
+        creationflags=flags,
+    )
+    if done.returncode != 0:
+        raise Failure((done.stderr or done.stdout).strip().removeprefix("h7-server: "))
+    return [line for line in done.stdout.splitlines() if line.strip()]
+
+
+def place(home: Home, name: str, files: dict[str, bytes]) -> None:
+    """Writes a plugin's files into a fresh folder, then swaps it in."""
+    safe_name(name)
+    root = plugins_dir(home.path)
+    root.mkdir(parents=True, exist_ok=True)
+    final = plugin_folder(home.path, name)
+    # Outside the plugin folder, so the server never loads it half-written.
+    temp = home.path / ".installing" / name
+    if temp.exists():
+        shutil.rmtree(temp)
+    for rel, data in files.items():
+        target = temp / Path(*safe_path(rel).parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    # The old folder moves aside first and comes back if the new one cannot
+    # go in, so a failed swap never leaves the plugin missing.
+    old = temp.parent / f"{name}.old"
+    if old.exists():
+        shutil.rmtree(old)
+    had_old = final.exists()
+    if had_old:
+        rename(final, old)
+    try:
+        rename(temp, final)
+    except OSError:
+        if had_old:
+            rename(old, final)
+        raise
+    if had_old:
+        shutil.rmtree(old, ignore_errors=True)
+    try:
+        temp.parent.rmdir()
+    except OSError:
+        pass
+
+
+def rename(source: Path, target: Path, sleep=None) -> None:
+    """``os.replace``, tried again for about five seconds while Windows
+    refuses it (an antivirus or the search indexer holding a new file a
+    moment)."""
+    sleep = sleep or time.sleep
+    delay = 0.05
+    for attempt in range(10):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            sleep(delay)
+            delay = min(delay * 2, 1.0)
+
+
+def install(
+    names: list[str],
+    registry: Registry,
+    home: Home,
+    *,
+    force: bool = False,
+    h7_version: str | None = None,
+    server: str | None = None,
+    upgrade_only: bool = False,
+) -> list[str]:
+    """Installs ``names`` and what they need. Returns what it did, line by
+    line. Refuses, before writing anything, to replace files the user
+    edited unless ``force``."""
+    report: list[str] = []
+    available = registry.plugins()
+    plan = resolve(names, registry, home, h7_version)
+    installed = home.installed()
+
+    # Decide everything before touching the disk.
+    downloads: dict[str, dict[str, bytes]] = {}
+    for step in plan:
+        if step.kind != "install":
+            continue
+        entry = available[step.name]
+        if step.name in installed:
+            current = home.lock["plugins"].get(step.name)
+            if home.edited(step.name) and not force:
+                why = (
+                    "you changed its files since it was installed"
+                    if current
+                    else "a plugin folder of that name exists that h7 did not install"
+                )
+                raise Failure(f"{step.name}: {why}; --force replaces it (nothing was changed)")
+            if current and current.get("hash") == entry["hash"] and not force:
+                if not upgrade_only:
+                    report.append(f"{step.name} {entry['version']} is already installed")
+                continue
+        downloads[step.name] = registry.download(step.name)
+
+    for step in plan:
+        if step.kind == "restore":
+            report.extend(reset_defaults([step.name], server))
+            home.lock = read_lock(home.path)  # h7-server wrote it
+            continue
+        if step.name not in downloads:
+            continue
+        entry = available[step.name]
+        before = home.lock["plugins"].get(step.name)
+        place(home, step.name, downloads[step.name])
+        home.lock["plugins"][step.name] = {
+            "version": entry["version"],
+            "hash": entry["hash"],
+            "source": FROM_REGISTRY,
+            "requires": list(entry.get("requires", [])),
+        }
+        if entry.get("default"):
+            home.lock["plugins"][step.name]["default"] = True
+        home.lock["removed"] = [r for r in home.lock["removed"] if r != step.name]
+        home.save()
+        loose = plugins_dir(home.path) / f"{step.name}.luau"
+        if loose.exists():
+            report.append(f"note: your script {loose.name} replaces the {step.name} plugin while it exists")
+        if before and before.get("version") != entry["version"]:
+            report.append(f"updated {step.name} {before.get('version')} -> {entry['version']}")
+        elif before:
+            report.append(f"reinstalled {step.name} {entry['version']}")
+        else:
+            report.append(f"installed {step.name} {entry['version']}")
+    return report
+
+
+def update(
+    names: list[str],
+    registry: Registry,
+    home: Home,
+    *,
+    force: bool = False,
+    h7_version: str | None = None,
+    server: str | None = None,
+) -> list[str]:
+    """Brings registry plugins up to the index. Defaults update with H7."""
+    available = registry.plugins()
+    installed = home.installed()
+    report: list[str] = []
+    targets = names or sorted(
+        n for n, e in installed.items() if e.get("source") == FROM_REGISTRY
+    )
+    todo = []
+    for name in targets:
+        entry = home.lock["plugins"].get(name)
+        if name not in installed:
+            raise Failure(f"{name} is not installed")
+        if entry and entry.get("source") == FROM_DEFAULTS:
+            report.append(f"{name} is a default plugin: it updates with H7")
+            continue
+        if name not in available:
+            report.append(f"{name} is not in the registry; kept as is")
+            continue
+        if entry and entry.get("hash") == available[name]["hash"]:
+            continue
+        if not names and not force and home.edited(name):
+            # One edited plugin does not hold back the others.
+            report.append(
+                f"{name}: kept as is: you changed its files since it was installed;"
+                f" h7 plugin update {name} --force replaces them"
+            )
+            continue
+        todo.append(name)
+    if todo:
+        report.extend(
+            install(
+                todo,
+                registry,
+                home,
+                force=force,
+                h7_version=h7_version,
+                server=server,
+                upgrade_only=True,
+            )
+        )
+    if not report:
+        report.append("everything is up to date")
+    return report
+
+
+def remove(names: list[str], home: Home, *, force: bool = False) -> list[str]:
+    """Removes plugins. Refuses if another installed plugin needs one, or
+    if the user edited one, unless ``force``. A default stays removed:
+    seeding does not bring it back."""
+    installed = home.installed()
+    for name in names:
+        if name not in installed:
+            raise Failure(f"{name} is not installed")
+    if not force:
+        for name in names:
+            needing = sorted(
+                other
+                for other in installed
+                if other not in names and name in home.requires(other)
+            )
+            if needing:
+                raise Failure(
+                    f"{', '.join(needing)} {'needs' if len(needing) == 1 else 'need'}"
+                    f" {name}: remove {'it' if len(needing) == 1 else 'them'} too,"
+                    " or use --force"
+                )
+            if home.edited(name):
+                raise Failure(
+                    f"{name}: you changed its files since it was installed;"
+                    " --force removes it anyway (nothing was changed)"
+                )
+    report = []
+    for name in names:
+        shutil.rmtree(plugin_folder(home.path, name))
+        entry = home.lock["plugins"].pop(name, None)
+        if (entry or {}).get("source") == FROM_DEFAULTS or (entry or {}).get("default"):
+            if name not in home.lock["removed"]:
+                home.lock["removed"].append(name)
+            report.append(
+                f"removed {name} (a default: it stays removed;"
+                f" `h7 plugin reset-defaults {name}` brings it back)"
+            )
+        else:
+            report.append(f"removed {name}")
+        home.save()
+    return report
+
+
+def listing(home: Home) -> list[str]:
+    installed = home.installed()
+    lines = []
+    for name, entry in installed.items():
+        if not entry:
+            lines.append(f"{name}  (yours: not installed by h7)")
+            continue
+        state = "  edited" if home.edited(name) else ""
+        mark = "  [default]" if home.is_default(name) else ""
+        lines.append(f"{name} {entry.get('version', '?')}  {entry.get('source', '?')}{state}{mark}")
+    for name in sorted(set(home.lock["plugins"]) - set(installed)):
+        lines.append(f"{name}  missing: its folder is gone")
+    for name in home.lock["removed"]:
+        lines.append(f"{name}  removed default (h7 plugin reset-defaults {name})")
+    root = plugins_dir(home.path)
+    if root.is_dir():
+        for script in sorted(root.glob("*.luau")):
+            lines.append(f"{script.stem}  (your script {script.name})")
+    return lines or ["no plugins installed"]
+
+
+def search(query: str, registry: Registry, home: Home) -> list[str]:
+    installed = home.installed()
+    query = query.lower()
+    lines = []
+    for name, entry in sorted(registry.plugins().items()):
+        text = f"{name} {entry.get('description', '')}".lower()
+        if query and query not in text:
+            continue
+        mark = "  [default]" if entry.get("default") else ""
+        mark += "  [installed]" if name in installed else ""
+        lines.append(f"{name} {entry['version']}  {entry.get('description', '')}{mark}")
+    return lines or [f"no plugin matches {query!r}" if query else "the registry is empty"]
+
+
+def info(name: str, registry: Registry, home: Home) -> list[str]:
+    entry = registry.plugins().get(name)
+    local = home.lock["plugins"].get(name)
+    if entry is None and local is None:
+        raise Failure(f"no plugin {name} in the registry")
+    lines = [name]
+    if entry:
+        lines += [
+            f"  version:     {entry['version']}",
+            f"  description: {entry.get('description', '')}",
+            f"  author:      {entry.get('author', '')}",
+            f"  requires:    {', '.join(entry.get('requires', [])) or '-'}",
+            f"  min h7:      {entry.get('min_h7', '-')}",
+            f"  default:     {'yes: H7 ships it' if entry.get('default') else 'no'}",
+            f"  files:       {', '.join(entry['files'])}",
+            f"  hash:        {entry['hash']}",
+        ]
+    if local:
+        state = " (edited)" if home.dir(name).is_dir() and home.edited(name) else ""
+        lines.append(f"  installed:   {local.get('version')} from {local.get('source')}{state}")
+    elif name in home.lock["removed"]:
+        lines.append("  installed:   no (a removed default)")
+    else:
+        lines.append("  installed:   no")
+    return lines

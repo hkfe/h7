@@ -1,0 +1,404 @@
+//! The core API: chats and sessions. The TUI and scripts use only this;
+//! they never run `claude` or read Claude's files themselves.
+
+pub mod agents;
+mod home;
+pub mod rules;
+pub mod run;
+mod session;
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub use agents::{Agent, AgentState, Change, Todo};
+pub use h7_claude::complete;
+pub use h7_claude::json::lenient as lenient_json;
+pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
+pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
+pub use home::{AllExtras, ChatExtras, Config, folder_key, write_replacing};
+pub use rules::Rule;
+pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
+
+use h7_history::Entry;
+
+/// Which chats to list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Scope {
+    /// Only the chats of this folder.
+    Here(PathBuf),
+    /// All chats, those of this folder first.
+    All(PathBuf),
+}
+
+/// What to open.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Open {
+    /// A new chat in this folder.
+    New(PathBuf),
+    /// An existing chat, by Claude's session id.
+    Chat(String),
+}
+
+pub struct Core {
+    h7_home: PathBuf,
+    claude_dir: PathBuf,
+    config: Config,
+}
+
+impl Core {
+    /// A core with H7's folder and Claude's folder given.
+    pub fn new(h7_home: PathBuf, claude_dir: PathBuf) -> io::Result<Core> {
+        let config = Config::load(&h7_home)?;
+        Ok(Core {
+            h7_home,
+            claude_dir,
+            config,
+        })
+    }
+
+    /// H7's folder from `$H7_HOME` (default `~/.h7`), Claude's from
+    /// `$CLAUDE_CONFIG_DIR` (default `~/.claude`).
+    pub fn from_env() -> io::Result<Core> {
+        Core::with_home(env_dir("H7_HOME", ".h7"))
+    }
+
+    /// A core with H7's folder given and Claude's from `$CLAUDE_CONFIG_DIR`
+    /// (default `~/.claude`).
+    pub fn with_home(h7_home: PathBuf) -> io::Result<Core> {
+        Core::new(h7_home, env_dir("CLAUDE_CONFIG_DIR", ".claude"))
+    }
+
+    pub fn h7_home(&self) -> &Path {
+        &self.h7_home
+    }
+
+    /// A `config.toml` value by its dotted key, read now.
+    pub fn setting(&self, key: &str) -> Option<toml::Value> {
+        home::setting(&self.h7_home, key)
+    }
+
+    /// Whether the user let `plugin` have `permission` (`[plugins.allowed]`).
+    pub fn plugin_allowed(&self, plugin: &str, permission: &str) -> bool {
+        home::allowed(&self.h7_home, plugin, permission)
+    }
+
+    /// Records that the user let `plugin` have `permission`, in config.toml.
+    pub fn allow_plugin(&self, plugin: &str, permission: &str) -> io::Result<()> {
+        home::allow(&self.h7_home, plugin, permission)
+    }
+
+    /// Whether the user trusted folder `dir`'s `.h7/scripts` (asked once
+    /// per folder before they load).
+    pub fn folder_trusted(&self, dir: &Path) -> bool {
+        home::trusted(&self.h7_home, dir)
+    }
+
+    /// Whether the user let plugin `plugin` from folder `dir`'s
+    /// `.h7/scripts` have `permission` (kept per folder in `trusted.json`;
+    /// `[plugins.allowed]` never covers a folder's plugin).
+    pub fn folder_plugin_allowed(&self, dir: &Path, plugin: &str, permission: &str) -> bool {
+        home::folder_allowed(&self.h7_home, dir, plugin, permission)
+    }
+
+    /// Records that plugin `plugin` from folder `dir`'s `.h7/scripts` may
+    /// have `permission`.
+    pub fn allow_folder_plugin(
+        &self,
+        dir: &Path,
+        plugin: &str,
+        permission: &str,
+    ) -> io::Result<()> {
+        home::folder_allow(&self.h7_home, dir, plugin, permission)
+    }
+
+    /// Whether folder `dir` has Claude settings of its own (`.claude/`
+    /// settings, `.mcp.json`) that load only once the user trusts it.
+    pub fn brings_claude_config(&self, dir: &Path) -> bool {
+        home::brings_claude_config(&self.claude_dir, dir)
+    }
+
+    /// Records that the user trusts folder `dir`'s `.h7/scripts`.
+    pub fn trust_folder(&self, dir: &Path) -> io::Result<()> {
+        home::trust(&self.h7_home, dir)
+    }
+
+    /// The `claude` executable.
+    pub fn claude_program(&self) -> PathBuf {
+        self.config.claude.clone().unwrap_or_else(default_claude)
+    }
+
+    /// Chats, pinned first, then this folder's, newest first. A name given
+    /// in H7 replaces the title.
+    pub fn list_chats(&self, scope: Scope) -> Vec<ChatSummary> {
+        self.chats(scope).into_iter().map(|(c, _)| c).collect()
+    }
+
+    /// [`Core::list_chats`], each with H7's extras, read once.
+    pub fn chats(&self, scope: Scope) -> Vec<(ChatSummary, ChatExtras)> {
+        // `here` reads only this folder's chats, not every project's.
+        let listed = match &scope {
+            Scope::Here(dir) => h7_history::list_folder_chats(&self.claude_dir, dir),
+            Scope::All(dir) => h7_history::list_chats(&self.claude_dir, dir),
+        };
+        let extras = home::load_extras(&self.h7_home);
+        let mut chats: Vec<_> = listed.into_iter().map(|c| named(c, &extras)).collect();
+        chats.sort_by_key(|(_, e)| !e.pinned);
+        chats
+    }
+
+    /// One chat, in any folder, with H7's extras; its name is its title.
+    pub fn chat(&self, id: &str) -> Option<(ChatSummary, ChatExtras)> {
+        let chat = h7_history::find_chat(&self.claude_dir, id)?;
+        Some(named(chat, &home::load_extras(&self.h7_home)))
+    }
+
+    /// Claude's own title for a chat (its `/rename`, its generated title,
+    /// a summary, else its first message), if its file exists.
+    pub fn claude_title(&self, id: &str) -> Option<String> {
+        h7_history::find_chat(&self.claude_dir, id).map(|c| c.title)
+    }
+
+    /// The ids of every chat Claude has stored, in any folder. Nothing is
+    /// read but the folders' listings. An error if they cannot be listed.
+    pub fn chat_ids(&self) -> io::Result<std::collections::HashSet<String>> {
+        h7_history::chat_ids(&self.claude_dir)
+    }
+
+    /// The permission mode a session starts in: config's, else `default`.
+    pub fn default_mode(&self) -> String {
+        (self.config.permission_mode.clone()).unwrap_or_else(|| "default".into())
+    }
+
+    /// Opens a session. Nothing runs until its first message.
+    pub fn open(&self, open: Open) -> io::Result<Session> {
+        let program = self.config.claude.clone().unwrap_or_else(default_claude);
+        let model = self.config.model.clone();
+        let mode = self.config.permission_mode.clone();
+        match open {
+            // Its chat is stored too once Claude writes it: read again if
+            // it sleeps.
+            Open::New(dir) => Ok(Session::new(program, dir, None, model, mode, Vec::new(), 0)
+                .with_effort(self.config.effort.clone())
+                .with_store(self.claude_dir.clone())
+                .with_trust(self.h7_home.clone(), self.claude_dir.clone())),
+            Open::Chat(id) => {
+                let stored = load_chat(&self.claude_dir, &id)?;
+                // Never another folder: `claude` would resume there, with
+                // that folder's files, permissions and settings.
+                let cwd = match stored.cwd {
+                    Some(dir) if dir.is_dir() => dir,
+                    Some(dir) => {
+                        let why = format!("the folder of chat {id}, {}, is gone", dir.display());
+                        return Err(io::Error::new(io::ErrorKind::NotFound, why));
+                    }
+                    None => {
+                        let why = format!("chat {id} does not say which folder it ran in");
+                        return Err(io::Error::new(io::ErrorKind::NotFound, why));
+                    }
+                };
+                Ok(Session::new(
+                    program,
+                    cwd,
+                    Some(id),
+                    model,
+                    mode,
+                    stored.history,
+                    stored.context,
+                )
+                .with_effort(self.config.effort.clone())
+                .with_store(self.claude_dir.clone())
+                .with_trust(self.h7_home.clone(), self.claude_dir.clone()))
+            }
+        }
+    }
+
+    /// A session for stored chat `chat_id` in folder `cwd`, dormant: its
+    /// transcript is read, and its `claude` started with `--resume`, only
+    /// once something needs them (see [`Session::transition`]).
+    pub fn dormant(&self, chat_id: &str, cwd: PathBuf) -> Session {
+        let program = self.config.claude.clone().unwrap_or_else(default_claude);
+        let session = Session::new(
+            program,
+            cwd,
+            Some(chat_id.into()),
+            self.config.model.clone(),
+            self.config.permission_mode.clone(),
+            Vec::new(),
+            0,
+        )
+        .with_effort(self.config.effort.clone())
+        .with_store(self.claude_dir.clone())
+        .with_trust(self.h7_home.clone(), self.claude_dir.clone());
+        session.doze();
+        session
+    }
+
+    /// The user's Claude commands and skills for a folder.
+    pub fn commands(&self, dir: &Path) -> Vec<SlashCommand> {
+        h7_history::find_commands(&self.claude_dir, dir)
+    }
+
+    /// Names a chat in H7 (Claude's files are not changed). The name is
+    /// made one clean line ([`clean_name`]); an empty one removes it. The
+    /// name kept.
+    pub fn rename_chat(&self, id: &str, name: &str) -> io::Result<Option<String>> {
+        self.rename_chat_by(id, name, None)
+    }
+
+    /// [`Core::rename_chat`], recording who named the chat (`named_by`):
+    /// a plugin's name, or `None` for a plain rename, which clears it.
+    pub fn rename_chat_by(
+        &self,
+        id: &str,
+        name: &str,
+        by: Option<&str>,
+    ) -> io::Result<Option<String>> {
+        let name = clean_name(name);
+        self.update_extras(id, |e| {
+            e.name = name.clone();
+            e.named_by = name.as_ref().and(by).map(str::to_string);
+        })?;
+        Ok(name)
+    }
+
+    /// A chat Claude resumed under a new id: H7's name, who named it, and
+    /// its pin follow it.
+    pub fn move_chat(&self, from: &str, to: &str) -> io::Result<()> {
+        home::move_extras(&self.h7_home, from, to)
+    }
+
+    /// Pins a chat to the top of the list, or unpins it.
+    pub fn pin_chat(&self, id: &str, pinned: bool) -> io::Result<()> {
+        self.update_extras(id, |e| e.pinned = pinned)
+    }
+
+    /// H7's extras of every chat that has some, by Claude's session id.
+    pub fn chat_extras(&self) -> home::AllExtras {
+        home::load_extras(&self.h7_home)
+    }
+
+    fn update_extras(&self, id: &str, change: impl FnOnce(&mut ChatExtras)) -> io::Result<()> {
+        home::update_extras(&self.h7_home, id, change)
+    }
+}
+
+/// A name as H7 keeps it: one line (line breaks and control characters
+/// become spaces, runs of spaces one), trimmed, and at most 80 characters
+/// as a person sees them. `None` if nothing is left.
+pub fn clean_name(name: &str) -> Option<String> {
+    let one: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    Some(h7_history::one_line(&one)).filter(|n| !n.is_empty())
+}
+
+/// A chat with its extras; its H7 name, if any, is its title.
+fn named(mut chat: ChatSummary, extras: &home::AllExtras) -> (ChatSummary, ChatExtras) {
+    let extra = extras.get(&chat.id).cloned().unwrap_or_default();
+    if let Some(name) = &extra.name {
+        chat.title = name.clone();
+    }
+    (chat, extra)
+}
+
+/// The `claude` to run when config.toml names none: `claude` on the PATH.
+fn default_claude() -> PathBuf {
+    claude_on_path(cfg!(windows), std::env::var_os("PATH"))
+}
+
+/// `claude`, or on Windows without a `claude.exe` on `path`, the first
+/// `claude.cmd` there: Windows finds a bare program only as an `.exe`, and
+/// npm installs Claude Code as `claude.cmd`. Only absolute folders count.
+fn claude_on_path(windows: bool, path: Option<std::ffi::OsString>) -> PathBuf {
+    let bare = PathBuf::from("claude");
+    let Some(path) = path.filter(|_| windows) else {
+        return bare;
+    };
+    let folders: Vec<PathBuf> = std::env::split_paths(&path)
+        .filter(|d| d.is_absolute())
+        .collect();
+    if folders.iter().any(|d| d.join("claude.exe").is_file()) {
+        return bare;
+    }
+    (folders.into_iter())
+        .map(|d| d.join("claude.cmd"))
+        .find(|c| c.is_file())
+        .unwrap_or(bare)
+}
+
+/// `$var` if set and not empty, otherwise `~/<default>`.
+fn env_dir(var: &str, default: &str) -> PathBuf {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(default))
+}
+
+/// What a stored chat holds for a session.
+pub(crate) struct Stored {
+    pub history: Vec<Event>,
+    /// Its folder, if the chat says (it may be gone since).
+    pub cwd: Option<PathBuf>,
+    pub context: u64,
+}
+
+/// Reads stored chat `id` from Claude's folder.
+pub(crate) fn load_chat(claude_dir: &Path, id: &str) -> io::Result<Stored> {
+    let chat = h7_history::find_chat(claude_dir, id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no chat {id}")))?;
+    let history = h7_history::load_transcript(&chat.path)?
+        .into_iter()
+        .map(entry_event)
+        .collect();
+    Ok(Stored {
+        history,
+        cwd: chat.cwd,
+        context: h7_history::last_context(&chat.path).unwrap_or(0),
+    })
+}
+
+/// A stored transcript entry as the event a live session would have sent.
+fn entry_event(entry: Entry) -> Event {
+    match entry {
+        Entry::User(text) => Event::UserMessage { text },
+        Entry::Text(text) => Event::Text { text },
+        Entry::ToolCall { id, name, input } => Event::ToolCall { id, name, input },
+        Entry::ToolResult {
+            id,
+            output,
+            is_error,
+        } => Event::ToolResult {
+            id,
+            output,
+            is_error,
+        },
+        Entry::Compacted => Event::Compacted {
+            pre_tokens: 0,
+            post_tokens: 0,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_npm_install_of_claude_is_found_as_claude_cmd_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (npm, other) = (dir.path().join("npm"), dir.path().join("other"));
+        std::fs::create_dir_all(&npm).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(npm.join("claude.cmd"), "").unwrap();
+        let path = std::env::join_paths([&other, &npm]).ok();
+        assert_eq!(claude_on_path(true, path.clone()), npm.join("claude.cmd"));
+        // Elsewhere, `claude` as it is.
+        assert_eq!(claude_on_path(false, path), PathBuf::from("claude"));
+        // A claude.exe anywhere on the PATH is what Windows would run.
+        std::fs::write(other.join("claude.exe"), "").unwrap();
+        let path = std::env::join_paths([&npm, &other]).ok();
+        assert_eq!(claude_on_path(true, path), PathBuf::from("claude"));
+        assert_eq!(claude_on_path(true, None), PathBuf::from("claude"));
+    }
+}

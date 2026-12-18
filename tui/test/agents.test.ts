@@ -1,0 +1,224 @@
+// Subagents: asking from the main chat (aneed-1) and switching in (aswitch-1).
+
+import { afterEach, expect, test } from "bun:test"
+
+import { frame, frameText, screen } from "../src/ui/screen"
+import { GUARD_MS, TOAST_MS } from "../src/state/app"
+import { type World, press, type, waitFor, world } from "./helpers"
+
+let w: World | undefined
+afterEach(async () => {
+  await w?.close()
+  w = undefined
+})
+
+const shown = (w: World, columns = 100, rows = 24) => frameText(screen(w.app, columns, rows))
+
+/** Starts the demo's two agents and waits until agent 2 asks. */
+async function agents(): Promise<World> {
+  const w = await world()
+  type(w.app, "split it into agents")
+  press(w.app, "enter")
+  await waitFor(() => w.app.cards.length > 0, "agent 2's approval")
+  // The card takes its keys once its guard ends.
+  w.advance(GUARD_MS)
+  return w
+}
+
+test("a subagent's approval shows in the main chat's box, labelled with the agent; answering it leaves a record", async () => {
+  w = await agents()
+  // A draft waits in the composer while you answer.
+  w.app.composer.set("also bump tokio")
+  let rows = shown(w)
+  const top = rows.findIndex((r) => r.startsWith("╭"))
+  expect(rows[top]).toMatch(/^╭─ Bash command ─+ from agent 2 · write users migration ──╮$/)
+  expect(rows.slice(top + 1, top + 9).map((r) => r.slice(2, 80).trimEnd())).toEqual([
+    "",
+    "  psql $DEV_DB -f migrations/0042_users_email.sql",
+    "  Apply the new migration to the dev database",
+    "",
+    "Do you want to proceed?",
+    "❯ 1. Yes",
+    "  2. Yes, and don't ask again for psql this session",
+    "  3. No, and tell it what to do differently (esc)",
+  ])
+  expect(rows[top + 9]).toMatch(/^╰─ your draft is kept ─+ 1-3 or ↑↓ enter ──╯$/)
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  rows = shown(w, 120)
+  expect(rows.find((r) => r.includes("approved"))).toMatch(
+    /^ ◆ agent 2 · write users migration {3}approved psql \$DEV_DB -f migrations\/0042_users_email\.sql …+ 1 · by you$/,
+  )
+  // The draft is back.
+  expect(rows.some((r) => r.startsWith("│ ❯ also bump tokio"))).toBe(true)
+})
+
+test("an agent's approval answered while reconnecting is not recorded, and the card stays", async () => {
+  w = await agents()
+  w.app.reconnecting = true
+  press(w.app, { name: "char", char: "1" })
+  expect(w.app.toastText()).toBe("Reconnecting to h7-server: answer once it is back")
+  expect(w.app.transcript.items.some((i) => i.kind === "record")).toBe(false)
+  expect(w.app.cards.length).toBe(1)
+  expect(w.server.received.some((m) => m.type === "session.approve")).toBe(false)
+})
+
+test("two asks: `1 of 2` on the box and the next one under the options", async () => {
+  w = await agents()
+  w.app.cards.push({ kind: "approval", requestId: "x", tool: "Bash", input: { command: "cargo test" }, agentId: "a1" })
+  const rows = shown(w, 100, 30)
+  expect(rows.find((r) => r.startsWith("╭"))).toMatch(/^╭─ 1 of 2 · Bash command ─+/)
+  expect(rows.some((r) => r.startsWith("│ ◆ next: agent 1 · fix flaky test asks to run cargo test"))).toBe(true)
+})
+
+test("switching into an agent: its transcript full-screen, read-only, an ember header and rail; [ ] step, esc goes back", async () => {
+  w = await agents()
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  w.app.openAgent("a1")
+  const s = screen(w.app, 120, 16)
+  const rows = frameText(s)
+  expect(rows[0]).toMatch(/^ ← viewing agent 1\/2: fix flaky test · \S running \d+:\d\d · read-only +\[ \] prev\/next {3}esc to return$/)
+  expect(rows.slice(1, 7)).toEqual([
+    "│",
+    "│▌ task from h7  ·  agent 1 of 2",
+    "│▌ parser::tests::nested_arrays fails about 1 run in 20. Find the cause and fix it.",
+    "│",
+    expect.stringMatching(/^│● Read src\/lexer\.rs …+ 12 lines {2}▸$/),
+    "│",
+  ])
+  expect(rows[12]).toMatch(/^┌─ read-only ─+┐$/)
+  expect(rows[13]).toMatch(/^│ \S it is working; you are watching +\[ \] other agents · esc back to the main chat │$/)
+  expect(rows[15]).toMatch(/^ {2}agent 1\/2 {3}main chat idle/)
+  expect(s.cursor).toBeUndefined()
+  const lines = frame(s)
+  expect(lines[0]!.every((sp) => sp.style?.bg === "head_bg")).toBe(true)
+  expect(lines[1]![0]!.style?.fg).toBe("agent_rail")
+  expect(lines[2]!.find((sp) => sp.text === "task from h7")?.style).toEqual({ fg: "agent", bold: true, bg: "agent_band" })
+  // ] goes to agent 2, which has finished; [ comes back; typing does nothing.
+  press(w.app, { name: "char", char: "]" })
+  await waitFor(() => shown(w!)[0]!.includes("agent 2/2"), "agent 2")
+  expect(shown(w)[0]).toMatch(/write users migration · ✓ done 0:59 {2}/)
+  expect(shown(w).some((r) => r.startsWith("│● Run psql"))).toBe(true)
+  expect(shown(w).some((r) => r.includes("✓ it has finished"))).toBe(true)
+  type(w.app, "x")
+  expect(w.app.composer.isEmpty()).toBe(true)
+  press(w.app, { name: "char", char: "[" })
+  expect(w.app.viewing).toBe("a1")
+  press(w.app, "escape")
+  expect(w.app.viewing).toBeUndefined()
+  expect(shown(w)[0]).toStartWith(" h7.dev")
+})
+
+test("an agent opened after its events went by is fetched with session.agent", async () => {
+  w = await agents()
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  // Reopen the chat: agent events are replayed, but the TUI asks for the agent's own.
+  const chat = w.app.session!
+  await w.app.open(chat.chat_id!, w.app.cwd)
+  w.app.openAgent("a2")
+  await waitFor(() => shown(w!).some((r) => r.startsWith("│● Run psql")), "agent 2's transcript")
+})
+
+// A slow fetch that came back after a switch added the old chat's agent to the new one.
+test("an agent's transcript that comes after a switch is dropped", async () => {
+  w = await agents()
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  await w.app.open(w.app.session!.chat_id!, w.app.cwd)
+  w.server.slow.set("session.agent", 200)
+  w.app.openAgent("a2")
+  await w.app.open()
+  w.app.toast = undefined
+  const fresh = w.app.session!.session_id
+  await Bun.sleep(400)
+  expect(w.app.session!.session_id).toBe(fresh)
+  expect(w.app.agents.has("a2")).toBe(false)
+  expect(w.app.toastText() ?? "").not.toContain("could not open the agent")
+})
+
+// An event the window already had (it came live, and again with the
+// agent's fetched transcript or late from the server) showed twice.
+test("a subagent's event is shown once, however often it comes", async () => {
+  w = await agents()
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  const id = w.app.session!.session_id
+  const done = { kind: "agent_event" as const, agent_id: "a2", index: 2, event: { kind: "text" as const, text: "Applied." } }
+  w.server.play(id, done)
+  w.server.play(id, done)
+  w.server.play(id, { ...done, index: 3, event: { kind: "text" as const, text: "All set." } })
+  const texts = () => w!.app.agentTranscript("a2").items.flatMap((i) => (i.kind === "assistant" ? [i.text] : []))
+  await waitFor(() => texts().includes("All set."), "the last event")
+  expect(texts()).toEqual(["Applied.", "All set."])
+})
+
+test("open_session (the agents dashboard's enter on a background session) switches to that session and lets the old one go", async () => {
+  w = await world()
+  const first = w.app.session!.session_id
+  const { Client } = await import("../src/connection/client")
+  const background = await Client.connect(w.address)
+  try {
+    const other = await background.request({ type: "session.open", cwd: "/work/elsewhere" })
+    const id = other.session.session_id
+    expect(id).not.toBe(first)
+    w.server.ui({ kind: "action", name: "open_session", arg: id })
+    await waitFor(() => w!.app.session?.session_id === id, "the switch")
+    expect(w.app.session!.cwd).toBe("/work/elsewhere")
+    expect(w.server.received.some((m) => m.type === "session.open" && m.session_id === id)).toBe(true)
+    // The new chat it leaves was never written in: the server ends it.
+    await waitFor(() => !w!.app.threads.has(first), "the fresh chat to end")
+  } finally {
+    background.close()
+  }
+})
+
+test("compose puts a plugin's text in the input to edit and send", async () => {
+  w = await world()
+  w.server.ui({ kind: "action", name: "compose", arg: "/dispatch edit\nTitle\n\nBody" })
+  await waitFor(() => w!.app.composer.text() === "/dispatch edit\nTitle\n\nBody", "the text in the input")
+})
+
+test("toast shows a plugin's text for a moment, outside the transcript", async () => {
+  w = await world()
+  const items = w.app.transcript.items.length
+  w.server.ui({ kind: "action", name: "toast", arg: "Dispatched #12" })
+  await waitFor(() => w!.app.toastText() === "Dispatched #12", "the toast")
+  expect(w.app.transcript.items.length).toBe(items)
+  w.advance(TOAST_MS + 1)
+  expect(w.app.toastText()).toBeUndefined()
+})
+
+// G1: the guard ran while the subagent's view hid the card.
+test("a card hidden by a subagent's view waits out its guard once the view closes", async () => {
+  w = await agents()
+  w.app.openAgent("a1")
+  w.advance(5 * GUARD_MS)
+  press(w.app, "escape")
+  expect(w.app.viewing).toBeUndefined()
+  press(w.app, { name: "char", char: "1" })
+  expect(w.app.cards).toHaveLength(1)
+  w.advance(GUARD_MS)
+  press(w.app, { name: "char", char: "1" })
+  expect(w.app.cards).toEqual([])
+})
+
+// Ctrl+O in an agent's view toggled the main chat hidden under it.
+test("ctrl+o in an agent's view unfolds the agent's tools, not the main chat's", async () => {
+  w = await agents()
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  w.app.openAgent("a1")
+  const t = w.app.agentTranscript("a1")
+  t.apply({ kind: "tool_call", id: "t-ctrl-o", name: "Read", input: { file_path: "/work/demo/x.rs" } })
+  t.apply({ kind: "tool_result", id: "t-ctrl-o", output: "1\n2", is_error: false })
+  const index = t.items.findIndex((i) => i.kind === "tool" && i.tool.id === "t-ctrl-o")
+  const mainOpen = () => w!.app.transcript.items.map((_, i) => w!.app.isExpanded(i))
+  const before = mainOpen()
+  press(w.app, { name: "char", char: "o", ctrl: true })
+  expect(w.app.agentExpanded.has(index)).toBe(true)
+  expect(mainOpen()).toEqual(before)
+  press(w.app, { name: "char", char: "o", ctrl: true })
+  expect(w.app.agentExpanded.has(index)).toBe(false)
+})

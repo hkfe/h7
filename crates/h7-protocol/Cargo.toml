@@ -1,27 +1,20 @@
 [package]
 name = "h7-protocol"
+description = "The messages between h7-server and its clients: types, framing, version, transport names."
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+publish = false
 
 [dependencies]
-interprocess.workspace = true
 serde.workspace = true
+getrandom = "0.4"
 serde_json.workspace = true
-thiserror.workspace = true
+sha2 = "0.10"
+
+[dev-dependencies]
+ts-rs = "12"
 tempfile.workspace = true
-tokio.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-# Only for `ENOTSOCK`, whose value differs across Unix platforms. Already in
-# the dependency tree through tokio and interprocess.
-libc.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-# The security descriptor of the named pipe: `widestring` for the string
-# `interprocess` builds it from, `windows-sys` for the user's SID and the
-# pipe's owner. Both are already in the dependency tree through interprocess.
-widestring.workspace = true
-windows-sys.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,281 @@
+// The H7 protocol: the messages between the TUI and h7-server.
+//
+// Generated from the h7-protocol crate; do not edit. To regenerate:
+// H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts
+
+export const PROTOCOL = 5
+
+export type ClientMessage =
+  | { "type": "hello", id: number, protocol: number, client: string, version: string, nonce?: string }
+  | { "type": "chats.list", id: number, cwd: string, scope: Scope }
+  | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string }
+  | { "type": "session.detach", id: number, session_id: string }
+  | { "type": "session.close", id: number, session_id: string }
+  | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment> }
+  | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string }
+  | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
+  | { "type": "session.interrupt", id: number, session_id: string }
+  | { "type": "session.set_model", id: number, session_id: string, model: string }
+  | { "type": "session.set_mode", id: number, session_id: string, mode: string }
+  | { "type": "session.agent", id: number, session_id: string, agent_id: string }
+  | { "type": "sessions.list", id: number }
+  | { "type": "commands.list", id: number, session_id?: string, cwd: string }
+  | { "type": "command.run", id: number, session_id?: string, cwd: string, name: string, args: string }
+  | { "type": "ui.reply", id: number, ui_id: string, value: number | null }
+  | { "type": "ui.load", id: number, cwd: string }
+  | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number }
+  | { "type": "server.stop", id: number }
+
+export type ServerMessage =
+  | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string }
+  | { "type": "ok", id: number, result: unknown }
+  | { "type": "error", id?: number, code: ErrorCode, message: string }
+  | { "type": "event", session_id: string, seq: number, event: Event }
+  | { "type": "ui", ui_id: string, session_id?: string, piece: UiPiece }
+  | { "type": "chats_changed", chat: Chat }
+  | { "type": "sessions_changed", sessions: Array<SessionInfo>, removed?: Array<string>, full?: boolean }
+  | { "type": "server_stopping" }
+  | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
+
+export type Event =
+  | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }
+  | { "kind": "user", text: string }
+  | { "kind": "text_delta", text: string }
+  | { "kind": "thinking_delta", text: string }
+  | { "kind": "text", text: string }
+  | { "kind": "thinking", id: string, text: string, duration_ms?: number }
+  | { "kind": "usage", output_tokens: number }
+  | { "kind": "tool_output", id: string, text: string }
+  | { "kind": "tool_call", id: string, name: string, input: unknown }
+  | { "kind": "tool_result", id: string, output: string, is_error: boolean }
+  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, agent_id?: string, tool_use_id?: string, cut?: boolean }
+  | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string, tool_use_id?: string, cut?: boolean }
+  | { "kind": "approval_cancelled", request_id: string }
+  | { "kind": "approval_resolved", request_id: string }
+  | { "kind": "session_updated", session: SessionInfo }
+  | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number }
+  | { "kind": "status", model?: string, mode: string, effort?: string, busy: boolean }
+  | { "kind": "ended", reason: string }
+  | { "kind": "notice", text: string, level: Level }
+  | { "kind": "agent", agent: Agent }
+  | { "kind": "agent_event", agent_id: string, index: number, event: Event }
+  | { "kind": "todos", todos: Array<Todo> }
+
+export type UiPiece =
+  | { "kind": "status", key: string, text: string, style?: Style, spans?: Array<Span>, slot?: Slot }
+  | { "kind": "notice", text: string, level: Level }
+  | { "kind": "pick", title: string, options: Array<PickOption> }
+  | { "kind": "panel", key: string, title: string, lines: Array<Array<Span>> }
+  | { "kind": "action", name: Action, arg?: string }
+  | { "kind": "theme", name: string, colors: Record<string, string> }
+  | { "kind": "keys", bindings: Array<KeyBinding> }
+  | { "kind": "screen", key: string, lines: Array<Array<Span>>, view?: ScreenView, hint?: Array<Span>, tick_ms?: number, transition?: Transition }
+  | { "kind": "popup", key: string, title: string, right?: string, footer?: string, lines: Array<Array<Span>>, width?: number, transition?: Transition }
+  | { "kind": "close", key: string }
+  | { "kind": "answered", ui_id: string }
+  | { "kind": "label", target: string, text: string, style?: Style }
+  | { "kind": "words", words: Array<string>, every_ms?: number, style?: Style }
+  | { "kind": "motion", tokens: { [key in string]: number }, easings: { [key in string]: [number, number, number, number] }, presets: { [key in string]: Anim }, reduced: boolean, fps?: number }
+
+export type Chat = {
+  id: string,
+  title: string,
+  cwd: string,
+  updated_at: number,
+  pinned: boolean,
+  name?: string,
+};
+
+export type SessionInfo = {
+  session_id: string,
+  rev: number,
+  chat_id?: string,
+  aliases?: Array<string>,
+  title: string,
+  name?: string,
+  pinned: boolean,
+  cwd: string,
+  model?: string,
+  mode: string,
+  effort?: string,
+  busy: boolean,
+  waiting: boolean,
+  since_ms?: number,
+  action?: string,
+  attached_clients: number,
+  background?: Background,
+  dormant?: boolean,
+};
+
+export type Background = {
+  by: string,
+  name: string,
+  started_at: number,
+  action?: string,
+  tools: number,
+  ended: boolean,
+};
+
+export type Command = {
+  name: string,
+  description: string,
+  source: Source,
+  detail?: string,
+  runs: boolean,
+};
+
+export type Source = "h7" | "claude" | "user" | "project" | "skill" | "plugin" | "script";
+
+export type Agent = {
+  id: string,
+  n: number,
+  name: string,
+  kind: string,
+  state: AgentState,
+  action?: string,
+  started_at: number,
+  ended_at?: number,
+  tools: number,
+  tokens: number,
+  todos: Array<Todo>,
+  result?: string,
+};
+
+export type AgentState = "running" | "waiting" | "done" | "failed";
+
+export type Todo = {
+  content: string,
+  status: string,
+  active_form?: string,
+};
+
+export type Question = {
+  question: string,
+  header: string,
+  multi_select: boolean,
+  options: Array<QuestionOption>,
+};
+
+export type QuestionOption = {
+  label: string,
+  description: string,
+};
+
+export type Level = "info" | "warn" | "error";
+
+export type PickOption = {
+  label: string,
+  description?: string,
+  current?: boolean,
+};
+
+export type Span = {
+  text: string,
+  style?: Style,
+};
+
+export type Style = {
+  fg?: string,
+  bg?: string,
+  bold?: boolean,
+  dim?: boolean,
+  italic?: boolean,
+  underline?: boolean,
+  spin?: boolean,
+  anim?: Anim,
+};
+
+export type KeyBinding = {
+  key: string,
+  description: string,
+  after_ms?: number,
+};
+
+export type ScreenView = {
+  agent_id: string,
+};
+
+export type Slot = "bottom" | "top";
+
+export type Anim = {
+  kind?: AnimKind,
+  preset?: string,
+  ms?: number,
+  ease?: string,
+  loop?: boolean,
+  delay_ms?: number,
+  from?: string,
+  to?: string,
+  strength?: number,
+  width?: number,
+  frames?: Array<string>,
+  from_value?: number,
+};
+
+export type AnimKind = "spin" | "pulse" | "sweep" | "fade" | "tween";
+
+export type Transition = {
+  kind: TransitionKind,
+  ms: number,
+  ease?: string,
+  first_only?: boolean,
+};
+
+export type TransitionKind = "fade" | "dissolve";
+
+export type Action = "resume" | "help" | "quit" | "clear_screen" | "open_agent" | "open_session" | "compose" | "toast";
+
+export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal";
+
+export type Scope = "here" | "all";
+
+export type Attachment = {
+  "kind": "image",
+  media_type: string,
+  data: string,
+};
+
+export type Decision = "allow" | "always" | "deny";
+
+export type ChatsListResult = {
+  chats: Array<Chat>,
+};
+
+export type SessionResult = {
+  session: SessionInfo,
+  transcript: Array<Event>,
+  more: boolean,
+  seq: number,
+};
+
+export type SessionsListResult = {
+  sessions: Array<SessionInfo>,
+};
+
+export type CommandsListResult = {
+  commands: Array<Command>,
+};
+
+export type CommandRunResult = {
+  handled: boolean,
+};
+
+export type AgentResult = {
+  agent: Agent,
+  events: Array<Event>,
+  more: boolean,
+  next: number,
+};
+
+export type UiItem = {
+  ui_id: string,
+  piece: UiPiece,
+};
+
+export type UiLoadResult = {
+  pieces: Array<UiItem>,
+};
+
+export type UiKeyResult = {
+  handled: boolean,
+};

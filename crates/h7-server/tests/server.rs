@@ -1,1380 +1,761 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! h7-server end to end: a real server on a temp home with fake-claude.
 
-use std::collections::{HashMap, VecDeque};
-use std::time::Duration;
+#![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use h7_protocol::PROTOCOL_VERSION;
-use h7_protocol::codec::{MessageReader, write_message};
-use h7_protocol::event::{AgentEvent, SessionState, ToolKind};
-use h7_protocol::methods::{
-    ClientInfo, ClientKind, Empty, HelloParams, HelloResult, ServerStatusResult,
-    SessionCreateResult, SessionEventParams, SessionInfo, SessionListResult, SessionSendResult,
-    SessionStateParams, SessionSubscribeResult, capability, method,
-};
-use h7_protocol::rpc::{Message, Notification, Outcome, Request, Response, code};
-use h7_protocol::test_support::TempHome;
-use h7_protocol::transport::{Stream, connect};
-use h7_server::backend::fake::STUBBORN_DELAY;
-use h7_server::{ServerConfig, run};
+mod support;
+
+use std::fs;
+
 use serde_json::{Value, json};
-use tokio::io::{ReadHalf, WriteHalf};
-use tokio::task::JoinHandle;
+use support::{Server, kinds, project_key};
 
-type ServerTask = JoinHandle<anyhow::Result<()>>;
-
-fn start() -> ServerTask {
-    tokio::spawn(run(ServerConfig {
-        enable_fake_backend: false,
-        handle_signals: false,
-        take_start_lock: true,
-        ..Default::default()
-    }))
-}
-
-fn start_fake() -> ServerTask {
-    tokio::spawn(run(ServerConfig {
-        enable_fake_backend: true,
-        handle_signals: false,
-        take_start_lock: true,
-        ..Default::default()
-    }))
-}
-
-/// How long a test waits for something the server should deliver.
-const WAIT: Duration = Duration::from_secs(5);
-
-/// Retries `connect` until the freshly spawned server has bound.
-async fn connect_retry() -> Stream {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match connect().await {
-            Ok(stream) => return stream,
-            Err(e) if tokio::time::Instant::now() >= deadline => panic!("connect failed: {e}"),
-            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
-        }
-    }
-}
-
-struct Conn {
-    reader: MessageReader<ReadHalf<Stream>>,
-    writer: WriteHalf<Stream>,
-    next_id: u64,
-    /// Notifications that arrived while waiting for a response.
-    inbox: VecDeque<Notification>,
-    /// Responses that arrived while waiting for another one, by id.
-    responses: HashMap<u64, Response>,
-}
-
-impl Conn {
-    async fn open() -> Conn {
-        let (r, w) = tokio::io::split(connect_retry().await);
-        Conn {
-            reader: MessageReader::new(r),
-            writer: w,
-            next_id: 1,
-            inbox: VecDeque::new(),
-            responses: HashMap::new(),
-        }
-    }
-
-    async fn request(&mut self, method: &str, params: Value) -> Response {
-        let id = self.start(method, params).await;
-        self.response(id).await
-    }
-
-    /// Sends a request without waiting for its response; returns its id.
-    async fn start(&mut self, method: &str, params: Value) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        let msg = Message::Request(Request::new(id, method, params));
-        write_message(&mut self.writer, &msg).await.unwrap();
-        id
-    }
-
-    /// The response to request `id`, keeping other responses and
-    /// notifications that arrive first.
-    async fn response(&mut self, id: u64) -> Response {
-        if let Some(resp) = self.responses.remove(&id) {
-            return resp;
-        }
-        loop {
-            match self.reader.next().await.unwrap() {
-                Some(Message::Response(resp)) if resp.id == id => return resp,
-                Some(Message::Response(resp)) => {
-                    self.responses.insert(resp.id, resp);
-                }
-                Some(Message::Notification(n)) => self.inbox.push_back(n),
-                other => panic!("expected a response, got {other:?}"),
-            }
-        }
-    }
-
-    /// The next notification, queued or still to arrive.
-    async fn notification(&mut self) -> Notification {
-        if let Some(n) = self.inbox.pop_front() {
-            return n;
-        }
-        match tokio::time::timeout(WAIT, self.reader.next())
-            .await
-            .expect("timed out waiting for a notification")
-            .unwrap()
-        {
-            Some(Message::Notification(n)) => n,
-            other => panic!("expected a notification, got {other:?}"),
-        }
-    }
-
-    async fn create(&mut self, prompt: Option<&str>) -> String {
-        let params = json!({"backend": "fake", "cwd": std::env::temp_dir(), "prompt": prompt});
-        let result: SessionCreateResult = ok(self.request(method::SESSION_CREATE, params).await);
-        result.session_id
-    }
-
-    async fn subscribe(&mut self, id: &str, from_seq: u64) -> SessionSubscribeResult {
-        let params = json!({"session_id": id, "from_seq": from_seq});
-        ok(self.request(method::SESSION_SUBSCRIBE, params).await)
-    }
-
-    async fn send_text(&mut self, id: &str, text: &str) -> u64 {
-        let params = json!({"session_id": id, "text": text});
-        let result: SessionSendResult = ok(self.request(method::SESSION_SEND, params).await);
-        result.turn.expect("session.send must return the turn")
-    }
-
-    /// Collects events and states until `done` accepts the stream so far.
-    async fn collect_until(
-        &mut self,
-        done: impl Fn(&[(u64, AgentEvent)], &[SessionState]) -> bool,
-    ) -> (Vec<(u64, AgentEvent)>, Vec<SessionState>) {
-        let mut events = Vec::new();
-        let mut states = Vec::new();
-        while !done(&events, &states) {
-            let n = self.notification().await;
-            match n.method.as_str() {
-                method::SESSION_EVENT => {
-                    let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
-                    events.push((p.seq, p.event));
-                }
-                method::SESSION_STATE => {
-                    let p: SessionStateParams = serde_json::from_value(n.params).unwrap();
-                    states.push(p.state);
-                }
-                other => panic!("unexpected notification {other}"),
-            }
-        }
-        (events, states)
-    }
-
-    async fn shutdown(mut self) {
-        let _: Empty = ok(self.request(method::SERVER_SHUTDOWN, json!({})).await);
-    }
-
-    async fn hello_with(&mut self, protocol_version: u32) -> Response {
-        let params = HelloParams {
-            protocol_version,
-            client: ClientInfo {
-                name: "test".into(),
-                version: "0".into(),
-                kind: ClientKind::Other,
-                pid: std::process::id(),
-                cwd: std::env::current_dir().unwrap(),
-            },
-            capabilities: vec![],
-        };
-        self.request(method::HELLO, serde_json::to_value(params).unwrap())
-            .await
-    }
-
-    async fn hello(&mut self) -> HelloResult {
-        ok(self.hello_with(PROTOCOL_VERSION).await)
-    }
-
-    async fn status(&mut self) -> ServerStatusResult {
-        ok(self.request(method::SERVER_STATUS, json!({})).await)
-    }
-}
-
-fn ok<T: serde::de::DeserializeOwned>(resp: Response) -> T {
-    match resp.outcome {
-        Outcome::Ok(v) => serde_json::from_value(v).unwrap(),
-        Outcome::Err(e) => panic!("unexpected error: {e}"),
-    }
-}
-
-fn err_code(resp: Response) -> i32 {
-    match resp.outcome {
-        Outcome::Err(e) => e.code,
-        Outcome::Ok(v) => panic!("unexpected success: {v}"),
-    }
-}
-
-async fn stop(server: ServerTask) {
-    tokio::time::timeout(Duration::from_secs(10), server)
+async fn open_new(client: &mut support::Client, cwd: &std::path::Path) -> Value {
+    client
+        .request(json!({"type":"session.open","cwd":cwd}))
         .await
-        .expect("run must finish")
         .unwrap()
+}
+
+#[tokio::test]
+async fn the_handshake_checks_the_protocol_and_bad_lines_get_errors() {
+    let server = Server::start();
+    let mut client = support::Client::connect(&server.endpoint).await;
+    let early = client.request(json!({"type":"sessions.list"})).await;
+    assert_eq!(early.unwrap_err()["code"], "bad_request");
+    let hello = client.hello().await;
+    assert_eq!(hello["protocol"], 5);
+    assert!(hello["server_version"].is_string());
+    // The home's first server.
+    assert_eq!(hello["epoch"], 1);
+
+    client.send_line("not json\n").await;
+    let error = client.next().await.unwrap();
+    assert_eq!(error["code"], "bad_request");
+    assert!(error.get("id").is_none());
+    let unknown = client.request(json!({"type":"nope"})).await.unwrap_err();
+    assert_eq!(unknown["code"], "bad_request");
+    assert!(unknown["id"].is_u64());
+
+    let mut other = support::Client::connect(&server.endpoint).await;
+    let mismatch = other
+        .request(json!({"type":"hello","protocol":99,"client":"t","version":"0"}))
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch["code"], "protocol_mismatch");
+    assert!(other.next().await.is_none(), "the connection is closed");
+
+    // A window from before every thread was told to every window is told
+    // to update.
+    let mut old = support::Client::connect(&server.endpoint).await;
+    let mismatch = old
+        .request(json!({"type":"hello","protocol":3,"client":"h7-tui","version":"0"}))
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch["code"], "protocol_mismatch");
+    let message = mismatch["message"].as_str().unwrap();
+    assert!(message.contains("update H7"), "{message}");
+
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("listening on"));
+}
+
+#[tokio::test]
+async fn a_session_streams_numbered_events_from_claude() {
+    let server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    let mut client = server.client().await;
+    let opened = open_new(&mut client, &dir).await;
+    let session = opened["session"].clone();
+    let id = session["session_id"].as_str().unwrap().to_string();
+    assert_eq!(opened["transcript"], json!([]));
+    assert_eq!(session["attached_clients"], 1);
+    assert_eq!(session["busy"], false);
+
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn hello_then_status() {
-    let _home = TempHome::new();
-    let server = start();
-    let mut c = Conn::open().await;
-    let hello = c.hello().await;
-    assert_eq!(hello.protocol_version, 1);
-    assert_eq!(hello.client_id, 1);
-
-    let status = c.status().await;
-    assert_eq!(status.clients, 1);
-    assert_eq!(status.sessions, 0);
-    assert_eq!(status.pid, std::process::id());
-    assert_eq!(status.protocol_version, 1);
-
-    let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn request_before_hello_is_rejected() {
-    let _home = TempHome::new();
-    let server = start();
-    let mut c = Conn::open().await;
-    let resp = c.request(method::SERVER_STATUS, json!({})).await;
-    assert_eq!(err_code(resp), code::NOT_INITIALIZED);
-    assert!(c.reader.next().await.unwrap().is_none(), "stream must end");
-
-    let mut c2 = Conn::open().await;
-    c2.hello().await;
-    let _: Empty = ok(c2.request(method::SERVER_SHUTDOWN, json!({})).await);
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn version_mismatch() {
-    let _home = TempHome::new();
-    let server = start();
-    let mut c = Conn::open().await;
-    let resp = c.hello_with(999).await;
-    match resp.outcome {
-        Outcome::Err(e) => {
-            assert_eq!(e.code, code::VERSION_MISMATCH);
-            assert!(e.message.contains("999") && e.message.contains('1'), "{e}");
-            assert!(e.message.contains("h7 server restart"), "{e}");
-        }
-        Outcome::Ok(v) => panic!("unexpected success: {v}"),
-    }
-
-    let mut c2 = Conn::open().await;
-    c2.hello().await;
-    let _: Empty = ok(c2.request(method::SERVER_SHUTDOWN, json!({})).await);
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn unknown_method() {
-    let _home = TempHome::new();
-    let server = start();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let resp = c.request("nope.nope", json!({})).await;
-    assert_eq!(err_code(resp), code::METHOD_NOT_FOUND);
-    // The connection stays usable.
-    assert_eq!(c.status().await.clients, 1);
-
-    let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn parse_error_keeps_connection_open() {
-    use tokio::io::AsyncWriteExt;
-    let _home = TempHome::new();
-    let server = start();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    c.writer.write_all(b"this is not json\n").await.unwrap();
-    match c.reader.next().await.unwrap() {
-        Some(Message::Response(resp)) => {
-            assert_eq!(resp.id, 0);
-            assert_eq!(err_code(resp), code::PARSE_ERROR);
-        }
-        other => panic!("expected a parse error response, got {other:?}"),
-    }
-    assert_eq!(c.status().await.clients, 1);
-
-    let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn two_clients_get_distinct_ids() {
-    let _home = TempHome::new();
-    let server = start();
-    let mut a = Conn::open().await;
-    assert_eq!(a.hello().await.client_id, 1);
-    let mut b = Conn::open().await;
-    assert_eq!(b.hello().await.client_id, 2);
-    assert_eq!(a.status().await.clients, 2);
-
-    drop(a);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let clients = b.status().await.clients;
-        if clients == 1 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "client count stuck at {clients}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
-    let _: Empty = ok(b.request(method::SERVER_SHUTDOWN, json!({})).await);
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn second_hello_is_rejected() {
-    let _home = TempHome::new();
-    let server = start();
-    let mut c = Conn::open().await;
-    let first = c.hello().await;
-
-    let resp = c.hello_with(PROTOCOL_VERSION).await;
-    match resp.outcome {
-        Outcome::Err(e) => {
-            assert_eq!(e.code, code::INVALID_REQUEST);
-            assert_eq!(e.message, "already initialized");
-        }
-        Outcome::Ok(v) => panic!("unexpected success: {v}"),
-    }
-    // The connection stays open and keeps its original client id.
-    assert_eq!(c.status().await.clients, 1);
-    assert_eq!(first.client_id, 1);
-
-    let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn many_short_connections_do_not_disturb_the_server() {
-    let _home = TempHome::new();
-    let server = start();
-    for _ in 0..50 {
-        let mut c = Conn::open().await;
-        c.hello().await;
-        drop(c);
-    }
-
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let clients = c.status().await.clients;
-        if clients == 1 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "client count stuck at {clients}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
-    let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn shutdown_stops_run() {
-    let _home = TempHome::new();
-    let server = start();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
-    stop(server).await;
-    assert!(connect().await.is_err(), "server must no longer accept");
-}
-
-#[tokio::test]
-async fn second_server_refuses_to_start() {
-    let _home = TempHome::new();
-    let server = start();
-    let mut c = Conn::open().await;
-    c.hello().await;
-
-    let err = run(ServerConfig {
-        enable_fake_backend: false,
-        handle_signals: false,
-        take_start_lock: true,
-        ..Default::default()
-    })
-    .await
-    .expect_err("second server must not start");
-    assert!(err.to_string().contains("already running"), "{err}");
-
-    let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn log_file_records_hello() {
-    let home = TempHome::new();
-    let server = start();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let _: Empty = ok(c.request(method::SERVER_SHUTDOWN, json!({})).await);
-    stop(server).await;
-
-    let log = std::fs::read_to_string(home.path().join("logs").join("server.log")).unwrap();
-    // The hello line, with who said it.
-    let pid = format!("pid={}", std::process::id());
-    assert!(
-        log.lines().any(|line| line.contains(" hello ")
-            && line.contains("name=test")
-            && line.contains(&pid)),
-        "{log}"
-    );
-}
-
-fn turn_done(events: &[(u64, AgentEvent)], states: &[SessionState]) -> bool {
-    states.last() == Some(&SessionState::Idle)
-        && events
-            .iter()
-            .any(|(_, e)| matches!(e, AgentEvent::TurnCompleted { .. }))
-}
-
-#[tokio::test]
-async fn create_subscribe_receives_all_events() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let id = c.create(Some("hello")).await;
-    c.subscribe(&id, 0).await;
-    let (events, states) = c.collect_until(turn_done).await;
-
-    let seqs: Vec<u64> = events.iter().map(|(s, _)| *s).collect();
-    assert_eq!(seqs, (1..=7).collect::<Vec<_>>(), "{events:?}");
-    assert!(matches!(events[0].1, AgentEvent::SessionStarted { .. }));
-    assert_eq!(
-        events[1].1,
-        AgentEvent::UserMessage {
-            text: "hello".into(),
-            turn: Some(1),
-        }
-    );
-    assert_eq!(states.last(), Some(&SessionState::Idle));
-    c.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn subscribe_response_precedes_replay() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let id = c.create(Some("hello")).await;
-    // Wait for the turn to finish so the replay is non-empty at subscribe time.
-    let mut probe = Conn::open().await;
-    probe.hello().await;
-    probe.subscribe(&id, 0).await;
-    probe.collect_until(turn_done).await;
-
-    // Read raw: the very first message must be the response, then the replay.
-    let request = Message::Request(Request::new(
-        99,
-        method::SESSION_SUBSCRIBE,
-        json!({"session_id": id, "from_seq": 0}),
-    ));
-    write_message(&mut c.writer, &request).await.unwrap();
-    match c.reader.next().await.unwrap() {
-        Some(Message::Response(resp)) => {
-            assert_eq!(resp.id, 99);
-            let result: SessionSubscribeResult = ok(resp);
-            assert_eq!(result.last_seq, 7);
-        }
-        other => panic!("the response must come first, got {other:?}"),
-    }
-    let (events, _) = c.collect_until(turn_done).await;
-    let seqs: Vec<u64> = events.iter().map(|(s, _)| *s).collect();
-    assert_eq!(seqs, (1..=7).collect::<Vec<_>>());
-    c.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn subscribe_from_seq_skips_stored_events() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let id = c.create(Some("hello")).await;
-    c.subscribe(&id, 0).await;
-    c.collect_until(turn_done).await;
-
-    let mut d = Conn::open().await;
-    d.hello().await;
-    let result = d.subscribe(&id, 5).await;
-    assert_eq!(result.last_seq, 7);
-    let (events, _) = d.collect_until(|events, _| events.len() == 2).await;
-    let seqs: Vec<u64> = events.iter().map(|(s, _)| *s).collect();
-    assert_eq!(seqs, vec![6, 7]);
-    c.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn subscribe_past_the_end_reports_the_real_last_seq() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let id = c.create(Some("hello")).await;
-    c.subscribe(&id, 0).await;
-    c.collect_until(turn_done).await;
-
-    let mut d = Conn::open().await;
-    d.hello().await;
-    let result = d.subscribe(&id, 100).await;
-    assert_eq!(result.last_seq, 7);
-    c.shutdown().await;
-    stop(server).await;
-}
-
-/// Done once `n` turns have completed and the session is idle again.
-fn turns_done(n: usize) -> impl Fn(&[(u64, AgentEvent)], &[SessionState]) -> bool {
-    move |events, states| {
-        states.last() == Some(&SessionState::Idle)
-            && events
-                .iter()
-                .filter(|(_, e)| matches!(e, AgentEvent::TurnCompleted { .. }))
-                .count()
-                == n
-    }
-}
-
-#[tokio::test]
-async fn two_subscribers_see_identical_streams() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut a = Conn::open().await;
-    a.hello().await;
-    let mut b = Conn::open().await;
-    b.hello().await;
-    let id = a.create(None).await;
-    a.subscribe(&id, 0).await;
-    b.subscribe(&id, 0).await;
-
-    a.send_text(&id, "one").await;
-    a.send_text(&id, "two").await;
-    let (a_events, _) = a.collect_until(turns_done(2)).await;
-    let (b_events, _) = b.collect_until(turns_done(2)).await;
-    assert_eq!(a_events, b_events);
-    let seqs: Vec<u64> = a_events.iter().map(|(s, _)| *s).collect();
-    assert_eq!(seqs, (1..=a_events.len() as u64).collect::<Vec<_>>());
-    a.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn subscribe_unknown_session() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let resp = c
-        .request(
-            method::SESSION_SUBSCRIBE,
-            json!({"session_id": "nope", "from_seq": 0}),
-        )
-        .await;
-    assert_eq!(err_code(resp), code::SESSION_NOT_FOUND);
-    c.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn create_unknown_backend() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let resp = c
-        .request(
-            method::SESSION_CREATE,
-            json!({"backend": "nope", "cwd": std::env::temp_dir()}),
-        )
-        .await;
-    match resp.outcome {
-        Outcome::Err(e) => {
-            assert_eq!(e.code, code::UNKNOWN_BACKEND);
-            assert!(e.message.contains("nope"), "{e}");
-        }
-        Outcome::Ok(v) => panic!("unexpected success: {v}"),
-    }
-    c.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn create_with_bad_params() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let resp = c
-        .request(method::SESSION_CREATE, json!({"backend": 7}))
-        .await;
-    assert_eq!(err_code(resp), code::INVALID_PARAMS);
-    let resp = c.request(method::SESSION_SEND, json!({})).await;
-    assert_eq!(err_code(resp), code::INVALID_PARAMS);
-    c.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn list_reports_sessions() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let first = c.create(None).await;
-    let second = c.create(Some("hi")).await;
-    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
-    let ids: Vec<&str> = list.sessions.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, vec![first.as_str(), second.as_str()]);
-    assert!(list.sessions.iter().all(|s| s.backend == "fake"));
-    c.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn interrupt_slow_turn() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let id = c.create(None).await;
-    c.subscribe(&id, 0).await;
-    c.send_text(&id, "slow").await;
-    // The first chunk proves the turn is under way before we interrupt it.
-    c.collect_until(|events, _| {
-        events
-            .iter()
-            .any(|(_, e)| matches!(e, AgentEvent::AssistantText { partial: true, .. }))
-    })
-    .await;
-    let params = json!({"session_id": id});
-    let _: Empty = ok(c.request(method::SESSION_INTERRUPT, params).await);
-    let (events, _) = c
-        .collect_until(|events, _| {
-            events
-                .iter()
-                .any(|(_, e)| matches!(e, AgentEvent::TurnCompleted { .. }))
-        })
-        .await;
-    assert!(
-        matches!(
-            events.last(),
-            Some((_, AgentEvent::TurnCompleted { is_error: true, .. }))
-        ),
-        "{events:?}"
-    );
-    c.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn close_exits_session() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let id = c.create(None).await;
-    c.subscribe(&id, 0).await;
-    let _: Empty = ok(c
-        .request(method::SESSION_CLOSE, json!({"session_id": id}))
-        .await);
-    let (events, states) = c
-        .collect_until(|events, states| {
-            states.last() == Some(&SessionState::Exited)
-                && events
-                    .iter()
-                    .any(|(_, e)| matches!(e, AgentEvent::SessionExited { .. }))
-        })
-        .await;
-    assert!(
-        matches!(
-            events.last(),
-            Some((_, AgentEvent::SessionExited { code: Some(0) }))
-        ),
-        "{events:?}"
-    );
-    assert_eq!(states.last(), Some(&SessionState::Exited));
-    c.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn disconnect_does_not_kill_session() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut a = Conn::open().await;
-    a.hello().await;
-    let id = a.create(Some("first")).await;
-    a.subscribe(&id, 0).await;
-    drop(a);
-
-    let mut b = Conn::open().await;
-    b.hello().await;
-    let list: SessionListResult = ok(b.request(method::SESSION_LIST, json!({})).await);
-    let info: &SessionInfo = list.sessions.first().expect("session survives");
-    assert_eq!(info.id, id);
-    assert_ne!(info.state, SessionState::Exited);
-    b.send_text(&id, "second").await;
-    b.subscribe(&id, 0).await;
-    let (events, _) = b.collect_until(turns_done(2)).await;
-    assert!(
-        events.iter().any(|(_, e)| matches!(
-            e,
-            AgentEvent::AssistantText { text, partial: false } if text == "echo: second"
-        )),
-        "{events:?}"
-    );
-    b.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn backend_crash_mid_turn() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let id = c.create(None).await;
-    c.subscribe(&id, 0).await;
-    c.send_text(&id, "crash").await;
-    let (events, states) = c
-        .collect_until(|events, states| {
-            states.last() == Some(&SessionState::Exited)
-                && events
-                    .iter()
-                    .any(|(_, e)| matches!(e, AgentEvent::SessionExited { .. }))
-        })
-        .await;
-    let tail: Vec<&AgentEvent> = events.iter().rev().take(3).rev().map(|(_, e)| e).collect();
-    assert!(
-        matches!(tail[0], AgentEvent::BackendError { .. }),
-        "{events:?}"
-    );
-    // The turn the crash interrupted ends before the session does.
-    assert_eq!(
-        *tail[1],
-        AgentEvent::TurnCompleted {
-            is_error: true,
-            result: Some("session exited".into()),
-            turn: Some(1),
-        }
-    );
-    assert_eq!(*tail[2], AgentEvent::SessionExited { code: Some(1) });
-    assert_eq!(states.last(), Some(&SessionState::Exited));
-    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
-    assert_eq!(list.sessions[0].state, SessionState::Exited);
-
-    // The server is unaffected: it still answers and still runs new sessions.
-    assert_eq!(c.status().await.sessions, 1);
-    let fresh = c.create(Some("hi")).await;
-    assert_ne!(fresh, id);
-    c.subscribe(&fresh, 0).await;
-    let (events, _) = c.collect_until(turn_done).await;
-    assert!(
-        events.iter().any(|(_, e)| matches!(
-            e,
-            AgentEvent::AssistantText { text, partial: false } if text == "echo: hi"
-        )),
-        "{events:?}"
-    );
-    c.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn slow_client_does_not_block_others() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut a = Conn::open().await;
-    a.hello().await;
-    let id = a.create(None).await;
-    a.subscribe(&id, 0).await;
-    // A never reads again from here on.
-
-    let mut b = Conn::open().await;
-    b.hello().await;
-    b.subscribe(&id, 0).await;
-    // Big echoes fill A's socket buffers and then its outbound queue: eight
-    // notifications per turn, four of them carrying the 64 KiB text.
-    const FILL: usize = 60;
-    let big = "x".repeat(64 * 1024);
-    for _ in 0..FILL {
-        b.send_text(&id, &big).await;
-    }
-    tokio::time::timeout(Duration::from_secs(30), b.collect_until(turns_done(FILL)))
-        .await
-        .expect("B fell behind while A was stalled");
-
-    let two_turns = async {
-        b.send_text(&id, "one").await;
-        b.send_text(&id, "two").await;
-        b.collect_until(turns_done(2)).await
-    };
-    let (events, _) = tokio::time::timeout(WAIT, two_turns)
-        .await
-        .expect("B did not get two turns within 5 s");
-    let replies: Vec<&str> = events
-        .iter()
-        .filter_map(|(_, e)| match e {
-            AgentEvent::AssistantText {
-                text,
-                partial: false,
-            } => Some(text.as_str()),
-            _ => None,
-        })
+    let events: Vec<Value> = (client.events_until("turn_ended").await.into_iter())
+        .filter(|e| e["event"]["kind"] != "session_updated")
         .collect();
-    assert_eq!(replies, vec!["echo: one", "echo: two"]);
+    let kinds = kinds(&events);
+    assert_eq!(kinds[..2], ["user", "status"]);
+    assert!(kinds.contains(&"started".to_string()));
+    assert!(kinds.contains(&"text_delta".to_string()));
+    assert!(kinds.contains(&"text".to_string()));
+    assert_eq!(events[1]["event"]["busy"], true);
+    let seqs: Vec<u64> = events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>());
+    assert!(events.iter().all(|e| e["session_id"] == json!(id)));
 
-    // A's queue has been full since the fill: it is disconnected after 5 s.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        let clients = b.status().await.clients;
-        if clients == 1 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the stalled client was never disconnected ({clients} clients)"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    b.shutdown().await;
-    stop(server).await;
-    drop(a);
-}
+    let after = client.events_until("status").await;
+    assert_eq!(after[0]["event"]["busy"], false);
 
-#[tokio::test]
-async fn disconnected_subscriber_does_not_stall_shutdown() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut a = Conn::open().await;
-    a.hello().await;
-    let id = a.create(None).await;
-    a.subscribe(&id, 0).await;
-    drop(a);
-
-    let mut b = Conn::open().await;
-    b.hello().await;
-    // The dropped client leaves the registry. (That its forwarder then lets go
-    // of it is checked by `forwarder_releases_the_client_when_it_disconnects`
-    // in handlers.rs: this test would pass either way.)
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while b.status().await.clients != 1 {
-        assert!(tokio::time::Instant::now() < deadline, "client never left");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    b.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn hello_advertises_turns_approvals_and_unsubscribe() {
-    let _home = TempHome::new();
-    let server = start();
-    let mut c = Conn::open().await;
-    let hello = c.hello().await;
-    for name in [
-        capability::TURNS,
-        capability::APPROVALS,
-        capability::UNSUBSCRIBE,
-    ] {
-        assert!(
-            hello.capabilities.iter().any(|c| c == name),
-            "{name} missing from {:?}",
-            hello.capabilities
-        );
-    }
-    c.shutdown().await;
-    stop(server).await;
-}
-
-fn is_partial(text: &'static str) -> impl Fn(&[(u64, AgentEvent)], &[SessionState]) -> bool {
-    move |events, _| {
-        events.iter().any(
-            |(_, e)| matches!(e, AgentEvent::AssistantText { text: t, partial: true } if t == text),
-        )
-    }
-}
-
-/// A `session.close` that waits for a slow backend must not hold up the
-/// connection's other requests.
-#[tokio::test]
-async fn a_slow_close_does_not_block_the_connection() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    // After `stubborn`, the fake takes 2 s to obey `Shutdown`.
-    let stubborn = c.create(Some("stubborn")).await;
-    c.subscribe(&stubborn, 0).await;
-    c.collect_until(turn_done).await;
-    let slow = c.create(Some("slow")).await;
-    c.subscribe(&slow, 0).await;
-    c.collect_until(is_partial("slow")).await;
-
-    // Checked by order, not by time, so a slow machine cannot fail it: the
-    // close cannot be answered before the backend exits, `STUBBORN_DELAY`
-    // after the close asks it to.
-    let asked = tokio::time::Instant::now();
-    let close = c
-        .start(method::SESSION_CLOSE, json!({"session_id": stubborn}))
-        .await;
-    let status = tokio::time::timeout(WAIT, c.status())
+    // A client that attaches now gets the transcript without the deltas.
+    let mut late = server.client().await;
+    let attached = late
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
         .await
-        .expect("no answer to server.status");
-    assert!(
-        !c.responses.contains_key(&close),
-        "server.status waited for session.close"
-    );
-    assert_eq!(status.sessions, 2);
-    let _: Empty = ok(c
-        .request(method::SESSION_INTERRUPT, json!({"session_id": slow}))
-        .await);
-    let (events, _) = c
-        .collect_until(|events, _| {
-            events
-                .iter()
-                .any(|(_, e)| matches!(e, AgentEvent::TurnCompleted { .. }))
-        })
-        .await;
-    assert!(
-        matches!(
-            events.last(),
-            Some((_, AgentEvent::TurnCompleted { is_error: true, .. }))
-        ),
-        "the interrupt was not delivered: {events:?}"
-    );
-
-    let _: Empty = ok(c.response(close).await);
-    assert!(
-        asked.elapsed() >= STUBBORN_DELAY,
-        "session.close answered before the backend could have exited"
-    );
-    c.shutdown().await;
-    stop(server).await;
-}
-
-/// A `session.close` whose client disconnects before the answer still closes
-/// the session.
-#[tokio::test]
-async fn a_close_completes_after_its_client_leaves() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let id = c.create(Some("stubborn")).await;
-    c.subscribe(&id, 0).await;
-    c.collect_until(turn_done).await;
-    c.start(method::SESSION_CLOSE, json!({"session_id": id}))
-        .await;
-    // Long enough for the server to read the request before the hang-up.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    drop(c);
-
-    let mut d = Conn::open().await;
-    d.hello().await;
-    let deadline = tokio::time::Instant::now() + WAIT;
-    loop {
-        let list: SessionListResult = ok(d.request(method::SESSION_LIST, json!({})).await);
-        if list.sessions[0].state == SessionState::Exited {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the session was never closed"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    d.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn create_during_shutdown_is_refused() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    // Closing it takes 2 s: the shutdown stays in progress that long.
-    let id = c.create(Some("stubborn")).await;
-    c.subscribe(&id, 0).await;
-    c.collect_until(turn_done).await;
-    let shutdown = c.start(method::SERVER_SHUTDOWN, json!({})).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-
-    let resp = c
-        .request(
-            method::SESSION_CREATE,
-            json!({"backend": "fake", "cwd": std::env::temp_dir(), "prompt": "hi"}),
-        )
-        .await;
-    assert_eq!(err_code(resp), code::SHUTTING_DOWN);
-    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
-    let ids: Vec<&str> = list.sessions.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, vec![id.as_str()]);
-
-    let _: Empty = ok(c.response(shutdown).await);
-    stop(server).await;
-}
-
-/// The seqs of the `session.event` notifications in `notifications`.
-fn event_seqs<'a>(notifications: impl IntoIterator<Item = &'a Notification>) -> Vec<u64> {
-    notifications
-        .into_iter()
-        .filter(|n| n.method == method::SESSION_EVENT)
-        .map(|n| {
-            serde_json::from_value::<SessionEventParams>(n.params.clone())
-                .unwrap()
-                .seq
-        })
-        .collect()
-}
-
-/// Lets anything still in flight arrive, then flushes it into the inbox
-/// with a round trip.
-async fn settle(c: &mut Conn) {
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    c.status().await;
-}
-
-#[tokio::test]
-async fn subscribing_twice_delivers_each_event_once() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let id = c.create(None).await;
-    // `SessionStarted` (seq 1) is recorded at creation, so neither
-    // subscription replays anything: every event after it is live.
-    c.subscribe(&id, 1).await;
-    c.subscribe(&id, 1).await;
-    c.send_text(&id, "hi").await;
-    let (events, _) = c.collect_until(turn_done).await;
-    settle(&mut c).await;
-
-    let mut seqs: Vec<u64> = events.iter().map(|(s, _)| *s).collect();
-    seqs.extend(event_seqs(&c.inbox));
-    assert_eq!(seqs, (2..=7).collect::<Vec<_>>());
-
-    // A later subscription from further back replaces the first one: it
-    // replays from its own point, once, and nothing else arrives.
-    c.inbox.clear();
-    c.subscribe(&id, 0).await;
-    settle(&mut c).await;
-    assert_eq!(event_seqs(&c.inbox), (1..=7).collect::<Vec<_>>());
-    c.shutdown().await;
-    stop(server).await;
-}
-
-#[tokio::test]
-async fn unsubscribe_stops_only_that_clients_stream() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut a = Conn::open().await;
-    a.hello().await;
-    let mut b = Conn::open().await;
-    b.hello().await;
-    let id = a.create(None).await;
-    a.subscribe(&id, 0).await;
-    b.subscribe(&id, 0).await;
-
-    let _: Empty = ok(a
-        .request(method::SESSION_UNSUBSCRIBE, json!({"session_id": id}))
-        .await);
-    // Whatever arrived before the response is not the test's concern.
-    a.inbox.clear();
-    b.send_text(&id, "hi").await;
-    let (events, _) = b.collect_until(turn_done).await;
-    assert!(
-        events
-            .iter()
-            .any(|(_, e)| matches!(e, AgentEvent::TurnCompleted { .. })),
-        "{events:?}"
-    );
-    settle(&mut a).await;
-    assert!(
-        a.inbox.iter().all(|n| n.method != method::SESSION_EVENT),
-        "events after unsubscribe: {:?}",
-        a.inbox
-    );
-
-    // Unsubscribing again, or from a session never subscribed to, succeeds.
-    let _: Empty = ok(a
-        .request(method::SESSION_UNSUBSCRIBE, json!({"session_id": id}))
-        .await);
-    let _: Empty = ok(a
-        .request(method::SESSION_UNSUBSCRIBE, json!({"session_id": "nope"}))
-        .await);
-    a.shutdown().await;
-    stop(server).await;
-}
-
-/// Over a real connection: the prompt's turn comes back from `session.create`,
-/// a send during a slow turn is queued and answered in its own turn, and the
-/// session list shows the queue and the model.
-#[tokio::test]
-async fn sends_are_queued_and_answered_in_turn() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut c = Conn::open().await;
-    c.hello().await;
-    let params = json!({"backend": "fake", "cwd": std::env::temp_dir(), "prompt": "slow"});
-    let created: SessionCreateResult = ok(c.request(method::SESSION_CREATE, params).await);
-    assert_eq!(created.turn, Some(1));
-    let id = created.session_id;
-    let none: SessionCreateResult = ok(c
-        .request(
-            method::SESSION_CREATE,
-            json!({"backend": "fake", "cwd": std::env::temp_dir()}),
-        )
-        .await);
-    assert_eq!(none.turn, None);
-
-    assert_eq!(c.send_text(&id, "hi").await, 2);
-    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
-    let info = &list.sessions[0];
-    assert_eq!(info.state, SessionState::Running);
-    assert_eq!(info.queued, 1);
-    assert_eq!(info.model.as_deref(), Some("fake-1"));
-
-    c.subscribe(&id, 0).await;
-    let (events, _) = c.collect_until(turns_done(2)).await;
-    let ends: Vec<_> = events
+        .unwrap();
+    let transcript: Vec<Value> = attached["transcript"].as_array().unwrap().clone();
+    let transcript_kinds: Vec<&str> = transcript
         .iter()
-        .filter_map(|(_, e)| match e {
-            AgentEvent::TurnCompleted { result, turn, .. } => Some((turn.unwrap(), result.clone())),
-            _ => None,
-        })
+        .map(|e| e["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        ends,
-        vec![
-            (1, Some("echo: slow".to_string())),
-            (2, Some("echo: hi".to_string()))
-        ]
-    );
-    let list: SessionListResult = ok(c.request(method::SESSION_LIST, json!({})).await);
-    assert_eq!(list.sessions[0].queued, 0);
-    c.shutdown().await;
-    stop(server).await;
+    assert_eq!(transcript_kinds[0], "user");
+    assert!(transcript_kinds.contains(&"text"));
+    assert!(!transcript_kinds.contains(&"text_delta"));
+    assert!(attached["session"]["chat_id"].is_string());
+    assert_eq!(attached["session"]["attached_clients"], 2);
 }
 
-fn approval_requested() -> AgentEvent {
-    AgentEvent::ApprovalRequested {
-        id: "a1".into(),
-        tool: "shell".into(),
-        kind: ToolKind::Shell,
-        input: json!({"command": "echo hi"}),
-    }
-}
-
-fn approve_params(id: &str, approved: bool) -> Value {
-    json!({"session_id": id, "approval_id": "a1", "approved": approved})
-}
-
-/// Both subscribers see the request; B's answer wins; both see one
-/// resolution, then the turn's text; A's late answer is refused.
 #[tokio::test]
-async fn the_first_answer_to_an_approval_wins() {
-    let _home = TempHome::new();
-    let server = start_fake();
-    let mut a = Conn::open().await;
-    a.hello().await;
-    let mut b = Conn::open().await;
-    b.hello().await;
-    let id = a.create(None).await;
-    a.subscribe(&id, 0).await;
-    b.subscribe(&id, 0).await;
-    a.send_text(&id, "approve").await;
-
-    let asked = |events: &[(u64, AgentEvent)], _: &[SessionState]| {
-        events.iter().any(|(_, e)| *e == approval_requested())
-    };
-    let (a_asked, _) = a.collect_until(asked).await;
-    let (b_asked, _) = b.collect_until(asked).await;
-    assert_eq!(a_asked, b_asked);
-    let list: SessionListResult = ok(a.request(method::SESSION_LIST, json!({})).await);
-    assert_eq!(list.sessions[0].pending_approvals, 1);
-
-    let _: Empty = ok(b
-        .request(method::SESSION_APPROVE, approve_params(&id, true))
-        .await);
-    let late = a
-        .request(method::SESSION_APPROVE, approve_params(&id, false))
-        .await;
-    assert_eq!(err_code(late), code::APPROVAL_NOT_PENDING);
-
-    let (a_rest, _) = a.collect_until(turns_done(1)).await;
-    let (b_rest, _) = b.collect_until(turns_done(1)).await;
-    assert_eq!(a_rest, b_rest);
-    let rest: Vec<AgentEvent> = a_rest.into_iter().map(|(_, e)| e).collect();
-    assert_eq!(
-        rest,
-        vec![
-            AgentEvent::ApprovalResolved {
-                id: "a1".into(),
-                approved: true,
-            },
-            AgentEvent::AssistantText {
-                text: "approved".into(),
-                partial: false,
-            },
-            AgentEvent::TurnCompleted {
-                is_error: false,
-                result: Some("approved".into()),
-                turn: Some(1),
-            },
-        ]
-    );
-    let list: SessionListResult = ok(a.request(method::SESSION_LIST, json!({})).await);
-    assert_eq!(list.sessions[0].pending_approvals, 0);
-
-    let unknown = a
-        .request(
-            method::SESSION_APPROVE,
-            json!({"session_id": "nope", "approval_id": "a1", "approved": true}),
-        )
-        .await;
-    assert_eq!(err_code(unknown), code::SESSION_NOT_FOUND);
-    a.shutdown().await;
-    stop(server).await;
-}
-
-/// SplitMix64 with a fixed seed: a stress test must do the same thing on
-/// every run.
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, bound: u64) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        (z ^ (z >> 31)) % bound
-    }
-}
-
-/// Panics unless `seqs` is exactly 1, 2, ..., `last`.
-fn assert_every_seq_once(seqs: &[u64], last: u64, who: &str) {
-    let wrong = seqs
-        .iter()
-        .zip(1u64..)
-        .find(|(seq, expected)| *seq != expected);
-    if let Some((seq, expected)) = wrong {
-        panic!("{who}: seq {seq} where {expected} belongs");
-    }
-    assert_eq!(seqs.len() as u64, last, "{who}: wrong number of events");
-}
-
-/// Eight clients subscribe at scattered points of one long turn. Whatever
-/// part of the turn each finds already recorded and whatever part it sees
-/// live, it ends with every event exactly once and in order.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn subscribers_attaching_mid_turn_see_every_event_once_in_order() {
-    const SUBSCRIBERS: u64 = 8;
-    const TEXTS: u64 = 2000;
-    const LIMIT: Duration = Duration::from_secs(20);
-
-    let _home = TempHome::new();
-    let server = start_fake();
-    // Follows the turn from its start and lets each subscriber go when the
-    // turn has reached that subscriber's point.
-    let mut pilot = Conn::open().await;
-    pilot.hello().await;
-    let id = pilot.create(None).await;
-    pilot.subscribe(&id, 0).await;
-
-    let mut rng = Rng(0x00c0_ffee);
-    let slot = TEXTS / SUBSCRIBERS;
-    let mut waiting = Vec::new();
-    let mut subscribers = Vec::new();
-    for index in 0..SUBSCRIBERS {
-        // One point in each eighth of the turn.
-        let attach_at = index * slot + 1 + rng.below(slot);
-        let (go, gone) = tokio::sync::oneshot::channel::<()>();
-        // Connected before the turn: its point is when it subscribes.
-        let mut conn = Conn::open().await;
-        conn.hello().await;
-        let id = id.clone();
-        subscribers.push(tokio::spawn(async move {
-            gone.await.unwrap();
-            let subscribed = conn.subscribe(&id, 0).await;
-            let (events, _) = conn.collect_until(turns_done(1)).await;
-            let seqs: Vec<u64> = events.iter().map(|(seq, _)| *seq).collect();
-            (subscribed.last_seq, seqs)
-        }));
-        waiting.push((attach_at, Some(go)));
-    }
-
-    pilot.send_text(&id, &format!("drip {TEXTS}")).await;
-    let mut seen = Vec::new();
-    let following = async {
-        loop {
-            let n = pilot.notification().await;
-            if n.method != method::SESSION_EVENT {
-                continue;
-            }
-            let p: SessionEventParams = serde_json::from_value(n.params).unwrap();
-            seen.push(p.seq);
-            for (attach_at, go) in &mut waiting {
-                if p.seq >= *attach_at
-                    && let Some(go) = go.take()
-                {
-                    go.send(()).unwrap();
-                }
-            }
-            if matches!(p.event, AgentEvent::TurnCompleted { .. }) {
-                break;
-            }
-        }
-    };
-    tokio::time::timeout(LIMIT, following)
+async fn approvals_are_answered_through_the_server() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"write it"}))
         .await
-        .expect("the turn did not end in time");
-    let last = *seen.last().unwrap();
-    assert!(last >= TEXTS, "{last}");
-    assert_every_seq_once(&seen, last, "the subscriber from the start");
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    let approval = &events.last().unwrap()["event"];
+    assert_eq!(approval["tool"], "Write");
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":approval["request_id"],"decision":"allow"}))
+        .await
+        .unwrap();
+    let rest = client.events_until("turn_ended").await;
+    assert!(kinds(&rest).contains(&"tool_result".to_string()));
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains("\"behavior\":\"allow\""));
+}
 
-    let mut attached = Vec::new();
-    for subscriber in subscribers {
-        let (found, seqs) = tokio::time::timeout(LIMIT, subscriber)
+// Item 5: `session.send` passes images on to the CLI as content blocks,
+// and says clearly why one cannot go.
+#[tokio::test]
+async fn images_go_to_claude_as_content_blocks_within_limits() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    let send = |attachments: Value| {
+        json!({"type":"session.send","session_id":id,"text":"what is in [Image #1]?",
+               "attachments":attachments})
+    };
+    let image = |media_type: &str, data: String| json!({"kind":"image","media_type":media_type,"data":data});
+
+    // The API's 5 MiB limit is on the base64, so a 4.3 MB image is too big.
+    let too_big = "A".repeat(6_000_000);
+    let error = client
+        .request(send(json!([image("image/png", too_big)])))
+        .await
+        .unwrap_err();
+    assert_eq!(error["code"], "bad_request");
+    assert_eq!(
+        error["message"],
+        "image #1 is 4.3 MB: images can be at most 3.75 MB"
+    );
+    let error = client
+        .request(send(json!([
+            image("image/png", "iVBORw0K".into()),
+            image("image/bmp", "Qk0=".into())
+        ])))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error["message"],
+        "image #2 is image/bmp: send PNG, JPEG, GIF or WebP"
+    );
+    let error = client
+        .request(send(json!([image("image/png", "not base64!".into())])))
+        .await
+        .unwrap_err();
+    assert_eq!(error["message"], "image #1 is not base64");
+    // More than two `=` of padding is not base64 either.
+    for data in ["====", "A===", "AAAAA==="] {
+        let error = client
+            .request(send(json!([image("image/png", data.into())])))
             .await
-            .expect("a subscriber did not finish in time")
-            .unwrap();
-        assert_every_seq_once(
-            &seqs,
-            last,
-            &format!("the subscriber that found {found} events"),
-        );
-        attached.push(found);
+            .unwrap_err();
+        assert_eq!(error["message"], "image #1 is not base64", "{data}");
     }
-    // What the test is about: some of them subscribed while the turn ran.
-    assert!(
-        attached.iter().any(|found| *found > 2 && *found < last),
-        "nobody subscribed mid-turn: they found {attached:?} of {last} events"
+    let eleven: Vec<Value> = (0..11)
+        .map(|_| image("image/png", "iVBORw0K".into()))
+        .collect();
+    let error = client.request(send(json!(eleven))).await.unwrap_err();
+    assert_eq!(error["message"], "11 images: a message takes at most 10");
+    // Nothing was sent for those.
+    assert!(!dir.join("fake-claude.log").exists());
+
+    client
+        .request(send(json!([image("image/png", "iVBORw0K".into())])))
+        .await
+        .unwrap();
+    let events = client.events_until("turn_ended").await;
+    let user = events
+        .iter()
+        .find(|e| e["event"]["kind"] == "user")
+        .unwrap();
+    assert_eq!(user["event"]["text"], "what is in [Image #1]?");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let sent: Value = (log.lines())
+        .filter(|l| l.starts_with('{'))
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|l| l["type"] == "user")
+        .unwrap();
+    assert_eq!(
+        sent["message"]["content"],
+        json!([
+            {"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}},
+            {"type":"text","text":"what is in [Image #1]?"}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn dont_ask_again_allows_the_same_command_for_the_rest_of_the_session() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_always.jsonl");
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"run the tests"}))
+        .await
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    let approval = &events.last().unwrap()["event"];
+    assert_eq!(approval["input"]["command"], "cargo test a");
+    assert_eq!(approval["always"], "cargo test");
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":approval["request_id"],"decision":"always"}))
+        .await
+        .unwrap();
+    let rest = client.events_until("turn_ended").await;
+    assert!(!kinds(&rest).contains(&"approval_needed".to_string()));
+    assert_eq!(
+        kinds(&rest)
+            .iter()
+            .filter(|k| k.as_str() == "tool_result")
+            .count(),
+        2
+    );
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains("req-always-1"));
+    assert_eq!(log.matches("\"behavior\":\"allow\"").count(), 2);
+}
+
+// "Don't ask again" covered only calls asked after it: a parallel call
+// its rule covers, already waiting, still needed a click.
+#[tokio::test]
+async fn dont_ask_again_also_allows_the_covered_calls_already_waiting() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_parallel.jsonl");
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"run the tests"}))
+        .await
+        .unwrap();
+    let first = client.events_until("approval_needed").await;
+    let first = first.last().unwrap()["event"].clone();
+    let second = client.events_until("approval_needed").await;
+    let second = second.last().unwrap()["event"].clone();
+    assert_eq!(first["input"]["command"], "cargo test a");
+    assert_eq!(second["input"]["command"], "cargo test b");
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":first["request_id"],"decision":"always"}))
+        .await
+        .unwrap();
+    let rest = client.events_until("turn_ended").await;
+    let resolved: Vec<&Value> = (rest.iter())
+        .filter(|e| e["event"]["kind"] == "approval_resolved")
+        .map(|e| &e["event"]["request_id"])
+        .collect();
+    assert!(resolved.contains(&&second["request_id"]), "{resolved:?}");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains("req-par-1"));
+    assert_eq!(log.matches("\"behavior\":\"allow\"").count(), 2);
+}
+
+#[tokio::test]
+async fn several_clients_see_one_session_and_a_detached_one_sees_no_more() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let mut c = server.client().await;
+    let id = open_new(&mut a, &dir).await["session"]["session_id"].clone();
+    let listed = b.request(json!({"type":"sessions.list"})).await.unwrap();
+    assert_eq!(listed["sessions"][0]["session_id"], id);
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    c.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    c.request(json!({"type":"session.detach","session_id":id}))
+        .await
+        .unwrap();
+
+    a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    // The same events, and the same records once both were attached (a
+    // also heard b and c come and go).
+    let since_send = |seen: Vec<Value>| -> Vec<Value> {
+        let at = seen
+            .iter()
+            .position(|e| e["event"]["kind"] == "user")
+            .unwrap();
+        seen[at..].to_vec()
+    };
+    let seen_a = since_send(a.events_until("turn_ended").await);
+    let seen_b = since_send(b.events_until("turn_ended").await);
+    assert_eq!(seen_a, seen_b);
+
+    let listed = c.request(json!({"type":"sessions.list"})).await.unwrap();
+    assert_eq!(listed["sessions"][0]["attached_clients"], 2);
+    assert!(c.queued().is_empty(), "a detached client gets no events");
+}
+
+#[tokio::test]
+async fn a_session_keeps_running_when_its_client_goes() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let id = open_new(&mut a, &dir).await["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    drop(a);
+
+    let mut b = server.client().await;
+    let attached = b
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    let mut seen: Vec<String> = attached["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_string())
+        .collect();
+    if !seen.contains(&"turn_ended".to_string()) {
+        seen.extend(kinds(&b.events_until("turn_ended").await));
+    }
+    assert!(seen.contains(&"text".to_string()));
+}
+
+#[tokio::test]
+async fn stored_chats_are_listed_and_opened_once() {
+    let server = Server::start();
+    let dir = server.temp.path().join("old");
+    fs::create_dir_all(&dir).unwrap();
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":dir,"sessionId":"chat-1"});
+    let reply = json!({"type":"assistant","message":{"role":"assistant",
+                       "content":[{"type":"text","text":"earlier answer"}]}});
+    fs::write(project.join("chat-1.jsonl"), format!("{user}\n{reply}\n")).unwrap();
+
+    let mut client = server.client().await;
+    let chats = client
+        .request(json!({"type":"chats.list","cwd":dir,"scope":"here"}))
+        .await
+        .unwrap();
+    let chat = &chats["chats"][0];
+    assert_eq!(chat["id"], "chat-1");
+    assert_eq!(chat["title"], "earlier question");
+    assert_eq!(chat["pinned"], false);
+    assert!(chat["updated_at"].as_u64().unwrap() > 0);
+
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
+        .await
+        .unwrap();
+    assert_eq!(
+        opened["transcript"],
+        json!([{"kind":"user","text":"earlier question"},{"kind":"text","text":"earlier answer"}])
+    );
+    let again = client
+        .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
+        .await
+        .unwrap();
+    assert_eq!(
+        again["session"]["session_id"],
+        opened["session"]["session_id"]
     );
 
-    pilot.shutdown().await;
-    stop(server).await;
+    let missing = client
+        .request(json!({"type":"session.open","chat_id":"nope","cwd":dir}))
+        .await
+        .unwrap_err();
+    assert_eq!(missing["code"], "not_found");
+    // A thread it does not hold, with no chat: a new thread in the folder.
+    let new = client
+        .request(json!({"type":"session.open","session_id":"s99","cwd":dir}))
+        .await
+        .unwrap();
+    assert_ne!(new["session"]["session_id"], "s99");
+    assert_eq!(new["transcript"], json!([]));
+}
+
+#[tokio::test]
+async fn commands_list_has_the_projects_claude_commands() {
+    let server = Server::start();
+    let dir = server.temp.path().join("repo");
+    fs::create_dir_all(dir.join(".claude/commands")).unwrap();
+    fs::write(
+        dir.join(".claude/commands/deploy.md"),
+        "---\ndescription: Deploy it\n---\nDeploy.\n",
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    assert!(listed["commands"].as_array().unwrap().contains(&json!(
+        {"name":"deploy","description":"Deploy it","source":"project","runs":true}
+    )));
+}
+
+// The pipe's name can be guessed and, on Windows, taken by another user
+// first. A window tells its own server by the proof of the home's key.
+#[tokio::test]
+async fn hello_proves_the_server_knows_the_homes_key() {
+    let server = Server::start();
+    let mut client = support::Client::connect(&server.endpoint).await;
+    let reply = client
+        .request(json!({"type":"hello","protocol":h7_protocol::PROTOCOL,
+            "client":"t","version":"0","nonce":"0123abcd"}))
+        .await
+        .unwrap();
+    let key = fs::read_to_string(server.home.join(h7_protocol::transport::KEY_FILE)).unwrap();
+    assert_eq!(key.len(), 64);
+    assert_eq!(
+        reply["proof"],
+        h7_protocol::transport::proof(&key, "0123abcd")
+    );
+    // A client that sends no nonce gets no proof.
+    let mut plain = support::Client::connect(&server.endpoint).await;
+    assert!(plain.hello().await.get("proof").is_none());
+}
+
+#[tokio::test]
+async fn one_server_per_home_and_server_stop_ends_it() {
+    let mut server = Server::start();
+    let mut client = server.client().await;
+    let mut second = server.spawn_again();
+    assert!(!support::wait_exit(&mut second).success());
+
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    assert!(server.wait_exit().success());
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("another server listens"));
+    assert!(log.contains("stopping"));
+}
+
+// While the server stopped, another window's request was still served
+// against threads being closed: it heard its thread was gone and moved to
+// a new chat. Now its connection ends, as for `h7 stop`.
+#[tokio::test]
+async fn once_the_server_stops_other_windows_are_not_served() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    // Its `claude` takes a while to exit, so the server takes a while to stop.
+    fs::write(dir.join("fake-claude.linger"), "700").unwrap();
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let opened = open_new(&mut a, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    a.events_until("turn_ended").await;
+    a.request(json!({"type":"server.stop"})).await.unwrap();
+    loop {
+        let message = b.next().await.expect("closed before it heard");
+        if message["type"] == "server_stopping" {
+            break;
+        }
+    }
+    let request = json!({"type":"session.open","session_id":id,"cwd":"","id":99});
+    b.send_line(&format!("{request}\n")).await;
+    while let Some(message) = b.next().await {
+        assert_ne!(message["id"], 99, "served while stopping: {message}");
+    }
+    assert!(server.wait_exit().success());
+}
+
+// A server started while the last one still stops (`h7 stop` then `h7`,
+// an upgrade) used to bind at once; the last one then removed its socket
+// as it left (on Unix), and the next window found nothing. Now it waits
+// for the home's lock, and serves once the last one is gone.
+#[tokio::test]
+async fn a_server_started_while_the_last_one_stops_waits_for_it_then_serves() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    // Its `claude` takes a while to exit, so the server takes a while to stop.
+    fs::write(dir.join("fake-claude.linger"), "700").unwrap();
+    let mut client = server.client().await;
+    let opened = open_new(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    let mut next = support::Reaped(server.spawn_again());
+    assert!(server.wait_exit().success());
+    // The new server is up, and its pipe is still there once the old one
+    // has cleaned up.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let mut again = support::Client::connect(&server.endpoint).await;
+    again.hello().await;
+    assert!(
+        next.0.try_wait().unwrap().is_none(),
+        "the new server exited"
+    );
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(!log.contains("another server"), "{log}");
+}
+
+// An approval answered in one window used to stay open in the others, and
+// a window that attached later replayed it as open.
+#[tokio::test]
+async fn an_answered_approval_leaves_every_window_and_the_transcript() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let id = open_new(&mut a, &dir).await["session"]["session_id"].clone();
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    a.request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    let asked = a.events_until("approval_needed").await;
+    let approval = asked.last().unwrap()["event"].clone();
+    b.events_until("approval_needed").await;
+    a.request(json!({"type":"session.approve","session_id":id,
+                     "request_id":approval["request_id"],"decision":"allow"}))
+        .await
+        .unwrap();
+    let seen = b.events_until("approval_resolved").await;
+    assert_eq!(
+        seen.last().unwrap()["event"]["request_id"],
+        approval["request_id"]
+    );
+    // Answering it again, from the other window, is refused.
+    let again = b
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":approval["request_id"],"decision":"deny"}))
+        .await
+        .unwrap_err();
+    assert_eq!(again["code"], "not_found");
+    a.events_until("turn_ended").await;
+    // A window that attaches now does not see it as open.
+    let mut c = server.client().await;
+    let attached = c
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    let transcript: Vec<Value> = attached["transcript"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| json!({"event": e}))
+        .collect();
+    let kinds = kinds(&transcript);
+    assert!(!kinds.contains(&"approval_needed".to_string()), "{kinds:?}");
+    assert!(kinds.contains(&"tool_result".to_string()), "{kinds:?}");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert_eq!(log.matches("\"behavior\"").count(), 1, "{log}");
+}
+
+// If Claude resumes a chat under a new id, the TUI kept the old one, the
+// name and pin stayed on the old id, and opening the old id started a
+// second session.
+#[tokio::test]
+async fn a_chat_resumed_under_a_new_id_keeps_its_name_pin_and_session() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":dir,"sessionId":"chat-1"});
+    fs::write(project.join("chat-1.jsonl"), format!("{user}\n")).unwrap();
+    fs::write(
+        server.home.join("chats.json"),
+        r#"{"chat-1": {"name": "Release prep", "pinned": true}}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert_eq!(opened["session"]["title"], "Release prep");
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    // The fixture's Claude answers under another id.
+    let new_id = "4dc73d39-8383-4de2-9a29-ae27cf1d62c5";
+    let record = loop {
+        let seen = client.events_until("session_updated").await;
+        let session = seen.last().unwrap()["event"]["session"].clone();
+        if session["chat_id"] == new_id {
+            break session;
+        }
+    };
+    assert_eq!(record["aliases"], json!(["chat-1"]));
+    assert_eq!(record["title"], "Release prep");
+    assert_eq!(record["pinned"], true);
+    let extras = fs::read_to_string(server.home.join("chats.json")).unwrap();
+    assert!(extras.contains(new_id), "{extras}");
+    assert!(!extras.contains("chat-1"), "{extras}");
+    client.events_until("turn_ended").await;
+    // The old id and the new one both find this session.
+    for chat in ["chat-1", new_id] {
+        let again = client
+            .request(json!({"type":"session.open","chat_id":chat,"cwd":dir}))
+            .await
+            .unwrap();
+        assert_eq!(again["session"]["session_id"], id);
+    }
+}
+
+// The model and mode were set before Claude answered: a refused /model
+// still showed the new model, and a name Claude resolves to a full id
+// showed the name.
+#[tokio::test]
+async fn the_model_and_mode_change_only_when_claude_confirms() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"models": {"haiku": "claude-haiku-4-5-20251001"}}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let (before, _) = model_now(&mut client, &id).await;
+
+    client
+        .request(json!({"type":"session.set_model","session_id":id,"model":"haiku"}))
+        .await
+        .unwrap();
+    // The model Claude resolved the name to, not the name.
+    while client.events_until("status").await.last().unwrap()["event"]["model"]
+        != "claude-haiku-4-5-20251001"
+    {}
+    // The record follows the event (it is read once the event is out).
+    while client.events_until("session_updated").await.last().unwrap()["event"]["session"]["model"]
+        != "claude-haiku-4-5-20251001"
+    {}
+    assert_eq!(
+        model_now(&mut client, &id).await.0,
+        "claude-haiku-4-5-20251001"
+    );
+    assert_ne!(before, "claude-haiku-4-5-20251001");
+
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"refuse": "no such model"}"#,
+    )
+    .unwrap();
+    client
+        .request(json!({"type":"session.set_model","session_id":id,"model":"nope"}))
+        .await
+        .unwrap();
+    let seen = client.events_until("notice").await;
+    let notice = seen.last().unwrap()["event"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(notice.contains("no such model"), "{notice}");
+    client
+        .request(json!({"type":"session.set_mode","session_id":id,"mode":"plan"}))
+        .await
+        .unwrap();
+    client.events_until("notice").await;
+    let (model, mode) = model_now(&mut client, &id).await;
+    assert_eq!(model, "claude-haiku-4-5-20251001");
+    assert_eq!(mode, "default");
+}
+
+/// A session's model and mode, from `sessions.list`.
+async fn model_now(client: &mut support::Client, id: &Value) -> (Value, Value) {
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let session = (listed["sessions"].as_array().unwrap().iter())
+        .find(|s| s["session_id"] == *id)
+        .unwrap()
+        .clone();
+    (session["model"].clone(), session["mode"].clone())
+}
+
+// A window that opened the thread it already shows got its whole
+// transcript again (many MB for a long chat) and scripts heard a second
+// `attached` from a window that never left.
+#[tokio::test]
+async fn attaching_the_thread_a_window_is_on_sends_no_transcript_again() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = open_new(&mut client, &dir).await;
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    let again = client
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    assert_eq!(again["transcript"], json!([]));
+    assert_eq!(again["session"]["attached_clients"], 1);
+    assert!(again["seq"].as_u64().unwrap() > 0);
+    // Another window still gets all of it.
+    let mut other = server.client().await;
+    let theirs = other
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    assert!(!theirs["transcript"].as_array().unwrap().is_empty());
+}
+
+// A client was told of sessions before its hello was answered (or one
+// about to be refused for its protocol): news reached it before the
+// handshake.
+#[tokio::test]
+async fn a_client_hears_of_sessions_only_after_its_hello() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut quiet = support::Client::connect(&server.endpoint).await;
+    let mut other = server.client().await;
+    open_new(&mut other, &dir).await;
+    other.news_until(|_| true).await;
+    quiet.hello().await;
+    let first = quiet.news().await.unwrap();
+    assert_eq!(first["full"], true, "{first}");
 }

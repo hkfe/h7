@@ -1,0 +1,138 @@
+name: Release
+
+# Builds H7 for every supported target from tag vX.Y.Z and publishes the
+# GitHub Release. Tag release calls this after it creates the tag. Run it by
+# hand (Actions > Release > Run workflow) only to retry a release whose tag
+# exists but whose GitHub Release does not. See RELEASING.md.
+#
+# The build itself is build.yml (workflow_call): h7 and h7-server for each
+# target, smoke tested, one archive per target with its SHA-256.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Tag to release, e.g. v0.2.0"
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release, e.g. v0.2.0"
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+# Not keyed on github.workflow: in a called workflow that is the caller's name,
+# and would share (and deadlock on) the caller's concurrency group.
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Check the tag against Cargo.toml and master
+        id: check
+        run: |
+          set -euo pipefail
+          version="$(python3 .github/scripts/release.py current)"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match the Cargo version $version (expected v$version)."
+            exit 1
+          fi
+          git fetch origin +refs/heads/master:refs/remotes/origin/master
+          commit="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          if ! git merge-base --is-ancestor "$commit" origin/master; then
+            echo "::error::Tag $TAG points at $commit, which is not on master."
+            exit 1
+          fi
+          # Only an explicit pre-release suffix (0.2.0-rc.1) makes a prerelease; 0.x does not.
+          case "$version" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          echo "Releasing $TAG ($commit), prerelease=$prerelease"
+          {
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: verify
+    uses: ./.github/workflows/build.yml
+    with:
+      tag: ${{ inputs.tag }}
+    permissions:
+      contents: read
+
+  publish:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: h7-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          # build.yml wrote one <archive>.sha256 per target; publish one file.
+          cat ./*.sha256 > SHA256SUMS
+          rm ./*.sha256
+          sha256sum -c SHA256SUMS
+          ls -l
+
+      - name: Create the GitHub Release
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release $TAG already exists. Delete it first to publish it again."
+            exit 1
+          fi
+          section="$(python3 .github/scripts/release.py section "$VERSION")"
+          {
+            echo "## Changelog"
+            echo
+            if [ -n "$section" ]; then echo "$section"; else echo "No CHANGELOG entry for $VERSION."; fi
+            echo
+          } > "$RUNNER_TEMP/notes.md"
+          flags=()
+          if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
+          gh release create "$TAG" dist/* \
+            --verify-tag \
+            --title "h7 $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "${flags[@]}"

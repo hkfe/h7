@@ -1,0 +1,31 @@
+name: PR hygiene
+
+# Labels every pull request from its title and changed paths
+# (scripts/pr-label.sh). PRs from forks are skipped: their token cannot
+# write labels.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches: [staging, master, preview-iteration02]
+
+permissions:
+  contents: read
+  pull-requests: write # labels
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Label
+        run: scripts/pr-label.sh "$PR"

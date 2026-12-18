@@ -1,0 +1,998 @@
+//! Built-in commands and plugin UI pieces through a real server.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod support;
+
+use std::fs;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::{Client, Server};
+
+fn script(server: &Server, name: &str, code: &str) {
+    let dir = server.home.join("scripts");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), code).unwrap();
+}
+
+const DEFAULTS: &[&str] = &[
+    "motion",
+    "themes",
+    "status",
+    "agents",
+    "thinking",
+    "git",
+    "chats",
+    "models",
+    "working",
+    "saver",
+    "autotitle",
+];
+
+/// Turns H7's bundled plugins off, for tests of scripts alone.
+fn without_bundled(server: &Server) {
+    only_bundled(server, &[]);
+}
+
+/// Turns H7's bundled plugins off but `keep`.
+fn only_bundled(server: &Server, keep: &[&str]) {
+    let path = server.home.join("config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let off: Vec<&str> = DEFAULTS
+        .iter()
+        .copied()
+        .filter(|d| !keep.contains(d))
+        .collect();
+    let off = serde_json::to_string(&off).unwrap();
+    fs::write(&path, format!("{config}[plugins]\ndisabled = {off}\n")).unwrap();
+}
+
+async fn run(client: &mut Client, session: &Value, cwd: &std::path::Path, line: &str) -> bool {
+    let (name, args) = line.split_once(' ').unwrap_or((line, ""));
+    let mut request = json!({"type":"command.run","cwd":cwd,"name":name,"args":args});
+    if !session.is_null() {
+        request["session_id"] = session.clone();
+    }
+    client.request(request).await.unwrap()["handled"]
+        .as_bool()
+        .unwrap()
+}
+
+/// The next `ui` message's piece (events in between are skipped).
+async fn next_ui(client: &mut Client) -> Value {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        if message["type"] == "ui" {
+            return message;
+        }
+    }
+}
+
+#[tokio::test]
+async fn commands_list_has_the_built_ins_first_then_scripts() {
+    let server = Server::start();
+    script(
+        &server,
+        "mine.luau",
+        r#"h7.command("help", "Mine", function() end)
+           h7.command("hello", "Say hello", function() end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    let commands = listed["commands"].as_array().unwrap();
+    let names: Vec<&str> = commands
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    // Only /help, /quit and /plugin are H7's own; the rest come from the
+    // default plugins.
+    assert_eq!(names[..3], ["help", "quit", "plugin"]);
+    assert!(commands[..3].iter().all(|c| c["source"] == "h7"));
+    assert!(commands[3..].iter().all(|c| c["source"] != "h7"));
+    for name in ["clear", "model", "mode", "resume", "rename", "pin", "unpin"] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+    assert!(commands.contains(
+        &json!({"name":"help","description":"Mine","source":"script",
+                                      "detail":"mine.luau","runs":false})
+    ));
+    assert!(
+        commands.contains(&json!({"name":"hello","description":"Say hello",
+                                      "source":"script","detail":"mine.luau","runs":true}))
+    );
+}
+
+#[tokio::test]
+async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
+    let server = Server::start();
+    only_bundled(&server, &["chats", "models"]);
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+
+    assert!(run(&mut client, &Value::Null, &dir, "quit").await);
+    let ui = next_ui(&mut client).await;
+    assert_eq!(ui["piece"], json!({"kind":"action","name":"quit"}));
+    assert!(ui.get("session_id").is_none());
+    assert!(run(&mut client, &Value::Null, &dir, "clear").await);
+    assert_eq!(next_ui(&mut client).await["piece"]["name"], "clear_screen");
+    assert!(!run(&mut client, &Value::Null, &dir, "compact").await);
+
+    assert!(run(&mut client, &Value::Null, &dir, "model haiku").await);
+    let warn = next_ui(&mut client).await;
+    assert_eq!(warn["piece"]["level"], "warn");
+
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert!(run(&mut client, &id, &dir, "model  haiku ").await);
+    let status = client.events_until("status").await;
+    assert_eq!(status.last().unwrap()["event"]["model"], "haiku");
+
+    assert!(run(&mut client, &id, &dir, "pin").await);
+    let warn = next_ui(&mut client).await;
+    assert_eq!(warn["session_id"], id);
+    assert!(
+        warn["piece"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no id yet")
+    );
+
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    assert!(run(&mut client, &id, &dir, "rename My chat").await);
+    assert!(run(&mut client, &id, &dir, "pin").await);
+    let extras = fs::read_to_string(server.home.join("chats.json")).unwrap();
+    assert!(extras.contains("My chat"), "{extras}");
+    assert!(extras.contains("\"pinned\": true"), "{extras}");
+}
+
+/// The `ui` message after `/name` that is a pick-list.
+async fn pick_after(
+    client: &mut Client,
+    session: &Value,
+    cwd: &std::path::Path,
+    line: &str,
+) -> Value {
+    assert!(run(client, session, cwd, line).await);
+    loop {
+        let ui = next_ui(client).await;
+        if ui["piece"]["kind"] == "pick" {
+            return ui;
+        }
+    }
+}
+
+// Item 2: /model and /mode open lists, what each is beside it and the
+// current one marked; the answer sets it.
+#[tokio::test]
+async fn model_and_mode_without_an_argument_open_lists_to_choose_from() {
+    let server = Server::start();
+    only_bundled(&server, &["chats", "models"]);
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+
+    let pick = pick_after(&mut client, &id, &dir, "model").await;
+    assert_eq!(pick["piece"]["title"], "model");
+    let options = pick["piece"]["options"].as_array().unwrap();
+    let labels: Vec<&str> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["default", "opus", "sonnet", "haiku"]);
+    assert!(options.iter().all(|o| o["description"].is_string()));
+    // No model set: the default is the current one.
+    let current: Vec<&str> = (options.iter())
+        .filter(|o| o["current"] == true)
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(current, ["default"]);
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":3});
+    client.request(reply).await.unwrap();
+    // The model changes; then the effort is asked, and esc keeps it.
+    let (mut haiku, mut effort) = (false, None);
+    while !haiku || effort.is_none() {
+        let message = client.next().await.expect("connection closed");
+        if message["type"] == "ui" && message["piece"]["kind"] == "pick" {
+            effort = Some(message.clone());
+        }
+        haiku |= message["event"]["kind"] == "status" && message["event"]["model"] == "haiku";
+    }
+    let effort = effort.unwrap();
+    assert_eq!(effort["piece"]["title"], "effort");
+    let reply = json!({"type":"ui.reply","ui_id":effort["ui_id"],"value":null});
+    client.request(reply).await.unwrap();
+
+    let pick = pick_after(&mut client, &id, &dir, "mode").await;
+    let options = pick["piece"]["options"].as_array().unwrap();
+    let labels: Vec<&str> = options
+        .iter()
+        .map(|o| o["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels,
+        ["default", "acceptEdits", "plan", "bypassPermissions"]
+    );
+    assert_eq!(options[0]["current"], true);
+    assert!(options.iter().all(|o| o["description"].is_string()));
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":2});
+    client.request(reply).await.unwrap();
+    loop {
+        let status = client.events_until("status").await;
+        if status.last().unwrap()["event"]["mode"] == "plan" {
+            break;
+        }
+    }
+    // Opened again, the list marks what is set now.
+    let pick = pick_after(&mut client, &id, &dir, "mode").await;
+    assert_eq!(pick["piece"]["options"][2]["current"], true);
+    assert_eq!(pick["piece"]["options"][0]["current"], false);
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":null});
+    client.request(reply).await.unwrap();
+
+    // Item 10: the effort goes in the status event and the session record.
+    assert!(run(&mut client, &id, &dir, "model haiku high").await);
+    loop {
+        let status = client.events_until("status").await;
+        if status.last().unwrap()["event"]["effort"] == "high" {
+            break;
+        }
+    }
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let record = (listed["sessions"].as_array().unwrap().iter())
+        .find(|s| s["session_id"] == id)
+        .unwrap()
+        .clone();
+    assert_eq!(record["effort"], "high");
+}
+
+// Item 9: scripts hear `opened` when a chat opens, before any message.
+#[tokio::test]
+async fn scripts_hear_opened_when_a_chat_opens() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "open.luau",
+        r#"h7.on("opened", function(event, ctx)
+             ctx.status(event.kind .. " " .. tostring(event.cwd == ctx.session:status().cwd), nil, {slot = "top"})
+           end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let ui = next_ui(&mut client).await;
+    assert_eq!(
+        ui["piece"],
+        json!({"kind":"status","key":"open.luau","text":"opened true","slot":"top"})
+    );
+}
+
+// A thread a window closed and one H7 dropped as idle were both
+// `dropped`: plugins could not tell them apart.
+#[tokio::test]
+async fn scripts_hear_closed_when_a_window_closes_a_thread() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "gone.luau",
+        r#"local heard = {}
+           h7.on("closed", function(event) table.insert(heard, event.kind) end)
+           h7.on("dropped", function(event) table.insert(heard, event.kind) end)
+           h7.command("heard", "What was heard", function(_, ctx)
+             ctx.notify(table.concat(heard, ","))
+           end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let id = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    client
+        .request(json!({"type":"session.close","session_id":id}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(run(&mut client, &Value::Null, &dir, "heard").await);
+        let heard = next_ui(&mut client).await["piece"]["text"].clone();
+        if heard == "closed" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "heard {heard}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+// A status a plugin shows about a thread that has ended went to every
+// window as if about the thread each one shows.
+#[tokio::test]
+async fn ui_about_a_thread_that_ended_goes_nowhere() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "late.luau",
+        r#"local closed = false
+           h7.on("closed", function(event, ctx)
+             closed = true
+             ctx.status("gone", {})
+           end)
+           h7.command("ping", "Ping", function(_, ctx)
+             ctx.notify(closed and "after" or "before")
+           end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let mut other = server.client().await;
+    let id = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    other
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    client
+        .request(json!({"type":"session.close","session_id":id}))
+        .await
+        .unwrap();
+    // Once the plugin has heard `closed`, its status would have come
+    // before the command's answer.
+    for window in [&mut client, &mut other] {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(run(window, &Value::Null, &dir, "ping").await);
+            let ui = next_ui(window).await;
+            assert_eq!(ui["piece"]["kind"], "notice", "{ui}");
+            if ui["piece"]["text"] == "after" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "closed was never heard");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pick_list_is_answered_with_ui_reply() {
+    let server = Server::start();
+    script(
+        &server,
+        "pick.luau",
+        r#"h7.command("choose", "Choose", function(args, ctx)
+             ctx.pick("Which?", {"one", {label = "two", description = "2"}}, function(index, ctx)
+               ctx.notify("chose " .. tostring(index))
+             end)
+           end)"#,
+    );
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    assert!(run(&mut client, &Value::Null, &dir, "choose").await);
+    let pick = next_ui(&mut client).await;
+    assert_eq!(
+        pick["piece"],
+        json!({"kind":"pick","title":"Which?",
+               "options":[{"label":"one"},{"label":"two","description":"2"}]})
+    );
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":1});
+    client.request(reply.clone()).await.unwrap();
+    assert_eq!(next_ui(&mut client).await["piece"]["text"], "chose 2");
+    let again = client.request(reply).await.unwrap_err();
+    assert_eq!(again["code"], "not_found");
+}
+
+#[tokio::test]
+async fn event_handlers_show_status_to_every_client_and_late_ones_get_it() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "done.luau",
+        r#"h7.on("turn_ended", function(event, ctx) ctx.status("turn done", {fg = "green"}) end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let id = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    let expected = json!({"kind":"status","key":"done.luau","text":"turn done",
+                          "style":{"fg":"green"}});
+    for client in [&mut a, &mut b] {
+        let ui = next_ui(client).await;
+        assert_eq!(ui["piece"], expected);
+        assert_eq!(ui["session_id"], id);
+    }
+
+    let mut late = server.client().await;
+    late.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    assert_eq!(next_ui(&mut late).await["piece"], expected);
+}
+
+#[tokio::test]
+async fn a_new_script_is_picked_up_while_the_server_runs() {
+    let server = Server::start();
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    let has_hello = |listed: &Value| {
+        listed["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "hello")
+    };
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    assert!(!has_hello(&listed));
+    script(
+        &server,
+        "hello.luau",
+        r#"h7.command("hello", "Hi", function() end)"#,
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        if has_hello(&listed) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the script was not loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn lists_hello(client: &mut Client, dir: &std::path::Path) -> bool {
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    listed["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "hello")
+}
+
+#[tokio::test]
+async fn plugins_disabled_applies_without_a_restart() {
+    let server = Server::start();
+    let dir = server.temp.path().to_path_buf();
+    script(
+        &server,
+        "hello.luau",
+        r#"h7.command("hello", "Hi", function() end)"#,
+    );
+    let mut client = server.client().await;
+    assert!(lists_hello(&mut client, &dir).await);
+    let path = server.home.join("config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!("{config}[plugins]\ndisabled = [\"hello\"]\n"),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while lists_hello(&mut client, &dir).await {
+        assert!(Instant::now() < deadline, "the plugin was not turned off");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn ui_load_gives_the_theme_and_keys_and_ui_key_runs_them() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "keys.luau",
+        r##"h7.theme("ember", {accent = "#ff8f40"})
+           h7.key("ctrl+b", "agents", function(ctx)
+             ctx.screen("agents", {"agents in " .. ctx.size.columns .. " columns"}, {
+               on_key = function(key, ctx)
+                 if key == "esc" then ctx.close("agents") end
+               end,
+             })
+           end)"##,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let loaded = client
+        .request(json!({"type":"ui.load","cwd":dir}))
+        .await
+        .unwrap();
+    let pieces: Vec<&Value> = loaded["pieces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["piece"])
+        .collect();
+    assert_eq!(pieces[0]["kind"], "theme");
+    assert_eq!(pieces[0]["colors"]["accent"], "#ff8f40");
+    // No motion script: an empty one, the client's own.
+    assert_eq!(pieces[1]["kind"], "motion");
+    assert_eq!(pieces[2]["bindings"][0]["key"], "ctrl+b");
+
+    let key = |key: &str, view: Option<&str>| json!({"type":"ui.key","cwd":dir,"key":key,"view":view,"columns":100,"rows":30});
+    let reply = client.request(key("ctrl+b", None)).await.unwrap();
+    assert_eq!(reply["handled"], true);
+    let shown = next_ui(&mut client).await;
+    assert_eq!(shown["piece"]["kind"], "screen");
+    assert_eq!(
+        shown["piece"]["lines"][0][0]["text"],
+        "agents in 100 columns"
+    );
+    let reply = client.request(key("esc", Some("agents"))).await.unwrap();
+    assert_eq!(reply["handled"], true);
+    assert_eq!(next_ui(&mut client).await["piece"]["kind"], "close");
+    let reply = client.request(key("esc", Some("agents"))).await.unwrap();
+    assert_eq!(reply["handled"], false);
+    let reply = client.request(key("ctrl+q", None)).await.unwrap();
+    assert_eq!(reply["handled"], false);
+}
+
+#[tokio::test]
+async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let loaded = client
+        .request(json!({"type":"ui.load","cwd":dir}))
+        .await
+        .unwrap();
+    let pieces = &loaded["pieces"];
+    assert_eq!(pieces[0]["piece"]["name"], "ember");
+    assert_eq!(pieces[0]["piece"]["colors"]["user_bg"], "#2a1d13");
+    assert_eq!(pieces[1]["piece"]["kind"], "motion");
+    assert_eq!(pieces[1]["piece"]["tokens"]["normal"], 240);
+    let keys: Vec<&str> = pieces[2]["piece"]["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["ctrl+b", "ctrl+t", "idle"]);
+    let saver = client
+        .request(json!({"type":"ui.key","cwd":dir,"key":"idle","columns":40,"rows":10}))
+        .await
+        .unwrap();
+    assert_eq!(saver["handled"], true);
+    let shown = next_ui(&mut client).await;
+    assert_eq!(shown["piece"]["key"], "saver");
+    assert_eq!(shown["piece"]["lines"].as_array().unwrap().len(), 10);
+}
+
+/// The notices up to and including the first that `last` accepts. They
+/// come once `/plugin` has run Python (twice: to check it, then the
+/// handler), which on a busy Windows runner can take longer than the usual
+/// wait for a message: every read here waits up to a minute.
+async fn notices_until(client: &mut Client, last: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut texts = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = client.next_within(left).await.expect("connection closed");
+        if message["type"] != "ui" {
+            continue;
+        }
+        let ui = message;
+        if ui["piece"]["kind"] != "notice" {
+            continue;
+        }
+        let text = ui["piece"]["text"].as_str().unwrap().to_string();
+        let done = last(&text);
+        texts.push(text);
+        if done {
+            return texts;
+        }
+    }
+}
+
+#[tokio::test]
+async fn plugin_installs_from_a_registry_and_the_plugin_loads() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    let names: Vec<&str> = listed["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(3)
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["help", "quit", "plugin"]);
+
+    // Without Python, `reset-defaults` still works.
+    fs::remove_dir_all(server.home.join("scripts/saver")).unwrap();
+    assert!(
+        run(
+            &mut client,
+            &Value::Null,
+            &dir,
+            "plugin reset-defaults saver"
+        )
+        .await
+    );
+    let texts = notices_until(&mut client, |_| true).await;
+    assert_eq!(texts, ["restored saver"]);
+
+    let registry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
+    let line = format!("plugin install celebrate --registry {}", registry.display());
+    assert!(run(&mut client, &Value::Null, &dir, &line).await);
+    let texts = notices_until(&mut client, |t| {
+        t.contains("celebrate") || t.contains("Python") || t.starts_with("error")
+    })
+    .await;
+    if texts[0].starts_with("/plugin needs Python") {
+        eprintln!("skipped: no Python here");
+        return;
+    }
+    assert_eq!(
+        texts,
+        ["installed sparkle 0.1.0", "installed celebrate 0.1.0"]
+    );
+    let lock = fs::read_to_string(server.home.join("scripts/lock.json")).unwrap();
+    assert!(lock.contains("\"celebrate\""), "{lock}");
+
+    // The scripts reload, and /celebrate is there.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        if listed["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "celebrate")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "celebrate never loaded");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    assert!(run(&mut client, &Value::Null, &dir, "plugin remove celebrate").await);
+    let texts = notices_until(&mut client, |t| t.contains("celebrate")).await;
+    assert_eq!(texts.last().unwrap(), "removed celebrate");
+    assert!(!server.home.join("scripts/celebrate").exists());
+}
+
+/// The next `chats_changed` message (others in between are skipped).
+async fn next_chats_changed(client: &mut Client) -> Value {
+    loop {
+        let message = client.next().await.expect("connection closed");
+        if message["type"] == "chats_changed" {
+            return message["chat"].clone();
+        }
+    }
+}
+
+/// `session_updated` records up to the first that `done` accepts.
+async fn record_until(client: &mut Client, done: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let message = client.events_until("session_updated").await;
+        let session = message.last().unwrap()["event"]["session"].clone();
+        if done(&session) {
+            return session;
+        }
+    }
+}
+
+// The owner: /rename said "renamed to ..." but the title at the top kept
+// the first message, in this window and every other one.
+#[tokio::test]
+async fn a_rename_or_pin_reaches_every_window_and_every_list() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let mut home = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert_eq!(opened["session"]["title"], "");
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    a.request(json!({"type":"session.send","session_id":id,"text":"fix the build\nplease"}))
+        .await
+        .unwrap();
+    // Before any name: the first message's first line.
+    let first = record_until(&mut a, |s| s["title"] != "").await;
+    assert_eq!(first["title"], "fix the build");
+    a.events_until("turn_ended").await;
+
+    assert!(run(&mut a, &id, &dir, "rename  Release\nprep ").await);
+    let renamed = record_until(&mut a, |s| s["name"].is_string()).await;
+    assert_eq!(renamed["title"], "Release prep");
+    assert!(renamed["rev"].as_u64().unwrap() > first["rev"].as_u64().unwrap());
+    let seen = record_until(&mut b, |s| s["name"].is_string()).await;
+    assert_eq!(seen, renamed);
+    let chat = next_chats_changed(&mut home).await;
+    assert_eq!(chat["title"], "Release prep");
+    assert_eq!(chat["id"], renamed["chat_id"]);
+
+    assert!(run(&mut b, &id, &dir, "pin").await);
+    assert_eq!(
+        record_until(&mut a, |s| s["pinned"] == true).await["title"],
+        "Release prep"
+    );
+    assert_eq!(next_chats_changed(&mut home).await["pinned"], true);
+
+    // A window that attaches later gets the record in the reply.
+    let mut late = server.client().await;
+    let attached = late
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    assert_eq!(attached["session"]["title"], "Release prep");
+    assert_eq!(attached["session"]["pinned"], true);
+    let listed = late.request(json!({"type":"sessions.list"})).await.unwrap();
+    assert_eq!(listed["sessions"][0]["name"], "Release prep");
+}
+
+/// The next `ui` piece that `wanted` accepts (others are skipped).
+async fn ui_until(client: &mut Client, wanted: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let message = next_ui(client).await;
+        if wanted(&message["piece"]) {
+            return message["piece"].clone();
+        }
+    }
+}
+
+// Removing a script left its status segment on screen (and the hub sent
+// it to every window that attached later), its theme stayed, and its open
+// screen stayed up with a dead key handler.
+#[tokio::test]
+async fn a_removed_script_takes_its_segment_theme_and_screen_with_it() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "gone.luau",
+        r##"h7.theme("pink", { accent = "#ff00ff" })
+           h7.command("show", "Show things", function(_, ctx)
+             ctx.status("here for now")
+             ctx.screen("gone_screen", { "hi" })
+           end)"##,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let loaded = client
+        .request(json!({"type":"ui.load","cwd":dir}))
+        .await
+        .unwrap();
+    assert!(loaded.to_string().contains("#ff00ff"), "{loaded}");
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert!(run(&mut client, &id, &dir, "show").await);
+    let shown = ui_until(&mut client, |p| {
+        p["kind"] == "status" && p["text"] == "here for now"
+    })
+    .await;
+
+    fs::remove_file(server.home.join("scripts/gone.luau")).unwrap();
+    // The segment goes, the screen closes and the theme is the client's own.
+    let removed = ui_until(&mut client, |p| p["kind"] == "status").await;
+    assert_eq!(removed["text"], "");
+    assert_eq!(removed["key"], shown["key"]);
+    ui_until(&mut client, |p| {
+        p["kind"] == "close" && p["key"] == "gone_screen"
+    })
+    .await;
+    let theme = ui_until(&mut client, |p| p["kind"] == "theme").await;
+    assert_eq!(theme["colors"], json!({}));
+
+    // A window that attaches now is not sent the old segment.
+    let mut late = server.client().await;
+    late.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    late.request(json!({"type":"sessions.list"})).await.unwrap();
+    let sent: Vec<Value> = late.queued();
+    assert!(
+        !sent.iter().any(|m| m["piece"]["key"] == shown["key"]),
+        "{sent:?}"
+    );
+}
+
+// h7.complete through the server: a plugin's model call runs the user's
+// claude (here fake-claude) headless once the user lets it, and the
+// answer is remembered in config.toml.
+#[tokio::test]
+async fn a_plugin_asks_the_model_once_the_user_lets_it() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "asker.luau",
+        r#"--! permissions: model
+           h7.command("ask", "Ask", function(args, ctx)
+             h7.complete({ model = "haiku", prompt = args, max_tokens = 30 }, function(answer, ctx)
+               ctx.notify(answer.text or ("no: " .. answer.error))
+             end)
+           end)"#,
+    );
+    let dir = server.temp.path().join("work");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"complete":"Fixing the build"}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    assert!(run(&mut client, &Value::Null, &dir, "ask Name this chat").await);
+    let pick = next_ui(&mut client).await;
+    assert_eq!(
+        pick["piece"]["title"],
+        "Let the asker plugin ask Claude models with your Claude account?"
+    );
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    client.request(reply).await.unwrap();
+    assert_eq!(
+        next_ui(&mut client).await["piece"]["text"],
+        "Fixing the build"
+    );
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert!(log.contains(r#"{"prompt":"Name this chat"}"#), "{log}");
+    assert!(log.contains(r#""--max-budget-usd""#), "{log}");
+    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
+    assert!(
+        config.contains("[plugins.allowed]\nasker = [\"model\"]"),
+        "{config}"
+    );
+
+    // Remembered: the next call is not asked about.
+    assert!(run(&mut client, &Value::Null, &dir, "ask again").await);
+    assert_eq!(
+        next_ui(&mut client).await["piece"]["text"],
+        "Fixing the build"
+    );
+}
+
+// A question a script asked as it loaded again (after a change) was never
+// noted: the answer did nothing, and the script's call waited for ever.
+#[tokio::test]
+async fn a_question_asked_as_scripts_reload_is_answered() {
+    let server = Server::start();
+    without_bundled(&server);
+    let dir = server.folder("chat", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"complete":"Fixing the build"}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    // Added while the folder's scripts run: they reload.
+    script(
+        &server,
+        "asker.luau",
+        r#"--! permissions: model
+           h7.complete({ model = "haiku", prompt = "hi", max_tokens = 30 }, function(answer, ctx)
+             ctx.notify(answer.text or ("no: " .. answer.error))
+           end)"#,
+    );
+    let pick = loop {
+        let message = next_ui(&mut client).await;
+        if message["piece"]["kind"] == "pick" {
+            break message;
+        }
+    };
+    assert_eq!(
+        pick["piece"]["title"],
+        "Let the asker plugin ask Claude models with your Claude account?"
+    );
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    client.request(reply).await.unwrap();
+    ui_until(&mut client, |p| p["text"] == "Fixing the build").await;
+}
+
+// Item 8 end to end: after the first exchange the autotitle default asks
+// a small model (fake-claude headless) and names the chat; every window
+// hears it. H7's defaults are not asked about.
+#[tokio::test]
+async fn autotitle_names_a_chat_after_its_first_exchange() {
+    let server = Server::start();
+    only_bundled(&server, &["autotitle"]);
+    let dir = server.folder("chat", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"complete":"\"Checking the ping test.\""}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let id = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"is ping ok?"}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let chat = loop {
+        assert!(Instant::now() < deadline, "the chat was not named");
+        let message = client.next().await.expect("connection closed");
+        assert_ne!(message["piece"]["kind"], "pick", "{message}");
+        if message["type"] == "chats_changed" {
+            break message["chat"].clone();
+        }
+    };
+    assert_eq!(chat["name"], "Checking the ping test");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let headless = log
+        .lines()
+        .find(|l| l.contains(r#""--output-format","json""#))
+        .expect("a headless call");
+    let args: Vec<String> = serde_json::from_str(headless).unwrap();
+    assert_eq!(args[..3], ["-p", "--model", "haiku"]);
+    let prompt = log.lines().find(|l| l.starts_with(r#"{"prompt""#)).unwrap();
+    let prompt: Value = serde_json::from_str(prompt).unwrap();
+    let prompt = prompt["prompt"].as_str().unwrap();
+    assert!(
+        prompt.ends_with("User: is ping ok?\n\nAssistant: pong"),
+        "{prompt}"
+    );
+    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
+    assert!(!config.contains("[plugins.allowed]"), "{config}");
+}

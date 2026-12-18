@@ -1,0 +1,307 @@
+// A connection to h7-server: the handshake, requests answered by `id`,
+// and the stream of events and plugin UI pieces.
+
+import { randomBytes } from "node:crypto"
+import { connect, type Socket } from "node:net"
+
+import {
+  type AgentResult,
+  type ChatsListResult,
+  type ClientMessage,
+  type CommandRunResult,
+  type CommandsListResult,
+  type Event,
+  PROTOCOL,
+  type ServerMessage,
+  type SessionResult,
+  type SessionsListResult,
+  type UiKeyResult,
+  type UiLoadResult,
+} from "../protocol"
+import { serverProof } from "./address"
+import { encode, LineReader } from "./lines"
+
+/**
+ * The H7 version. scripts/build.ts sets it from the workspace Cargo.toml;
+ * an unbuilt TUI (bun src/main.tsx, the tests) says "dev".
+ */
+export const CLIENT_VERSION: string = process.env.H7_BUILD_VERSION ?? "dev"
+
+type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
+
+/** A request as the caller writes it: the client adds the `id`. */
+export type Request = Omit_<Exclude<ClientMessage, { type: "hello" }>, "id">
+export type EventMessage = Extract<ServerMessage, { type: "event" }>
+export type UiMessage = Extract<ServerMessage, { type: "ui" }>
+export type ChatsChangedMessage = Extract<ServerMessage, { type: "chats_changed" }>
+export type SessionsChangedMessage = Extract<ServerMessage, { type: "sessions_changed" }>
+export type Opened = SessionResult
+
+/** What each request's `ok` reply carries. */
+export interface Results {
+  "chats.list": ChatsListResult
+  "session.open": SessionResult
+  "session.detach": Record<string, never>
+  "session.close": Record<string, never>
+  "session.send": Record<string, never>
+  "session.approve": Record<string, never>
+  "session.answer": Record<string, never>
+  "session.interrupt": Record<string, never>
+  "session.set_model": Record<string, never>
+  "session.set_mode": Record<string, never>
+  "session.agent": AgentResult
+  "sessions.list": SessionsListResult
+  "commands.list": CommandsListResult
+  "command.run": CommandRunResult
+  "ui.reply": Record<string, never>
+  "ui.load": UiLoadResult
+  "ui.key": UiKeyResult
+  "server.stop": Record<string, never>
+}
+
+/** An `error` reply. */
+export class ServerError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+/**
+ * Called with a `session.open` reply as soon as it is
+ * read (its last transcript part, for a long one), before the next message
+ * is: so what follows the reply on the wire is taken in after it.
+ */
+export type Attached = (reply: SessionResult) => void
+
+type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => void; attached?: Attached }
+
+export class Client {
+  private nextId = 1
+  private pending = new Map<number, Pending>()
+  /**
+   * Session and agent replies whose earlier events are still coming, by
+   * request id; `key` is the list they go before (`transcript` or `events`).
+   */
+  private assembling = new Map<number, { result: Record<string, unknown>; key: "transcript" | "events"; earlier: Event[] }>()
+  private reader = new LineReader()
+  private eventHandlers: ((message: EventMessage) => void)[] = []
+  private uiHandlers: ((message: UiMessage) => void)[] = []
+  private chatsHandlers: ((message: ChatsChangedMessage) => void)[] = []
+  private sessionsHandlers: ((message: SessionsChangedMessage) => void)[] = []
+  /** What was said of the sessions before anyone listened: the list comes right after hello. */
+  private sessionsHeld: SessionsChangedMessage[] = []
+  private closeHandlers: ((error?: Error) => void)[] = []
+  private closed = false
+  serverVersion = ""
+  /** The server process: a new one (a restart) has another. Empty from an older server. */
+  /** The server's epoch, as `hello_ok` says: each new server has a higher one. */
+  serverEpoch = 0
+  /** The server said it stops on purpose (`h7 stop`), not because it failed. */
+  stopping = false
+
+  private constructor(private socket: Socket) {
+    socket.on("data", (chunk: Buffer) => this.data(chunk))
+    socket.on("error", (error) => this.shut(error))
+    socket.on("close", () => this.shut())
+  }
+
+  /** Opens a connection to `address` (a pipe or socket path). */
+  static open(address: string): Promise<Client> {
+    return new Promise((resolve, reject) => {
+      const socket = connect(address)
+      socket.once("connect", () => {
+        socket.removeListener("error", reject)
+        resolve(new Client(socket))
+      })
+      socket.once("error", reject)
+    })
+  }
+
+  /**
+   * Connects and says hello. With the home's server `key`, the server must
+   * prove it knows it: a program that took the pipe's name is refused.
+   */
+  static async connect(address: string, protocol = PROTOCOL, key?: string): Promise<Client> {
+    const client = await Client.open(address)
+    try {
+      await client.hello(protocol, key)
+    } catch (error) {
+      client.close()
+      if (error instanceof ServerError && error.code === "protocol_mismatch") {
+        throw new Error(`h7-server is another version (${error.message}); stop it with \`h7 stop\` and start h7 again`)
+      }
+      throw error
+    }
+    return client
+  }
+
+  /**
+   * Connects to a server of any version, speaking its protocol if it is
+   * another (it says which when it refuses ours): only to stop it, as
+   * `h7 stop` does, so a newer H7 can start its own.
+   */
+  static async connectAny(address: string): Promise<Client> {
+    try {
+      return await Client.connect(address)
+    } catch (error) {
+      const theirs = /speaks protocol (\d+)/.exec((error as Error).message)
+      if (!theirs) throw error
+      return Client.connect(address, Number(theirs[1]))
+    }
+  }
+
+  async hello(protocol = PROTOCOL, key?: string): Promise<void> {
+    const nonce = key === undefined ? undefined : randomBytes(16).toString("hex")
+    const reply = (await this.send({
+      type: "hello",
+      id: this.nextId++,
+      protocol,
+      client: "h7-tui",
+      version: CLIENT_VERSION,
+      ...(nonce === undefined ? {} : { nonce }),
+    })) as { server_version: string; epoch: number; proof?: string }
+    if (key !== undefined && nonce !== undefined && reply.proof !== serverProof(key, nonce)) {
+      throw new Error(
+        "the program listening on the H7 pipe is not your h7-server (it does not know your H7 home's server-key); " +
+          "another user may have taken the pipe's name. If you just updated H7, stop the old server with `h7 stop`",
+      )
+    }
+    this.serverVersion = reply.server_version
+    this.serverEpoch = reply.epoch
+  }
+
+  /** Sends a request; `attached` takes a session reply in wire order (see `Attached`). */
+  request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
+    const message = { ...request, id: this.nextId++ } as ClientMessage
+    return this.send(message, attached) as Promise<Results[R["type"]]>
+  }
+
+  onEvent(handler: (message: EventMessage) => void) {
+    this.eventHandlers.push(handler)
+  }
+
+  onUi(handler: (message: UiMessage) => void) {
+    this.uiHandlers.push(handler)
+  }
+
+  /** A chat was renamed or (un)pinned, open or not. */
+  onChats(handler: (message: ChatsChangedMessage) => void) {
+    this.chatsHandlers.push(handler)
+  }
+
+  /** Sessions added, changed or removed, any window's; what came before is handed on at once. */
+  onSessions(handler: (message: SessionsChangedMessage) => void) {
+    this.sessionsHandlers.push(handler)
+    const held = this.sessionsHeld
+    this.sessionsHeld = []
+    held.forEach((message) => handler(message))
+  }
+
+  onClose(handler: (error?: Error) => void) {
+    this.closeHandlers.push(handler)
+  }
+
+  close() {
+    this.socket.end()
+    this.shut()
+  }
+
+  private send(message: ClientMessage, attached?: Attached): Promise<unknown> {
+    if (this.closed) return Promise.reject(new Error("the server connection is closed"))
+    return new Promise((resolve, reject) => {
+      this.pending.set(message.id, { resolve, reject, attached })
+      this.socket.write(encode(message))
+    })
+  }
+
+  private data(chunk: Buffer) {
+    let lines: string[]
+    try {
+      lines = this.reader.push(chunk)
+    } catch (error) {
+      this.socket.destroy()
+      return this.shut(error as Error)
+    }
+    for (const line of lines) {
+      let message: ServerMessage
+      try {
+        message = JSON.parse(line) as ServerMessage
+      } catch {
+        continue
+      }
+      this.receive(message)
+    }
+  }
+
+  private receive(message: ServerMessage) {
+    switch (message.type) {
+      case "event":
+        return this.eventHandlers.forEach((handler) => handler(message))
+      case "ui":
+        return this.uiHandlers.forEach((handler) => handler(message))
+      case "chats_changed":
+        return this.chatsHandlers.forEach((handler) => handler(message))
+      case "sessions_changed":
+        if (this.sessionsHandlers.length === 0) return void this.sessionsHeld.push(message)
+        return this.sessionsHandlers.forEach((handler) => handler(message))
+      case "server_stopping":
+        this.stopping = true
+        return
+      case "hello_ok":
+        return this.settle(message.id, (p) => p.resolve(message))
+      case "ok": {
+        const result = (message.result ?? {}) as Partial<SessionResult>
+        // A long transcript (or agent): its earlier events follow in `transcript` messages.
+        if (result.more && this.pending.has(message.id)) {
+          const key = Array.isArray(result.transcript) ? "transcript" : "events"
+          this.assembling.set(message.id, { result: result as Record<string, unknown>, key, earlier: [] })
+          return
+        }
+        return this.settle(message.id, (p) => {
+          if (result.session) p.attached?.(result as SessionResult)
+          p.resolve(result)
+        })
+      }
+      case "transcript": {
+        const parts = this.assembling.get(message.id)
+        if (!parts) return
+        parts.earlier.push(...message.events)
+        if (!message.last) return
+        this.assembling.delete(message.id)
+        const whole = parts.earlier.concat((parts.result[parts.key] as Event[] | undefined) ?? [])
+        const result = { ...parts.result, [parts.key]: whole, more: false }
+        return this.settle(message.id, (p) => {
+          if (parts.key === "transcript") p.attached?.(result as unknown as SessionResult)
+          p.resolve(result)
+        })
+      }
+      case "error": {
+        const error = new ServerError(message.code, message.message)
+        if (message.id !== undefined) return this.settle(message.id, (p) => p.reject(error))
+        // A line the server could not read, so it has no id. With one request waiting, it was that one.
+        if (this.pending.size === 1) return this.settle([...this.pending.keys()][0]!, (p) => p.reject(error))
+        return
+      }
+    }
+  }
+
+  private settle(id: number, how: (pending: Pending) => void) {
+    const pending = this.pending.get(id)
+    if (!pending) return
+    this.pending.delete(id)
+    how(pending)
+  }
+
+  private shut(error?: Error) {
+    if (this.closed) return
+    this.closed = true
+    const reason = error ?? new Error("the server closed the connection")
+    for (const pending of this.pending.values()) pending.reject(reason)
+    this.pending.clear()
+    this.assembling.clear()
+    this.closeHandlers.forEach((handler) => handler(error))
+  }
+}

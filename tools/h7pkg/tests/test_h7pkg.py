@@ -1,0 +1,798 @@
+"""The install handler and scripts/registry.py, on temporary homes and a
+local registry. No network."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from h7pkg import cli, core
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+def load_registry_script():
+    spec = importlib.util.spec_from_file_location("registry_script", REPO / "scripts" / "registry.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+registry_script = load_registry_script()
+
+
+#: The defaults, as the test registry has them, with what they need.
+DEFAULTS = {
+    "motion": [], "themes": [], "status": ["motion"], "agents": ["motion"],
+    "thinking": ["motion"], "git": [], "chats": [], "models": [],
+    "working": ["motion"], "saver": ["motion"], "autotitle": [],
+}
+
+
+def manifest(name, version="0.1.0", requires=(), min_h7="0.2.0", description=None, default=False):
+    reqs = ", ".join(f'"{r}"' for r in requires)
+    return (
+        f'name = "{name}"\nversion = "{version}"\n'
+        f'description = "{description or name + " plugin"}"\nauthor = "test"\n'
+        f"requires = [{reqs}]\nmin_h7 = \"{min_h7}\"\n"
+        + ("default = true\n" if default else "")
+    )
+
+
+class World:
+    """A temp repo root (plugin-registry/ with the defaults, and h7-server's
+    build.rs and seed.rs) and a temp H7 home."""
+
+    def __init__(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name) / "repo"
+        self.home = Path(self.temp.name) / "home"
+        self.registry = self.root / "plugin-registry"
+        self.registry.mkdir(parents=True)
+        server = self.root / "crates/h7-server"
+        (server / "src").mkdir(parents=True)
+        (server / "build.rs").write_text('let registry = "plugin-registry";\n')
+        (server / "src/seed.rs").write_text('include!(concat!(env!("OUT_DIR"), "/defaults.rs"));\n')
+        (self.root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.2.0"\n')
+        for name, requires in DEFAULTS.items():
+            self.plugin(name, version="0.2.0", requires=requires, default=True)
+        self.home.mkdir()
+
+    def close(self):
+        self.temp.cleanup()
+
+    def plugin(self, name, code="return {}\n", extra=None, **kw):
+        d = self.registry / name
+        if d.exists():
+            shutil.rmtree(d)
+        d.mkdir()
+        (d / "plugin.toml").write_text(manifest(name, **kw), encoding="utf-8")
+        (d / "init.luau").write_text(code, encoding="utf-8")
+        for rel, text in (extra or {}).items():
+            (d / rel).write_text(text, encoding="utf-8")
+
+    def build(self):
+        with redirect_stdout(io.StringIO()):
+            assert registry_script.main(["build"], self.root) == 0
+
+    def seed_defaults(self, *names):
+        """What h7-server's seed would leave: default folders, locked."""
+        lock = core.read_lock(self.home)
+        for name in names or DEFAULTS:
+            d = core.plugins_dir(self.home) / name
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "init.luau").write_text(f"-- {name}\nreturn {{}}\n")
+            lock["plugins"][name] = {
+                "version": "0.2.0",
+                "hash": core.hash_dir(d),
+                "source": "default",
+                "requires": DEFAULTS[name],
+            }
+        core.write_lock(self.home, lock)
+
+    def run(self, *argv, server=None):
+        env = {"H7_HOME": str(self.home), "H7_VERSION": "0.2.0"}
+        if server:
+            env["H7_SERVER"] = server
+        return cli.run(list(argv) + ["--registry", str(self.registry)], env)
+
+    def lock(self):
+        return core.read_lock(self.home)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.w = World()
+        self.addCleanup(self.w.close)
+
+    def ok(self, *argv, **kw):
+        code, lines = self.w.run(*argv, **kw)
+        self.assertEqual(code, 0, lines)
+        return lines
+
+    def fails(self, *argv, **kw):
+        code, lines = self.w.run(*argv, **kw)
+        self.assertEqual(code, 1, lines)
+        return "\n".join(lines)
+
+
+class LockWriteTest(unittest.TestCase):
+    def test_the_lockfile_is_written_through_a_temp_file_of_its_own_and_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            real = core.os.replace
+            seen = []
+            held = [2]
+
+            def replace(src, dst):
+                seen.append(Path(src).name)
+                if held[0]:
+                    held[0] -= 1
+                    raise PermissionError(13, "in use")
+                real(src, dst)
+
+            waits = []
+            with mock.patch.object(core.os, "replace", replace):
+                core.write_lock(home, {"version": 1, "plugins": {"a": {}}, "removed": []}, waits.append)
+            self.assertEqual(core.read_lock(home)["plugins"], {"a": {}})
+            self.assertEqual(len(waits), 2)
+            # Never the fixed name another writer (h7-server) would share.
+            self.assertNotEqual(seen[0], "lock.json.tmp")
+            self.assertTrue(seen[0].startswith("lock.json.") and seen[0].endswith(".tmp"))
+            self.assertEqual(sorted(p.name for p in (home / "scripts").iterdir()), ["lock.json"])
+
+
+class PlaceTest(unittest.TestCase):
+    """Swapping a plugin's folder in, while Windows holds a new file."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = core.Home.open(Path(self._tmp.name))
+        core.place(self.home, "sparkle", {"init.luau": b"-- one\n"})
+        self.init = core.plugin_folder(self.home.path, "sparkle") / "init.luau"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def held(self, times):
+        """``os.replace`` refusing the move into the plugin folder ``times`` times."""
+        real, left = core.os.replace, [times]
+
+        def replace(src, dst):
+            if Path(dst) == self.init.parent and Path(src).name == "sparkle" and left[0]:
+                left[0] -= 1
+                raise PermissionError(5, "Access is denied")
+            real(src, dst)
+
+        return mock.patch.object(core.os, "replace", replace)
+
+    def test_a_briefly_held_folder_is_tried_again(self):
+        with self.held(3), mock.patch.object(core.time, "sleep") as sleep:
+            core.place(self.home, "sparkle", {"init.luau": b"-- two\n"})
+        self.assertEqual(self.init.read_bytes(), b"-- two\n")
+        self.assertEqual(sleep.call_count, 3)
+        self.assertFalse((self.home.path / ".installing").exists())
+
+    def test_a_swap_that_keeps_failing_leaves_the_old_plugin(self):
+        with self.held(100), mock.patch.object(core.time, "sleep"):
+            with self.assertRaises(PermissionError):
+                core.place(self.home, "sparkle", {"init.luau": b"-- two\n"})
+        self.assertEqual(self.init.read_bytes(), b"-- one\n")
+
+
+class HashTest(unittest.TestCase):
+    def test_the_hash_matches_seed_rs(self):
+        # The same vector is in crates/h7-server/src/seed.rs.
+        files = {"init.luau": b"return 1\n", "lib/a.luau": b"x\r\ny\n"}
+        self.assertEqual(
+            core.hash_files(files),
+            "ed399986d0afd193f0244fbab6f99fc88b27bcbfb1304bf2e9a11257cc9a180d",
+        )
+        self.assertEqual(core.hash_files(files), core.hash_files({**files, "lib/a.luau": b"x\ny\n"}))
+
+    def test_clutter_in_a_plugin_folder_is_not_an_edit(self):
+        # A .DS_Store, Thumbs.db or editor backup froze a default for good.
+        with tempfile.TemporaryDirectory() as temp:
+            d = Path(temp)
+            (d / "lib").mkdir()
+            (d / "init.luau").write_text("return 1\n")
+            (d / "lib/a.luau").write_text("x\n")
+            before = core.hash_dir(d)
+            for rel in [".DS_Store", "Thumbs.db", "desktop.ini", "init.luau~", "lib/.a.luau.swp",
+                        ".git/HEAD", "__pycache__/x.pyc"]:
+                (d / rel).parent.mkdir(parents=True, exist_ok=True)
+                (d / rel).write_text("junk")
+            self.assertEqual(core.hash_dir(d), before)
+            self.assertIn("Thumbs.db", core.read_dir(d, everything=True))
+            (d / "lib/a.luau").write_text("y\n")
+            self.assertNotEqual(core.hash_dir(d), before)
+
+    def test_unsafe_paths_are_refused(self):
+        for bad in ["../x", "/abs", "a/../b", "C:/x", "a\\b", ""]:
+            with self.assertRaises(core.Failure, msg=bad):
+                core.safe_path(bad)
+        self.assertEqual(str(core.safe_path("lib/a.luau")), "lib/a.luau")
+
+
+class InstallTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.w.plugin("sparkle", requires=["motion"], extra={"palette.luau": "return {}\n"})
+        self.w.plugin("celebrate", requires=["motion", "sparkle"])
+        self.w.build()
+        self.w.seed_defaults()
+
+    def test_install_resolves_dependencies_and_writes_the_lockfile(self):
+        lines = self.ok("install", "celebrate")
+        self.assertEqual(lines, ["installed sparkle 0.1.0", "installed celebrate 0.1.0"])
+        plugins = core.plugins_dir(self.w.home)
+        self.assertTrue((plugins / "sparkle" / "palette.luau").is_file())
+        lock = self.w.lock()
+        index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
+        for name in ("sparkle", "celebrate"):
+            entry = lock["plugins"][name]
+            self.assertEqual(entry["source"], "registry")
+            self.assertEqual(entry["version"], "0.1.0")
+            self.assertEqual(entry["hash"], index["plugins"][name]["hash"])
+            self.assertEqual(entry["hash"], core.hash_dir(plugins / name))
+        self.assertEqual(lock["plugins"]["motion"]["source"], "default")
+        self.assertEqual(self.ok("install", "celebrate"), ["celebrate 0.1.0 is already installed"])
+
+    def test_installing_a_seeded_default_is_a_no_op_or_an_update(self):
+        plugins = core.plugins_dir(self.w.home)
+        # Seeded as the registry has it: nothing to do.
+        shutil.copytree(self.w.registry / "themes", plugins / "themes", dirs_exist_ok=True)
+        (plugins / "themes/init.luau").write_text("return {}\n")
+        lock = self.w.lock()
+        lock["plugins"]["themes"]["hash"] = core.hash_dir(plugins / "themes")
+        core.write_lock(self.w.home, lock)
+        self.assertEqual(self.ok("install", "themes"), ["themes 0.2.0 is already installed"])
+        # Seeded differently, and not edited: updated from the registry.
+        self.assertEqual(self.ok("install", "git"), ["reinstalled git 0.2.0"])
+        entry = self.w.lock()["plugins"]["git"]
+        self.assertEqual((entry["source"], entry["default"]), ("registry", True))
+        self.assertIn("git 0.2.0  registry  [default]", self.ok("list"))
+        # Edited: refused without --force.
+        (plugins / "models/init.luau").write_text("-- mine\n")
+        self.assertIn("you changed its files", self.fails("install", "models"))
+        # Removed later, it stays removed like any default.
+        self.assertIn("a default: it stays removed", self.ok("remove", "git")[0])
+        self.assertIn("git", self.w.lock()["removed"])
+
+    def test_a_bad_hash_installs_nothing(self):
+        (self.w.root / "plugin-registry/sparkle/init.luau").write_text("-- tampered\n")
+        text = self.fails("install", "celebrate")
+        self.assertIn("sparkle 0.1.0: its files do not match the registry's hash", text)
+        self.assertFalse((core.plugins_dir(self.w.home) / "celebrate").exists())
+        self.assertNotIn("celebrate", self.w.lock()["plugins"])
+
+    def test_unknown_plugins_and_missing_dependencies_are_clear(self):
+        self.assertIn("no plugin nope in the registry", self.fails("install", "nope"))
+        self.w.plugin("needy", requires=["ghost"])
+        index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
+        index["plugins"]["needy"] = dict(index["plugins"]["sparkle"], requires=["ghost"])
+        (self.w.root / "plugin-registry/index.json").write_text(json.dumps(index))
+        self.assertIn("needy needs ghost, which is not in the registry", self.fails("install", "needy"))
+
+    def test_unsafe_plugin_names_in_the_index_delete_nothing(self):
+        plugins = core.plugins_dir(self.w.home)
+        (plugins / "mine.luau").write_text("-- mine\n")
+        (self.w.home / "config.toml").write_text("# mine\n")
+        outside = Path(self.w.temp.name) / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("keep\n")
+        index_path = self.w.root / "plugin-registry/index.json"
+        index = json.loads(index_path.read_text())
+        good = index["plugins"]["sparkle"]
+        for bad in [".", "..", "a/b", str(outside), outside.as_posix(), "Sparkle"]:
+            index["plugins"][bad] = dict(good, requires=[])
+            index["plugins"]["cool"] = dict(good, requires=[bad])
+            index_path.write_text(json.dumps(index))
+            self.assertIn("not a valid plugin name", self.fails("install", "cool"), bad)
+            self.assertIn("not a valid plugin name", self.fails("install", bad), bad)
+            del index["plugins"][bad]
+        self.assertTrue((plugins / "mine.luau").is_file())
+        self.assertTrue((plugins / "motion/init.luau").is_file())
+        self.assertTrue((self.w.home / "config.toml").is_file())
+        self.assertTrue((outside / "keep.txt").is_file())
+        self.assertNotIn("cool", self.w.lock()["plugins"])
+
+    def test_place_refuses_folders_outside_the_plugin_folder(self):
+        home = core.Home.open(self.w.home)
+        for bad in [".", "..", "a/b", str(self.w.home)]:
+            with self.assertRaises(core.Failure, msg=bad):
+                core.place(home, bad, {"init.luau": b"return {}\n"})
+        self.assertTrue((core.plugins_dir(self.w.home) / "motion/init.luau").is_file())
+        with self.assertRaises(core.Failure):
+            core.plugin_folder(self.w.home, "..")
+        self.assertEqual(core.plugin_folder(self.w.home, "My_Plugin").name, "My_Plugin")
+        # A remote registry serves the index and the files, so the hash
+        # check does not help: the name is refused before any fetch.
+        with self.assertRaises(core.Failure):
+            core.Registry("https://example.invalid").download("../victim")
+
+    def test_a_plugin_for_a_newer_h7_is_refused(self):
+        self.w.plugin("future", min_h7="9.0.0")
+        self.w.build()
+        self.assertIn("needs h7 9.0.0 or later (this is 0.2.0)", self.fails("install", "future"))
+
+    def test_a_removed_default_dependency_is_restored_through_h7_server(self):
+        self.ok("remove", "motion", "status", "agents", "thinking", "working", "saver", "--force")
+        self.assertIn("reset-defaults motion", self.fails("install", "sparkle"))
+        calls = []
+
+        def fake_seed(cmd, **kw):
+            calls.append(cmd)
+            self.w.seed_defaults("motion")
+            lock = self.w.lock()
+            lock["removed"].remove("motion")
+            core.write_lock(self.w.home, lock)
+            return mock.Mock(returncode=0, stdout="restored motion\n", stderr="")
+
+        server = self.w.home / "h7-server.exe"
+        server.write_text("")
+        with mock.patch.object(core.subprocess, "run", fake_seed):
+            lines = self.ok("install", "sparkle", server=str(server))
+        self.assertEqual(calls, [[str(server), "seed", "--reset", "motion"]])
+        self.assertEqual(lines, ["restored motion", "installed sparkle 0.1.0"])
+        self.assertIn("motion", self.w.lock()["plugins"])
+        self.assertIn("sparkle", self.w.lock()["plugins"])
+
+
+    def test_a_removed_default_brings_back_the_removed_default_it_needs(self):
+        self.ok("remove", "motion", "status", "agents", "thinking", "working", "saver", "--force")
+        calls = []
+
+        def fake_seed(cmd, **kw):
+            calls.append(cmd)
+            name = cmd[-1]
+            self.w.seed_defaults(name)
+            lock = self.w.lock()
+            lock["removed"].remove(name)
+            core.write_lock(self.w.home, lock)
+            return mock.Mock(returncode=0, stdout=f"restored {name}\n", stderr="")
+
+        server = self.w.home / "h7-server.exe"
+        server.write_text("")
+        with mock.patch.object(core.subprocess, "run", fake_seed):
+            lines = self.ok("install", "saver", server=str(server))
+        self.assertEqual(
+            calls,
+            [[str(server), "seed", "--reset", "motion"], [str(server), "seed", "--reset", "saver"]],
+        )
+        self.assertEqual(lines, ["restored motion", "restored saver"])
+
+
+class LockTest(Base):
+    def test_one_command_at_a_time_changes_a_home(self):
+        # Two that overlapped each wrote back the lockfile they had read.
+        with core.exclusive(self.w.home):
+            with self.assertRaises(core.Failure) as caught:
+                with core.exclusive(self.w.home, wait=0.3):
+                    pass
+            self.assertIn("another plugin command is still running", str(caught.exception))
+            with mock.patch.object(core, "LOCK_WAIT", 0.3):
+                code, lines = self.w.run("remove", "git")
+            self.assertEqual(code, 1, lines)
+            self.assertIn("another plugin command is still running", "\n".join(lines))
+        # Free again once the first is done.
+        with core.exclusive(self.w.home, wait=0.3):
+            pass
+
+    def test_the_lockfile_is_written_through_a_temporary_file_of_its_own(self):
+        core.write_lock(self.w.home, {"version": 1, "plugins": {}, "removed": []})
+        left = [p.name for p in core.plugins_dir(self.w.home).iterdir()]
+        self.assertEqual(sorted(left), ["lock.json"])
+
+
+class UpdateTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.w.plugin("sparkle", requires=["motion"])
+        self.w.build()
+        self.w.seed_defaults()
+        self.ok("install", "sparkle")
+
+    def bump(self):
+        self.w.plugin("sparkle", code="return { v = 2 }\n", version="0.2.0", requires=["motion"])
+        self.w.build()
+
+    def test_update_brings_registry_plugins_up_to_the_index(self):
+        self.assertEqual(self.ok("update"), ["everything is up to date"])
+        self.bump()
+        self.assertEqual(self.ok("update"), ["updated sparkle 0.1.0 -> 0.2.0"])
+        self.assertEqual(self.w.lock()["plugins"]["sparkle"]["version"], "0.2.0")
+        init = core.plugins_dir(self.w.home) / "sparkle/init.luau"
+        self.assertEqual(init.read_text(), "return { v = 2 }\n")
+        self.assertIn("motion is a default plugin: it updates with H7", self.ok("update", "motion"))
+
+    def test_an_edited_plugin_is_not_overwritten_without_force(self):
+        init = core.plugins_dir(self.w.home) / "sparkle/init.luau"
+        init.write_text("-- mine\n")
+        self.bump()
+        self.assertIn("you changed its files since it was installed; --force", self.fails("update", "sparkle"))
+        self.assertEqual(init.read_text(), "-- mine\n")
+        self.assertIn("--force", self.fails("install", "sparkle"))
+        self.assertEqual(self.ok("update", "--force"), ["updated sparkle 0.1.0 -> 0.2.0"])
+        self.assertEqual(init.read_text(), "return { v = 2 }\n")
+
+    def test_an_edited_plugin_does_not_stop_the_others_updating(self):
+        self.w.plugin("celebrate")
+        self.w.build()
+        self.ok("install", "celebrate")
+        init = core.plugins_dir(self.w.home) / "sparkle/init.luau"
+        init.write_text("-- mine\n")
+        self.bump()
+        self.w.plugin("celebrate", code="return { v = 2 }\n", version="0.2.0")
+        self.w.build()
+        lines = self.ok("update")
+        self.assertIn("updated celebrate 0.1.0 -> 0.2.0", lines)
+        self.assertIn(
+            "sparkle: kept as is: you changed its files since it was installed;"
+            " h7 plugin update sparkle --force replaces them",
+            lines,
+        )
+        self.assertEqual(init.read_text(), "-- mine\n")
+        self.assertEqual(self.w.lock()["plugins"]["sparkle"]["version"], "0.1.0")
+
+    def test_a_folder_h7_did_not_install_is_not_replaced_without_force(self):
+        self.w.plugin("mine")
+        self.w.build()
+        own = core.plugins_dir(self.w.home) / "mine"
+        own.mkdir()
+        (own / "init.luau").write_text("-- my own\n")
+        self.assertIn("a plugin folder of that name exists that h7 did not install", self.fails("install", "mine"))
+        self.assertEqual((own / "init.luau").read_text(), "-- my own\n")
+
+
+class RemoveTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.w.plugin("sparkle", requires=["motion"])
+        self.w.build()
+        self.w.seed_defaults()
+        self.ok("install", "sparkle")
+
+    def test_a_needed_plugin_is_not_removed_without_force(self):
+        text = self.fails("remove", "motion")
+        self.assertIn("agents, saver, sparkle, status, thinking, working need motion", text)
+        self.assertTrue((core.plugins_dir(self.w.home) / "motion").is_dir())
+
+    def test_removing_a_default_records_it_so_seeding_keeps_it_removed(self):
+        lines = self.ok("remove", "saver")
+        self.assertIn("removed saver (a default: it stays removed", lines[0])
+        lock = self.w.lock()
+        self.assertEqual(lock["removed"], ["saver"])
+        self.assertNotIn("saver", lock["plugins"])
+        self.assertFalse((core.plugins_dir(self.w.home) / "saver").exists())
+        self.assertIn("saver  removed default", "\n".join(self.ok("list")))
+
+    def test_an_edited_plugin_is_removed_only_with_force(self):
+        (core.plugins_dir(self.w.home) / "sparkle/init.luau").write_text("-- mine\n")
+        self.assertIn("--force removes it anyway", self.fails("remove", "sparkle"))
+        self.assertEqual(self.ok("remove", "sparkle", "--force"), ["removed sparkle"])
+        self.assertIn("is not installed", self.fails("remove", "sparkle"))
+
+
+class ListingTest(Base):
+    def test_search_info_and_list(self):
+        self.w.plugin("sparkle", requires=["motion"], description="Text that glints")
+        self.w.plugin("celebrate", requires=["sparkle"])
+        self.w.build()
+        self.w.seed_defaults()
+        self.ok("install", "sparkle")
+        self.assertEqual(
+            self.ok("search", "glint"), ["sparkle 0.1.0  Text that glints  [installed]"]
+        )
+        self.assertEqual(len(self.ok("search")), 2 + len(DEFAULTS))
+        self.assertIn("motion 0.2.0  motion plugin  [default]  [installed]", self.ok("search", "motion"))
+        self.assertIn("  default:     yes: H7 ships it", self.ok("info", "motion"))
+        self.assertIn("no plugin matches 'zzz'", self.ok("search", "zzz"))
+        info = "\n".join(self.ok("info", "sparkle"))
+        self.assertIn("requires:    motion", info)
+        self.assertIn("installed:   0.1.0 from registry", info)
+        (core.plugins_dir(self.w.home) / "sparkle/init.luau").write_text("-- mine\n")
+        listed = self.ok("list")
+        self.assertIn("sparkle 0.1.0  registry  edited", listed)
+        self.assertIn("motion 0.2.0  default  [default]", listed)
+
+    def test_usage_and_unknown_commands(self):
+        code, lines = cli.run([], {"H7_HOME": str(self.w.home)})
+        self.assertEqual(code, 0)
+        self.assertIn("h7 plugin <command>", lines[0])
+        code, lines = cli.run(["frobnicate"], {"H7_HOME": str(self.w.home)})
+        self.assertEqual(code, 2)
+
+    def test_the_registry_comes_from_config_or_github(self):
+        home = self.w.home
+        r = core.Registry.locate(home, None, None, {})
+        self.assertEqual(r.base, "https://raw.githubusercontent.com/hkfe/h7/master/plugin-registry")
+        r = core.Registry.locate(home, None, "preview-iteration02", {})
+        self.assertTrue(r.base.endswith("/preview-iteration02/plugin-registry"))
+        (home / "config.toml").write_text('[plugins]\nregistry_ref = "v0.3.0"\n')
+        self.assertTrue(core.Registry.locate(home, None, None, {}).base.endswith("/v0.3.0/plugin-registry"))
+        r = core.Registry.locate(home, None, None, {"H7_REGISTRY": "/some/where"})
+        self.assertEqual(r.base, "/some/where")
+        self.assertFalse(r.remote)
+
+    def test_config_without_tomllib_reads_literal_strings_dotted_keys_and_comments(self):
+        # Python 3.9 and 3.10 have no tomllib; the README's own config
+        # writes paths as literal strings.
+        home = self.w.home
+        github = "https://raw.githubusercontent.com/hkfe/h7/{}/plugin-registry"
+        cases = [
+            ("[plugins]\nregistry_ref = 'v1'\n", github.format("v1")),
+            ("[plugins]  # where plugins come from\nregistry_ref = \"v2\"  # a tag\n", github.format("v2")),
+            ("claude = 'C:\\x'\nplugins.registry_ref = \"v3\"\n[discord]\nregistry_ref = \"no\"\n", github.format("v3")),
+            ("[plugins]\nregistry = 'C:\\Users\\me\\reg'\n", "C:\\Users\\me\\reg"),
+            ("[plugins]\nregistry = \"C:\\\\reg\"\n", "C:\\reg"),
+            ("[plugins.allowed]\nregistry_ref = \"no\"\n", github.format("master")),
+        ]
+        for text, base in cases:
+            (home / "config.toml").write_text(text)
+            with mock.patch.dict(sys.modules, {"tomllib": None}):
+                self.assertEqual(core.Registry.locate(home, None, None, {}).base, base, text)
+            if sys.version_info >= (3, 11):
+                self.assertEqual(core.Registry.locate(home, None, None, {}).base, base, text)
+
+    @unittest.skipIf(sys.version_info < (3, 11), "tomllib")
+    def test_a_config_that_is_not_toml_is_warned_about(self):
+        home = self.w.home
+        (home / "config.toml").write_text("[plugins\nregistry_ref = 'v1'\n")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            r = core.Registry.locate(home, None, None, {})
+        self.assertTrue(r.base.endswith("/master/plugin-registry"))
+        self.assertIn("is not valid TOML", err.getvalue())
+
+    def test_a_github_registry_is_read_at_one_commit(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        files = {"one/init.luau": b"return 1\n"}
+        index = {"format": core.INDEX_FORMAT, "plugins": {"one": {
+            "version": "1.0.0", "files": ["init.luau"], "hash": core.hash_files({"init.luau": files["one/init.luau"]}),
+        }}}
+        asked = []
+
+        def urlopen(request, timeout):
+            url = request.full_url
+            asked.append(url)
+            if url.startswith("https://api.github.com/"):
+                self.assertEqual(request.get_header("Accept"), "application/vnd.github.sha")
+                body = (sha + "\n").encode()
+            elif url.endswith("/index.json"):
+                body = json.dumps(index).encode()
+            else:
+                body = files[url.split("/plugin-registry/", 1)[1]]
+            return mock.MagicMock(**{"__enter__.return_value.read.return_value": body})
+
+        r = core.Registry.locate(self.w.home, None, "feature/x", {})
+        with mock.patch.object(core.urllib.request, "urlopen", urlopen):
+            self.assertEqual(r.download("one"), {"init.luau": b"return 1\n"})
+        self.assertEqual(asked[0], "https://api.github.com/repos/hkfe/h7/commits/feature/x")
+        raw = f"https://raw.githubusercontent.com/hkfe/h7/{sha}/plugin-registry/"
+        self.assertEqual(asked[1:], [raw + "index.json", raw + "one/init.luau"])
+
+        # No answer from the API: the branch, as before.
+        asked.clear()
+        r = core.Registry.locate(self.w.home, None, "master", {})
+
+        def offline_api(request, timeout):
+            if request.full_url.startswith("https://api.github.com/"):
+                asked.append(request.full_url)
+                raise core.urllib.error.URLError("rate limited")
+            return urlopen(request, timeout)
+
+        with mock.patch.object(core.urllib.request, "urlopen", offline_api):
+            r.index()
+        self.assertEqual(asked[-1], "https://raw.githubusercontent.com/hkfe/h7/master/plugin-registry/index.json")
+        self.assertEqual(len([u for u in asked if "api.github.com" in u]), 1)
+
+    def test_the_default_ref_is_the_branch_h7_was_built_from(self):
+        home = self.w.home
+        github = "https://raw.githubusercontent.com/hkfe/h7/{}/plugin-registry"
+        built = {"H7_DEFAULT_REF": "preview-iteration02"}
+        r = core.Registry.locate(home, None, None, built)
+        self.assertEqual(r.base, github.format("preview-iteration02"))
+        # --ref, H7_REGISTRY_REF and the config still come first.
+        self.assertTrue(core.Registry.locate(home, None, "v1", built).base.endswith("/v1/plugin-registry"))
+        both = dict(built, H7_REGISTRY_REF="v2")
+        self.assertTrue(core.Registry.locate(home, None, None, both).base.endswith("/v2/plugin-registry"))
+        (home / "config.toml").write_text('[plugins]\nregistry_ref = "v3"\n')
+        self.assertTrue(core.Registry.locate(home, None, None, built).base.endswith("/v3/plugin-registry"))
+        (home / "config.toml").unlink()
+        # A branch with a slash is kept as one path segment.
+        r = core.Registry.locate(home, None, None, {"H7_DEFAULT_REF": "feature/x"})
+        self.assertEqual(r.base, github.format("feature%2Fx"))
+        # Nothing usable: master.
+        self.assertEqual(core.built_ref({"H7_DEFAULT_REF": "bad ref; rm"}), "master")
+        self.assertEqual(core.built_ref({}), "master")
+
+    def test_a_built_branch_github_does_not_have_falls_back_to_master(self):
+        import urllib.error
+
+        asked = []
+
+        def urlopen(request, timeout=None):
+            asked.append(request.full_url)
+            if "/master/" not in request.full_url:
+                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
+            return io.BytesIO(json.dumps({"format": core.INDEX_FORMAT, "plugins": {}}).encode())
+
+        built = {"H7_DEFAULT_REF": "feature/gone"}
+        with mock.patch.object(core.urllib.request, "urlopen", urlopen):
+            r = core.Registry.locate(self.w.home, None, None, built)
+            self.assertEqual(r.index()["plugins"], {})
+            self.assertEqual(r.base, "https://raw.githubusercontent.com/hkfe/h7/master/plugin-registry")
+            self.assertEqual(r.notes, ["no plugin registry on GitHub at feature/gone; using master's"])
+            self.assertTrue(any("/feature%2Fgone/plugin-registry/index.json" in u for u in asked), asked)
+            # A ref the user chose is never swapped for another.
+            asked.clear()
+            r = core.Registry.locate(self.w.home, None, "feature/gone", {})
+            with self.assertRaises(core.Failure):
+                r.index()
+            self.assertEqual(len([u for u in asked if u.endswith("index.json")]), 1)
+
+    def test_without_h7_default_ref_the_server_is_asked(self):
+        server = self.w.home / "h7-server.exe"
+        server.write_text("")
+        done = mock.Mock(returncode=0, stdout="staging\n")
+        with mock.patch.object(core.subprocess, "run", return_value=done) as run:
+            self.assertEqual(core.built_ref({"H7_SERVER": str(server)}), "staging")
+        self.assertEqual(run.call_args.args[0], [str(server), "--registry-ref"])
+        failed = mock.Mock(returncode=1, stdout="")
+        with mock.patch.object(core.subprocess, "run", return_value=failed):
+            self.assertEqual(core.built_ref({"H7_SERVER": str(server)}), "master")
+        with mock.patch.object(core.subprocess, "run", side_effect=OSError("nope")):
+            self.assertEqual(core.built_ref({"H7_SERVER": str(server)}), "master")
+
+
+class RegistryScriptTest(Base):
+    def check(self):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = registry_script.main(["check"], self.w.root)
+        return code, err.getvalue()
+
+    def test_check_passes_on_a_built_registry_and_fails_when_stale(self):
+        self.w.plugin("sparkle", requires=["motion"])
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
+        (self.w.root / "plugin-registry/sparkle/init.luau").write_text("-- changed\n")
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("index.json is out of date", err)
+
+    def test_check_finds_bad_names_dependencies_and_cycles(self):
+        self.w.plugin("a", requires=["b"])
+        self.w.plugin("b", requires=["a"])
+        self.w.plugin("c", requires=["ghost"])
+        self.w.plugin("needy", requires=["sparkle"], default=True)
+        self.w.plugin("sparkle")
+        (self.w.root / "plugin-registry/Bad").mkdir()
+        (self.w.root / "plugin-registry/Bad/plugin.toml").write_text(manifest("Bad"))
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("plugin-registry: a dependency cycle: a -> b -> a", err)
+        self.assertIn("plugin-registry/c: requires ghost, which is not in the registry", err)
+        self.assertIn("plugin-registry/needy: a default, requires sparkle, which is not a default", err)
+        self.assertIn("plugin-registry/Bad: no init.luau", err)
+        self.assertIn("plugin-registry/Bad: a name is lowercase", err)
+
+    def test_check_finds_bad_manifests(self):
+        self.w.plugin("x")
+        p = self.w.root / "plugin-registry/x/plugin.toml"
+        p.write_text('name = "y"\nversion = "1"\nextra = 1\n')
+        code, err = self.check()
+        self.assertIn("missing description", err)
+        self.assertIn("unknown key extra", err)
+        self.assertIn("name 'y' is not the folder's name", err)
+        self.assertIn("version is not MAJOR.MINOR.PATCH", err)
+
+    def test_check_wants_permissions_known_and_matching_init_luau(self):
+        self.w.plugin("namer")
+        self.w.plugin("odd")
+        (self.w.root / "plugin-registry/namer/plugin.toml").write_text(
+            manifest("namer") + 'permissions = ["model"]\n'
+        )
+        (self.w.root / "plugin-registry/odd/plugin.toml").write_text(manifest("odd") + 'permissions = ["root"]\n')
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "plugin-registry/namer: plugin.toml's permissions ['model'] do not match init.luau's --! permissions line []",
+            err,
+        )
+        self.assertIn("plugin-registry/odd/plugin.toml: unknown permission root", err)
+        (self.w.root / "plugin-registry/namer/init.luau").write_text("--! permissions: model\nreturn nil\n")
+        (self.w.root / "plugin-registry/odd/init.luau").write_text("--! permissions: presence\nreturn nil\n")
+        (self.w.root / "plugin-registry/odd/plugin.toml").write_text(
+            manifest("odd") + 'permissions = ["presence"]\n'
+        )
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_check_wants_run_programs_declared_both_ways(self):
+        self.w.plugin("runner", code="--! permissions: run\n--! run: gh, git\nreturn nil\n")
+        toml = self.w.root / "plugin-registry/runner/plugin.toml"
+        toml.write_text(manifest("runner") + 'permissions = ["run"]\nrun = ["gh"]\n')
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "plugin-registry/runner: plugin.toml's run ['gh'] does not match init.luau's --! run line ['gh', 'git']",
+            err,
+        )
+        toml.write_text(manifest("runner") + 'permissions = ["run"]\n')
+        self.assertIn("the run permission needs run = [the programs]", self.check()[1])
+        toml.write_text(manifest("runner") + 'run = ["gh", "../x"]\n')
+        err = self.check()[1]
+        self.assertIn("run needs the run permission", err)
+        self.assertIn("run: '../x' is not a bare program name", err)
+        toml.write_text(manifest("runner") + 'permissions = ["run"]\nrun = ["gh", "git"]\n')
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_the_index_marks_the_defaults(self):
+        self.w.plugin("sparkle", requires=["motion"])
+        self.w.build()
+        index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
+        marked = sorted(n for n, e in index["plugins"].items() if e.get("default"))
+        self.assertEqual(marked, sorted(DEFAULTS))
+        self.assertNotIn("default", index["plugins"]["sparkle"])
+
+    def test_check_wants_the_defaults_embedded_from_their_manifests(self):
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
+        src = self.w.root / "crates/h7-server/src"
+        (src / "extra.rs").write_text('const X: &str = include_str!("../../../plugin-registry/x/init.luau");\n')
+        (src / "plugins.rs").write_text('const BUILTIN: &str = include_str!("builtin.luau");\n')
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("extra.rs: embeds ../../../plugin-registry/x/init.luau by hand", err)
+        self.assertNotIn("plugins.rs", err)
+        (src / "extra.rs").unlink()
+        (src / "seed.rs").write_text("pub const DEFAULTS: &[Default] = &[];\n")
+        self.assertIn("seed.rs: does not seed the defaults build.rs embeds", self.check()[1])
+
+    def test_check_wants_the_defaults_at_h7s_version_and_bump_sets_it(self):
+        self.w.plugin("sparkle", version="0.1.0", requires=["motion"])
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
+        (self.w.root / "Cargo.toml").write_text('[workspace]\n[workspace.package]\nversion = "0.3.1"\n')
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn(
+            "plugin-registry/motion/plugin.toml: a default, version 0.2.0 is not H7's 0.3.1 (Cargo.toml):"
+            " run python scripts/registry.py bump",
+            err,
+        )
+        self.assertNotIn("sparkle", err)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(registry_script.main(["bump"], self.w.root), 0)
+        self.assertIn("bumped motion 0.2.0 -> 0.3.1", out.getvalue())
+        self.assertEqual(self.check(), (0, ""))
+        index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
+        for name, entry in index["plugins"].items():
+            wanted = ("0.1.0", "0.2.0") if name == "sparkle" else ("0.3.1", "0.3.1")
+            self.assertEqual((entry["version"], entry["min_h7"]), wanted, name)
+        # Bumping again changes nothing.
+        with redirect_stdout(io.StringIO()) as again:
+            registry_script.main(["bump"], self.w.root)
+        self.assertNotIn("bumped", again.getvalue())
+
+    def test_the_repos_registry_is_up_to_date(self):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = registry_script.main(["check"], REPO)
+        self.assertEqual(code, 0, err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

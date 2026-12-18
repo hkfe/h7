@@ -1,592 +1,187 @@
-//! Events emitted by agent backends and the session state machine.
+//! What happens in a session, as clients see it.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::{Agent, SessionInfo, Todo};
+
+/// One event of a session; sent in `event` messages and in transcripts.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum AgentEvent {
-    SessionStarted {
-        backend: String,
-        model: Option<String>,
-        backend_session_id: Option<String>,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Event {
+    /// The CLI started (or switched to) a session.
+    Started {
+        session_id: String,
+        model: String,
+        cwd: String,
+        tools: Vec<String>,
+        mcp_servers: Vec<String>,
+        slash_commands: Vec<String>,
     },
-    UserMessage {
+    /// A message the user sent.
+    User {
         text: String,
-        /// The turn this message starts; absent from servers without turns.
+    },
+    TextDelta {
+        text: String,
+    },
+    ThinkingDelta {
+        text: String,
+    },
+    /// A finished block of assistant text.
+    Text {
+        text: String,
+    },
+    /// A finished thinking block. `id` (`t1`, `t2`, ...) names it for
+    /// `label` pieces; `text` is empty when the thinking was redacted;
+    /// `duration_ms` is how long it took, when the server saw it start.
+    Thinking {
+        id: String,
+        text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        turn: Option<u64>,
+        duration_ms: Option<u64>,
     },
-    AssistantText {
+    /// Output tokens of the running turn so far.
+    Usage {
+        output_tokens: u64,
+    },
+    /// Output of a running tool, when the CLI reports it.
+    ToolOutput {
+        id: String,
         text: String,
-        partial: bool,
     },
     ToolCall {
         id: String,
-        /// The agent's own name for the tool.
         name: String,
-        /// What the tool does, in H7's terms; `Other` in events written
-        /// before kinds existed.
-        #[serde(default)]
-        kind: ToolKind,
+        #[cfg_attr(test, ts(type = "unknown"))]
         input: Value,
     },
     ToolResult {
         id: String,
-        output: Value,
+        output: String,
         is_error: bool,
     },
-    ApprovalRequested {
-        id: String,
-        /// The agent's own name for the tool.
+    ApprovalNeeded {
+        request_id: String,
         tool: String,
-        /// What the tool does, in H7's terms; `Other` in events written
-        /// before kinds existed.
-        #[serde(default)]
-        kind: ToolKind,
+        #[cfg_attr(test, ts(type = "unknown"))]
         input: Value,
-    },
-    ApprovalResolved {
-        id: String,
-        approved: bool,
-    },
-    Usage {
-        input_tokens: u64,
-        output_tokens: u64,
-        cost_usd: Option<f64>,
-    },
-    TurnCompleted {
-        is_error: bool,
-        result: Option<String>,
-        /// The turn this ends; absent for a turn the server did not start
-        /// (and from servers without turns).
+        /// What "Yes, and don't ask again this session" would allow, e.g.
+        /// `cargo test`, `psql` or `Edit`; absent when it is not offered.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        turn: Option<u64>,
+        always: Option<String>,
+        /// The subagent that asks, if not the main agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+        /// The tool call it is about (its `tool_call` id), when the CLI says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_use_id: Option<String>,
+        /// The input was too large to send whole and was cut: it can be
+        /// allowed (Claude gets the whole input) or denied, not edited.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>"))]
+        cut: bool,
     },
-    BackendError {
-        message: String,
+    /// Claude's AskUserQuestion; answered with `session.answer`.
+    Question {
+        request_id: String,
+        questions: Vec<Question>,
+        /// The subagent that asks, if not the main agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_use_id: Option<String>,
+        /// The questions were too large to send whole and were cut: they
+        /// can be answered with an option or skipped, not typed into. The
+        /// server answers Claude with its own question texts.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>"))]
+        cut: bool,
     },
-    SessionExited {
-        code: Option<i32>,
+    /// Claude withdrew an approval or a question (e.g. after an interrupt).
+    ApprovalCancelled {
+        request_id: String,
     },
-    Raw {
-        backend: String,
-        data: Value,
+    /// An approval or a question was answered, from this window or
+    /// another: every window drops it.
+    ApprovalResolved {
+        request_id: String,
     },
-    /// A message from H7 or a plugin rather than from the agent.
+    /// The session's record changed (its title, name, pin, model, mode,
+    /// ...): the whole new one. Not part of the transcript; the attach
+    /// reply has the current one.
+    SessionUpdated {
+        session: SessionInfo,
+    },
+    TurnEnded {
+        /// The CLI's `usage` object of the turn, as it reported it.
+        #[cfg_attr(test, ts(type = "unknown"))]
+        usage: Value,
+        cost_usd: f64,
+        duration_ms: u64,
+        context_used: u64,
+        context_window: u64,
+    },
+    /// Model, permission mode or busy changed.
+    Status {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        mode: String,
+        /// How hard Claude thinks (`--effort`), if H7 set it. A change
+        /// applies from the next message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        busy: bool,
+    },
+    /// The `claude` process exited; the next message restarts it.
+    Ended {
+        reason: String,
+    },
     Notice {
-        level: NoticeLevel,
         text: String,
+        level: Level,
     },
-    /// What a client reads for an event type it does not know, sent by a
-    /// newer server; its fields are dropped. Clients show nothing for it and
-    /// keep going. Only ever produced by deserialisation: a server must never
-    /// emit it.
-    #[serde(other)]
-    Unknown,
+    /// A subagent's new state.
+    Agent {
+        agent: Agent,
+    },
+    /// One event of a subagent's own stream. `index` counts from 0 per
+    /// agent; `session.agent` returns them all.
+    AgentEvent {
+        agent_id: String,
+        index: u64,
+        event: Box<Event>,
+    },
+    /// The main agent's todo list (its latest `TodoWrite`).
+    Todos {
+        todos: Vec<Todo>,
+    },
 }
 
-/// Every event type a plugin can name, in variant order; `notice` never passes through plugins.
-pub const EVENT_TYPES: [&str; 13] = [
-    "session_started",
-    "user_message",
-    "assistant_text",
-    "tool_call",
-    "tool_result",
-    "approval_requested",
-    "approval_resolved",
-    "usage",
-    "turn_completed",
-    "backend_error",
-    "session_exited",
-    "raw",
-    "notice",
-];
-
-impl AgentEvent {
-    /// The value of the event's `type` field on the wire; "unknown" for `Unknown`.
-    pub fn type_name(&self) -> &'static str {
-        match self {
-            AgentEvent::SessionStarted { .. } => "session_started",
-            AgentEvent::UserMessage { .. } => "user_message",
-            AgentEvent::AssistantText { .. } => "assistant_text",
-            AgentEvent::ToolCall { .. } => "tool_call",
-            AgentEvent::ToolResult { .. } => "tool_result",
-            AgentEvent::ApprovalRequested { .. } => "approval_requested",
-            AgentEvent::ApprovalResolved { .. } => "approval_resolved",
-            AgentEvent::Usage { .. } => "usage",
-            AgentEvent::TurnCompleted { .. } => "turn_completed",
-            AgentEvent::BackendError { .. } => "backend_error",
-            AgentEvent::SessionExited { .. } => "session_exited",
-            AgentEvent::Raw { .. } => "raw",
-            AgentEvent::Notice { .. } => "notice",
-            AgentEvent::Unknown => "unknown",
-        }
-    }
+/// One question of an AskUserQuestion call.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    pub question: String,
+    pub header: String,
+    pub multi_select: bool,
+    pub options: Vec<QuestionOption>,
 }
 
-/// What a tool does, whatever the agent calls it. Each backend maps its own
-/// tool names to a kind, so that a rule such as "always allow reads" means
-/// the same for every agent. A kind this build does not know (sent by a newer
-/// server) reads as `Other`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolKind {
-    Read,
-    Edit,
-    Shell,
-    Search,
-    Web,
-    /// A tool a plugin added (spec §6.2, Milestone 4).
-    Plugin,
-    // `#[serde(other)]` must be on the last variant.
-    #[default]
-    #[serde(other)]
-    Other,
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
 }
 
-impl ToolKind {
-    /// The kind's name, as on the wire.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Edit => "edit",
-            Self::Shell => "shell",
-            Self::Search => "search",
-            Self::Web => "web",
-            Self::Plugin => "plugin",
-            Self::Other => "other",
-        }
-    }
-}
-
-/// How much a `Notice` matters. A level this build does not know (sent by a
-/// newer server) reads as `Info`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum NoticeLevel {
-    Error,
-    Warn,
-    // `#[serde(other)]` must be on the last variant.
-    #[serde(other)]
+pub enum Level {
     Info,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionState {
-    Starting,
-    Running,
-    Idle,
-    Exited,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn type_name_matches_the_wire_type() {
-        let samples = vec![
-            AgentEvent::SessionStarted {
-                backend: "b".into(),
-                model: None,
-                backend_session_id: None,
-            },
-            AgentEvent::UserMessage {
-                text: "t".into(),
-                turn: None,
-            },
-            AgentEvent::AssistantText {
-                text: "t".into(),
-                partial: false,
-            },
-            AgentEvent::ToolCall {
-                id: "1".into(),
-                name: "n".into(),
-                kind: ToolKind::Read,
-                input: json!({}),
-            },
-            AgentEvent::ToolResult {
-                id: "1".into(),
-                output: json!("o"),
-                is_error: false,
-            },
-            AgentEvent::ApprovalRequested {
-                id: "1".into(),
-                tool: "n".into(),
-                kind: ToolKind::Read,
-                input: json!({}),
-            },
-            AgentEvent::ApprovalResolved {
-                id: "1".into(),
-                approved: true,
-            },
-            AgentEvent::Usage {
-                input_tokens: 1,
-                output_tokens: 1,
-                cost_usd: None,
-            },
-            AgentEvent::TurnCompleted {
-                is_error: false,
-                result: None,
-                turn: None,
-            },
-            AgentEvent::BackendError {
-                message: "m".into(),
-            },
-            AgentEvent::SessionExited { code: None },
-            AgentEvent::Raw {
-                backend: "b".into(),
-                data: json!(1),
-            },
-            AgentEvent::Notice {
-                level: NoticeLevel::Info,
-                text: "n".into(),
-            },
-        ];
-        let names: Vec<&str> = samples.iter().map(AgentEvent::type_name).collect();
-        assert_eq!(names, EVENT_TYPES);
-        for event in &samples {
-            assert_eq!(
-                serde_json::to_value(event).unwrap()["type"],
-                event.type_name()
-            );
-        }
-        assert_eq!(AgentEvent::Unknown.type_name(), "unknown");
-    }
-
-    #[test]
-    fn every_variant_round_trips() {
-        let events = vec![
-            AgentEvent::SessionStarted {
-                backend: "claude".into(),
-                model: Some("m".into()),
-                backend_session_id: None,
-            },
-            AgentEvent::UserMessage {
-                text: "q".into(),
-                turn: None,
-            },
-            AgentEvent::AssistantText {
-                text: "a".into(),
-                partial: true,
-            },
-            AgentEvent::ToolCall {
-                id: "1".into(),
-                name: "Bash".into(),
-                kind: ToolKind::Shell,
-                input: json!({"c": "ls"}),
-            },
-            AgentEvent::ToolResult {
-                id: "1".into(),
-                output: json!("out"),
-                is_error: false,
-            },
-            AgentEvent::ApprovalRequested {
-                id: "2".into(),
-                tool: "Bash".into(),
-                kind: ToolKind::Shell,
-                input: json!({}),
-            },
-            AgentEvent::ApprovalResolved {
-                id: "2".into(),
-                approved: true,
-            },
-            AgentEvent::Usage {
-                input_tokens: 1,
-                output_tokens: 2,
-                cost_usd: Some(0.5),
-            },
-            AgentEvent::TurnCompleted {
-                is_error: false,
-                result: Some("done".into()),
-                turn: Some(2),
-            },
-            AgentEvent::BackendError {
-                message: "boom".into(),
-            },
-            AgentEvent::SessionExited { code: Some(0) },
-            AgentEvent::Raw {
-                backend: "claude".into(),
-                data: json!({"x": [1]}),
-            },
-            AgentEvent::Notice {
-                level: NoticeLevel::Warn,
-                text: "plugin slow".into(),
-            },
-        ];
-        for event in events {
-            let text = serde_json::to_string(&event).unwrap();
-            let back: AgentEvent = serde_json::from_str(&text).unwrap();
-            assert_eq!(back, event);
-        }
-    }
-
-    #[test]
-    fn an_unknown_event_type_is_read_as_unknown() {
-        let newer = json!({"type": "plan_updated", "steps": ["a", "b"], "n": 2});
-        let event: AgentEvent = serde_json::from_value(newer).unwrap();
-        assert_eq!(event, AgentEvent::Unknown);
-        let bare: AgentEvent = serde_json::from_str(r#"{"type":"thinking"}"#).unwrap();
-        assert_eq!(bare, AgentEvent::Unknown);
-    }
-
-    /// The fallback changes nothing for the known types: their wire shape is
-    /// pinned here, field for field.
-    #[test]
-    fn known_variants_keep_their_wire_shape() {
-        let cases = [
-            (
-                AgentEvent::SessionStarted {
-                    backend: "claude".into(),
-                    model: None,
-                    backend_session_id: Some("b".into()),
-                },
-                json!({"type": "session_started", "backend": "claude", "model": null, "backend_session_id": "b"}),
-            ),
-            (
-                AgentEvent::UserMessage {
-                    text: "q".into(),
-                    turn: None,
-                },
-                json!({"type": "user_message", "text": "q"}),
-            ),
-            (
-                AgentEvent::TurnCompleted {
-                    is_error: false,
-                    result: None,
-                    turn: None,
-                },
-                json!({"type": "turn_completed", "is_error": false, "result": null}),
-            ),
-            (
-                AgentEvent::SessionExited { code: Some(0) },
-                json!({"type": "session_exited", "code": 0}),
-            ),
-            (
-                AgentEvent::Raw {
-                    backend: "claude".into(),
-                    data: json!({"x": 1}),
-                },
-                json!({"type": "raw", "backend": "claude", "data": {"x": 1}}),
-            ),
-        ];
-        for (event, wire) in cases {
-            assert_eq!(serde_json::to_value(&event).unwrap(), wire);
-            assert_eq!(serde_json::from_value::<AgentEvent>(wire).unwrap(), event);
-        }
-        // A known type with a malformed body is still an error, not `Unknown`.
-        assert!(serde_json::from_value::<AgentEvent>(json!({"type": "user_message"})).is_err());
-    }
-
-    /// Without a turn, the two events are byte-for-byte what Milestone 1 sent.
-    #[test]
-    fn turnless_events_keep_their_milestone_1_bytes() {
-        let user = AgentEvent::UserMessage {
-            text: "q".into(),
-            turn: None,
-        };
-        assert_eq!(
-            serde_json::to_string(&user).unwrap(),
-            r#"{"type":"user_message","text":"q"}"#
-        );
-        let done = AgentEvent::TurnCompleted {
-            is_error: false,
-            result: Some("r".into()),
-            turn: None,
-        };
-        assert_eq!(
-            serde_json::to_string(&done).unwrap(),
-            r#"{"type":"turn_completed","is_error":false,"result":"r"}"#
-        );
-    }
-
-    #[test]
-    fn events_with_a_turn_carry_it() {
-        let user = AgentEvent::UserMessage {
-            text: "q".into(),
-            turn: Some(3),
-        };
-        assert_eq!(
-            serde_json::to_string(&user).unwrap(),
-            r#"{"type":"user_message","text":"q","turn":3}"#
-        );
-        let done = AgentEvent::TurnCompleted {
-            is_error: true,
-            result: None,
-            turn: Some(3),
-        };
-        assert_eq!(
-            serde_json::to_string(&done).unwrap(),
-            r#"{"type":"turn_completed","is_error":true,"result":null,"turn":3}"#
-        );
-        for event in [user, done] {
-            let text = serde_json::to_string(&event).unwrap();
-            assert_eq!(serde_json::from_str::<AgentEvent>(&text).unwrap(), event);
-        }
-    }
-
-    #[test]
-    fn milestone_1_events_without_a_turn_still_parse() {
-        let user: AgentEvent =
-            serde_json::from_str(r#"{"type":"user_message","text":"q"}"#).unwrap();
-        assert_eq!(
-            user,
-            AgentEvent::UserMessage {
-                text: "q".into(),
-                turn: None
-            }
-        );
-        let done: AgentEvent =
-            serde_json::from_str(r#"{"type":"turn_completed","is_error":false,"result":null}"#)
-                .unwrap();
-        assert_eq!(
-            done,
-            AgentEvent::TurnCompleted {
-                is_error: false,
-                result: None,
-                turn: None
-            }
-        );
-    }
-
-    #[test]
-    fn assistant_text_exact_json() {
-        let event = AgentEvent::AssistantText {
-            text: "hi".into(),
-            partial: false,
-        };
-        assert_eq!(
-            serde_json::to_string(&event).unwrap(),
-            r#"{"type":"assistant_text","text":"hi","partial":false}"#
-        );
-    }
-
-    #[test]
-    fn session_state_is_snake_case() {
-        assert_eq!(
-            serde_json::to_string(&SessionState::Idle).unwrap(),
-            r#""idle""#
-        );
-    }
-
-    #[test]
-    fn tool_events_carry_their_kind_on_the_wire() {
-        let call = AgentEvent::ToolCall {
-            id: "1".into(),
-            name: "Bash".into(),
-            kind: ToolKind::Shell,
-            input: json!({"command": "ls"}),
-        };
-        assert_eq!(
-            serde_json::to_value(&call).unwrap(),
-            json!({"type": "tool_call", "id": "1", "name": "Bash", "kind": "shell", "input": {"command": "ls"}})
-        );
-        let asked = AgentEvent::ApprovalRequested {
-            id: "a1".into(),
-            tool: "Write".into(),
-            kind: ToolKind::Edit,
-            input: json!({}),
-        };
-        assert_eq!(
-            serde_json::to_value(&asked).unwrap(),
-            json!({"type": "approval_requested", "id": "a1", "tool": "Write", "kind": "edit", "input": {}})
-        );
-    }
-
-    #[test]
-    fn every_kind_is_named_as_on_the_wire() {
-        use ToolKind::*;
-        for kind in [Read, Edit, Shell, Search, Web, Plugin, Other] {
-            assert_eq!(serde_json::to_value(kind).unwrap(), json!(kind.as_str()));
-        }
-        assert_eq!(ToolKind::default(), ToolKind::Other);
-    }
-
-    /// A kind added by a newer server must not make the whole event unreadable.
-    #[test]
-    fn a_kind_from_a_newer_server_reads_as_other() {
-        let newer = json!({"type": "tool_call", "id": "1", "name": "Task", "kind": "delegate", "input": null});
-        let event: AgentEvent = serde_json::from_value(newer).unwrap();
-        assert!(
-            matches!(
-                event,
-                AgentEvent::ToolCall {
-                    kind: ToolKind::Other,
-                    ..
-                }
-            ),
-            "{event:?}"
-        );
-    }
-
-    /// Session log lines (and events from a milestone 2 server) written
-    /// before kinds existed still read, with every kind `Other`.
-    #[test]
-    fn pre_m3_log_lines_still_read() {
-        #[derive(Deserialize)]
-        struct LogLine {
-            seq: u64,
-            event: AgentEvent,
-        }
-        let lines = [
-            r#"{"seq":4,"event":{"type":"tool_call","id":"toolu_1","name":"Read","input":{"file_path":"note.txt"}}}"#,
-            r#"{"seq":5,"event":{"type":"approval_requested","id":"a1","tool":"shell","input":{"command":"echo hi"}}}"#,
-        ];
-        let read: Vec<LogLine> = lines
-            .iter()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(read[0].seq, 4);
-        assert_eq!(
-            read[0].event,
-            AgentEvent::ToolCall {
-                id: "toolu_1".into(),
-                name: "Read".into(),
-                kind: ToolKind::Other,
-                input: json!({"file_path": "note.txt"}),
-            }
-        );
-        assert_eq!(read[1].seq, 5);
-        assert_eq!(
-            read[1].event,
-            AgentEvent::ApprovalRequested {
-                id: "a1".into(),
-                tool: "shell".into(),
-                kind: ToolKind::Other,
-                input: json!({"command": "echo hi"}),
-            }
-        );
-    }
-
-    #[test]
-    fn a_notice_has_a_level_and_a_text() {
-        let notice = AgentEvent::Notice {
-            level: NoticeLevel::Warn,
-            text: "plugin slow".into(),
-        };
-        assert_eq!(
-            serde_json::to_string(&notice).unwrap(),
-            r#"{"type":"notice","level":"warn","text":"plugin slow"}"#
-        );
-        for (level, name) in [
-            (NoticeLevel::Info, "info"),
-            (NoticeLevel::Warn, "warn"),
-            (NoticeLevel::Error, "error"),
-        ] {
-            assert_eq!(serde_json::to_value(level).unwrap(), json!(name));
-        }
-        // A level added by a newer server reads as info.
-        let newer: AgentEvent =
-            serde_json::from_str(r#"{"type":"notice","level":"debug","text":"t"}"#).unwrap();
-        assert_eq!(
-            newer,
-            AgentEvent::Notice {
-                level: NoticeLevel::Info,
-                text: "t".into(),
-            }
-        );
-    }
+    Warn,
+    Error,
 }

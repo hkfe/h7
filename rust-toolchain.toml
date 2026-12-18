@@ -1,0 +1,7 @@
+# The Rust CI and release builds use: pinned, so a new stable release
+# (and its new clippy lints, which CI denies) changes nothing until this
+# is bumped on purpose. The oldest Rust H7 supports is rust-version in
+# Cargo.toml.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

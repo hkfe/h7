@@ -1,0 +1,468 @@
+// The multi-line input at the bottom. A large paste and an image are
+// chips: one placeholder (`[Pasted 12 lines]`, `[Image #1]`) that the
+// cursor never stops inside, and that Backspace and Delete remove whole,
+// kept when a sent message is recalled with Up.
+
+import { width } from "../view/text"
+import type { Image } from "./attach"
+
+/** A placeholder in the text and what it stands for: pasted text or an image. */
+type Chip = { label: string; text?: string; image?: Image }
+
+/** What the composer holds, to put back later: its text, cursor and chips. */
+export interface Draft {
+  text: string
+  cursor: number
+  pastes: Chip[]
+}
+
+/** Sent messages kept for recall, at most. */
+const SENT_MAX = 100
+/** The newest sent messages that keep their images for recall; older ones keep their text. */
+const SENT_IMAGES = 5
+
+/** A paste of more lines than this shows as one `[Pasted N lines]`. */
+const PASTE_LINES = 10
+/** A paste of more characters than this shows as one placeholder too. */
+const PASTE_CHARS = 1000
+
+/** Splits text into what the user sees as one character: an emoji with its modifiers, a letter with its accents. */
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
+
+/**
+ * Line ends as `\n`; no control character but `\n` and a tab, so nothing
+ * typed or pasted (ESC, BEL, backspace) reaches the terminal as a command.
+ */
+const normalize = (text: string) =>
+  text
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/\p{Cc}/gu, (c) => (c === "\n" || c === "\t" ? c : ""))
+
+/** Columns a tab takes: it is drawn as that many spaces. */
+const TAB = 4
+/** Columns `text` takes as drawn, a tab as `TAB` spaces. */
+const columnsOf = (text: string) => width(text.replace(/\t/g, " ".repeat(TAB)))
+const lineCount = (text: string) => (text.length === 0 ? 0 : text.replace(/\n$/, "").split("\n").length)
+
+/** A character of a line, where it is, and whether a row may end after it. */
+type Unit = { at: number; c: string; w: number; breaks: boolean }
+
+/** A row as shown: from `start` to `end` in the text; `soft` when the line goes on in the next row. */
+type Row = { start: number; end: number; text: string; width: number; soft: boolean; columns: number }
+
+/** Units `from` to `to` as a row; a space hanging past the edge is not drawn. */
+function row(units: Unit[], from: number, to: number, end: number, soft: boolean, columns: number): Row {
+  let text = ""
+  let used = 0
+  for (const u of units.slice(from, to)) {
+    if (used + u.w > columns) break
+    text += u.c === "\t" ? " ".repeat(TAB) : u.c
+    used += u.w
+  }
+  return { start: units[from]?.at ?? end, end, text, width: used, soft, columns }
+}
+
+export class Composer {
+  private _text = ""
+  /** Offset of the cursor in `text` (UTF-16 units, on a code point boundary). */
+  private cursor = 0
+  /** Messages sent, oldest first, for Up/Down recall, with their chips. */
+  private sent: { text: string; chips: Chip[] }[] = []
+  /** Position in `sent` while recalling. */
+  private recall: number | undefined
+  /** Large pastes and images: the placeholder in `text` and what it stands for. */
+  private pastes: Chip[] = []
+  /** The width the composer was last laid out at, for Up and Down. */
+  private columns: number | undefined
+
+  text(): string {
+    return this._text
+  }
+
+  isEmpty(): boolean {
+    return this._text.length === 0
+  }
+
+  /** The text is a sent message recalled with Up or Down, not yet edited. */
+  recalling(): boolean {
+    return this.recall !== undefined
+  }
+
+  set(text: string) {
+    this._text = text
+    this.cursor = text.length
+    this.recall = undefined
+    this.pastes = []
+  }
+
+  clear() {
+    this.set("")
+  }
+
+  /** What it holds now, chips and all, for `restore`. */
+  save(): Draft {
+    return { text: this._text, cursor: this.cursor, pastes: [...this.pastes] }
+  }
+
+  /** Puts back what `save` took. */
+  restore(draft: Draft) {
+    this._text = draft.text
+    this.cursor = Math.min(draft.cursor, draft.text.length)
+    this.recall = undefined
+    this.pastes = [...draft.pastes]
+  }
+
+  /** Takes the text out (to send it), with pastes put back, and remembers it for recall. */
+  take(): string {
+    return this.takeMessage().text
+  }
+
+  /**
+   * Takes the message out: its text with pastes put back (an image's
+   * `[Image #N]` stays, for Claude to refer to), and its images in the
+   * order they appear. It is remembered, chips and all, for recall.
+   */
+  takeMessage(): { text: string; images: Image[] } {
+    const { text, images } = this.message()
+    const present = this.pastes.filter((p) => this._text.includes(p.label))
+    if (text.trim().length > 0) this.remember({ text: this._text, chips: present })
+    this._text = ""
+    this.cursor = 0
+    this.recall = undefined
+    this.pastes = []
+    return { text, images }
+  }
+
+  /** Keeps a sent message for recall: the newest SENT_MAX, only the newest SENT_IMAGES with their images. */
+  private remember(entry: { text: string; chips: Chip[] }) {
+    this.sent.push(entry)
+    if (this.sent.length > SENT_MAX) this.sent.splice(0, this.sent.length - SENT_MAX)
+    const older = this.sent[this.sent.length - 1 - SENT_IMAGES]
+    if (older) older.chips = older.chips.filter((c) => !c.image)
+  }
+
+  /** How many sent messages are kept for recall, and how many of them still hold images. */
+  recallSize(): { messages: number; withImages: number } {
+    return { messages: this.sent.length, withImages: this.sent.filter((e) => e.chips.some((c) => c.image)).length }
+  }
+
+  /** The message `takeMessage` would take, left in place. */
+  message(): { text: string; images: Image[] } {
+    let text = this._text
+    const present = this.pastes.filter((p) => this._text.includes(p.label))
+    for (const { label, text: pasted } of present) if (pasted !== undefined) text = text.replace(label, () => pasted)
+    const images = present
+      .filter((p) => p.image)
+      .sort((a, b) => this._text.indexOf(a.label) - this._text.indexOf(b.label))
+      .map((p) => p.image!)
+    return { text, images }
+  }
+
+  /** Inserts an image as `[Image #N]`, numbered after the message's others. */
+  attach(image: Image) {
+    let n = 1
+    while (this._text.includes(`[Image #${n}]`) || this.pastes.some((p) => p.label === `[Image #${n}]`)) n++
+    const label = `[Image #${n}]`
+    this.insert(label)
+    this.pastes.push({ label, image })
+  }
+
+  /** The images in the text now. */
+  images(): Image[] {
+    return this.pastes.filter((p) => p.image && this._text.includes(p.label)).map((p) => p.image!)
+  }
+
+  /** The text before the cursor. */
+  beforeCursor(): string {
+    return this._text.slice(0, this.cursor)
+  }
+
+  /** Replaces the `count` characters before the cursor with `text`. */
+  replaceBefore(count: number, text: string) {
+    const from = Math.max(0, this.cursor - count)
+    this._text = this._text.slice(0, from) + text + this._text.slice(this.cursor)
+    this.cursor = from + text.length
+    this.recall = undefined
+  }
+
+  /** Inserts pasted text; a large paste goes in as one placeholder, sent as the text it stands for. */
+  paste(raw: string) {
+    const text = normalize(raw)
+    const lines = lineCount(text)
+    const chars = [...text].length
+    if (lines <= PASTE_LINES && chars <= PASTE_CHARS) return this.insert(text)
+    const base = lines > 1 ? `Pasted ${lines} lines` : `Pasted ${chars} chars`
+    let label = `[${base}]`
+    for (let n = 2; this._text.includes(label) || this.pastes.some((p) => p.label === label); n++) {
+      label = `[${base} #${n}]`
+    }
+    this.insert(label)
+    this.pastes.push({ label, text })
+  }
+
+  insert(raw: string) {
+    const text = normalize(raw)
+    this.recall = undefined
+    // Never into a chip: that would break its label, and lose what it stands for.
+    this.settle()
+    this._text = this._text.slice(0, this.cursor) + text + this._text.slice(this.cursor)
+    this.cursor += text.length
+  }
+
+  backspace() {
+    this.recall = undefined
+    // A chip the cursor ends, or is inside, goes whole.
+    const chip = this.chipAt((a, b) => this.cursor > a && this.cursor <= b)
+    if (chip) {
+      this.pastes.splice(chip.index, 1)
+      this.removeRange(chip.from, chip.to)
+      this.cursor = chip.from
+      return
+    }
+    const prev = this.prevBoundary()
+    if (prev !== undefined) {
+      this.removeRange(prev, this.cursor)
+      this.cursor = prev
+    }
+  }
+
+  delete() {
+    this.recall = undefined
+    // A chip the cursor starts, or is inside, goes whole.
+    const chip = this.chipAt((a, b) => this.cursor >= a && this.cursor < b)
+    if (chip) {
+      this.pastes.splice(chip.index, 1)
+      this.removeRange(chip.from, chip.to)
+      this.cursor = chip.from
+      return
+    }
+    const next = this.nextBoundary()
+    if (next !== undefined) this.removeRange(this.cursor, next)
+  }
+
+  left() {
+    this.cursor = this.prevBoundary() ?? this.cursor
+    this.settle("start")
+  }
+
+  right() {
+    this.cursor = this.nextBoundary() ?? this.cursor
+    this.settle("end")
+  }
+
+  home() {
+    this.cursor = this.lineStart()
+    this.settle("start")
+  }
+
+  end() {
+    const nl = this._text.indexOf("\n", this.cursor)
+    this.cursor = nl === -1 ? this._text.length : nl
+    this.settle("end")
+  }
+
+  /** Up: the row above (wrapped rows count once the composer was laid
+   * out), or the previous sent message on the first row. */
+  up() {
+    if (this.columns !== undefined) {
+      const rows = this.rows(this.columns)
+      const [row, column] = this.place(rows)
+      if (row === 0) return this.recallStep(-1)
+      this.cursor = this.atColumn(rows[row - 1]!, column)
+      return this.settle()
+    }
+    const start = this.lineStart()
+    if (start === 0) return this.recallStep(-1)
+    const column = [...this._text.slice(start, this.cursor)].length
+    const above = start < 2 ? 0 : this._text.lastIndexOf("\n", start - 2) + 1
+    this.cursor = columnOffset(this._text, above, column)
+    this.settle()
+  }
+
+  /** Down: the row below, or the next sent message on the last row. */
+  down() {
+    if (this.columns !== undefined) {
+      const rows = this.rows(this.columns)
+      const [row, column] = this.place(rows)
+      if (row === rows.length - 1) return this.recallStep(1)
+      this.cursor = this.atColumn(rows[row + 1]!, column)
+      return this.settle()
+    }
+    const nl = this._text.indexOf("\n", this.cursor)
+    if (nl === -1) return this.recallStep(1)
+    const column = [...this._text.slice(this.lineStart(), this.cursor)].length
+    this.cursor = columnOffset(this._text, nl + 1, column)
+    this.settle()
+  }
+
+  private recallStep(step: number) {
+    if (this.sent.length === 0 || (this.recall === undefined && (step > 0 || this._text.length > 0))) return
+    const last = this.sent.length - 1
+    let next: number | undefined
+    if (this.recall === undefined) next = last
+    else if (step < 0) next = Math.max(0, this.recall - 1)
+    else next = this.recall < last ? this.recall + 1 : undefined
+    this.recall = next
+    const entry = next === undefined ? undefined : this.sent[next]!
+    this._text = entry?.text ?? ""
+    this.pastes = entry ? [...entry.chips] : []
+    this.cursor = this._text.length
+  }
+
+  /** The text wrapped to `columns` by word, and the cursor's [row, column].
+   * A word breaks only when it is longer than a row; a paste's
+   * placeholder never breaks at its spaces. */
+  layout(columns: number): { rows: string[]; cursor: [number, number] } {
+    columns = Math.max(1, columns)
+    this.columns = columns
+    const rows = this.rows(columns)
+    const cursor = this.place(rows)
+    const shown = rows.map((r) => r.text)
+    // The cursor after a full last row starts the next one.
+    if (cursor[0] >= shown.length) shown.push("")
+    return { rows: shown, cursor }
+  }
+
+  /** The rows `columns` wide: where each starts and ends in `text`, and what shows. */
+  private rows(columns: number): Row[] {
+    const rows: Row[] = []
+    const keep = this.unbreakable()
+    let start = 0
+    for (const line of this._text.split("\n")) {
+      const units: Unit[] = []
+      let offset = start
+      for (const { segment: c } of graphemes.segment(line)) {
+        units.push({ at: offset, c, w: columnsOf(c), breaks: c === " " && !keep(offset) })
+        offset += c.length
+      }
+      const end = offset
+      let from = 0
+      while (true) {
+        let used = 0
+        let i = from
+        let cut = -1
+        for (; i < units.length; i++) {
+          const u = units[i]!
+          if (used + u.w > columns && i > from) {
+            // A space may hang past the edge; the row ends after it.
+            if (u.c === " " && !keep(u.at)) cut = i + 1
+            break
+          }
+          used += u.w
+          if (u.breaks) cut = i + 1
+        }
+        if (i >= units.length) {
+          rows.push(row(units, from, units.length, end, false, columns))
+          break
+        }
+        const next = cut > from ? cut : i
+        rows.push(row(units, from, next, units[next]?.at ?? end, true, columns))
+        from = next
+      }
+      start = end + 1
+    }
+    return rows
+  }
+
+  /** The cursor's [row, column] in `rows`. */
+  private place(rows: Row[]): [number, number] {
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r]!
+      if (this.cursor < row.start || this.cursor > row.end) continue
+      // At the end of a row that wrapped, or of one that is full: the next row.
+      if (this.cursor === row.end && (row.soft || row.width >= row.columns)) {
+        if (row.soft) continue
+        return [r + 1, 0]
+      }
+      return [r, columnsOf(this._text.slice(row.start, this.cursor))]
+    }
+    return [rows.length - 1, rows[rows.length - 1]?.width ?? 0]
+  }
+
+  /** The offset `column` columns into `row`, or its last place. */
+  private atColumn(row: Row, column: number): number {
+    let offset = row.start
+    let used = 0
+    let last = 0
+    for (const { segment: c } of graphemes.segment(this._text.slice(row.start, row.end))) {
+      if (used + columnsOf(c) > column) return offset
+      used += columnsOf(c)
+      offset += c.length
+      last = c.length
+    }
+    // The end of a wrapped row is the next row's start: stay on this one.
+    return row.soft ? Math.max(row.start, offset - last) : offset
+  }
+
+  /** Where each chip's placeholder is in the text: from, to, and its index in `pastes`. */
+  private chips(): { from: number; to: number; index: number }[] {
+    const spans: { from: number; to: number; index: number }[] = []
+    this.pastes.forEach(({ label }, index) => {
+      const at = this._text.indexOf(label)
+      if (at !== -1) spans.push({ from: at, to: at + label.length, index })
+    })
+    return spans
+  }
+
+  /** The chip whose span `[from, to)` passes `test`. */
+  private chipAt(test: (from: number, to: number) => boolean) {
+    return this.chips().find((c) => test(c.from, c.to))
+  }
+
+  /** A cursor inside a chip moves to its `start` or `end` (by default the nearer). */
+  private settle(to?: "start" | "end") {
+    const chip = this.chipAt((a, b) => this.cursor > a && this.cursor < b)
+    if (!chip) return
+    const side = to ?? (this.cursor - chip.from < chip.to - this.cursor ? "start" : "end")
+    this.cursor = side === "start" ? chip.from : chip.to
+  }
+
+  /** True for an offset inside a paste's placeholder. */
+  private unbreakable(): (offset: number) => boolean {
+    const spans = this.chips()
+    return (offset) => spans.some(({ from, to }) => offset >= from && offset < to)
+  }
+
+  private removeRange(from: number, to: number) {
+    this._text = this._text.slice(0, from) + this._text.slice(to)
+  }
+
+  private lineStart(): number {
+    return this.cursor === 0 ? 0 : this._text.lastIndexOf("\n", this.cursor - 1) + 1
+  }
+
+  /** Where the character before the cursor starts: a whole grapheme, never half an emoji. */
+  private prevBoundary(): number | undefined {
+    if (this.cursor === 0) return undefined
+    const start = this.lineStart()
+    if (start === this.cursor) return this.cursor - 1
+    let prev = start
+    for (const { index } of graphemes.segment(this._text.slice(start, this.cursor))) prev = start + index
+    return prev
+  }
+
+  /** Where the character after the cursor ends. */
+  private nextBoundary(): number | undefined {
+    if (this.cursor >= this._text.length) return undefined
+    if (this._text[this.cursor] === "\n") return this.cursor + 1
+    const nl = this._text.indexOf("\n", this.cursor)
+    const line = this._text.slice(this.cursor, nl === -1 ? this._text.length : nl)
+    const first = graphemes.segment(line)[Symbol.iterator]().next().value
+    return this.cursor + (first?.segment.length ?? 1)
+  }
+}
+
+/** The offset `column` characters into the line starting at `start`, or the line's end. */
+function columnOffset(text: string, start: number, column: number): number {
+  const nl = text.indexOf("\n", start)
+  const end = nl === -1 ? text.length : nl
+  let offset = start
+  let n = 0
+  for (const c of text.slice(start, end)) {
+    if (n === column) return offset
+    offset += c.length
+    n++
+  }
+  return end
+}

@@ -1,0 +1,679 @@
+"""The H7 home's install, and what runs outside Python.
+
+The layout, in ``<H7_HOME or ~/.h7>``::
+
+    versions/<version>-<shortsha>/   one build: h7, h7-server, h7pkg/, h7up/
+    current                          the name of the version in use
+    bin/                             what goes on the PATH
+    install.json                     how H7 was installed (see ``State``)
+
+``bin/`` points at the version named in ``current``. On Windows it holds
+fixed launchers, ``h7.cmd`` and ``h7-server.cmd`` for cmd.exe and
+PowerShell, and ``h7`` and ``h7-server`` (sh) for Git Bash, that read
+``current`` and run that version's exe: the exes stay in their version
+folder, so ``h7`` still finds ``h7-server`` and ``h7pkg`` next to itself,
+nothing in ``bin/`` is ever locked by a running H7, and switching versions
+is one write of ``current``. Elsewhere ``bin/`` holds symlinks into the
+version folder (``h7``, ``h7-server``, ``h7pkg``, ``h7up``), so the
+siblings are found whether or not the system resolves the link.
+
+A home other than ``~/.h7`` is written into the launchers as ``H7_HOME``
+(unless it is set already), so ``h7``, ``h7-server`` and ``h7 update``
+use it; outside Windows ``h7`` and ``h7-server`` are then sh launchers
+instead of symlinks.
+
+Every outside program (git, the build, ``h7 stop``, ``h7-server seed``)
+and every look at the server goes through ``System``, which the tests
+replace. On Windows nothing is started with a console window of its own.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Optional
+
+WINDOWS = os.name == "nt"
+EXE = ".exe" if WINDOWS else ""
+STATE_VERSION = 1
+#: Seconds to wait for the server to stop.
+STOP_TIMEOUT = 30.0
+
+Say = Callable[[str], None]
+
+
+class Failure(Exception):
+    """A clear reason to stop; the message is shown as is."""
+
+
+def h7_home(env: dict[str, str]) -> Path:
+    """``H7_HOME``, else ``~/.h7`` (as h7 and h7-server have it)."""
+    set_ = env.get("H7_HOME")
+    return Path(set_) if set_ else default_home()
+
+
+def default_home() -> Path:
+    """``~/.h7``: the home h7 and h7-server use when ``H7_HOME`` is unset."""
+    return Path.home() / ".h7"
+
+
+def is_default_home(path: Path) -> bool:
+    same = lambda p: os.path.normcase(os.path.realpath(p))  # noqa: E731
+    return same(path) == same(default_home())
+
+
+def version_name(version: str, commit: str) -> str:
+    return f"{version}-{commit[:7]}"
+
+
+# --- Programs and the server -------------------------------------------------
+
+
+def _no_window() -> int:
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if WINDOWS else 0
+
+
+def _env_get(env: dict[str, str], key: str) -> str:
+    """``env[key]``, its case ignored as Windows does; empty if unset."""
+    for name, value in env.items():
+        if name.upper() == key.upper():
+            return value
+    return ""
+
+
+def find_program(name: str, env: dict[str, str], windows: bool = WINDOWS) -> str:
+    """The program to start for ``name``. On Windows a bare name is looked
+    up here, as an absolute path: CreateProcess would try the current
+    folder first, so a ``git.exe`` or ``cmd.exe`` left in the folder
+    ``h7 update`` runs from would run instead. ``cmd.exe`` is System32's;
+    others are looked for in PATH's absolute folders only, with PATHEXT.
+    Elsewhere, and for a path, ``name`` as is."""
+    if not windows or os.path.dirname(name):
+        return name
+    if name.lower() == "cmd.exe":
+        root = _env_get(env, "SystemRoot") or _env_get(dict(os.environ), "SystemRoot") or "C:\\Windows"
+        return os.path.join(root, "System32", "cmd.exe")
+    exts = [""]
+    if not os.path.splitext(name)[1]:
+        exts = [e for e in (_env_get(env, "PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    for folder in _env_get(env, "PATH").split(";"):
+        folder = folder.strip().strip('"')
+        if not folder or not os.path.isabs(folder):
+            continue
+        for ext in exts:
+            candidate = os.path.join(folder, name + ext)
+            if os.path.isfile(candidate):
+                return candidate
+    raise FileNotFoundError(2, f"{name} was not found on the PATH", name)
+
+
+class System:
+    """What lies outside Python. Tests subclass it."""
+
+    def __init__(self, env: Optional[dict[str, str]] = None):
+        self.env = dict(os.environ) if env is None else env
+
+    def run(self, argv: list[str], cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
+        """Runs a program and returns its output (text, both streams)."""
+        return subprocess.run(
+            [find_program(argv[0], self.env), *argv[1:]],
+            cwd=cwd,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_no_window(),
+        )
+
+    def stream(self, argv: list[str], cwd: Path, env: dict[str, str], say: Say) -> int:
+        """Runs a program, passing each line of its output to ``say``."""
+        with subprocess.Popen(
+            [find_program(argv[0], env), *argv[1:]],
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_no_window(),
+        ) as proc:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                say(line.rstrip("\r\n"))
+            return proc.wait()
+
+    def tool(self, folder: Path, name: str) -> list[str]:
+        """How to run ``h7`` or ``h7-server`` from a version folder."""
+        return [str(folder / (name + EXE))]
+
+    def build_command(self) -> list[str]:
+        """``scripts/build``, run in the clone."""
+        if WINDOWS:
+            return ["cmd.exe", "/d", "/c", "scripts\\build.cmd"]
+        return ["bash", "scripts/build"]
+
+    def server_state(self, home: Path) -> str:
+        """``listening``; ``closing`` (no longer listening, but still holding
+        ``<home>/server.lock``, as a server does until it exits); or
+        ``gone``."""
+        if not home.is_dir():
+            return "gone"
+        if listening(home):
+            return "listening"
+        return "closing" if lock_held(home / "server.lock") else "gone"
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def now(self) -> float:
+        return time.monotonic()
+
+    def registry(self) -> Optional["UserEnvironment"]:
+        return WindowsUserEnvironment() if WINDOWS else None
+
+
+def pipe_name(home: Path) -> str:
+    """The server's pipe in ``\\\\.\\pipe\\``, as h7 and h7-server name it:
+    ``h7-`` and 12 hex of the SHA-256 of the lowercased canonical home."""
+    canonical = os.path.realpath(home)
+    if canonical.startswith("\\\\?\\UNC\\"):
+        canonical = "\\\\" + canonical[8:]
+    elif canonical.startswith("\\\\?\\"):
+        canonical = canonical[4:]
+    return "h7-" + hashlib.sha256(canonical.lower().encode("utf-8")).hexdigest()[:12]
+
+
+def listening(home: Path) -> bool:
+    """Whether a server listens for this home: its named pipe is listed
+    (not opened, which would take a connection), or its socket answers."""
+    if WINDOWS:
+        try:
+            return pipe_name(home) in os.listdir("\\\\.\\pipe\\")
+        except OSError:
+            return False
+    sock = Path(os.path.realpath(home)) / "h7.sock"
+    if not sock.exists():
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # type: ignore[attr-defined]
+    try:
+        s.settimeout(1)
+        s.connect(str(sock))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def lock_held(path: Path) -> bool:
+    """Whether a process holds the server's lock file (h7-server locks it
+    with ``File::lock``: ``LockFileEx`` on Windows, ``flock`` elsewhere).
+    Takes and drops the lock at once if it is free."""
+    try:
+        f = open(path, "r+b")
+    except FileNotFoundError:
+        return False
+    except PermissionError:
+        return True
+    with f:
+        if WINDOWS:
+            import msvcrt
+
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return True
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            return False
+        import fcntl
+
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        return False
+
+
+# --- The home ----------------------------------------------------------------
+
+
+@dataclass
+class State:
+    """``install.json``. ``mode`` says where builds come from: ``source``
+    (a git clone, built here). A later ``release`` mode (downloaded
+    archives) would add its own fields and keep the rest."""
+
+    mode: str = "source"
+    clone: Optional[str] = None
+    branch: Optional[str] = None
+    commit: Optional[str] = None
+    version: Optional[str] = None
+    current: Optional[str] = None
+    previous: list[str] = field(default_factory=list)
+    #: The version in use was built with changes that are in no commit.
+    dirty: bool = False
+    extra: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_json(cls, data: dict) -> "State":
+        known = {"mode", "clone", "branch", "commit", "version", "current", "previous", "dirty", "state_version"}
+        return cls(
+            mode=data.get("mode", "source"),
+            clone=data.get("clone"),
+            branch=data.get("branch"),
+            commit=data.get("commit"),
+            version=data.get("version"),
+            current=data.get("current"),
+            previous=list(data.get("previous") or []),
+            dirty=bool(data.get("dirty")),
+            extra={k: v for k, v in data.items() if k not in known},
+        )
+
+    def to_json(self) -> dict:
+        return {
+            **self.extra,
+            "state_version": STATE_VERSION,
+            "mode": self.mode,
+            "clone": self.clone,
+            "branch": self.branch,
+            "commit": self.commit,
+            "version": self.version,
+            "current": self.current,
+            "previous": self.previous,
+            "dirty": self.dirty,
+        }
+
+
+@dataclass
+class Build:
+    """What a version folder holds, as ``<folder>/build.json`` records it."""
+
+    version: str
+    commit: str
+    branch: Optional[str] = None
+    #: Built with changes that are in no commit: a tag of its own, so the
+    #: build is never mistaken for, or reused as, the commit's.
+    dirty: Optional[str] = None
+
+    @property
+    def name(self) -> str:
+        name = version_name(self.version, self.commit)
+        return f"{name}-dirty-{self.dirty}" if self.dirty else name
+
+
+#: The launcher, ``bin/<exe minus .exe>.cmd``: runs ``{exe}`` of the version
+#: named in ``..\\current``. The exe runs on the last line, which then exits
+#: with its code (``call`` reads ``%errorlevel%`` after the exe ran):
+#: cmd.exe reads a batch file line by line from where it was, so a launcher
+#: rewritten (by ``h7 update``, which runs through it) while its exe runs
+#: would otherwise go on with whatever the new file holds at that place.
+SHIM = """@echo off
+rem H7's launcher (written by install.py): runs {exe} of the version
+rem named in ..\\current. Use h7 update to change it.
+setlocal
+{home}for /f "usebackq delims=" %%v in ("%~dp0..\\current") do "%~dp0..\\versions\\%%v\\{exe}" %* & call exit /b %%errorlevel%%
+"""
+
+#: The same for sh (Git Bash on Windows; elsewhere, a home other than
+#: ``~/.h7``): runs ``{exe}`` of the version named in ``../current``.
+SH_LAUNCHER = """#!/bin/sh
+# H7's launcher (written by install.py): runs {exe} of the version
+# named in ../current. Use h7 update to change it.
+{home}bin=$(dirname "$0")
+exec "$bin/../versions/$(cat "$bin/../current")/{exe}" "$@"
+"""
+
+#: What ``bin/`` holds outside Windows: links into the version folder.
+LINKS = ("h7", "h7-server", "h7pkg", "h7up")
+
+
+def _cmd_home(home: Optional[Path]) -> str:
+    """The line of ``SHIM`` that sets ``H7_HOME``, if ``home`` is given."""
+    if home is None:
+        return ""
+    return 'if not defined H7_HOME set "H7_HOME=' + str(home).replace("%", "%%") + '"\n'
+
+
+def _sh_home(home: Optional[Path]) -> str:
+    """The line of ``SH_LAUNCHER`` that sets ``H7_HOME``, if ``home`` is given."""
+    if home is None:
+        return ""
+    quoted = "'" + str(home).replace("'", "'\\''") + "'"
+    return f'if [ -z "${{H7_HOME:-}}" ]; then H7_HOME={quoted}; export H7_HOME; fi\n'
+
+
+def _write_atomic(path: Path, text: str, mode: Optional[int] = None) -> None:
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    if mode is not None:
+        os.chmod(tmp, mode)
+    for attempt in range(20):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            # A launcher reading the file at this moment holds it briefly.
+            if attempt == 19:
+                tmp.unlink(missing_ok=True)
+                raise
+            time.sleep(0.05)
+
+
+def _replace_folder(staged: Path, target: Path, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Renames a folder of freshly built programs into place. On Windows the
+    rename fails while anything holds a file inside, as an antivirus or the
+    search indexer does with a new exe for a moment: tried again for a few
+    seconds."""
+    delay = 0.05
+    for attempt in range(12):
+        try:
+            os.replace(staged, target)
+            return
+        except PermissionError:
+            if attempt == 11:
+                raise
+            sleep(delay)
+            delay = min(delay * 2, 1.0)
+
+
+class Home:
+    def __init__(self, path: Path):
+        self.path = path
+        self.versions = path / "versions"
+        self.bin = path / "bin"
+        self.state_file = path / "install.json"
+        self.pointer = path / "current"
+
+    def load(self) -> Optional[State]:
+        try:
+            data = json.loads(self.state_file.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as e:
+            raise Failure(f"cannot read {self.state_file}: {e}") from e
+        return State.from_json(data)
+
+    def save(self, state: State) -> None:
+        self.path.mkdir(parents=True, exist_ok=True)
+        _write_atomic(self.state_file, json.dumps(state.to_json(), indent=2) + "\n")
+
+    def folder(self, name: str) -> Path:
+        return self.versions / name
+
+    def complete(self, name: str) -> bool:
+        """A version folder appears whole (it is renamed in once built)."""
+        folder = self.folder(name)
+        return (folder / ("h7" + EXE)).is_file() and (folder / ("h7-server" + EXE)).is_file()
+
+    def build_of(self, name: str) -> Optional[Build]:
+        try:
+            data = json.loads((self.folder(name) / "build.json").read_text(encoding="utf-8"))
+            return Build(data["version"], data["commit"], data.get("branch"), data.get("dirty"))
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def staging(self) -> Path:
+        """A new, empty folder to build into, next to the versions."""
+        self.versions.mkdir(parents=True, exist_ok=True)
+        folder = self.versions / f".staging-{uuid.uuid4().hex[:8]}"
+        folder.mkdir()
+        return folder
+
+    def adopt(self, staged: Path, build: Build) -> str:
+        """Moves a finished build into ``versions/<name>``."""
+        missing = [n + EXE for n in ("h7", "h7-server") if not (staged / (n + EXE)).is_file()]
+        if missing:
+            raise Failure(f"the build did not make {', '.join(missing)} in {staged}")
+        (staged / "build.json").write_text(
+            json.dumps(
+                {"version": build.version, "commit": build.commit, "branch": build.branch, "dirty": build.dirty},
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        target = self.folder(build.name)
+        if target.exists():
+            shutil.rmtree(target)
+        _replace_folder(staged, target)
+        return build.name
+
+    def in_use(self) -> Optional[str]:
+        try:
+            name = self.pointer.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        return name or None
+
+    def link(self, name: str) -> None:
+        """Points ``bin/`` (and ``current``) at ``versions/<name>``."""
+        if not self.complete(name):
+            raise Failure(f"{self.folder(name)} is not a complete H7 build")
+        self.bin.mkdir(parents=True, exist_ok=True)
+        _write_atomic(self.pointer, name)
+        # A home h7 would not find by itself goes into the launchers.
+        home = None if is_default_home(self.path) else self.path
+        if WINDOWS:
+            for exe in ("h7", "h7-server"):
+                text = SHIM.format(exe=exe + ".exe", home=_cmd_home(home)).replace("\n", "\r\n")
+                self._launcher(self.bin / f"{exe}.cmd", text)
+                self._launcher(self.bin / exe, SH_LAUNCHER.format(exe=exe + ".exe", home=_sh_home(home)))
+            return
+        for link in LINKS:
+            target = self.folder(name) / link
+            if not target.exists():
+                continue
+            if home is not None and link in ("h7", "h7-server"):
+                self._launcher(self.bin / link, SH_LAUNCHER.format(exe=link, home=_sh_home(home)))
+                continue
+            tmp = self.bin / f".{link}.{uuid.uuid4().hex[:8]}"
+            os.symlink(os.path.relpath(target, self.bin), tmp)
+            os.replace(tmp, self.bin / link)
+
+    @staticmethod
+    def _launcher(path: Path, text: str) -> None:
+        """Writes a launcher unless it already says ``text``."""
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != text.encode("utf-8"):
+            _write_atomic(path, text, 0o755)
+
+    def prune(self, keep: set[str]) -> list[str]:
+        """Deletes every other version folder (and leftover staging
+        folders); returns what could not be deleted."""
+        left = []
+        if not self.versions.is_dir():
+            return left
+        for folder in sorted(self.versions.iterdir()):
+            if folder.name in keep or not folder.is_dir():
+                continue
+            try:
+                shutil.rmtree(folder)
+            except OSError as e:
+                left.append(f"could not delete {folder}: {e}")
+        return left
+
+
+# --- Stopping the server, switching ------------------------------------------
+
+
+def stop_server(home: Home, system: System, say: Say, timeout: float = STOP_TIMEOUT) -> None:
+    """Stops the H7 server with the installed ``h7 stop`` and waits until it
+    has exited."""
+    name = home.in_use()
+    folder = home.folder(name) if name else None
+    state = system.server_state(home.path)
+    if state == "gone":
+        return
+    if state == "listening":
+        if folder is None or not (folder / ("h7" + EXE)).is_file():
+            raise Failure(
+                "h7-server is running, and the installed h7 that would stop it is missing. "
+                "Stop it with `h7 stop` from the h7 that started it, then try again."
+            )
+        say("stopping h7-server")
+        done = system.run(system.tool(folder, "h7") + ["stop"])
+        if done.returncode != 0:
+            raise Failure(f"`h7 stop` failed: {(done.stderr or done.stdout).strip()}")
+    deadline = system.now() + timeout
+    while system.server_state(home.path) != "gone":
+        if system.now() >= deadline:
+            break
+        system.sleep(0.2)
+    else:
+        return
+    raise Failure(
+        f"h7-server did not stop within {timeout:g} seconds. Close every H7 window "
+        "(an open window starts the server again), run `h7 stop`, then try again."
+    )
+
+
+def seed(home: Home, name: str, system: System, say: Say) -> None:
+    """Installs or refreshes the default plugins with the new version's
+    ``h7-server seed``, as every server start does."""
+    try:
+        done = system.run(system.tool(home.folder(name), "h7-server") + ["seed"])
+    except OSError as e:
+        say(f"warning: cannot run h7-server seed ({e}); the server seeds when it starts")
+        return
+    for line in (done.stdout or "").splitlines():
+        if line.strip():
+            say(f"default plugins: {line.strip()}")
+    if done.returncode != 0:
+        say(f"warning: `h7-server seed` failed ({(done.stderr or '').strip()}); the server seeds when it starts")
+
+
+def switch(home: Home, state: State, name: str, system: System, say: Say, timeout: float = STOP_TIMEOUT) -> None:
+    """Stops the server, points ``bin/`` at ``name``, keeps the version it
+    replaces as the previous one and deletes the others."""
+    stop_server(home, system, say, timeout)
+    old = home.in_use() or state.current
+    home.link(name)
+    build = home.build_of(name)
+    # The branch stays the one install.py recorded: h7 update follows it.
+    if build:
+        state.version, state.commit, state.dirty = build.version, build.commit, bool(build.dirty)
+    if old and old != name and home.complete(old):
+        state.previous = [old]
+    else:
+        state.previous = [p for p in state.previous if p != name and home.complete(p)][:1]
+    state.current = name
+    home.save(state)
+    for line in home.prune({name, *state.previous}):
+        say(f"warning: {line}")
+    system.sleep(1.0)
+    if system.server_state(home.path) == "listening":
+        say(
+            "warning: h7-server is running again, started by an open H7 window of the old "
+            "version. Close every H7 window and run `h7 stop`."
+        )
+
+
+# --- The user's PATH ---------------------------------------------------------
+
+
+class UserEnvironment:
+    """The user's environment variables (HKCU\\Environment on Windows)."""
+
+    def get_path(self) -> tuple[Optional[str], int]:
+        raise NotImplementedError
+
+    def set_path(self, value: str, kind: int) -> None:
+        raise NotImplementedError
+
+    def get_system_path(self) -> Optional[str]:
+        """The machine's Path, which Windows puts before the user's."""
+        return None
+
+
+class WindowsUserEnvironment(UserEnvironment):
+    REG_EXPAND_SZ = 2
+
+    def get_path(self) -> tuple[Optional[str], int]:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+            try:
+                value, kind = winreg.QueryValueEx(key, "Path")
+            except FileNotFoundError:
+                return None, winreg.REG_EXPAND_SZ
+        return str(value), kind
+
+    def get_system_path(self) -> Optional[str]:
+        import winreg
+
+        key_name = "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_name) as key:
+                return str(winreg.QueryValueEx(key, "Path")[0])
+        except OSError:
+            return None
+
+    def set_path(self, value: str, kind: int) -> None:
+        import ctypes
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "Path", 0, kind, value)
+        # Tell Explorer, so new terminals get the new PATH.
+        result = ctypes.c_ulong(0)
+        ctypes.windll.user32.SendMessageTimeoutW(  # type: ignore[attr-defined]
+            0xFFFF, 0x001A, 0, "Environment", 0x0002, 5000, ctypes.byref(result)
+        )
+
+
+def _same_dir(a: str, b: Path) -> bool:
+    a = os.path.expandvars(a.strip().strip('"')).rstrip("\\/")
+    if not a:
+        return False
+    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(str(b)))
+
+
+def on_path(bin_dir: Path, path: Optional[str], sep: str = os.pathsep) -> bool:
+    return any(_same_dir(p, bin_dir) for p in (path or "").split(sep))
+
+
+def add_to_user_path(bin_dir: Path, registry: UserEnvironment) -> bool:
+    """Appends ``bin_dir`` to the user's Path in the registry, keeping its
+    type and every other entry (no 1024-character limit, unlike setx).
+    Returns False when it was there already."""
+    value, kind = registry.get_path()
+    if on_path(bin_dir, value, ";"):
+        return False
+    parts = [p for p in (value or "").split(";") if p]
+    registry.set_path(";".join(parts + [str(bin_dir)]), kind)
+    return True
+
+
+def first_on_path(name: str, path: Optional[str], windows: bool = WINDOWS, pathext: str = "") -> Optional[Path]:
+    """The program a shell runs for ``name`` with this PATH: the first
+    folder that has it (on Windows with each of PATHEXT's extensions)."""
+    sep = ";" if windows else ":"
+    exts = [e for e in (pathext or ".COM;.EXE;.BAT;.CMD").split(";") if e] if windows else [""]
+    for folder in (path or "").split(sep):
+        folder = os.path.expandvars(folder.strip().strip('"'))
+        if not folder:
+            continue
+        for ext in exts:
+            candidate = Path(folder) / (name + ext)
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def shell_line(bin_dir: Path) -> str:
+    return f'export PATH="{bin_dir}:$PATH"'

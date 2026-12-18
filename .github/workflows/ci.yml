@@ -1,32 +1,175 @@
 name: CI
 
+# Rust (fmt, clippy, tests), the TUI (typecheck, tests) and the Python tools
+# (install.py, h7 update, the plugin handler) for iteration 02.
+# Tests use fake-claude and a fake Discord pipe; nothing here runs the real
+# `claude`.
+
+# Runs on every pull request, whatever its base, and on pushes to the long
+# lived branches. Release and back-merge branches are pushed with
+# GITHUB_TOKEN, which starts no pull_request runs, so the release workflows
+# start this one with `gh workflow run` (workflow_dispatch).
 on:
   push:
-    branches: [main]
+    branches: [staging, master, preview-iteration02]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A newer push to the same branch or pull request cancels the run it supersedes.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  check:
+  rust:
+    name: rust (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # macOS: releases ship for it (build.yml).
+        os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The tests start fake-claude, which `cargo test` doesn't build for
+      # other packages.
+      - run: cargo build --locked -p fake-claude
+      - run: cargo test --locked --workspace
+
+  # On Windows too: named pipes, its paths and its PATH lookups have code
+  # of their own.
+  tui:
+    name: tui (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: tui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run typecheck
+      - run: node_modules/.bin/bun test
+
+  # The TUI against the real h7-server (tui/test/*.e2e.test.ts), with
+  # fake-claude as `claude`. The tests start the server hidden, each with its
+  # own temp H7_HOME, and stop it at the end; the last step kills any left.
+  e2e:
+    name: e2e (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # Same as the rust job, so its cache key matches.
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Reuses the rust job's cache (same key); only the rust job saves it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - run: cargo build --locked -p h7-server -p fake-claude
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: tui
+      - name: bun test (e2e)
+        working-directory: tui
+        env:
+          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          # Nothing may touch the runner's ~/.h7, even by mistake.
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: |
+          set -o pipefail
+          node_modules/.bin/bun test e2e.test 2>&1 | tee "$RUNNER_TEMP/e2e.log"
+          # A skipped e2e test is a failure here: that is what this job is for.
+          if grep -Eq '^ *[1-9][0-9]* skip' "$RUNNER_TEMP/e2e.log"; then
+            echo "::error::e2e tests were skipped"; exit 1
+          fi
+          grep -Eq '^ *[1-9][0-9]* pass' "$RUNNER_TEMP/e2e.log"
+      - name: Kill leftover servers
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
+            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
+          else
+            pkill -9 -x h7-server || true
+            pkill -9 -x fake-claude || true
+          fi
+
+  python:
+    name: python (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            oldest: "3.9"
+          # The oldest Python setup-python has for the runner's Ubuntu.
+          - os: ubuntu-latest
+            oldest: "3.10"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      # install.py, h7 update and the plugin handler promise Python 3.9;
+      # the registry script (in the rest of the handler's tests) needs 3.11.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.oldest }}
+      - run: python -m unittest discover -s tools/h7up -t tools -v
+      - name: The plugin handler on the oldest Python, without tomllib
+        run: python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tools -v
+
+  # Lints the workflow files themselves (and their shell, with shellcheck).
+  actionlint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install actionlint
+        run: |
+          set -euo pipefail
+          url="https://raw.githubusercontent.com/rhysd/actionlint/v${ACTIONLINT_VERSION}/scripts/download-actionlint.bash"
+          bash <(curl -fsSL "$url") "$ACTIONLINT_VERSION"
+      - name: Run actionlint
+        run: ./actionlint -color

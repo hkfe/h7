@@ -1,0 +1,195 @@
+//! Subagents and todos, followed from a recorded-format fixture.
+
+use h7_core::Event;
+use h7_core::agents::{AgentState, Agents, Change};
+
+const SUBAGENTS: &str = include_str!("../../h7-claude/tests/fixtures/subagents.jsonl");
+const BACKGROUND: &str = include_str!("../../h7-claude/tests/fixtures/subagents_background.jsonl");
+
+fn events() -> Vec<Event> {
+    parse(SUBAGENTS)
+}
+
+fn parse(fixture: &str) -> Vec<Event> {
+    let mut parser = h7_claude::Parser::new();
+    fixture.lines().flat_map(|l| parser.line(l)).collect()
+}
+
+#[test]
+fn a_task_becomes_an_agent_that_works_waits_and_finishes() {
+    let mut agents = Agents::new(std::path::Path::new("REDACTED_PATH"));
+    let mut changes = Vec::new();
+    let mut waiting_seen = false;
+    for (i, event) in events().iter().enumerate() {
+        changes.extend(agents.fold(event, 1000 + i as u64));
+        if let Event::ApprovalNeeded { request_id, .. } = event {
+            assert_eq!(
+                agents.for_request(request_id).as_deref(),
+                Some("toolu_task1")
+            );
+            let agent = &agents.list()[0];
+            assert_eq!(agent.state, AgentState::Waiting);
+            assert_eq!(agent.action.as_deref(), Some("Bash cargo test auth"));
+            waiting_seen = true;
+            changes.extend(agents.answered(request_id));
+            assert_eq!(agents.list()[0].state, AgentState::Running);
+        }
+    }
+    assert!(waiting_seen);
+    let list = agents.list();
+    assert_eq!(list.len(), 1);
+    let agent = &list[0];
+    assert_eq!((agent.n, agent.name.as_str()), (1, "audit the auth module"));
+    assert_eq!(agent.kind, "general-purpose");
+    assert_eq!(agent.state, AgentState::Done);
+    assert_eq!(
+        agent.result.as_deref(),
+        Some("The auth module is fine: 4 tests pass.")
+    );
+    assert_eq!(agent.tools, 2);
+    assert_eq!(agent.tokens, 12 + 40 + 8);
+    let statuses: Vec<&str> = agent.todos.iter().map(|t| t.status.as_str()).collect();
+    assert_eq!(statuses, ["completed", "in_progress", "pending"]);
+    // The main agent's todos are its own.
+    let main: Vec<String> = agents.todos().into_iter().map(|t| t.content).collect();
+    assert_eq!(main, ["audit the auth module", "write the release notes"]);
+    // Its own events, numbered, never the main chat's.
+    let (_, own) = agents.get("toolu_task1").unwrap();
+    assert!(own.contains(&Event::Text {
+        text: "The auth module is fine.".into()
+    }));
+    assert!(!own.contains(&Event::Text {
+        text: "Done.".into()
+    }));
+    let indexes: Vec<u64> = changes
+        .iter()
+        .filter_map(|c| match c {
+            Change::Event { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(indexes, (0..own.len() as u64).collect::<Vec<_>>());
+    assert!(
+        changes
+            .iter()
+            .any(|c| matches!(c, Change::Todos(t) if t.len() == 2))
+    );
+}
+
+#[test]
+fn agents_still_running_when_claude_stops_have_failed() {
+    let mut agents = Agents::default();
+    let events = events();
+    for event in events.iter().take(5) {
+        agents.fold(event, 0);
+    }
+    assert_eq!(agents.list()[0].state, AgentState::Running);
+    agents.fold(
+        &Event::Ended {
+            reason: "exit".into(),
+        },
+        9,
+    );
+    let agent = &agents.list()[0];
+    assert_eq!(agent.state, AgentState::Failed);
+    assert_eq!(agent.ended_at, Some(9));
+}
+
+// A background agent's Task call is answered at once with a launch notice.
+// It was taken for the agent's end: done in no time, with the notice as
+// its result, and its later approvals could not make it wait.
+#[test]
+fn a_background_agent_works_on_after_its_launch_and_ends_with_its_notification() {
+    let mut agents = Agents::new(std::path::Path::new("REDACTED_PATH"));
+    let mut waiting_seen = false;
+    let events = parse(BACKGROUND);
+    // The task notification is the last event.
+    let last = 1000 + events.len() as u64 - 1;
+    for (i, event) in events.iter().enumerate() {
+        agents.fold(event, 1000 + i as u64);
+        match event {
+            Event::ToolResult { id, .. } if id == "toolu_bg1" => {
+                let agent = &agents.list()[0];
+                assert_eq!(agent.state, AgentState::Running);
+                assert_eq!((agent.ended_at, agent.result.as_deref()), (None, None));
+            }
+            Event::TurnEnded { .. } => assert!(agents.active()),
+            Event::ApprovalNeeded { request_id, .. } => {
+                assert_eq!(agents.for_request(request_id).as_deref(), Some("toolu_bg1"));
+                assert_eq!(agents.list()[0].state, AgentState::Waiting);
+                waiting_seen = true;
+                agents.answered(request_id);
+                assert_eq!(agents.list()[0].state, AgentState::Running);
+            }
+            _ => {}
+        }
+    }
+    assert!(waiting_seen);
+    let agent = &agents.list()[0];
+    assert_eq!(agent.state, AgentState::Done);
+    assert_eq!(agent.ended_at, Some(last));
+    assert_eq!(
+        agent.result.as_deref(),
+        Some("Agent \"audit the auth module\" completed")
+    );
+    assert_eq!(agent.tools, 1);
+    assert!(!agents.active());
+}
+
+// A notification without the call's id is matched by the launch notice's
+// `agentId`; a failed or stopped task leaves the agent failed.
+#[test]
+fn a_background_agent_is_found_by_its_agent_id_and_can_fail() {
+    let mut agents = Agents::default();
+    for event in parse(BACKGROUND).iter().take(3) {
+        agents.fold(event, 0);
+    }
+    assert_eq!(agents.list()[0].state, AgentState::Running);
+    let other = Event::TaskEnded {
+        task_id: "zzz".into(),
+        tool_use_id: None,
+        status: "completed".into(),
+        summary: "another task".into(),
+    };
+    assert!(agents.fold(&other, 5).is_empty());
+    agents.fold(
+        &Event::TaskEnded {
+            task_id: "a1b2c3d4".into(),
+            tool_use_id: None,
+            status: "stopped".into(),
+            summary: String::new(),
+        },
+        7,
+    );
+    let agent = &agents.list()[0];
+    assert_eq!(agent.state, AgentState::Failed);
+    assert_eq!(
+        (agent.ended_at, agent.result.as_deref()),
+        (Some(7), Some("stopped"))
+    );
+}
+
+// A sibling folder that starts with the project's name is not inside it:
+// its files are shown whole, not as if they were the project's.
+#[test]
+fn an_action_outside_the_folder_shows_its_whole_path() {
+    use h7_core::agents::action;
+    use serde_json::json;
+    let cwd = std::path::Path::new(r"C:\work\h7");
+    let read = |path: &str| action("Read", &json!({ "file_path": path }), cwd);
+    assert_eq!(read(r"C:\work\h7\src\lib.rs"), r"Read src\lib.rs");
+    assert_eq!(read(r"c:\WORK\h7/src/lib.rs"), "Read src/lib.rs");
+    assert_eq!(
+        read(r"C:\work\h7-review\src\lib.rs"),
+        r"Read C:\work\h7-review\src\lib.rs"
+    );
+    assert_eq!(
+        read(r"C:\work\h7-secrets\.env"),
+        r"Read C:\work\h7-secrets\.env"
+    );
+    let root = std::path::Path::new("/");
+    assert_eq!(
+        action("Read", &json!({ "file_path": "/etc/hosts" }), root),
+        "Read etc/hosts"
+    );
+}

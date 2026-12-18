@@ -1,0 +1,188 @@
+//! Shapes used inside replies.
+
+use serde::{Deserialize, Serialize};
+
+/// A chat in the chat list: one of Claude Code's sessions.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Chat {
+    /// Claude's session id.
+    pub id: String,
+    /// The H7 name if it has one, else the first user message.
+    pub title: String,
+    /// The folder it ran in; empty if unknown.
+    pub cwd: String,
+    /// Unix time in milliseconds of the last change.
+    pub updated_at: u64,
+    pub pinned: bool,
+    /// The name given in H7, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// A session the server holds. The server owns it: every change goes out
+/// whole, as a `session_updated` event with a higher `rev`, and a client
+/// keeps the one with the highest `rev` and draws from it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionInfo {
+    /// The server's id for the session (not Claude's).
+    pub session_id: String,
+    /// Goes up with every change.
+    #[serde(default)]
+    pub rev: u64,
+    /// Claude's session id, once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    /// Ids the chat had before, if Claude gave it a new one on resume.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub aliases: Vec<String>,
+    /// The chat's title, one line: its H7 name, else Claude's title, else
+    /// its first message; empty before the first message.
+    #[serde(default)]
+    pub title: String,
+    /// The name given in H7, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub mode: String,
+    /// How hard Claude thinks (`--effort`), if H7 set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    pub busy: bool,
+    /// An approval or question waits for an answer.
+    #[serde(default)]
+    pub waiting: bool,
+    /// When it last became busy, waiting or idle: Unix time in
+    /// milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    /// What the turn does now, from its latest tool call (`Bash cargo
+    /// test`, `Edit src/lib.rs`); none between turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    pub attached_clients: u32,
+    /// Set for a session a plugin started in the background
+    /// (`h7.agents.start`): the agents dashboard lists it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
+    /// Dormant: idle for a while with no window, its `claude` stopped
+    /// (or not started since the server restarted). It is still listed;
+    /// the next message resumes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>"))]
+    pub dormant: bool,
+}
+
+/// What a background session is and does now.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Background {
+    /// The plugin that started it.
+    pub by: String,
+    /// What it is, for the dashboard: `dispatch #42 crash on resize`.
+    pub name: String,
+    /// Unix time in milliseconds.
+    pub started_at: u64,
+    /// What it does now or last did: `Bash cargo test`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// Its tool calls so far.
+    #[serde(default)]
+    pub tools: u32,
+    /// Its `claude` process ended (the session goes on with the next
+    /// message).
+    #[serde(default)]
+    pub ended: bool,
+}
+
+/// A `/` command.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Command {
+    /// Without the slash.
+    pub name: String,
+    pub description: String,
+    pub source: Source,
+    /// More about where it comes from, e.g. the script file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// False when another command of the same name runs instead.
+    pub runs: bool,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    H7,
+    Claude,
+    User,
+    Project,
+    Skill,
+    Plugin,
+    Script,
+}
+
+/// One of Claude's subagents (its `Task` tool), as the server follows it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Agent {
+    /// The id of the tool call that started it.
+    pub id: String,
+    /// 1 for the session's first subagent, and so on.
+    pub n: u32,
+    /// The task's description, else its agent type.
+    pub name: String,
+    /// The agent type, e.g. `general-purpose`; empty if not given.
+    pub kind: String,
+    pub state: AgentState,
+    /// What it does now (or last did), e.g. `Bash cargo test`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// Unix time in milliseconds.
+    pub started_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
+    /// Tool calls so far.
+    pub tools: u32,
+    /// Output tokens so far.
+    pub tokens: u64,
+    pub todos: Vec<Todo>,
+    /// The first line of its result, once it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    Running,
+    /// One of its approvals or questions waits for an answer.
+    Waiting,
+    Done,
+    Failed,
+}
+
+/// One item of a `TodoWrite` list.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Todo {
+    pub content: String,
+    /// `pending`, `in_progress` or `completed`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_form: Option<String>,
+}

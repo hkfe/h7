@@ -1,0 +1,214 @@
+{
+  "format": 1,
+  "plugins": {
+    "agents": {
+      "author": "h7",
+      "default": true,
+      "description": "The agents screen (ctrl+b) and the tasks popup (ctrl+t)",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "07545cfc723f68639f10b46e8145b35f87d2922c3ef350e669658197b0d1ef3b",
+      "min_h7": "0.2.0",
+      "requires": [
+        "motion"
+      ],
+      "version": "0.2.0"
+    },
+    "autotitle": {
+      "author": "h7",
+      "default": true,
+      "description": "Names each chat from what it is about, with a small model",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "b8cd0b7c891a1134d31bdb5ce80bc4a1c25ea0a3bf96979eac7412bcd52ce432",
+      "min_h7": "0.2.0",
+      "requires": [],
+      "version": "0.2.0"
+    },
+    "celebrate": {
+      "author": "h7",
+      "description": "/celebrate <what>: a small popup that sparkles",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "955ec6f963565739606b5335d302a01aca3fb72316b5c3dcb3780b3bf987c825",
+      "min_h7": "0.2.0",
+      "requires": [
+        "motion",
+        "sparkle"
+      ],
+      "version": "0.1.0"
+    },
+    "chats": {
+      "author": "h7",
+      "default": true,
+      "description": "The chat commands: /clear, /resume, /rename, /pin, /unpin",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "286e788897793a56aea4514480690783cac5ebec9bb7290a9db9577424782af0",
+      "min_h7": "0.2.0",
+      "requires": [],
+      "version": "0.2.0"
+    },
+    "discord": {
+      "author": "h7",
+      "description": "Discord Rich Presence: what you do in H7 on your Discord profile",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "24a7464a65cc09a94c1f69e51551c41229fd5e735467d9e6f843247c6f436323",
+      "min_h7": "0.2.0",
+      "requires": [],
+      "version": "0.2.3"
+    },
+    "dispatch": {
+      "author": "h7",
+      "description": "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a toast when done",
+      "files": [
+        "init.luau",
+        "plugin.toml",
+        "prompt.luau",
+        "sanitize.luau"
+      ],
+      "hash": "a46ee85ddf245e17022ae624f2f36eb82f6d3e76d66751ab7ce136d0bc1dfef7",
+      "min_h7": "0.2.0",
+      "requires": [],
+      "version": "0.4.5"
+    },
+    "git": {
+      "author": "h7",
+      "default": true,
+      "description": "The folder's git branch at the top right",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "141a1044ced444bb4c48a3f759232ea8b925b8c86cbfab6609baf2d3e426ca5c",
+      "min_h7": "0.2.0",
+      "requires": [],
+      "version": "0.2.0"
+    },
+    "models": {
+      "author": "h7",
+      "default": true,
+      "description": "/model and /mode, with lists to choose from",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "18c083eb1ecb0101b0dc0b07448b3351f048197e4e25cb7c21032c8cc47c0f91",
+      "min_h7": "0.2.0",
+      "requires": [],
+      "version": "0.2.0"
+    },
+    "motion": {
+      "author": "h7",
+      "default": true,
+      "description": "How H7 moves: timings, easings and named animations",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "fb04d34109e0de479c3fbbad5f59b7fa15969d6a0b9cfeeae76145c6442c5f85",
+      "min_h7": "0.2.0",
+      "requires": [],
+      "version": "0.2.0"
+    },
+    "saver": {
+      "author": "h7",
+      "default": true,
+      "description": "The Game of Life screensaver",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "190829bca9316400cd37efc0f7c7f87067fe1abd45dfbf9bb706e7893e4f6672",
+      "min_h7": "0.2.0",
+      "requires": [
+        "motion"
+      ],
+      "version": "0.2.0"
+    },
+    "sparkle": {
+      "author": "h7",
+      "description": "Text that glints: spans for other plugins, built on motion",
+      "files": [
+        "init.luau",
+        "palette.luau",
+        "plugin.toml"
+      ],
+      "hash": "f28286ebae965e5006036774855116756452f2c3cb596959f5df7c6b70e17180",
+      "min_h7": "0.2.0",
+      "requires": [
+        "motion"
+      ],
+      "version": "0.1.0"
+    },
+    "status": {
+      "author": "h7",
+      "default": true,
+      "description": "The status line: model, context, cost, tasks and agents",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "cf3401622d22b67f321f3daab6e9a35933b2518aa2c83b261ca1bd4dafee73ec",
+      "min_h7": "0.2.0",
+      "requires": [
+        "motion"
+      ],
+      "version": "0.2.0"
+    },
+    "themes": {
+      "author": "h7",
+      "default": true,
+      "description": "The ember palette",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "245dda4545fc364f588871b92c3993ff82cfd3d8620be529ba8b201a5944b1ae",
+      "min_h7": "0.2.0",
+      "requires": [],
+      "version": "0.2.0"
+    },
+    "thinking": {
+      "author": "h7",
+      "default": true,
+      "description": "A few words about each finished thinking block",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "7ccafe84122e98970aa80a36174e86a81e38066f5c476f30a84ecd49942218ff",
+      "min_h7": "0.2.0",
+      "requires": [
+        "motion"
+      ],
+      "version": "0.2.0"
+    },
+    "working": {
+      "author": "h7",
+      "default": true,
+      "description": "Playful words on the working line while Claude thinks",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "78525cd10d76c6908cfab77bc59bbe9d062486b7638e24c68842d6bad18fba3e",
+      "min_h7": "0.2.0",
+      "requires": [
+        "motion"
+      ],
+      "version": "0.2.0"
+    }
+  }
+}

@@ -1,529 +1,358 @@
 # H7
 
-H7 is a coding-agent CLI written in Rust. It does not talk to model APIs
-itself: it wraps existing agent CLIs (Claude Code first) and puts one server
-and a common client protocol on top of them. H7 runs Luau plugins the user
-writes, and ships none.
+A full-screen terminal app for Claude Code. It runs the real `claude` CLI
+underneath, so your Claude Code setup, chats, commands and skills work as
+they are, and it adds a server that keeps chats alive, a subagent
+dashboard and Luau plugins.
 
-One H7 server runs per machine (per H7 home). It owns the sessions and the
-backend processes; `h7` commands are thin clients that talk to it over a local
-socket (a Unix socket, or a named pipe on Windows) with newline-delimited
-JSON-RPC 2.0. A session therefore outlives the terminal that started it, and
-any number of clients can watch the same session at once.
+![A chat in H7: a fix with tool calls and inline diffs](docs/images/chat.svg)
 
-## Build and install
-
-Requires a recent stable Rust (edition 2024; developed with 1.95).
-
-```
-cargo build                    # debug build: target/debug/h7
-cargo install --path crates/h7 # installs `h7` into ~/.cargo/bin
-```
-
-The `claude` backend needs the Claude Code CLI (`claude`) on `PATH`. Building
-needs a C++17 compiler too, for Luau.
-
-The `codex` backend needs the Codex CLI (`codex`, 0.162.0 or newer) on `PATH`,
-signed in (`codex login`); `H7_CODEX_BIN` names another executable.
-
-## Commands
-
-```
-h7 [--idle-secs N] [--no-color] [--session ID]
-h7 run [--backend claude|codex] [--cwd DIR] [--permission-mode MODE] <PROMPT>
-h7 attach [SESSION_ID] [--no-follow]
-h7 send <SESSION_ID> <TEXT>
-h7 ls
-h7 close <SESSION_ID>
-h7 approve <SESSION_ID> <APPROVAL_ID> [--deny]
-h7 server run|start|status|stop|restart
-h7 server logs [-f]
-h7 plugin list|reload|enable|disable
-h7 screensaver [--print] [--rows N] [--aspect R] [--hour H] [--no-color]
-```
-
-- `h7` without a command opens the interactive UI (see below). It needs a
-  terminal: without one it prints a pointer to `h7 run` and exits 2.
-- `h7 run` creates a session, prints its events until the turn completes and
-  exits 0 (1 if the turn ended in error). It prints `session <id>` to stderr
-  first. It starts the server if none is running.
-- `h7 attach` replays a session from the start, then follows it live until it
-  exits or Ctrl+C. Without an id it picks the most recently created session.
-  `--no-follow` exits after the replay.
-- `h7 send` sends a follow-up message to a session and prints the reply.
-  Sends queue: a message sent while the session is mid-turn waits on the
-  server until the turns ahead of it finish, and `send` prints only its own
-  turn (exit 1 if that turn ends in error). Ctrl+C interrupts the turn once its
-  message has been printed; before that, Ctrl+C stops waiting without
-  interrupting anything, and the message stays queued (or its turn runs).
-
-  `run`, `attach` and `send` print what the agent says as it is when their
-  output goes to a file or a pipe. On a terminal they write control
-  characters as escapes (`\u{1b}`, `\r`), keeping line breaks and tabs, so
-  an agent cannot send the terminal escape sequences (a title change, a
-  clipboard write).
-- `h7 ls` lists sessions: id, backend, state, working directory.
-- `h7 close` shuts a session's backend down.
-- `h7 approve` answers a pending approval (see below): it approves, or denies
-  with `--deny`. Exit 0 once the answer is recorded; 1 if the approval is not
-  pending (unknown, or already answered) or the session does not exist.
-- `h7 server run` runs the server in the foreground (this is what auto-start
-  spawns); `start` starts it in the background if needed, `status` reports on
-  it, `stop` shuts it down (closing every session), `restart` does both.
-
-  A server started automatically (by `run`, `start` or any command that
-  needs one) inherits the environment of the client that started it,
-  including the `PATH` it uses to find `claude`. Later clients do not change
-  it: after changing `PATH` or other settings, `h7 server restart`. Its working
-  directory is the H7 home.
-
-  Two servers started at the same moment for the same home, by hand or
-  automatically, end as one: the second exits with status 1 and
-  `an H7 server is already running`.
-- `h7 server logs` prints the last 100 lines of the server's log
-  (`logs/server.log` in the H7 home); with `-f` it then keeps printing what
-  the server logs, until Ctrl+C. It reads the file, so it works whether or
-  not a server is running; it exits 1 if no server has ever run for the home.
-- `h7 screensaver` runs the animated H7 logo full-screen; any key exits.
-  `--print` prints a single frame.
-
-## The interactive UI
-
-Bare `h7` opens a full-screen terminal UI on the session most recently
-created in the current directory that has not exited, or on the one named
-with `--session`. With no such session it shows an empty screen: type a
-message and press Enter, and a session starts in the current directory with
-that message as its first prompt. Like every other command, it starts the
-server if none is running.
-
-```
- > user text
- assistant text, wrapped to the width
- ⏵ tool name (kind)  one-line summary of its input
- · notice (from H7 or a plugin)
- ✗ tool error, first line
- Allow shell: echo hi ?  [y] allow  [n] deny  [v] ...      (only while one is pending)
- › the input, 1 to 8 rows
- ● a1b2c3  claude · opus  running  +2 queued  1.2k↑ 3.4k↓ $0.04      2/3 sessions   F1 help
-```
-
-The transcript fills the screen above the input. The last row is the status
-line: the session's id, backend and model, its state, the tokens and cost
-reported so far, and which of how many sessions this is. A message (a failed
-request, a question such as the `y/n` of Ctrl+W) takes the status line's
-place while it is shown. A terminal smaller than 40 columns by 8 rows shows
-only `terminal too small`.
-
-A tool call shows the agent's name for the tool and, in parentheses, its kind
-(`read`, `edit`, `shell`, `search`, `web`, `plugin`); a tool of kind `other`
-shows its name only.
-
-Flags:
-
-| Flag | Meaning |
+| | |
 |---|---|
-| `--idle-secs N` | seconds without input before the screensaver shows (default 300; 0 disables it) |
-| `--no-color` | no colours; also when `NO_COLOR` is set |
-| `--session ID` | attach to this session instead of the most recent one for the current directory |
+| ![The home screen: recent chats in this folder](docs/images/home.svg) | ![A subagent asks to run a command; the box takes the input's place](docs/images/approval.svg) |
+| Home: this folder's recent chats | An approval, here from a subagent |
+| ![The agents dashboard: every subagent with its state, tokens and transcript](docs/images/agents.svg) | ![The screensaver: the Game of Life in braille dots](docs/images/screensaver.svg) |
+| `ctrl+b`: the agents dashboard | The screensaver, after five idle minutes |
 
-Keys:
+These are real frames of the TUI against a made-up session, drawn by
+[`tui/scripts/render-readme-images.tsx`](tui/scripts/render-readme-images.tsx).
 
-| Key | What it does |
-|---|---|
-| Enter | send the input (starts a session if there is none) |
-| Shift+Enter, Alt+Enter, Ctrl+J | new line in the input |
-| Esc | interrupt the running turn; if idle, clear the input |
-| Ctrl+C | interrupt the running turn; when idle, press twice within 2 s to quit |
-| Ctrl+D | quit when the input is empty |
-| Ctrl+N | new session in the current directory |
-| Ctrl+S | open the session switcher |
-| Ctrl+W | close this session (asks `y/n` in the status line) |
-| PageUp, PageDown, mouse wheel | scroll the transcript |
-| End, Ctrl+End | back to the bottom, following new lines again |
-| Up, Down | input history (the line above or below in a multi-line input) |
-| Ctrl+Left, Ctrl+Right | move by word |
-| F1 | help: these keys, on screen |
+H7 is a preview (iteration 02). See [Status](#status).
 
-In the session switcher: Up/Down or `k`/`j` move the selection, Enter
-switches to the selected session, `n` starts a new one, `x` closes the
-selected one, Esc goes back. Pasted text goes into the input, line breaks
-included.
+## What it does differently
 
-Input that starts with `/name` runs an H7 command, not a message: `/help`
-(built in; it shows the keys and the commands there are) or a command a
-plugin added (see Plugins below). Tab completes a command's name. A name that
-is neither is an error (`unknown command: /name` in the status line) and
-nothing reaches the agent, even with no plugin installed. To send a line that
-starts with a slash, such as an agent's own `/compact`, type `//`: `//text`
-sends `/text` to the agent as it is. This holds on every server with plugins
-on, which is the default; on a server started with `H7_DISABLE_PLUGINS=1`
-(see Plugins) input goes to the agent unchanged, slash and all.
+- **Chats outlive the window.** `h7` is a thin client. One `h7-server` per
+  machine owns every chat: close the terminal and the turn keeps going;
+  open the chat again, from any number of windows at once, and you see it
+  live. Every window knows every thread: the status line shows
+  `◆ 2 need you` when threads no window shows wait for an approval or a
+  question (one whose window closed mid-approval, say); ctrl+n opens the
+  one that has waited longest.
+  A chat nobody has open and that is not running sleeps after 30
+  minutes and resumes (`claude --resume`) when opened.
+- **Nothing to migrate.** H7 keeps no copy of your chats. It lists Claude
+  Code's own sessions, so `h7 --resume` opens any Claude Code chat and
+  Claude Code's `/resume` sees H7's. Because the real CLI runs underneath,
+  your settings, `CLAUDE.md`, MCP servers, slash commands and skills
+  apply; the `/` menu lists your commands and skills next to H7's.
+  H7 runs Claude non-interactively (`-p`), which skips Claude Code's own
+  "Do you trust this folder?" check, so H7 asks instead: a folder with its
+  own `.claude/settings.json`, `.claude/settings.local.json` or `.mcp.json`
+  (hooks, permissions, MCP servers) runs Claude with only your user
+  settings and no MCP servers (`--setting-sources user
+  --strict-mcp-config`) until you trust it.
+- **Subagents you can watch.** The status line counts agents by state.
+  `ctrl+b` opens a dashboard of every agent (state, tool calls, tokens,
+  the selected agent's transcript); Enter switches into one, full-screen
+  and read-only, `[` and `]` step between them. An agent's approval or
+  question shows in the main chat, labelled with the agent. `ctrl+t` shows
+  the todo list, the main plan and each agent's own.
+- **Plugins for the parts you look at.** Plugins are Luau scripts run by
+  the server. They add commands, hear events, bind keys, and show status
+  segments, panels, popups and full-window screens. H7's own palette,
+  status line, agents dashboard, thinking summaries, chat titles,
+  screensaver and animation timings are plugins you can edit, turn off or replace. More
+  come from a registry in this repo.
+- **Animation on a frame clock.** Spinners, fades and transitions are
+  declared by plugins and run by the TUI at up to 60 frames a second, only
+  while something moves; idle, it draws nothing. `[motion] reduced = true`
+  turns movement off.
 
-Quitting the UI leaves its sessions running on the server; `h7`, `h7 attach`
-or another `h7` in a second terminal picks them up again. Two UIs on the same
-session show the same transcript.
+### Compared with Claude Code and Codex CLI
 
-A transcript in the UI keeps at most 10 000 items (messages, tool calls,
-notices). When a session grows past that, the UI drops the oldest 1 000 and
-a line at the top says how many have been dropped so far. The server's own
-record of the session is not cut: `h7 attach <id>` still replays all of it.
+|  | H7 | Claude Code | Codex CLI |
+|---|---|---|---|
+| Runs the agent | the `claude` CLI, underneath | itself | itself |
+| Models | Claude, through Claude Code | Claude | OpenAI's by default |
+| Written in | Rust (server), TypeScript (TUI) | TypeScript | Rust |
+| Source | public, this repo | not open source | open source, Apache-2.0 |
+| Chats stored in | Claude Code's session files | `~/.claude/projects` | `~/.codex/sessions` |
 
-If the server stops while the UI is open, the transcript stays on screen
-with `server connection closed — press any key to quit`.
+H7 does not replace Claude Code: it needs it installed and signed in, and
+everything Claude does goes through it.
 
-### Idle screensaver
+## Install
 
-After `--idle-secs` seconds without a key, a mouse event or a paste, the UI
-shows the animated H7 logo (the one `h7 screensaver` runs) in place of the
-transcript. Any key, mouse movement, paste or the terminal regaining focus
-brings the UI back as it was; the key that does so is not typed into the
-input. Sessions keep running meanwhile. The screensaver does not start
-while an approval of the session on screen is waiting for an answer.
+There are no prebuilt downloads yet: `install.py` builds H7 from a clone
+and installs it. You need:
 
-### Queueing
+- git, and Python 3.9 or newer (for `install.py`, `h7 update` and
+  installing plugins from the registry);
+- Rust 1.95 or newer;
+- Node.js with npm (the TUI's Bun comes from npm);
+- Claude Code (`claude`) on the `PATH`, or set in `config.toml`.
 
-A session works on one message at a time. Every message sent to it, from the
-UI or with `h7 send`, gets a turn number and is answered in that order: one
-sent while a turn is running waits on the server until the turns ahead of it
-have ended. So Enter in the UI never has to wait for the agent to finish,
-and several clients can send to one session without their messages mixing.
+Windows, from `cmd.exe`:
 
-- The session counts as `running` until the queue is empty.
-- Esc or Ctrl+C in the UI (and Ctrl+C in `h7 send`) interrupts the turn in
-  progress only; queued messages stay queued and run next.
-- If the session exits, the turn in progress and every queued one end in
-  error with `session exited`; queued messages never reach the backend.
-- The status line's `+N queued` is the count from the last session list the
-  UI fetched: at start, when the switcher opens, after a session is created
-  or closed, and whenever a session's state changes. A message queued behind
-  a turn that is already running changes no state, so the count can be
-  behind until that turn ends.
+```
+git clone -b preview-iteration02 https://github.com/hkfe/h7.git
+cd h7
+python install.py
+```
 
-### Approvals
+Linux, macOS or Git Bash: the same, with `python3 install.py`.
 
-A backend can ask permission before it acts. The request reaches every client
-attached to the session; `run`, `attach` and `send` print it as
-`[approval <id>] <tool> <input as JSON>`, for example
-`[approval a1] shell {"command":"echo hi"}`. Any client can answer it with
-`h7 approve <session> <id> [--deny]`. The first answer wins: the server
-records it as `[approved <id>]` or `[denied <id>]`, which every client sees
-exactly once, passes it to the backend, and refuses later answers. Interrupting
-the turn, or the session exiting, denies every approval still pending. `ls`
-does not show pending approvals yet; `session.list` reports how many each
-session has (`pending_approvals`).
+It builds with `scripts/build` into `~/.h7/versions/<version>-<commit>/`
+(`%USERPROFILE%\.h7\versions\...`; `H7_HOME` or `--home` for another
+home), points `~/.h7/bin` at it and records the install in
+`~/.h7/install.json`. On Windows `bin` holds `h7.cmd` and
+`h7-server.cmd`, with `h7` and `h7-server` sh launchers next to them for
+Git Bash, and install.py asks before adding `bin` to your user
+`PATH` (`--yes` adds it without asking, `--no-path` leaves it alone); open
+a new terminal afterwards. Elsewhere it prints the line to add to your
+shell's startup file. A home given with `--home` is written into the
+launchers in `bin` as `H7_HOME` (unless `H7_HOME` is set), so `h7`,
+`h7-server` and `h7 update` use it. Running install.py again for the
+version already in use only rewrites `bin` and the PATH: the server keeps
+running. `--clone <path>` builds another clone; `install.py`
+on its own clones h7 into `~/.h7/src` first, and when run again
+fast-forwards that clone (refusing, as `h7 update` does, uncommitted
+changes or unpushed commits; `--branch` must name the branch it is on).
+Stop a running H7 (`h7 stop`) before installing over it.
 
-In the interactive UI a pending approval of the session on screen shows as a
-bar above the input, `Allow <tool>: <summary> ?  [y] allow  [n] deny  [v]`:
-`y` allows, `n` or Esc denies, `v` shows or hides the request's whole input,
-pretty-printed. Enter never allows, so a message being typed when the bar
-appears cannot answer it; for the same reason `y`, `n`, Esc and `v` do
-nothing until one second has passed without typing since a request
-appeared (or the next one replaced it), and letters typed meanwhile go into
-the input, so a `y` in the middle of a word never answers. Other
-typing and pastes go on into the input while the bar is up (Enter does not
-send meanwhile); Ctrl+S and PageUp/PageDown still work. An approval answered
-elsewhere (another UI, `h7 approve`) clears the bar in every UI.
+### Update
 
-With the Claude Code backend, every permission prompt the CLI would show in a
-terminal becomes an approval, for example
-`[approval <id>] Write {"content":"hi","file_path":".../probe.txt"}`: by
-default (no `--permission-mode`) Claude Code asks before editing files or
-running commands, and reads in the working directory need no answer. The turn
-waits until someone answers; a denial is passed to Claude as "denied by user".
-`--permission-mode` changes what Claude Code asks about (`acceptEdits`,
-`plan`, ...); `bypassPermissions` and `dontAsk` never ask, so no approval
-appears in those modes.
+```
+h7 update            fetch the clone, fast-forward, build, restart into it
+h7 update --check    only say whether there is an update
+h7 update --rollback go back to the previous version
+```
 
-If the server stops while `run`, `attach` or `send` is following a session,
-the command exits with status 1 and reports `server connection closed`.
+`h7 update` follows the branch the clone was on at install, and refuses
+when the clone has been switched to another (run `install.py` again to
+follow that one). It refuses, and changes nothing, when the clone has
+uncommitted changes (new files in the folders the build reads count) or
+commits the remote does not have: it never resets, stashes or forces,
+and only fast-forwards. It says so when that branch is gone from the
+remote, or was rewritten there. `install.py` builds uncommitted changes
+too, under a version name of their own (`...-dirty-<tag>`), so
+`h7 update` never takes that build for the commit's. It builds the new
+version next to the running one, then stops the server (`h7 stop`; close
+open H7 windows first, or they start the old server again) and switches
+`bin` over. The new server installs or refreshes the default plugins.
+The current and the previous version are kept; older ones are deleted.
+
+### Building by hand
+
+`scripts\build.cmd` (Windows) or `scripts/build` puts `h7` and
+`h7-server` (`h7.exe` and `h7-server.exe` on Windows) into `dist/`, with
+the plugin install handler in `dist/h7pkg/` and the updater in
+`dist/h7up/` (`H7_DIST` picks another folder). `h7` finds `h7-server`
+next to itself, or at `H7_SERVER`. Run it from there, or put `dist` on
+your `PATH`; `h7 update` only updates an H7 that `install.py` installed.
+
+## Run
+
+In the folder you want to work in:
+
+```
+h7                 a new chat in this folder
+h7 --continue      the newest chat in this folder
+h7 --resume        pick a chat (Claude Code's and H7's alike)
+h7 --resume <id>   continue that chat
+h7 stop            stop the server
+h7 update          update H7 (see Install)
+```
+
+The first `h7` starts `h7-server`; it keeps running after windows close
+until `h7 stop`. Open windows ride out a restart or crash: they reconnect
+(starting the server again if needed) and reopen their chats, and the new
+server
+lists every thread that had a chat again, starting each one's `claude`
+only when it is used. After `h7 stop` open windows do not start it again:
+they wait (for an upgraded server, say) and reconnect once one runs. A
+thread left with no window for 30 minutes goes dormant the same way: its
+`claude` stops, it stays listed, and it resumes when used; only closing it
+forgets it.
+
+H7 keeps its data in `~/.h7` (`%USERPROFILE%\.h7` on Windows), or in
+`H7_HOME`: `config.toml`, `chats.json` (names and pins), `threads.json`
+(the threads to hold again after a restart), `server.lock` (held by the
+running server), `server.log` and
+`scripts/` (your scripts and plugins). Each H7 home has its own server, so
+a second home is a second, separate H7:
+
+```
+set H7_HOME=%USERPROFILE%\.h7-test      (cmd.exe)
+export H7_HOME=~/.h7-test               (bash)
+```
+
+```toml
+# config.toml
+claude = 'C:\path\to\claude.exe'   # default: claude on the PATH
+model = "sonnet"                    # model for new chats
+permission_mode = "default"         # or acceptEdits, plan
+effort = "high"                     # low, medium, high, xhigh or max
+
+[plugins]
+disabled = ["saver"]                # plugins to leave off
+
+[motion]
+reduced = true                      # no movement
+
+[thinking]
+summary = "visible"                 # or "model" (Haiku writes it), "off"
+
+[autotitle]
+every = 6                           # turns between topic checks
+model = "haiku"                     # the model that names chats
+```
+
+A plugin that asks a model (`autotitle`, `thinking` with
+`summary = "model"`) runs your own `claude` headless: no tools, at most
+$0.05 and 60 seconds a call. A plugin you install asks you once before it
+may, and your answer is kept under `[plugins.allowed]`.
+
+### Keys
+
+Enter sends, Shift+Enter (or Ctrl+J) makes a new line, Up and Down recall
+what you sent, Esc stops the turn, Ctrl+C stops the turn, clears the input
+or quits. Ctrl+R opens the chat list; on the home screen Up/Down and Enter
+open a recent chat. PageUp/PageDown, Ctrl+Up/Down and the wheel scroll
+(Ctrl+End goes back down); Ctrl+O or a click unfolds tools. Dragging
+selects and copies chat text (Shift+drag uses the terminal's own
+selection). `?` on an empty input lists the keys.
+
+Ctrl+V (Alt+V on Windows) pastes the clipboard's image as an `[Image #1]`
+chip; pasting or dropping an image file does the same, and any other file
+goes in as `@path`. `@` completes paths in the folder. Backspace removes a
+chip whole, and a message recalled with Up keeps its images.
+
+When Claude asks to run a tool, a box takes the input's place: `1` (or
+`y`) allows, `2` allows and stops asking for the rest of the session when
+Claude offers it, the last option (or `n`, or Esc) says no and stops the
+turn, so you can say what to do instead (for a subagent's request, no
+stops nothing: the turn goes on); `e` edits the input first. Questions
+use the same box: the options by number, `Other` to type your own
+answer, Tab and Shift+Tab between questions, then a review.
+
+`/` opens the command menu: H7's own (`/clear`, `/model <name>`,
+`/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/plugin`,
+`/help`, `/quit`), your plugins', your Claude commands and skills, and the
+CLI's own (such as `/compact`). Anything H7 does not know goes to Claude
+as typed.
 
 ## Plugins
 
-H7 ships no plugins and installs none: a fresh home has no `plugins/`
-directory, and H7 never writes one. A plugin is Luau code you write (or take
-from someone you trust: it runs inside the server).
+The server loads plugins from `~/.h7/scripts` and from `.h7/scripts` in a
+chat's folder, and reloads them when a file changes. A folder's own
+scripts came with the folder, so H7 asks once whether you trust it before
+loading them (kept in `~/.h7/trusted.json`); the same question covers the
+folder's own Claude settings and `.mcp.json`. A script error shows in the
+chat; it never stops H7. A plugin's model call (`h7.complete`) never loads
+a folder's Claude settings, trusted or not.
 
-A plugin lives in `<home>/plugins/<name>/init.luau`. The name is 1 to 32
-characters of `a-z`, `0-9`, `_` and `-`, starting with a letter or digit. The
-server loads every enabled plugin when it starts, in name order. Each plugin
-has its own thread and its own Luau state, and `require` resolves inside the
-plugin's own directory only. In this version a plugin has no file, process or
-network access: it can look at the events of sessions, change some of them,
-add slash commands, add tools for the agent and add a status segment.
-Registration happens while `init.luau` runs; what a plugin registers is
-fixed until it is reloaded.
+### The defaults
 
-There are four calls.
+H7's own look is eleven plugins. They live in
+[`plugin-registry/`](plugin-registry/) with every other plugin, marked
+`default = true`; they ship inside `h7-server`, which installs them on
+first run into `~/.h7/scripts/<name>/`, where you can edit or remove them:
 
-**`h7.on(event_type, fn)`** calls `fn(event, ctx)` for every event of that
-type (`"tool_call"`, `"approval_requested"`, `"assistant_text"`, ..., or
-`"*"` for all) before it is recorded. Return `nil` to pass the event on
-unchanged, a table to pass a changed event on instead, or `false` to drop it.
-Later plugins see what earlier ones produced. `ctx.session` is the session's
-id and `ctx.approve(id, allowed)` answers an approval request like a user
-would (the first answer wins). A hook cannot change an event's `type`, `id` or
-`kind`, and cannot drop an approval request or an answer: such a change is
-refused and logged, and the event goes on as the plugin received it.
-A hook on `approval_resolved` may turn a user's allow into a deny, never a
-deny into an allow, and cannot change an answer the backend gave itself (a
-cancellation, say). Interrupt, close and shutdown never pass through
-plugins, and there is no hook for `notice`.
+| Plugin | What it does |
+|---|---|
+| `motion` | timing tokens, easings, spinners and named animations, for the TUI and the other plugins |
+| `themes` | the ember palette |
+| `status` | the status line's right side: model, context used, cost, `2/5 tasks`, agents by state |
+| `agents` | `ctrl+b` the agents dashboard, `ctrl+t` the todo list |
+| `thinking` | a few words about each thinking block |
+| `git` | the folder's git branch at the top right |
+| `chats` | `/clear`, `/resume`, `/rename`, `/pin`, `/unpin` |
+| `models` | `/model` and `/mode`, with lists to choose from |
+| `working` | playful words on the working line while Claude thinks |
+| `saver` | the Game of Life screensaver after five idle minutes |
+| `autotitle` | names each chat from what it is about (Haiku), after the first exchange and when the topic moves; a name you give is kept |
 
-```lua
-h7.on("tool_call", function(event, ctx)
-    h7.log.info(ctx.session .. " called " .. event.name)
-end)
+H7 never overwrites your edits: a new H7 updates only the defaults you
+have not changed. `h7 plugin remove saver` removes one for good;
+`h7 plugin reset-defaults [name...]` brings removed or outdated ones back
+(`--force` replaces your edits too).
 
-h7.on("assistant_text", function(event)
-    if string.find(event.text, "TODO") then
-        event.text = event.text .. " (a todo was mentioned)"
-        return event
-    end
-end)
-```
+### The registry
 
-**`h7.command(name, fn)`** adds `/name`. Typing `/name args` in the UI calls
-`fn(args, ctx)`. `ctx.session` is the session's id, `ctx.send(text)` sends a
-user message to it and `ctx.notice(text)` puts a notice in it. A plugin cannot
-register `/help`, which is built into H7 (nor any other built-in command;
-later built-ins join that list), and a name an earlier plugin holds is not
-available to a later one. Pass `{ name = ..., description = ... }` instead of
-a name to give the command the line `/help` shows.
-
-While plugins are on, the UI takes every `/name ...` input as a command,
-whether or not a plugin added that name: an unknown name is an error and is
-not sent to the agent. `//text` sends `/text` to the agent as it is.
-
-```lua
-h7.command({ name = "shout", description = "Send a message in capitals" }, function(args, ctx)
-    ctx.send(string.upper(args))
-    ctx.notice("sent")
-end)
-```
-
-**`h7.tool(spec, fn)`** adds a tool the agent can call. `spec` is
-`{ name, description, input_schema }` (a JSON Schema). `fn(input)` returns a
-string or a table (sent as JSON), or raises an error, which the agent sees as
-the tool's error. The agent calls it as `mcp__h7__<name>`, and the call asks
-for approval like any other tool, with kind `plugin`.
-
-```lua
-h7.tool({
-    name = "word_count",
-    description = "Count the words in a text",
-    input_schema = {
-        type = "object",
-        properties = { text = { type = "string" } },
-        required = { "text" },
-    },
-}, function(input)
-    return { words = #string.split(input.text, " ") }
-end)
-```
-
-**`h7.status(fn)`** adds one segment to the status line. `fn(ctx)` returns a
-short string (at most 32 characters) or `nil` for no segment; it is called
-when the session's state or usage changes.
-
-```lua
-h7.status(function(ctx)
-    return ctx.state
-end)
-```
-
-`h7 plugin list` shows every plugin with its state (`loaded`, `failed`,
-`disabled`), what it registered and, for a failed one, why. `h7 plugin reload
-[name]` starts a plugin again from its files (all plugins without a name),
-`h7 plugin enable <name>` and `h7 plugin disable <name>` turn one on or off;
-the disabled ones are kept in `plugins.json`, so they stay off across
-restarts.
-
-**Budgets and faults.** A hook has 100 ms per event, a command 10 s and a tool
-60 s. A hook that raises or overruns passes the event on unchanged and counts
-a fault; after 5 faults the plugin is `failed` until `h7 plugin reload`. A
-plugin that raises while loading is not loaded. A host panic stops the plugin
-for good, until a reload starts a new one. A command's or tool's own error goes
-back to whoever asked and counts no fault. Whatever a plugin does, the server
-never waits for it longer than its budget.
-
-**Tools reach Claude through `h7 mcp-bridge`**, a process Claude Code starts
-from the `--mcp-config` H7 passes it; it connects back to the server. A
-session that was started while no plugin tool existed has none: start a new
-session after adding the first one. Plugin tools reach Claude sessions only:
-a Codex session does not get them (see Codex backend), while commands, hooks
-and status segments work with both backends.
-
-`H7_DISABLE_PLUGINS=1` in the environment of a server starts it without
-loading any plugin: the way out if one misbehaves.
-
-## Codex backend
-
-`h7 run --backend codex ...` (or `h7 --backend codex`) drives `codex app-server`.
-
-- Needs: the Codex CLI 0.162.0 or newer, signed in with `codex login`.
-  `H7_CODEX_BIN` names a specific executable. When two versions are installed,
-  the first `codex` on `PATH` is used; put the newer one first, or set
-  `H7_CODEX_BIN`. An older version is refused with a message naming it.
-- Permission modes (`--permission-mode`):
-
-  | Mode | Codex approval policy | Codex sandbox |
-  |---|---|---|
-  | none, `default`, `acceptEdits` | `on-request` | `workspace-write` |
-  | `read-only`, `plan` | `untrusted` | `read-only` |
-  | `full-access`, `bypassPermissions` | `never` | `danger-full-access` |
-
-  Any other value is refused.
-- Tool kinds: every command Codex runs shows as kind `shell`, even one Codex
-  itself parses as a read or a search (Codex's own classification stays in the
-  tool input as `commandActions`). File changes are `edit`, web searches `web`,
-  calls to Codex's own MCP servers `other`.
-- A plugin that approves `read` and `search` kinds does not approve a Codex
-  command: every one is `shell`.
-- Approvals: Codex's command and file-change approvals appear as H7 approvals
-  (`h7 approve <session> <id>`, add `--deny` to refuse). Denying lets the turn
-  go on: Codex is told the command was declined and carries on. Any other
-  Codex prompt (for instance a prompt from an MCP server) is refused
-  automatically and H7 shows a notice.
-- Interrupt: Ctrl+C or an interrupt cancels pending approvals and then
-  interrupts the turn; the session stays usable.
-- Usage shows token counts and no cost: Codex reports none.
-- Codex warnings (configuration warnings, MCP servers that fail to start,
-  retried errors) show as notices.
-- Sessions are ephemeral Codex threads: nothing is left in the Codex home, and
-  they cannot be resumed with `codex resume`.
-- Your Codex configuration applies, including the MCP servers it lists. Tool
-  calls of those MCP servers are not confined by the Codex sandbox.
-- Plugin tools (`h7.tool`) are not given to Codex sessions: Codex would run
-  them without asking H7 for approval. They reach Claude sessions only. H7
-  has no gate of its own for an MCP tool call made by Codex, and whether Codex
-  asks before calling one in `default` mode has not been checked against the
-  real CLI, so Codex does not get H7's MCP bridge until an `h7` tool call
-  through Codex is shown to raise an H7 approval of kind `plugin` before it
-  runs.
-- On Windows, a failed command with `setup refresh had errors` is a problem of
-  the Codex sandbox on that machine. It is fixed in Codex, not in H7.
-- Closing a session can take up to 10 s: H7 closes Codex's input and waits for
-  it to exit before ending its process tree.
-
-## Files
-
-Everything lives in the H7 home: `$H7_HOME` if set, otherwise `~/.h7`.
-
-- `server.lock`: a lock file. A client holds it while it starts a server
-  automatically, until that server accepts connections; a server started by
-  hand (`h7 server run`) holds it while it binds the socket. So concurrent
-  starts end with exactly one server.
-- `h7.sock` (Unix): the server's socket. On Windows the server listens on the
-  named pipe `\\.\pipe\h7-<username>-<hash of the user name>` instead (with
-  a hash of the home's path appended when `H7_HOME` is set, so every home gets
-  its own pipe).
-- `logs/server.log`: the server's log (`h7 server logs` prints its end).
-- `sessions/<id>.jsonl`: one file per session, one `{"seq": N, "event": ...}`
-  line per event.
-- `plugins/`: the plugins, one directory each (see Plugins). Made by the
-  user, never by H7.
-- `plugins.json`: which plugins are disabled. Written by `h7 plugin enable`
-  and `h7 plugin disable`.
-
-Setting `H7_HOME` to another directory gives a completely separate server.
-
-Only the user who runs the server can connect to it. On Unix the home
-directory is made `0700` and the socket `0600`. On Windows the pipe is
-created owned by that user with an access list that names nobody else, and a
-client checks that the pipe it reached is owned by its own user before it
-sends anything.
-
-## Tests
+More plugins live in [`plugin-registry/`](plugin-registry/) in this repo. Install them
+from the shell or from inside H7; both run the same Python install
+handler:
 
 ```
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+h7 plugin search [text]           list the registry's plugins ([default] marks H7's own)
+h7 plugin info <name>             a plugin's details
+h7 plugin install <name>          install it and what it needs
+h7 plugin update [name...]        update installed plugins
+h7 plugin remove <name>           remove it
+h7 plugin list                    what is installed
+h7 plugin reset-defaults [name]   bring the default plugins back (no Python needed)
 ```
 
-The tests never touch `~/.h7` or a running server: each one uses its own
-temporary `H7_HOME`. They use an in-process scripted backend, `fake`, which the
-server registers only when it runs with `H7_ENABLE_FAKE_BACKEND=1`; no test
-starts the real `claude` or `codex` CLI (the Codex tests run a scripted
-stand-in process). CI runs the same three commands on Windows,
-Linux and macOS.
+Inside H7 it is `/plugin install <name>` and so on; the output shows in
+the chat and the plugins reload. The handler checks each plugin against
+the content hash in the registry's index, installs dependencies first,
+and records what it installed in `~/.h7/scripts/lock.json`. It will not
+replace or remove a plugin whose files you changed, or one it did not
+install, without `--force`.
 
-## What changed since milestone 1
+The registry is read from GitHub: `plugin-registry/` of `hkfe/h7` at the
+branch your H7 was built from (`h7-server --registry-ref` prints it); when
+GitHub has no registry at that branch (a local or deleted one), at
+`master`, and the command says so.
+To use another branch or a local copy, set `plugins.registry_ref` or
+`plugins.registry` in `config.toml` (or pass `--ref` / `--registry`).
 
-Milestone 1 was the core slice: the server, the protocol, the Claude Code
-backend and the plain-text commands. Milestone 2 adds the interactive client:
+Plugins are published by pull request: see
+[Publishing a plugin](CONTRIBUTING.md#publishing-a-plugin).
 
-- Bare `h7` opens the terminal UI instead of printing help.
-- Messages to a session queue on the server as numbered turns. In milestone
-  1, `h7 send` refused a session that was mid-turn; now it queues and prints
-  only its own turn.
-- Approvals: a backend's permission request reaches every attached client,
-  any of them can answer, the first answer wins. `h7 approve` answers from a
-  script. With Claude Code, the CLI's permission prompts arrive this way.
-- A client can stop following a session without disconnecting
-  (`session.unsubscribe`), and subscribing twice to one session no longer
-  duplicates its events.
-- When the server has to kill a backend, it kills the backend's whole
-  process tree, not only the process it started.
-- The server keeps at most 20 exited sessions in memory and in `h7 ls`;
-  older ones are forgotten (their `.jsonl` logs stay on disk).
-- `h7 server logs [-f]`.
-- A server started by hand (`h7 server run`) takes `server.lock` while it
-  binds, so two servers started at the same moment cannot both come up.
-- Windows: the pipe is open to the server's user only and clients verify its
-  owner. Its name now carries a hash of the user name, and `H7_HOME` is made
-  absolute before it is hashed, so a server started by a milestone 1 build is
-  not found by this one: stop it with the old build first.
+**Permissions:** a plugin that asks a model (`model`), shows your
+activity on Discord (`presence`), runs programs (`run`, only those it
+names) or starts Claude sessions in the background (`agents`) says so in
+its first lines, and H7 asks you once before it may; your answer is kept
+under `[plugins.allowed]`. `run` checks the program, not its arguments:
+a plugin allowed to run `git`, `gh` or a shell can run any command as
+you (`git -c alias.x='!...' x`, `gh api`).
 
-The protocol version is still 1. Everything new is an added method, an added
-optional field or a capability the server advertises in `hello` (`turns`,
-`approvals`, `unsubscribe`), so a milestone 1 client still connects to this
-server and its commands still work, with one catch: every Claude Code session
-now runs with `--permission-prompt-tool stdio` (unless its permission mode is
-`bypassPermissions` or `dontAsk`), so a turn that needs permission waits for
-an answer, and a milestone 1 client neither shows the request nor can answer
-it. A milestone 1 `h7 run` or `h7 send` then waits until the request is
-answered from a milestone 2 client (`h7 approve`, or the UI) or the turn is
-interrupted.
+**Reporting a problem:** `h7 plugin install dispatch`, then
+`/dispatch <what went wrong>`. It writes an issue from your report and
+scrubbed debug details (the chat's recent events as kinds and sizes
+only, unless you set `events = "full"`), asks once
+with only its title (there is no preview of the body: the issue is
+public, so only send what may be), files it on `hkfe/h7` with your own
+`gh` when you press Enter, and starts a background agent (`ctrl+b`)
+that fixes it in a fresh git worktree and opens a pull request. See
+[docs/dispatch.md](docs/dispatch.md).
+Otherwise a plugin runs with the whole plugin API, so read one before you
+install it, as you would any script.
 
-## What changed in milestone 3
+### Discord
 
-Every backend now speaks the same vocabulary inside H7:
+`h7 plugin install discord` shows what you do in H7 on your Discord
+profile: the chat (or Idle), Working, Waiting for approval or Idle, the
+time since the turn started, and the h7 logo. Titles and folders stay
+hidden unless you turn them on under `[discord]` in `config.toml`.
+[docs/discord.md](docs/discord.md) has the settings, and how to use your
+own Discord app.
 
-- Tool calls and approval requests carry a `kind` saying what the tool does,
-  whatever the agent calls it: `read`, `edit`, `shell`, `search`, `web`,
-  `plugin` or `other`. The agent's own tool name stays beside it.
-- A new event, `notice` (`level` `info`, `warn` or `error`, and a `text`),
-  carries messages from H7 itself or from plugins.
-- The UI shows the kind next to each tool call (`⏵ Write (edit)  probe.txt`),
-  and shows notices: `info` and `warn` as `·` lines, `error` as a `✗` line.
-  `run`, `attach` and `send` print `[notice] ...` on stdout and
-  `[warning] ...` or `[error] ...` on stderr; their `[tool]` and
-  `[approval]` lines are unchanged.
-- The server checks what each backend sends before recording it: a tool
-  result for a tool call the agent never made, or the answer to a permission
-  request it never asked (or one it resolves twice), is replaced in the session by
-  an error saying what was dropped, and the session goes on.
+## Status
 
-The protocol version is still 1. Both changes are additive: an event without
-`kind` (a session log or a milestone 2 server) reads as kind `other`, and a
-milestone 2 client ignores `kind` and skips `notice` events.
+A preview: iteration 02, on the `preview-iteration02` branch. Expect
+changes, including to the plugin API.
 
-## Current limits
+Works: chats through Claude Code with streaming, tools, diffs, approvals
+and questions; resuming any Claude Code chat; the server, with several
+windows on one chat; subagents (dashboard, switching in, their approvals
+in the main chat) and todos; the `/` menu with Claude's commands and
+skills; Luau plugins, the eleven defaults, and the registry with
+`h7 plugin` and `/plugin`.
 
-- Two real backends: Claude Code and Codex.
-- Plugin tools reach Claude sessions only, not Codex sessions.
-- No plugin UI beyond commands and status segments. The UI's command list
-  refreshes on start, on `/help` and on Tab.
-- One UI theme, no configuration file: the keys and colours are fixed.
-- The UI shows text as plain wrapped text: no Markdown rendering, no syntax
-  highlighting, no diffs.
-- A transcript in the UI holds at most 10 000 items, and the UI has no key
-  that jumps to its top: PageUp and the mouse wheel are the only way up.
-- `h7 ls` does not show queued messages or pending approvals.
-- Every session keeps its backend process running until it is closed (Ctrl+W
-  in the UI, `h7 close <id>`) or `h7 server stop`; nothing reaps idle
-  sessions yet.
-- Sessions are not restored after a server restart: the `.jsonl` logs are
-  only written, never read back, for now.
-- The server's log is one file that is never rotated.
+Missing:
+
+- prebuilt downloads and an installer;
+- backends other than Claude Code.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): building, tests, pull requests,
+and writing and publishing plugins. The design is in
+[`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
