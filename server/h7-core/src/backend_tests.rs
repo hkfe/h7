@@ -160,3 +160,61 @@ fn interrupt_model_and_mode_go_to_the_running_driver() {
         "{calls:?}"
     );
 }
+
+/// Hooks that pass every request and keep only the folder scope of its
+/// offer (`offer_scopes = ["folder"]` in the approvals plugin).
+struct FolderOnly;
+
+impl crate::gate::Policy for FolderOnly {
+    fn active(&self, _: &std::path::Path) -> bool {
+        true
+    }
+
+    fn decide(
+        &self,
+        _: crate::gate::GateRequest,
+        _: Duration,
+        done: Box<dyn FnOnce(crate::gate::Verdicts) + Send>,
+    ) {
+        let only_folder = crate::gate::OfferChoice {
+            suppress: false,
+            scopes: Some(vec![crate::gate::RuleScope::Folder]),
+        };
+        done(crate::gate::Verdicts {
+            answers: vec![("approvals".into(), crate::gate::Narrow::Pass, only_folder)],
+            ..crate::gate::Verdicts::default()
+        });
+    }
+}
+
+#[test]
+fn dont_ask_again_from_a_window_without_scopes_allows_once_where_session_is_not_offered() {
+    let home = tempfile::tempdir().unwrap();
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None).with_trust(home.path().join("h7"), home.path().join("claude"));
+    session.set_policy(Arc::new(FolderOnly));
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "r1".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "cargo test"}),
+        tool_use_id: None,
+    });
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert_eq!(session.offer_scopes("r1"), [crate::gate::RuleScope::Folder]);
+    // A protocol-6 window sends "always" with no scope: it is not refused
+    // (the window has already dropped the card), and no rule is kept.
+    session.approve_always_unscoped("r1").unwrap();
+    assert_eq!(
+        handle.calls().last(),
+        Some(&Call::Approve {
+            request_id: "r1".into(),
+            approval: Approval::Allow,
+            then_mode: None,
+        })
+    );
+    assert!(session.rules().is_empty());
+    assert!(!home.path().join("h7").join("rules.json").exists());
+}
