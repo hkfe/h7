@@ -14,13 +14,13 @@ export const USAGE = `Chat with Claude Code in a terminal UI.
 Usage: h7 [--resume [ID] | --continue]
        h7 stop
        h7 plugin <search|info|install|update|remove|list|reset-defaults> ...
-       h7 update [--check | --rollback]
+       h7 update [--check | --rollback] [--pre] [--path]
 
   --resume [ID]   Continue a chat by its id; without an id, pick one
   -c, --continue  Continue the newest chat in this folder
   stop            Stop the H7 server
   plugin          Find, install, update and remove plugins (h7 plugin help)
-  update          Update H7 from its clone (install.py); --check, --rollback
+  update          Update H7 (from its clone, or from GitHub releases); h7 update -h
   -V, --version   Print the version`
 
 export function parseArgs(argv: string[]): Args {

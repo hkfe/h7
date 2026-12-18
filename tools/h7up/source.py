@@ -9,11 +9,10 @@ in ``cli`` ask nothing else of it:
   complete build (h7, h7-server, h7pkg/, h7up/) into an empty folder,
   returning its ``Build``.
 
-A release mode (prebuilt archives from GitHub Releases, checked against
-their SHA-256) would be a second origin with the same three methods:
-``check`` asks the Releases API, ``take`` does nothing, ``stage``
-downloads, verifies and unpacks. Everything after ``stage`` (moving the
-build into ``versions/``, stopping the server, switching ``bin/``) is
+Release mode (``release``: prebuilt archives from GitHub Releases,
+checked against their SHA-256) is the second origin: it asks the Releases
+API, then downloads, verifies and unpacks. Everything after that (moving
+the build into ``versions/``, stopping the server, switching ``bin/``) is
 shared.
 
 Source mode never resets, stashes or forces: a clone with uncommitted

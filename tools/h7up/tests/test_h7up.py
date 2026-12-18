@@ -55,6 +55,8 @@ FAKE_H7 = textwrap.dedent(
     folder, args = Path(sys.argv[1]), sys.argv[2:]
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(f"h7 {' '.join(args)} {folder.name}\\n")
+    if args == ["--version"]:
+        print("h7 " + (folder / ("h7" + (".exe" if os.name == "nt" else ""))).read_text().strip())
     server = Path(os.environ["FAKE_SERVER"])
     if args == ["stop"] and server.read_text() != "stuck":
         server.write_text("gone")

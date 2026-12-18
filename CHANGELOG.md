@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`h7 update` for release installs.** An H7 unpacked from a release
+  archive updates itself from GitHub Releases: it downloads this
+  platform's archive, checks it against `SHA256SUMS`, installs it into
+  `~/.h7/versions/` and switches `~/.h7/bin`, leaving the unpacked folder
+  as it is. `--check`, `--rollback`, `--pre` (take pre-releases) and
+  `--path` (put `~/.h7/bin` on the PATH).
+
 ## [0.2.0] - 2026-12-18
 
 Iteration 02: a new start. H7 is now a full-screen terminal app for Claude
