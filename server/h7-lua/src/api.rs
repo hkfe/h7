@@ -13,8 +13,9 @@ use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods,
 
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, HistoryAccess,
-    ModelAccess, Origin, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, SESSION_MODES,
-    ScanBatch, ScriptCommand, Setup, Size, Source, View, plugin_of, require, to_lua, ui,
+    HistoryJob, ModelAccess, Origin, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess,
+    SESSION_MODES, ScanBatch, ScriptCommand, Setup, Size, Source, UsageRow, View, plugin_of,
+    require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -1841,11 +1842,28 @@ fn history_table(
     access: Option<HistoryAccess>,
 ) -> Result<Table> {
     let history = lua.create_table()?;
-    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
+    let (r, owner, a) = (Rc::clone(registry), Rc::clone(id), access.clone());
     history.set(
         "scan",
         lua.create_function(move |lua, (cursor, function): (Option<String>, Function)| {
-            scan_history(lua, &r, &owner, access.as_ref(), cursor, function)
+            let job = HistoryJob::Scan(cursor);
+            scan_history(lua, &r, &owner, a.as_ref(), job, function)
+        })?,
+    )?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
+    history.set(
+        "usage",
+        lua.create_function(move |lua, (opts, function): (Option<Table>, Function)| {
+            let since = match &opts {
+                Some(opts) => opts.get::<Option<f64>>("since_ms")?,
+                None => None,
+            };
+            // Whole, non-negative milliseconds; anything else is from the start.
+            let since = since
+                .filter(|ms| ms.is_finite() && *ms >= 0.0)
+                .map(|ms| ms.min(u64::MAX as f64) as u64);
+            let job = HistoryJob::Usage(since);
+            scan_history(lua, &r, &owner, access.as_ref(), job, function)
         })?,
     )?;
     Ok(history)
@@ -1859,7 +1877,7 @@ fn scan_history(
     registry: &Rc<RefCell<Registry>>,
     id: &Rc<PluginId>,
     access: Option<&HistoryAccess>,
-    cursor: Option<String>,
+    cursor: HistoryJob,
     function: Function,
 ) -> Result<()> {
     let (script, plugin, session) = {
@@ -1877,7 +1895,7 @@ fn scan_history(
             "h7.history: a folder's plugins may not read every chat; install it in H7's home",
         ));
     }
-    acting_owner(&registry.borrow(), id, "h7.history.scan")?;
+    acting_owner(&registry.borrow(), id, "h7.history")?;
     let Some(access) = access.cloned() else {
         return Err(mlua::Error::runtime("h7.history: no chats here"));
     };
@@ -1966,16 +1984,11 @@ fn scan_history(
     Ok(())
 }
 
-fn start_scan(
-    registry: &mut Registry,
-    access: &HistoryAccess,
-    cursor: Option<String>,
-    waiting: Pick,
-) {
+fn start_scan(registry: &mut Registry, access: &HistoryAccess, job: HistoryJob, waiting: Pick) {
     let id = crate::next_call_id();
     let session = waiting.session.clone();
     registry.scans.insert(id, waiting);
-    (access.scan)(id, cursor, session.as_ref());
+    (access.start)(id, job, session.as_ref());
 }
 
 /// Calls back a scan that cannot run with `{error}`.
@@ -1988,6 +2001,25 @@ fn refuse_scan(
     let answer = lua.create_table()?;
     answer.set("error", why)?;
     call_back(lua, registry, waiting, answer)
+}
+
+/// Usage rows as the list `h7.history.usage` hands back: `{day, model,
+/// input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
+/// messages}` each, oldest day first.
+pub(crate) fn usage_table(lua: &Lua, rows: Vec<UsageRow>) -> Result<Table> {
+    let list = lua.create_table_with_capacity(rows.len(), 0)?;
+    for (i, row) in rows.into_iter().enumerate() {
+        let t = lua.create_table()?;
+        t.set("day", row.day)?;
+        t.set("model", row.model)?;
+        t.set("input_tokens", row.input_tokens)?;
+        t.set("output_tokens", row.output_tokens)?;
+        t.set("cache_creation_tokens", row.cache_creation_tokens)?;
+        t.set("cache_read_tokens", row.cache_read_tokens)?;
+        t.set("messages", row.messages)?;
+        list.set(i + 1, t)?;
+    }
+    Ok(list)
 }
 
 /// A scan's batch as the table `h7.history.scan` hands back.

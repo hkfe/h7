@@ -6,12 +6,15 @@
 use std::fs;
 use std::sync::{Arc, Mutex};
 
-use h7_lua::{HistoryAccess, Level, PluginId, ScanBatch, ScanItem, Scripts, Setup, UiPiece};
+use h7_lua::{
+    HistoryAccess, HistoryAnswer, HistoryJob, Level, PluginId, ScanBatch, ScanItem, Scripts, Setup,
+    UiPiece, UsageRow,
+};
 
 #[derive(Default)]
 struct FakeHistory {
     allowed: Mutex<Vec<String>>,
-    started: Mutex<Vec<(u64, Option<String>)>>,
+    started: Mutex<Vec<(u64, HistoryJob)>>,
 }
 
 impl FakeHistory {
@@ -20,12 +23,20 @@ impl FakeHistory {
         HistoryAccess {
             allowed: Arc::new(move |p: &PluginId| a.allowed.lock().unwrap().contains(&p.name)),
             allow: Arc::new(move |p: &PluginId| b.allowed.lock().unwrap().push(p.name.clone())),
-            scan: Arc::new(move |id, cursor, _| c.started.lock().unwrap().push((id, cursor))),
+            start: Arc::new(move |id, job, _| c.started.lock().unwrap().push((id, job))),
         }
     }
 }
 
 const READER: &str = r#"--! permissions: history
+h7.command("usage", "Usage", function(args, ctx)
+  h7.history.usage({ since_ms = 5 }, function(rows, ctx)
+    if rows.error then ctx.notify(rows.error) return end
+    local r = rows[1]
+    ctx.notify(#rows .. ":" .. r.day .. ":" .. r.model .. ":" .. r.input_tokens .. ":" .. r.output_tokens
+      .. ":" .. r.cache_creation_tokens .. ":" .. r.cache_read_tokens .. ":" .. r.messages)
+  end)
+end)
 h7.command("scan", "Scan", function(args, ctx)
   local cursor = nil
   if args ~= "" then cursor = args end
@@ -104,19 +115,19 @@ fn a_scan_asks_once_then_calls_back_with_the_batch() {
     assert_eq!(*history.allowed.lock().unwrap(), ["reader"]);
     let started = history.started.lock().unwrap().clone();
     assert_eq!(started.len(), 1);
-    assert_eq!(started[0].1, None);
-    assert!(scripts.scanned(started[0].0, Ok(batch())));
+    assert_eq!(started[0].1, HistoryJob::Scan(None));
+    assert!(scripts.scanned(started[0].0, Ok(HistoryAnswer::Scan(batch()))));
     assert_eq!(
         pieces(&mut scripts),
         [notice("c2:true:1:chat:user:hi:5:nil:chat:0:false")]
     );
     // Not twice, and the next scan starts at once from its cursor.
-    assert!(!scripts.scanned(started[0].0, Ok(batch())));
+    assert!(!scripts.scanned(started[0].0, Ok(HistoryAnswer::Scan(batch()))));
     assert!(scripts.run_command("scan", "c2", None));
     assert!(pieces(&mut scripts).is_empty());
     let started = history.started.lock().unwrap().clone();
     assert_eq!(started.len(), 2);
-    assert_eq!(started[1].1.as_deref(), Some("c2"));
+    assert_eq!(started[1].1, HistoryJob::Scan(Some("c2".into())));
     // One at a time.
     assert!(scripts.run_command("scan", "c2", None));
     assert_eq!(
@@ -155,4 +166,31 @@ fn a_refused_or_undeclared_scan_reads_nothing() {
     );
     assert!(history.started.lock().unwrap().is_empty());
     assert!(history.allowed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn usage_comes_back_as_rows() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("reader.luau"), READER).unwrap();
+    let history = Arc::new(FakeHistory::default());
+    history.allowed.lock().unwrap().push("reader".into());
+    let mut scripts = load(temp.path(), &history);
+    assert!(scripts.run_command("usage", "", None));
+    let started = history.started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].1, HistoryJob::Usage(Some(5)));
+    let row = UsageRow {
+        day: "2026-12-18".into(),
+        model: "opus".into(),
+        input_tokens: 1,
+        output_tokens: 2,
+        cache_creation_tokens: 3,
+        cache_read_tokens: 4,
+        messages: 5,
+    };
+    assert!(scripts.scanned(started[0].0, Ok(HistoryAnswer::Usage(vec![row]))));
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice("1:2026-12-18:opus:1:2:3:4:5")]
+    );
 }

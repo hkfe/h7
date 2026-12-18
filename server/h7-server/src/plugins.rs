@@ -25,8 +25,8 @@ use h7_core::{Completion, Core, Session};
 use h7_discord::Presence;
 use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, HistoryAccess,
-    ModelAccess, Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts,
-    SessionsAccess, Setup, Size, Ui, UiPiece, next_ui_id,
+    HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess, RunOutput,
+    ScriptCommand, Scripts, SessionsAccess, Setup, Size, Ui, UiPiece, next_ui_id,
 };
 use h7_protocol::{Event, Level};
 
@@ -418,7 +418,7 @@ fn history_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -
     let allow = move |id: &PluginId| b.allow(id, "history", "read every chat");
     let scan = {
         let (claude_dir, hub, at) = (core.claude_dir().to_path_buf(), hub.clone(), at.clone());
-        move |id: u64, cursor: Option<String>, session: Option<&Session>| {
+        move |id: u64, job: HistoryJob, session: Option<&Session>| {
             let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
             let (claude_dir, jobs, runtime, here) = (
                 claude_dir.clone(),
@@ -429,9 +429,18 @@ fn history_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -
             let spawned = thread::Builder::new()
                 .name("h7-history-scan".into())
                 .spawn(move || {
-                    let result =
-                        h7_core::history_scan(&claude_dir, cursor.as_deref(), h7_lua::SCAN_BYTES)
-                            .map_err(|e| format!("cannot read Claude's chats: {e}"));
+                    let result = match job {
+                        HistoryJob::Scan(cursor) => h7_core::history_scan(
+                            &claude_dir,
+                            cursor.as_deref(),
+                            h7_lua::SCAN_BYTES,
+                        )
+                        .map(HistoryAnswer::Scan),
+                        HistoryJob::Usage(since) => {
+                            h7_core::history_usage(&claude_dir, since).map(HistoryAnswer::Usage)
+                        }
+                    }
+                    .map_err(|e| format!("cannot read Claude's chats: {e}"));
                     if let Err(e) = &result {
                         log::write(format!("a plugin scanned the chats: {e}"));
                     }
@@ -451,7 +460,7 @@ fn history_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -
     HistoryAccess {
         allowed: Arc::new(allowed),
         allow: Arc::new(allow),
-        scan: Arc::new(scan),
+        start: Arc::new(scan),
     }
 }
 
@@ -606,7 +615,7 @@ enum Job {
         here: Option<PathBuf>,
         session_id: Option<String>,
         id: u64,
-        result: Result<h7_lua::ScanBatch, String>,
+        result: Result<h7_lua::HistoryAnswer, String>,
     },
     Event {
         session_id: String,

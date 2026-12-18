@@ -16,8 +16,10 @@ pub use h7_claude::complete;
 pub use h7_claude::json::lenient as lenient_json;
 pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
 pub use h7_history::scan as history_scan;
+pub use h7_history::usage as history_usage;
 pub use h7_history::{
-    ChatSummary, Kind, ScanBatch, ScanItem, SlashCommand, Source, one_line, with_cli_commands,
+    ChatSummary, Kind, ScanBatch, ScanItem, SlashCommand, Source, UsageRow, one_line,
+    with_cli_commands,
 };
 pub use home::{AllExtras, ChatExtras, Config, folder_key, write_replacing};
 pub use rules::Rule;

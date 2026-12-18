@@ -405,6 +405,12 @@ end)
   Each item is `{chat_id, cwd, entry_id, at_ms, role, text}`, `role`
   being `user`, `assistant` or `tool` (the tool's name). One scan at a
   time per plugin; the cursor is opaque.
+- `h7.history.usage({since_ms}?, fn(rows, ctx))`, with `history`: the
+  tokens Claude used, from its stored chats, by day (UTC) and model,
+  oldest first: `{day, model, input_tokens, output_tokens,
+  cache_creation_tokens, cache_read_tokens, messages}` each, or
+  `{error}`. A reply is counted once however many lines or chats repeat
+  it. It shares the one-at-a-time limit with `scan`.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
