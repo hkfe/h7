@@ -2237,17 +2237,22 @@ impl Host {
             for session_id in threads {
                 // What a script that is gone showed leaves every window.
                 hub.forget_scripts(&session_id, &loaded);
-                let cwd = hub.session(&session_id).map(|s| s.status().cwd);
+                let status = hub.session(&session_id).map(|s| s.status());
                 let mut ui = ui.clone();
-                ui.extend(cwd.map(|cwd| self.lasting(&cwd)).unwrap_or_default());
-                ui.push(Ui {
-                    ui_id: next_ui_id(),
-                    piece: UiPiece::Notice {
-                        text: "scripts reloaded".into(),
-                        level: Level::Info,
-                    },
-                    script: String::new(),
-                });
+                let chat = status.as_ref().is_some_and(|s| s.session_id.is_some());
+                ui.extend(status.map(|s| self.lasting(&s.cwd)).unwrap_or_default());
+                // Only a thread with a chat is told: in a window with none,
+                // the notice would take the home screen's place (#603).
+                if chat {
+                    ui.push(Ui {
+                        ui_id: next_ui_id(),
+                        piece: UiPiece::Notice {
+                            text: "scripts reloaded".into(),
+                            level: Level::Info,
+                        },
+                        script: String::new(),
+                    });
+                }
                 hub.deliver(
                     None,
                     Shown {
