@@ -122,6 +122,11 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      - name: Lock dir backstop
+        shell: bash
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -245,6 +250,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      - name: Lock dir backstop
+        shell: bash
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       # Reuses the rust job's cache (same key); only the rust job saves it.
       - uses: Swatinem/rust-cache@v2
@@ -445,6 +455,11 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      - name: Lock dir backstop
+        shell: bash
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       # For the toolchain rust-toolchain.toml pins.
       - run: rustup component add llvm-tools-preview
