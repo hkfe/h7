@@ -137,8 +137,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # The tests start fake-claude, which is not built for other packages.
-      - run: cargo build --locked -p fake-claude
+      # The tests start fake-claude, which is not built for other packages,
+      # and h7-qa's start h7-server.
+      - run: cargo build --locked -p fake-claude -p h7-server
       - name: Packages
         shell: bash
         run: |

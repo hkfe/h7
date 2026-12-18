@@ -73,9 +73,11 @@ to fake-claude. A scenario may not set `claude` or `discord` in its
 inherited `H7_HOME`.
 
 `repl --home DIR` attaches to the server already listening for that
-home and leaves it running. It never starts one there, because that
-home's `config.toml` might run the real `claude`. Use it only with a QA
-home whose server uses fake-claude. The REPL refuses `~/.h7`.
+home and leaves it running. It never starts one there, refuses `~/.h7`,
+and refuses a home whose `config.toml` does not set `claude` to
+fake-claude. `$WORK` is then `DIR/qa-work`, kept with the home. The
+`hello_ok` line it prints has the reply's protocol, server version and
+epoch (not its id or proof).
 
 ## Scenarios
 

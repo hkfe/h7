@@ -21,6 +21,12 @@ fn repl() -> Option<Command> {
         .unwrap_or_else(|| server.with_file_name(format!("fake-claude{exe}")));
     for bin in [&server, &fake] {
         if !bin.is_file() {
+            // CI builds both: a missing one there is a failure, not a skip.
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "{} is missing",
+                bin.display()
+            );
             eprintln!("skipping repl test, {} is missing", bin.display());
             return None;
         }

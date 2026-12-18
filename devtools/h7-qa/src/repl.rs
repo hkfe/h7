@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use crate::matcher;
-use crate::spawn::{self, Bins, Sandbox, TempRoot};
+use crate::spawn::{self, Bins, Sandbox};
 
 const WITHIN: Duration = Duration::from_secs(10);
 
@@ -182,6 +182,23 @@ fn qa_home(dir: &Path, user: &Path) -> io::Result<PathBuf> {
     transport::canonical_home(dir)
 }
 
+/// A home the REPL may drive: its `config.toml` sets `claude` to
+/// fake-claude. A server reads its config when it starts, so one started
+/// with a real `claude` and changed since is not caught.
+fn fakes_claude(home: &Path) -> Result<(), String> {
+    let text =
+        fs::read_to_string(home.join("config.toml")).map_err(|e| format!("config.toml: {e}"))?;
+    let config: toml::Table = toml::from_str(&text).map_err(|e| format!("config.toml: {e}"))?;
+    let claude = config
+        .get("claude")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("");
+    match Path::new(claude).file_stem().and_then(|s| s.to_str()) {
+        Some("fake-claude") => Ok(()),
+        _ => Err("its config.toml does not set claude to fake-claude; the REPL never drives a real claude".into()),
+    }
+}
+
 /// With `--home`, the server already listening there (never one started
 /// for it: that home's config might run the real `claude`). Without it, a
 /// sandbox server, as `run` starts, kept only when something failed.
@@ -190,12 +207,13 @@ async fn start(args: Args) -> Result<(), Error> {
         let user = std::env::home_dir()
             .ok_or_else(|| Usage("cannot locate the default H7 home".into()))?;
         let home = qa_home(&dir, &user).map_err(|e| Usage(format!("{}: {e}", dir.display())))?;
+        fakes_claude(&home).map_err(|why| Usage(format!("{}: {why}", home.display())))?;
         let endpoint = transport::endpoint(&home);
         let first = Client::connect_within(&endpoint, WITHIN)
             .await
             .map_err(|e| Failed(format!("no server at {}: {e}", home.display())))?;
-        let root = TempRoot::new()?;
-        let work = root.path.join("work");
+        // Kept with the home: its server keeps the threads opened here.
+        let work = home.join("qa-work");
         fs::create_dir_all(&work)?;
         return drive(&args.clients, &home, &work, Some(first)).await;
     }
@@ -272,7 +290,10 @@ impl Window {
                             record(message)?;
                         }
                         Err(ServerError::TimedOut) => continue,
-                        Err(ServerError::Closed) => return Ok(()),
+                        // Before EOF: what was sent since may be lost.
+                        Err(ServerError::Closed) => {
+                            return Err("the server closed the connection".into());
+                        }
                         Err(e) => return Err(e.to_string()),
                     }
                 }
@@ -280,10 +301,14 @@ impl Window {
             // EOF can follow a send immediately. Give replies already on
             // their way the same short drain as the scenario runner.
             let drain = async {
-                while let Ok(message) = client.next_value().await {
-                    show(&message)?;
+                loop {
+                    match client.next_value().await {
+                        Ok(message) => show(&message)?,
+                        Err(ServerError::Closed) => return Ok(()),
+                        Err(ServerError::TimedOut) => continue,
+                        Err(e) => return Err(e.to_string()),
+                    }
                 }
-                Ok(())
             };
             timeout(Duration::from_millis(200), drain)
                 .await
@@ -432,6 +457,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::spawn::TempRoot;
 
     #[test]
     fn client_names_are_unique_and_in_command_line_order() {
@@ -506,6 +532,23 @@ mod tests {
         ] {
             assert!(parse_line(line).is_err(), "{line}");
         }
+    }
+
+    #[test]
+    fn only_a_home_with_fake_claude_is_driven() {
+        let root = TempRoot::new().unwrap();
+        let home = &root.path;
+        assert!(fakes_claude(home).is_err());
+        fs::write(home.join("config.toml"), "model = \"haiku\"\n").unwrap();
+        assert!(fakes_claude(home).is_err());
+        fs::write(home.join("config.toml"), "claude = \"/usr/bin/claude\"\n").unwrap();
+        assert!(fakes_claude(home).is_err());
+        fs::write(
+            home.join("config.toml"),
+            "claude = \"/x/fake-claude.exe\"\n",
+        )
+        .unwrap();
+        assert!(fakes_claude(home).is_ok());
     }
 
     #[test]
