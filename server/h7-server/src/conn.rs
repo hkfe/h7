@@ -206,9 +206,9 @@ impl Conn {
 
     /// An error as this client reads it: without `errors.v2`, a code it
     /// knows ([`ErrorCode::older`]) and no `retry`, `after_ms` or
-    /// `details`. Before hello the client is not known yet: the code is an
-    /// older one, and the rest stays (a client ignores fields it does not
-    /// know).
+    /// `details`. Before hello the client is not known yet: likewise,
+    /// except that a refused hello keeps its `details` (a client ignores
+    /// fields it does not know).
     fn for_client(&self, message: ServerMessage) -> ServerMessage {
         let ServerMessage::Error {
             id,
@@ -238,13 +238,22 @@ impl Conn {
                 after_ms: None,
                 details: None,
             },
-            None => ServerMessage::Error {
+            // Only a refused hello says more: both protocol ranges.
+            None if code == ErrorCode::ProtocolMismatch => ServerMessage::Error {
                 id,
-                code: code.older(),
+                code,
                 message: text,
                 retry,
                 after_ms,
                 details,
+            },
+            None => ServerMessage::Error {
+                id,
+                code: code.older(),
+                message: text,
+                retry: false,
+                after_ms: None,
+                details: None,
             },
         }
     }
