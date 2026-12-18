@@ -53,11 +53,15 @@ for (const scene of chosen) {
     const plays: string[] = []
     for (let i = 0; i < o.repeat; i++) plays.push(await play(server, scene))
     const differs = plays.findIndex((p) => p !== plays[0])
-    writeFileSync(join(out, `${scene.name}.snap`), plays[0]!)
     if (differs > 0) {
-      writeFileSync(join(out, `${scene.name}.unstable-${differs + 1}.txt`), plays[differs]!)
+      // Never a baseline: the frames go next to the output for a look.
+      const look = o.update ? join(import.meta.dir, "out") : out
+      mkdirSync(look, { recursive: true })
+      writeFileSync(join(look, `${scene.name}.unstable-1.txt`), plays[0]!)
+      writeFileSync(join(look, `${scene.name}.unstable-${differs + 1}.txt`), plays[differs]!)
       throw new Error(`play ${differs + 1} of ${o.repeat} drew another frame`)
     }
+    writeFileSync(join(out, `${scene.name}.snap`), plays[0]!)
     results.push({ name: scene.name, ok: true })
     if (!o.json) console.log(`${scene.name}: written`)
   } catch (e) {
@@ -65,7 +69,8 @@ for (const scene of chosen) {
     if (!o.json) console.error(`${scene.name}: ${e}`)
   }
 }
-if (o.update && !o.scene) {
+// Baselines of scenes that are gone go only when every scene played.
+if (o.update && !o.scene && results.every((r) => r.ok)) {
   const names = new Set(all.map((s) => `${s.name}.snap`))
   for (const f of readdirSync(BASELINES).filter((f) => f.endsWith(".snap") && !names.has(f))) {
     unlinkSync(join(BASELINES, f))

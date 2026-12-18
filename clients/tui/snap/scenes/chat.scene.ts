@@ -8,5 +8,7 @@ export default {
   async play(s) {
     await s.until(() => s.app.recent.length === 4, "the recent chats")
     await s.send("Tokens that expire at exactly `exp` are still accepted. Fix it.")
+    // The title comes from a call of its own, after the turn.
+    await s.until(() => s.app.title() === "Fake answer", "the chat's title")
   },
 } satisfies Scene
