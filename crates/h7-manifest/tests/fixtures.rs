@@ -3,6 +3,8 @@
 //! `<case>.expected.json`), and the semver cases the Python installer
 //! checks too.
 
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use std::path::{Path, PathBuf};
 
 use serde_json::Value as J;

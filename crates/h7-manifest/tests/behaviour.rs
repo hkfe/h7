@@ -1,5 +1,7 @@
 //! Settings, coercions and set checks.
 
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use h7_manifest::{Origin, check_set, effective_settings, parse, validate_value};
 
 fn manifest(name: &str, version: &str, extra: &str) -> h7_manifest::Manifest {
