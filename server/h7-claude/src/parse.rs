@@ -188,7 +188,8 @@ impl Parser {
             ]
             .iter()
             .map(|k| usage[k].as_u64().unwrap_or(0))
-            .sum();
+            // Saturating: a nonsense count must not overflow.
+            .fold(0, u64::saturating_add);
             if tokens > 0 {
                 self.context_tokens = tokens;
             }

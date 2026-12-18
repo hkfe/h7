@@ -1,0 +1,2 @@
+{"type":"user","message":{"role":"user","content":"earlier question"},"cwd":"$WORK","sessionId":"00000000-0000-0000-0000-000000000000"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"earlier answer"}]}}
