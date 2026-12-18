@@ -131,7 +131,20 @@ async fn claude_dying_with_an_approval_shown_leaves_nothing_to_answer() {
     assert!(answered.is_err(), "{answered:?}");
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
     assert!(!log.contains("control_response"), "{log}");
-    next_message_resumes(&mut a, &id, &dir).await;
+    // The next message resumes in a new claude, which asks again: that
+    // card is answered as usual.
+    calm(&dir);
+    send(&mut a, &id, "again").await;
+    let asked = a.events_until("approval_needed").await;
+    let again = asked.last().unwrap()["event"]["request_id"].clone();
+    a.request(json!({"type":"session.approve","session_id":id,
+                     "request_id":again,"decision":"allow"}))
+        .await
+        .unwrap();
+    a.events_until("turn_ended").await;
+    let launched = launches(&dir);
+    assert_eq!(launched.len(), 2, "{launched:?}");
+    assert!(launched[1].contains("--resume"), "{launched:?}");
 }
 
 // Case 5: half a line, then death. One notice for the half line, the
