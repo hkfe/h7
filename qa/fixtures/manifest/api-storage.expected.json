@@ -1,0 +1,8 @@
+{
+  "valid": true,
+  "normalized": {
+    "storage.quota": 16777216,
+    "storage.files": true,
+    "storage.log_quota": 33554432
+  }
+}

@@ -1,0 +1,33 @@
+[package]
+name = "h7-server"
+description = "The H7 server: owns every session and serves clients over a local pipe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-core = { path = "../h7-core" }
+h7-discord = { path = "../h7-discord" }
+h7-lua = { path = "../h7-lua" }
+h7-protocol = { path = "../../protocol/rust" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tokio.workspace = true
+toml.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[build-dependencies]
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp"] }
+
+[lints]
+workspace = true

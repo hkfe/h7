@@ -1,0 +1,11 @@
+schema = 2
+name = "network"
+version = "0.1.0"
+description = "Contract fixture"
+authors = ["h7"]
+
+[h7]
+api = "^1.0"
+
+[permissions]
+network = { hosts = ["API.GitHub.com.", "*.example.com", "http://localhost:8080", "https://10.0.0.5:8443"], why = "reads pull requests" }
