@@ -29,8 +29,10 @@ H7 uses [Semantic Versioning](https://semver.org). The one place the version
 lives is `[workspace.package] version` in the root `Cargo.toml`. Every crate
 inherits it, the TUI's build reads it (`tui/scripts/build.ts`), and
 `h7 --version` and `h7-server --version` print it. `tui/package.json` and
-`tui/package-lock.json` are kept equal to it. Do not edit any of them by
-hand: the *Prepare release* workflow does.
+`tui/package-lock.json` are kept equal to it, and so are the default plugins
+in `plugin-registry/` (`scripts/registry.py bump`, which `release.py
+set-version` runs). Do not edit any of them by hand: the *Prepare release*
+workflow does, and commits them in either source layout.
 
 - `patch` (0.2.0 → 0.2.1): fixes only.
 - `minor` (0.2.1 → 0.3.0): new features. **Before 1.0.0, breaking changes also
