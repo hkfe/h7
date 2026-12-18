@@ -255,6 +255,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-acp"
+version = "0.2.1"
+dependencies = [
+ "h7-backend",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "h7-backend"
 version = "0.2.1"
 dependencies = [
@@ -298,8 +307,10 @@ dependencies = [
 name = "h7-core"
 version = "0.2.1"
 dependencies = [
+ "h7-acp",
  "h7-backend",
  "h7-claude",
+ "h7-codex",
  "h7-history",
  "proptest",
  "serde",
@@ -320,6 +331,19 @@ dependencies = [
  "serde_json",
  "tokio",
  "windows-sys",
+]
+
+[[package]]
+name = "h7-fuzz-targets"
+version = "0.2.1"
+dependencies = [
+ "h7-claude",
+ "h7-core",
+ "h7-lua",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

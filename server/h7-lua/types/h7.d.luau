@@ -1694,6 +1694,22 @@ export type RunResult = {
 --- @since 1.0
 export type Handler<T> = (event: T, ctx: Context) -> ()
 
+--- H7 supplies the sender and depth for events published with h7.emit.
+--- @since 1.0
+export type BusContext = Context & {
+  from: {
+    plugin: string,
+    origin: "builtin" | "home" | "folder",
+    folder: string?,
+  },
+  --- The first emit has depth 1. Each reply adds one.
+  depth: number,
+}
+
+--- A handler for "<plugin>.<name>" receives the sender's JSON payload.
+--- @since 1.0
+export type BusHandler = (payload: any, ctx: BusContext) -> ()
+
 --- A tool approval H7 is about to ask the user. The table is read-only.
 --- @since 1.0
 export type ApprovalRequest = {
@@ -1749,6 +1765,7 @@ export type H7Error = {
 
 
 --- Subscribe by kind. Literal names select the corresponding payload type.
+--- Global handlers hear a folder plugin's bus events only with {from_folders = true}.
 --- @since 1.0
 export type On =
   ((kind: "opened", callback: Handler<OpenedEvent>) -> Subscription)
@@ -1784,7 +1801,7 @@ export type On =
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
   & ((kind: "*", callback: Handler<WildcardEvent>) -> Subscription)
-  & ((kind: string, callback: Handler<H7Event>) -> Subscription)
+  & ((kind: string, callback: BusHandler, opts: {from_folders: boolean?}?) -> Subscription)
 
 --- H7's plugin API. Each plugin gets its own table.
 --- @since 1.0
@@ -1951,10 +1968,36 @@ declare h7: {
   --- Pin or unpin a chat by Claude chat id.
   --- @since 1.0
   pin_chat: (id: string, pinned: boolean) -> (),
-  --- Publish "<plugin>.<name>" to the plugins of this runtime; they hear it
-  --- with h7.on("<plugin>.<name>", fn(payload, ctx)) once the entry point
-  --- under way returns, with ctx.from and ctx.depth set by H7. The payload
-  --- must be JSON (at most 64 KiB). Returns true, or false and an error
+  --- This plugin's key-value store, kept in the H7 home across restarts.
+  --- Values are JSON (h7.null and h7.array round-trip); 1 MiB per store.
+  store: {
+    --- The value of key, a fresh copy, or nil.
+    --- @since 1.0
+    get: (key: string) -> any,
+    --- Set key to value: true, or false and h7/store_quota or
+    --- h7/store_unserializable (the old value stays).
+    --- @since 1.0
+    set: (key: string, value: any) -> (boolean, H7Error?),
+    --- Remove key.
+    --- @since 1.0
+    delete: (key: string) -> (),
+    --- The keys, sorted, starting with prefix if given.
+    --- @since 1.0
+    keys: (prefix: string?) -> {string},
+    --- Bytes used and the quota.
+    --- @since 1.0
+    usage: () -> {bytes: number, quota: number},
+    --- A future resolved once what was set is on disk.
+    --- @since 1.0
+    flush: () -> Future<boolean>,
+  },
+  --- Publish "<plugin>.<name>". Built-in and home plugins reach every runtime.
+  --- Folder plugins reach their own folder and global handlers that opt in.
+  --- Handlers registered with h7.on("<plugin>.<name>", fn(payload, ctx)) run
+  --- after the emitter returns, with ctx.from and ctx.depth set by H7. The payload
+  --- must be JSON (at most 64 KiB). A receiving runtime with a full queue
+  --- logs and drops the event without retrying. Returns true on local
+  --- acceptance, or false and an error
   --- (h7/bus_too_large, h7/bus_too_deep, h7/bus_rate).
   --- @since 1.0
   emit: (name: string, payload: any?) -> (boolean, H7Error?),

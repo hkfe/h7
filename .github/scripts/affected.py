@@ -47,6 +47,7 @@ ALL = [
 
 # Paths outside the crates that packages' tests or builds read.
 EXTRA = {
+    "devtools/fuzz/regressions/*": ["h7-fuzz-targets"],
     "plugin-registry/*": ["h7-lua", "h7-server", "h7-manifest"],
     "tools/h7pkg/*": ["h7-server"],
     # The shared manifest and semver cases (h7-manifest's tests read them,

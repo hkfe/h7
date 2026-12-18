@@ -28,6 +28,7 @@ mod plugins;
 mod presence;
 mod requests;
 mod seed;
+mod store_writer;
 
 use std::fs;
 use std::io;
@@ -78,6 +79,7 @@ fn main() -> ExitCode {
     };
     private_home(&home);
     log::init(&home);
+    h7_core::set_claude_log(|text| log::write(text));
     h7_core::testkit::set_home(&home);
     // A panic from here on leaves a record in <home>/crashes.
     crash::install_hook(home.clone());
@@ -175,13 +177,18 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
             path.display()
         ));
     }
+    let stores = h7_lua::StoreBook::new(home);
+    let writer = match store_writer::StoreWriter::start(stores.clone()) {
+        Ok(writer) => writer,
+        Err(e) => return fail(format!("cannot start the plugin store writer: {e}")),
+    };
     log::write(format!(
         "h7-server {} listening on {} (pid {})",
         env!("CARGO_PKG_VERSION"),
         endpoint.display(),
         std::process::id()
     ));
-    let hub = Hub::new(core, &held);
+    let hub = Hub::new(core, &held, stores);
     // The last server's threads are back before any client is served: one
     // that reopens its chat, or its thread by id, finds it as it was.
     // Clients that connect meanwhile wait.
@@ -220,6 +227,7 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     log::write("stopping");
     let bound = listener.close();
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
+    writer.drain();
     bound.cleanup();
     crash::stopped(home);
     ExitCode::SUCCESS
