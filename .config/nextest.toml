@@ -48,7 +48,7 @@ store-failure-output = true
 # The chaos hooks (h7_core::testkit), in a build with the testkit feature:
 # the tests named for it, both tiers.
 [profile.ci-testkit]
-default-filter = "binary(testkit) | test(testkit)"
+default-filter = "binary(testkit) | binary(/^chaos_/) | test(testkit)"
 retries = 1
 fail-fast = false
 failure-output = "immediate-final"

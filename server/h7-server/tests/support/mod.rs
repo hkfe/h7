@@ -2,6 +2,8 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, dead_code)]
 
+pub mod chaos;
+
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -51,6 +53,12 @@ impl Server {
             env,
             child,
         }
+    }
+
+    /// Leaves out the extra environment variables from the next
+    /// [`Server::restart`] on (a chaos test's faults, say).
+    pub fn clear_env(&mut self) {
+        self.env.clear();
     }
 
     /// Another server process for the same home.

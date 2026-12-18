@@ -281,6 +281,7 @@ fn salvage_epoch(text: &str) -> u64 {
 /// written: the server must not start then, as the next one would read
 /// the old epoch again and give the same thread ids a second time.
 pub fn start(home: &Path) -> io::Result<Held> {
+    remove_temps(home);
     let held = read(home)?;
     let epoch = (held.epoch.checked_add(1))
         .ok_or_else(|| io::Error::other("the epoch is at its largest"))?;
@@ -314,6 +315,22 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+/// Removes the temporary files of servers that died writing (killed
+/// between writing one and renaming it). Only at start, with the home's
+/// lock held: no other server is writing.
+fn remove_temps(home: &Path) {
+    let Ok(entries) = fs::read_dir(home) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(&format!("{FILE}.")) && name.ends_with(".tmp") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// A new file only its owner reads (first messages and rules are in it).
