@@ -140,6 +140,19 @@ impl DefaultCache {
     }
 }
 
+/// Permissions the user is always asked for, even by H7's own default
+/// plugins: `history` reads every Claude Code chat on the computer.
+const ALWAYS_ASK: &[&str] = &["history"];
+
+/// Permissions a plugin a folder's `.h7/scripts` brings never gets: they
+/// reach past the folder (OS notifications, every chat, a database in
+/// H7's home).
+const HOME_ONLY: &[&str] = &["notify", "history", "index"];
+
+/// Permissions every home plugin has without asking: `index` touches only
+/// the plugin's own database.
+const SILENT_FOR_HOME: &[&str] = &["index"];
+
 /// Whether plugin `id` may use its permissions without asking: H7's
 /// built-in script, and H7's default plugins as it ships them. An edited
 /// default, a same-named plugin from a registry, and any plugin a folder's
@@ -187,9 +200,19 @@ impl Grants {
         }
     }
 
-    /// H7's own may; others once the user said so.
+    /// H7's own may (but for [`ALWAYS_ASK`]); others once the user said
+    /// so. A folder's plugin never gets [`HOME_ONLY`] ones.
     pub fn allowed(&self, id: &PluginId, permission: &str) -> bool {
-        trusted_default(&self.core, &self.defaults, id) || allowed(&self.core, id, permission)
+        let folder = matches!(id.origin, Origin::Folder(_));
+        if folder && HOME_ONLY.contains(&permission) {
+            return false;
+        }
+        if id.origin == Origin::Home && SILENT_FOR_HOME.contains(&permission) {
+            return true;
+        }
+        let trusted =
+            trusted_default(&self.core, &self.defaults, id) && !ALWAYS_ASK.contains(&permission);
+        trusted || allowed(&self.core, id, permission)
     }
 
     /// The user said yes: kept, or logged when it cannot be (`what` it may do).
@@ -1662,4 +1685,67 @@ fn folder_scripts(core: &Core, cwd: &Path) -> Option<PathBuf> {
 fn needs_trust(core: &Core, cwd: &Path) -> bool {
     (folder_scripts(core, cwd).is_some() || core.brings_claude_config(cwd))
         && !core.folder_trusted(cwd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grants(home: &Path, intact: &[&str]) -> Grants {
+        std::fs::create_dir_all(home.join("h7")).unwrap();
+        let core = Arc::new(Core::new(home.join("h7"), home.join("claude")).unwrap());
+        let defaults = DefaultCache::default();
+        for name in intact {
+            (defaults.0.lock().unwrap()).insert(name.to_string(), true);
+        }
+        Grants::new(&core, &defaults)
+    }
+
+    fn id(name: &str, origin: Origin) -> PluginId {
+        PluginId {
+            name: name.into(),
+            origin,
+        }
+    }
+
+    #[test]
+    fn an_intact_default_is_still_asked_for_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let grants = grants(temp.path(), &["search"]);
+        let search = id("search", Origin::Home);
+        assert!(grants.allowed(&search, "notify"));
+        assert!(grants.allowed(&search, "model"));
+        assert!(!grants.allowed(&search, "history"));
+        // Once the user says yes, it is kept.
+        grants.allow(&search, "history", "read every chat");
+        assert!(grants.allowed(&search, "history"));
+    }
+
+    #[test]
+    fn a_folder_plugin_never_gets_home_only_permissions() {
+        let temp = tempfile::tempdir().unwrap();
+        let grants = grants(temp.path(), &[]);
+        let dir = temp.path().join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Trusted: else a folder plugin gets nothing at all.
+        grants.core.trust_folder(&dir).unwrap();
+        let folder = id("notify", Origin::Folder(dir.clone()));
+        for permission in ["notify", "history", "index"] {
+            // Not even after an answer was recorded for it.
+            grants.allow(&folder, permission, permission);
+            assert!(!grants.allowed(&folder, permission), "{permission}");
+        }
+        grants.allow(&folder, "model", "model");
+        assert!(grants.allowed(&folder, "model"));
+    }
+
+    #[test]
+    fn home_plugins_get_their_own_index_without_asking() {
+        let temp = tempfile::tempdir().unwrap();
+        let grants = grants(temp.path(), &[]);
+        let other = id("someone-elses", Origin::Home);
+        assert!(grants.allowed(&other, "index"));
+        assert!(!grants.allowed(&other, "notify"));
+        assert!(!grants.allowed(&other, "history"));
+    }
 }
