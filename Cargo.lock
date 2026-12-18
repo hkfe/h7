@@ -286,9 +286,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-codex"
+version = "0.2.1"
+dependencies = [
+ "h7-backend",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "h7-core"
 version = "0.2.1"
 dependencies = [
+ "h7-backend",
  "h7-claude",
  "h7-history",
  "proptest",
@@ -331,6 +341,7 @@ dependencies = [
  "h7-protocol",
  "mlua",
  "proptest",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
@@ -379,6 +390,7 @@ dependencies = [
  "h7-core",
  "h7-discord",
  "h7-lua",
+ "h7-manifest",
  "h7-protocol",
  "proptest",
  "serde",

@@ -23,6 +23,9 @@ pub enum Read {
     Nothing,
     /// One with settings, or a schema-2 one.
     Valid(Box<Manifest>),
+    /// An old one without settings: it only counts for the plugins that
+    /// need it (`check_set`).
+    Old(Box<Manifest>),
     /// One that is wrong: each problem, one line. A schema-2 plugin with
     /// one does not load; an old one loads as it always has.
     Invalid {
@@ -67,13 +70,32 @@ pub fn manifest_for(entry: &Path, name: &str) -> Read {
             )],
         },
         Ok(m) if m.schema >= 2 || !m.settings.is_empty() => Read::Valid(Box::new(m)),
-        Ok(_) => Read::Nothing,
+        Ok(m) => Read::Old(Box::new(m)),
         Err(problems) if schema_2 => Read::Invalid {
             schema_2,
             problems: problems.iter().map(|p| p.to_string()).collect(),
         },
         // An old manifest H7 never checked: it loads as before.
         Err(_) => Read::Nothing,
+    }
+}
+
+/// A manifest read already (a bundled plugin's), as [`manifest_for`]
+/// would take it.
+pub fn given(m: &Manifest, name: &str) -> Read {
+    if m.name != name {
+        return Read::Invalid {
+            schema_2: m.schema >= 2,
+            problems: vec![format!(
+                "h7/manifest_invalid: plugin.toml names it {}, but it loads as {name}",
+                m.name
+            )],
+        };
+    }
+    if m.schema >= 2 || !m.settings.is_empty() {
+        Read::Valid(Box::new(m.clone()))
+    } else {
+        Read::Old(Box::new(m.clone()))
     }
 }
 
@@ -110,6 +132,29 @@ pub struct Book {
     pub plugins: BTreeMap<String, (Rc<Manifest>, Values)>,
     /// What was wrong with each plugin's values when last read.
     pub problems: BTreeMap<String, Vec<String>>,
+    /// The plugins each schema-2 plugin needs, loaded before it.
+    pub needs: BTreeMap<String, Vec<String>>,
+}
+
+/// An old plugin's manifest as the check of the plugins together sees it:
+/// its name and version only, so it is never blocked.
+pub fn passive(m: &Manifest) -> Manifest {
+    let mut m = m.clone();
+    m.dependencies.clear();
+    m.conflicts.clear();
+    m.h7.api = semver::VersionReq::STAR;
+    m.h7.min = None;
+    m
+}
+
+/// A plugin without a manifest, for the same check: its name, version
+/// 0.0.0. `None` for a name a manifest could not have.
+pub fn stub(name: &str) -> Option<Manifest> {
+    let text = format!(
+        "schema = 2\nname = \"{name}\"\nversion = \"0.0.0\"\ndescription = \"-\"\n\n[h7]\napi = \"*\"\n"
+    );
+    let m = h7_manifest::parse(&text, "plugin.toml").ok()?;
+    Some(passive(&Manifest { schema: 1, ..m }))
 }
 
 /// What changed for one plugin since its values were last read.
