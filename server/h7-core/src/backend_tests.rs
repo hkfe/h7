@@ -42,6 +42,12 @@ fn a_session_runs_its_turns_on_the_backend_it_was_given() {
     let session = on(&fake, Some("acceptEdits"));
     let events = session.subscribe();
     session.send("hi").unwrap();
+    assert_eq!(
+        until(&events, |e| matches!(e, Event::Text { .. })),
+        Event::Text {
+            text: "echo: hi".into()
+        }
+    );
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     let handles = fake.handles();
     assert_eq!(handles.len(), 1);
@@ -55,9 +61,6 @@ fn a_session_runs_its_turns_on_the_backend_it_was_given() {
         }]
     );
     assert_eq!(session.status().session_id.as_deref(), Some("fake-1"));
-    assert!(session.history().contains(&Event::Text {
-        text: "echo: hi".into()
-    }));
 }
 
 #[test]
