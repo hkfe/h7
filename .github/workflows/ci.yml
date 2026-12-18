@@ -134,6 +134,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/staging' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The server builds without Discord too (NP-31): once, on Linux.
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy --locked -p h7-server --no-default-features -- -D warnings
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -161,6 +164,11 @@ jobs:
         run: |
           read -ra args <<< "$NEXTEST_PACKAGES"
           cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}"
+      # The chaos hooks (h7_core::testkit), in a build that has them.
+      - name: Testkit tests
+        if: ${{ !cancelled() && (contains(env.NEXTEST_PACKAGES, 'h7-server') || env.NEXTEST_PACKAGES == '--workspace') }}
+        shell: bash
+        run: cargo nextest run --locked --profile ci-testkit -p h7-core -p h7-server --features h7-server/testkit
       - name: Flaky tests and timing
         if: ${{ !cancelled() }}
         shell: bash
@@ -169,7 +177,7 @@ jobs:
         run: |
           mkdir -p junit
           if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
-          for tier in unit integration; do
+          for tier in unit integration testkit; do
             xml="target/nextest/ci-$tier/junit.xml"
             [ -f "$xml" ] || continue
             cp "$xml" "junit/rust-$tier.xml"
