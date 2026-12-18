@@ -11,7 +11,7 @@ name: CI
 # start this one with `gh workflow run` (workflow_dispatch).
 on:
   push:
-    branches: [staging, master, preview-iteration02]
+    branches: [staging, master]
   pull_request:
   workflow_dispatch:
 

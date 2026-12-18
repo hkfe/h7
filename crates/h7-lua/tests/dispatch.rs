@@ -427,6 +427,19 @@ fn only_a_remote_of_the_repo_itself_is_a_clone_of_it() {
 }
 
 #[test]
+fn frozen_and_release_branches_of_h7_are_never_a_base() {
+    let text = probe(
+        r#"local out = {}
+           for _, case in { { "hkfe/h7", "staging" }, { "hkfe/h7", "feature-x" }, { "HKFE/H7", "master" },
+             { "hkfe/h7", "preview-iteration02" }, { "other/repo", "master" } } do
+             table.insert(out, tostring(prompt.can_base(case[1], case[2])))
+           end
+           return table.concat(out, " ")"#,
+    );
+    assert_eq!(text, "true true false false true");
+}
+
+#[test]
 fn titles_say_dispatch_and_the_branch_is_the_issue_number() {
     let text = probe(
         r#"local title, summary, kind = prompt.parse("TITLE: \"Resume crashes\"\nKIND: Feature\nSUMMARY: It crashes.")

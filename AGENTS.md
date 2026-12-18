@@ -12,6 +12,9 @@ Rules for coding agents working in this repository.
 - Keep Windows, Linux and macOS at parity.
 - Small pull requests, one change each. The title becomes the changelog
   line. Add one `type:` label and the `area:` labels it touches.
+- Branch from `staging` and open pull requests into `staging`. Merge them
+  with **Create a merge commit** (`gh pr merge --merge`); the `staging`
+  and `master` rulesets refuse rebase and squash merges.
 - Never force-push `staging` or `master`, and never rewrite published
   history.
 - **No attribution.** Commit messages and pull request titles and bodies
