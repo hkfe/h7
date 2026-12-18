@@ -1442,6 +1442,30 @@ export type RunResult = {
 --- @since 1.0
 export type Handler<T> = (event: T, ctx: Context) -> ()
 
+--- A tool approval H7 is about to ask the user. The table is read-only.
+--- @since 1.0
+export type ApprovalRequest = {
+  session_id: string,
+  request_id: string,
+  tool: string,
+  input: any,
+  cwd: string,
+  mode: string?,
+  agent_id: string?,
+  eligible: {{label: string, scope: string}},
+  offer: {label: string, scopes: {string}}?,
+}
+
+--- An approvals hook's answer. nil passes. A hook can only narrow:
+--- "allow" counts as "pass". offer = false hides "don't ask again";
+--- offer = {scopes = {...}} keeps only these scopes.
+--- @since 1.0
+export type ApprovalVerdict = {
+  verdict: ("pass" | "ask" | "deny" | "allow")?,
+  reason: string?,
+  offer: (boolean | {scopes: {string}})?,
+}
+
 --- What h7.on returns: off() stops that handler; calling it again does nothing.
 --- @since 1.0
 export type Subscription = {
@@ -1609,6 +1633,13 @@ declare h7: {
   --- Pin or unpin a chat by Claude chat id.
   --- @since 1.0
   pin_chat: (id: string, pinned: boolean) -> (),
+  --- Approval hooks: one per plugin, which may only narrow what H7 does.
+  approvals: {
+    --- Set this plugin's hook (a second call replaces it). It answers at
+    --- once: it cannot wait on a future.
+    --- @since 1.0
+    on_request: (callback: (req: ApprovalRequest, ctx: Context) -> ApprovalVerdict?) -> (),
+  },
   --- The chat functions, grouped: rename, pin and get.
   --- @since 1.0
   chats: {
