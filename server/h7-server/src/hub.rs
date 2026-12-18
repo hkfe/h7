@@ -727,9 +727,8 @@ impl Hub {
         if let Some(model) = &status.model {
             let _ = fork.set_model(model);
         }
-        if let Some(effort) = &status.effort {
-            let _ = fork.set_effort(effort);
-        }
+        // The parent's effort, or none (Claude's default) if it has none.
+        let _ = fork.set_effort(status.effort.as_deref().unwrap_or("default"));
         let name = (spec.name.as_deref())
             .and_then(h7_core::clean_name)
             .or_else(|| {
@@ -1630,8 +1629,10 @@ impl Hub {
                 && live.active.elapsed() >= timeout
                 && snapshot.phase == Phase::Idle
         };
+        // A fork not started yet has no chat to sleep with, and is not
+        // empty: it stays as it is (no `claude` runs for it).
         let candidates: Vec<(String, Session)> = (self.state().sessions.iter())
-            .filter(|(_, live)| idle(live, &live.snapshot))
+            .filter(|(_, live)| live.fork_of.is_none() && idle(live, &live.snapshot))
             .map(|(id, live)| (id.clone(), live.session.clone()))
             .collect();
         // Their status now, read outside the hub's lock: a turn may have
@@ -1893,6 +1894,7 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
 fn empty(live: &Live) -> bool {
     live.naming.chat_id.is_none()
         && live.snapshot.status.session_id.is_none()
+        && live.fork_of.is_none()
         && live.first_user.is_none()
         && live.snapshot.phase == Phase::Idle
         && live.background.is_none()
