@@ -339,6 +339,9 @@ fn server_messages() {
             id: Some(1),
             code: ErrorCode::ProtocolMismatch,
             message: "m".into(),
+            retry: false,
+            after_ms: None,
+            details: None,
         },
         json!({"type":"error","id":1,"code":"protocol_mismatch","message":"m"}),
     );
@@ -347,6 +350,9 @@ fn server_messages() {
             id: None,
             code: ErrorCode::BadRequest,
             message: "m".into(),
+            retry: false,
+            after_ms: None,
+            details: None,
         },
         json!({"type":"error","code":"bad_request","message":"m"}),
     );
@@ -355,8 +361,44 @@ fn server_messages() {
         (ErrorCode::Busy, "busy"),
         (ErrorCode::ClaudeFailed, "claude_failed"),
         (ErrorCode::Internal, "internal"),
+        (ErrorCode::Unauthorized, "unauthorized"),
+        (ErrorCode::Forbidden, "forbidden"),
+        (ErrorCode::Overloaded, "overloaded"),
+        (ErrorCode::DeadlineExceeded, "deadline_exceeded"),
+        (ErrorCode::Cancelled, "cancelled"),
+        (ErrorCode::TooLarge, "too_large"),
+        (ErrorCode::Unavailable, "unavailable"),
     ] {
         check(code, json!(name));
+    }
+    // errors.v2: a hint to try again, and what the code is about.
+    check(
+        S::Error {
+            id: Some(3),
+            code: ErrorCode::TooLarge,
+            message: "m".into(),
+            retry: true,
+            after_ms: Some(250),
+            details: Some(json!({"limit": 16})),
+        },
+        json!({"type":"error","id":3,"code":"too_large","message":"m","retry":true,
+               "after_ms":250,"details":{"limit":16}}),
+    );
+    // A code from a newer server decodes, as unknown.
+    let later: ErrorCode = serde_json::from_value(json!("a_code_from_later")).unwrap();
+    assert_eq!(later, ErrorCode::Unknown);
+    for (new, old) in [
+        (ErrorCode::Overloaded, ErrorCode::Busy),
+        (ErrorCode::DeadlineExceeded, ErrorCode::Busy),
+        (ErrorCode::Unavailable, ErrorCode::Busy),
+        (ErrorCode::Unauthorized, ErrorCode::BadRequest),
+        (ErrorCode::Forbidden, ErrorCode::BadRequest),
+        (ErrorCode::Cancelled, ErrorCode::BadRequest),
+        (ErrorCode::TooLarge, ErrorCode::BadRequest),
+        (ErrorCode::Unknown, ErrorCode::Internal),
+        (ErrorCode::NotFound, ErrorCode::NotFound),
+    ] {
+        assert_eq!(new.older(), old, "{new:?}");
     }
     check(
         S::Event {

@@ -12,6 +12,7 @@ mod event;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod proc;
+pub mod rpc;
 pub mod tree;
 mod types;
 

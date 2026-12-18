@@ -97,6 +97,9 @@ export type OpenedEvent = {
   --- Event name received by opened and wildcard handlers.
   --- @since 1.0
   kind: "opened",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -112,6 +115,9 @@ export type SessionOpenedEvent = {
   --- Event name received by session_opened handlers.
   --- @since 1.0
   kind: "session_opened",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -127,6 +133,9 @@ export type AttachedEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "attached",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -142,6 +151,9 @@ export type DetachedEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "detached",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -157,6 +169,9 @@ export type DormantEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "dormant",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -172,6 +187,9 @@ export type WokeEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "woke",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -187,6 +205,9 @@ export type ClosedEvent = {
   --- Event name received by closed and wildcard handlers.
   --- @since 1.0
   kind: "closed",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -202,6 +223,9 @@ export type SessionClosedEvent = {
   --- Event name received by session_closed handlers.
   --- @since 1.0
   kind: "session_closed",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -217,6 +241,9 @@ export type StartedEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "started",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- Claude's chat id. This event keeps the id reported by the CLI.
   --- @since 1.0
   session_id: string,
@@ -244,6 +271,9 @@ export type UserEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "user",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -259,6 +289,9 @@ export type TextDeltaEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "text_delta",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -274,6 +307,9 @@ export type ThinkingDeltaEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "thinking_delta",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -289,6 +325,9 @@ export type TextEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "text",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -304,6 +343,9 @@ export type ThinkingEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "thinking",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -325,6 +367,9 @@ export type UsageEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "usage",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -340,6 +385,9 @@ export type ToolCallEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "tool_call",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -361,6 +409,9 @@ export type ToolOutputEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "tool_output",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -379,6 +430,9 @@ export type ToolResultEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "tool_result",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -400,6 +454,9 @@ export type ApprovalNeededEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "approval_needed",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -436,6 +493,9 @@ export type QuestionEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "question",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -463,6 +523,9 @@ export type ApprovalCancelledEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "approval_cancelled",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -478,6 +541,9 @@ export type ApprovalResolvedEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "approval_resolved",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -493,6 +559,9 @@ export type TurnEndedEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "turn_ended",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -514,6 +583,22 @@ export type TurnEndedEvent = {
   --- True if the turn failed (a notice says why).
   --- @since 1.0
   is_error: boolean?,
+  --- What this turn cost: cost_usd less the chat's highest total before it
+  --- (never below zero).
+  --- @since 1.0
+  cost_delta_usd: number?,
+  --- The model the turn ran on, when known.
+  --- @since 1.0
+  model: string?,
+  --- Claude's chat id, when known.
+  --- @since 1.0
+  chat_id: string?,
+  --- The thread's turns so far, this one included, since H7 started.
+  --- @since 1.0
+  turn: number?,
+  --- A unique id for this turn: "<session_id>:<epoch>:<turn>".
+  --- @since 1.0
+  id: string?,
 }
 
 --- The session's status changed or H7 reopened its chat.
@@ -523,6 +608,9 @@ export type StatusEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "status",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -547,6 +635,9 @@ export type EndedEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "ended",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -562,6 +653,9 @@ export type NoticeEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "notice",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -580,6 +674,9 @@ export type AgentEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "agent",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -606,6 +703,9 @@ export type AgentStreamEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "agent_event",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -627,6 +727,9 @@ export type TodosEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "todos",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 session id.
   --- @since 1.0
   session_id: string,
@@ -642,6 +745,9 @@ export type BackgroundEndedEvent = {
   --- Event name for h7.on.
   --- @since 1.0
   kind: "background_ended",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number?,
   --- H7 id of the background session.
   --- @since 1.0
   session_id: string,
@@ -926,11 +1032,11 @@ export type SessionInfoWithKey = SessionSnapshot & {
 --- A stored transcript entry. History uses the core's "type" tag.
 --- @since 1.0
 export type HistoryEntry =
-  { type: "user_message", text: string }
-  | { type: "text", text: string }
-  | { type: "tool_call", id: string, name: string, input: unknown }
-  | { type: "tool_result", id: string, output: string, is_error: boolean }
-  | { type: "compacted", pre_tokens: number, post_tokens: number }
+  { type: "user_message", text: string, at_ms: number? }
+  | { type: "text", text: string, at_ms: number? }
+  | { type: "tool_call", id: string, name: string, input: unknown, at_ms: number? }
+  | { type: "tool_result", id: string, output: string, is_error: boolean, at_ms: number? }
+  | { type: "compacted", pre_tokens: number, post_tokens: number, at_ms: number? }
 
 --- A handle to a thread. Driving another thread requires the sessions permission.
 --- @since 1.0

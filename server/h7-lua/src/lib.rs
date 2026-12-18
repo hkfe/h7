@@ -56,6 +56,7 @@ pub mod json;
 mod problems;
 pub mod scrub;
 mod settings;
+pub mod stats;
 mod store;
 mod task;
 mod testkit;
@@ -66,6 +67,7 @@ pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
 pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 pub use scrub::{ScrubError, Scrubber};
+pub use stats::{PluginStats, StatsBook, Times};
 pub use store::{StoreBook, StoreWrite};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};
 pub use testkit::TestResult;
@@ -238,6 +240,9 @@ pub struct Setup {
     /// Each plugin's faults, kept across reloads (and shared by every
     /// runtime H7 has). Without one, the runtime keeps its own.
     pub faults: Option<FaultBook>,
+    /// What each plugin costs, kept across reloads (and shared by every
+    /// runtime H7 has). Without one, the runtime keeps its own.
+    pub stats: Option<StatsBook>,
     /// The user's answers and open questions about permissions, kept
     /// across reloads (and shared by every runtime H7 has). Without one,
     /// the runtime keeps its own.
@@ -530,6 +535,10 @@ struct Registry {
     settings: settings::Book,
     /// The problems plugins raised (`ctx.problem`, `h7.fail`).
     problems: problems::Book,
+    /// What each plugin costs (shared with [`Scripts`]'s).
+    stats: StatsBook,
+    /// For each load under way, the time the loads it made took.
+    load_clock: Vec<Duration>,
     /// Schema-2 plugins whose `h7.config` read of another key was refused
     /// (said once each).
     config_private: BTreeSet<String>,
@@ -855,7 +864,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
     }
     let plugin = plugin_of(&file).to_string();
     let (id, env) = plugin_for(lua, registry, &plugin, origin)?;
-    let (outer, outer_acting) = {
+    let (outer, outer_acting, counted) = {
         let mut r = registry.borrow_mut();
         r.stack.push(name.to_string());
         let (wanted, runs) = permissions_of(&mut r, &id, name, &code);
@@ -867,6 +876,8 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             let plugin = plugin_of(&file).to_string();
             r.runs_declared.entry(plugin).or_default().extend(runs);
         }
+        // Its own load is counted (not a file it requires).
+        let counted = (name == plugin).then(|| Rc::clone(&id));
         // A library acts as the plugin that required it.
         let acting = match r.library(&id) {
             true => r.acting.clone(),
@@ -875,13 +886,28 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         (
             std::mem::replace(&mut r.loading, file.clone()),
             std::mem::replace(&mut r.acting, acting),
+            counted,
         )
     };
     let before = Registered::of(&registry.borrow());
+    registry.borrow_mut().load_clock.push(Duration::ZERO);
+    let started = Instant::now();
     let result = (lua.load(code).set_name(format!("@{file}")))
         .set_environment(env)
         .eval::<Value>();
+    let took = started.elapsed();
     let mut r = registry.borrow_mut();
+    let inner = r.load_clock.pop().unwrap_or_default();
+    if let Some(outer) = r.load_clock.last_mut() {
+        *outer += took;
+    }
+    if let Some(counted) = &counted {
+        r.stats.loaded(counted, took.saturating_sub(inner));
+        if result.is_err() {
+            r.stats.failed(counted);
+            r.stats.log(counted, &format!("error: {file} did not load"));
+        }
+    }
     r.loading = outer;
     r.acting = outer_acting;
     r.stack.pop();
@@ -1150,6 +1176,7 @@ pub struct Scripts {
     /// The deadline of the entry point that runs.
     gate: Rc<Gate>,
     faults: FaultBook,
+    stats: StatsBook,
     consent: Consent,
     store: StoreBook,
 }
@@ -1165,6 +1192,19 @@ pub(crate) enum Entry {
     /// An approvals hook: an event's budget, cut to the time left before
     /// the gate's deadline.
     Approval(Duration),
+}
+
+impl Entry {
+    /// Its name in a plugin's stats.
+    fn kind(&self) -> &'static str {
+        match self {
+            Entry::Event => "event",
+            Entry::Key => "key",
+            Entry::Call => "call",
+            Entry::Timer => "timer",
+            Entry::Approval(_) => "approval",
+        }
+    }
 }
 
 /// Where an entry point comes from: a window's key (its size), or none.
@@ -1210,6 +1250,7 @@ impl Scripts {
     }
 
     pub fn load_with(setup: Setup) -> Scripts {
+        let stats = setup.stats.clone().unwrap_or_default();
         let store = setup.store.clone().unwrap_or_default();
         // A test case can reset its own fault history without changing
         // the book other runtimes share.
@@ -1229,6 +1270,7 @@ impl Scripts {
             manifest_stamps: Vec::new(),
             gate: Rc::default(),
             faults,
+            stats,
             consent,
             store,
         };
@@ -1422,6 +1464,12 @@ impl Scripts {
         self.registry.borrow_mut().problems = problems;
     }
 
+    /// What plugin `id` costs (load and entry times, overruns, errors, its
+    /// last log lines).
+    pub fn stats(&self, id: &PluginId) -> Option<PluginStats> {
+        self.stats.get(id)
+    }
+
     /// The last problems plugin `name` raised (`ctx.problem`, `h7.fail`),
     /// oldest first.
     pub fn problems(&self, name: &str) -> Vec<Problem> {
@@ -1565,6 +1613,7 @@ impl Scripts {
             output,
             windows,
             problems,
+            stats: self.stats.clone(),
             setup: Rc::clone(&self.setup),
             bypass: self.setup.bypass.clone(),
             consent: self.consent.clone(),
@@ -2578,9 +2627,14 @@ impl Scripts {
             Entry::Approval(left) => budgets.event.min(left),
         };
         let armed = self.gate.arm(budget);
+        let outer_entry = armed.is_some();
+        let started = Instant::now();
         let result =
             api::context(&self.lua, &self.registry, owner, script, session, None).and_then(f);
         let trip = armed.and_then(|a| a.end());
+        if outer_entry {
+            self.stats.entered(owner, entry.kind(), started.elapsed());
+        }
         {
             let mut r = self.registry.borrow_mut();
             let (running, session, acting, own, window, row) = outer;
@@ -2666,6 +2720,8 @@ impl Scripts {
             Entry::Approval(left) => budgets.event.min(left),
         };
         let armed = self.gate.arm(budget);
+        let outer_entry = armed.is_some();
+        let started = Instant::now();
         let ctx = match ctx {
             Some(size) => api::context(
                 &self.lua,
@@ -2682,6 +2738,10 @@ impl Scripts {
             .and_then(args)
             .and_then(|args| task.thread.resume::<MultiValue>(args));
         let trip = armed.and_then(|a| a.end());
+        if outer_entry {
+            self.stats
+                .entered(&task.owner, task.entry.kind(), started.elapsed());
+        }
         {
             let mut r = self.registry.borrow_mut();
             let (
@@ -2988,6 +3048,8 @@ impl Scripts {
             api::script_of(&r, &id)
         });
         let why = format!("took longer than {} ms", trip.budget.as_millis());
+        self.stats.overran(&id);
+        self.stats.log(&id, &format!("overrun: {script}: {why}"));
         self.test_fault(&script, &why);
         if let Some(log) = &self.setup.log {
             log(format!("plugins: the {} plugin {why}", id.label()));
@@ -3002,6 +3064,8 @@ impl Scripts {
 
     /// An entry point of `id` raised an error.
     fn faulted(&self, id: &Rc<PluginId>, script: &str, error: &str, quiet: Duration) {
+        self.stats.failed(id);
+        self.stats.log(id, &stats::error_line(script, error));
         self.test_fault(script, error);
         match self.faults.error(id, self.stamps_of(&id.name), quiet) {
             Verdict::Off(more) => {
