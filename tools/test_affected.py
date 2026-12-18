@@ -23,7 +23,8 @@ def workspace_metadata():
     """What `cargo metadata --no-deps` says about this workspace's packages
     and their path dependencies (the only part affected.py reads)."""
     packages = []
-    for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+    root = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+    for manifest in sorted(ROOT / member / "Cargo.toml" for member in root["workspace"]["members"]):
         data = tomllib.loads(manifest.read_text(encoding="utf-8"))
         deps = []
         tables = [(None, data)] + list((data.get("target") or {}).items())
@@ -53,20 +54,20 @@ class AffectedTest(unittest.TestCase):
             self.assertIn(name, EVERY)
 
     def test_nothing_rust(self):
-        self.assertEqual(self.check(["README.md", "tui/src/main.tsx"]), [])
+        self.assertEqual(self.check(["README.md", "clients/tui/src/main.tsx"]), [])
 
     def test_a_leaf_crate_is_itself(self):
-        self.assertEqual(self.check(["crates/h7-server/src/main.rs"]), ["h7-server"])
+        self.assertEqual(self.check(["server/h7-server/src/main.rs"]), ["h7-server"])
 
     def test_reverse_dependencies_are_included(self):
         # h7-history <- h7-core <- h7-lua <- h7-server
-        self.assertEqual(self.check(["crates/h7-history/src/lib.rs"]), ["h7-core", "h7-history", "h7-lua", "h7-server"])
-        self.assertEqual(self.check(["crates/h7-discord/src/lib.rs"]), ["h7-discord", "h7-lua", "h7-server"])
-        self.assertEqual(self.check(["crates/h7-lua/tests/scripts.rs"]), ["h7-lua", "h7-server"])
+        self.assertEqual(self.check(["server/h7-history/src/lib.rs"]), ["h7-core", "h7-history", "h7-lua", "h7-server"])
+        self.assertEqual(self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-lua", "h7-server"])
+        self.assertEqual(self.check(["server/h7-lua/tests/scripts.rs"]), ["h7-lua", "h7-server"])
 
     def test_fixtures_belong_to_their_crate(self):
         self.assertEqual(
-            self.check(["crates/h7-claude/tests/fixtures/text.jsonl"]),
+            self.check(["server/h7-claude/tests/fixtures/text.jsonl"]),
             ["h7-claude", "h7-core", "h7-lua", "h7-server"],
         )
 
@@ -76,9 +77,9 @@ class AffectedTest(unittest.TestCase):
             "Cargo.lock",
             "rust-toolchain.toml",
             ".cargo/config.toml",
-            "crates/h7-protocol/src/message.rs",
-            "tui/src/protocol.ts",
-            "crates/fake-claude/src/main.rs",
+            "protocol/rust/src/message.rs",
+            "clients/tui/src/protocol.ts",
+            "devtools/fake-claude/src/main.rs",
             ".config/nextest.toml",
             ".github/workflows/ci.yml",
         ]:
@@ -89,7 +90,8 @@ class AffectedTest(unittest.TestCase):
         self.assertEqual(self.check(["tools/h7pkg/core.py"]), ["h7-server"])
 
     def test_all_packages_is_all(self):
-        files = [f"crates/{p}/src/lib.rs" for p in ["h7-claude", "h7-history", "h7-discord", "fake-claude"]]
+        files = [f"server/{p}/src/lib.rs" for p in ["h7-claude", "h7-history", "h7-discord"]]
+        files.append("devtools/fake-claude/src/lib.rs")
         self.assertEqual(self.check(files), "all")
 
     def test_main_prints_packages(self):
@@ -97,7 +99,7 @@ class AffectedTest(unittest.TestCase):
             meta = Path(d) / "meta.json"
             meta.write_text(json.dumps(META), encoding="utf-8")
             files = Path(d) / "files"
-            files.write_text("crates/h7-server/src/lib.rs\n", encoding="utf-8")
+            files.write_text("server/h7-server/src/lib.rs\n", encoding="utf-8")
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 affected.main(["--metadata", str(meta), "--files", str(files)])

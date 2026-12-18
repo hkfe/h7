@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The source tree is reorganised: `protocol/`, `server/`, `clients/tui/`,
+  `devtools/`. `h7 update` from a source install handles the move.
+  Afterwards you may delete the leftover `tui/` folder in your clone (it
+  holds only `node_modules` and `dist`).
+
 ## [0.2.1] - 2026-12-18
 
 ### Added

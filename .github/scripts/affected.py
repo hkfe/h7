@@ -36,10 +36,10 @@ ALL = [
     "rustfmt.toml",
     ".rustfmt.toml",
     ".config/nextest.toml",
-    "crates/h7-protocol/*",
+    "protocol/rust/*",
     # Generated from h7-protocol, which checks it is current.
-    "tui/src/protocol.ts",
-    "crates/fake-claude/*",
+    "clients/tui/src/protocol.ts",
+    "devtools/fake-claude/*",
     ".github/workflows/ci.yml",
     ".github/scripts/changes.py",
     ".github/scripts/affected.py",

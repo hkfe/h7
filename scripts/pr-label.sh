@@ -57,18 +57,20 @@ while IFS= read -r path; do
         *) docs_only=false ;;
     esac
     case "$path" in
-        tui/*) add area:tui ;;
-        crates/h7-protocol/*) add area:protocol ;;
-        crates/h7-lua/* | crates/h7-server/src/plugins.rs | crates/h7-server/src/builtin.luau | \
-            crates/h7-server/tests/plugins.rs | plugin-registry/*)
+        clients/tui/*) add area:tui ;;
+        clients/*) add area:clients ;;
+        protocol/*) add area:protocol ;;
+        server/h7-lua/* | server/h7-server/src/plugins.rs | server/h7-server/src/builtin.luau | \
+            server/h7-server/tests/plugins.rs | plugin-registry/*)
             add area:plugins ;;
-        crates/h7-server/src/backend/claude* | crates/h7-server/tests/fixtures/*claude*)
+        server/h7-server/src/backend/claude* | server/h7-server/tests/fixtures/*claude*)
             add area:backend-claude ;;
-        crates/h7-server/src/backend/codex* | crates/h7-server/tests/fixtures/*codex*)
+        server/h7-server/src/backend/codex* | server/h7-server/tests/fixtures/*codex*)
             add area:backend-codex ;;
-        crates/h7-server/*) add area:server ;;
+        server/h7-server/*) add area:server ;;
+        devtools/*) add area:devtools ;;
         .github/* | scripts/*) add area:ci ;;
-        crates/* | Cargo.toml | Cargo.lock | clippy.toml | rustfmt.toml) add area:core ;;
+        server/* | Cargo.toml | Cargo.lock | clippy.toml | rustfmt.toml) add area:core ;;
     esac
 done <"$tmp/files"
 [ -s "$tmp/files" ] || docs_only=false
