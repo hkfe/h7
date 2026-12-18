@@ -111,49 +111,62 @@ pub struct Held {
 /// Tells temporary files of one server apart.
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
-/// The threads kept in `home` and its epoch; none if the file is
-/// missing. A thread that does not parse is skipped (logged).
+/// The threads kept in `home`, and an epoch no server of the home has
+/// passed: the file's, or a kept thread id's if that is higher. None and
+/// 0 if the file is missing. A thread that does not parse is skipped
+/// (logged), but its id still counts.
 ///
 /// A file that does not parse at all is copied to `threads.json.bad`
-/// (logged), so it is not lost when the next list is written over it, and
-/// its epoch is taken from what is left of it. It stays where it is until
-/// that list is written, so a start that fails midway finds it again.
+/// (logged) and stays where it is until the next list is written over it,
+/// so a start that fails midway finds it again. What epoch it had cannot
+/// be told for sure (it may have been cut short before or inside it), so
+/// the epoch is one no counter reaches: the time in seconds, or higher
+/// if the remains say so. The same holds when only `threads.json.bad`
+/// is there (an older server moved the file aside and stopped).
 ///
 /// An error, so that the server does not start: a file that is there but
 /// cannot be read (no access, a folder, a link to a drive not mounted, a
-/// disk error), one whose epoch cannot be told for sure, or one that
-/// cannot be copied aside. Holding nothing and starting over at epoch 1
-/// would give ids an earlier server gave.
+/// disk error), or one that cannot be copied aside. Holding nothing and
+/// starting over at epoch 1 would give ids an earlier server gave.
 pub fn read(home: &Path) -> io::Result<Held> {
     let path = home.join(FILE);
+    let bad = home.join(format!("{FILE}.bad"));
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        // Not there at all: no link to something missing, either.
-        Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(&path).is_err() => {
-            return Ok(Held::default());
+        Err(e) if e.kind() == io::ErrorKind::NotFound && missing(&path)? => {
+            if missing(&bad)? {
+                return Ok(Held::default());
+            }
+            let remains = fs::read_to_string(&bad)?;
+            log::write(format!(
+                "{FILE} is missing but {} is there: the epoch is started past any it can have had",
+                bad.display()
+            ));
+            return Ok(Held {
+                epoch: unsure_epoch(&remains),
+                threads: Vec::new(),
+            });
         }
         Err(e) => return Err(e),
     };
     let stored = match serde_json::from_str::<Stored>(&text) {
         Ok(stored) => stored,
         Err(e) => {
-            let epoch = salvage_epoch(&text).ok_or_else(|| {
-                io::Error::other(format!(
-                    "{FILE} does not parse ({e}) and its epoch cannot be told"
-                ))
-            })?;
-            let bad = home.join(format!("{FILE}.bad"));
-            fs::copy(&path, &bad)?;
+            keep_aside(home, &bad, &text)?;
             log::write(format!(
                 "{FILE} does not parse ({e}): no thread is held again; a copy is in {}",
                 bad.display()
             ));
             return Ok(Held {
-                epoch,
+                epoch: unsure_epoch(&text),
                 threads: Vec::new(),
             });
         }
     };
+    let ids = (stored.threads.iter())
+        .filter_map(|t| id_epoch(t.get("id")?.as_str()?))
+        .max()
+        .unwrap_or(0);
     let threads = (stored.threads.into_iter())
         .filter_map(|thread| match serde_json::from_value::<Kept>(thread) {
             Ok(kept) => Some(kept),
@@ -164,15 +177,60 @@ pub fn read(home: &Path) -> io::Result<Held> {
         })
         .collect();
     Ok(Held {
-        epoch: stored.epoch,
+        epoch: stored.epoch.max(ids),
         threads,
     })
 }
 
-/// The epoch of a file that does not parse: the largest `"epoch": <n>`
-/// in it, 0 if there is none. None if one is there but cut short or not
-/// a number that fits (`{"epoch":4` may have been 41).
-fn salvage_epoch(text: &str) -> Option<u64> {
+/// True if nothing at all is at `path` (not even a link to something
+/// missing); an error if that cannot be told.
+fn missing(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes `text` as `bad`, the way the list itself is written: a new file
+/// of this server's own renamed over it, so a link or another name for
+/// the same file at `bad` is replaced, never written through.
+fn keep_aside(home: &Path, bad: &Path, text: &str) -> io::Result<()> {
+    let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let temp = home.join(format!("{FILE}.bad.{}-{n}.tmp", std::process::id()));
+    let written = (|| {
+        let mut file = private(&temp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        replace(&temp, bad)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
+}
+
+/// The epoch in a thread id `s{epoch}-{n}`.
+fn id_epoch(id: &str) -> Option<u64> {
+    let (epoch, n) = id.strip_prefix('s')?.split_once('-')?;
+    n.parse::<u64>().ok()?;
+    epoch.parse().ok()
+}
+
+/// An epoch past any a broken file can have had: the time in seconds
+/// (counters start at 1 and go up by one a start), or past the largest
+/// epoch or thread id still readable in it.
+fn unsure_epoch(text: &str) -> u64 {
+    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .map_or(0, |d| d.as_secs());
+    now.max(salvage_epoch(text))
+}
+
+/// The largest epoch still readable in a broken file: whole `"epoch": <n>`
+/// values (one cut short, `{"epoch":4` of 41, is not), and thread ids
+/// (`"s{epoch}-{n}"`).
+fn salvage_epoch(text: &str) -> u64 {
     let key = "\"epoch\"";
     let mut largest = 0;
     for (at, _) in text.match_indices(key) {
@@ -180,24 +238,26 @@ fn salvage_epoch(text: &str) -> Option<u64> {
             continue;
         };
         let rest = rest.trim_start();
-        let end = rest.find(|c: char| !c.is_ascii_digit())?;
-        let after = rest[end..].chars().next();
-        if end == 0 || !matches!(after, Some(',' | '}' | ' ' | '\n' | '\r' | '\t')) {
-            return None;
+        let Some(end) = rest.find(|c: char| !c.is_ascii_digit()) else {
+            continue;
+        };
+        let whole = matches!(
+            rest[end..].chars().next(),
+            Some(',' | '}' | ' ' | '\n' | '\r' | '\t')
+        );
+        if let (true, Ok(n)) = (whole && end > 0, rest[..end].parse::<u64>()) {
+            largest = largest.max(n);
         }
-        largest = largest.max(rest[..end].parse::<u64>().ok()?);
     }
-    Some(largest)
-}
-
-/// The largest epoch in the kept thread ids (`s{epoch}-{n}`): a file from
-/// before epochs were written, or edited, may hold ids past its epoch.
-fn epoch_of_ids(threads: &[Kept]) -> u64 {
-    (threads.iter())
-        .filter_map(|k| k.id.as_deref()?.strip_prefix('s')?.split_once('-'))
-        .filter_map(|(epoch, _)| epoch.parse::<u64>().ok())
-        .max()
-        .unwrap_or(0)
+    for (at, _) in text.match_indices("\"s") {
+        let rest = &text[at + 1..];
+        if let Some(id) = rest.split('"').next().filter(|_| rest[1..].contains('"'))
+            && let Some(epoch) = id_epoch(id)
+        {
+            largest = largest.max(epoch);
+        }
+    }
+    largest
 }
 
 /// Starts a server's epoch: one past the last (and past any kept id),
@@ -209,8 +269,7 @@ fn epoch_of_ids(threads: &[Kept]) -> u64 {
 /// the old epoch again and give the same thread ids a second time.
 pub fn start(home: &Path) -> io::Result<Held> {
     let held = read(home)?;
-    let epoch = (held.epoch.max(epoch_of_ids(&held.threads)))
-        .checked_add(1)
+    let epoch = (held.epoch.checked_add(1))
         .ok_or_else(|| io::Error::other("the epoch is at its largest"))?;
     write(home, epoch, &held.threads)?;
     Ok(Held { epoch, ..held })
@@ -406,31 +465,71 @@ mod tests {
         assert_eq!(read(home.path()).unwrap().epoch, 2);
     }
 
+    fn now() -> u64 {
+        (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+            .unwrap()
+            .as_secs()
+    }
+
     #[test]
     fn a_broken_file_holds_nothing_and_is_kept_aside() {
         let home = tempfile::tempdir().unwrap();
         fs::write(home.path().join(FILE), "{not json").unwrap();
-        assert_eq!(read(home.path()).unwrap(), Held::default());
+        let held = read(home.path()).unwrap();
+        assert!(held.threads.is_empty());
         // Not lost when the next list is written over it: a copy is aside.
         let bad = fs::read_to_string(home.path().join(format!("{FILE}.bad"))).unwrap();
         assert_eq!(bad, "{not json");
-        assert_eq!(start(home.path()).unwrap().epoch, 1);
-        assert_eq!(read(home.path()).unwrap().epoch, 1);
+        let epoch = start(home.path()).unwrap().epoch;
+        assert!(epoch > now() - 60, "{epoch}");
+        assert_eq!(read(home.path()).unwrap().epoch, epoch);
+        assert_eq!(start(home.path()).unwrap().epoch, epoch + 1);
     }
 
     // A file that did not parse started the epoch over at 1: the next
-    // server gave ids an earlier one had given.
+    // server gave ids an earlier one had given. Whatever is left of the
+    // file, the next epoch is past any it held.
     #[test]
-    fn a_broken_file_keeps_its_epoch_if_it_can() {
+    fn every_cut_of_a_file_starts_past_its_epoch() {
         let home = tempfile::tempdir().unwrap();
-        fs::write(home.path().join(FILE), r#"{"epoch": 41, "threads": [{"#).unwrap();
-        assert_eq!(start(home.path()).unwrap().epoch, 42);
-        assert_eq!(salvage_epoch(r#"{"epoch":7,"x":{"epoch" : 9}}"#), Some(9));
-        assert_eq!(salvage_epoch("{not json"), Some(0));
-        // Cut short, or not a number that fits: the epoch cannot be told.
-        assert_eq!(salvage_epoch(r#"{"epoch":4"#), None);
-        assert_eq!(salvage_epoch(r#"{"epoch":"7"}"#), None);
-        assert_eq!(salvage_epoch(r#"{"epoch":99999999999999999999,"#), None);
+        let kept = |id: &str| Kept {
+            id: Some(id.into()),
+            chat_id: "c".into(),
+            cwd: PathBuf::from("/a"),
+            model: None,
+            mode: None,
+            effort: None,
+            background: None,
+            title: None,
+            plugin_bypass: false,
+            interrupted: false,
+            rules: Vec::new(),
+            aliases: Vec::new(),
+            cost_usd: 0.0,
+            since_ms: None,
+        };
+        write(home.path(), 5, &[kept("s5-1")]).unwrap();
+        let whole = fs::read_to_string(home.path().join(FILE)).unwrap();
+        for cut in 0..whole.len() {
+            if !whole.is_char_boundary(cut) {
+                continue;
+            }
+            fs::write(home.path().join(FILE), &whole[..cut]).unwrap();
+            let epoch = start(home.path()).unwrap().epoch;
+            assert!(epoch > 5, "cut at {cut}: {epoch}");
+        }
+        // Past the clock: only what is left of the file can say so.
+        let far = now() * 10;
+        assert_eq!(salvage_epoch(r#"{"epoch":7,"x":{"epoch" : 9}}"#), 9);
+        assert_eq!(salvage_epoch(r#"{"epoch":4"#), 0);
+        assert_eq!(salvage_epoch(r#"{"epoch":"7"}"#), 0);
+        assert_eq!(salvage_epoch(r#"{"epoch":99999999999999999999,"#), 0);
+        assert_eq!(
+            salvage_epoch(r#"{"threads":[{"id":"s12-3","model":"sonnet"#),
+            12
+        );
+        let text = format!(r#"{{"epoch":3,"threads":[{{"id":"s{far}-1""#);
+        assert_eq!(salvage_epoch(&text), far);
     }
 
     // The broken file was moved aside before the new epoch was written: a
@@ -443,21 +542,53 @@ mod tests {
         assert!(start(home.path()).is_err());
         assert!(start(home.path()).is_err());
         assert_eq!(fs::read_to_string(home.path().join(FILE)).unwrap(), text);
-        fs::write(home.path().join(FILE), r#"{"epoch":7,"threads":["#).unwrap();
-        assert_eq!(start(home.path()).unwrap().epoch, 8);
+    }
+
+    // An older server moved a broken file aside and stopped before it
+    // wrote the next list: only `threads.json.bad` is there.
+    #[test]
+    fn only_the_file_aside_is_not_a_new_home() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(
+            home.path().join(format!("{FILE}.bad")),
+            r#"{"epoch":41,"thr"#,
+        )
+        .unwrap();
+        assert!(start(home.path()).unwrap().epoch > now() - 60);
+    }
+
+    // `fs::copy` onto `.bad` wrote through a link (or another name of the
+    // same file), and could empty the broken file itself.
+    #[cfg(unix)]
+    #[test]
+    fn the_copy_aside_never_writes_through_a_link() {
+        let home = tempfile::tempdir().unwrap();
+        let text = format!(r#"{{"epoch":{},"threads":["#, u64::MAX);
+        fs::write(home.path().join(FILE), &text).unwrap();
+        fs::hard_link(
+            home.path().join(FILE),
+            home.path().join(format!("{FILE}.bad")),
+        )
+        .unwrap();
+        assert!(start(home.path()).is_err());
+        assert_eq!(fs::read_to_string(home.path().join(FILE)).unwrap(), text);
     }
 
     // A file from before epochs holds ids such as `s1-1`: the first new
-    // thread of epoch 1 took the id of a kept one.
+    // thread of epoch 1 took the id of a kept one. A thread that is
+    // skipped (it does not parse) still counts.
     #[test]
     fn the_epoch_is_past_every_kept_id() {
         let home = tempfile::tempdir().unwrap();
         fs::write(
             home.path().join(FILE),
-            r#"{"threads":[{"id":"s3-2","chat_id":"c1","cwd":"/a"},{"id":"x","chat_id":"c2","cwd":"/b"}]}"#,
+            r#"{"threads":[{"id":"s3-2","chat_id":"c1","cwd":"/a"},{"id":"x","chat_id":"c2","cwd":"/b"},
+                {"id":"s5-1","chat_id":"c3","cwd":null}]}"#,
         )
         .unwrap();
-        assert_eq!(start(home.path()).unwrap().epoch, 4);
+        let held = start(home.path()).unwrap();
+        assert_eq!(held.epoch, 6);
+        assert_eq!(held.threads.len(), 2);
     }
 
     // A failed write was logged and the server went on with an epoch it
