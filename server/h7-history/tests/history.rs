@@ -236,14 +236,19 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-#[test]
-fn commands_and_skills_come_from_the_user_and_the_project() {
-    // The fixture repository, copied out of H7's own (whose .claude has
-    // skills of its own), as a repository root: a folder with a `.git`.
+/// The fixture repository, copied out of H7's own (whose .claude has
+/// skills of its own) as a repository root: a folder with a `.git`.
+fn fixture_repo() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let repo = temp.path().join("repo");
     copy_tree(&fixtures().join("repo"), &repo);
     fs::create_dir(repo.join(".git")).unwrap();
+    (temp, repo)
+}
+
+#[test]
+fn commands_and_skills_come_from_the_user_and_the_project() {
+    let (_temp, repo) = fixture_repo();
     let found = find_commands(&fixtures().join("claude-home"), &repo);
     let summary: Vec<_> = found
         .iter()
@@ -303,7 +308,8 @@ fn commands_and_skills_come_from_the_user_and_the_project() {
 
 #[test]
 fn cli_commands_that_are_not_found_are_claude_s_or_a_plugin_s() {
-    let found = find_commands(&fixtures().join("claude-home"), &fixtures().join("repo"));
+    let (_temp, repo) = fixture_repo();
+    let found = find_commands(&fixtures().join("claude-home"), &repo);
     let cli = ["review", "compact", "example-plugin:hello", "commit"].map(String::from);
     let all = with_cli_commands(&found, &cli);
     let extra: Vec<_> = all[found.len()..]
