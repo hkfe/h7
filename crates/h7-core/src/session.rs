@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
@@ -184,23 +184,11 @@ impl Session {
         session_id: Option<String>,
         model: Option<String>,
         mode: Option<String>,
-        history: Vec<Event>,
+        history: Vec<(Option<u64>, Event)>,
         context_tokens: u64,
     ) -> Session {
-        // The subagents and todos the stored chat had. Their times are not
-        // stored; one that never finished there is stopped.
-        let mut agents = Agents::new(&cwd);
-        for event in &history {
-            agents.fold(event, 0);
-        }
-        if !history.is_empty() {
-            agents.fold(
-                &Event::Ended {
-                    reason: "reopened".into(),
-                },
-                0,
-            );
-        }
+        let agents = stored_agents(&cwd, &history);
+        let history = history.into_iter().map(|(_, event)| event).collect();
         let status = Status {
             cwd,
             session_id,
@@ -324,21 +312,11 @@ impl Session {
             // tools and tokens, which the stored chat does not hold: kept
             // over sleep. Only a session that never ran rebuilds them.
             if state.agents.is_empty() {
-                let mut agents = Agents::new(&state.status.cwd);
-                for event in &stored.history {
-                    agents.fold(event, 0);
-                }
-                if !stored.history.is_empty() {
-                    agents.fold(
-                        &Event::Ended {
-                            reason: "reopened".into(),
-                        },
-                        0,
-                    );
-                }
-                state.agents = agents;
+                state.agents = stored_agents(&state.status.cwd, &stored.history);
             }
-            state.history = stored.history;
+            state.history = (stored.history.into_iter())
+                .map(|(_, event)| event)
+                .collect();
             state.status.context_tokens = stored.context;
         }
         state.version += 1;
@@ -728,6 +706,25 @@ fn asked_as(asked: &[&str], question: String) -> String {
     }
 }
 
+/// The subagents and todos a stored chat had, each event folded at the
+/// time of its line (else the last line's before it that had one). One
+/// that never finished there is stopped at the chat's last time.
+fn stored_agents(cwd: &Path, history: &[(Option<u64>, Event)]) -> Agents {
+    let mut agents = Agents::new(cwd);
+    let mut at = 0;
+    for (time, event) in history {
+        at = time.unwrap_or(at);
+        agents.fold(event, at);
+    }
+    if !history.is_empty() {
+        let ended = Event::Ended {
+            reason: "reopened".into(),
+        };
+        agents.fold(&ended, at);
+    }
+    agents
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1033,5 +1030,76 @@ mod tests {
             event: Box::new(Event::Text { text: "x".into() }),
         });
         assert!(!state.status.busy);
+    }
+
+    fn task(id: &str, what: &str) -> Event {
+        Event::ToolCall {
+            id: id.into(),
+            name: "Task".into(),
+            input: serde_json::json!({"description": what}),
+        }
+    }
+
+    fn done(id: &str) -> Event {
+        Event::ToolResult {
+            id: id.into(),
+            output: "all good".into(),
+            is_error: false,
+        }
+    }
+
+    fn reopened(history: Vec<(Option<u64>, Event)>) -> Vec<crate::Agent> {
+        let session = Session::new(
+            PathBuf::from("claude"),
+            PathBuf::from("."),
+            None,
+            None,
+            None,
+            history,
+            0,
+        );
+        session.agents()
+    }
+
+    // A reopened chat's subagents all started and ended at 0: the agents
+    // list said they ran for 29,000,000 minutes.
+    #[test]
+    fn resumed_chat_agents_keep_their_start_and_end_times() {
+        let agents = reopened(vec![
+            (Some(1_000), Event::UserMessage { text: "go".into() }),
+            (Some(2_000), task("t1", "trace it")),
+            // A line without a time: the one before's.
+            (None, task("t2", "test it")),
+            (Some(5_000), done("t1")),
+            (Some(9_000), done("t2")),
+        ]);
+        let times: Vec<_> = (agents.iter())
+            .map(|a| (a.name.as_str(), a.started_at, a.ended_at))
+            .collect();
+        assert_eq!(
+            times,
+            [
+                ("trace it", 2_000, Some(5_000)),
+                ("test it", 2_000, Some(9_000))
+            ]
+        );
+    }
+
+    #[test]
+    fn an_agent_open_when_the_chat_was_saved_stops_at_its_last_line_time() {
+        let agents = reopened(vec![
+            (Some(2_000), task("t1", "trace it")),
+            (
+                Some(7_000),
+                Event::Text {
+                    text: "waiting".into(),
+                },
+            ),
+        ]);
+        assert_eq!(agents[0].state, crate::AgentState::Failed);
+        assert_eq!(
+            (agents[0].started_at, agents[0].ended_at),
+            (2_000, Some(7_000))
+        );
     }
 }
