@@ -12,7 +12,7 @@ use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Slot, Transition, UiPiece
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
 use crate::error::{Code, H7Error};
-use crate::task::{FutureState, LuaFuture, Ready, Task};
+use crate::task::{DoneCall, FutureState, LuaFuture, Ready, Task};
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, ModelAccess,
     Origin, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScriptCommand,
@@ -378,7 +378,9 @@ fn spawn(
     let mut r = registry.borrow_mut();
     let script = script_of(&r, owner);
     let (owner, script) = registrant(&r, owner, &script);
-    if r.tasks_of(&owner) >= crate::task::MAX_TASKS {
+    // The task that runs now (out of `tasks` meanwhile) counts too.
+    let running = (r.current_task.as_ref()).is_some_and(|(_, _, by)| **by == *owner);
+    if r.tasks_of(&owner) + usize::from(running) >= crate::task::MAX_TASKS {
         drop(r);
         let error = H7Error::new(
             Code::TooMany,
@@ -394,6 +396,7 @@ fn spawn(
     let thread = lua.create_thread(function)?;
     let id = r.next_task_id();
     state.borrow_mut().task = Some(id);
+    r.track(&owner, &state);
     let task = Task {
         owner,
         script,
@@ -424,6 +427,12 @@ fn callback_or_future(
         state: Rc::clone(&state),
         registry: Rc::clone(registry),
     };
+    {
+        let mut r = registry.borrow_mut();
+        if let Some(acting) = r.acting.clone() {
+            r.track(&acting, &state);
+        }
+    }
     let r = Rc::clone(registry);
     let resolver = lua.create_function(move |lua, (answer, _ctx): (Value, Value)| {
         let why = match &answer {
@@ -489,35 +498,26 @@ fn registrant(registry: &Registry, owner: &Rc<PluginId>, script: &str) -> (Rc<Pl
     }
 }
 
-/// Calls `waiting` back with `(arg, ctx)` as its plugin.
+/// Calls `waiting` back with `(arg, ctx)` as its plugin: as a task of its
+/// own, once the entry point under way returns, so it may wait too.
 fn call_back(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
     waiting: Pick,
     arg: impl mlua::IntoLua,
 ) -> Result<()> {
-    let ctx = context(
-        lua,
-        registry,
-        &waiting.owner,
-        &waiting.script,
-        waiting.session.as_ref(),
-        None,
-    )?;
-    let (outer, outer_acting, outer_own) = {
-        let mut r = registry.borrow_mut();
-        (
-            std::mem::replace(&mut r.running, waiting.script.clone()),
-            r.acting.replace(Rc::clone(&waiting.owner)),
-            std::mem::replace(&mut r.own, waiting.session.clone()),
-        )
-    };
-    let called = waiting.function.call::<()>((arg, ctx));
+    let arg = mlua::IntoLua::into_lua(arg, lua)?;
     let mut r = registry.borrow_mut();
-    r.running = outer;
-    r.acting = outer_acting;
-    r.own = outer_own;
-    called
+    let mut ctx = r.entry_ctx();
+    ctx.own = waiting.session.clone();
+    let call = DoneCall {
+        function: waiting.function,
+        owner: waiting.owner,
+        script: waiting.script,
+        ctx,
+    };
+    r.ready.push_back(Ready::Call(call, vec![arg], true));
+    Ok(())
 }
 
 /// The `ctx` a callback gets: `ctx.session` (nil without one), `ctx.size`

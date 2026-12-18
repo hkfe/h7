@@ -299,6 +299,103 @@ end)"#,
     assert_eq!(said[1], "tick 2");
 }
 
+#[test]
+fn a_spawned_function_returns_its_value_and_error() {
+    let mut w = World::new(
+        r#"h7.command("go", "go", function(args, ctx)
+  local v, err = h7.spawn(function() return nil, h7.error("nope") end):await()
+  ctx.notify(tostring(v) .. " " .. err.code)
+end)"#,
+    );
+    assert_eq!(w.run("go"), ["nil p/nope"]);
+}
+
+#[test]
+fn a_spawned_task_cancelled_before_it_starts_never_runs() {
+    let mut w = World::new(
+        r#"h7.command("go", "go", function(args, ctx)
+  local f = h7.spawn(function() ctx.notify("ran") end)
+  f:cancel()
+  local _, err = f:await()
+  ctx.notify(err.code)
+end)"#,
+    );
+    assert_eq!(w.run("go"), ["h7/cancelled"]);
+}
+
+#[test]
+fn a_task_resumed_by_plugin_code_stops() {
+    let mut w = World::new(
+        r#"h7.command("start", "start", function(args, ctx) F = h7.complete({prompt = "q"}) end)
+h7.command("wait", "wait", function(args, ctx)
+  CO = coroutine.running()
+  local v = F:await()
+  ctx.notify("resumed with " .. tostring(v))
+end)
+h7.command("poke", "poke", function(args, ctx)
+  local ok, err = coroutine.resume(CO, "early")
+  ctx.notify(tostring(ok) .. " " .. tostring(string.match(tostring(err), "(h7/[%w_]+):")))
+end)"#,
+    );
+    w.run("start");
+    w.run("wait");
+    assert_eq!(w.run("poke"), ["false h7/not_async"]);
+    let ids = w.asked();
+    assert_eq!(w.answer(ids[0], "hi"), Vec::<String>::new());
+}
+
+#[test]
+fn spawning_forever_never_holds_up_the_host() {
+    let mut w = World::new(
+        r#"local function again() h7.spawn(again) end
+h7.spawn(again)
+h7.command("still", "still", function(args, ctx) ctx.notify("here") end)"#,
+    );
+    assert_eq!(w.run("still"), ["here"]);
+    assert!(w.scripts.next_timer().is_some());
+}
+
+#[test]
+fn turning_a_plugin_off_ends_its_futures() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("a.luau"),
+        r#"--! permissions: model
+local F
+h7.command("make", "make", function(args, ctx) F = h7.complete({prompt = "q"}) end)
+h7.command("boom", "boom", function(args, ctx) error("boom") end)
+return {get = function() return F end}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("b.luau"),
+        r#"local a = h7.require("a")
+h7.command("wait", "wait", function(args, ctx)
+  local v, err = a.get():await()
+  ctx.notify("b got " .. err.code)
+end)"#,
+    )
+    .unwrap();
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![dir.path().into()],
+        model: Some(ModelAccess {
+            allowed: Arc::new(|_: &PluginId| true),
+            allow: Arc::new(|_: &PluginId| {}),
+            start: Arc::new(|_, _, _| {}),
+        }),
+        ..Setup::default()
+    });
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    assert!(scripts.run_command("make", "", None));
+    assert!(scripts.run_command("wait", "", None));
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    for _ in 0..5 {
+        scripts.run_command("boom", "", None);
+    }
+    let said = notices(&mut scripts);
+    assert!(said.iter().any(|s| s == "b got h7/cancelled"), "{said:?}");
+}
+
 /// Random answers and cancels across many waiting commands: every
 /// command resumes exactly once.
 #[test]
@@ -309,7 +406,8 @@ h7.command("make", "make", function(args, ctx) table.insert(F, h7.complete({prom
 h7.command("cancel", "cancel", function(args, ctx) F[tonumber(args)]:cancel() end)
 "#,
     );
-    let (futures, commands) = (6, 30);
+    // At most 4 model calls are under way at once.
+    let (futures, commands) = (4, 24);
     for i in 0..commands {
         code.push_str(&format!(
             "h7.command(\"w{i}\", \"w\", function(args, ctx) F[{}]:await(); ctx.notify(\"r{i}\") end)\n",

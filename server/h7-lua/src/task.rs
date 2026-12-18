@@ -94,8 +94,10 @@ pub(crate) enum Ready {
     Start(u64),
     /// A parked task, with its future's result.
     Resume(u64, Value, Value),
-    /// An `:on_done` callback, with the result.
-    Done(DoneCall, Value, Value),
+    /// A callback, with its arguments: an `:on_done` callback gets the
+    /// result; another (a pick's, a model call's, a run's) also gets a
+    /// fresh `ctx` (`true`).
+    Call(DoneCall, Vec<Value>, bool),
 }
 
 /// A future as Lua sees it.
@@ -136,7 +138,7 @@ pub(crate) fn resolve(
     for call in std::mem::take(&mut s.on_done) {
         registry
             .ready
-            .push_back(Ready::Done(call, value.clone(), error.clone()));
+            .push_back(Ready::Call(call, vec![value.clone(), error.clone()], false));
     }
     true
 }
@@ -195,22 +197,45 @@ fn await_function(lua: &Lua) -> mlua::Result<Function> {
         return Ok(f);
     }
     let prep = lua.create_function(
-        |_, (future, yieldable, running): (UserDataRef<LuaFuture>, bool, Thread)| {
-            prepare(&future, yieldable, &running)
+        |_, (future, yieldable, running): (UserDataRef<LuaFuture>, bool, Option<Thread>)| {
+            prepare(&future, yieldable, running.as_ref())
+        },
+    )?;
+    // Only H7 resumes a waiting task: one resumed by other code (a plugin
+    // that kept its coroutine and called coroutine.resume) stops here.
+    let check = lua.create_function(
+        |_, (future, running): (UserDataRef<LuaFuture>, Option<Thread>)| {
+            let r = future.registry.borrow();
+            let ours = match (&r.current_task, &running) {
+                (Some((_, thread, _)), Some(running)) => {
+                    thread.to_pointer() == running.to_pointer() && r.resuming
+                }
+                _ => false,
+            };
+            if ours {
+                Ok(())
+            } else {
+                Err(throw(
+                    Code::NotAsync,
+                    "a waiting task was resumed by something other than H7",
+                ))
+            }
         },
     )?;
     let f: Function = lua
         .load(
-            r#"local prep, token = ...
+            r#"local prep, check, token = ...
 local yield, isyieldable, running = coroutine.yield, coroutine.isyieldable, coroutine.running
 return function(self)
   local ready, value, err = prep(self, isyieldable(), (running()))
   if ready then return value, err end
-  return yield(token)
+  local v, e = yield(token)
+  check(self, (running()))
+  return v, e
 end"#,
         )
         .set_name("=h7")
-        .call((prep, token(lua)?))?;
+        .call((prep, check, token(lua)?))?;
     lua.set_named_registry_value(AWAIT, &f)?;
     Ok(f)
 }
@@ -220,13 +245,13 @@ end"#,
 fn prepare(
     future: &LuaFuture,
     yieldable: bool,
-    running: &Thread,
+    running: Option<&Thread>,
 ) -> mlua::Result<(bool, Value, Value)> {
     if let Some((value, error)) = &future.state.borrow().result {
         return Ok((true, value.clone(), error.clone()));
     }
     let r = future.registry.borrow();
-    let Some((task, thread)) = &r.current_task else {
+    let (Some((task, thread, _)), Some(running)) = (&r.current_task, running) else {
         return Err(throw(
             Code::NotAsync,
             "await works only in a handler, command, key, timer, callback or h7.spawn, not while a file loads; use :on_done",
@@ -282,7 +307,10 @@ impl UserData for LuaFuture {
             };
             let done = this.state.borrow().result.clone();
             match done {
-                Some((value, error)) => r.ready.push_back(Ready::Done(call, value, error)),
+                Some((value, error)) => {
+                    r.ready
+                        .push_back(Ready::Call(call, vec![value, error], false))
+                }
                 None => this.state.borrow_mut().on_done.push(call),
             }
             Ok(())
@@ -309,6 +337,29 @@ impl Registry {
                 .as_ref()
                 .map(|(session, to)| (session.clone(), to.clone())),
         }
+    }
+
+    /// Notes a pending future of plugin `id`: turning the plugin off
+    /// cancels it.
+    pub(crate) fn track(&mut self, id: &Rc<PluginId>, state: &Rc<RefCell<FutureState>>) {
+        self.pending
+            .retain(|(_, f)| f.upgrade().is_some_and(|f| f.borrow().result.is_none()));
+        self.pending.push((Rc::clone(id), Rc::downgrade(state)));
+    }
+
+    /// The pending futures of plugin `id`, forgotten here.
+    pub(crate) fn take_pending(&mut self, id: &PluginId) -> Vec<Rc<RefCell<FutureState>>> {
+        let mut mine = Vec::new();
+        self.pending.retain(|(owner, f)| {
+            if **owner != *id {
+                return true;
+            }
+            if let Some(f) = f.upgrade() {
+                mine.push(f);
+            }
+            false
+        });
+        mine
     }
 
     /// How many tasks plugin `id` has.
