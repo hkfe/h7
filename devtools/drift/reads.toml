@@ -1,0 +1,74 @@
+# Paths used by h7-claude/src/parse.rs. process.rs passes stdout to it.
+# A line uses its type's paths plus those of each matching discriminator.
+# Keep quoted keys and JSON arrays of strings for Python 3.9.
+
+"system" = ["type", "subtype"]
+"system|subtype=init" = [
+    "session_id", "model", "permissionMode", "cwd",
+    "tools", "tools[]", "mcp_servers", "mcp_servers[]", "mcp_servers[].name",
+    "slash_commands", "slash_commands[]"
+]
+"system|subtype=compact_boundary" = [
+    "compact_metadata", "compact_metadata.pre_tokens", "compact_metadata.post_tokens"
+]
+"system|subtype=task_notification" = ["task_id", "tool_use_id", "status", "summary"]
+
+"stream_event" = ["type", "parent_tool_use_id", "event", "event.type"]
+"stream_event|event=message_start" = ["event.message", "event.message.id"]
+"stream_event|event=message_delta" = ["event.usage", "event.usage.output_tokens"]
+"stream_event|event=content_block_start" = ["event.content_block", "event.content_block.type"]
+"stream_event|event=content_block_delta" = [
+    "event.delta", "event.delta.type", "event.delta.text", "event.delta.thinking"
+]
+
+# Includes subagents (message.id and output_tokens).
+"assistant" = [
+    "type", "parent_tool_use_id", "message", "message.model", "message.id",
+    "message.usage", "message.usage.input_tokens", "message.usage.output_tokens",
+    "message.usage.cache_creation_input_tokens", "message.usage.cache_read_input_tokens",
+    "message.content", "message.content[]", "message.content[].type"
+]
+"assistant|block=text" = ["message.content[].text"]
+"assistant|block=thinking" = ["message.content[].thinking"]
+"assistant|block=tool_use" = [
+    "message.content[].id", "message.content[].name", "message.content[].input"
+]
+
+"user" = [
+    "type", "parent_tool_use_id", "message",
+    "message.content", "message.content[]", "message.content[].type"
+]
+"user|block=text" = ["message.content[].text"]
+"user|block=tool_result" = [
+    "message.content[].tool_use_id", "message.content[].is_error",
+    "message.content[].content", "message.content[].content[]", "message.content[].content[].text"
+]
+
+"tool_progress" = [
+    "type", "parent_tool_use_id", "tool_use_id",
+    "output", "output[]", "output[].text", "content", "content[]", "content[].text",
+    "data", "data.output", "data.output[]", "data.output[].text"
+]
+
+"control_cancel_request" = ["type", "request_id"]
+"control_response" = [
+    "type", "response", "response.subtype", "response.error",
+    "response.response", "response.response.model", "response.response.mode"
+]
+"control_request" = ["type", "request_id", "request", "request.subtype"]
+"control_request|request=can_use_tool" = [
+    "request.tool_name", "request.tool_use_id", "request.input",
+    "request.input.questions", "request.input.questions[]",
+    "request.input.questions[].question", "request.input.questions[].header",
+    "request.input.questions[].multiSelect", "request.input.questions[].options",
+    "request.input.questions[].options[]", "request.input.questions[].options[].label",
+    "request.input.questions[].options[].description"
+]
+
+# complete.rs also reads type, subtype, is_error and result on success.
+# usage is passed through whole. modelUsage is keyed by model name.
+"result" = [
+    "type", "subtype", "is_error", "result", "errors", "errors[]",
+    "usage", "total_cost_usd", "duration_ms",
+    "modelUsage", "modelUsage.*", "modelUsage.*.contextWindow"
+]

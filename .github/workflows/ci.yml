@@ -304,12 +304,13 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
-      # install.py, h7 update and the plugin handler promise Python 3.9;
+      # install.py, h7 update, drift and the plugin handler promise Python 3.9;
       # the registry script (in the rest of the handler's tests) needs 3.11.
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.oldest }}
       - run: python -m unittest discover -s tools/h7up -t tools -v
+      - run: python -m unittest discover -s devtools/drift -p "test_*.py" -v
       - name: The plugin handler on the oldest Python, without tomllib
         run: python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v
       - uses: actions/setup-python@v5
