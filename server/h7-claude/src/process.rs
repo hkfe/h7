@@ -14,13 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use h7_backend::tree::{self, Tree};
+use h7_backend::{Approval, Event};
 use serde_json::{Value, json};
 
-use h7_backend::Event;
-use h7_backend::tree::{self, Tree};
 use crate::parse::Parser;
 use crate::wire;
-use h7_backend::Approval;
 
 /// How to start `claude`.
 #[derive(Debug, Clone, PartialEq)]
