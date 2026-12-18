@@ -59,7 +59,8 @@ GitHub, from the `dispatch/<n>` branch.
    and says `Fixes #<n>`. It watches CI (`gh pr checks --watch`, at most
    an hour). When a check fails, it reads the failed logs, fixes and
    pushes again, at most 2 rounds, then leaves a `CI is failing:` note.
-   It never merges.
+   It never merges: the pull request merges once someone with write
+   access approves it and CI passes (see "Approving and merging" below).
 5. When the agent's turn ends, H7 fills the pull request's `## Debug`
    section with its run: H7's version and build branch, the system, the
    worktree's HEAD and base, the agent's model, mode and effort, its
@@ -172,9 +173,86 @@ older versions), then, as the **H7 Dispatch** GitHub App:
    the issue, the branch, the agent's run (the `- Agent:`, `- Time:`,
    `- Tests:` ... lines of the pull request's `## Debug` section) and
    "CI: running". Later events update the same comment.
+   When the pull request is opened (or reopened), it assigns the person
+   who filed the dispatch and asks them to review (see below).
 2. `dispatch-ci` waits for the pull request's other checks (at most an
    hour), then updates the comment: passed, or failed with links to the
-   jobs that failed.
+   jobs that failed. If the pull request is approved, it merges it then
+   (unless GitHub's auto-merge already will).
+
+### Approving and merging
+
+Who is asked: the issue's author, who filed the dispatch (its GitHub
+login is the issue's `user`, so nothing extra is recorded). If they are a
+collaborator on the repo, they are assigned and asked to review; if not,
+the repo owner is. The pull request's own author is never asked (GitHub
+refuses it): the owner is asked instead, or nobody when the owner opened
+it.
+
+Who opens dispatch pull requests: the person who filed the dispatch.
+The agent runs on their machine with their `gh`, so the issue and the
+pull request are both theirs, and GitHub never lets the author of a pull
+request approve it. The pull request does not come from the App: its key
+lives only in the repo's Actions secrets and must never reach anyone's
+machine, and opening it from a workflow instead (on the branch's push)
+would mean guessing the base branch and title, a race with the agent
+that watches its CI, no pull request at all for pushes to forks, and
+breaking `/dispatch status` and cleanup, which find "your" pull requests
+(`gh pr list --author @me`). So the filer approves with a comment
+instead:
+
+- **A review** that approves, from anyone with write access, or
+- **`/approve`** as the first line of a comment, from anyone with write
+  access, the pull request's author included.
+
+`dispatch-approve` runs on `pull_request_review` (submitted or
+dismissed) and on `issue_comment` (created, starting with `/approve`). It
+checks each person's permission through the API
+(`repos/<repo>/collaborators/<login>/permission`: `admin`, `maintain` or
+`write`); approvals from anyone else are ignored, without a comment. Each
+person's latest approval, change request or dismissal counts. It then
+posts one comment, or updates its earlier one:
+
+> Approved by @a, @b. Merging when CI passes.
+
+While anyone with write access has changes requested (a review that was
+not dismissed and that they have not followed with an approval), it says
+so instead, turns auto-merge off if it was on, and never merges.
+
+Merging is always a merge commit (`staging` takes nothing else) and its
+body is the pull request's title and a trailer per approver, with their
+GitHub noreply address:
+
+```
+Co-authored-by: Bea Ng <42+bea@users.noreply.github.com>
+Co-authored-by: hkfe <7+hkfe@users.noreply.github.com>
+```
+
+- If the repo allows auto-merge (Settings → General → Allow auto-merge),
+  the bot turns on GitHub's auto-merge (`enablePullRequestAutoMerge`,
+  merge method `MERGE`, that body), and GitHub merges when the required
+  checks pass. A new approver turns it off and on again with the new
+  trailers. If GitHub refuses (it does when the pull request can merge
+  right away), the bot merges itself as below.
+- If not, the bot never changes repo settings: it logs a notice that
+  `allow_auto_merge` is off and merges itself once every check is
+  finished, none failed, and each check the branch's rules require has
+  passed (`dispatch-approve` waits for CI, at most an hour, and
+  `dispatch-ci` merges after a later push's CI passes). It merges the
+  head commit it checked, so a newer push is never merged unchecked.
+
+New commits after an approval keep GitHub's behaviour: the approval
+stays (the `staging` rules do not dismiss stale approvals), so the
+pull request merges once the new commits' CI passes. To stop it,
+request changes.
+
+The approval runs take the App's token with `contents: write` only when
+there is something to do. A review event runs the workflow as the pull
+request's branch has it (like `pull_request`); a comment event runs it
+as `staging` has it, for forks too, so the script itself checks that the
+pull request is open, from a `dispatch/<n>` branch of this repo, for an
+issue /dispatch filed, before it does anything. Reviews on forks get a
+read-only token and no secrets, and are skipped.
 
 It runs `.github/scripts/dispatch_bot.py` from the base commit and never
 checks out the pull request's code; pull request values reach it only
@@ -205,8 +283,9 @@ pull request; it never passes silently.
    Developer settings → GitHub Apps → New GitHub App, with
    - name `H7 Dispatch` (or any free name), homepage the repo's URL;
    - Webhook: **off** (uncheck Active);
-   - Repository permissions: Issues **Read and write**, Pull requests
-     **Read and write** (Metadata read is automatic); nothing else;
+   - Repository permissions: Contents **Read and write** (to merge),
+     Issues **Read and write**, Pull requests **Read and write**
+     (Metadata read is automatic); nothing else;
    - no events; "Only on this account".
 2. On the App's page: note its **App ID**, then Generate a private key
    (a `.pem` file downloads).
@@ -220,6 +299,15 @@ pull request; it never passes silently.
    file edited on a dispatch branch cannot read them; the jobs then need
    `environment:` set to it.
 5. The `dispatch` label already exists; keep it.
+6. Optional: Settings → General → **Allow auto-merge**, so GitHub merges
+   an approved pull request when its checks pass. Without it the bot
+   merges itself.
+
+An App created before approvals needs Contents **Read and write** added
+(the App's page → Permissions & events), and the owner must accept the
+new permission on the installation (Settings → Integrations → GitHub
+Apps → H7 Dispatch). Until then, merging fails at "The App's token, to
+merge".
 
 ### Checking the App
 
@@ -235,4 +323,6 @@ pull request; it never passes silently.
   for an issue /dispatch filed and open a draft pull request). Within a
   minute, Actions → Dispatch bot shows a run, the pull request has the
   `dispatch` label and a comment by `h7-dispatch[bot]` with "CI: running";
-  when CI ends, the comment says passed or failed.
+  when CI ends, the comment says passed or failed. Approve it (or
+  comment `/approve`): a second comment says who approved, and it merges
+  when CI passes.
