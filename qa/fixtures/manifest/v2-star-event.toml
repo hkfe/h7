@@ -1,0 +1,10 @@
+schema = 2
+name = "star-event"
+version = "0.1.0"
+description = "Fixture"
+
+[h7]
+api = "^1.0"
+[load]
+lazy = true
+events = ["*"]
