@@ -355,6 +355,12 @@ end)
   Screens, popups and lists a key opens are that window's alone.
 - `h7.about()` is `{version, ref, os, arch, home}`: H7's version, the
   branch it was built from, the system, and the H7 home.
+- `h7.scrub(text, names?)` takes home paths, user names (those in the
+  text's home paths and `names`), emails, tokens, keys and account ids out
+  of text before it leaves the machine; `h7.scrub_names(text)` lists the
+  user names in its home paths. Pure, so no permission; feature `scrub`.
+  Rust has the same scrubber (`h7_lua::Scrubber`), and so does
+  `h7-server scrub [--json] [--name NAME]` (stdin to stdout).
 - `h7.theme(name, colors)` sets the palette; `h7.key(key, description,
   fn(ctx), {after_ms})` binds a key (`idle` fires after a quiet spell);
   `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box

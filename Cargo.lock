@@ -251,9 +251,11 @@ dependencies = [
  "h7-discord",
  "h7-protocol",
  "mlua",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",
+ "toml",
 ]
 
 [[package]]
