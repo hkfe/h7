@@ -193,23 +193,30 @@ h7.on("client_left", report)
         bundled: vec![("events.luau", probe)],
         ..Setup::default()
     });
-    // The server adds session_id unless the event already has one (started).
+    // The server adds session_id unless the event already has one (started),
+    // and at_ms to every event.
     for event in protocol_events() {
         let mut payload = serde_json::to_value(event).unwrap();
-        payload
-            .as_object_mut()
-            .unwrap()
-            .entry("session_id")
-            .or_insert(json!("s1"));
+        let fields = payload.as_object_mut().unwrap();
+        fields.entry("session_id").or_insert(json!("s1"));
+        fields.insert("at_ms".into(), json!(1));
         scripts.dispatch(&payload, None);
     }
+    // And a turn's facts to turn_ended.
+    scripts.dispatch(
+        &json!({"kind": "turn_ended", "session_id": "s1", "at_ms": 1, "usage": {},
+                "cost_usd": 0.1, "duration_ms": 10, "context_used": 1, "context_window": 2,
+                "is_error": false, "cost_delta_usd": 0.1, "model": "sonnet", "chat_id": "c1",
+                "turn": 1, "id": "s1:1:1"}),
+        None,
+    );
     // The server sends these directly, outside the protocol. Dispatch also
     // delivers opened and closed under their aliases to named handlers.
     for kind in [
         "opened", "attached", "detached", "dormant", "woke", "closed",
     ] {
         scripts.dispatch(
-            &json!({"kind": kind, "cwd": "dir", "session_id": "s1"}),
+            &json!({"kind": kind, "cwd": "dir", "session_id": "s1", "at_ms": 1}),
             None,
         );
     }
@@ -224,7 +231,7 @@ h7.on("client_left", report)
     ] {
         let mut event = json!({
             "kind": "background_ended", "cwd": "dir", "session_id": "s2",
-            "name": "task", "by": "probe", "started_at": 1, "tools": 0
+            "name": "task", "by": "probe", "started_at": 1, "tools": 0, "at_ms": 1
         });
         event
             .as_object_mut()
