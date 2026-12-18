@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 pub use agents::{Agent, AgentState, Change, Todo};
 pub use h7_claude::complete;
+pub use h7_claude::help_has as claude_help_has;
 pub use h7_claude::json::lenient as lenient_json;
 pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
 pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
@@ -212,6 +213,18 @@ impl Core {
                 .with_trust(self.h7_home.clone(), self.claude_dir.clone()))
             }
         }
+    }
+
+    /// A new thread that forks stored chat `chat_id`, ending at message
+    /// `at` if given: its transcript is the chat's, and its first `claude`
+    /// starts a new chat from it (`--fork-session`), leaving the chat as it
+    /// was. Plan mode is kept; approvals turned off are not.
+    pub fn fork(&self, chat_id: &str, at: Option<String>) -> io::Result<Session> {
+        let session = self.open(Open::Chat(chat_id.into()))?;
+        if session.status().mode == "bypassPermissions" {
+            session.set_mode("default")?;
+        }
+        Ok(session.with_fork(at))
     }
 
     /// A session for stored chat `chat_id` in folder `cwd`, dormant: its

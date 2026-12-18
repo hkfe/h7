@@ -941,6 +941,7 @@ impl UserData for LuaSession {
             }
             drive(lua, this, Drive::Mode(mode))
         });
+        methods.add_method("fork", fork_thread);
         methods.add_method("set_effort", |lua, this, effort: String| {
             drive(lua, this, Drive::Effort(effort))
         });
@@ -1022,6 +1023,42 @@ impl LuaSession {
     fn own(&self) -> bool {
         (self.registry.borrow().own.as_ref()).is_some_and(|own| own.same(&self.session))
     }
+}
+
+/// `session:fork({at_entry, name})`: a new thread from this thread's chat
+/// (see the hub's `fork`), as `{session_id}` or `{error}`. Another
+/// plugin's thread only with what driving it needs.
+fn fork_thread(lua: &Lua, this: &LuaSession, opts: Option<Table>) -> Result<Table> {
+    let (at_entry, name) = match &opts {
+        Some(opts) => (
+            opts.get::<Option<String>>("at_entry")?,
+            opts.get::<Option<String>>("name")?,
+        ),
+        None => (None, None),
+    };
+    let access = {
+        let r = this.registry.borrow();
+        acting_owner(&r, &this.owner, "session:fork")?;
+        let declares = (r.declared.get(&this.owner.name)).is_some_and(|d| d.contains("sessions"));
+        if !this.own() && !(declares && sessions_allowed(&r, &this.owner)) {
+            return Err(mlua::Error::runtime(format!(
+                "session:fork: the {} plugin may fork only the thread its event or command is about, until you let it drive other threads",
+                this.owner.label()
+            )));
+        }
+        r.setup.fork.clone()
+    };
+    let Some(access) = access else {
+        return Err(mlua::Error::runtime(
+            "session:fork: threads cannot be forked here",
+        ));
+    };
+    let answer = lua.create_table()?;
+    match access(&this.session, at_entry, name) {
+        Ok(id) => answer.set("session_id", id)?,
+        Err(why) => answer.set("error", why)?,
+    }
+    Ok(answer)
 }
 
 /// What a plugin does to a thread: drives it.

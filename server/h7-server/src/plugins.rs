@@ -1623,6 +1623,15 @@ impl Host {
                 move |window: u64| hub.upgrade().and_then(|hub| hub.window_thread(window))
             })),
             drive: Some(sessions_access(&grants)),
+            fork: Some(Arc::new({
+                let hub = hub.clone();
+                move |session: &Session, at_entry: Option<String>, name: Option<String>| {
+                    let hub = hub.upgrade().ok_or("H7 is stopping")?;
+                    let id = hub.id_of(session).ok_or("the thread is closed")?;
+                    (hub.fork(&id, crate::hub::ForkSpec { at_entry, name }))
+                        .map_err(|e| e.to_string())
+                }
+            })),
             chat_changed: Some(Arc::new({
                 let hub = hub.clone();
                 move |id: &str| {
