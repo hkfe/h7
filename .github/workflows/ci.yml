@@ -421,7 +421,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: The scenes match their baselines
-        run: exit "${{ steps.check.outputs.code }}"
+        env:
+          CODE: ${{ steps.check.outputs.code }}
+        run: test "$CODE" = 0
       - name: Kill leftover servers
         if: always()
         run: |
