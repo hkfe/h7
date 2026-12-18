@@ -196,6 +196,10 @@ struct State {
     /// H7's folder and Claude's: the folder's own Claude settings load
     /// only if the user trusted it (see [`Launch::project_settings`]).
     trust: Option<(PathBuf, PathBuf)>,
+    /// A fork not started yet: the chat it forks, and the message it ends
+    /// at. Until Claude gives it its own id, each launch forks again: a
+    /// plain resume would continue the chat it forks.
+    fork: Option<(String, Option<String>)>,
 }
 
 impl Session {
@@ -249,6 +253,7 @@ impl Session {
             life: Life::Awake,
             store: None,
             trust: None,
+            fork: None,
         };
         Session {
             inner: Arc::new(Inner {
@@ -288,6 +293,23 @@ impl Session {
     pub(crate) fn with_trust(self, h7_home: PathBuf, claude_dir: PathBuf) -> Session {
         self.state().trust = Some((h7_home, claude_dir));
         self
+    }
+
+    /// Makes the session a fork of the chat it resumes, ending at message
+    /// `at` if given: its first `claude` starts a new chat from it.
+    pub(crate) fn with_fork(self, at: Option<String>) -> Session {
+        {
+            let mut state = self.state();
+            if let Some(chat) = state.status.session_id.clone() {
+                state.fork = Some((chat, at));
+            }
+        }
+        self
+    }
+
+    /// The chat this session forks, while Claude has not given it its own id.
+    pub fn forking(&self) -> Option<String> {
+        self.state().fork.as_ref().map(|(chat, _)| chat.clone())
     }
 
     /// Marks a session made with no transcript as asleep.
@@ -736,6 +758,8 @@ impl Session {
                 crate::home::trusted(h7_home, cwd)
                     || !crate::home::brings_claude_config(claude_dir, cwd)
             }),
+            fork_session: state.fork.is_some(),
+            resume_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
         };
         let (claude, events) = Claude::spawn(&launch)?;
         state.claude = Some(claude);
@@ -1219,6 +1243,14 @@ impl State {
                 slash_commands,
                 ..
             } => {
+                // A fork has its own chat now: later launches resume it.
+                if self
+                    .fork
+                    .as_ref()
+                    .is_some_and(|(chat, _)| chat != session_id)
+                {
+                    self.fork = None;
+                }
                 status.session_id = Some(session_id.clone());
                 status.model = Some(model.clone());
                 status.mode = permission_mode.clone();

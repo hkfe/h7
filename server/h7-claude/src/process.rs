@@ -44,6 +44,12 @@ pub struct Launch {
     /// the user has not trusted they are left out: only the user's own
     /// settings load, and no MCP servers.
     pub project_settings: bool,
+    /// Resume `resume` as a new chat with a new id (`--fork-session`): the
+    /// resumed one is left as it was.
+    pub fork_session: bool,
+    /// With `fork_session`: the message the fork ends at
+    /// (`--resume-session-at`), when the CLI can.
+    pub resume_at: Option<String>,
 }
 
 impl Launch {
@@ -57,6 +63,8 @@ impl Launch {
             effort: None,
             context_tokens: 0,
             project_settings: true,
+            fork_session: false,
+            resume_at: None,
         }
     }
 
@@ -84,6 +92,12 @@ impl Launch {
         for (flag, value) in options {
             if let Some(value) = value {
                 args.extend([flag.to_string(), value.clone()]);
+            }
+        }
+        if self.fork_session && self.resume.is_some() {
+            args.push("--fork-session".into());
+            if let Some(at) = &self.resume_at {
+                args.extend(["--resume-session-at".to_string(), at.clone()]);
             }
         }
         if !self.project_settings {
@@ -438,6 +452,39 @@ fn drain_stderr(
     })
 }
 
+/// Whether `program --help` names `flag` (such as `--resume-session-at`):
+/// how H7 learns what this CLI can do. False if it cannot be run, or does
+/// not answer in 10 seconds.
+pub fn help_has(program: &Path, flag: &str) -> bool {
+    let mut command = Command::new(program);
+    command
+        .arg("--help")
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let Ok(mut child) = command.spawn() else {
+        return false;
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    };
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stdout.read_to_string(&mut text);
+        let _ = tx.send(text);
+    });
+    let text = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default();
+    let _ = child.kill();
+    let _ = child.wait();
+    text.split(|c: char| c.is_whitespace() || c == ',')
+        .any(|word| word == flag)
+}
+
 #[cfg(windows)]
 pub(crate) fn hide_console(command: &mut Command) {
     use std::os::windows::process::CommandExt;
@@ -451,6 +498,25 @@ pub(crate) fn hide_console(_command: &mut Command) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fork_resumes_as_a_new_chat_maybe_at_a_message() {
+        let mut launch = Launch::new("claude", ".");
+        launch.fork_session = true;
+        // Nothing to fork without a chat to resume.
+        assert!(!launch.args().contains(&"--fork-session".to_string()));
+        launch.resume = Some("c1".into());
+        let args = launch.args();
+        assert!(args.contains(&"--fork-session".to_string()));
+        assert!(!args.contains(&"--resume-session-at".to_string()));
+        launch.resume_at = Some("m7".into());
+        let args = launch.args();
+        let at = args
+            .iter()
+            .position(|a| a == "--resume-session-at")
+            .unwrap();
+        assert_eq!(args[at + 1], "m7");
+    }
 
     // A line that is not valid UTF-8 used to end the reader: no more
     // events until claude exited.

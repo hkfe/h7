@@ -183,6 +183,8 @@ pub struct Setup {
     /// Lets scripts that declare the `sessions` permission drive threads
     /// other than the one their event or command is about.
     pub drive: Option<SessionsAccess>,
+    /// Gives scripts `session:fork`: a new thread from a thread's chat.
+    pub fork: Option<ForkThread>,
     /// Told the chat id after a script renames or pins a chat, so every
     /// window shows it.
     pub chat_changed: Option<ChatChanged>,
@@ -224,6 +226,11 @@ pub struct About {
     /// The H7 home.
     pub home: PathBuf,
 }
+
+/// Forks a thread (`session:fork`): the thread, the message to end at and
+/// the new thread's name; the new thread's id, or why there is none.
+pub type ForkThread =
+    Arc<dyn Fn(&Session, Option<String>, Option<String>) -> Result<String, String> + Send + Sync>;
 
 /// What lets plugins start background sessions (`h7.agents.start`):
 /// whether the user let a plugin, letting it, and starting one, which
