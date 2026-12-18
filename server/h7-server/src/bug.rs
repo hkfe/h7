@@ -83,8 +83,8 @@ pub struct Report {
 pub const USAGE: &str =
     "usage: h7 bug [--list] [--crash <id>] [--with-log] [--out <file>] [--issue]";
 
-/// Where issues go.
-const REPO: &str = "hkfe/h7";
+/// Where issues go: github.com always, whatever `GH_HOST` says.
+const REPO: &str = "github.com/hkfe/h7";
 
 pub fn parse(args: &[String]) -> Result<BugOptions, String> {
     let mut opts = BugOptions::default();
@@ -512,7 +512,17 @@ fn issue_title(report: &Report) -> String {
 
 /// The new-issue page, for filing by hand.
 fn new_issue_url() -> String {
-    format!("https://github.com/{REPO}/issues/new?labels=bug-report")
+    // No labels in the address: without the right to label, GitHub
+    // answers 404.
+    format!("https://{REPO}/issues/new")
+}
+
+/// `text` safe to show in a terminal: control characters (a carriage
+/// return, an escape sequence) become `?`.
+fn shown(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
 }
 
 /// Files the report at `out` as a public issue, if the user says yes in a
@@ -532,9 +542,10 @@ fn file_issue(
             out.display()
         ));
     }
+    let title = shown(title);
     let ask = format!(
         "File {} as a PUBLIC issue on {REPO}, titled \"{title}\"? Read it first. [y/N] ",
-        out.display()
+        shown(&out.display().to_string())
     );
     output
         .write_all(ask.as_bytes())
@@ -549,8 +560,12 @@ fn file_issue(
     let by_hand = format!(
         "File it by hand at {} and paste {}.",
         new_issue_url(),
-        out.display()
+        shown(&out.display().to_string())
     );
+    // The body is the file as written and shown, read once, given on
+    // stdin: no path for gh to resolve elsewhere.
+    let body =
+        std::fs::read_to_string(out).map_err(|e| format!("cannot read {}: {e}", out.display()))?;
     let Some(gh) = h7_core::run::find("gh", path) else {
         let _ = writeln!(output, "gh was not found. {by_hand}");
         return Ok(());
@@ -565,13 +580,13 @@ fn file_issue(
             "--label".into(),
             "bug-report".into(),
             "--title".into(),
-            title.into(),
+            title.clone(),
             "--body-file".into(),
-            out.display().to_string(),
+            "-".into(),
         ],
-        cwd: out.parent().unwrap_or(Path::new(".")).to_path_buf(),
+        cwd: std::env::temp_dir(),
         timeout: Duration::from_secs(60),
-        input: None,
+        input: Some(body),
     };
     match h7_core::run::run(&gh, &run) {
         Ok(done) if done.code == Some(0) => {
@@ -633,18 +648,24 @@ mod tests {
         assert_eq!(issue_title(&crash("message ")), "h7 bug report");
     }
 
-    /// A `gh` that records its arguments next to itself (Unix: a script).
+    /// A `gh` that records its arguments and its stdin next to itself
+    /// (Unix: a script).
     #[cfg(unix)]
     fn fake_gh(dir: &Path, code: i32) -> Option<OsString> {
         use std::os::unix::fs::PermissionsExt;
         let gh = dir.join("gh");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho https://github.com/hkfe/h7/issues/1\nexit {code}\n",
-            dir.join("gh-args").display()
+            "#!/bin/sh\nhere=$(dirname \"$0\")\nprintf '%s\\n' \"$@\" > \"$here/gh-args\"\ncat > \"$here/gh-body\"\necho https://github.com/hkfe/h7/issues/1\nexit {code}\n"
         );
         std::fs::write(&gh, script).unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         Some(dir.as_os_str().to_owned())
+    }
+
+    #[test]
+    fn what_is_shown_has_no_control_characters() {
+        assert_eq!(shown("a\rb\u{1b}[2Kc"), "a?b?[2Kc");
+        assert_eq!(new_issue_url(), "https://github.com/hkfe/h7/issues/new");
     }
 
     #[test]
@@ -682,6 +703,7 @@ mod tests {
     fn without_gh_the_way_by_hand_is_said() {
         let temp = tempfile::tempdir().unwrap();
         let out = temp.path().join("bug.md");
+        std::fs::write(&out, "report").unwrap();
         let mut said = Vec::new();
         let mut input: &[u8] = b"y\n";
         let empty = Some(temp.path().as_os_str().to_owned());
@@ -713,15 +735,18 @@ mod tests {
                 "issue",
                 "create",
                 "--repo",
-                "hkfe/h7",
+                "github.com/hkfe/h7",
                 "--label",
                 "bug-report",
                 "--title",
                 "h7 bug: boom",
                 "--body-file",
-                out.to_str().unwrap(),
+                "-",
             ]
         );
+        // Exactly the file shown, whatever gh's folder holds.
+        let body = std::fs::read_to_string(temp.path().join("gh-body")).unwrap();
+        assert_eq!(body, "report");
         let said = String::from_utf8(said).unwrap();
         assert!(
             said.contains("Filed: https://github.com/hkfe/h7/issues/1"),
@@ -735,6 +760,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let out = temp.path().join("bug.md");
         let mut said = Vec::new();
+        std::fs::write(&out, "report").unwrap();
         let mut input: &[u8] = b"yes\n";
         let path = fake_gh(temp.path(), 1);
         file_issue(&out, "t", true, &mut input, &mut said, path).unwrap();
