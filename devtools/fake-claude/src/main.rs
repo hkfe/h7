@@ -41,8 +41,9 @@
 //! after each `result` line it reads one user message, and after each
 //! `control_request` it reads until a `control_response`. Control requests
 //! in a row (parallel tool calls) are all sent first, then one
-//! `control_response` is read for each. Control requests
-//! H7 sends (interrupt, set_model, ...) are answered with success.
+//! `control_response` is read for each. A malformed response exits 2.
+//! Control requests H7 sends (initialize, interrupt, set_model, ...)
+//! are answered with success.
 //!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
@@ -151,7 +152,19 @@ impl Fake {
         if let Some(log) = &mut self.log {
             let _ = writeln!(log, "{line}");
         }
-        Some(serde_json::from_str(&line).unwrap_or(Value::Null))
+        let value = serde_json::from_str(&line).unwrap_or(Value::Null);
+        if value["type"] == "control_response" {
+            let response = &value["response"];
+            if !matches!(response["subtype"].as_str(), Some("success" | "error"))
+                || response["request_id"].as_str().is_none_or(str::is_empty)
+            {
+                fail(
+                    "control_response",
+                    io::Error::other("expected response.subtype and response.request_id"),
+                );
+            }
+        }
+        Some(value)
     }
 
     /// Reads until a line of type `wanted` arrives, answering H7's control
