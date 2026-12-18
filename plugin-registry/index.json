@@ -96,6 +96,19 @@
       "requires": [],
       "version": "0.4.6"
     },
+    "fork": {
+      "author": "h7",
+      "default": true,
+      "description": "/fork [name]: branch this thread into a new chat",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "7eaab7e85154dc1dba74d2bcf368c56347b1a27184afe62033a7cb7705bdbe9d",
+      "min_h7": "0.2.1",
+      "requires": [],
+      "version": "0.2.1"
+    },
     "git": {
       "author": "h7",
       "default": true,
