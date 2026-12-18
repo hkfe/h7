@@ -95,8 +95,10 @@ class AffectedTest(unittest.TestCase):
         self.assertEqual(self.check(["tools/h7pkg/core.py"]), ["h7-server"])
 
     def test_shared_fixtures_test_the_manifest_crate(self):
-        self.assertEqual(self.check(["qa/fixtures/semver.json"]), ["h7-manifest"])
-        self.assertEqual(self.check(["server/h7-manifest/src/lib.rs"]), ["h7-manifest"])
+        # h7-lua and h7-server read manifests through it: they test too.
+        crates = ["h7-lua", "h7-manifest", "h7-server"]
+        self.assertEqual(self.check(["qa/fixtures/semver.json"]), crates)
+        self.assertEqual(self.check(["server/h7-manifest/src/lib.rs"]), crates)
 
     def test_all_packages_is_all(self):
         files = [f"server/{p}/src/lib.rs" for p in ["h7-claude", "h7-history", "h7-discord", "h7-manifest"]]
