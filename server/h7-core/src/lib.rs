@@ -2,6 +2,7 @@
 //! they never run `claude` or read Claude's files themselves.
 
 pub mod agents;
+pub mod config;
 pub mod gate;
 mod home;
 pub mod plugins_lock;
