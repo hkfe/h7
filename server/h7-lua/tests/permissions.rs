@@ -85,7 +85,7 @@ fn the_prompt_says_why_the_manifest_asks() {
     assert_eq!(pieces(&mut scripts), []);
     let title = asked(&mut scripts);
     assert!(
-        title.ends_with("\nwhy: shows what you do on Discord"),
+        title.ends_with(" (why: shows what you do on Discord)"),
         "{title}"
     );
 }
@@ -98,7 +98,7 @@ fn a_permission_without_a_reason_says_so() {
         dirs: vec![dir.path().to_path_buf()],
         ..Setup::default()
     });
-    assert!(asked(&mut scripts).ends_with("\n(no reason given)"));
+    assert!(asked(&mut scripts).ends_with(" (no reason given)"));
 }
 
 #[test]
@@ -125,7 +125,9 @@ fn the_manifest_wins_over_the_header_which_is_said_to_disagree() {
         panic!("{shown:?}");
     };
     assert!(
-        text.contains("h7.presence is only for plugins that ask for it"),
+        text.contains(
+            "h7.presence is only for plugins that ask for it: add `presence = \"<why>\"` to [permissions] in shower/plugin.toml"
+        ),
         "{text}"
     );
 }
@@ -158,7 +160,10 @@ fn an_old_plugin_keeps_its_header_and_its_plain_prompt() {
         ..Setup::default()
     });
     let title = asked(&mut scripts);
-    assert!(!title.contains('\n'), "{title}");
+    assert!(
+        !title.contains("why") && !title.contains("reason"),
+        "{title}"
+    );
 }
 
 #[test]
@@ -186,5 +191,26 @@ fn a_project_folders_plugin_never_gets_manage() {
         "{text}"
     );
     // Its other permissions stand.
-    assert!(asked(&mut scripts).ends_with("\n(no reason given)"));
+    assert!(asked(&mut scripts).ends_with(" (no reason given)"));
+}
+
+#[test]
+fn a_long_reason_is_cut_to_one_short_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = "a".repeat(200);
+    plugin(
+        dir.path(),
+        &manifest(&format!("presence = \"\"\"{long}\nsecond line\"\"\"")),
+        CODE,
+    );
+    let (mut scripts, _) = load(Setup {
+        dirs: vec![dir.path().to_path_buf()],
+        ..Setup::default()
+    });
+    let title = asked(&mut scripts);
+    assert!(!title.contains('\n'), "{title}");
+    assert!(
+        title.ends_with(&format!("(why: {}...)", "a".repeat(80))),
+        "{title}"
+    );
 }

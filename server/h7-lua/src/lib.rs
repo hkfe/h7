@@ -589,19 +589,46 @@ fn permissions_of(
     (wanted, runs)
 }
 
-/// Why plugin `id` asks for permission `kind`, as its manifest says:
-/// `None` for a plugin without a schema-2 manifest; `Some(None)` for one
-/// that gives no reason.
-fn reason_of(r: &Registry, id: &PluginId, kind: &str) -> Option<Option<String>> {
+/// Why plugin `id` asks for the permissions of `grants` (`run:gh` counts
+/// as `run`), as its manifest says, in one short line: `why: <reason>`,
+/// `no reason given`, or each named when they differ. `None` for a plugin
+/// without a schema-2 manifest.
+fn reasons(r: &Registry, id: &PluginId, grants: &[String]) -> Option<String> {
     let (m, _) = r.settings.plugins.get(&id.name)?;
     if m.schema < 2 {
         return None;
     }
     let p = &m.permissions;
-    Some(match kind {
+    let mut kinds: Vec<&str> = grants
+        .iter()
+        .map(|g| g.split(':').next().unwrap_or_default())
+        .collect();
+    kinds.dedup();
+    let why = |kind: &str| match kind {
         "run" => p.run.as_ref().and_then(|l| l.why.clone()),
         "network" => p.network.as_ref().and_then(|l| l.why.clone()),
         _ => p.simple.get(kind).cloned().flatten(),
+    };
+    // A reason is one line, and short: the question must stay in view.
+    let short = |text: String| {
+        let line = text.lines().next().unwrap_or_default().trim().to_string();
+        match line.char_indices().nth(80) {
+            Some((at, _)) => format!("{}...", &line[..at]),
+            None => line,
+        }
+    };
+    let said: Vec<(&str, Option<String>)> = kinds.iter().map(|k| (*k, why(k).map(short))).collect();
+    Some(match &said[..] {
+        [(_, Some(why))] => format!("why: {why}"),
+        [(_, None)] | [] => "no reason given".to_string(),
+        many => many
+            .iter()
+            .map(|(kind, why)| match why {
+                Some(why) => format!("{kind}: {why}"),
+                None => format!("{kind}: no reason given"),
+            })
+            .collect::<Vec<_>>()
+            .join("; "),
     })
 }
 

@@ -1074,9 +1074,13 @@ fn drive(lua: &Lua, this: &LuaSession, action: Drive) -> Result<()> {
     let script = script_of(&r, owner);
     let plugin = owner.name.clone();
     if !(r.declared.get(&plugin)).is_some_and(|d| d.contains("sessions")) {
-        return Err(mlua::Error::runtime(format!(
-            "{verb}: driving a thread other than the one this event or command is about is only for plugins that ask for it: add `--! permissions: sessions` to {script}"
-        )));
+        return Err(undeclared(
+            &r,
+            &plugin,
+            format!(
+                "{verb}: driving a thread other than the one this event or command is about is only for plugins that ask for it: add `--! permissions: sessions` to {script}"
+            ),
+        ));
     }
     let Some(access) = r.setup.drive.clone() else {
         return Err(mlua::Error::runtime(format!(
@@ -1235,9 +1239,33 @@ fn bypass_allowed(registry: &Registry, plugin: &PluginId) -> bool {
 }
 
 /// The error for a plugin that did not declare `bypass`.
-fn bypass_undeclared(what: &str, script: &str) -> mlua::Error {
+fn bypass_undeclared(r: &Registry, plugin: &str, what: &str, script: &str) -> mlua::Error {
+    undeclared(
+        r,
+        plugin,
+        format!(
+            "{what}: {BYPASS_MODE} turns off every approval; only plugins that ask for it may: add `--! permissions: bypass` to {script}"
+        ),
+    )
+}
+
+/// The error for a plugin that did not declare a permission, `message`
+/// saying which `--!` line to add; for a plugin with a schema-2 manifest,
+/// what to add to its `[permissions]` instead.
+fn undeclared(r: &Registry, plugin: &str, message: String) -> mlua::Error {
+    let v2 = (r.settings.plugins.get(plugin)).is_some_and(|(m, _)| m.schema >= 2);
+    let Some(at) = message.find("add `--! permissions: ").filter(|_| v2) else {
+        return mlua::Error::runtime(message);
+    };
+    let rest = &message[at + "add `--! permissions: ".len()..];
+    let permission = rest.split('`').next().unwrap_or_default();
+    let what = match permission {
+        "run" => "run = { programs = [...], why = \"...\" }".to_string(),
+        other => format!("{other} = \"<why>\""),
+    };
     mlua::Error::runtime(format!(
-        "{what}: {BYPASS_MODE} turns off every approval; only plugins that ask for it may: add `--! permissions: bypass` to {script}"
+        "{}add `{what}` to [permissions] in {plugin}/plugin.toml",
+        &message[..at]
     ))
 }
 
@@ -1260,7 +1288,7 @@ fn set_bypass(
     let script = script_of(&r, owner);
     let plugin = owner.name.clone();
     if !(r.declared.get(&plugin)).is_some_and(|d| d.contains("bypass")) {
-        return Err(bypass_undeclared("session:set_mode", &script));
+        return Err(bypass_undeclared(&r, &plugin, "session:set_mode", &script));
     }
     let Some(access) = r.bypass.clone() else {
         return Err(mlua::Error::runtime(format!(
@@ -1365,10 +1393,9 @@ fn ask(
     }
     // The app never offers `manage`: it is granted from a shell only.
     debug_assert!(kind != "manage", "manage is never asked for in the app");
-    let title = match crate::reason_of(r, id, kind) {
+    let title = match crate::reasons(r, id, &grants) {
+        Some(why) => format!("{title} ({why})"),
         None => title,
-        Some(Some(why)) => format!("{title}\nwhy: {why}"),
-        Some(None) => format!("{title}\n(no reason given)"),
     };
     let piece = UiPiece::Pick { title, options };
     let ui_id = r.show(piece.clone());
@@ -1498,9 +1525,13 @@ fn complete(
     let plugin = id.name.clone();
     let declares = (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("model"));
     if !declares {
-        return Err(mlua::Error::runtime(format!(
-            "h7.complete is only for plugins that ask for the model: add `--! permissions: model` to {script}"
-        )));
+        return Err(undeclared(
+            &registry.borrow(),
+            &plugin,
+            format!(
+                "h7.complete is only for plugins that ask for the model: add `--! permissions: model` to {script}"
+            ),
+        ));
     }
     acting_owner(&registry.borrow(), id, "h7.complete")?;
     let Some(model) = model.cloned() else {
@@ -1724,10 +1755,14 @@ fn presence_access<'a>(
 ) -> Result<&'a PresenceAccess> {
     let r = registry.borrow();
     if !(r.declared.get(&id.name)).is_some_and(|d| d.contains("presence")) {
-        return Err(mlua::Error::runtime(format!(
-            "h7.presence is only for plugins that ask for it: add `--! permissions: presence` to {}",
-            script_of(&r, id)
-        )));
+        return Err(undeclared(
+            &r,
+            &id.name,
+            format!(
+                "h7.presence is only for plugins that ask for it: add `--! permissions: presence` to {}",
+                script_of(&r, id)
+            ),
+        ));
     }
     acting_owner(&r, id, &format!("h7.presence.{what}"))?;
     let Some(access) = access else {
@@ -1878,9 +1913,13 @@ fn run(
         )
     };
     if !declares || programs.is_empty() {
-        return Err(mlua::Error::runtime(format!(
-            "h7.run is only for plugins that ask for it: add `--! permissions: run` and `--! run: {cmd}` to {script}"
-        )));
+        return Err(undeclared(
+            &registry.borrow(),
+            &plugin,
+            format!(
+                "h7.run is only for plugins that ask for it: add `--! permissions: run` and `--! run: {cmd}` to {script}"
+            ),
+        ));
     }
     acting_owner(&registry.borrow(), id, "h7.run")?;
     if !h7_core::run::bare(&cmd) {
@@ -1891,7 +1930,7 @@ fn run(
     if !programs.contains(&cmd) {
         let list: Vec<&str> = programs.iter().map(String::as_str).collect();
         return Err(mlua::Error::runtime(format!(
-            "h7.run: {plugin} may run only {} (its --! run line), not {cmd}",
+            "h7.run: {plugin} may run only {} (what it declares it runs), not {cmd}",
             list.join(", ")
         )));
     }
@@ -2063,9 +2102,13 @@ fn start_agent(
     };
     let declares = (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("agents"));
     if !declares {
-        return Err(mlua::Error::runtime(format!(
-            "h7.agents is only for plugins that ask for it: add `--! permissions: agents` to {script}"
-        )));
+        return Err(undeclared(
+            &registry.borrow(),
+            &plugin,
+            format!(
+                "h7.agents is only for plugins that ask for it: add `--! permissions: agents` to {script}"
+            ),
+        ));
     }
     acting_owner(&registry.borrow(), id, "h7.agents.start")?;
     let prompt: String = spec.get::<Option<String>>("prompt")?.unwrap_or_default();
@@ -2083,7 +2126,12 @@ fn start_agent(
     }
     let bypass = mode.as_deref() == Some(BYPASS_MODE);
     if bypass && !(registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("bypass")) {
-        return Err(bypass_undeclared("h7.agents.start", &script));
+        return Err(bypass_undeclared(
+            &registry.borrow(),
+            &plugin,
+            "h7.agents.start",
+            &script,
+        ));
     }
     let start = AgentStart {
         cwd: spec
