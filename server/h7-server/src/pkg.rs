@@ -75,7 +75,7 @@ pub fn run(home: &Path, args: &str) -> Output {
 /// Runs `/plugin` with its arguments as given.
 pub fn run_argv(home: &Path, words: &[String]) -> Output {
     let _one_at_a_time = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
-    match words.first().map(String::as_str) {
+    match command_of(words) {
         Some("reset-defaults") => return reset_defaults(home, &words[1..]),
         Some("allow") => {
             return Output::failed(
@@ -83,7 +83,7 @@ pub fn run_argv(home: &Path, words: &[String]) -> Output {
                  (or run `h7-server plugin allow <name> <permission>` in a shell)",
             );
         }
-        Some(command) if !ALLOWED.contains(&command) => {
+        Some(command) if command.starts_with('-') || !ALLOWED.contains(&command) => {
             return Output::failed(format!(
                 "error: unknown /plugin command: {command} (they are {})",
                 ALLOWED.join(", ")
@@ -118,6 +118,23 @@ pub fn run_argv(home: &Path, words: &[String]) -> Output {
     }
 }
 
+/// The subcommand in `words`: the first word that is not an option
+/// (`--registry` and `--ref` take the word after them). `None`: help.
+fn command_of(words: &[String]) -> Option<&str> {
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--registry" | "--ref" => {
+                words.next();
+            }
+            "--force" | "-h" | "--help" => {}
+            w if w.starts_with("--registry=") || w.starts_with("--ref=") => {}
+            w => return Some(w),
+        }
+    }
+    None
+}
+
 /// Runs `command` with `input` on its stdin; what it wrote to stdout and
 /// stderr, and its status.
 fn exchange(mut command: Command, input: &str) -> std::io::Result<std::process::Output> {
@@ -148,10 +165,13 @@ fn read_result(out: &std::process::Output) -> Output {
         .and_then(|l| serde_json::from_str::<Result>(l).ok());
     if let Some(result) = parsed {
         return Output {
-            lines: (result.lines.into_iter())
+            // One notice per line (the help is one string of many).
+            lines: (result.lines.iter())
+                .flat_map(|l| l.lines())
                 .filter(|l| !l.trim().is_empty())
+                .map(String::from)
                 .collect(),
-            failed: result.code != 0,
+            failed: result.code != 0 || !out.status.success(),
         };
     }
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -482,7 +502,7 @@ mod tests {
     #[test]
     fn the_result_is_read_from_stdout_and_stderr_stays_out() {
         let mut out = std::process::Output {
-            status: std::process::ExitStatus::default(),
+            status: ok_status(),
             stdout: Vec::new(),
             stderr: Vec::new(),
         };
@@ -500,5 +520,52 @@ mod tests {
         assert!(result.failed);
         assert!(result.lines[0].starts_with("error: the plugin handler failed"));
         assert_eq!(result.lines.last().unwrap(), "ValueError: x");
+    }
+
+    fn ok_status() -> std::process::ExitStatus {
+        std::process::ExitStatus::default()
+    }
+
+    #[test]
+    fn options_before_the_command_and_help_are_fine() {
+        let words = |t: &str| split(t).unwrap();
+        assert_eq!(
+            command_of(&words("--registry 'C:\\a b' install x")),
+            Some("install")
+        );
+        assert_eq!(command_of(&words("--force remove x")), Some("remove"));
+        assert_eq!(command_of(&words("--help")), None);
+        assert_eq!(command_of(&words("")), None);
+        assert_eq!(command_of(&words("--ref=main allow x y")), Some("allow"));
+        let home = tempfile::tempdir().unwrap();
+        let out = run(home.path(), "--registry x allow a manage");
+        assert!(
+            out.lines[0].contains("cannot grant permissions"),
+            "{:?}",
+            out.lines
+        );
+        let out = run(home.path(), "--bogus");
+        assert!(out.failed);
+    }
+
+    #[test]
+    fn many_lines_in_one_are_split_and_a_failed_exit_is_a_failure() {
+        let mut out = std::process::Output {
+            status: ok_status(),
+            stdout: b"{\"code\": 0, \"lines\": [\"usage\\n\\n  search\\n  info\"]}\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(read_result(&out).lines, ["usage", "  search", "  info"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            out.status = std::process::ExitStatus::from_raw(1 << 8);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            out.status = std::process::ExitStatus::from_raw(1);
+        }
+        assert!(read_result(&out).failed);
     }
 }

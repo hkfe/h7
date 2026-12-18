@@ -240,8 +240,22 @@ fn plugin_command(args: &[String]) -> ExitCode {
             && w.len() <= 64
             && (w.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     };
-    if verb != "allow" || !word(name) || !word(permission) {
+    if verb != "allow" || !word(name) {
         eprintln!("{usage}");
+        return ExitCode::from(2);
+    }
+    // What plugins ask for: a known permission, or `run:<program>`.
+    const KNOWN: &[&str] = &[
+        "model", "presence", "agents", "bypass", "sessions", "manage", "guard", "context",
+        "prompt", "alter", "steer", "network",
+    ];
+    let known = KNOWN.contains(&permission.as_str())
+        || permission.strip_prefix("run:").is_some_and(|p| word(p));
+    if !known {
+        eprintln!(
+            "h7-server: {permission} is not a permission (they are {}, and run:<program>)",
+            KNOWN.join(", ")
+        );
         return ExitCode::from(2);
     }
     let home = match transport::canonical_home(&transport::resolve_home()) {

@@ -117,5 +117,21 @@ fn plugin_allow_from_a_shell_writes_the_config() {
     );
     assert_eq!(run(&["plugin", "allow", "discord"]).status.code(), Some(2));
     assert_eq!(run(&["plugin", "grant", "a", "b"]).status.code(), Some(2));
-    assert_eq!(run(&["plugin", "allow", "a b", "c"]).status.code(), Some(2));
+    assert_eq!(
+        run(&["plugin", "allow", "a b", "model"]).status.code(),
+        Some(2)
+    );
+    // A typo is refused, and the file stays as it was.
+    assert_eq!(
+        run(&["plugin", "allow", "discord", "modle"]).status.code(),
+        Some(2)
+    );
+    assert!(
+        run(&["plugin", "allow", "runner", "run:gh"])
+            .status
+            .success()
+    );
+    let after = fs::read_to_string(temp.path().join("config.toml")).unwrap();
+    assert!(after.contains("discord = [\"manage\"]"), "{after}");
+    assert!(after.contains("runner = [\"run:gh\"]"), "{after}");
 }

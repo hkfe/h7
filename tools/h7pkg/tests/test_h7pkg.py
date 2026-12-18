@@ -512,6 +512,7 @@ class ListingTest(Base):
         self.assertEqual(code, 2)
 
     def test_json_mode_takes_argv_on_stdin_and_answers_on_stdout(self):
+        self.w.build()
         env = {"H7_HOME": str(self.w.home)}
         out = io.StringIO()
         code = cli.run_json(io.StringIO(json.dumps(["list"])), out, env)
@@ -521,10 +522,17 @@ class ListingTest(Base):
         self.assertEqual(result["lines"], cli.run(["list"], env)[1])
         # One argument with spaces stays one.
         out = io.StringIO()
-        cli.run_json(io.StringIO(json.dumps(["info", "a b"])), out, env)
+        argv = ["info", "a b", "--registry", str(self.w.registry)]
+        cli.run_json(io.StringIO(json.dumps(argv)), out, env)
         result = json.loads(out.getvalue())
         self.assertEqual(result["code"], 1)
-        self.assertIn("a b", result["lines"][0])
+        self.assertIn("a b", result["lines"][-1])
+        # A usage error is in the result, not lost on stderr.
+        out = io.StringIO()
+        cli.run_json(io.StringIO(json.dumps(["install", "x", "--registry"])), out, env)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["code"], 2)
+        self.assertTrue(any("expected one argument" in line for line in result["lines"]), result)
         for bad in ("not json", "{}", '["list", 1]'):
             out = io.StringIO()
             self.assertEqual(cli.run_json(io.StringIO(bad), out, env), 2)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import sys
@@ -125,7 +127,12 @@ def run_json(stdin, stdout, env: dict[str, str] | None = None) -> int:
     else:
         problem = "error: the arguments must be a JSON list of strings"
     if isinstance(argv, list) and all(isinstance(a, str) for a in argv):
-        code, lines = run(argv, env)
+        # What would have gone to stderr (a usage error, a warning about
+        # config.toml) comes first in the result.
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            code, lines = run(argv, env)
+        lines = [line for line in said.getvalue().splitlines() if line.strip()] + lines
     else:
         code, lines = 2, [problem]
     stdout.write(json.dumps({"code": code, "lines": lines}) + "\n")
