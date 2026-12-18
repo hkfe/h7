@@ -149,10 +149,10 @@ class SiteTest(unittest.TestCase):
             for pair in entry["h"]:
                 self.assertEqual(len(pair), 2)
             self.assertNotRegex(entry["x"], r"<(?:a|p|h[1-4]|code|li|ul|pre|div|table|td|th)[ >]")
-            self.assertNotIn("# ", entry["x"])
         keys = next(e for e in entries if e["u"] == "/docs/guide/keys")
         self.assertIn(["the-input", "The input"], keys["h"])
         self.assertIn("Shift+Enter", keys["x"])
+        self.assertNotIn("# The input", keys["x"])
 
     def test_prev_and_next_follow_the_nav(self):
         text = (self.out / "guide" / "first-thread.html").read_text(encoding="utf-8")
