@@ -73,8 +73,11 @@ everything Claude does goes through it.
 
 ## Install
 
-There are no prebuilt downloads yet: `install.py` builds H7 from a clone
-and installs it. You need:
+Prebuilt archives for Windows (x86-64), Linux (x86-64, glibc) and macOS
+(Apple silicon and Intel) are on the
+[Releases](https://github.com/hkfe/h7/releases) page: unpack one and run
+`h7` from it (see [From a release](#from-a-release)). To build it
+yourself, `install.py` builds H7 from a clone and installs it. You need:
 
 - git, and Python 3.9 or newer (for `install.py`, `h7 update` and
   installing plugins from the registry);
@@ -110,13 +113,46 @@ fast-forwards that clone (refusing, as `h7 update` does, uncommitted
 changes or unpushed commits; `--branch` must name the branch it is on).
 Stop a running H7 (`h7 stop`) before installing over it.
 
+### From a release
+
+Unpack `h7-<version>-<target>.zip` (Windows) or `.tar.gz` anywhere and run
+`h7` from that folder. It needs Python 3.9 or newer only for `h7 update`
+and for installing plugins from the registry. The first `h7 update`
+moves H7 into `~/.h7` (below): run it from the unpacked folder, then use
+`~/.h7/bin` from then on.
+
+```
+h7 update --check    is there a newer release?
+h7 update --path     install it into ~/.h7 and put ~/.h7/bin on your PATH
+```
+
 ### Update
 
 ```
-h7 update            fetch the clone, fast-forward, build, restart into it
+h7 update            update, stop the server and restart into the new version
 h7 update --check    only say whether there is an update
 h7 update --rollback go back to the previous version
+h7 update --pre      (release installs) take pre-releases (-rc) too
+h7 update --path     (release installs) put ~/.h7/bin on your PATH
 ```
+
+**Installed from a release.** `h7 update` asks GitHub's Releases API
+(no sign-in; it allows 60 requests an hour per address, and says so
+when they are used up) for the newest release, skipping pre-releases
+unless `--pre` is given (it is remembered). It downloads that release's
+archive for your platform and `SHA256SUMS`, refuses an archive whose
+SHA-256 does not match, unpacks it into `~/.h7/versions/<version>/`, then
+stops the server (`h7 stop`) and switches `~/.h7/bin` to it, as for a
+clone. `install.json` records `"mode": "release"`. The first time, from
+an unpacked archive, it also copies that folder into
+`~/.h7/versions/<old version>/` so `--rollback` can go back to it; the
+unpacked folder itself is never changed (on Windows its running `h7.exe`
+is locked anyway). Put `~/.h7/bin` on your PATH in its place (`--path`
+does it as install.py does: in your user PATH on Windows, a line to add
+to your shell's startup file elsewhere), then delete the unpacked folder.
+On other platforms there is no release build: use `install.py`.
+
+**Installed with install.py.**
 
 `h7 update` follows the branch the clone was on at install, and refuses
 when the clone has been switched to another (run `install.py` again to
@@ -139,7 +175,8 @@ The current and the previous version are kept; older ones are deleted.
 the plugin install handler in `dist/h7pkg/` and the updater in
 `dist/h7up/` (`H7_DIST` picks another folder). `h7` finds `h7-server`
 next to itself, or at `H7_SERVER`. Run it from there, or put `dist` on
-your `PATH`; `h7 update` only updates an H7 that `install.py` installed.
+your `PATH`. `h7 update` run from there treats the folder like an
+unpacked release: it installs the latest release into `~/.h7`.
 
 ## Run
 

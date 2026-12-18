@@ -166,10 +166,18 @@ jobs:
           h7-server   the server; h7 starts it when needed and finds it
                       next to itself, or at H7_SERVER
           h7pkg/      the plugin install handler (needs Python 3.9+)
-          h7up/       the updater behind h7 update (Python 3.9+); it
-                      updates installs made from a clone with install.py
+          h7up/       the updater behind h7 update (Python 3.9+)
 
           Keep these together, and put this folder on your PATH.
+
+          To update, run: h7 update (h7 update --check only looks).
+          It downloads the latest release from GitHub, checks it against
+          SHA256SUMS and installs it into ~/.h7/versions
+          (%USERPROFILE%\.h7\versions on Windows, or H7_HOME). This
+          folder is left as it is: from then on run h7 from ~/.h7/bin.
+          h7 update --path puts that on your PATH; take this folder off
+          it, then you may delete it. h7 update --rollback goes back.
+
           h7 needs Claude Code (claude) on the PATH, or set in config.toml.
           On x86-64, h7 runs on CPUs without AVX2 too (Bun's baseline build).
 

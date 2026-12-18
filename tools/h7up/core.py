@@ -3,6 +3,7 @@
 The layout, in ``<H7_HOME or ~/.h7>``::
 
     versions/<version>-<shortsha>/   one build: h7, h7-server, h7pkg/, h7up/
+    versions/<version>/              one release build (release mode)
     current                          the name of the version in use
     bin/                             what goes on the PATH
     install.json                     how H7 was installed (see ``State``)
@@ -184,6 +185,24 @@ class System:
     def registry(self) -> Optional["UserEnvironment"]:
         return WindowsUserEnvironment() if WINDOWS else None
 
+    def platform(self) -> tuple[str, str]:
+        """``platform.system()`` and ``platform.machine()``."""
+        import platform
+
+        return platform.system(), platform.machine()
+
+    def unpacked(self) -> Optional[Path]:
+        """The folder of the running h7 when it is a release archive's
+        (h7 and h7-server side by side): ``H7_UPDATE_EXE``'s, which h7 sets
+        to itself, else the one this h7up sits in."""
+        exe = self.env.get("H7_UPDATE_EXE")
+        options = [Path(exe).parent] if exe else []
+        options.append(Path(__file__).resolve().parent.parent)
+        for folder in options:
+            if (folder / ("h7" + EXE)).is_file() and (folder / ("h7-server" + EXE)).is_file():
+                return folder
+        return None
+
 
 def pipe_name(home: Path) -> str:
     """The server's pipe in ``\\\\.\\pipe\\``, as h7 and h7-server name it:
@@ -255,8 +274,8 @@ def lock_held(path: Path) -> bool:
 @dataclass
 class State:
     """``install.json``. ``mode`` says where builds come from: ``source``
-    (a git clone, built here). A later ``release`` mode (downloaded
-    archives) would add its own fields and keep the rest."""
+    (a git clone, built here: ``clone``, ``branch``) or ``release`` (the
+    archives of GitHub Releases: ``channel``)."""
 
     mode: str = "source"
     clone: Optional[str] = None
@@ -267,11 +286,13 @@ class State:
     previous: list[str] = field(default_factory=list)
     #: The version in use was built with changes that are in no commit.
     dirty: bool = False
+    #: Release mode: which releases it takes (``release.CHANNELS``).
+    channel: Optional[str] = None
     extra: dict = field(default_factory=dict)
 
     @classmethod
     def from_json(cls, data: dict) -> "State":
-        known = {"mode", "clone", "branch", "commit", "version", "current", "previous", "dirty", "state_version"}
+        known = {"mode", "clone", "branch", "commit", "version", "current", "previous", "dirty", "channel", "state_version"}
         return cls(
             mode=data.get("mode", "source"),
             clone=data.get("clone"),
@@ -281,6 +302,7 @@ class State:
             current=data.get("current"),
             previous=list(data.get("previous") or []),
             dirty=bool(data.get("dirty")),
+            channel=data.get("channel"),
             extra={k: v for k, v in data.items() if k not in known},
         )
 
@@ -296,6 +318,7 @@ class State:
             "current": self.current,
             "previous": self.previous,
             "dirty": self.dirty,
+            **({"channel": self.channel} if self.channel else {}),
         }
 
 
@@ -312,6 +335,9 @@ class Build:
 
     @property
     def name(self) -> str:
+        if not self.commit:
+            # A release build: its version names it.
+            return self.version
         name = version_name(self.version, self.commit)
         return f"{name}-dirty-{self.dirty}" if self.dirty else name
 
@@ -424,7 +450,7 @@ class Home:
     def build_of(self, name: str) -> Optional[Build]:
         try:
             data = json.loads((self.folder(name) / "build.json").read_text(encoding="utf-8"))
-            return Build(data["version"], data["commit"], data.get("branch"), data.get("dirty"))
+            return Build(data["version"], data.get("commit") or "", data.get("branch"), data.get("dirty"))
         except (OSError, ValueError, KeyError):
             return None
 
@@ -511,11 +537,13 @@ class Home:
 # --- Stopping the server, switching ------------------------------------------
 
 
-def stop_server(home: Home, system: System, say: Say, timeout: float = STOP_TIMEOUT) -> None:
-    """Stops the H7 server with the installed ``h7 stop`` and waits until it
-    has exited."""
+def stop_server(
+    home: Home, system: System, say: Say, timeout: float = STOP_TIMEOUT, stopper: Optional[Path] = None
+) -> None:
+    """Stops the H7 server with the installed ``h7 stop`` (or, when the home
+    has none yet, the one in ``stopper``) and waits until it has exited."""
     name = home.in_use()
-    folder = home.folder(name) if name else None
+    folder = home.folder(name) if name else stopper
     state = system.server_state(home.path)
     if state == "gone":
         return
@@ -557,10 +585,18 @@ def seed(home: Home, name: str, system: System, say: Say) -> None:
         say(f"warning: `h7-server seed` failed ({(done.stderr or '').strip()}); the server seeds when it starts")
 
 
-def switch(home: Home, state: State, name: str, system: System, say: Say, timeout: float = STOP_TIMEOUT) -> None:
+def switch(
+    home: Home,
+    state: State,
+    name: str,
+    system: System,
+    say: Say,
+    timeout: float = STOP_TIMEOUT,
+    stopper: Optional[Path] = None,
+) -> None:
     """Stops the server, points ``bin/`` at ``name``, keeps the version it
     replaces as the previous one and deletes the others."""
-    stop_server(home, system, say, timeout)
+    stop_server(home, system, say, timeout, stopper)
     old = home.in_use() or state.current
     home.link(name)
     build = home.build_of(name)
