@@ -125,6 +125,11 @@ python scripts\registry.py check
 python -m unittest discover -s tools
 ```
 
+Discord Rich Presence is the `discord` feature of `h7-server` (on by
+default). `cargo build -p h7-server --no-default-features` builds a server
+that never looks for Discord; plugins' `h7.presence` then shows nothing.
+CI builds it so once, on Linux.
+
 Tests never run the real `claude`: they use `fake-claude`, which replays
 recorded output from `server/h7-claude/tests/fixtures`. Run the Rust tests
 with `--workspace` so that binary is built. The TUI's end-to-end test runs
@@ -305,6 +310,12 @@ end)
   `h7.sessions()` no longer lists it;
   `dormant` when an idle one with a chat stops its `claude` but stays
   listed, and `woke` when it reads its chat again; `*` for all).
+  Every event has `at_ms`, the Unix ms the server passed it on. A
+  `turn_ended` also has `is_error` (the turn failed), `cost_delta_usd`
+  (this turn's cost; `cost_usd` is the chat's total), `model`,
+  `chat_id`, `turn` (1, 2, ... in this thread since the server started)
+  and `id`, unique to the turn, to count it once. `session:history()`
+  rows have `at_ms` when their line said; `h7.now_ms()` is the clock.
 - `h7.approvals.on_request(fn(req, ctx))` reviews each tool approval
   before it is shown (one hook per plugin; no permission needed). `req`
   is read only: `tool`, `input`, `cwd`, `mode`, `agent_id`, `eligible`
