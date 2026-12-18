@@ -95,15 +95,19 @@ async fn hello_list_and_stop() {
         Err(ClientError::Protocol { .. })
     ));
 
-    // `server.stop`: the reply may race the server going away.
-    match client.request(ClientMessage::ServerStop { id: 0 }).await {
-        Ok(_) | Err(ClientError::Closed) => {}
-        Err(e) => panic!("server.stop: {e}"),
-    }
+    // `server.stop` is answered before the server goes.
+    client
+        .request(ClientMessage::ServerStop { id: 0 })
+        .await
+        .unwrap();
     let _ = client.close().await;
     let deadline = Instant::now() + WAIT;
-    while server.0.try_wait().unwrap().is_none() {
+    let status = loop {
+        if let Some(status) = server.0.try_wait().unwrap() {
+            break status;
+        }
         assert!(Instant::now() < deadline, "the server did not stop");
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
+    assert!(status.success(), "the server stopped with {status}");
 }

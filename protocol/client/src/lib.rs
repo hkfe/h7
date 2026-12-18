@@ -26,7 +26,9 @@ use std::sync::{Arc, Mutex};
 use h7_protocol::framing::{MAX_LINE, encode};
 use h7_protocol::{ClientMessage, ErrorCode, PROTOCOL, ServerMessage, transport};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, WriteHalf};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, WriteHalf,
+};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -99,7 +101,15 @@ impl std::error::Error for ClientError {}
 trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<ServerMessage>>>>;
+/// The requests waiting for their reply, and whether the reader has
+/// stopped (then no reply can come).
+#[derive(Default)]
+struct Waiting {
+    replies: HashMap<u64, oneshot::Sender<ServerMessage>>,
+    closed: bool,
+}
+
+type Pending = Arc<Mutex<Waiting>>;
 
 /// A connection to `h7-server`.
 pub struct Client {
@@ -108,6 +118,9 @@ pub struct Client {
     events: Option<mpsc::UnboundedReceiver<ServerMessage>>,
     reader: JoinHandle<()>,
     next_id: u64,
+    /// A write was cut short (its future dropped): the stream may hold half
+    /// a line, so the connection is not used again.
+    broken: bool,
     /// What the server said in `hello_ok`.
     pub server_version: String,
     pub epoch: u64,
@@ -128,6 +141,7 @@ impl Client {
             events: Some(rx),
             reader,
             next_id: 1,
+            broken: false,
             server_version: String::new(),
             epoch: 0,
         };
@@ -212,25 +226,46 @@ impl Client {
     }
 
     /// Sends `msg` with a fresh id; the `ok`, `hello_ok` or error for it.
+    /// One request is in flight at a time (`&mut self`).
     async fn exchange(&mut self, msg: ClientMessage) -> Result<ServerMessage, ClientError> {
+        if self.broken {
+            return Err(ClientError::Closed);
+        }
         let id = self.next_id;
         self.next_id += 1;
         let mut value = serde_json::to_value(&msg).map_err(|_| ClientError::Closed)?;
         value["id"] = Value::from(id);
+        let line = encode(&value);
+        if line.len() - 1 > MAX_LINE {
+            // The server would skip it and could not say which request.
+            return Err(ClientError::Reply {
+                code: "bad_request".into(),
+                message: format!(
+                    "the request is {} bytes, over the {MAX_LINE}-byte line limit",
+                    line.len() - 1
+                ),
+            });
+        }
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, tx);
+        {
+            let mut waiting = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if waiting.closed {
+                return Err(ClientError::Closed);
+            }
+            waiting.replies.insert(id, tx);
+        }
+        self.broken = true;
         let sent = async {
-            self.writer.write_all(encode(&value).as_bytes()).await?;
+            self.writer.write_all(line.as_bytes()).await?;
             self.writer.flush().await
         }
         .await;
+        self.broken = false;
         if let Err(e) = sent {
             self.pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
+                .replies
                 .remove(&id);
             return Err(ClientError::Connect(e));
         }
@@ -260,12 +295,14 @@ async fn read_loop<R: AsyncRead + Unpin>(
     let mut line = Vec::new();
     loop {
         line.clear();
-        match reader.read_until(b'\n', &mut line).await {
+        // At most a line and its `\r\n`: a longer one is never buffered whole.
+        let mut limited = (&mut reader).take(MAX_LINE as u64 + 2);
+        match limited.read_until(b'\n', &mut line).await {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        if trim(&line).len() > MAX_LINE {
-            break; // Over-long line: the protocol says a client closes.
+        if line.last() != Some(&b'\n') || trim(&line).len() > MAX_LINE {
+            break; // Over-long line, or the end mid-line: the client closes.
         }
         let Ok(message) = serde_json::from_slice::<ServerMessage>(trim(&line)) else {
             continue;
@@ -275,21 +312,32 @@ async fn read_loop<R: AsyncRead + Unpin>(
             ServerMessage::Error { id, .. } => *id,
             _ => None,
         };
-        if let Some(id) = reply_to {
-            let waiting = pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&id);
-            if let Some(tx) = waiting {
-                let _ = tx.send(message);
-                continue;
+        let waiting = {
+            let mut waiting = pending.lock().unwrap_or_else(|e| e.into_inner());
+            match reply_to {
+                Some(id) => waiting.replies.remove(&id),
+                // An error without an id: the server could not read a line.
+                // Only one request is ever in flight, so it is that one's.
+                None if matches!(message, ServerMessage::Error { .. })
+                    && waiting.replies.len() == 1 =>
+                {
+                    let id = waiting.replies.keys().next().copied();
+                    id.and_then(|id| waiting.replies.remove(&id))
+                }
+                None => None,
             }
+        };
+        if let Some(tx) = waiting {
+            let _ = tx.send(message);
+            continue;
         }
         // Nobody may listen for events: replies are still served.
         let _ = events.send(message);
     }
-    // Waiting requests see `Closed`.
-    pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    // Waiting requests see `Closed`, and so do later ones.
+    let mut waiting = pending.lock().unwrap_or_else(|e| e.into_inner());
+    waiting.closed = true;
+    waiting.replies.clear();
 }
 
 fn trim(line: &[u8]) -> &[u8] {
