@@ -1,7 +1,7 @@
 //! The plugin test kit, installed only with `Setup::testkit`.
 //!
 //! Each spec collects its cases in the plugin's environment. Each body
-//! runs via `h7.spawn`, with the usual budgets, yields and wakeups. A Lua
+//! runs as a task, with the usual budgets, yields and wakeups. A Lua
 //! callback cannot borrow Scripts again to run a command. Instead it
 //! leaves a request and waits on a normal future. Only the case itself
 //! can ask, so one slot suffices. Once the task parks, the Rust driver
@@ -18,8 +18,11 @@ use mlua::{FromLua, Function, Lua, Table, Thread, Value};
 use serde::Serialize;
 use serde_json::Value as Json;
 
+use crate::error::{Code, H7Error};
 use crate::task::{self, FutureState, LuaFuture};
-use crate::{Level, PluginId, Registry, Scripts, UiPiece, api, clean, json, to_lua};
+use crate::{
+    Entry, FaultBook, Level, PluginId, Registry, Scripts, UiPiece, api, clean, json, to_lua,
+};
 
 /// One `it`, with the names of its enclosing groups.
 #[derive(Debug, Serialize)]
@@ -30,12 +33,45 @@ pub struct TestResult {
     pub message: Option<String>,
 }
 
-#[derive(Default)]
+// One allowance for setup, then one per case, shared by all requests,
+// including the scheduler passes inside commands, events and timers.
+const MAX_STEPS: usize = 10_000;
+const LIMIT: &str = "test exceeded the execution limit";
+
 pub(super) struct Kit {
     cases: Vec<(String, Function)>,
     running: Option<u64>,
     pending: Option<(Request, Rc<RefCell<FutureState>>)>,
     fault: Option<String>,
+    now: Instant,
+    steps: usize,
+}
+
+impl Registry {
+    /// Only scheduler deadlines use the test clock. The interrupt that
+    /// enforces the execution budget always uses real time.
+    pub(super) fn now(&self) -> Instant {
+        self.testkit
+            .as_ref()
+            .map_or_else(Instant::now, |kit| kit.borrow().now)
+    }
+
+    pub(super) fn test_driver(&self) -> Option<u64> {
+        self.testkit.as_ref().and_then(|kit| kit.borrow().running)
+    }
+
+    pub(super) fn test_step(&self) -> bool {
+        let Some(kit) = &self.testkit else {
+            return true;
+        };
+        let mut kit = kit.borrow_mut();
+        if kit.steps >= MAX_STEPS {
+            kit.fault.get_or_insert_with(|| LIMIT.into());
+            return false;
+        }
+        kit.steps += 1;
+        true
+    }
 }
 
 enum Request {
@@ -51,7 +87,14 @@ pub(super) fn install(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
 ) -> mlua::Result<Rc<RefCell<Kit>>> {
-    let kit = Rc::new(RefCell::new(Kit::default()));
+    let kit = Rc::new(RefCell::new(Kit {
+        cases: Vec::new(),
+        running: None,
+        pending: None,
+        fault: None,
+        now: Instant::now(),
+        steps: 0,
+    }));
     let cases = Rc::clone(&kit);
     let collect = lua.create_function(move |_, case: (String, Function)| {
         let mut kit = cases.borrow_mut();
@@ -107,29 +150,59 @@ impl Scripts {
     /// A callback's error can be quiet or a notice. Even a quiet one fails
     /// the case, while an ordinary error-level notification is just output.
     pub(super) fn test_fault(&self, script: &str, error: &str) {
-        if let Some(kit) = &self.testkit {
+        if let Some(kit) = &self.registry.borrow().testkit {
             kit.borrow_mut()
                 .fault
                 .get_or_insert_with(|| format!("{script}: {error}"));
         }
     }
 
-    /// Move pending timers and task deadlines nearer, then run what is due.
-    #[doc(hidden)]
-    pub fn advance(&mut self, by: Duration) {
-        let now = Instant::now();
-        let earlier = |at: Instant| now + at.saturating_duration_since(now).saturating_sub(by);
-        {
-            let mut r = self.registry.borrow_mut();
-            for timer in r.timers.values_mut() {
-                timer.due = earlier(timer.due);
-            }
-            for task in r.tasks.values_mut() {
-                task.wall = earlier(task.wall);
+    /// A normal settle can leave work for the server's next turn. In the
+    /// kit each slice counts against the same limit across all passes.
+    /// At the limit, settle records a fault and discards the remaining queue.
+    fn drain(&self) {
+        while !self.registry.borrow().ready.is_empty() {
+            self.settle();
+            if self.registry.borrow().testkit.is_none() {
+                break;
             }
         }
-        self.run_timers();
-        self.settle();
+    }
+
+    /// Keep a fixed origin and move deadlines towards it one at a time.
+    /// A callback can cancel a later deadline or schedule another one,
+    /// including one due at the very same instant.
+    #[doc(hidden)]
+    pub fn advance(&mut self, mut by: Duration) {
+        for _ in 0..MAX_STEPS {
+            let now = self.registry.borrow().now();
+            let Some(next) = self.next_timer() else {
+                return;
+            };
+            let until = next.saturating_duration_since(now);
+            if until <= by && !self.registry.borrow().test_step() {
+                return;
+            }
+            let step = until.min(by);
+            let earlier =
+                |at: Instant| now + at.saturating_duration_since(now).saturating_sub(step);
+            {
+                let mut r = self.registry.borrow_mut();
+                for timer in r.timers.values_mut() {
+                    timer.due = earlier(timer.due);
+                }
+                for task in r.tasks.values_mut() {
+                    task.wall = earlier(task.wall);
+                }
+            }
+            if until > by {
+                return;
+            }
+            by -= step;
+            self.run_timers();
+            self.drain();
+        }
+        self.test_fault("clock", LIMIT);
     }
 
     /// Collect and run a spec in a fresh test runtime with one plugin.
@@ -153,7 +226,13 @@ impl Scripts {
             let plugin = r.plugins.values().next().ok_or("no plugin loaded")?;
             (Rc::clone(&plugin.id), plugin.env.clone())
         };
-        let kit = self.testkit.clone().ok_or("cannot install h7test")?;
+        let kit = self
+            .registry
+            .borrow()
+            .testkit
+            .clone()
+            .ok_or("cannot install h7test")?;
+        self.drain();
         if let Some(reason) = kit.borrow_mut().fault.take() {
             return Err(reason);
         }
@@ -173,13 +252,25 @@ impl Scripts {
             ));
         }
         result.map_err(|e| clean(&e))?;
+        self.drain();
+        if let Some(reason) = kit.borrow_mut().fault.take() {
+            return Err(reason);
+        }
         let cases = std::mem::take(&mut kit.borrow_mut().cases);
+        if cases.is_empty() {
+            return Err("spec registered no test cases".into());
+        }
         let mut history = Vec::new();
         let mut results = Vec::new();
         for (name, body) in cases {
+            kit.borrow_mut().steps = 0;
             let result = self.run_case(&kit, &owner, body, &mut history);
+            let cleanup = self.finish_case();
+            // A timeout can be attributed to the spec file itself.
+            self.faults = FaultBook::new();
+            self.registry.borrow_mut().off.clear();
             let mut state = kit.borrow_mut();
-            let message = state.fault.take().or(result.err());
+            let message = state.fault.take().or(result.err()).or(cleanup.err());
             state.running = None;
             state.pending = None;
             results.push(TestResult {
@@ -191,6 +282,41 @@ impl Scripts {
         Ok(results)
     }
 
+    /// Task ids increase across the spec. Leave setup tasks and timer
+    /// callbacks alone. Cancelling a spawn can wake waiters and callbacks
+    /// that start more work, all still part of the same case.
+    fn finish_case(&self) -> Result<(), String> {
+        let Some(driver) = self.registry.borrow().test_driver() else {
+            return Ok(());
+        };
+        let mut unfinished = false;
+        let cancelled = H7Error::new(Code::Cancelled, "the test case ended");
+        loop {
+            let tasks: Vec<_> = self
+                .registry
+                .borrow_mut()
+                .tasks
+                .extract_if(driver.., |_, task| !matches!(task.entry, Entry::Timer))
+                .map(|(_, task)| task)
+                .collect();
+            if tasks.is_empty() {
+                break;
+            }
+            unfinished = true;
+            for task in tasks {
+                if let Some(future) = task.future {
+                    task::cancel_with(&self.lua, &self.registry, &future, &cancelled)
+                        .map_err(|e| clean(&e))?;
+                }
+            }
+            self.drain();
+        }
+        if unfinished {
+            return Err("test ended with unresolved tasks".into());
+        }
+        Ok(())
+    }
+
     fn run_case(
         &mut self,
         kit: &RefCell<Kit>,
@@ -198,12 +324,23 @@ impl Scripts {
         body: Function,
         history: &mut Vec<Json>,
     ) -> Result<(), String> {
-        let future = api::spawn(&self.lua, &self.registry, owner, body).map_err(|e| clean(&e))?;
-        let id = future.state.borrow().task;
-        kit.borrow_mut().running = id;
+        let future = FutureState::new();
+        let script = api::script_of(&self.registry.borrow(), owner);
+        let id = self
+            .registry
+            .borrow_mut()
+            .start_task(
+                &self.lua,
+                Rc::clone(owner),
+                script,
+                body,
+                Rc::clone(&future),
+            )
+            .map_err(|e| clean(&e))?;
+        kit.borrow_mut().running = Some(id);
         loop {
-            self.settle();
-            if let Some((ok, error)) = &future.state.borrow().result {
+            self.drain();
+            if let Some((ok, error)) = &future.borrow().result {
                 return match (ok, error) {
                     (Value::Boolean(true), _) => Ok(()),
                     (_, Value::String(s)) => Err(s.to_string_lossy()),
@@ -213,19 +350,13 @@ impl Scripts {
             }
             let next = kit.borrow_mut().pending.take();
             let Some((request, reply)) = next else {
-                if let Some(id) = id {
-                    self.registry.borrow_mut().tasks.remove(&id);
-                }
                 return Err("test is waiting on a future with no result".into());
             };
             let answer = self.answer(request, id, history);
             let (value, error) = match answer {
                 Ok(value) => (value, Value::Nil),
-                Err(e) => task::failure(
-                    &self.lua,
-                    &crate::error::H7Error::new(crate::error::Code::Internal, clean(&e)),
-                )
-                .map_err(|e| clean(&e))?,
+                Err(e) => task::failure(&self.lua, &H7Error::new(Code::Internal, clean(&e)))
+                    .map_err(|e| clean(&e))?,
             };
             task::resolve(&mut self.registry.borrow_mut(), &reply, value, error);
         }
@@ -234,7 +365,7 @@ impl Scripts {
     fn answer(
         &mut self,
         request: Request,
-        driver: Option<u64>,
+        driver: u64,
         history: &mut Vec<Json>,
     ) -> mlua::Result<Value> {
         self.capture(history)?;
@@ -248,15 +379,16 @@ impl Scripts {
             Request::Event(event) => self.dispatch(&event, None),
             Request::Advance(by) => {
                 // The driver advancing the clock is outside plugin time.
-                let task = driver.and_then(|id| self.registry.borrow_mut().tasks.remove(&id));
+                let task = self.registry.borrow_mut().tasks.remove(&driver);
                 self.advance(by);
-                if let (Some(id), Some(task)) = (driver, task) {
-                    self.registry.borrow_mut().tasks.insert(id, task);
+                if let Some(task) = task {
+                    self.registry.borrow_mut().tasks.insert(driver, task);
                 }
                 return Ok(Value::Nil);
             }
             Request::Ui => return to_lua(&self.lua, history),
         }
+        self.drain();
         self.capture(history)?;
         let texts: Vec<_> = history[start..]
             .iter()

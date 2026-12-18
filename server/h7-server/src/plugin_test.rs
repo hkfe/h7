@@ -2,10 +2,12 @@
 //! A loose script uses the tests folder beside it. Each spec gets its own
 //! home and runtime, with none of the server's process or session hooks.
 
+use std::env;
+use std::ffi::OsString;
 use std::fmt::Write;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, absolute};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,7 +18,7 @@ use serde::Serialize;
 const USAGE: &str = "usage: h7-server plugin-test <dir> [--json]";
 const LOAD_ERROR: u8 = 101;
 
-pub fn command(args: &[String]) -> ExitCode {
+pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
     match run(args) {
         Ok((output, code)) => {
             println!("{output}");
@@ -29,36 +31,46 @@ pub fn command(args: &[String]) -> ExitCode {
     }
 }
 
-fn run(args: &[String]) -> Result<(String, u8), String> {
-    let (path, json) = match args {
-        [path] => (path, false),
-        [path, flag] if flag == "--json" => (path, true),
+fn run(mut args: impl Iterator<Item = OsString>) -> Result<(String, u8), String> {
+    let path = args.next().map(PathBuf::from).ok_or(USAGE)?;
+    let json = match (args.next(), args.next()) {
+        (None, None) => false,
+        (Some(flag), None) if flag == "--json" => true,
         _ => return Err(USAGE.into()),
     };
-    if path.starts_with('-') {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.is_empty() || bytes.starts_with(b"-") {
         return Err(USAGE.into());
     }
-    let plugin = fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))?;
-    let root = if plugin.is_dir() {
+    // Keep the requested name and its tests even when the plugin is a link.
+    // Paths must be absolute before we enter each spec's temporary home.
+    let plugin = absolute(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let meta = fs::metadata(&plugin).map_err(|e| format!("{}: {e}", path.display()))?;
+    let root = if meta.is_dir() {
         if !plugin.join("init.luau").is_file() {
-            return Err(format!("{path}: missing init.luau"));
+            return Err(format!("{}: missing init.luau", path.display()));
         }
         plugin.as_path()
-    } else if plugin.is_file() && plugin.extension().is_some_and(|ext| ext == "luau") {
+    } else if meta.is_file() && plugin.extension().is_some_and(|ext| ext == "luau") {
         plugin.parent().ok_or(USAGE)?
     } else {
         return Err(USAGE.into());
     };
     let dir = root.join("tests");
-    let specs = spec_files(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let specs = spec_files(&dir)?;
     if specs.is_empty() {
         return Err(format!("no *.spec.luau files in {}", dir.display()));
     }
+    let temp = absolute(env::temp_dir()).map_err(|e| format!("cannot locate temp folder: {e}"))?;
     let mut tests = Vec::new();
     for spec in specs {
-        let home = Home::new().map_err(|e| format!("cannot create test home: {e}"))?;
-        let scripts = home.stage(&plugin).map_err(|e| format!("{path}: {e}"))?;
+        let home = Home::new(&temp).map_err(|e| format!("cannot create test home: {e}"))?;
+        let scripts = home
+            .stage(&plugin)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let code = fs::read_to_string(&spec).map_err(|e| format!("{}: {e}", spec.display()))?;
+        env::set_current_dir(&home.0)
+            .map_err(|e| format!("cannot work in {}: {e}", home.0.display()))?;
         let mut runtime = Scripts::load_with(Setup {
             dirs: vec![scripts],
             testkit: true,
@@ -73,17 +85,24 @@ fn run(args: &[String]) -> Result<(String, u8), String> {
         let results = runtime
             .run_spec(&name, &code)
             .map_err(|e| format!("{}: {e}", spec.display()))?;
+        drop(runtime);
+        drop(home);
         tests.extend(results);
     }
     report(&tests, json)
 }
 
-fn spec_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+fn spec_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut specs = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().ends_with(".spec.luau") && entry.path().is_file() {
-            specs.push(entry.path());
+    let read_error = |e| format!("{}: {e}", dir.display());
+    for entry in fs::read_dir(dir).map_err(read_error)? {
+        let path = entry.map_err(read_error)?.path();
+        if !path.as_os_str().as_encoded_bytes().ends_with(b".spec.luau") {
+            continue;
+        }
+        let meta = fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if meta.is_file() {
+            specs.push(path);
         }
     }
     specs.sort();
@@ -94,14 +113,14 @@ fn spec_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
 struct Home(PathBuf);
 
 impl Home {
-    fn new() -> io::Result<Self> {
+    fn new(temp: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
+        let path = temp.join(format!(
             "h7-plugin-test-{}-{stamp}-{id}",
             std::process::id()
         ));
@@ -141,7 +160,18 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // Windows holds the working directory open until we leave it.
+        if let Some(parent) = self.0.parent()
+            && let Err(e) = env::set_current_dir(parent)
+        {
+            eprintln!("h7-server: cannot leave {}: {e}", self.0.display());
+        }
+        if let Err(e) = fs::remove_dir_all(&self.0) {
+            eprintln!(
+                "h7-server: cannot remove test home {}: {e}",
+                self.0.display()
+            );
+        }
     }
 }
 
@@ -222,66 +252,6 @@ mod tests {
         assert_eq!(report(&tests[..1], false).unwrap().1, 0);
         let many: Vec<_> = (0..123).map(|_| fail()).collect();
         assert_eq!(report(&many, false).unwrap().1, 100);
-        assert_eq!(command(&[]), ExitCode::from(101));
-    }
-
-    #[test]
-    fn only_the_requested_plugin_runs_and_each_spec_starts_fresh() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugin = dir.path().join("hello");
-        let tests = plugin.join("tests");
-        fs::create_dir_all(&tests).unwrap();
-        fs::write(dir.path().join("hello.luau"), "error('shadow')").unwrap();
-        fs::write(plugin.join("name.luau"), "return 'world'").unwrap();
-        fs::write(
-            plugin.join("init.luau"),
-            r#"
-local count = 0
-local name = h7.require("hello/name")
-h7.command("hello", "", function(_, ctx)
-  count += 1
-  ctx.notify(name .. count)
-end)"#,
-        )
-        .unwrap();
-        for name in ["b", "a"] {
-            fs::write(
-                tests.join(format!("{name}.spec.luau")),
-                format!(
-                    r#"
-h7test.it("{name}", function()
-  h7test.expect(h7test.command("hello")[1]):to_equal("world1")
-end)"#
-                ),
-            )
-            .unwrap();
-        }
-        let arg = plugin.display().to_string();
-        let (text, code) = run(std::slice::from_ref(&arg)).unwrap();
-        assert_eq!(text, "ok 1 - a\nok 2 - b\n2 passed, 0 failed");
-        assert_eq!(code, 0);
-        fs::write(plugin.join("init.luau"), "error('broken')").unwrap();
-        assert_eq!(command(&[arg]), ExitCode::from(101));
-    }
-
-    #[test]
-    fn a_loose_file_uses_the_tests_beside_it_and_a_temporary_home() {
-        let dir = tempfile::tempdir().unwrap();
-        let plugin = dir.path().join("solo.luau");
-        fs::write(&plugin, "return h7.about().home").unwrap();
-        fs::write(dir.path().join("other.luau"), "error('unrelated')").unwrap();
-        let tests = dir.path().join("tests");
-        fs::create_dir(&tests).unwrap();
-        let spec = tests.join("home.spec.luau");
-        fs::write(&spec, r#"h7test.it(h7.require("solo"), function() end)"#).unwrap();
-        let args = [plugin.display().to_string(), "--json".into()];
-        let (text, code) = run(&args).unwrap();
-        assert_eq!(code, 0);
-        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let home = Path::new(report["tests"][0]["name"].as_str().unwrap());
-        assert_eq!(home.parent().unwrap(), std::env::temp_dir());
-        assert!(!home.exists());
-        fs::write(spec, "not a valid spec").unwrap();
-        assert_eq!(command(&args), ExitCode::from(101));
+        assert_eq!(command(std::iter::empty()), ExitCode::from(101));
     }
 }

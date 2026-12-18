@@ -40,10 +40,14 @@ use crate::hub::Hub;
 use crate::listener::Listener;
 
 fn main() -> ExitCode {
+    // A plugin path need not be Unicode. Dispatch before converting arguments.
+    let mut args = std::env::args_os();
+    if args.nth(1).is_some_and(|arg| arg == "plugin-test") {
+        return plugin_test::command(args);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("seed") => return seed_command(&args[1..]),
-        Some("plugin-test") => return plugin_test::command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
         Some("--version" | "-V") => {
             println!("h7-server {}", env!("CARGO_PKG_VERSION"));

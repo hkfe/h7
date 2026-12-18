@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use std::collections::BTreeMap;
 
@@ -12,7 +12,7 @@ use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Slot, Transition, UiPiece
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
 use crate::error::{Code, H7Error};
-use crate::task::{DoneCall, FutureState, LuaFuture, Ready, Task};
+use crate::task::{DoneCall, FutureState, LuaFuture, Ready};
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, ModelAccess,
     Origin, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScriptCommand,
@@ -391,7 +391,7 @@ pub fn plugin_h7(
 
 /// `h7.spawn(fn)`: runs `fn` as a task of its own, once the entry point
 /// under way returns. Its future gets what `fn` returns, or its error.
-pub(crate) fn spawn(
+fn spawn(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
     owner: &Rc<PluginId>,
@@ -406,7 +406,10 @@ pub(crate) fn spawn(
     let script = script_of(&r, owner);
     let (owner, script) = registrant(&r, owner, &script);
     // The task that runs now (out of `tasks` meanwhile) counts too.
-    let running = (r.current_task.as_ref()).is_some_and(|(_, _, by)| **by == *owner);
+    let running = r
+        .current_task
+        .as_ref()
+        .is_some_and(|(id, _, by)| Some(*id) != r.test_driver() && **by == *owner);
     if r.tasks_of(&owner) + usize::from(running) >= crate::task::MAX_TASKS {
         drop(r);
         let error = H7Error::new(
@@ -420,21 +423,7 @@ pub(crate) fn spawn(
         crate::task::cancel_with(lua, registry, &state, &error)?;
         return Ok(future);
     }
-    let thread = lua.create_thread(function)?;
-    let id = r.next_task_id();
-    state.borrow_mut().task = Some(id);
-    r.track(&owner, &state);
-    let task = Task {
-        owner,
-        script,
-        thread,
-        ctx: r.entry_ctx(),
-        entry: crate::Entry::Call,
-        wall: Instant::now() + crate::task::WALL,
-        future: Some(state),
-    };
-    r.tasks.insert(id, task);
-    r.ready.push_back(Ready::Start(id));
+    r.start_task(lua, owner, script, function, state)?;
     Ok(future)
 }
 
@@ -897,10 +886,11 @@ fn timer(
     let script = script_of(&r, &owner);
     r.next_timer += 1;
     let id = r.next_timer;
+    let due = r.now() + wait;
     r.timers.insert(
         id,
         crate::Timer {
-            due: Instant::now() + wait,
+            due,
             every: repeat.then_some(wait),
             script,
             owner,

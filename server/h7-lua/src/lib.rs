@@ -416,6 +416,8 @@ struct Registry {
     globals: Option<Table>,
     /// What the scripts were given, for each plugin's `h7`.
     setup: Rc<Setup>,
+    /// Only test runtimes have a driver, a frozen clock and a work limit.
+    testkit: Option<Rc<RefCell<testkit::Kit>>>,
     commands: Vec<(ScriptCommand, Rc<PluginId>, Function)>,
     handlers: Vec<(String, String, Rc<PluginId>, Function)>,
     picks: BTreeMap<String, Pick>,
@@ -890,7 +892,6 @@ pub(crate) fn next_call_id() -> u64 {
 pub struct Scripts {
     setup: Rc<Setup>,
     lua: Lua,
-    testkit: Option<Rc<RefCell<testkit::Kit>>>,
     registry: Rc<RefCell<Registry>>,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
     /// Each plugin's files and their change times, by plugin name.
@@ -957,12 +958,17 @@ impl Scripts {
     }
 
     pub fn load_with(setup: Setup) -> Scripts {
-        let faults = setup.faults.clone().unwrap_or_default();
+        // A test case can reset its own fault history without changing
+        // the book other runtimes share.
+        let faults = if setup.testkit {
+            FaultBook::new()
+        } else {
+            setup.faults.clone().unwrap_or_default()
+        };
         let consent = setup.consent.clone().unwrap_or_default();
         let mut scripts = Scripts {
             setup: Rc::new(setup),
             lua: Lua::new(),
-            testkit: None,
             registry: Rc::default(),
             stamps: Vec::new(),
             plugin_stamps: BTreeMap::new(),
@@ -1031,13 +1037,13 @@ impl Scripts {
         self.stamps = stamps(&found);
         self.plugin_stamps = plugin_stamps(&found);
         if self.setup.testkit {
-            self.testkit = match testkit::install(&self.lua, &self.registry) {
-                Ok(kit) => Some(kit),
+            match testkit::install(&self.lua, &self.registry) {
+                Ok(kit) => self.registry.borrow_mut().testkit = Some(kit),
                 Err(e) => {
                     self.error("h7test", &e);
                     return;
                 }
-            };
+            }
         }
         match env::sandbox(&self.lua) {
             Ok(globals) => self.registry.borrow_mut().globals = Some(globals),
@@ -1768,7 +1774,7 @@ impl Scripts {
         let r = self.registry.borrow();
         if !r.ready.is_empty() {
             // Left over from a settle that ran its fill.
-            return Some(Instant::now());
+            return Some(r.now());
         }
         let timers = r.timers.values().map(|t| t.due);
         timers.chain(r.tasks.values().map(|t| t.wall)).min()
@@ -1778,7 +1784,7 @@ impl Scripts {
     /// about no session. An `h7.every` timer is due again a period after
     /// it was (or after now, when it fell behind). False if none was due.
     pub fn run_timers(&mut self) -> bool {
-        let now = Instant::now();
+        let now = self.registry.borrow().now();
         self.expire_tasks(now);
         let mut due: Vec<(Instant, u64)> = (self.registry.borrow().timers.iter())
             .filter(|(_, t)| t.due <= now)
@@ -1887,6 +1893,9 @@ impl Scripts {
         function: &Function,
         arg: impl mlua::IntoLuaMulti,
     ) -> Option<u64> {
+        if !self.registry.borrow().test_step() {
+            return None;
+        }
         let Caller { size, window, row } = from;
         let ctx = task::EntryCtx {
             session: session.cloned(),
@@ -1904,7 +1913,7 @@ impl Scripts {
                     thread,
                     ctx,
                     entry,
-                    wall: Instant::now() + task::WALL,
+                    wall: self.registry.borrow().now() + task::WALL,
                     future: None,
                 };
                 let lua = &self.lua;
@@ -2113,7 +2122,7 @@ impl Scripts {
                     return None;
                 }
                 let mut r = self.registry.borrow_mut();
-                if r.tasks_of(&task.owner) >= task::MAX_PARKED {
+                if Some(id) != r.test_driver() && r.tasks_of(&task.owner) >= task::MAX_PARKED {
                     drop(r);
                     let why = format!(
                         "has more than {} tasks waiting; this one was stopped",
@@ -2152,8 +2161,18 @@ impl Scripts {
             r.settling = true;
         }
         for _ in 0..SETTLE_SLICES {
-            let next = self.registry.borrow_mut().ready.pop_front();
-            let Some(next) = next else { break };
+            let next = {
+                let mut r = self.registry.borrow_mut();
+                let Some(next) = r.ready.pop_front() else {
+                    break;
+                };
+                if !r.test_step() {
+                    // The case failed. Its queue must not run in the next case.
+                    r.ready.clear();
+                    break;
+                }
+                next
+            };
             let (id, args) = match next {
                 task::Ready::Start(id) => (id, MultiValue::new()),
                 task::Ready::Resume(id, value, error) => {
@@ -2167,7 +2186,7 @@ impl Scripts {
             let Some(task) = self.registry.borrow_mut().tasks.remove(&id) else {
                 continue;
             };
-            if task.wall <= Instant::now() {
+            if task.wall <= self.registry.borrow().now() {
                 self.expire(task);
                 continue;
             }
@@ -2195,7 +2214,7 @@ impl Scripts {
             thread,
             ctx,
             entry: Entry::Call,
-            wall: Instant::now() + task::WALL,
+            wall: self.registry.borrow().now() + task::WALL,
             future: None,
         };
         let ctx = with_ctx.then_some(None);
@@ -2317,6 +2336,12 @@ impl Scripts {
     /// views close, and the user is told once.
     fn turn_off(&self, id: &PluginId, reason: &str, last: &str) {
         let mut r = self.registry.borrow_mut();
+        if self.setup.testkit {
+            // Stop this case without tearing down the next case's commands,
+            // handlers and modules. The runner clears the flag between cases.
+            r.off.insert(id.clone());
+            return;
+        }
         let entry = match r.sources.get(&id.name) {
             Some(Source::Code(file, ..)) => file.clone(),
             _ => format!("{}.luau", id.name),
