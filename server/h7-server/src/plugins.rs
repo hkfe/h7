@@ -1667,13 +1667,13 @@ impl Host {
     /// goes to the runtime's threads (every window, for the global one);
     /// what they show inside `h7.with`, to that thread.
     fn run_timers(&mut self) {
-        let now = Instant::now();
         let mut ran = false;
         for key in self.keys() {
             let Some(scripts) = self.runtime(&key) else {
                 continue;
             };
-            if scripts.next_timer().is_none_or(|due| due > now) {
+            // Now after asking: work that is ready says it is due now.
+            if scripts.next_timer().is_none_or(|due| due > Instant::now()) {
                 continue;
             }
             ran = true;
