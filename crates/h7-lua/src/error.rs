@@ -250,10 +250,10 @@ pub fn plugin_error(lua: &Lua, plugin: &str, code: &str, vars: Option<Table>) ->
             if let Some(serde_json::Value::Bool(retry)) = map.get("retry") {
                 error.retry = Some(*retry);
             }
-            if let Some(after) = map.get("after_ms").and_then(|v| v.as_f64()) {
-                if after >= 0.0 {
-                    error.after_ms = Some(after as u64);
-                }
+            if let Some(after) = map.get("after_ms").and_then(|v| v.as_f64())
+                && after >= 0.0
+            {
+                error.after_ms = Some(after as u64);
             }
             error.message = fill(&error.message, map);
         }
