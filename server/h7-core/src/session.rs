@@ -156,9 +156,10 @@ struct State {
     /// seen them yet (see [`gate`]).
     gating: HashMap<String, Gating>,
     /// Open approvals re-checked by the hooks after "don't ask again"
-    /// covered them: the attempt and its deadline. Only that attempt's
-    /// answer counts.
-    regating: HashMap<String, (u64, Instant)>,
+    /// covered them: the attempt, its deadline and the rule the hooks
+    /// were shown. Only that attempt's answer counts, and only for that
+    /// rule.
+    regating: HashMap<String, (u64, Instant, Rule)>,
     /// Open approvals the hooks did not all pass in time (one asked, or
     /// failed, or was lost, or the deadline came): "don't ask again" on
     /// another request never allows them.
@@ -596,7 +597,7 @@ impl Session {
         if let Some(policy) = state.policy.clone().filter(|p| p.active(&state.status.cwd)) {
             let eligible = vec![Eligible {
                 label: rule.label(),
-                rule,
+                rule: rule.clone(),
                 scope: RuleScope::Session,
             }];
             let deadline = state.deadline;
@@ -612,7 +613,7 @@ impl Session {
                 let attempt = state.attempts;
                 state
                     .regating
-                    .insert(id, (attempt, Instant::now() + deadline));
+                    .insert(id, (attempt, Instant::now() + deadline, rule.clone()));
                 asks.push((ask, attempt));
             }
             drop(state);
@@ -907,7 +908,7 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
 fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<Verdicts>) {
     let Some(inner) = inner.upgrade() else { return };
     let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(&(mine, due)) = state.regating.get(request_id) else {
+    let Some((mine, due, shown)) = state.regating.get(request_id).cloned() else {
         return;
     };
     if mine != attempt {
@@ -918,7 +919,10 @@ fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option
     let Some((tool, input)) = state.pending.get(request_id).cloned() else {
         return;
     };
-    let eligible = state.eligible(&tool, &input);
+    // Only the rule the hooks were shown, if the session still has it.
+    let eligible: Vec<Eligible> = (state.eligible(&tool, &input).into_iter())
+        .filter(|e| e.rule == shown && e.scope == RuleScope::Session)
+        .collect();
     let offer = state.offer_of(request_id, &tool, &input);
     match gate::compose(&eligible, offer.clone(), verdicts.as_ref()) {
         Final::Allow { .. } => {

@@ -142,7 +142,7 @@ impl Rule {
             return None;
         }
         let mut kept = vec![first.clone()];
-        if SUBCOMMANDS.contains(&first.as_str()) {
+        if SUBCOMMANDS.contains(&program_name(&first).as_str()) {
             // `git -C dir`, `cargo +nightly`, `python -c`, `python x.py` or a
             // bare `git`: the program decides what runs, so no rule.
             let second = words.next().filter(|w| plain_word(w))?;
@@ -215,6 +215,25 @@ impl Rule {
             ));
         }
         Ok(rule)
+    }
+
+    /// True if "don't ask again" could have made this rule: what a file
+    /// says (`rules.json`) is held to that, so an edited entry such as
+    /// `Tool("Bash")` or `Command(["git"])` allows nothing.
+    pub fn well_formed(&self) -> bool {
+        let input = match self {
+            Rule::Tool(_) => serde_json::json!({}),
+            Rule::Command { words, .. } => serde_json::json!({ "command": words.join(" ") }),
+            Rule::Files { dir, .. } => {
+                serde_json::json!({ "file_path": dir.join("file").to_string_lossy() })
+            }
+            Rule::Host { host, .. } => serde_json::json!({ "url": format!("https://{host}/") }),
+        };
+        let tool = match self {
+            Rule::Tool(tool) => tool,
+            Rule::Command { tool, .. } | Rule::Files { tool, .. } | Rule::Host { tool, .. } => tool,
+        };
+        Rule::for_request(tool, &input).as_ref() == Some(self)
     }
 
     /// How the approval box names it: `cargo test`, `psql`,
@@ -299,6 +318,12 @@ fn runs_other_commands(program: &str) -> bool {
     if program.contains('=') {
         return true;
     }
+    WRAPPERS.contains(&program_name(program).as_str())
+}
+
+/// The program's name: no folder, lowercase, no `.exe`, `.cmd` or `.bat`
+/// (`/usr/bin/git`, `Git`, `git.exe` are all `git`).
+fn program_name(program: &str) -> String {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
     let name = name.to_ascii_lowercase();
     let name = name
@@ -306,7 +331,7 @@ fn runs_other_commands(program: &str) -> bool {
         .or_else(|| name.strip_suffix(".cmd"))
         .or_else(|| name.strip_suffix(".bat"))
         .unwrap_or(&name);
-    WRAPPERS.contains(&name)
+    name.to_string()
 }
 
 /// The file a file tool writes, if a rule may cover it: no `..`, nothing
@@ -380,6 +405,9 @@ mod tests {
             "Bash(timeout 5 cargo test)",
             "Bash(cargo test --release)",
             "Bash(git)",
+            "Bash(git.exe)",
+            "Bash(/usr/bin/git)",
+            "PowerShell(Git)",
             "Bash",
             "Edit(.git)",
             "Edit(src/../..)",
@@ -394,6 +422,48 @@ mod tests {
             "ExitPlanMode",
         ] {
             assert!(Rule::parse_spec(bad).is_err(), "{bad} was accepted");
+        }
+    }
+
+    #[test]
+    fn only_rules_a_request_could_make_are_well_formed() {
+        for good in ["Bash(cargo test)", "Edit(src)", "WebFetch(docs.rs)", "Glob"] {
+            assert!(Rule::parse_spec(good).unwrap().well_formed(), "{good}");
+        }
+        let kept = Rule::for_request("Bash", &json!({"command": "git.exe push -f"})).unwrap();
+        assert_eq!(kept.label(), "git.exe push");
+        assert!(kept.well_formed());
+        for bad in [
+            Rule::Tool("Bash".into()),
+            Rule::Tool("Edit".into()),
+            Rule::Tool("WebFetch".into()),
+            Rule::Tool(String::new()),
+            Rule::Command {
+                tool: "Bash".into(),
+                words: vec!["git".into()],
+            },
+            Rule::Command {
+                tool: "Bash".into(),
+                words: vec!["sudo".into(), "rm".into()],
+            },
+            Rule::Command {
+                tool: "Bash".into(),
+                words: vec!["cargo".into(), "test".into(), "--release".into()],
+            },
+            Rule::Command {
+                tool: "Glob".into(),
+                words: vec!["ls".into()],
+            },
+            Rule::Files {
+                tool: "Edit".into(),
+                dir: ".git".into(),
+            },
+            Rule::Host {
+                tool: "Edit".into(),
+                host: "docs.rs".into(),
+            },
+        ] {
+            assert!(!bad.well_formed(), "{bad:?}");
         }
     }
 

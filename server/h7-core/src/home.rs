@@ -369,7 +369,8 @@ pub fn read_rules(home: &Path) -> io::Result<RulesFile> {
         Err(e) => return Err(e),
     };
     let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-    serde_json::from_str(text).map_err(|e| {
+    let parsed = serde_json::from_str::<RulesFile>(text).map_err(|e| e.to_string());
+    parsed.and_then(|file| rules_problem(&file).map_or(Ok(file), Err)).map_err(|e| {
         let kept = match copy_aside_as(home, &path, &raw, "rules.json.bad-") {
             Ok(backup) => format!("a copy is at {}", backup.display()),
             Err(copy) => format!("it could not be copied aside: {copy}"),
@@ -382,6 +383,27 @@ pub fn read_rules(home: &Path) -> io::Result<RulesFile> {
             ),
         )
     })
+}
+
+/// Why a parsed `rules.json` cannot be used: a newer format, a rule "don't
+/// ask again" could not have made, or a file rule everywhere that is not
+/// about one absolute folder.
+fn rules_problem(file: &RulesFile) -> Option<String> {
+    if file.format > 1 {
+        return Some(format!("format {} is newer than this H7's", file.format));
+    }
+    let folders = file.folders.values().flatten();
+    if let Some(rule) = folders.chain(&file.global).find(|r| !r.well_formed()) {
+        return Some(format!("{rule:?} is not a rule H7 keeps"));
+    }
+    (file.global.iter().find(|r| !everywhere_ok(r)))
+        .map(|rule| format!("{} cannot apply everywhere", rule.label()))
+}
+
+/// A file rule everywhere must name one absolute folder (`C:\src`, not
+/// `src` or `\src`).
+fn everywhere_ok(rule: &Rule) -> bool {
+    !matches!(rule, Rule::Files { dir, .. } if !dir.is_absolute())
 }
 
 /// The kept rules that apply in folder `cwd`: its own, then those for
@@ -407,10 +429,13 @@ pub enum RuleHome<'a> {
 /// cannot be read, and for a file rule of a relative folder everywhere
 /// (`Edit in src` would be every project's `src`).
 pub fn add_rule(home: &Path, at: RuleHome, rule: &Rule) -> io::Result<()> {
-    if at == RuleHome::Everywhere
-        && let Rule::Files { dir, .. } = rule
-        && !dir.has_root()
-    {
+    if !rule.well_formed() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{rule:?} is not a rule H7 keeps"),
+        ));
+    }
+    if at == RuleHome::Everywhere && !everywhere_ok(rule) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
@@ -653,6 +678,33 @@ mod tests {
             })
             .count();
         assert_eq!(copies, 1);
+    }
+
+    #[test]
+    fn a_rules_file_with_a_rule_h7_would_not_keep_allows_nothing() {
+        for bad in [
+            // A whole shell.
+            r#"{"format":1,"global":[{"tool":"Bash"}]}"#,
+            // A program that decides what runs.
+            r#"{"format":1,"folders":{"x":[{"command":{"tool":"Bash","words":["git"]}}]}}"#,
+            // A relative folder everywhere.
+            r#"{"format":1,"global":[{"files":{"tool":"Edit","dir":"src"}}]}"#,
+            // A newer format.
+            r#"{"format":2,"global":[]}"#,
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            fs::write(home.join("rules.json"), bad).unwrap();
+            assert!(read_rules(home).is_err(), "{bad}");
+            assert_eq!(scoped_rules(home, home), (vec![], vec![]), "{bad}");
+            assert!(add_rule(home, RuleHome::Everywhere, &cargo_test()).is_err());
+            assert_eq!(fs::read_to_string(home.join("rules.json")).unwrap(), bad);
+        }
+        // Nor is such a rule written.
+        let home = tempfile::tempdir().unwrap();
+        let shell = Rule::Tool("Bash".into());
+        assert!(add_rule(home.path(), RuleHome::Folder(home.path()), &shell).is_err());
+        assert!(!home.path().join("rules.json").exists());
     }
 
     #[test]
