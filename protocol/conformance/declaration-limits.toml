@@ -1,7 +1,7 @@
 # A protocol-7 hello needs a declaration within its limits; one without,
 # or out of them, is refused and the connection closes.
 name = "declaration-limits"
-clients = ["none", "long", "caps", "instance"]
+clients = ["none", "long", "caps", "instance", "shape"]
 
 [client.none]
 no_hello = true
@@ -10,6 +10,8 @@ no_hello = true
 [client.caps]
 no_hello = true
 [client.instance]
+no_hello = true
+[client.shape]
 no_hello = true
 
 [[step]]
@@ -34,4 +36,11 @@ expect_closed = true
 client = "instance"
 send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "qa", name = "h7-qa", version = "0.3.0", instance = "not hex" } }
 expect = { type = "error", code = "bad_request", message = "~declaration.instance" }
+expect_closed = true
+
+# A declaration of the wrong shape cannot be read: refused and closed too.
+[[step]]
+client = "shape"
+send = { type = "hello", protocol = 7, min_protocol = 6, client = "h7-qa", version = "0.3.0", declaration = { caps = "ui.screen" } }
+expect = { type = "error", code = "bad_request" }
 expect_closed = true

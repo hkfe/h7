@@ -384,6 +384,12 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
             Ok(message) => message,
             Err((id, why)) => {
                 conn.error(id, ErrorCode::BadRequest, why);
+                // Before hello it is most likely a hello this server
+                // cannot read (a malformed declaration): the connection
+                // closes, as for any refused hello.
+                if !greeted {
+                    return false;
+                }
                 continue;
             }
         };

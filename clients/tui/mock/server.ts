@@ -212,13 +212,13 @@ export class MockServer {
     if (m.type === "hello") {
       // As h7-server negotiates: the highest both speak, from 6 to 7.
       const spoken = Math.min(m.protocol, PROTOCOL)
-      if (spoken < MIN_PROTOCOL || spoken < Math.min(m.min_protocol ?? m.protocol, m.protocol))
+      if (spoken < MIN_PROTOCOL || spoken < (m.min_protocol ?? m.protocol))
         return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${MIN_PROTOCOL} to ${PROTOCOL}, not ${m.protocol}`)
       if (c.helloDone) return this.error(c, m.id, "bad_request", "already said hello")
       if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", "a protocol-7 hello needs a declaration")
       c.helloDone = true
       c.protocol = spoken
-      const caps = spoken >= 7 ? CAPS.filter((cap) => m.declaration?.caps.includes(cap)) : []
+      const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap)) : []
       c.caps = caps
       const v7 = spoken >= 7 ? { conn: c.id, ...(caps.length > 0 ? { caps } : {}), limits: { max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20 } } : {}
       this.write(c, { type: "hello_ok", id: m.id, protocol: spoken, server_version: "0.1.0-mock", epoch: this.epoch, ...v7 })

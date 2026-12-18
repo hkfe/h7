@@ -55,9 +55,10 @@ pub struct Mismatch {
 }
 
 /// The protocol a connection speaks: the highest both sides do. A client
-/// that sends no `min_protocol` speaks only `client_max`.
+/// that sends no `min_protocol` speaks only `client_max`; one whose
+/// minimum is above its maximum speaks none.
 pub fn negotiate(client_max: u32, client_min: Option<u32>) -> Result<u32, Mismatch> {
-    let client_min = client_min.unwrap_or(client_max).min(client_max);
+    let client_min = client_min.unwrap_or(client_max);
     let spoken = client_max.min(PROTOCOL);
     if spoken >= MIN_PROTOCOL && spoken >= client_min {
         Ok(spoken)
@@ -81,6 +82,12 @@ mod negotiate_tests {
         // A newer client that still speaks 7.
         assert_eq!(negotiate(9, Some(6)), Ok(7));
         assert_eq!(negotiate(9, Some(7)), Ok(7));
+    }
+
+    #[test]
+    fn negotiate_refuses_an_impossible_range() {
+        assert!(negotiate(6, Some(7)).is_err());
+        assert!(negotiate(7, Some(8)).is_err());
     }
 
     #[test]
