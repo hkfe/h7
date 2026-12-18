@@ -1953,10 +1953,11 @@ fn scan_history(
             refuse_scan(lua, &reg, waiting, "not allowed to read your chats")
         })
     })?;
+    let script = script_of(&r, id);
     r.picks.insert(
         ui_id,
         Pick {
-            script: script_of(&r, id),
+            script,
             owner: Rc::clone(id),
             function: answered,
             session: None,
