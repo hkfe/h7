@@ -52,6 +52,10 @@ EXTRA = {
     # The shared manifest and semver cases (h7-manifest's tests read them,
     # and every registry plugin's manifest).
     "qa/fixtures/*": ["h7-manifest"],
+    # h7-qa's tests parse every scenario.
+    "qa/scenarios/*": ["h7-qa"],
+    "qa/fixtures/*.jsonl": ["h7-qa"],
+    "protocol/conformance/*": ["h7-qa"],
 }
 
 
