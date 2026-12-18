@@ -1,0 +1,108 @@
+"""The affected Rust packages, .github/scripts/affected.py, on metadata in
+`cargo metadata --no-deps` form built from this repo's own manifests (no
+cargo, no network)."""
+
+import contextlib
+import importlib.util
+import io
+import json
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / ".github" / "scripts" / "affected.py"
+
+spec = importlib.util.spec_from_file_location("affected", SCRIPT)
+affected = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(affected)
+
+
+def workspace_metadata():
+    """What `cargo metadata --no-deps` says about this workspace's packages
+    and their path dependencies (the only part affected.py reads)."""
+    packages = []
+    for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        deps = []
+        tables = [(None, data)] + list((data.get("target") or {}).items())
+        for kind_key, kind in [("dependencies", None), ("dev-dependencies", "dev"), ("build-dependencies", "build")]:
+            for _, table in tables:
+                for name, spec_ in (table.get(kind_key) or {}).items():
+                    dep = {"name": name, "kind": kind}
+                    if isinstance(spec_, dict) and "path" in spec_:
+                        dep["path"] = str((manifest.parent / spec_["path"]).resolve())
+                    deps.append(dep)
+        packages.append(
+            {"name": data["package"]["name"], "manifest_path": str(manifest.resolve()), "dependencies": deps}
+        )
+    return {"workspace_root": str(ROOT.resolve()), "packages": packages}
+
+
+META = workspace_metadata()
+EVERY = {p["name"] for p in META["packages"]}
+
+
+class AffectedTest(unittest.TestCase):
+    def check(self, files):
+        return affected.affected(META, files)
+
+    def test_the_workspace_is_what_this_test_expects(self):
+        for name in ["h7-protocol", "h7-core", "h7-claude", "h7-history", "h7-lua", "h7-server", "fake-claude"]:
+            self.assertIn(name, EVERY)
+
+    def test_nothing_rust(self):
+        self.assertEqual(self.check(["README.md", "tui/src/main.tsx"]), [])
+
+    def test_a_leaf_crate_is_itself(self):
+        self.assertEqual(self.check(["crates/h7-server/src/main.rs"]), ["h7-server"])
+
+    def test_reverse_dependencies_are_included(self):
+        # h7-history <- h7-core <- h7-lua <- h7-server
+        self.assertEqual(self.check(["crates/h7-history/src/lib.rs"]), ["h7-core", "h7-history", "h7-lua", "h7-server"])
+        self.assertEqual(self.check(["crates/h7-discord/src/lib.rs"]), ["h7-discord", "h7-lua", "h7-server"])
+        self.assertEqual(self.check(["crates/h7-lua/tests/scripts.rs"]), ["h7-lua", "h7-server"])
+
+    def test_fixtures_belong_to_their_crate(self):
+        self.assertEqual(
+            self.check(["crates/h7-claude/tests/fixtures/text.jsonl"]),
+            ["h7-claude", "h7-core", "h7-lua", "h7-server"],
+        )
+
+    def test_everything(self):
+        for path in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            "crates/h7-protocol/src/message.rs",
+            "tui/src/protocol.ts",
+            "crates/fake-claude/src/main.rs",
+            ".config/nextest.toml",
+            ".github/workflows/ci.yml",
+        ]:
+            self.assertEqual(self.check([path]), "all", path)
+
+    def test_plugins_are_tested_from_rust(self):
+        self.assertEqual(self.check(["plugin-registry/motion/init.luau"]), ["h7-lua", "h7-server"])
+        self.assertEqual(self.check(["tools/h7pkg/core.py"]), ["h7-server"])
+
+    def test_all_packages_is_all(self):
+        files = [f"crates/{p}/src/lib.rs" for p in ["h7-claude", "h7-history", "h7-discord", "fake-claude"]]
+        self.assertEqual(self.check(files), "all")
+
+    def test_main_prints_packages(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta = Path(d) / "meta.json"
+            meta.write_text(json.dumps(META), encoding="utf-8")
+            files = Path(d) / "files"
+            files.write_text("crates/h7-server/src/lib.rs\n", encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                affected.main(["--metadata", str(meta), "--files", str(files)])
+        self.assertEqual(out.getvalue().strip(), "h7-server")
+
+
+if __name__ == "__main__":
+    unittest.main()

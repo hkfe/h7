@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""The Rust packages a change affects, for `cargo nextest run -p ...`.
+Standard library only.
+
+    affected.py --metadata META_JSON --files FILE
+        Print `all`, or the affected workspace packages separated by
+        spaces (empty when no Rust package is affected). META_JSON is
+        `cargo metadata --no-deps --format-version 1`; FILE holds the
+        changed paths, one per line.
+
+A package is affected when a file under its folder changed, and so is
+every package that depends on it, directly or not, by any kind of
+dependency (normal, dev or build): its tests use it. Some changes affect
+everything (ALL): the workspace manifest and lock file, the toolchain and
+cargo settings, the protocol (every crate speaks it), fake-claude (the
+stand-in for `claude` that most tests start) and CI's own files.
+
+Plugins are tested from Rust: plugin-registry/ affects h7-lua and
+h7-server (it embeds the defaults); tools/h7pkg affects h7-server, which
+runs it (pkg.rs).
+"""
+
+import argparse
+import json
+import sys
+from fnmatch import fnmatchcase
+from pathlib import PurePath
+
+ALL = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "rust-toolchain",
+    ".cargo/*",
+    "clippy.toml",
+    "rustfmt.toml",
+    ".rustfmt.toml",
+    ".config/nextest.toml",
+    "crates/h7-protocol/*",
+    # Generated from h7-protocol, which checks it is current.
+    "tui/src/protocol.ts",
+    "crates/fake-claude/*",
+    ".github/workflows/ci.yml",
+    ".github/scripts/changes.py",
+    ".github/scripts/affected.py",
+]
+
+# Paths outside the crates that packages' tests or builds read.
+EXTRA = {
+    "plugin-registry/*": ["h7-lua", "h7-server"],
+    "tools/h7pkg/*": ["h7-server"],
+}
+
+
+def members(metadata):
+    """{name: folder relative to the workspace root, with `/`}, and
+    {name: set of workspace packages it depends on}."""
+    root = PurePath(metadata["workspace_root"])
+    folders = {}
+    for package in metadata["packages"]:
+        folder = PurePath(package["manifest_path"]).parent
+        try:
+            rel = folder.relative_to(root)
+        except ValueError:
+            continue
+        folders[package["name"]] = rel.as_posix()
+    deps = {}
+    for package in metadata["packages"]:
+        if package["name"] not in folders:
+            continue
+        # `name` is the package's (`rename` is only the alias in code).
+        deps[package["name"]] = {
+            d["name"] for d in package.get("dependencies", []) if d.get("path") and d["name"] in folders
+        }
+    return folders, deps
+
+
+def owner(path, folders):
+    """The package whose folder holds `path` (the deepest one), or None."""
+    best = None
+    for name, folder in folders.items():
+        if folder in ("", "."):
+            continue
+        if path == folder or path.startswith(folder + "/"):
+            if best is None or len(folder) > len(folders[best]):
+                best = name
+    return best
+
+
+def affected(metadata, files):
+    """`all`, or the sorted list of affected packages."""
+    folders, deps = members(metadata)
+    if any(fnmatchcase(f, p) for f in files for p in ALL):
+        return "all"
+    changed = set()
+    for f in files:
+        name = owner(f, folders)
+        if name:
+            changed.add(name)
+        for pattern, names in EXTRA.items():
+            if fnmatchcase(f, pattern):
+                changed.update(n for n in names if n in folders)
+    dependents = {name: set() for name in folders}
+    for name, uses in deps.items():
+        for used in uses:
+            dependents[used].add(name)
+    result = set()
+    todo = list(changed)
+    while todo:
+        name = todo.pop()
+        if name in result:
+            continue
+        result.add(name)
+        todo.extend(dependents.get(name, ()))
+    if result and result == set(folders):
+        return "all"
+    return sorted(result)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--metadata", required=True)
+    parser.add_argument("--files", required=True)
+    args = parser.parse_args(argv)
+    with open(args.metadata, encoding="utf-8") as f:
+        metadata = json.load(f)
+    with open(args.files, encoding="utf-8") as f:
+        files = [line.strip() for line in f if line.strip()]
+    result = affected(metadata, files)
+    print(result if result == "all" else " ".join(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

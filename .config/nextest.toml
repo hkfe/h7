@@ -1,0 +1,47 @@
+# cargo-nextest (https://nexte.st): how the Rust tests run, locally and in
+# CI. The tiers (CONTRIBUTING.md, "Test tiers"):
+#
+#   unit         tests inside the crates (src/, #[cfg(test)]): kind(lib), kind(bin)
+#   integration  each crate's tests/ folder: kind(test)
+#
+#   cargo nextest run -P unit
+#   cargo nextest run -P integration
+#   cargo nextest run              (both)
+#
+# The CI profiles retry a failing test once and write JUnit
+# (target/nextest/<profile>/junit.xml). A test that passes only on its retry
+# is flaky: CI reports it on the pull request and in the `flaky` issue
+# (.github/scripts/junit_report.py).
+
+[profile.default]
+
+[profile.unit]
+default-filter = "kind(lib) | kind(bin) | kind(proc-macro)"
+
+[profile.integration]
+default-filter = "kind(test)"
+
+[profile.ci-unit]
+default-filter = "kind(lib) | kind(bin) | kind(proc-macro)"
+retries = 1
+fail-fast = false
+failure-output = "immediate-final"
+slow-timeout = { period = "60s" }
+
+[profile.ci-unit.junit]
+path = "junit.xml"
+store-success-output = false
+store-failure-output = true
+
+[profile.ci-integration]
+default-filter = "kind(test)"
+retries = 1
+fail-fast = false
+failure-output = "immediate-final"
+slow-timeout = { period = "60s" }
+
+[profile.ci-integration.junit]
+path = "junit.xml"
+store-success-output = false
+store-failure-output = true
+

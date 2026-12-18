@@ -116,7 +116,26 @@ node_modules\.bin\bun test
 ```
 
 CI runs what a change needs (see [CI](#ci) below); run the rest
-yourself before you open a pull request. The installer's tests
+yourself before you open a pull request.
+
+### Test tiers
+
+| Tier | What | Run it |
+| --- | --- | --- |
+| unit | Rust tests inside the crates (`src/`, `#[cfg(test)]`); every TUI test except `*.e2e.test.ts` | `cargo nextest run -P unit`; `cd tui`, `node_modules\.bin\bun test` |
+| integration | each crate's `tests/` folder: a real `h7-server`, Luau runtime or `claude` process (fake-claude), the registry plugins | `cargo build -p fake-claude`, then `cargo nextest run -P integration` |
+| e2e | the TUI against the real server (`tui/test/*.e2e.test.ts`) | as above, with `H7_SERVER` set: `node_modules\.bin\bun test e2e.test` |
+
+The profiles are in `.config/nextest.toml`
+([cargo-nextest](https://nexte.st): `cargo install cargo-nextest`).
+`cargo test --workspace` still runs both Rust tiers. To test one crate and
+what depends on it, as CI does: `cargo nextest run -p h7-core -p h7-lua
+-p h7-server` (`python .github/scripts/affected.py --help`).
+
+CI retries a failing test once. A test that passes only on the retry is
+**flaky**: CI says so in a `Flaky: ...` comment on the pull request and
+adds it to the open issue labelled `flaky`. Fix it rather than living
+with it. The installer's tests
 (`tools/h7up/tests`) use local git repos, a stub `scripts/build` and
 stand-ins for `h7` and `h7-server`; they never build, touch your `PATH`
 or use `~/.h7`.
@@ -153,6 +172,11 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
 | `.github/workflows/` | actionlint |
 | `ci.yml` or CI's own scripts | every test job |
+
+Rust tests run only for the crates a change touches and the crates that
+depend on them (`.github/scripts/affected.py`); a change to
+`h7-protocol`, `fake-claude`, the workspace `Cargo.toml` or `Cargo.lock`
+tests them all. The TUI always runs all its tests: they are fast.
 | docs, `*.md`, `site/` | none (`changes` and `ci` only) |
 
 Pushes to `staging` and `master`, the merge queue, a manual run
