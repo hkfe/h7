@@ -17,10 +17,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
 use h7_discord::Presence;
 use h7_lua::{
@@ -78,6 +79,66 @@ impl Wanted {
             true => named(),
             false => self.star.load(Ordering::Relaxed) || named(),
         }
+    }
+}
+
+/// What the plugin thread last saw of the approvals hooks, published at
+/// once: an approval skips the plugin thread only when no runtime has a
+/// hook or lost one, and its folder's own plugins are known.
+#[derive(Default)]
+struct Guards(Mutex<GuardView>);
+
+#[derive(Default)]
+struct GuardView {
+    /// The plugins have loaded once: until then approvals wait for them.
+    known: bool,
+    /// Hooks registered plus hooks lost, in every runtime.
+    armed: usize,
+    /// Folders (by `folder_key`) whose own plugins are loaded, or were
+    /// looked for lately and there were none to run.
+    ready: HashSet<PathBuf>,
+}
+
+impl Guards {
+    fn active(&self, cwd: &Path) -> bool {
+        let view = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        !view.known || view.armed > 0 || !view.ready.contains(&folder_of(cwd))
+    }
+
+    fn publish(&self, view: GuardView) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = view;
+    }
+}
+
+/// The approvals gate of one thread (see [`h7_core::gate`]): its requests
+/// go to every approvals hook of the global runtime and of its folder's.
+struct LuaPolicy {
+    /// The thread's id, known once the hub took it in.
+    thread: Arc<OnceLock<String>>,
+    jobs: Sender<Job>,
+    guards: Arc<Guards>,
+}
+
+impl Policy for LuaPolicy {
+    fn active(&self, cwd: &Path) -> bool {
+        self.guards.active(cwd)
+    }
+
+    fn decide(
+        &self,
+        mut req: GateRequest,
+        deadline: Duration,
+        done: Box<dyn FnOnce(Verdicts) + Send>,
+    ) {
+        req.session_id = self.thread.get().cloned().unwrap_or_default();
+        let until = Instant::now() + deadline;
+        // A plugin thread that is gone never answers: the gate's own
+        // deadline asks the user.
+        let _ = self.jobs.send(Job::Gate {
+            request: Box::new(req),
+            until,
+            done,
+        });
     }
 }
 
@@ -479,6 +540,12 @@ pub struct Shown {
 }
 
 enum Job {
+    /// An approval for the approvals hooks: `done` gets their answers.
+    Gate {
+        request: Box<GateRequest>,
+        until: Instant,
+        done: Box<dyn FnOnce(Verdicts) + Send>,
+    },
     Commands {
         cwd: PathBuf,
         reply: Sender<Vec<ScriptCommand>>,
@@ -561,6 +628,7 @@ pub struct Key {
 
 pub struct Plugins {
     jobs: Sender<Job>,
+    guards: Arc<Guards>,
     /// Each folder's last theme and keys, for a `load` that gets no answer.
     loaded: Mutex<HashMap<PathBuf, Vec<Ui>>>,
     wanted: Arc<Wanted>,
@@ -572,8 +640,11 @@ impl Plugins {
         let later = jobs.clone();
         let wanted = Arc::new(Wanted::default());
         let heard = Arc::clone(&wanted);
+        let guards = Arc::new(Guards::default());
+        let guarded = Arc::clone(&guards);
         thread::spawn(move || {
             let mut host = Host::new(hub, core, presence, later, heard);
+            host.note_guards(&guarded);
             let mut checked = Instant::now();
             loop {
                 // Wake for the next timer, if it is due before the check.
@@ -593,14 +664,28 @@ impl Plugins {
                     checked = Instant::now();
                     host.reload_changed();
                     host.drop_idle();
+                    // A folder may have been trusted or got scripts since:
+                    // its next approval looks again.
+                    host.bare.clear();
                 }
+                host.note_guards(&guarded);
             }
         });
         Plugins {
             jobs,
+            guards,
             loaded: Mutex::default(),
             wanted,
         }
+    }
+
+    /// The approvals gate of a thread: `thread` is its id, set once known.
+    pub fn policy(&self, thread: Arc<OnceLock<String>>) -> Arc<dyn Policy> {
+        Arc::new(LuaPolicy {
+            thread,
+            jobs: self.jobs.clone(),
+            guards: Arc::clone(&self.guards),
+        })
     }
 
     /// The built-ins and script commands for a folder.
@@ -760,6 +845,9 @@ struct Host {
     global: Scripts,
     /// Trusted folders' own `.h7/scripts`, by `folder_key`.
     folders: HashMap<PathBuf, FolderRuntime>,
+    /// Folders looked at since the last reload check that have no
+    /// runtime: not trusted, or no scripts.
+    bare: HashSet<PathBuf>,
     /// Open pick-lists: the runtime that has it, its session, and the
     /// folder of the job that showed it.
     picks: HashMap<String, (RuntimeKey, Option<String>, Option<PathBuf>)>,
@@ -802,6 +890,7 @@ impl Host {
             jobs,
             global: Scripts::load(Vec::new()),
             folders: HashMap::new(),
+            bare: HashSet::new(),
             picks: HashMap::new(),
             trust_picks: HashMap::new(),
             trust_asked: HashSet::new(),
@@ -820,6 +909,37 @@ impl Host {
 
     fn run(&mut self, job: Job) {
         match job {
+            Job::Gate {
+                request,
+                until,
+                done,
+            } => {
+                self.at(Some(&request.cwd));
+                let hub = self.hub.upgrade();
+                let session = (hub.as_ref()).and_then(|hub| hub.session(&request.session_id));
+                let mut verdicts = Verdicts::default();
+                let mut runtimes = vec![RuntimeKey::Global];
+                runtimes.extend(self.folder_runtime(&request.cwd, true));
+                let mut shown = Vec::new();
+                for runtime in runtimes {
+                    let Some(scripts) = self.runtime(&runtime) else {
+                        continue;
+                    };
+                    // A deny is final: the folder's hooks are not asked.
+                    let denied = (verdicts.answers.iter())
+                        .any(|(_, narrow, _)| matches!(narrow, Narrow::Deny { .. }));
+                    if !denied {
+                        scripts.approvals(&request, session.as_ref(), until, &mut verdicts);
+                    }
+                    verdicts.lost.extend(scripts.guards().1);
+                    shown.push((runtime, scripts.take_output()));
+                }
+                // The answer first: the thread waits for it.
+                done(verdicts);
+                for (runtime, ui) in shown {
+                    self.deliver(&runtime, Some(request.session_id.clone()), ui);
+                }
+            }
             Job::Commands { cwd, reply } => {
                 self.at(Some(&cwd));
                 let _ = reply.send(self.commands(&cwd));
@@ -1023,9 +1143,14 @@ impl Host {
             runtime.used = Instant::now();
             return Some(RuntimeKey::Folder(folder));
         }
-        if !make || folder_scripts(&self.core, cwd).is_none() || !self.core.folder_trusted(cwd) {
+        if !make {
             return None;
         }
+        if folder_scripts(&self.core, cwd).is_none() || !self.core.folder_trusted(cwd) {
+            self.bare.insert(folder);
+            return None;
+        }
+        self.bare.remove(&folder);
         let key = RuntimeKey::Folder(folder.clone());
         let scripts = Scripts::load_with(self.setup(&key));
         self.folders.insert(
@@ -1147,6 +1272,23 @@ impl Host {
         self.wanted.star.store(star, Ordering::Relaxed);
         *self.wanted.kinds.write().unwrap_or_else(|e| e.into_inner()) = kinds;
         self.wanted.known.store(true, Ordering::Relaxed);
+    }
+
+    /// Tells the threads' gates whether any approvals hook exists, or was
+    /// lost.
+    fn note_guards(&self, guards: &Guards) {
+        let all = std::iter::once(&self.global).chain(self.folders.values().map(|r| &r.scripts));
+        let mut armed = 0;
+        for scripts in all {
+            let (hooks, lost) = scripts.guards();
+            armed += hooks + lost.len();
+        }
+        let ready = (self.folders.keys()).chain(&self.bare).cloned().collect();
+        guards.publish(GuardView {
+            known: true,
+            armed,
+            ready,
+        });
     }
 
     /// A permission question answered after the scripts that asked it
@@ -1548,6 +1690,10 @@ impl Host {
                 // its plugin loads in the new one.
                 let owner = self.runtime(&key).and_then(|old| old.presence_owner());
                 scripts.adopt_presence(owner);
+                // So does an approvals hook, lost while its plugin is off
+                // or fails to load.
+                let lost = self.runtime(&key).map(|old| old.guard_owners());
+                scripts.adopt_lost(lost.unwrap_or_default());
                 match &key {
                     RuntimeKey::Global => self.global = scripts,
                     RuntimeKey::Folder(folder) => {
@@ -1617,9 +1763,12 @@ impl Host {
             return;
         };
         let idle = folder_idle();
+        // Never one with a lost approvals hook: it would be forgotten.
         let gone: Vec<PathBuf> = (self.folders.iter())
             .filter(|(folder, runtime)| {
-                runtime.used.elapsed() >= idle && hub.sessions_in_folder(folder).is_empty()
+                runtime.used.elapsed() >= idle
+                    && hub.sessions_in_folder(folder).is_empty()
+                    && runtime.scripts.guards().1.is_empty()
             })
             .map(|(folder, _)| folder.clone())
             .collect();
@@ -1737,6 +1886,27 @@ mod tests {
         }
         grants.allow(&folder, "model", "model");
         assert!(grants.allowed(&folder, "model"));
+    }
+
+    #[test]
+    fn approvals_skip_the_plugin_thread_only_when_no_hook_can_apply() {
+        let guards = Guards::default();
+        let here = Path::new("/work/repo");
+        // Before the plugins loaded: every approval waits for them.
+        assert!(guards.active(here));
+        let ready = |armed: usize, folders: &[&Path]| GuardView {
+            known: true,
+            armed,
+            ready: folders.iter().map(|f| folder_of(f)).collect(),
+        };
+        // Loaded, no hook anywhere, but this folder's plugins not looked at.
+        guards.publish(ready(0, &[]));
+        assert!(guards.active(here));
+        guards.publish(ready(0, &[here]));
+        assert!(!guards.active(here));
+        // A hook (or a lost one) anywhere: every approval asks it.
+        guards.publish(ready(1, &[here]));
+        assert!(guards.active(here));
     }
 
     #[test]
