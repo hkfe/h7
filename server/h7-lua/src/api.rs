@@ -186,6 +186,10 @@ pub fn plugin_h7(
         })?,
     )?;
     h7.set("fs", fs_table(lua)?)?;
+    // The scrubber (lua/scrub.luau): pure, so no permission.
+    let scrub = crate::scrub::load(lua)?;
+    h7.set("scrub", scrub.get::<Function>("scrub")?)?;
+    h7.set("scrub_names", scrub.get::<Function>("names")?)?;
     h7.set("null", crate::json::null(lua))?;
     h7.set(
         "array",
@@ -364,7 +368,7 @@ pub fn plugin_h7(
                 Ok(kept)
             })?,
         )?;
-        let c = Arc::clone(&core);
+        let (c, r, owner) = (Arc::clone(&core), Rc::clone(registry), Rc::clone(&id));
         h7.set(
             "chat",
             lua.create_function(move |lua, id: String| {
@@ -377,6 +381,7 @@ pub fn plugin_h7(
                 table.set("name", extras.name)?;
                 table.set("pinned", extras.pinned)?;
                 table.set("named_by", extras.named_by)?;
+                meta_methods(lua, &table, &c, &r, &owner, Some(id))?;
                 Ok(Value::Table(table))
             })?,
         )?;
@@ -494,6 +499,73 @@ fn callback_or_future(
         Ok(())
     })?;
     Ok((resolver, Some(future)))
+}
+
+/// `:meta()` and `:set_meta(key, value, {inherit = true}?)` on `table`,
+/// for chat `chat` (none: a thread with no chat yet): what the acting
+/// plugin keeps about the chat, its own only (see
+/// [`h7_core::Core::set_plugin_meta`]). Folder plugins keep none.
+fn meta_methods(
+    lua: &Lua,
+    table: &Table,
+    core: &Arc<h7_core::Core>,
+    registry: &Rc<RefCell<Registry>>,
+    owner: &Rc<PluginId>,
+    chat: Option<String>,
+) -> Result<()> {
+    let (c, r, o, id) = (
+        Arc::clone(core),
+        Rc::clone(registry),
+        Rc::clone(owner),
+        chat.clone(),
+    );
+    table.set(
+        "meta",
+        lua.create_function(move |lua, _this: Value| {
+            let plugin = meta_plugin(&r, &o, "meta")?;
+            match &id {
+                Some(id) => to_lua(lua, &c.plugin_meta(id, &plugin)),
+                None => Ok(Value::Table(lua.create_table()?)),
+            }
+        })?,
+    )?;
+    let (c, r, o) = (Arc::clone(core), Rc::clone(registry), Rc::clone(owner));
+    table.set(
+        "set_meta",
+        lua.create_function(
+            move |lua, (_this, key, value, options): (Value, String, Value, Option<Table>)| {
+                let plugin = meta_plugin(&r, &o, "set_meta")?;
+                let Some(id) = &chat else {
+                    return Err(mlua::Error::runtime(
+                        "set_meta: the thread has no chat yet (it gets one with its first message)",
+                    ));
+                };
+                let inherit = match &options {
+                    Some(options) => options.get::<Option<bool>>("inherit")?.unwrap_or(false),
+                    None => false,
+                };
+                let value: Option<serde_json::Value> = match value {
+                    Value::Nil => None,
+                    value => Some(lua.from_value(value)?),
+                };
+                (c.set_plugin_meta(id, &plugin, &key, value, inherit))
+                    .map_err(|e| mlua::Error::runtime(format!("set_meta: {e}")))
+            },
+        )?,
+    )?;
+    Ok(())
+}
+
+/// The plugin whose meta a `:meta` call reads: the one acting, which must
+/// be the handle's own, and never a folder's (`E_META_FOLDER`).
+fn meta_plugin(registry: &Rc<RefCell<Registry>>, owner: &PluginId, call: &str) -> Result<String> {
+    acting_owner(&registry.borrow(), owner, call)?;
+    if matches!(owner.origin, Origin::Folder(_)) {
+        return Err(mlua::Error::runtime(format!(
+            "{call}: folder plugins keep no chat meta (E_META_FOLDER)"
+        )));
+    }
+    Ok(owner.name.clone())
 }
 
 /// What `h7.on` returns: `:off()` stops that handler. Calling it again
@@ -981,6 +1053,7 @@ impl UserData for LuaSession {
             }
             drive(lua, this, Drive::Mode(mode))
         });
+        methods.add_method("fork", fork_thread);
         methods.add_method("set_effort", |lua, this, effort: String| {
             drive(lua, this, Drive::Effort(effort))
         });
@@ -1025,6 +1098,18 @@ impl UserData for LuaSession {
         methods.add_method("history", |lua, this, ()| {
             to_lua(lua, &this.session.history())
         });
+        methods.add_method("meta", |lua, this, ()| {
+            this.meta_table(lua)?
+                .get::<Function>("meta")?
+                .call::<Value>(Value::Nil)
+        });
+        methods.add_method(
+            "set_meta",
+            |lua, this, (key, value, options): (String, Value, Option<Table>)| {
+                let set = this.meta_table(lua)?.get::<Function>("set_meta")?;
+                set.call::<()>((Value::Nil, key, value, options))
+            },
+        );
         methods.add_method("key", |_, this, ()| Ok(this.session.key()));
         methods.add_method("agents", |lua, this, ()| {
             to_lua(lua, &this.session.agents())
@@ -1034,10 +1119,58 @@ impl UserData for LuaSession {
 }
 
 impl LuaSession {
+    /// `meta` and `set_meta` for the thread's chat, as `h7.chat` has them.
+    fn meta_table(&self, lua: &Lua) -> Result<Table> {
+        let core = self.registry.borrow().setup.core.clone();
+        let Some(core) = core else {
+            return Err(mlua::Error::runtime("meta: no chats here"));
+        };
+        let table = lua.create_table()?;
+        let chat = self.session.status().session_id;
+        meta_methods(lua, &table, &core, &self.registry, &self.owner, chat)?;
+        Ok(table)
+    }
+
     /// The thread the entry point that runs is about.
     fn own(&self) -> bool {
         (self.registry.borrow().own.as_ref()).is_some_and(|own| own.same(&self.session))
     }
+}
+
+/// `session:fork({at_entry, name})`: a new thread from this thread's chat
+/// (see the hub's `fork`), as `{session_id}` or `{error}`. Another
+/// plugin's thread only with what driving it needs.
+fn fork_thread(lua: &Lua, this: &LuaSession, opts: Option<Table>) -> Result<Table> {
+    let (at_entry, name) = match &opts {
+        Some(opts) => (
+            opts.get::<Option<String>>("at_entry")?,
+            opts.get::<Option<String>>("name")?,
+        ),
+        None => (None, None),
+    };
+    let access = {
+        let r = this.registry.borrow();
+        acting_owner(&r, &this.owner, "session:fork")?;
+        let declares = (r.declared.get(&this.owner.name)).is_some_and(|d| d.contains("sessions"));
+        if !this.own() && !(declares && sessions_allowed(&r, &this.owner)) {
+            return Err(mlua::Error::runtime(format!(
+                "session:fork: the {} plugin may fork only the thread its event or command is about, until you let it drive other threads",
+                this.owner.label()
+            )));
+        }
+        r.setup.fork.clone()
+    };
+    let Some(access) = access else {
+        return Err(mlua::Error::runtime(
+            "session:fork: threads cannot be forked here",
+        ));
+    };
+    let answer = lua.create_table()?;
+    match access(&this.session, at_entry, name) {
+        Ok(id) => answer.set("session_id", id)?,
+        Err(why) => answer.set("error", why)?,
+    }
+    Ok(answer)
 }
 
 /// What a plugin does to a thread: drives it.
