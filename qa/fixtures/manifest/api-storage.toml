@@ -1,0 +1,13 @@
+schema = 2
+name = "storage"
+version = "0.1.0"
+description = "Contract fixture"
+authors = ["h7"]
+
+[h7]
+api = "^1.0"
+
+[storage]
+quota = "16MB"
+files = true
+log_quota = "32MB"
