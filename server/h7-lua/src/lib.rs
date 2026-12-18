@@ -906,6 +906,12 @@ impl Scripts {
     }
 
     /// Reloads all scripts when a file was added, changed or removed.
+    /// Whether a script file changed since the scripts loaded (what
+    /// [`Scripts::reload_if_changed`] would reload for).
+    pub fn changed(&self) -> bool {
+        stamps(&scan(&self.dirs())) != self.stamps
+    }
+
     pub fn reload_if_changed(&mut self) -> bool {
         if stamps(&scan(&self.dirs())) == self.stamps {
             return false;
