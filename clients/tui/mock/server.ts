@@ -355,6 +355,8 @@ export class MockServer {
         }
         return this.ok(c, m.id, { handled: shown !== undefined })
       }
+      case "backends.list":
+        return this.ok(c, m.id, { backends: [{ id: "claude", name: "Claude Code", enabled: true, experimental: false }] })
       case "server.stop":
         // As the server does: every window hears it stops on purpose.
         for (const x of this.connections) this.write(x, { type: "server_stopping" })

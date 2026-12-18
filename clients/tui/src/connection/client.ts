@@ -6,6 +6,7 @@ import { connect, type Socket } from "node:net"
 
 import {
   type AgentResult,
+  type BackendsListResult,
   type ChatsListResult,
   type ClientMessage,
   type CommandRunResult,
@@ -59,6 +60,7 @@ export interface Results {
   "ui.load": UiLoadResult
   "ui.key": UiKeyResult
   "server.stop": Record<string, never>
+  "backends.list": BackendsListResult
 }
 
 /** An `error` reply. */

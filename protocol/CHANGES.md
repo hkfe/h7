@@ -26,6 +26,10 @@ client declares (`protocol/rust/src/caps.rs`).
 - `protocol_mismatch` says "speaks protocol 6 to 7": a client of any
   version that only wants to stop the server says hello again with the
   first number.
+- `backends.list` lists the agent CLIs a thread can run on (`id`,
+  `name`, `enabled`, `experimental`, `why`), from `config.toml`'s
+  `[backends.<id>]` tables; Claude Code is always first and on. Nothing
+  starts a thread on another one yet.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 

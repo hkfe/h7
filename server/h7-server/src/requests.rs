@@ -9,9 +9,10 @@ use std::time::UNIX_EPOCH;
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
 use h7_lua::{Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
-    ApproveScope, Attachment, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
-    CommandsListResult, Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope,
-    SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
+    ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
+    ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
+    MAX_IMAGE_BYTES, MAX_IMAGES, Scope, SessionsListResult, Source, UiItem, UiKeyResult,
+    UiLoadResult,
 };
 use serde_json::json;
 
@@ -221,6 +222,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             };
             ui_key(hub, conn, session_id, key)
         }
+        ClientMessage::BackendsList { .. } => Ok(json!(backends(hub))),
         ClientMessage::ServerStop { .. } => {
             // Every window hears it is on purpose: none starts a new server.
             hub.stopping();
@@ -237,6 +239,27 @@ fn reply(conn: &Conn, id: u64, result: Result<serde_json::Value, Failure>) -> Fl
         Err((code, message)) => conn.error(Some(id), code, message),
     }
     Flow::Continue
+}
+
+/// The backends `config.toml` names, read each time: a change needs no
+/// restart. A broken table lists Claude Code alone.
+fn backends(hub: &Hub) -> BackendsListResult {
+    let table = h7_core::config::get(hub.core.h7_home(), &["backends"]).unwrap_or_default();
+    let (backends, warnings) =
+        h7_core::backends::Backends::from_table(&hub.core.claude_program(), table.as_ref());
+    for warning in warnings {
+        log::write(format!("config.toml [backends]: {warning}"));
+    }
+    let backends = (backends.list().into_iter())
+        .map(|b| BackendEntry {
+            id: b.id,
+            name: b.name,
+            enabled: b.enabled,
+            experimental: b.experimental,
+            why: b.why,
+        })
+        .collect();
+    BackendsListResult { backends }
 }
 
 fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
