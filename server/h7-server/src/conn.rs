@@ -24,6 +24,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc, oneshot};
 
+use crate::crash;
 use crate::hub::Hub;
 use crate::log;
 use crate::requests::{self, Flow};
@@ -377,27 +378,31 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
             // Listing chats reads Claude's files and can take long; the
             // window's sends, approvals and interrupts are not held behind
             // it. Replies carry their request's id, so order does not matter.
-            tokio::task::spawn_blocking(move || requests::handle(&hub, &request_conn, message));
+            let request_id = message.id();
+            tokio::task::spawn_blocking(move || {
+                let handled = crash::guarded(|| requests::handle(&hub, &request_conn, message));
+                if handled.is_err() {
+                    failed(&request_conn, request_id, "it panicked");
+                }
+            });
             continue;
         }
         let request_id = message.id();
-        let handled =
-            tokio::task::spawn_blocking(move || requests::handle(&hub, &request_conn, message))
-                .await;
-        let flow = handled.unwrap_or_else(|e| {
-            // A handler that panicked still answers, so the client does not
-            // wait for ever.
-            log::write(format!(
-                "client {}: request {request_id} failed: {e}",
-                conn.id
-            ));
-            conn.error(
-                Some(request_id),
-                ErrorCode::Internal,
-                "the server failed on this request",
-            );
-            Flow::Continue
-        });
+        let handled = tokio::task::spawn_blocking(move || {
+            crash::guarded(|| requests::handle(&hub, &request_conn, message))
+        })
+        .await;
+        let flow = match handled {
+            Ok(Ok(flow)) => flow,
+            Ok(Err(_)) => {
+                failed(conn, request_id, "it panicked");
+                Flow::Continue
+            }
+            Err(e) => {
+                failed(conn, request_id, &e.to_string());
+                Flow::Continue
+            }
+        };
         if flow == Flow::Stop {
             return true;
         }
@@ -556,6 +561,20 @@ async fn write_all(
         }
     }
     let _ = write.flush().await;
+}
+
+/// A handler that panicked still answers, so the client does not wait for
+/// ever (its record is in `<home>/crashes`).
+fn failed(conn: &Conn, request_id: u64, why: &str) {
+    log::write(format!(
+        "client {}: request {request_id} failed: {why}",
+        conn.id
+    ));
+    conn.error(
+        Some(request_id),
+        ErrorCode::Internal,
+        "the server failed on this request",
+    );
 }
 
 /// [`STALL`], or the test override.
