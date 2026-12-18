@@ -1,0 +1,18 @@
+h7-snap 1
+scene basic
+size 12x3
+cursor 1 8
+palette
+  0 fg=#ff8f40 bg=- a=b
+  1 fg=#cccccc bg=- a=b
+  2 fg=#cccccc bg=- a=
+  3 fg=#e6e1cf bg=- a=
+text
+|h7 ready    |
+|  > type    |
+|            |
+wide
+style
+  0: 0*2 1*1 0*5 2*4
+  1: 2*2 3*1 2*1 3*4 2*4
+  2: 2*12

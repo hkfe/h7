@@ -34,6 +34,7 @@ RUST_INPUTS = [
     "protocol/*",
     "server/*",
     "devtools/fake-claude/*",
+    "devtools/h7-snap/*",
     "devtools/h7-qa/*",
     # h7-qa's scenarios and stored chats: its tests parse every one.
     "qa/scenarios/*",

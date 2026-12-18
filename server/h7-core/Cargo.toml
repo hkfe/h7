@@ -18,6 +18,10 @@ sha2 = "0.10"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects"] }
 
+[features]
+# Chaos test hooks (src/testkit.rs). Never in a release build.
+testkit = []
+
 [dev-dependencies]
 tempfile.workspace = true
 
