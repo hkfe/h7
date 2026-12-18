@@ -280,6 +280,7 @@ end)
   (an option is a string or `{label, description, current}`);
   `ctx.action(name, arg?, {session_id?, back?}?)` runs `resume`, `help`,
   `quit`, `clear_screen`, `open_agent`, `open_session` (a session id),
+  `open_chat` (a stored chat id, opened in the window's folder),
   `compose` (puts `arg` in the input for the user to edit and send) or
   `toast` (shows `arg` for a moment, outside the transcript). For
   `open_agent`, `session_id` names the agent's thread when it is not the
