@@ -12,9 +12,9 @@ h7-discord = { path = "../h7-discord" }
 h7-protocol = { path = "../../protocol/rust" }
 mlua.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

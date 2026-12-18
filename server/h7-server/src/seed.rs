@@ -413,11 +413,15 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// Whether `<home>/scripts/<name>` is H7's default plugin `name` as this
 /// H7 ships it: `lock.json` says it came from the defaults, and its files
 /// hash as shipped. An edited one, or one of that name from a registry,
-/// is not.
+/// is not; nor is one a loose `<name>.luau` beside it shadows (that file is
+/// what loads under the name).
 pub fn default_intact(home: &Path, name: &str) -> bool {
     let Some(shipped) = DEFAULTS.iter().find(|d| d.name == name) else {
         return false;
     };
+    if plugins_dir(home).join(format!("{name}.luau")).exists() {
+        return false;
+    }
     let Ok(lock) = read_lock(home) else {
         return false;
     };
@@ -1194,5 +1198,23 @@ mod tests {
                 .any(|l| l.contains("pinned but has no init.luau")),
             "{report:?}"
         );
+    }
+
+    #[test]
+    fn a_default_is_intact_only_as_shipped_and_unshadowed() {
+        let home = home();
+        seed(home.path()).unwrap();
+        assert!(default_intact(home.path(), "motion"));
+        assert!(!default_intact(home.path(), "not-a-default"));
+        // A loose script of the name loads instead of the folder.
+        let loose = plugins_dir(home.path()).join("motion.luau");
+        fs::write(&loose, code("motion")).unwrap();
+        assert!(!default_intact(home.path(), "motion"));
+        fs::remove_file(&loose).unwrap();
+        assert!(default_intact(home.path(), "motion"));
+        // An edit.
+        let init = plugins_dir(home.path()).join("motion").join("init.luau");
+        fs::write(&init, format!("{}\n-- mine\n", code("motion"))).unwrap();
+        assert!(!default_intact(home.path(), "motion"));
     }
 }
