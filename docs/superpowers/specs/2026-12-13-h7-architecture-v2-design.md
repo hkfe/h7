@@ -93,8 +93,8 @@ client-chosen integer); the reply has the same `id`.
 ### Handshake
 
 ```json
-{"type":"hello","id":1,"protocol":5,"client":"h7-tui","version":"0.1.0"}
-{"type":"hello_ok","id":1,"protocol":5,"server_version":"0.1.0","epoch":3}
+{"type":"hello","id":1,"protocol":6,"client":"h7-tui","version":"0.1.0"}
+{"type":"hello_ok","id":1,"protocol":6,"server_version":"0.1.0","epoch":3}
 {"type":"error","id":1,"code":"protocol_mismatch","message":"..."}
 ```
 

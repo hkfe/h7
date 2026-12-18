@@ -455,6 +455,7 @@ fn events() {
             active_form: None,
         }],
         result: None,
+        todo: None,
     };
     check(
         Event::Agent {

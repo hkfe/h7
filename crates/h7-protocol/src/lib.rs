@@ -31,4 +31,6 @@ pub use ui::{
 /// `session.close` with `if_unused`. 5: one `session.open` (by thread,
 /// chat or folder) moves the window; `session.attach` and `if_unused`
 /// gone; `epoch` in `hello_ok`; threads keep their id across restarts.
-pub const PROTOCOL: u32 = 5;
+/// 6: `SessionInfo.asks`, `Agent.todo`, the `list` UI piece, `ui.key`
+/// with `row`, and `open_agent` with `session_id` and `back`.
+pub const PROTOCOL: u32 = 6;

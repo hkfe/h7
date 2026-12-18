@@ -151,6 +151,9 @@ struct Live {
     action: Option<String>,
     /// The id of the tool call `action` is from.
     action_id: Option<String>,
+    /// The approvals and questions open, oldest first: their request id,
+    /// and what each asks, one line.
+    asks: Vec<(String, String)>,
     /// Open approvals whose input was cut to send: they cannot be edited.
     cut: BTreeSet<String>,
     /// Its record changed since every client last heard.
@@ -387,6 +390,7 @@ impl Hub {
             plugin_bypass: false,
             action: None,
             action_id: None,
+            asks: Vec::new(),
             cut: BTreeSet::new(),
             announce: false,
             news: self.news.clone(),
@@ -1150,6 +1154,33 @@ impl Hub {
                 }
                 _ => {}
             }
+            match event {
+                Event::ApprovalNeeded {
+                    request_id,
+                    tool,
+                    input,
+                    ..
+                } => {
+                    let cwd = &live.snapshot.status.cwd;
+                    let what = h7_core::one_line(&h7_core::agents::action(tool, input, cwd));
+                    live.asks.push((request_id.clone(), what));
+                }
+                Event::Question {
+                    request_id,
+                    questions,
+                    ..
+                } => {
+                    let first = questions.first().map(|q| q.question.as_str());
+                    let what = h7_core::one_line(first.unwrap_or("a question"));
+                    live.asks.push((request_id.clone(), what));
+                }
+                Event::ApprovalResolved { request_id }
+                | Event::ApprovalCancelled { request_id } => {
+                    live.asks.retain(|(id, _)| id != request_id);
+                }
+                Event::Ended { .. } => live.asks.clear(),
+                _ => {}
+            }
         }
         if let Some(background) = &mut live.background {
             let cwd = live.snapshot.status.cwd.clone();
@@ -1798,6 +1829,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         waiting,
         since_ms,
         action: live.action.clone(),
+        asks: (live.asks.first()).map(|(_, what)| what.clone()),
         attached_clients: live.clients.len() as u32,
         background: live.background.clone(),
         dormant: live.snapshot.asleep(),

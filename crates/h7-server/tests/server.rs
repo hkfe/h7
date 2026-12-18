@@ -23,7 +23,7 @@ async fn the_handshake_checks_the_protocol_and_bad_lines_get_errors() {
     let early = client.request(json!({"type":"sessions.list"})).await;
     assert_eq!(early.unwrap_err()["code"], "bad_request");
     let hello = client.hello().await;
-    assert_eq!(hello["protocol"], 5);
+    assert_eq!(hello["protocol"], 6);
     assert!(hello["server_version"].is_string());
     // The home's first server.
     assert_eq!(hello["epoch"], 1);

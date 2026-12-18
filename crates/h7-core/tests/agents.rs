@@ -193,3 +193,70 @@ fn an_action_outside_the_folder_shows_its_whole_path() {
         "Read etc/hosts"
     );
 }
+
+fn call(id: &str, name: &str, input: serde_json::Value) -> Event {
+    Event::ToolCall {
+        id: id.into(),
+        name: name.into(),
+        input,
+    }
+}
+
+fn plan(statuses: &[(&str, &str)]) -> Event {
+    let todos: Vec<serde_json::Value> = (statuses.iter())
+        .map(|(content, status)| serde_json::json!({"content": content, "status": status}))
+        .collect();
+    call("todo", "TodoWrite", serde_json::json!({ "todos": todos }))
+}
+
+#[test]
+fn an_agent_records_the_todo_in_progress_when_it_starts() {
+    let mut agents = Agents::new(std::path::Path::new("."));
+    agents.fold(
+        &plan(&[
+            ("read the code", "completed"),
+            ("fix the layout math", "in_progress"),
+            ("add a test", "in_progress"),
+        ]),
+        1,
+    );
+    agents.fold(
+        &call("t1", "Task", serde_json::json!({"description": "trace it"})),
+        2,
+    );
+    // The todo moved on: the agent keeps the one it took.
+    agents.fold(
+        &plan(&[
+            ("fix the layout math", "completed"),
+            ("add a test", "in_progress"),
+        ]),
+        3,
+    );
+    agents.fold(
+        &call("t2", "Task", serde_json::json!({"description": "test it"})),
+        4,
+    );
+    let took: Vec<Option<String>> = agents.list().into_iter().map(|a| a.todo).collect();
+    assert_eq!(
+        took,
+        [
+            Some("fix the layout math".into()),
+            Some("add a test".into())
+        ]
+    );
+}
+
+#[test]
+fn an_agent_started_with_no_todo_in_progress_has_none() {
+    let mut agents = Agents::new(std::path::Path::new("."));
+    agents.fold(
+        &call("t1", "Task", serde_json::json!({"description": "survey"})),
+        1,
+    );
+    agents.fold(&plan(&[("read the code", "pending")]), 2);
+    agents.fold(
+        &call("t2", "Task", serde_json::json!({"description": "again"})),
+        3,
+    );
+    assert!(agents.list().iter().all(|a| a.todo.is_none()));
+}
