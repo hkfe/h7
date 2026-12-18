@@ -1,7 +1,7 @@
 """Tests of publish.py: it runs with write access on files a pull request
 made, so the refusals matter most. Standard library only.
 
-    python -m unittest discover -s devtools -p "test_*.py" -v
+    python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ def chunk(kind: bytes, body: bytes, crc: int | None = None) -> bytes:
     return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", c)
 
 
-def png(w=4, h=3, colour=2, depth=8, extra=b"", raw=None, ihdr_w=None, ihdr_h=None, tail=b"") -> bytes:
+def png(w=4, h=3, colour=2, depth=8, extra=b"", raw=None, ihdr_w=None, ihdr_h=None, tail=b"", split=False) -> bytes:
     channels = {0: 1, 2: 3, 3: 1, 6: 4}[colour]
     if raw is None:
         raw = b"".join(b"\x00" + b"\x10" * (w * channels) for _ in range(h))
@@ -38,10 +38,19 @@ def png(w=4, h=3, colour=2, depth=8, extra=b"", raw=None, ihdr_w=None, ihdr_h=No
         publish.PNG_SIGNATURE
         + chunk(b"IHDR", ihdr)
         + extra
-        + chunk(b"IDAT", zlib.compress(raw))
+        + idats(zlib.compress(raw), split)
         + chunk(b"IEND", b"")
         + tail
     )
+
+
+def idats(data: bytes, split) -> bytes:
+    """One IDAT, or two with `split` (and `split` between them if bytes)."""
+    if not split:
+        return chunk(b"IDAT", data)
+    half = len(data) // 2
+    between = split if isinstance(split, bytes) else b""
+    return chunk(b"IDAT", data[:half]) + between + chunk(b"IDAT", data[half:])
 
 
 def region(n=1, before=("ctx 12%",), after=("ctx 14%",), kind="text"):
@@ -93,7 +102,26 @@ class PngTest(unittest.TestCase):
 
     def test_a_plain_png_passes(self):
         self.assertEqual(self.check(png(4, 3)), (4, 3))
-        self.assertEqual(self.check(png(2, 2, colour=6)), (2, 2))
+        self.assertEqual(self.check(png(4, 3, split=True)), (4, 3))
+        side = publish.MAX_SIDE
+        self.assertEqual(self.check(png(side, 1)), (side, 1))
+
+    def test_only_what_h7_snap_draws(self):
+        # 8-bit RGB: no palette, grey or alpha pictures.
+        self.refused(png(2, 2, colour=6))
+        self.refused(png(2, 2, colour=0))
+        self.refused(png(2, 2, colour=3, extra=chunk(b"PLTE", b"\x00" * 3)))
+        self.refused(png(publish.MAX_SIDE + 1, 1))
+
+    def test_rows_with_unknown_filters(self):
+        raw = b"".join(bytes([f]) + b"\x10" * 12 for f in (0, 4, 5))
+        self.refused(png(4, 3, raw=raw))
+        raw = b"".join(bytes([f]) + b"\x10" * 12 for f in (0, 1, 4))
+        self.check(png(4, 3, raw=raw))
+
+    def test_image_data_in_one_run(self):
+        self.refused(png(4, 3, split=chunk(b"IEND", b"")))
+        self.refused(png(4, 3, split=chunk(b"IHDR", b"\x00" * 13)))
 
     def test_a_bad_crc(self):
         good = png()
@@ -196,6 +224,12 @@ class ValidateTest(unittest.TestCase):
                 with self.assertRaises(publish.Invalid):
                     publish.check_summary(summary)
 
+    def test_meta_must_name_its_pull_request(self):
+        for pr in [None, "7", -1, True, 10**9]:
+            with self.subTest(pr=pr):
+                (self.report.root / "meta.json").write_text(json.dumps({"head_sha": SHA, "pr": pr}))
+                self.refused()
+
     def test_bad_json(self):
         (self.report.root / "summary.json").write_text("{not json")
         self.refused()
@@ -230,6 +264,31 @@ class CommentTest(unittest.TestCase):
         for bad in ["<img src=x", "@hkfe", "[link]", "| a |", "```", "</pre><"]:
             self.assertNotIn(bad, body.split("<pre>")[1].split("</pre>")[0], bad)
         self.assertEqual(body.count("</pre>"), 1)
+
+    def test_escaped_text_reads_as_it_was(self):
+        import html
+
+        text = "some_var (left) & <b> #1 ~x @y `z` |a| [b] *c* !d \\e 'f' \"g\""
+        self.assertEqual(html.unescape(publish.esc(text)), text)
+        self.assertEqual(publish.esc("a\nb\rc"), "a b c")
+
+    def test_warnings_count_toward_the_cap(self):
+        long = ["x" * 1900] * 150
+        scenes = [{"name": f"s{i}", "diff": "changed", "regions": [region(after=long)], "files": ["after.png"]}
+                  for i in range(40)]
+        s = self.summary(scenes)
+        s["warnings"] = ["w" * 2000] * 200
+        body = publish.comment(s, 7, "8ed8590", self.URL, None)
+        self.assertLessEqual(len(body), publish.MAX_COMMENT)
+        self.assertTrue(body.rstrip().endswith("</sub>"))
+
+    def test_a_huge_table_still_fits(self):
+        regions = [dict(region(n=i), before=[], after=[]) for i in range(13)]
+        scenes = [{"name": f"scene-{i:03}-{'x' * 30}", "diff": "changed", "regions": regions, "files": ["after.png"]}
+                  for i in range(100)]
+        body = publish.comment(self.summary(scenes), 7, "8ed8590", self.URL, None)
+        self.assertLessEqual(len(body), publish.MAX_COMMENT)
+        self.assertTrue(body.startswith(publish.MARKER))
 
     def test_later_scenes_are_collapsed(self):
         scenes = [{"name": f"s{i}", "diff": "changed", "regions": [region()], "files": ["after.png"]} for i in range(9)]

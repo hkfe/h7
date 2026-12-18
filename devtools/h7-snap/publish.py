@@ -26,7 +26,6 @@ nothing in them is trusted. Every check below fails closed.
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import os
 import re
@@ -59,12 +58,14 @@ class Invalid(Exception):
 
 
 def check_png(path: Path) -> tuple[int, int]:
-    """(width, height) of a small, plain PNG; Invalid otherwise.
+    """(width, height) of a small, plain PNG as h7-snap draws them;
+    Invalid otherwise.
 
-    Only IHDR, PLTE, IDAT and IEND, each with a good CRC; 8-bit greyscale,
-    RGB, palette or RGBA, not interlaced; no larger than MAX_SIDE either
-    way; the image data inflates to exactly what the header says, and
-    inflating stops at that size (no zip bombs)."""
+    Only IHDR, IDAT (one run of them) and IEND, each with a good CRC;
+    8-bit RGB, not interlaced; no larger than MAX_SIDE either way; the
+    image data inflates to exactly what the header says, and inflating
+    stops at that size (no zip bombs); every row's filter is one PNG
+    has (0-4)."""
     data = path.read_bytes()
     if len(data) > MAX_PNG_BYTES:
         raise Invalid(f"{path.name}: over {MAX_PNG_BYTES} bytes")
@@ -84,7 +85,7 @@ def check_png(path: Path) -> tuple[int, int]:
         (crc,) = struct.unpack(">I", data[pos + 8 + length : end])
         if zlib.crc32(kind + body) & 0xFFFFFFFF != crc:
             raise Invalid(f"{path.name}: bad CRC in {kind!r}")
-        if kind not in (b"IHDR", b"PLTE", b"IDAT", b"IEND"):
+        if kind not in (b"IHDR", b"IDAT", b"IEND"):
             raise Invalid(f"{path.name}: chunk {kind!r} is not allowed")
         chunks.append((kind, body))
         pos = end
@@ -102,9 +103,12 @@ def check_png(path: Path) -> tuple[int, int]:
     w, h, depth, colour, comp, filt, interlace = struct.unpack(">IIBBBBB", ihdr)
     if not (0 < w <= MAX_SIDE and 0 < h <= MAX_SIDE):
         raise Invalid(f"{path.name}: {w}x{h} is too large")
-    channels = {0: 1, 2: 3, 3: 1, 6: 4}.get(colour)
-    if depth != 8 or channels is None or comp or filt or interlace:
-        raise Invalid(f"{path.name}: only 8-bit, non-interlaced pictures")
+    if depth != 8 or colour != 2 or comp or filt or interlace:
+        raise Invalid(f"{path.name}: only 8-bit RGB, non-interlaced pictures")
+    channels = 3
+    kinds = [k for k, _ in chunks]
+    if len(kinds) < 3 or kinds[1:-1] != [b"IDAT"] * (len(kinds) - 2):
+        raise Invalid(f"{path.name}: the image data must be one run of IDAT chunks")
     idat = b"".join(body for kind, body in chunks if kind == b"IDAT")
     expected = h * (1 + w * channels)
     inflater = zlib.decompressobj()
@@ -114,6 +118,9 @@ def check_png(path: Path) -> tuple[int, int]:
         raise Invalid(f"{path.name}: image data does not inflate ({e})") from None
     if len(raw) != expected or inflater.unconsumed_tail or not inflater.eof:
         raise Invalid(f"{path.name}: image data is not {w}x{h}")
+    row = 1 + w * channels
+    if any(raw[y * row] > 4 for y in range(h)):
+        raise Invalid(f"{path.name}: a row has an unknown filter")
     return w, h
 
 
@@ -206,6 +213,7 @@ def validate(root: Path, head_sha: str) -> dict:
         raise Invalid(f"bad JSON: {e}") from None
     if not isinstance(meta, dict) or meta.get("head_sha") != head_sha:
         raise Invalid("meta.json: not for this commit")
+    _int(meta.get("pr"), "meta.json pr", 10_000_000)
     check_summary(summary)
     listed = {f"{s['name']}/{f}" for s in summary["scenes"] for f in s["files"]}
     present = {f for f in files if "/" in f}
@@ -250,13 +258,16 @@ def prune(into: Path, open_prs: set[int]) -> list[str]:
     return gone
 
 
+# Each character that means something to Markdown or HTML, as an entity
+# (in one pass: an entity's own `&` and `#` are not escaped again).
+ESCAPES = {ord(c): f"&#{ord(c)};" for c in "&<>\"'\\`*_[]()|#!~@"}
+ESCAPES.update({ord("\n"): " ", ord("\r"): " "})
+
+
 def esc(text: str) -> str:
     """Text safe in Markdown and HTML: no tags, entities, links, emphasis,
-    tables or mentions."""
-    out = html.escape(text, quote=True)
-    for c in "\\`*_[]()|#!~@":
-        out = out.replace(c, f"&#{ord(c)};")
-    return out.replace("\n", " ").replace("\r", " ")
+    tables or mentions; it reads as it was."""
+    return text.translate(ESCAPES)
 
 
 def counts(summary: dict) -> dict:
@@ -319,15 +330,20 @@ def comment(summary: dict, pr: int, sha7: str, base_url: str, previous: str | No
             part += ["<pre>", *text, "</pre>", ""]
         part += ["</details>", ""]
         details.append("\n".join(part))
+    tail = ""
+    if summary.get("warnings"):
+        tail = "\n<sub>" + esc("; ".join(w[:400] for w in summary["warnings"][:5])) + "</sub>\n"
     body = "\n".join(lines)
+    # The whole body fits: the table, the scenes, a "more" line and the tail.
+    room = MAX_COMMENT - len(tail) - 100
+    if len(body) > room:
+        body = MARKER + f"\n### UI snapshots: {len(scenes)} scenes differ at {sha7}\n"
     for i, d in enumerate(details):
-        if len(body) + len(d) > MAX_COMMENT - 200:
+        if len(body) + 1 + len(d) > room:
             body += f"\n{len(details) - i} more scenes: see the run's snap-report artefact.\n"
             break
         body += "\n" + d
-    if summary.get("warnings"):
-        body += "\n<sub>" + esc("; ".join(summary["warnings"][:5])) + "</sub>\n"
-    return body
+    return body + tail
 
 
 def main(argv: list[str] | None = None) -> int:

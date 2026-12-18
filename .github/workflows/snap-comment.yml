@@ -8,10 +8,12 @@ name: Snapshot comment
 # It runs from the default branch, never runs or checks out pull request
 # code, and trusts nothing in the artefact: devtools/h7-snap/publish.py
 # (from the default branch) checks every file, every PNG and the summary
-# first, and the pull request must still have the run's commit as its head.
-# The pictures go to the `h7-snapshots` branch, append-only (old folders
-# are removed by ordinary commits, never by a force-push); pull requests
-# that close have theirs removed the same way.
+# first, and the pull request the report names must be open in this
+# repository with the run's commit as its head, checked again before each
+# write. The pictures go to the `h7-snapshots` branch, append-only (old
+# folders are removed by ordinary commits, never by a force-push); pull
+# requests that close have theirs removed the same way. Writers that race
+# each retry from a fresh clone, so none loses another's commit.
 
 on:
   workflow_run:
@@ -28,10 +30,10 @@ permissions:
   contents: write
   pull-requests: write
 
-# One writer of the branch at a time; none is dropped.
-concurrency:
-  group: snap-comment
-  cancel-in-progress: false
+defaults:
+  run:
+    # -e and pipefail: a failed `gh api` in a pipe stops the step.
+    shell: bash
 
 env:
   BRANCH: h7-snapshots
@@ -39,6 +41,11 @@ env:
 jobs:
   comment:
     if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+    # One run a branch at a time; a newer one waiting replaces an older
+    # one waiting (its pictures would be out of date anyway).
+    concurrency:
+      group: snap-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -79,10 +86,9 @@ jobs:
         run: |
           report="$RUNNER_TEMP/report"
           python3 trusted/devtools/h7-snap/publish.py validate "$report" --head-sha "$HEAD_SHA"
-          pr=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" \
-            --jq "[.[] | select(.state == \"open\" and .head.sha == \"$HEAD_SHA\")][0].number // empty")
-          if [ -z "$pr" ]; then
-            echo "No open pull request has $HEAD_SHA as its head: a newer run will comment."
+          # The pull request the report names (a whole number: validated).
+          pr=$(python3 -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["pr"]))' "$report/meta.json")
+          if ! trusted/devtools/h7-snap/still-head.sh "$pr"; then
             exit 0
           fi
           changed=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["scenes"]))' \
@@ -99,35 +105,13 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ steps.check.outputs.pr }}
           SHA7: ${{ steps.check.outputs.sha7 }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           gh auth setup-git
-          shots="$RUNNER_TEMP/shots"
-          if ! git clone --quiet --depth 1 --branch "$BRANCH" "https://github.com/$REPO.git" "$shots"; then
-            # The first time: a branch of its own, with no history.
-            git init --quiet "$shots"
-            git -C "$shots" checkout --quiet --orphan "$BRANCH"
-            printf '# h7-snapshots\n\nPictures for the UI snapshot comments on pull requests (snap-comment.yml).\nOnly ever appended to; folders of closed pull requests are removed by ordinary commits.\n' \
-              > "$shots/README.md"
-            git -C "$shots" remote add origin "https://github.com/$REPO.git"
-          fi
-          git -C "$shots" config user.name "github-actions[bot]"
-          git -C "$shots" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          python3 trusted/devtools/h7-snap/publish.py stage "$RUNNER_TEMP/report" \
-            --into "$shots" --pr "$PR" --sha7 "$SHA7"
-          git -C "$shots" add -A
-          if git -C "$shots" diff --cached --quiet; then
-            echo "The pictures are already there."
-            exit 0
-          fi
-          git -C "$shots" commit --quiet -m "Snapshots of #$PR at $SHA7"
-          for try in 1 2 3; do
-            if git -C "$shots" push --quiet origin "HEAD:$BRANCH"; then
-              exit 0
-            fi
-            echo "Push $try failed: taking the branch's new commits and trying again."
-            git -C "$shots" pull --quiet --rebase --depth 50 origin "$BRANCH" || true
-          done
-          exit 1
+          trusted/devtools/h7-snap/still-head.sh "$PR" || exit 0
+          trusted/devtools/h7-snap/shots.sh "Snapshots of #$PR at $SHA7" \
+            python3 "$PWD/trusted/devtools/h7-snap/publish.py" stage "$RUNNER_TEMP/report" \
+              --into . --pr "$PR" --sha7 "$SHA7"
       - name: Comment
         if: steps.check.outputs.pr != ''
         env:
@@ -135,13 +119,16 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ steps.check.outputs.pr }}
           SHA7: ${{ steps.check.outputs.sha7 }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
+          # A push since the check: the newer run comments instead.
+          trusted/devtools/h7-snap/still-head.sh "$PR" || exit 0
           base_url="https://raw.githubusercontent.com/$REPO/$BRANCH"
           body="$RUNNER_TEMP/body.md"
           previous="$RUNNER_TEMP/previous.md"
-          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- h7-snap -->"))) | .id' \
-            | head -n 1)
+          ids=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- h7-snap -->"))) | .id')
+          id=${ids%%$'\n'*}
           if [ -n "$id" ]; then
             gh api "repos/$REPO/issues/comments/$id" --jq .body > "$previous"
             python3 trusted/devtools/h7-snap/publish.py comment "$RUNNER_TEMP/report" \
@@ -175,25 +162,13 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           gh auth setup-git
-          shots="$RUNNER_TEMP/shots"
-          if ! git clone --quiet --depth 1 --branch "$BRANCH" "https://github.com/$REPO.git" "$shots"; then
+          if ! git ls-remote --exit-code --heads "https://github.com/$REPO.git" "$BRANCH" > /dev/null; then
             echo "No $BRANCH branch yet."
             exit 0
           fi
-          open=$(gh pr list --repo "$REPO" --state open --limit 1000 --json number --jq '[.[].number] | join(",")')
-          python3 trusted/devtools/h7-snap/publish.py prune --into "$shots" --open "$open"
-          git -C "$shots" config user.name "github-actions[bot]"
-          git -C "$shots" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C "$shots" add -A
-          if git -C "$shots" diff --cached --quiet; then
-            exit 0
-          fi
-          git -C "$shots" commit --quiet -m "Remove snapshots of closed pull requests"
-          for try in 1 2 3; do
-            if git -C "$shots" push --quiet origin "HEAD:$BRANCH"; then
-              exit 0
-            fi
-            echo "Push $try failed: trying again."
-            git -C "$shots" pull --quiet --rebase --depth 50 origin "$BRANCH" || true
-          done
-          exit 1
+          # Every open pull request, all pages, listed in each try (a failed
+          # call stops it).
+          trusted/devtools/h7-snap/shots.sh "Remove snapshots of closed pull requests" \
+            bash -euo pipefail -c '
+              open=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" --jq ".[].number" | paste -sd, -)
+              python3 "$1" prune --into . --open "$open"' prune "$PWD/trusted/devtools/h7-snap/publish.py"
