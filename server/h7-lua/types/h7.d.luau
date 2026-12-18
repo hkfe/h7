@@ -1184,12 +1184,26 @@ export type ListColumn = {
   drop: number?,
 }
 
---- A line of text or a time the client keeps up to date.
+--- A line of text, a time the client keeps up to date, or a bar.
 --- @since 1.0
 export type ListCell = Line | {
   --- Unix time in milliseconds to count from, or zero to show nothing.
   --- @since 1.0
   ago_ms: number,
+} | ListBar
+
+--- A bar across its cell, in fractions of the cell's width.
+--- @since 1.0
+export type ListBar = {
+  --- Where it starts, 0 to 1 (default 0).
+  --- @since 1.0
+  start: number?,
+  --- How much it fills, 0 to 1; the end stops at the cell's edge.
+  --- @since 1.0
+  len: number,
+  --- Its colour is style.fg (accent if none).
+  --- @since 1.0
+  style: Style?,
 }
 
 --- A row in a list.
@@ -1592,6 +1606,27 @@ export type HistoryItem = {
   text: string,
 }
 
+--- What h7.history.usage counts from.
+--- @since 1.0
+export type UsageOptions = {
+  --- Unix time in whole milliseconds, as h7.now_ms() gives.
+  since_ms: number?,
+}
+
+--- What one model used on one UTC day (h7.history.usage).
+--- @since 1.0
+export type UsageRow = {
+  --- YYYY-MM-DD.
+  day: string,
+  model: string,
+  input_tokens: number,
+  output_tokens: number,
+  cache_creation_tokens: number,
+  cache_read_tokens: number,
+  --- Claude's replies counted.
+  messages: number,
+}
+
 --- A batch of h7.history.scan: pass cursor to the next call. reset lists
 --- chats to read again from the start, gone the chats deleted.
 --- @since 1.0
@@ -1723,6 +1758,10 @@ declare h7: {
     --- Read the batch after cursor (nil: from the start), off the plugin thread.
     --- @since 1.0
     scan: (cursor: string?, callback: (batch: HistoryBatch, ctx: Context) -> ()) -> (),
+    --- Tokens Claude used by UTC day and model, oldest first (each reply
+    --- once), since since_ms if given. Shares scan's one-at-a-time limit.
+    --- @since 1.0
+    usage: (opts: UsageOptions?, callback: (rows: {UsageRow}, ctx: Context) -> ()) -> (),
   },
   --- Run a function as a task of its own, once the entry point under way
   --- returns. Its future gets what the function returns, or its error.

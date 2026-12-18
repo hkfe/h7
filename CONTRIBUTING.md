@@ -354,8 +354,10 @@ end)
   min, max, flex, drop, align ("left"|"right"), kind ("text"|"ago")}`: a
   narrow window drops the column with the highest `drop` first. A row is
   `{id, depth, mark, glyph, cells, dim, heading}`; a cell is spans (or a
-  string), or `{ago_ms = t}`, which the window prints as `41s`, `9m`, `2h`,
-  `1d` and counts up itself. `keys` is `{{"enter", "open"}, ...}`. The
+  string), `{ago_ms = t}`, which the window prints as `41s`, `9m`, `2h`,
+  `1d` and counts up itself, or a bar `{start = 0.2, len = 0.5, style =
+  {fg = "ok"}}`: fractions of the cell's width, drawn in half cells and
+  stopped at its edge. `keys` is `{{"enter", "open"}, ...}`. The
   window moves the selection with the arrows (it skips headings and keeps
   it on its row id across redraws); other keys reach `fn`, and `ctx.row`
   is the selected row's id. `selected` counts when the list first shows.
@@ -469,6 +471,14 @@ end)
   Each item is `{chat_id, cwd, entry_id, at_ms, role, text}`, `role`
   being `user`, `assistant` or `tool` (the tool's name). One scan at a
   time per plugin; the cursor is opaque.
+- `h7.history.usage({since_ms}?, fn(rows, ctx))`, with `history`: the
+  tokens Claude used, from its stored chats, by day (UTC) and model,
+  oldest first: `{day, model, input_tokens, output_tokens,
+  cache_creation_tokens, cache_read_tokens, messages}` each, or
+  `{error}`. Subagents' transcripts count too. A reply is counted once
+  however many lines or chats repeat it, with the most tokens any of its
+  lines reports. `since_ms` is whole milliseconds since 1970
+  (`h7.now_ms()`). It shares the one-at-a-time limit with `scan`.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
