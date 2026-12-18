@@ -68,6 +68,8 @@ GROUPS = {
         "scripts/registry.py",
         ".github/workflows/dispatch-bot.yml",
         ".github/dispatch-app.json",
+        # Shared fixtures (tools/test_contract_fixtures.py checks them).
+        "qa/fixtures/*",
     ],
     "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*"],
     "luau": ["plugin-registry/*"],

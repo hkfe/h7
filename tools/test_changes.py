@@ -44,6 +44,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
         self.assertEqual(runs(["install.py"]), {"python"})
         self.assertEqual(runs(["tools/h7pkg/core.py"]), {"python", "index", "rust"})
+        self.assertEqual(runs(["qa/fixtures/manifest/api-storage.toml"]), {"python"})
 
     def test_workflows_run_actionlint(self):
         self.assertEqual(runs([".github/workflows/site.yml"]), {"actionlint"})
