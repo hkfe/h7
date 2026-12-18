@@ -16,6 +16,14 @@ Every plugin lives here, H7's defaults too. Each ``plugin-registry/<name>/`` hol
     min_h7 = "0.2.0"
     default = true       # optional: H7 ships it and seeds it
 
+A plugin may use the newer manifest, ``schema = 2`` (the format is in
+``docs/plugins/manifest.md``). Those are checked by the ``h7-manifest``
+binary (``cargo build -p h7-manifest``; ``$H7_MANIFEST`` names it, else
+it is looked for under ``target/``): there is one validator, in Rust.
+Schema-2 plugins are left out of ``index.json`` (format 1), which older
+installers read: they would not check what such a plugin needs. A
+schema-2 plugin keeps a ``CHANGELOG.md`` with a section for its version.
+
 ``check`` fails when the index is stale, a manifest is wrong, a name is
 taken, dependencies do not resolve or form a cycle, a default needs a
 plugin that is not a default, or a default's ``version`` is not H7's (the
@@ -32,7 +40,9 @@ Standard library only (Python 3.11+, for ``tomllib``).
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -55,6 +65,50 @@ RUN_HEADER = re.compile(r"^\s*--!\s*run:(.*)$", re.MULTILINE)
 PROGRAM = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 
 
+def manifest_tool(root: Path) -> Path | None:
+    """The ``h7-manifest`` binary: ``$H7_MANIFEST``, else the newest build
+    under ``$CARGO_TARGET_DIR`` or ``target/``."""
+    named = os.environ.get("H7_MANIFEST")
+    if named:
+        return Path(named) if Path(named).is_file() else None
+    exe = "h7-manifest.exe" if os.name == "nt" else "h7-manifest"
+    targets = [Path(t) for t in [os.environ.get("CARGO_TARGET_DIR")] if t] + [root / "target"]
+    found = [t / kind / exe for t in targets for kind in ("debug", "release") if (t / kind / exe).is_file()]
+    return max(found, key=lambda p: p.stat().st_mtime) if found else None
+
+
+CHANGELOG_SECTION = r"^#+\s*\[?v?{version}\]?(\s|$)"
+
+
+def v2_entry(folder: Path, manifest: dict, tool: Path | None, where: str) -> tuple[dict | None, list[str]]:
+    """A schema-2 plugin: its canonical manifest from ``h7-manifest json``,
+    and the problems ``h7-manifest check`` and the changelog rule find."""
+    if tool is None:
+        return None, [f"{where}: schema 2 needs the h7-manifest binary: cargo build -p h7-manifest (or set H7_MANIFEST)"]
+    problems = []
+    check = subprocess.run([str(tool), "check", str(folder)], capture_output=True, text=True, encoding="utf-8")
+    for line in check.stdout.splitlines():
+        # `<dir>: [file:line:col: ]<level> <code>: <message>`
+        rest = line.split(": ", 1)[1] if ": " in line else line
+        if re.search(r"(^|: )error h7/", rest):
+            problems.append(f"{where}: {rest}")
+    if check.returncode not in (0, 1) or (check.returncode == 1 and not problems):
+        problems.append(f"{where}: h7-manifest check failed: {(check.stderr or check.stdout).strip()}")
+    if problems:
+        return None, problems
+    shown = subprocess.run([str(tool), "json", str(folder)], capture_output=True, text=True, encoding="utf-8")
+    if shown.returncode != 0:
+        return None, [f"{where}: h7-manifest json failed: {shown.stderr.strip()}"]
+    canonical = json.loads(shown.stdout)
+    if not canonical.get("default"):
+        log = folder / (canonical.get("changelog") or "CHANGELOG.md")
+        text = log.read_text(encoding="utf-8") if log.is_file() else ""
+        section = re.compile(CHANGELOG_SECTION.format(version=re.escape(canonical["version"])), re.MULTILINE)
+        if not section.search(text):
+            problems.append(f"{where}/{log.name}: no section for version {canonical['version']} (## {canonical['version']})")
+    return canonical, problems
+
+
 def load(root: Path) -> tuple[dict, list[str]]:
     """The index the registry folder makes, and every problem found."""
     try:
@@ -64,7 +118,11 @@ def load(root: Path) -> tuple[dict, list[str]]:
     registry = root / REGISTRY
     problems: list[str] = []
     plugins: dict[str, dict] = {}
+    # Schema-2 plugins: checked, and in the dependency graph, but not in
+    # index.json (format 1).
+    newer: dict[str, dict] = {}
     seen: dict[str, str] = {}
+    tool = None
     for folder in sorted(p for p in registry.iterdir() if p.is_dir()):
         where = f"{REGISTRY}/{folder.name}"
         manifest_path = folder / "plugin.toml"
@@ -77,6 +135,30 @@ def load(root: Path) -> tuple[dict, list[str]]:
             manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
         except (ValueError, UnicodeDecodeError) as e:
             problems.append(f"{where}/plugin.toml: {e}")
+            continue
+        if manifest.get("schema") is not None and manifest.get("schema") != 1:
+            if folder.name.lower() in seen:
+                problems.append(f"{where}: the name is taken by {REGISTRY}/{seen[folder.name.lower()]}")
+            seen[folder.name.lower()] = folder.name
+            tool = tool or manifest_tool(root)
+            canonical, found = v2_entry(folder, manifest, tool, where)
+            problems += found
+            if canonical is not None:
+                files = core.read_dir(folder, everything=True)
+                for rel in files:
+                    if core.clutter(rel):
+                        problems.append(f"{where}/{rel}: hidden, generated or backup files do not belong here")
+                version = h7_version(root)
+                if canonical.get("default") and canonical["version"] != version:
+                    problems.append(
+                        f"{where}/plugin.toml: a default, version {canonical['version']} is not"
+                        f" H7's {version} (Cargo.toml): run python scripts/registry.py bump"
+                    )
+                newer[folder.name] = {
+                    "version": canonical["version"],
+                    "requires": sorted(n for n, d in canonical["dependencies"].items() if not d["optional"]),
+                    "default": bool(canonical.get("default")),
+                }
             continue
         for key in sorted(KEYS - set(manifest)):
             problems.append(f"{where}/plugin.toml: missing {key}")
@@ -121,7 +203,14 @@ def load(root: Path) -> tuple[dict, list[str]]:
         }
         if default:
             plugins[folder.name]["default"] = True
-    problems += dependency_problems(plugins)
+    problems += dependency_problems({**plugins, **newer})
+    for name, entry in sorted(plugins.items()):
+        for dep in entry["requires"]:
+            if dep in newer:
+                problems.append(
+                    f"{REGISTRY}/{name}: requires {dep}, which uses schema 2: older installers cannot see it;"
+                    f" move {name} to schema 2 too"
+                )
     return {"format": core.INDEX_FORMAT, "plugins": plugins}, problems
 
 
@@ -245,6 +334,8 @@ def version_problems(root: Path, index: dict) -> list[str]:
 
 
 VERSION_LINE = re.compile(r'^(\s*(?:version|min_h7)\s*=\s*)"[^"]*"', re.MULTILINE)
+# Schema 2: the top-level version only (tables may have a version key too).
+TOP_VERSION_LINE = re.compile(r'^(version\s*=\s*)"[^"]*"', re.MULTILINE)
 
 
 def bump(root: Path) -> list[str]:
@@ -252,14 +343,24 @@ def bump(root: Path) -> list[str]:
     version = h7_version(root)
     if version is None:
         sys.exit("Cargo.toml: no [workspace.package] version")
-    index, _ = load(root)
+    import tomllib
+
     changed = []
-    for name, entry in sorted(index["plugins"].items()):
-        if not entry.get("default"):
+    for folder in sorted(p for p in (root / REGISTRY).iterdir() if p.is_dir()):
+        path = folder / "plugin.toml"
+        try:
+            text = path.read_text(encoding="utf-8")
+            manifest = tomllib.loads(text)
+        except (OSError, ValueError, UnicodeDecodeError):
             continue
-        path = root / REGISTRY / name / "plugin.toml"
-        text = path.read_text(encoding="utf-8")
-        new = VERSION_LINE.sub(lambda m: f'{m.group(1)}"{version}"', text)
+        if manifest.get("default") is not True:
+            continue
+        name = folder.name
+        entry = {"version": manifest.get("version")}
+        if manifest.get("schema", 1) == 1:
+            new = VERSION_LINE.sub(lambda m: f'{m.group(1)}"{version}"', text)
+        else:
+            new = TOP_VERSION_LINE.sub(lambda m: f'{m.group(1)}"{version}"', text, count=1)
         if new != text:
             path.write_text(new, encoding="utf-8", newline="\n")
             changed.append(f"{name} {entry['version']} -> {version}")
