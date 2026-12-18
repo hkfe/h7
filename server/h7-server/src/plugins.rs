@@ -1726,6 +1726,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let grants = grants(temp.path(), &[]);
         let dir = temp.path().join("repo");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Trusted: else a folder plugin gets nothing at all.
+        grants.core.trust_folder(&dir).unwrap();
         let folder = id("notify", Origin::Folder(dir.clone()));
         for permission in ["notify", "history", "index"] {
             // Not even after an answer was recorded for it.
