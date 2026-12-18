@@ -92,29 +92,6 @@ pub fn plugins_dir(home: &Path) -> PathBuf {
     home.join("scripts")
 }
 
-/// The names of the plugins in `<home>/scripts`: its folders and loose
-/// `.luau` scripts, sorted.
-pub fn installed_names(home: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(plugins_dir(home))
-        .into_iter()
-        .flatten()
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                None
-            } else if e.path().is_dir() {
-                Some(name)
-            } else {
-                name.strip_suffix(".luau").map(String::from)
-            }
-        })
-        .collect();
-    names.sort();
-    names.dedup();
-    names
-}
-
 /// A plugin of the user's own with that name, as a folder or a file.
 fn users_own(home: &Path, name: &str) -> bool {
     let dir = plugins_dir(home);

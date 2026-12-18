@@ -542,8 +542,12 @@ mod tests {
             setting(dir.path(), "model"),
             Some(toml::Value::String("opus".into()))
         );
-        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
-        assert_eq!(left.len(), 1, "no temporary file is left");
+        // The writers' lock file stays; no temporary file does.
+        let left: Vec<_> = (fs::read_dir(dir.path()).unwrap())
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "config.toml.lock")
+            .collect();
+        assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");
     }
 
     #[test]

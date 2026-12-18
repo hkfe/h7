@@ -1,5 +1,5 @@
 //! `h7-server config`: reads and writes `config.toml` by key, keeping its
-//! comments, and moves legacy plugin tables.
+//! comments.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -21,11 +21,9 @@ fn out(o: &Output) -> String {
 }
 
 #[test]
-fn get_set_unset_and_migrate() {
+fn get_set_and_unset() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
-    fs::create_dir_all(home.join("scripts").join("working")).unwrap();
-    fs::write(home.join("scripts").join("discord.luau"), "").unwrap();
     let file = home.join("config.toml");
     fs::write(&file, "# mine\nmodel = 'opus'\n\n[working]\nevery_s = 3\n").unwrap();
 
@@ -58,13 +56,6 @@ fn get_set_unset_and_migrate() {
             .success()
     );
     assert!(!fs::read_to_string(&file).unwrap().contains("big"));
-
-    let moved = config(home, &["migrate"]);
-    assert!(moved.status.success(), "{moved:?}");
-    assert!(out(&moved).contains("[working].every_s -> [plugins.working].every_s"));
-    assert!(home.join("config.toml.bak").is_file());
-    let got = config(home, &["get", "plugins.working.every_s"]);
-    assert_eq!(out(&got).trim(), "3");
 
     // A file that does not parse is an error, and stays as it is.
     fs::write(&file, "model = \n").unwrap();

@@ -216,12 +216,10 @@ impl Failing {
 /// `h7-server seed [--reset] [--force] [name...]`: installs the default
 /// plugins (as at every start), or with `--reset` brings them back as
 /// shipped. Prints what it did.
-const CONFIG_USAGE: &str =
-    "usage: h7-server config get <key> | set <key> <value> | unset <key> | migrate";
+const CONFIG_USAGE: &str = "usage: h7-server config get <key> | set <key> <value> | unset <key>";
 
 /// `h7-server config`: reads and writes `config.toml` by dotted key, keeping
-/// its comments; `migrate` moves legacy `[<plugin>]` tables under
-/// `[plugins.<plugin>]` (a copy of the file goes to `config.toml.bak`).
+/// its comments.
 fn config_command(args: &[String]) -> ExitCode {
     use h7_core::config;
     let home = match transport::canonical_home(&transport::resolve_home()) {
@@ -268,18 +266,6 @@ fn config_command(args: &[String]) -> ExitCode {
             };
             let parts: Vec<&str> = key.iter().map(String::as_str).collect();
             config::set(&home, &parts, None, None).map(|_| ())
-        }
-        ["migrate"] => {
-            let names = seed::installed_names(&home);
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            config::migrate(&home, &names).map(|moved| {
-                if moved.is_empty() {
-                    println!("nothing to move");
-                }
-                for line in moved {
-                    println!("{line}");
-                }
-            })
         }
         _ => {
             eprintln!("{CONFIG_USAGE}");
