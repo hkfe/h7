@@ -387,7 +387,7 @@ fn answered(
         plugins::Call::TimedOut => Err((
             ErrorCode::Busy,
             format!(
-                "{} got no answer from the plugins in time; try again",
+                "{} got no answer from the plugins in time; it may still finish",
                 what()
             ),
         )),

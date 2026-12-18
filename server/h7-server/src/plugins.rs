@@ -127,14 +127,15 @@ pub enum Call<T> {
     Done(T),
     /// No script has it.
     NotFound,
-    /// The plugin thread did not answer in time. A job still queued then
-    /// never runs; one that had started shows what it shows when it ends.
+    /// The plugin thread did not answer in time. A command still queued
+    /// then never runs; one that had started runs to its end, and what it
+    /// shows is dropped (as it always was).
     TimedOut,
 }
 
 /// The answer to a command or key `job`, waited for as [`wait`] does. On a
-/// timeout the job is marked `given_up`: the plugin thread then skips it if
-/// it has not started.
+/// timeout the job is marked `given_up`: the plugin thread skips a command
+/// that has not started.
 fn wait_call<T>(answer: &mpsc::Receiver<Option<T>>, given_up: &AtomicBool, job: &str) -> Call<T> {
     match wait(answer, job) {
         Some(Some(shown)) => Call::Done(shown),
@@ -562,8 +563,6 @@ enum Job {
         size: Size,
         session: Option<(String, Session)>,
         reply: Sender<Option<Shown>>,
-        /// Set when the caller stopped waiting: not run if not started.
-        given_up: Arc<AtomicBool>,
     },
 }
 
@@ -739,7 +738,9 @@ impl Plugins {
         }
     }
 
-    /// Passes a key to the scripts: [`Call::NotFound`] if none took it.
+    /// Passes a key to the scripts: [`Call::NotFound`] if none took it. A
+    /// key whose caller gave up still runs (a view's `close` must reach its
+    /// plugin).
     pub fn key(&self, key: Key) -> Call<Shown> {
         let (reply, answer) = mpsc::channel();
         let given_up = Arc::new(AtomicBool::new(false));
@@ -752,7 +753,6 @@ impl Plugins {
             size: key.size,
             session: key.session,
             reply,
-            given_up: Arc::clone(&given_up),
         });
         wait_call(&answer, &given_up, "key")
     }
@@ -870,7 +870,7 @@ impl Host {
                         .then(|| scripts.take_output())
                 });
                 let shown = shown.map(|ui| self.shown(&runtime, session_id, ui));
-                self.answer(&reply, shown);
+                let _ = reply.send(shown);
             }
             Job::Ran {
                 runtime,
@@ -994,12 +994,7 @@ impl Host {
                 size,
                 session,
                 reply,
-                given_up,
             } => {
-                if given_up.load(Ordering::SeqCst) {
-                    log::write(format!("plugins: key {key} was given up before it ran"));
-                    return;
-                }
                 let (session_id, session) = session.unzip();
                 self.at(Some(&cwd));
                 let folder = self.folder_runtime(&cwd, true);
@@ -1028,18 +1023,8 @@ impl Host {
                     handled.then(|| scripts.take_output())
                 });
                 let shown = shown.map(|ui| self.shown(&runtime, session_id, ui));
-                self.answer(&reply, shown);
+                let _ = reply.send(shown);
             }
-        }
-    }
-
-    /// Sends a command's or key's answer; if its caller stopped waiting,
-    /// what it showed still reaches the windows.
-    fn answer(&self, reply: &Sender<Option<Shown>>, shown: Option<Shown>) {
-        if let Err(mpsc::SendError(Some(shown))) = reply.send(shown)
-            && let Some(hub) = self.hub.upgrade()
-        {
-            hub.deliver(None, shown);
         }
     }
 
