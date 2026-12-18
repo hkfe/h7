@@ -235,6 +235,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-fuzz-targets"
+version = "0.2.1"
+dependencies = [
+ "h7-claude",
+ "h7-core",
+ "h7-lua",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "h7-history"
 version = "0.2.1"
 dependencies = [

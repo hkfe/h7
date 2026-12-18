@@ -1,3 +1,4 @@
 *.cmd text eol=crlf
 scripts/build text eol=lf
 packaging/install/install.sh text eol=lf
+devtools/fuzz/regressions/** -text

@@ -83,6 +83,13 @@ class PlanTest(unittest.TestCase):
     def test_fake_claude_runs_rust_and_e2e(self):
         self.assertEqual(runs(["devtools/fake-claude/src/main.rs"]), {"rust", "e2e"})
 
+    def test_fuzz_targets_and_regressions_run_in_the_workspace(self):
+        for path in ["devtools/h7-fuzz-targets/src/lib.rs", "devtools/fuzz/regressions/rules/case"]:
+            self.assertEqual(runs([path]), {"rust", "e2e"}, path)
+        for path in ["devtools/fuzz/Cargo.toml", "devtools/fuzz/fuzz_targets/rules.rs"]:
+            self.assertEqual(runs([path]), set(), path)
+            self.assertTrue(changes.matches(path, changes.NO_JOB), path)
+
     def test_legacy_paths_still_plan(self):
         # Branches from before the move to layout C (check-deps fails them).
         self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e"})

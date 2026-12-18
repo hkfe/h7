@@ -35,6 +35,9 @@ RUST_INPUTS = [
     "server/*",
     "devtools/fake-claude/*",
     "devtools/h7-qa/*",
+    # Workspace tests run the fuzz targets on seeds and saved regressions.
+    "devtools/h7-fuzz-targets/*",
+    "devtools/fuzz/regressions/*",
     # h7-qa's scenarios and stored chats: its tests parse every one.
     "qa/scenarios/*",
     "qa/fixtures/*.jsonl",
@@ -104,6 +107,8 @@ GROUPS = {
 # tests read this list (every tracked path either plans a job or is here),
 # so a new top-level path is placed by a person, deliberately.
 NO_JOB = [
+    # Regressions plan jobs above. The rest of cargo-fuzz runs locally.
+    "devtools/fuzz/*",
     "docs/*",
     "*.md",
     "site/*",

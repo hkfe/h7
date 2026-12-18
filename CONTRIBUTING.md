@@ -77,6 +77,8 @@ clients/
   tui/           the terminal UI (Bun, OpenTUI, Solid)
 devtools/
   fake-claude/   a stand-in for `claude` in tests
+  fuzz/          cargo-fuzz drivers and saved regressions
+  h7-fuzz-targets/  fuzz targets, seed generation and regression tests
 plugin-registry/ every plugin, the defaults too: <name>/ and index.json
 tools/h7pkg/     the plugin install handler (Python)
 tools/h7up/      install.py and h7 update (Python)
@@ -97,10 +99,11 @@ job), from the files alone: `python scripts/check-deps.py`.
 - A client under `clients/<name>/` uses only `protocol/` (Rust crates)
   and imports only its own files and `protocol/ts/` (TypeScript).
 - `devtools/` may use anything except clients.
-- Every crate is listed by name in the root `members`; nothing is tracked
-  under the old `crates/` or `tui/`; the public paths that shipped tools
-  and old updaters read (`plugin-registry/index.json`, `scripts/build`,
-  `install.py`, ...) stay where they are.
+- Every crate except `devtools/fuzz/` is listed by name in the root
+  `members`. `devtools/fuzz/` has its own workspace.
+- Nothing is tracked under the old `crates/` or `tui/`. The public paths
+  that shipped tools and old updaters read (`plugin-registry/index.json`,
+  `scripts/build`, `install.py`, ...) stay where they are.
 
 An exception goes in the script's `ALLOW`, with the reason.
 
@@ -180,6 +183,14 @@ with it. The installer's tests
 stand-ins for `h7` and `h7-server`; they never build, touch your `PATH`
 or use `~/.h7`.
 
+### Fuzzing
+
+`cargo test -p h7-fuzz-targets` writes seeds to `devtools/fuzz/seeds/`,
+runs the targets on them and replays saved crashes. For a local run with
+nightly Rust, see [devtools/fuzz](devtools/fuzz/README.md). Triage a crash
+privately and commit its input in `devtools/fuzz/regressions/<target>/`
+with the fix.
+
 ### The README's images
 
 `docs/images/*.svg` are frames of the real TUI, drawn by OpenTUI's test
@@ -205,6 +216,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | Change | Jobs that run |
 | --- | --- |
 | `protocol/`, `server/`, `devtools/fake-claude/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e |
+| `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e |
 | `protocol/rust/` | rust, e2e, tui |
 | `clients/tui/` | tui, e2e (`clients/tui/src/protocol.ts`: rust too) |
 | `plugin-registry/` | rust, e2e, index, luau |

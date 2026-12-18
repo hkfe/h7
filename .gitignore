@@ -12,3 +12,10 @@ __pycache__/
 /site/install.ps1
 # Raw QA captures (h7-qa record): private until reviewed
 /qa/private/
+# Local fuzz inputs and output, including unreviewed crashes
+/devtools/fuzz/seeds/
+/devtools/fuzz/artifacts/
+/devtools/fuzz/corpus/
+/devtools/fuzz/coverage/
+/devtools/fuzz/target/
+/devtools/fuzz/Cargo.lock

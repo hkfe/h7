@@ -60,16 +60,23 @@ class AffectedTest(unittest.TestCase):
         self.assertEqual(self.check(["server/h7-server/src/main.rs"]), ["h7-server"])
 
     def test_reverse_dependencies_are_included(self):
-        # h7-history <- h7-core <- h7-lua <- h7-server
-        self.assertEqual(self.check(["server/h7-history/src/lib.rs"]), ["h7-core", "h7-history", "h7-lua", "h7-server"])
-        self.assertEqual(self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-lua", "h7-server"])
-        self.assertEqual(self.check(["server/h7-lua/tests/scripts.rs"]), ["h7-lua", "h7-server"])
+        self.assertEqual(
+            self.check(["server/h7-history/src/lib.rs"]),
+            ["h7-core", "h7-fuzz-targets", "h7-history", "h7-lua", "h7-server"],
+        )
+        self.assertEqual(
+            self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-fuzz-targets", "h7-lua", "h7-server"]
+        )
+        self.assertEqual(self.check(["server/h7-lua/tests/scripts.rs"]), ["h7-fuzz-targets", "h7-lua", "h7-server"])
 
     def test_fixtures_belong_to_their_crate(self):
         self.assertEqual(
             self.check(["server/h7-claude/tests/fixtures/text.jsonl"]),
-            ["h7-claude", "h7-core", "h7-lua", "h7-server"],
+            ["h7-claude", "h7-core", "h7-fuzz-targets", "h7-lua", "h7-server"],
         )
+
+    def test_fuzz_regressions_run_the_replay(self):
+        self.assertEqual(self.check(["devtools/fuzz/regressions/scrub/case"]), ["h7-fuzz-targets"])
 
     def test_everything(self):
         for path in [
@@ -86,7 +93,9 @@ class AffectedTest(unittest.TestCase):
             self.assertEqual(self.check([path]), "all", path)
 
     def test_plugins_are_tested_from_rust(self):
-        self.assertEqual(self.check(["plugin-registry/motion/init.luau"]), ["h7-lua", "h7-manifest", "h7-server"])
+        self.assertEqual(
+            self.check(["plugin-registry/motion/init.luau"]), ["h7-fuzz-targets", "h7-lua", "h7-manifest", "h7-server"]
+        )
         self.assertEqual(self.check(["tools/h7pkg/core.py"]), ["h7-server"])
 
     def test_shared_fixtures_test_the_manifest_crate(self):

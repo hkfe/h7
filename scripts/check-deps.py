@@ -30,8 +30,8 @@ true` (through the root [workspace.dependencies]).
     R6  nothing but a devtools crate depends on h7-server
     R7  every dependency on an h7-* name is a path dependency into a member
     R8  the root `members` is exactly the folders under protocol/, server/,
-        clients/ and devtools/ that hold a tracked Cargo.toml; no other
-        Cargo.toml is tracked except the root's
+        clients/ and devtools/ that hold a tracked Cargo.toml, except the
+        excluded cargo-fuzz workspace. No other manifest besides the root's.
 
 TypeScript rule.
 
@@ -203,17 +203,15 @@ def crates(root: Path, files: list[str]) -> list[Crate]:
     return found
 
 
-def members(root: Path) -> list[str]:
-    data = _load(root / "Cargo.toml")
-    return [m.rstrip("/") for m in (data.get("workspace") or {}).get("members") or []]
-
-
-def rust_problems(crates: list[Crate], members: list[str], files: list[str]) -> list[str]:
+def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str]:
     problems = []
-    member_set = set(members)
+    workspace = _load(root / "Cargo.toml").get("workspace", {})
+    member_set = {m.rstrip("/") for m in workspace.get("members", [])}
+    # Only cargo-fuzz has its own workspace. Still check its dependencies.
+    standalone = {"devtools/fuzz"}.intersection(workspace.get("exclude", []))
     by_dir = {c.dir: c for c in crates if c.dir in member_set}
     for crate in crates:
-        if crate.dir not in member_set:
+        if crate.dir not in member_set and crate.dir not in standalone:
             continue
         zone = _base(crate.zone)
         for dep in crate.deps:
@@ -251,7 +249,7 @@ def rust_problems(crates: list[Crate], members: list[str], files: list[str]) -> 
             f"check-deps: {d}/Cargo.toml: R8: a crate must live under protocol/, server/, clients/ or devtools/. "
             "Move it there and list it in the root members."
         )
-    for d in sorted(expected - member_set):
+    for d in sorted(expected - member_set - standalone):
         problems.append(
             f"check-deps: {d}: R8: has a Cargo.toml but is not in the root Cargo.toml's members. Add it to members."
         )
@@ -359,7 +357,7 @@ def main(argv: list[str]) -> int:
     files = tracked(root)
     found = crates(root, files)
     problems = (
-        rust_problems(found, members(root), files) + ts_problems(root, files) + layout_problems(root, files)
+        rust_problems(root, found, files) + ts_problems(root, files) + layout_problems(root, files)
     )
     for line in problems:
         print(line)
