@@ -35,18 +35,37 @@ test("a record has the server's fields and types", () => {
   expect(["windows", "macos", "linux"]).toContain(crash.os)
 })
 
+test("half a surrogate pair is written as JSON any reader takes", () => {
+  const home = temp()
+  const path = writeCrash(home, crashOf(new Error("cut \uD83D text"), new Date(0)))
+  const text = readFileSync(path, "utf8")
+  expect(text).not.toContain("\\ud83d")
+  expect(JSON.parse(text).message).toBe("Error: cut \uFFFD text")
+})
+
+test("a location keeps a path with spaces", () => {
+  const error = new Error("x")
+  error.stack = "Error: x\n    at f (C:\\Program Files\\H7\\main.ts:4:2)\n    at C:\\Program Files\\H7\\a.ts:1:1"
+  expect(crashOf(error, new Date(0)).location).toBe("C:\\Program Files\\H7\\main.ts:4:2")
+  error.stack = "Error: x\n    at /opt/my h7/a.ts:1:1"
+  expect(crashOf(error, new Date(0)).location).toBe("/opt/my h7/a.ts:1:1")
+})
+
 test("anything thrown is recorded, not only errors", () => {
   const crash = crashOf("a string", new Date(0))
   expect(crash.message).toBe("thrown: a string")
   expect(crash.backtrace).toEqual([])
   expect(crash.location).toBeNull()
+  // Not even printable.
+  expect(crashOf(Object.create(null), new Date(0)).message).toBe("thrown: an unprintable object")
 })
 
 test("ids are unique and sort in time order", () => {
   const at = new Date(Date.UTC(2026, 0, 2, 3, 4, 5, 6))
-  const ids = [crashId(at), crashId(at), crashId(new Date(at.getTime() + 1))]
-  expect(new Set(ids).size).toBe(3)
+  const ids = [crashId(at), crashId(at), crashId(at, 1, 500), crashId(new Date(at.getTime() + 1)), crashId(new Date(at.getTime() + 1000))]
+  expect(new Set(ids).size).toBe(5)
   expect([...ids].sort()).toEqual(ids)
+  expect(ids[0]).toMatch(/^\d{8}T\d{6}Z-\d{9}-\d{10}-\d{6,}$/)
 })
 
 test("a record is a new private file, and the newest are kept", () => {
@@ -60,11 +79,14 @@ test("a record is a new private file, and the newest are kept", () => {
   expect(() => writeCrash(home, again)).toThrow()
   // Files that are not records stay; records of both components count.
   writeFileSync(join(dir, "notes.txt"), "mine")
+  // Looks like a record, is not one of ours: stays.
+  writeFileSync(join(dir, "server-20000101Tx.json"), "{}")
   writeFileSync(join(dir, "server-20210101T000000Z-000000000-0000000001-000000.json"), "{}")
   for (let i = 0; i < KEEP + 3; i++) writeCrash(home, crashOf(new Error(`e${i}`), new Date(Date.UTC(2022, 0, 1, 0, 0, i))))
   const left = readdirSync(dir)
   expect(left).toContain("notes.txt")
-  expect(left.filter((n) => n.endsWith(".json")).length).toBe(KEEP)
+  expect(left).toContain("server-20000101Tx.json")
+  expect(left.filter((n) => n.endsWith(".json")).length).toBe(KEEP + 1)
   expect(left.some((n) => n.startsWith("server-2021"))).toBe(false)
   expect(left).not.toContain(first.split(/[\\/]/).pop())
 })
@@ -86,6 +108,30 @@ test("an uncaught error is recorded, the terminal put back, and the window exits
   expect(records[0]).toMatch(/^tui-\d{8}T\d{6}Z-.*\.json$/)
   expect(said.join("")).toContain("nobody caught me")
   expect(said.join("")).toContain("h7 bug")
+})
+
+test("the terminal is put back before anything is said", async () => {
+  const home = temp()
+  const steps: string[] = []
+  const handle = crashHandler(() => home, {
+    restore: async () => void steps.push("restore"),
+    exit: (code) => void steps.push(`exit ${code}`),
+    stderr: () => void steps.push("say"),
+  })
+  await handle(new Error("x"))
+  expect(steps[0]).toBe("restore")
+  expect(steps.at(-1)).toBe("exit 1")
+})
+
+test("the window exits 1 even when nothing else works", async () => {
+  const steps: string[] = []
+  const handle = crashHandler(() => { throw new Error("no home") }, {
+    restore: async () => { throw new Error("no terminal") },
+    exit: (code) => void steps.push(`exit ${code}`),
+    stderr: () => { throw new Error("no stderr") },
+  })
+  await handle(Object.create(null))
+  expect(steps).toEqual(["exit 1"])
 })
 
 test("a crash that cannot be recorded still puts the terminal back", async () => {

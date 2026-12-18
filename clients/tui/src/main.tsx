@@ -11,7 +11,7 @@ import { CLIENT_VERSION, Client } from "./connection/client"
 import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
 import { stopServer } from "./connection/stop"
-import { installCrashHandlers } from "./crash"
+import { installCrashHandlers, isCrashing } from "./crash"
 import { runPlugin } from "./plugin"
 import { runUpdate } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
@@ -54,7 +54,8 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir() })
   let leaving = false
   const leave = async (code: number, message?: string) => {
-    if (leaving) return
+    // A crash being handled leaves with 1, whatever comes next.
+    if (leaving || isCrashing()) return
     leaving = true
     // The window's thread lets it go as the connection closes.
     // A message not sent yet is not lost with the window.
