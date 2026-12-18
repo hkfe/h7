@@ -179,7 +179,10 @@ pub fn edit(
 
 /// The table at `key`, made (as `[a.b]`, its parents implicit) when
 /// missing.
-fn table_at<'a>(doc: &'a mut DocumentMut, key: &[&str]) -> Result<&'a mut Table, ConfigError> {
+pub(crate) fn table_at<'a>(
+    doc: &'a mut DocumentMut,
+    key: &[&str],
+) -> Result<&'a mut Table, ConfigError> {
     let mut table = doc.as_table_mut();
     for (i, part) in key.iter().enumerate() {
         let last = i + 1 == key.len();
@@ -243,6 +246,26 @@ fn existing_table<'a>(
         table = table.get_mut(part)?.as_table_like_mut()?;
     }
     Some(table)
+}
+
+/// A value typed on a command line: TOML (`2`, `true`, `["a"]`,
+/// `"quoted"`), else the text itself as a string.
+pub fn parse_value(raw: &str) -> toml_edit::Value {
+    match raw.trim().parse::<toml_edit::Value>() {
+        Ok(value) => {
+            let mut value = value;
+            value.decor_mut().clear();
+            value
+        }
+        Err(_) => raw.into(),
+    }
+}
+
+/// A dotted key (`plugins.discord.client_id`) as its parts; a part may be
+/// quoted (`plugins."my.tool".x`).
+pub fn split_key(key: &str) -> Option<Vec<String>> {
+    let parsed: Vec<toml_edit::Key> = toml_edit::Key::parse(key).ok()?;
+    Some(parsed.iter().map(|k| k.get().to_string()).collect())
 }
 
 /// Resets settings of `plugin` to their defaults, in one write: each of
@@ -445,5 +468,22 @@ mod tests {
         fs::remove_file(h.path().join("config.toml.bak")).unwrap();
         assert!(migrate(h.path(), &["working"]).unwrap().is_empty());
         assert!(!h.path().join("config.toml.bak").exists());
+    }
+
+    #[test]
+    fn command_line_values_and_keys() {
+        assert_eq!(parse_value("2").as_integer(), Some(2));
+        assert_eq!(parse_value(" true ").as_bool(), Some(true));
+        assert_eq!(parse_value("hello world").as_str(), Some("hello world"));
+        assert_eq!(parse_value("\"123\"").as_str(), Some("123"));
+        assert_eq!(
+            parse_value("[\"a\", 1]").as_array().map(|a| a.len()),
+            Some(2)
+        );
+        assert_eq!(
+            split_key("plugins.\"my.tool\".x").unwrap(),
+            vec!["plugins", "my.tool", "x"]
+        );
+        assert!(split_key("a..b").is_none());
     }
 }
