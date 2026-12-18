@@ -249,7 +249,7 @@ impl<'a> Run<'a> {
         }
         if let Some(line) = &step.send_raw {
             if let Ok(request) = serde_json::from_str::<Value>(line) {
-                self.inside_work(&request).map_err(plain)?;
+                spawn::inside_work(&self.sandbox.work, &request).map_err(plain)?;
             }
             let line = format!("{}\n", line.trim_end_matches('\n'));
             let client = self.client(at).map_err(plain)?;
@@ -323,7 +323,7 @@ impl<'a> Run<'a> {
         mut send: Value,
         within: Duration,
     ) -> Result<Value, String> {
-        self.inside_work(&send)?;
+        spawn::inside_work(&self.sandbox.work, &send)?;
         let window = &mut self.windows[at];
         window.next_id += 1;
         let id = window.next_id;
@@ -351,19 +351,6 @@ impl<'a> Run<'a> {
                 return Ok(message);
             }
         }
-    }
-
-    /// Refuses a request whose `cwd` is outside `$WORK`: the server would
-    /// open a thread there, and fake-claude writes its log in it.
-    fn inside_work(&self, request: &Value) -> Result<(), String> {
-        // An empty one (attaching by id) names no folder.
-        if let Some(cwd) = request["cwd"].as_str()
-            && !cwd.is_empty()
-            && !Path::new(cwd).starts_with(&self.sandbox.work)
-        {
-            return Err(format!("cwd {cwd} is outside $WORK"));
-        }
-        Ok(())
     }
 
     /// Moves what the client has read, and what comes within `limit`,

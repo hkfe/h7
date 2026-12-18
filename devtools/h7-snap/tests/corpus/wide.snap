@@ -1,0 +1,15 @@
+h7-snap 1
+scene wide
+size 10x2
+cursor none
+palette
+  0 fg=#cccccc bg=- a=
+text
+|世界!     |
+|é👩‍💻äx     |
+wide
+  0: 0 2
+  1: 1
+style
+  0: 0*10
+  1: 0*10
