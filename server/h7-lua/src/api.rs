@@ -184,6 +184,11 @@ pub fn plugin_h7(
         lua.create_function(|lua, t: Value| {
             let t = match t {
                 Value::Nil => lua.create_table()?,
+                Value::Table(t) if t.is_readonly() => {
+                    return Err(crate::error::bad_argument(
+                        "h7.array cannot mark a read-only table; copy it first",
+                    ));
+                }
                 Value::Table(t) => t,
                 other => {
                     return Err(crate::error::bad_argument(format!(

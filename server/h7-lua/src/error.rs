@@ -6,9 +6,9 @@
 //! `h7/<code>` ([`Code`]); a plugin's own are `<plugin>/<code>`, made with
 //! `h7.error(code, vars?)`.
 //!
-//! Thrown errors stay strings, as they always were. New throws start with
-//! their code, `"h7/bad_argument: <message>"`, so a caller can read it with
-//! `err:match("^(%S+):")`.
+//! Thrown errors work as they always did. A new throw's text starts with
+//! its code, `"h7/bad_argument: <message>"`, so a caller can read it with
+//! `tostring(err):match("(h7/[%w_]+):")`.
 
 use mlua::{Lua, Result, Table, Value};
 
