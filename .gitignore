@@ -2,6 +2,8 @@
 /dist
 /clients/*/node_modules
 /clients/*/dist
+# Frames `bun snap/run.ts` writes without --update.
+/clients/tui/snap/out
 # Left behind in clones updated across the move to clients/ (v0.3). Kept
 # for good: an old `h7 update` checks tui/ for new files.
 /tui/node_modules
