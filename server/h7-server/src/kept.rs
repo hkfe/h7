@@ -704,10 +704,27 @@ mod tests {
             {"tool":"Bash"},
             {"tool":"Glob"},
             {"command":{"tool":"Bash","words":["cargo","test"]}},
-            {"command":{"tool":"Bash","words":["bash"]}}
+            {"command":{"tool":"Bash","words":["bash"]}},
+            {"files":{"tool":"Write","dir":""}},
+            {"files":{"tool":"Write","dir":"/a/src"}},
+            {"files":{"tool":"NotebookEdit","dir":"/a/nb"}},
+            {"files":{"tool":"Write","dir":"/a/.git"}},
+            {"files":{"tool":"Write","dir":"/a/../b"}},
+            {"host":{"tool":"WebFetch","host":"[::1]:8080"}},
+            {"host":{"tool":"WebFetch","host":"docs.rs"}},
+            {"host":{"tool":"WebFetch","host":"[::1"}},
+            {"host":{"tool":"WebFetch","host":"\t"}}
         ]}]}"#;
         fs::write(home.path().join(FILE), text).unwrap();
-        let held = read(home.path());
+        let held = read(home.path()).unwrap();
+        let files = |tool: &str, dir: &str| Rule::Files {
+            tool: tool.into(),
+            dir: PathBuf::from(dir),
+        };
+        let host = |host: &str| Rule::Host {
+            tool: "WebFetch".into(),
+            host: host.into(),
+        };
         assert_eq!(
             held.threads[0].rules,
             [
@@ -716,6 +733,11 @@ mod tests {
                     tool: "Bash".into(),
                     words: vec!["cargo".into(), "test".into()],
                 },
+                files("Write", ""),
+                files("Write", "/a/src"),
+                files("NotebookEdit", "/a/nb"),
+                host("[::1]:8080"),
+                host("docs.rs"),
             ]
         );
     }

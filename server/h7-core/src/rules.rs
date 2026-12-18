@@ -425,7 +425,9 @@ fn has_name(host: &str) -> bool {
         Some(v6) => match v6.split_once(']') {
             Some((addr, rest)) => (
                 !addr.is_empty()
-                    && addr.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.'),
+                    && addr
+                        .chars()
+                        .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.'),
                 rest,
             ),
             None => (false, ""),
@@ -434,14 +436,15 @@ fn has_name(host: &str) -> bool {
             let end = host.find(':').unwrap_or(host.len());
             let name = &host[..end];
             let ok = !name.is_empty()
-                && (name.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+                && (name.chars())
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
             (ok, &host[end..])
         }
     };
     let port_ok = port.is_empty()
-        || port.strip_prefix(':').is_some_and(|p| {
-            (1..=5).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit())
-        });
+        || port
+            .strip_prefix(':')
+            .is_some_and(|p| (1..=5).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit()));
     name_ok && port_ok
 }
 
@@ -881,9 +884,24 @@ mod tests {
         }
         // A program with a subcommand keeps it, and allows only it.
         for (tool, approved, same, words) in [
-            ("Bash", "git.exe status -s", "git.exe status", vec!["git.exe", "status"]),
-            ("PowerShell", "npm.ps1 list -g", "npm.ps1 list", vec!["npm.ps1", "list"]),
-            ("PowerShell", "C:git.exe status", "C:git.exe status -s", vec!["C:git.exe", "status"]),
+            (
+                "Bash",
+                "git.exe status -s",
+                "git.exe status",
+                vec!["git.exe", "status"],
+            ),
+            (
+                "PowerShell",
+                "npm.ps1 list -g",
+                "npm.ps1 list",
+                vec!["npm.ps1", "list"],
+            ),
+            (
+                "PowerShell",
+                "C:git.exe status",
+                "C:git.exe status -s",
+                vec!["C:git.exe", "status"],
+            ),
         ] {
             let rule = Rule::for_request(tool, &json!({ "command": approved })).unwrap();
             let want = Rule::Command {
@@ -944,17 +962,33 @@ mod tests {
         } else {
             &[]
         };
-        let all = ["/repo/.git./config", "/repo/.git /config", "/repo/GIT~1/config", "/home/me/.ssh./id_rsa"];
+        let all = [
+            "/repo/.git./config",
+            "/repo/.git /config",
+            "/repo/GIT~1/config",
+            "/home/me/.ssh./id_rsa",
+        ];
         for &path in all.iter().chain(windows) {
             assert!(
                 Rule::for_request("Write", &json!({ "file_path": path })).is_none(),
                 "{path}"
             );
-            assert!(!floor_permits("Write", &json!({ "file_path": path })), "{path}");
+            assert!(
+                !floor_permits("Write", &json!({ "file_path": path })),
+                "{path}"
+            );
         }
         // Names that only look alike stay allowed.
-        for path in ["/repo/gitlab/x", "/repo/.github/x", "/repo/a~1/x", "/repo/notes.txt"] {
-            assert!(floor_permits("Write", &json!({ "file_path": path })), "{path}");
+        for path in [
+            "/repo/gitlab/x",
+            "/repo/.github/x",
+            "/repo/a~1/x",
+            "/repo/notes.txt",
+        ] {
+            assert!(
+                floor_permits("Write", &json!({ "file_path": path })),
+                "{path}"
+            );
         }
     }
 
