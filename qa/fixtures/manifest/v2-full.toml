@@ -1,0 +1,97 @@
+schema = 2
+name = "discord"
+version = "0.3.0"
+description = "Discord Rich Presence: what you do in H7 on your Discord profile"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+keywords = ["presence"]
+default = false
+
+[h7]
+api = "^1.0"
+min = "0.3.0"
+
+[dependencies]
+motion = "^0.3"
+sparkle = { version = "^0.3", optional = true }
+
+[conflicts]
+other-presence = { version = "*", reason = "both set your Discord activity" }
+
+[permissions]
+presence = "shows what you do in H7 on your Discord profile"
+run = { programs = ["gh", "git"], why = "reads the branch" }
+
+[load]
+lazy = false
+events = []
+files = []
+
+[commands.celebrate]
+description = "Celebrate something: /celebrate <what>"
+
+[keys."ctrl+b"]
+description = "agents"
+after_ms = 0
+
+[settings.show_model]
+type = "bool"
+default = true
+title = "Show the model"
+
+[settings.client_id]
+type = "string"
+default = ""
+optional = true
+pattern = "^[0-9]{0,20}$"
+title = "Discord application id"
+help = "Leave empty to use H7's own app."
+advanced = true
+
+[settings.every_s]
+type = "float"
+default = 4
+min = 0
+max = 3600
+reload = true
+
+[settings.words]
+type = "list"
+item = "string"
+default = "hello"
+
+[settings.images]
+type = "list"
+item = { type = "enum", values = ["opus", "sonnet"] }
+default = ["opus"]
+unique = true
+
+[settings.summary]
+type = "enum"
+values = ["off", "short", "full"]
+labels = ["Off", "Short", "Full"]
+default = "short"
+
+[settings.count]
+type = "int"
+default = 6
+min = 1
+max = 100
+
+[settings.agent_model]
+type = "model"
+optional = true
+
+[settings.folder]
+type = "path"
+default = "~"
+dir = true
+
+[errors.no_client]
+level = "warn"
+message = "Discord is not running, or it has no IPC pipe."
+help = "Start the Discord desktop app. H7 tries again every 30 s."
+
+[x-tooling]
+anything = 1

@@ -80,6 +80,13 @@ pub fn server_key(canonical_home: &Path) -> io::Result<String> {
     Ok(key)
 }
 
+/// A fresh `nonce` for a `hello`: 32 random hex characters.
+pub fn nonce() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(hex(&bytes))
+}
+
 /// What a server answers to a client's `nonce`: the SHA-256, in hex, of
 /// `h7-server-proof`, the key and the nonce, each followed by a newline.
 pub fn proof(key: &str, nonce: &str) -> String {
