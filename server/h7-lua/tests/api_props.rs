@@ -246,15 +246,17 @@ impl Probe {
         }
     }
 
+    /// Whether the call returned (else it raised a Lua error), and its
+    /// time inside Lua. A call the budget stopped counts as an error that
+    /// took the whole budget.
     fn call(&mut self, path: &str, args: &[&str]) -> (bool, Duration) {
-        let line = format!("{path} {args:?}");
-        self.try_call(path, args)
-            .unwrap_or_else(|| panic!("no result for {line}"))
+        match self.try_call(path, args) {
+            Outcome::Done(ok, elapsed) => (ok, elapsed),
+            Outcome::Stopped => (false, self.budget),
+        }
     }
 
-    /// The call's outcome and its time inside Lua, or `None` when the
-    /// budget stopped the command before it could say.
-    fn try_call(&mut self, path: &str, args: &[&str]) -> Option<(bool, Duration)> {
+    fn try_call(&mut self, path: &str, args: &[&str]) -> Outcome {
         let mut line = path.to_owned();
         for tag in args {
             line.push(' ');
@@ -264,16 +266,30 @@ impl Probe {
             self.scripts
                 .run_command("invoke", &line, Some(&self.world.session))
         );
-        // A command can exist and still fault. Only a completed pcall reports back.
+        // A command can exist and still fault. Only a completed pcall
+        // reports back; the budget says it stopped the command.
         let mut shown = notices(&mut self.scripts);
-        let last = shown.pop()?;
+        let last = shown
+            .pop()
+            .unwrap_or_else(|| panic!("no result and no budget notice for {line}"));
+        if last.contains("took longer than") {
+            return Outcome::Stopped;
+        }
         let (ok, seconds) = match last.split_once(' ') {
             Some(("ok", seconds)) => (true, seconds),
             Some(("error", seconds)) => (false, seconds),
             _ => panic!("{line}: {last}"),
         };
-        Some((ok, Duration::from_secs_f64(seconds.parse().unwrap())))
+        Outcome::Done(ok, Duration::from_secs_f64(seconds.parse().unwrap()))
     }
+}
+
+/// How one call ended.
+enum Outcome {
+    /// It returned (`true`) or raised a Lua error, in this time inside Lua.
+    Done(bool, Duration),
+    /// The budget stopped the command (a 1 MiB scrub, say).
+    Stopped,
 }
 
 fn arguments() -> impl Strategy<Value = Vec<&'static str>> {
@@ -404,9 +420,11 @@ proptest! {
 }
 
 proptest! {
-    // Every function each case, a 1 MiB argument among them: few cases.
+    // Every function each case, a 1 MiB argument among them: few cases,
+    // and few shrinks (each replays every function).
     #![proptest_config(ProptestConfig {
         cases: 8,
+        max_shrink_iters: 4,
         rng_seed: RngSeed::Fixed(7),
         failure_persistence: None,
         ..ProptestConfig::default()
@@ -420,13 +438,13 @@ proptest! {
             let begun = Instant::now();
             match probe.try_call(&path, &args) {
                 // Timed inside Lua, around the call alone.
-                Some((_, elapsed)) => {
+                Outcome::Done(_, elapsed) => {
                     prop_assert!(elapsed <= limit, "{} {:?} took {:?}", path, args, elapsed);
                 }
-                // The budget stopped it (a 1 MiB scrub, say): that is the
-                // budget holding. The command as a whole still ends near
-                // it (the margin is for a slow machine around the call).
-                None => {
+                // The budget stopped it: that is the budget holding. The
+                // command as a whole still ends near it (the margin is for
+                // a slow machine around the call).
+                Outcome::Stopped => {
                     let taken = begun.elapsed();
                     prop_assert!(
                         taken <= probe.budget + Duration::from_millis(1_000),
