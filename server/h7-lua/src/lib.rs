@@ -193,6 +193,8 @@ pub struct Setup {
     pub run: Option<RunAccess>,
     /// Gives scripts that declare the `agents` permission `h7.agents`.
     pub agents: Option<AgentsAccess>,
+    /// Gives scripts that declare the `history` permission `h7.history`.
+    pub history: Option<HistoryAccess>,
     /// Lets scripts that declare the `bypass` permission turn Claude's
     /// approvals off (`bypassPermissions`).
     pub bypass: Option<BypassAccess>,
@@ -223,6 +225,25 @@ pub struct About {
     /// The H7 home.
     pub home: PathBuf,
 }
+
+/// What lets plugins read every Claude chat on the computer
+/// (`h7.history.scan`): whether the user let a plugin, letting it, and
+/// starting scan `id` off the plugin thread, whose batch comes back
+/// through [`Scripts::scanned`] with the same id.
+#[derive(Clone)]
+pub struct HistoryAccess {
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
+    pub scan: StartScan,
+}
+
+/// Starts scan `id` from `cursor` for a script, in the session it runs in.
+pub type StartScan = Arc<dyn Fn(u64, Option<String>, Option<&Session>) + Send + Sync>;
+
+/// The most chat lines, in bytes, one `h7.history.scan` reads.
+pub const SCAN_BYTES: u64 = 4 << 20;
+
+pub use h7_core::{ScanBatch, ScanItem};
 
 /// What lets plugins start background sessions (`h7.agents.start`):
 /// whether the user let a plugin, letting it, and starting one, which
@@ -469,6 +490,11 @@ struct Registry {
     /// Plugins the user is being asked about for `agents`, and the starts
     /// that wait.
     agents_asking: BTreeMap<String, Vec<(AgentStart, Pick)>>,
+    /// Scans of the chats under way: id to the callback.
+    scans: BTreeMap<u64, Pick>,
+    /// Plugins the user is being asked about for `history`, and the scans
+    /// that wait (their cursors).
+    history_asking: BTreeMap<String, Vec<(Option<String>, Pick)>>,
     /// Who may turn approvals off.
     bypass: Option<BypassAccess>,
     /// Plugins the user is being asked about for `bypass`, and the
@@ -1528,6 +1554,35 @@ impl Scripts {
         true
     }
 
+    /// Calls back the script that started scan `id` with its batch
+    /// (`{cursor, done, restarted, reset, gone, items}`) or `{error}`.
+    /// False if no script waits for it.
+    pub fn scanned(&mut self, id: u64, result: Result<ScanBatch, String>) -> bool {
+        let Some(waiting) = self.registry.borrow_mut().scans.remove(&id) else {
+            return false;
+        };
+        let answer = match result {
+            Ok(batch) => api::batch_table(&self.lua, batch),
+            Err(why) => (|| {
+                let t = self.lua.create_table()?;
+                t.set("error", why)?;
+                Ok(t)
+            })(),
+        };
+        match answer {
+            Ok(answer) => self.call(
+                &waiting.owner,
+                &waiting.script,
+                &waiting.function,
+                waiting.session.as_ref(),
+                Entry::Call,
+                answer,
+            ),
+            Err(e) => self.error(&waiting.script, &e),
+        }
+        true
+    }
+
     /// Hands a run's result (or why there is none) to the script that
     /// asked, as `{code, stdout, stderr}` or `{error}`. False if no run
     /// waits under `id` (its script was reloaded).
@@ -1815,6 +1870,7 @@ impl Scripts {
         r.presence_asking.remove(&name);
         r.run_asking.remove(&name);
         r.agents_asking.remove(&name);
+        r.history_asking.remove(&name);
         r.bypass_asking.remove(&name);
         r.sessions_asking.remove(&name);
         let gone: Vec<String> = (r.sources.keys())

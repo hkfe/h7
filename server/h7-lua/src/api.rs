@@ -12,9 +12,9 @@ use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Slot, Transition, UiPiece
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
 use crate::{
-    AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, ModelAccess,
-    Origin, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScriptCommand,
-    Setup, Size, Source, View, plugin_of, require, to_lua, ui,
+    AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, HistoryAccess,
+    ModelAccess, Origin, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, SESSION_MODES,
+    ScanBatch, ScriptCommand, Setup, Size, Source, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -215,6 +215,10 @@ pub fn plugin_h7(
     h7.set(
         "agents",
         agents_table(lua, registry, &id, setup.agents.clone())?,
+    )?;
+    h7.set(
+        "history",
+        history_table(lua, registry, &id, setup.history.clone())?,
     )?;
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     let runner = setup.run.clone();
@@ -1824,6 +1828,190 @@ fn refuse_run(lua: &Lua, registry: &Rc<RefCell<Registry>>, waiting: Pick, cmd: &
 /// message; the agents dashboard lists it under `name`. `result` is
 /// `{session_id}` or `{error}`. The first time, the user is asked whether
 /// the plugin may.
+/// `h7.history`, for a home plugin that declares `--! permissions:
+/// history`: `scan(cursor, fn(batch, ctx))` reads what was added to
+/// Claude's stored chats since `cursor` (nil: from the start), at most
+/// [`crate::SCAN_BYTES`] of it, off the plugin thread. `batch` is
+/// `{cursor, done, restarted, reset, gone, items}` or `{error}`; call
+/// again with `batch.cursor` until `done`. The user is always asked first.
+fn history_table(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
+    access: Option<HistoryAccess>,
+) -> Result<Table> {
+    let history = lua.create_table()?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
+    history.set(
+        "scan",
+        lua.create_function(move |lua, (cursor, function): (Option<String>, Function)| {
+            scan_history(lua, &r, &owner, access.as_ref(), cursor, function)
+        })?,
+    )?;
+    Ok(history)
+}
+
+/// One scan at a time per plugin: the next starts from its batch's cursor.
+const MAX_SCANS: usize = 1;
+
+fn scan_history(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
+    access: Option<&HistoryAccess>,
+    cursor: Option<String>,
+    function: Function,
+) -> Result<()> {
+    let (script, plugin, session) = {
+        let r = registry.borrow();
+        (script_of(&r, id), id.name.clone(), r.session.clone())
+    };
+    let declares = (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("history"));
+    if !declares {
+        return Err(mlua::Error::runtime(format!(
+            "h7.history is only for plugins that ask for it: add `--! permissions: history` to {script}"
+        )));
+    }
+    if matches!(id.origin, Origin::Folder(_)) {
+        return Err(mlua::Error::runtime(
+            "h7.history: a folder's plugins may not read every chat; install it in H7's home",
+        ));
+    }
+    acting_owner(&registry.borrow(), id, "h7.history.scan")?;
+    let Some(access) = access.cloned() else {
+        return Err(mlua::Error::runtime("h7.history: no chats here"));
+    };
+    let waiting = Pick {
+        script,
+        owner: Rc::clone(id),
+        function,
+        session,
+    };
+    let mut r = registry.borrow_mut();
+    if in_flight(&r.scans, &r.history_asking, id) >= MAX_SCANS {
+        drop(r);
+        return refuse_scan(
+            lua,
+            registry,
+            waiting,
+            "busy: a scan of this plugin is still going",
+        );
+    }
+    if (access.allowed)(id) {
+        start_scan(&mut r, &access, cursor, waiting);
+        return Ok(());
+    }
+    if r.consent.denied(id, "history") {
+        drop(r);
+        return refuse_scan(lua, registry, waiting, "not allowed to read your chats");
+    }
+    if let Some(queue) = r.history_asking.get_mut(&plugin) {
+        queue.push((cursor, waiting));
+        ask_again(&mut r, id, "history");
+        return Ok(());
+    }
+    let title = format!(
+        "Let the {} plugin read every Claude chat on this computer? It could read what you and Claude wrote in all your projects.",
+        id.label()
+    );
+    let options = vec![
+        PickOption {
+            label: "Allow".into(),
+            description: Some("it may from now on (saved in config.toml)".into()),
+            current: None,
+        },
+        PickOption {
+            label: "Don't allow".into(),
+            description: Some("until H7 restarts".into()),
+            current: None,
+        },
+    ];
+    r.history_asking
+        .insert(plugin.clone(), vec![(cursor, waiting)]);
+    let ui_id = ask(
+        &mut r,
+        id,
+        "history",
+        vec!["history".into()],
+        title,
+        options,
+    );
+    let (reg, owner, asked) = (Rc::clone(registry), Rc::clone(id), ui_id.clone());
+    let answered = lua.create_function(move |lua, (index, _ctx): (Option<u64>, Table)| {
+        reg.borrow().consent.settle(&asked);
+        let queue = (reg.borrow_mut().history_asking.remove(&plugin)).unwrap_or_default();
+        if index == Some(1) {
+            (access.allow)(&owner);
+            let mut r = reg.borrow_mut();
+            for (cursor, waiting) in queue {
+                start_scan(&mut r, &access, cursor, waiting);
+            }
+            return Ok(());
+        }
+        reg.borrow().consent.deny(&owner, "history");
+        each(queue, |(_, waiting)| {
+            refuse_scan(lua, &reg, waiting, "not allowed to read your chats")
+        })
+    })?;
+    r.picks.insert(
+        ui_id,
+        Pick {
+            script: script_of(&r, id),
+            owner: Rc::clone(id),
+            function: answered,
+            session: None,
+        },
+    );
+    Ok(())
+}
+
+fn start_scan(
+    registry: &mut Registry,
+    access: &HistoryAccess,
+    cursor: Option<String>,
+    waiting: Pick,
+) {
+    let id = crate::next_call_id();
+    let session = waiting.session.clone();
+    registry.scans.insert(id, waiting);
+    (access.scan)(id, cursor, session.as_ref());
+}
+
+/// Calls back a scan that cannot run with `{error}`.
+fn refuse_scan(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    waiting: Pick,
+    why: &str,
+) -> Result<()> {
+    let answer = lua.create_table()?;
+    answer.set("error", why)?;
+    call_back(lua, registry, waiting, answer)
+}
+
+/// A scan's batch as the table `h7.history.scan` hands back.
+pub(crate) fn batch_table(lua: &Lua, batch: ScanBatch) -> Result<Table> {
+    let t = lua.create_table()?;
+    t.set("cursor", batch.cursor)?;
+    t.set("done", batch.done)?;
+    t.set("restarted", batch.restarted)?;
+    t.set("reset", batch.reset)?;
+    t.set("gone", batch.gone)?;
+    let items = lua.create_table_with_capacity(batch.items.len(), 0)?;
+    for (i, item) in batch.items.into_iter().enumerate() {
+        let row = lua.create_table()?;
+        row.set("chat_id", item.chat_id)?;
+        row.set("cwd", item.cwd)?;
+        row.set("entry_id", item.entry_id)?;
+        row.set("at_ms", item.at_ms)?;
+        row.set("role", item.role)?;
+        row.set("text", item.text)?;
+        items.set(i + 1, row)?;
+    }
+    t.set("items", items)?;
+    Ok(t)
+}
+
 fn agents_table(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,

@@ -15,7 +15,10 @@ pub use agents::{Agent, AgentState, Change, Todo};
 pub use h7_claude::complete;
 pub use h7_claude::json::lenient as lenient_json;
 pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
-pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
+pub use h7_history::scan as history_scan;
+pub use h7_history::{
+    ChatSummary, Kind, ScanBatch, ScanItem, SlashCommand, Source, one_line, with_cli_commands,
+};
 pub use home::{AllExtras, ChatExtras, Config, folder_key, write_replacing};
 pub use rules::Rule;
 pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
@@ -71,6 +74,11 @@ impl Core {
 
     pub fn h7_home(&self) -> &Path {
         &self.h7_home
+    }
+
+    /// Claude's own folder (`~/.claude`), where its chats are.
+    pub fn claude_dir(&self) -> &Path {
+        &self.claude_dir
     }
 
     /// A `config.toml` value by its dotted key, read now.
