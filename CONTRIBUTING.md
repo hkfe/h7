@@ -135,7 +135,8 @@ cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
 target\debug\h7-qa run protocol\conformance qa\scenarios\smoke
 ```
 
-`--json` prints one line per scenario, with the failing step, what it
+CI's `qa` job runs both folders on Windows, Linux and macOS whenever
+the server, h7-qa or a scenario changes. `--json` prints one line per scenario, with the failing step, what it
 expected and the last messages the client got; `--keep` keeps a failed
 scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
 
@@ -185,10 +186,10 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
-| `protocol/`, `server/`, `devtools/fake-claude/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e |
-| `protocol/rust/` | rust, e2e, tui |
+| `protocol/`, `server/`, `devtools/fake-claude/`, `devtools/h7-qa/`, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa |
+| `protocol/rust/` | rust, e2e, qa, tui |
 | `clients/tui/` | tui, e2e (`clients/tui/src/protocol.ts`: rust too) |
-| `plugin-registry/` | rust, e2e, index, luau |
+| `plugin-registry/` | rust, e2e, qa, index, luau |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `qa/fixtures/` | python |
 | `.github/workflows/` | actionlint |
