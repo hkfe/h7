@@ -123,6 +123,11 @@ pub enum Event {
         duration_ms: u64,
         context_used: u64,
         context_window: u64,
+        /// The turn failed (the CLI's result said `is_error`): a notice
+        /// says why.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>"))]
+        is_error: bool,
     },
     /// Model, permission mode or busy changed.
     Status {

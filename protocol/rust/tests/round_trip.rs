@@ -498,9 +498,22 @@ fn events() {
             duration_ms: 10,
             context_used: 100,
             context_window: 200,
+            is_error: false,
         },
         json!({"kind":"turn_ended","usage":{"output_tokens":3},"cost_usd":0.5,"duration_ms":10,
                "context_used":100,"context_window":200}),
+    );
+    check(
+        Event::TurnEnded {
+            usage: json!({}),
+            cost_usd: 0.5,
+            duration_ms: 10,
+            context_used: 100,
+            context_window: 200,
+            is_error: true,
+        },
+        json!({"kind":"turn_ended","usage":{},"cost_usd":0.5,"duration_ms":10,
+               "context_used":100,"context_window":200,"is_error":true}),
     );
     check(
         Event::Status {

@@ -29,7 +29,7 @@ use crate::conn::{self, Attach, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::kept::{self, Kept};
 use crate::log;
-use crate::plugins::{Plugins, RuntimeKey, Shown};
+use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts};
 
 /// How long a session stays with no client attached, no turn running and
 /// no approval or question open. Then it goes dormant: its `claude` stops,
@@ -347,6 +347,7 @@ impl Hub {
         let log = stored_log(&session);
         let reopened = !log.is_empty();
         let snapshot = session.snapshot();
+        let snapshot_cost = snapshot.status.cost_usd;
         let naming = naming.unwrap_or_else(|| self.naming(snapshot.status.session_id.clone()));
         let status = Status {
             model: snapshot.status.model.clone(),
@@ -417,7 +418,8 @@ impl Hub {
             }
         }
         let (hub, session_id) = (Arc::clone(self), id.clone());
-        thread::spawn(move || hub.forward(&session_id, events, status));
+        let facts = TurnFacts::new(snapshot_cost);
+        thread::spawn(move || hub.forward(&session_id, events, status, facts));
         id
     }
 
@@ -1573,7 +1575,13 @@ impl Hub {
     }
 
     /// Passes one session's core events on until the session is gone.
-    fn forward(&self, session_id: &str, updates: Receiver<Update>, mut status: Status) {
+    fn forward(
+        &self,
+        session_id: &str,
+        updates: Receiver<Update>,
+        mut status: Status,
+        mut facts: TurnFacts,
+    ) {
         let mut blocks = Blocks::default();
         for update in updates {
             let session = self.session(session_id);
@@ -1664,7 +1672,9 @@ impl Hub {
                 .collect();
             if let Some(session) = session {
                 for event in out {
-                    self.plugins.event(session_id, session.clone(), event);
+                    let more = facts.follow(session_id, &session, &event);
+                    self.plugins
+                        .event_with(session_id, session.clone(), event, more);
                 }
             }
             if !ends.is_empty() {

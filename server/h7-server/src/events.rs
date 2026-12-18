@@ -207,13 +207,14 @@ fn convert_whole(event: &Core) -> Option<Event> {
             context_window,
             cost_usd,
             duration_ms,
-            ..
+            is_error,
         } => Event::TurnEnded {
             usage,
             cost_usd,
             duration_ms,
             context_used: context_tokens,
             context_window,
+            is_error,
         },
         Core::Ended { reason } => Event::Ended { reason },
         Core::ModelChanged { .. } | Core::ModeChanged { .. } | Core::EffortChanged { .. } => {

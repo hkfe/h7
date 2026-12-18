@@ -81,6 +81,110 @@ impl Wanted {
     }
 }
 
+/// What plugins get with each `turn_ended` of a thread, besides the event:
+/// `cost_delta_usd` (what this turn cost: the event's `cost_usd` is the
+/// chat's total), `model`, `chat_id`, `turn` (1, 2, ... in this thread
+/// since the server started) and `id`, unique to the turn, to count it
+/// once.
+pub struct TurnFacts {
+    turns: u64,
+    /// The chat's total cost after the last turn seen.
+    cost: f64,
+}
+
+impl TurnFacts {
+    /// For a thread whose chat had cost `cost` so far.
+    pub fn new(cost: f64) -> TurnFacts {
+        TurnFacts { turns: 0, cost }
+    }
+
+    /// The facts for `event` of thread `session_id`: none unless a turn
+    /// ended.
+    pub fn follow(
+        &mut self,
+        session_id: &str,
+        session: &Session,
+        event: &Event,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        if !matches!(event, Event::TurnEnded { .. }) {
+            return serde_json::Map::new();
+        }
+        let status = session.status();
+        self.turn(session_id, status.model, status.session_id, event, now_ms())
+    }
+
+    fn turn(
+        &mut self,
+        session_id: &str,
+        model: Option<String>,
+        chat_id: Option<String>,
+        event: &Event,
+        at: u64,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let Event::TurnEnded { cost_usd, .. } = event else {
+            return serde_json::Map::new();
+        };
+        self.turns += 1;
+        // Never below 0: a total that went down (a new process that
+        // counted from 0 again) is no negative cost.
+        let delta = (cost_usd - self.cost).max(0.0);
+        self.cost = *cost_usd;
+        // The time too: thread ids start again with each server.
+        let facts = serde_json::json!({
+            "cost_delta_usd": delta,
+            "model": model,
+            "chat_id": chat_id,
+            "turn": self.turns,
+            "id": format!("{session_id}:{}:{at}", self.turns),
+            "at_ms": at,
+        });
+        match facts {
+            serde_json::Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod turn_facts_tests {
+    use super::*;
+
+    fn ended(cost_usd: f64, is_error: bool) -> Event {
+        Event::TurnEnded {
+            usage: serde_json::Value::Null,
+            cost_usd,
+            duration_ms: 1,
+            context_used: 0,
+            context_window: 0,
+            is_error,
+        }
+    }
+
+    #[test]
+    fn each_turn_gets_its_own_cost_count_and_id() {
+        let mut facts = TurnFacts::new(0.25);
+        let model = Some("opus".to_string());
+        let chat = Some("c1".to_string());
+        let first = facts.turn("s1-1", model.clone(), chat.clone(), &ended(0.75, false), 10);
+        assert_eq!(first["cost_delta_usd"], 0.5);
+        assert_eq!(first["turn"], 1);
+        assert_eq!(first["id"], "s1-1:1:10");
+        assert_eq!(first["model"], "opus");
+        assert_eq!(first["chat_id"], "c1");
+        assert_eq!(first["at_ms"], 10);
+        let second = facts.turn("s1-1", model.clone(), chat.clone(), &ended(1.0, true), 20);
+        assert_eq!(second["cost_delta_usd"], 0.25);
+        assert_eq!(second["turn"], 2);
+        assert_ne!(first["id"], second["id"]);
+        // A total that starts again (a new process) is never a negative cost.
+        let third = facts.turn("s1-1", model, chat, &ended(0.1, false), 30);
+        assert_eq!(third["cost_delta_usd"], 0.0);
+        // Other events get nothing.
+        let text = Event::Text { text: "hi".into() };
+        assert!(facts.turn("s1-1", None, None, &text, 40).is_empty());
+    }
+}
+
 /// The folder a job is for (its window's or its thread's): the base of a
 /// plugin's relative `cwd` when it runs for no thread.
 type Here = Arc<Mutex<Option<PathBuf>>>;
@@ -612,10 +716,27 @@ impl Plugins {
     /// Passes a session's event to the scripts; what they show goes to the
     /// session's clients. One no runtime listens for is dropped here.
     pub fn event(&self, session_id: &str, session: Session, event: Event) {
-        if let Ok(event) = serde_json::to_value(&event) {
+        self.event_with(session_id, session, event, serde_json::Map::new());
+    }
+
+    /// [`Plugins::event`] with `facts` added to the table scripts get (a
+    /// turn's, see [`TurnFacts`]). Every event gets `at_ms`, when it was
+    /// passed on.
+    pub fn event_with(
+        &self,
+        session_id: &str,
+        session: Session,
+        event: Event,
+        facts: serde_json::Map<String, serde_json::Value>,
+    ) {
+        if let Ok(mut event) = serde_json::to_value(&event) {
             let kind = event["kind"].as_str().unwrap_or_default();
             if !self.wanted.wants(kind) {
                 return;
+            }
+            if let Some(fields) = event.as_object_mut() {
+                fields.extend(facts);
+                fields.entry("at_ms").or_insert_with(|| now_ms().into());
             }
             let session_id = session_id.into();
             let _ = (self.jobs).send(Job::Event {
@@ -643,7 +764,7 @@ impl Plugins {
     /// its chat again: a window opened it or a message came).
     pub fn told(&self, session_id: &str, session: Session, kind: &str) {
         let cwd = session.status().cwd.to_string_lossy().into_owned();
-        let event = serde_json::json!({"kind": kind, "cwd": cwd});
+        let event = serde_json::json!({"kind": kind, "cwd": cwd, "at_ms": now_ms()});
         let session_id = session_id.into();
         let _ = (self.jobs).send(Job::Event {
             session_id,
@@ -662,6 +783,10 @@ impl Plugins {
         session: Option<(String, Session)>,
         event: serde_json::Value,
     ) {
+        let mut event = event;
+        if let Some(fields) = event.as_object_mut() {
+            fields.entry("at_ms").or_insert_with(|| now_ms().into());
+        }
         let _ = (self.jobs).send(Job::About {
             runtime,
             cwd,

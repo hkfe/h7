@@ -1872,3 +1872,24 @@ fn a_users_builtin_script_does_not_load() {
     assert!(scripts.commands().is_empty());
     assert!(!scripts.run_command("help", "", None));
 }
+
+#[test]
+fn now_ms_is_the_wall_clock() {
+    let world = World::new();
+    world.script(
+        "clock.luau",
+        r#"h7.command("now", "", function(_, ctx) ctx.notify(tostring(h7.now_ms())) end)"#,
+    );
+    let mut scripts = world.scripts();
+    let before = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    assert!(scripts.run_command("now", "", Some(&world.session)));
+    let shown = pieces(&mut scripts);
+    let Some(UiPiece::Notice { text, .. }) = shown.first() else {
+        panic!("{shown:?}")
+    };
+    let now: u128 = text.parse().unwrap();
+    assert!(now >= before && now < before + 60_000, "{now} {before}");
+}

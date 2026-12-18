@@ -176,6 +176,13 @@ pub fn plugin_h7(
         })?,
     )?;
     h7.set("fs", fs_table(lua)?)?;
+    h7.set(
+        "now_ms",
+        lua.create_function(|_, ()| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            Ok(now.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)))
+        })?,
+    )?;
     let about = setup.about.clone().unwrap_or_else(|| crate::About {
         version: env!("CARGO_PKG_VERSION").into(),
         ..crate::About::default()
@@ -818,8 +825,18 @@ impl UserData for LuaSession {
             table.set("busy", status.busy)?;
             Ok(table)
         });
+        // Each row also has `at_ms`, when its line was written (nil for
+        // a line that said no time).
         methods.add_method("history", |lua, this, ()| {
-            to_lua(lua, &this.session.history())
+            let rows = lua.create_table()?;
+            for (at, event) in this.session.history_timed() {
+                let row = to_lua(lua, &event)?;
+                if let (Value::Table(t), Some(at)) = (&row, at) {
+                    t.set("at_ms", at)?;
+                }
+                rows.push(row)?;
+            }
+            Ok(rows)
         });
         methods.add_method("key", |_, this, ()| Ok(this.session.key()));
         methods.add_method("agents", |lua, this, ()| {
