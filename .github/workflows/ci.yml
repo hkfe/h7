@@ -26,9 +26,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Only a pull request's older runs are cancelled; every push to staging
-  # and master gets its full run.
+  # A pull request's newer run cancels its older one. Everything else gets
+  # a group of its own (the commit and the run): a group holds one pending
+  # run, so a shared one would drop a queued staging push when the next
+  # arrives, and every push to staging and master must get its full run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || format('{0}-{1}', github.sha, github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
