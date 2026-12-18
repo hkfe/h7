@@ -131,7 +131,7 @@ test("a long transcript comes in parts and is put together before the reply reso
       for (const line of lines) {
         const message = JSON.parse(line)
         if (message.type === "hello") {
-          socket.write(encode({ type: "hello_ok", id: message.id, protocol: 2, server_version: "x", epoch: 1 }))
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", epoch: 1 }))
         } else {
           // The latest events in the reply, then the earlier ones, oldest first, then a live event.
           socket.write(encode({ type: "ok", id: message.id, result: { session, transcript: [user("e")], more: true } }))
@@ -175,7 +175,7 @@ test("a long agent comes in parts and is put together before the reply resolves"
       for (const line of lines) {
         const message = JSON.parse(line)
         if (message.type === "hello") {
-          socket.write(encode({ type: "hello_ok", id: message.id, protocol: 2, server_version: "x" }))
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x" }))
         } else {
           socket.write(encode({ type: "ok", id: message.id, result: { agent, events: [text("c")], more: true } }))
           socket.write(encode({ type: "transcript", id: message.id, session_id: "s1", events: [text("a")], last: false }))
