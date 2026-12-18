@@ -417,7 +417,12 @@ fn info_name(words: &[String]) -> Option<&str> {
     let mut command = None;
     while let Some(word) = rest.next() {
         match word.as_str() {
-            "--registry" | "--ref" => {
+            // As Python's argparse reads them: a long option may be cut
+            // short (`--reg`), and `--registry=x` holds its value.
+            w if w.len() > 3
+                && !w.contains('=')
+                && ("--registry".starts_with(w) || "--ref".starts_with(w)) =>
+            {
                 rest.next();
             }
             w if w.starts_with('-') => {}
@@ -615,6 +620,8 @@ mod info_tests {
         assert_eq!(name("info pipe --registry r").as_deref(), Some("pipe"));
         assert_eq!(name("--ref staging info pipe").as_deref(), Some("pipe"));
         assert_eq!(name("--force info pipe").as_deref(), Some("pipe"));
+        assert_eq!(name("info --reg r pipe").as_deref(), Some("pipe"));
+        assert_eq!(name("info --registry=r pipe").as_deref(), Some("pipe"));
         assert_eq!(name("install pipe"), None);
         assert_eq!(name("info"), None);
     }

@@ -1444,7 +1444,7 @@ impl Scripts {
                 Some((schema, version)) => checks.push(Check::ok(format!(
                     "plugin.toml: schema {schema}, version {version}"
                 ))),
-                None => checks.push(Check::at(Level::Info, "no plugin.toml")),
+                None => checks.push(Check::at(Level::Info, "no plugin.toml in use")),
             }
             // Whether it loaded.
             match &source {
@@ -1468,7 +1468,11 @@ impl Scripts {
             }
             // Its settings.
             for problem in r.settings.problems.get(name).into_iter().flatten() {
-                checks.push(Check::at(Level::Warn, problem.clone()));
+                let level = match problem.contains("h7/legacy_setting") {
+                    true => Level::Info,
+                    false => Level::Warn,
+                };
+                checks.push(Check::at(level, problem.clone()));
             }
             // Its permissions, and the programs it runs.
             if let Some(declared) = r.declared.get(name).filter(|d| !d.is_empty()) {
