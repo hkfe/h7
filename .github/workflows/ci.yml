@@ -45,6 +45,7 @@ jobs:
       rust: ${{ steps.plan.outputs.rust }}
       tui: ${{ steps.plan.outputs.tui }}
       e2e: ${{ steps.plan.outputs.e2e }}
+      qa: ${{ steps.plan.outputs.qa }}
       snap: ${{ steps.plan.outputs.snap }}
       python: ${{ steps.plan.outputs.python }}
       index: ${{ steps.plan.outputs.index }}
@@ -123,6 +124,11 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      - name: Lock dir backstop
+        shell: bash
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -141,8 +147,9 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # The tests start fake-claude, which is not built for other packages.
-      - run: cargo build --locked -p fake-claude
+      # The tests start fake-claude, which is not built for other packages,
+      # and h7-qa's start h7-server.
+      - run: cargo build --locked -p fake-claude -p h7-server
       - name: Packages
         shell: bash
         run: |
@@ -254,6 +261,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      - name: Lock dir backstop
+        shell: bash
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       # Reuses the rust job's cache (same key); only the rust job saves it.
       - uses: Swatinem/rust-cache@v2
@@ -303,10 +315,85 @@ jobs:
             pkill -9 -x fake-claude || true
           fi
 
+  # h7-qa's scenarios (devtools/h7-qa): the protocol's conformance and the
+  # smoke tests, each against a fresh h7-server on a temp home with
+  # fake-claude as `claude`. A failure prints the step, what it expected
+  # and the end of the server's log; the JSON results are kept.
+  qa:
+    name: qa (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.qa == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # Same as the rust job, so its cache key matches.
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - run: cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
+      - name: Scenarios
+        env:
+          # Nothing may touch the runner's ~/.h7, even by mistake.
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/qa/kept"
+          # A failed scenario's folder (home, server.log, work) is kept
+          # here and uploaded.
+          export TMPDIR="$RUNNER_TEMP/qa/kept" TEMP="$RUNNER_TEMP/qa/kept" TMP="$RUNNER_TEMP/qa/kept"
+          target/debug/h7-qa run protocol/conformance qa/scenarios/smoke --json --keep \
+            | tee "$RUNNER_TEMP/qa/results.jsonl"
+      - name: Failed scenarios
+        if: failure()
+        run: |
+          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" - "$RUNNER_TEMP/qa/results.jsonl" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          print("### qa: failed scenarios\n")
+          for line in open(sys.argv[1], encoding="utf-8"):
+              try:
+                  r = json.loads(line)
+              except ValueError:
+                  continue
+              if r.get("passed"):
+                  continue
+              f = r.get("failure") or {}
+              print(f"- **{r.get('name')}** (`{r.get('file')}`), step {f.get('step')}: {f.get('why', '')[:500]}")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: qa-${{ matrix.os }}
+          path: ${{ runner.temp }}/qa/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Kill leftover servers
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
+            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
+          else
+            pkill -9 -x h7-server || true
+            pkill -9 -x fake-claude || true
+          fi
+
   # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
-  # with their baselines. Advisory for now: not in `ci.needs` (QN-7 makes
-  # the ubuntu leg required once it has proved stable). The ubuntu leg is
-  # the reference: on a pull request it also draws the pictures of what
+  # with their baselines. In `ci.needs`, but only the ubuntu leg can fail
+  # it (the others continue on error). The ubuntu leg is the reference: on a pull request it also draws the pictures of what
   # changed since the base (`snap-report`, which snap-comment.yml posts).
   # The other systems compare without failing, so a difference between
   # systems shows in their summaries.
@@ -599,6 +686,11 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      - name: Lock dir backstop
+        shell: bash
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       # For the toolchain rust-toolchain.toml pins.
       - run: rustup component add llvm-tools-preview
@@ -641,7 +733,7 @@ jobs:
   # a job skipped as irrelevant counts as passed, a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, python, actionlint, index, luau, build, coverage, report]
+    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

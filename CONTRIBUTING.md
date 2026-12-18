@@ -186,7 +186,8 @@ cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
 target\debug\h7-qa run protocol\conformance qa\scenarios\smoke
 ```
 
-`--json` prints one line per scenario, with the failing step, what it
+CI's `qa` job runs both folders on Windows, Linux and macOS whenever
+the server, h7-qa or a scenario changes. `--json` prints one line per scenario, with the failing step, what it
 expected and the last messages the client got; `--keep` keeps a failed
 scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
 
@@ -217,8 +218,8 @@ or use `~/.h7`.
 `clients/tui/snap/scenes/*.scene.ts` are screens of the real TUI (home,
 a chat, the `/` menu, ...) in a made-up world on a fixed clock, drawn as
 cell grids (`.snap`) and compared with `clients/tui/snap/baselines/`. The
-`snap` CI job draws them on three systems (advisory for now: the ubuntu
-leg is the reference) and, on a pull request, the pictures of what
+`snap` CI job draws them on three systems (the ubuntu leg is the
+reference and the only one that can fail `ci`) and, on a pull request, the pictures of what
 changed, which a comment on the pull request shows. When a change to how
 the TUI looks is meant, build as for the end-to-end test above, then:
 
@@ -263,15 +264,15 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
-| `protocol/`, `server/`, `devtools/fake-claude/`, `devtools/h7-snap/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, snap |
-| `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, snap |
-| `protocol/rust/` | rust, e2e, snap, tui |
+| `protocol/`, `server/`, `devtools/fake-claude/`, `devtools/h7-qa/`, `devtools/h7-snap/`, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa, snap |
+| `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
+| `protocol/rust/` | rust, e2e, qa, snap, tui |
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
-| `plugin-registry/` | rust, e2e, snap, index, luau |
+| `plugin-registry/` | rust, e2e, qa, snap, index, luau |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
-| `server/h7-manifest/` | rust, e2e, index (`registry.py` runs it) |
+| `server/h7-manifest/` | rust, e2e, qa, snap, index (`registry.py` runs it) |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
