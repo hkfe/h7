@@ -108,14 +108,15 @@ jobs:
           second="$("$H7_HOME/bin/h7" update 2>&1)" && second_exit=0 || second_exit=$?
           echo "$second"
           export SECOND="$second" SECOND_EXIT="$second_exit"
-          export H7_VERSION_OUT="$("$H7_HOME/bin/h7" --version 2>&1 || true)"
-          export SERVER_VERSION_OUT="$("$H7_HOME/bin/h7-server" --version 2>&1 || true)"
-          export HEAD_NOW="$(git -C "$CLONE" rev-parse HEAD)"
-          export STATUS="$(git -C "$CLONE" status --porcelain)"
-          export TUI_LEFTOVER_IGNORED=""
+          H7_VERSION_OUT="$("$H7_HOME/bin/h7" --version 2>&1 || true)"
+          SERVER_VERSION_OUT="$("$H7_HOME/bin/h7-server" --version 2>&1 || true)"
+          HEAD_NOW="$(git -C "$CLONE" rev-parse HEAD)"
+          STATUS="$(git -C "$CLONE" status --porcelain)"
+          TUI_LEFTOVER_IGNORED=""
           if [ -d "$CLONE/clients/tui" ] && [ -d "$CLONE/tui/node_modules" ]; then
             git -C "$CLONE" check-ignore -q tui/node_modules && TUI_LEFTOVER_IGNORED=yes || TUI_LEFTOVER_IGNORED=no
           fi
+          export H7_VERSION_OUT SERVER_VERSION_OUT HEAD_NOW STATUS TUI_LEFTOVER_IGNORED
           python - <<'PY'
           import json, os, re, sys
           from pathlib import Path
