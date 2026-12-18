@@ -167,6 +167,13 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
         }
         Err(e) => return fail(format!("cannot listen on {}: {e}", endpoint.display())),
     };
+    // A last server that ended without a clean stop is recorded.
+    if let Some(path) = crash::started(home) {
+        log::write(format!(
+            "the last server ended without a clean stop: {}",
+            path.display()
+        ));
+    }
     let stores = h7_lua::StoreBook::new(home);
     let writer = match store_writer::StoreWriter::start(stores.clone()) {
         Ok(writer) => writer,
@@ -219,6 +226,7 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
     writer.drain();
     bound.cleanup();
+    crash::stopped(home);
     ExitCode::SUCCESS
 }
 

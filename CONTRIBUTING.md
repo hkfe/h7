@@ -354,8 +354,10 @@ end)
   min, max, flex, drop, align ("left"|"right"), kind ("text"|"ago")}`: a
   narrow window drops the column with the highest `drop` first. A row is
   `{id, depth, mark, glyph, cells, dim, heading}`; a cell is spans (or a
-  string), or `{ago_ms = t}`, which the window prints as `41s`, `9m`, `2h`,
-  `1d` and counts up itself. `keys` is `{{"enter", "open"}, ...}`. The
+  string), `{ago_ms = t}`, which the window prints as `41s`, `9m`, `2h`,
+  `1d` and counts up itself, or a bar `{start = 0.2, len = 0.5, style =
+  {fg = "ok"}}`: fractions of the cell's width, drawn in half cells and
+  stopped at its edge. `keys` is `{{"enter", "open"}, ...}`. The
   window moves the selection with the arrows (it skips headings and keeps
   it on its row id across redraws); other keys reach `fn`, and `ctx.row`
   is the selected row's id. `selected` counts when the list first shows.
