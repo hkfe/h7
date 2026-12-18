@@ -34,6 +34,9 @@ RUST_INPUTS = [
     "protocol/*",
     "server/*",
     "devtools/fake-claude/*",
+    "devtools/h7-qa/*",
+    # h7-qa's scenarios and fixtures: its tests parse every one.
+    "qa/*",
     # Legacy (branches from before the move to layout C); check-deps L1
     # fails them. Remove after v0.3.1.
     "crates/*",
