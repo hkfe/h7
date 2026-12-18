@@ -1290,12 +1290,26 @@ export type ListColumn = {
   drop: number?,
 }
 
---- A line of text or a time the client keeps up to date.
+--- A line of text, a time the client keeps up to date, or a bar.
 --- @since 1.0
 export type ListCell = Line | {
   --- Unix time in milliseconds to count from, or zero to show nothing.
   --- @since 1.0
   ago_ms: number,
+} | ListBar
+
+--- A bar across its cell, in fractions of the cell's width.
+--- @since 1.0
+export type ListBar = {
+  --- Where it starts, 0 to 1 (default 0).
+  --- @since 1.0
+  start: number?,
+  --- How much it fills, 0 to 1; the end stops at the cell's edge.
+  --- @since 1.0
+  len: number,
+  --- Its colour is style.fg (accent if none).
+  --- @since 1.0
+  style: Style?,
 }
 
 --- A row in a list.
