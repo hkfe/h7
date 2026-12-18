@@ -337,7 +337,8 @@ fn env_dir(var: &str, default: &str) -> PathBuf {
 
 /// What a stored chat holds for a session.
 pub(crate) struct Stored {
-    pub history: Vec<Event>,
+    /// Its events, each with the time of its line, if it has one.
+    pub history: Vec<(Option<u64>, Event)>,
     /// Its folder, if the chat says (it may be gone since).
     pub cwd: Option<PathBuf>,
     pub context: u64,
@@ -347,9 +348,9 @@ pub(crate) struct Stored {
 pub(crate) fn load_chat(claude_dir: &Path, id: &str) -> io::Result<Stored> {
     let chat = h7_history::find_chat(claude_dir, id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no chat {id}")))?;
-    let history = h7_history::load_transcript(&chat.path)?
+    let history = h7_history::load_timed_transcript(&chat.path)?
         .into_iter()
-        .map(entry_event)
+        .map(|(at, entry)| (at, entry_event(entry)))
         .collect();
     Ok(Stored {
         history,

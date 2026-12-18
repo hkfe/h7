@@ -32,6 +32,15 @@ pub enum Entry {
 /// branch Claude resumes is shown: turns left behind by a rewind or an
 /// edited prompt stay in the file but are not part of the chat.
 pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
+    Ok(load_timed_transcript(path)?
+        .into_iter()
+        .map(|(_, entry)| entry)
+        .collect())
+}
+
+/// [`load_transcript`], each entry with the time of its line (its
+/// `timestamp`, Unix milliseconds), if the line has one.
+pub fn load_timed_transcript(path: &Path) -> io::Result<Vec<(Option<u64>, Entry)>> {
     let mut lines = Vec::new();
     each_line(BufReader::new(File::open(path)?), |text| {
         lines.extend(parse_line(text));
@@ -41,8 +50,82 @@ pub fn load_transcript(path: &Path) -> io::Result<Vec<Entry>> {
         .iter()
         .zip(live)
         .filter(|(_, live)| *live)
-        .flat_map(|(value, _)| line_entries(value))
+        .flat_map(|(value, _)| {
+            let at = value["timestamp"].as_str().and_then(rfc3339_ms);
+            line_entries(value)
+                .into_iter()
+                .map(move |entry| (at, entry))
+        })
         .collect())
+}
+
+/// An RFC 3339 time (`2026-12-17T10:04:05.123Z`, or with an offset such as
+/// `+02:00`) as Unix milliseconds; `None` if it is not one.
+pub fn rfc3339_ms(text: &str) -> Option<u64> {
+    let b = text.as_bytes();
+    let num = |from: usize, len: usize| -> Option<i64> {
+        let digits = text.get(from..from + len)?;
+        digits
+            .bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| digits.parse().ok())?
+    };
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') {
+        return None;
+    }
+    if b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let (year, month, day) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let (hour, minute, second) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    if second > 60 {
+        return None;
+    }
+    let mut at = 19;
+    let mut millis = 0;
+    if b[at] == b'.' {
+        at += 1;
+        let start = at;
+        while at < b.len() && b[at].is_ascii_digit() {
+            at += 1;
+        }
+        let digits = &text[start..at];
+        if digits.is_empty() {
+            return None;
+        }
+        // Milliseconds: the first three digits, padded.
+        let three: String = digits.chars().chain("000".chars()).take(3).collect();
+        millis = three.parse::<i64>().ok()?;
+    }
+    let offset = match &text[at..] {
+        "Z" | "z" => 0,
+        zone if zone.len() == 6 && matches!(zone.as_bytes()[0], b'+' | b'-') => {
+            if zone.as_bytes()[3] != b':' {
+                return None;
+            }
+            let (h, m) = (num(at + 1, 2)?, num(at + 4, 2)?);
+            let minutes = h * 60 + m;
+            if zone.starts_with('-') {
+                -minutes
+            } else {
+                minutes
+            }
+        }
+        _ => return None,
+    };
+    // Days since 1970-01-01 (Howard Hinnant's days_from_civil).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hour * 3_600 + minute * 60 + second - offset * 60;
+    u64::try_from(secs * 1_000 + millis).ok()
 }
 
 /// Which lines belong to the conversation Claude resumes. The file is a

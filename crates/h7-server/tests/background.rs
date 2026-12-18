@@ -177,3 +177,183 @@ async fn the_chat_that_started_a_background_session_hears_it_end() {
         format!("ended {id} turn_ended dispatch #8 by watcher, 1 tools, in time, to chat")
     );
 }
+
+/// Starts `starter` with the `agents` permission, and a window in `here`.
+async fn with_starter(server: &Server, code: &str) -> (support::Client, std::path::PathBuf) {
+    let config = server.home.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{text}[plugins.allowed]\nstarter = [\"agents\"]\n"),
+    )
+    .unwrap();
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("starter.luau"), code).unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+    (server.client().await, here)
+}
+
+/// The next notice's text.
+async fn notice(client: &mut support::Client) -> String {
+    loop {
+        let message = client.next().await.unwrap();
+        if message["piece"]["kind"] == "notice" {
+            return message["piece"]["text"].as_str().unwrap().to_string();
+        }
+    }
+}
+
+// A background session whose first message could not go out was left as
+// a row nobody could use.
+#[tokio::test]
+async fn a_background_thread_that_could_not_start_leaves_no_row() {
+    let server = Server::start();
+    let config = server.home.join("config.toml");
+    let missing = server.temp.path().join("no-such-claude.exe");
+    fs::write(
+        &config,
+        format!("claude = '{}'\n", missing.display()).replace('\\', "/"),
+    )
+    .unwrap();
+    let (mut client, here) = with_starter(&server, STARTER).await;
+    let work = server.temp.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let run = json!({"type":"command.run","cwd":here,"name":"bg","args":work});
+    client.request(run).await.unwrap();
+    let text = notice(&mut client).await;
+    assert!(text.starts_with("no: "), "{text}");
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    assert_eq!(list["sessions"], json!([]), "{list}");
+}
+
+const DROPPED: &str = r#"--! permissions: agents
+h7.command("bg", "Start", function(args, ctx)
+  h7.agents.start({ cwd = args, prompt = "fix it", name = "dispatch #9" },
+    function(result, ctx)
+      ctx.notify("started " .. (result.session_id or result.error))
+    end)
+end)
+h7.on("background_ended", function(event, ctx)
+  ctx.notify("ended " .. event.session_id .. " " .. event.reason)
+end)"#;
+
+// A background session whose claude ended before it had a chat went away
+// after a while with no word to the chat that started it.
+#[tokio::test]
+async fn a_dropped_background_thread_tells_the_thread_that_started_it() {
+    let server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "300")]);
+    let (mut client, here) = with_starter(&server, DROPPED).await;
+    // No chat to replay: its claude ends at once, with no chat.
+    let work = server.temp.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("fake-claude.exit"), "1").unwrap();
+    let opened = client
+        .request(json!({"type":"session.open","cwd":here}))
+        .await
+        .unwrap();
+    let chat = opened["session"]["session_id"].clone();
+    let run = json!({"type":"command.run","session_id":chat,"cwd":here,"name":"bg","args":work});
+    client.request(run).await.unwrap();
+    let started = notice(&mut client).await;
+    let id = started.strip_prefix("started ").unwrap().to_string();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut reasons = Vec::new();
+    while !reasons.iter().any(|r: &String| r.ends_with("dropped")) {
+        assert!(Instant::now() < deadline, "{reasons:?}");
+        let text = tokio::time::timeout(Duration::from_secs(15), notice(&mut client))
+            .await
+            .expect("told");
+        if text.starts_with("ended ") {
+            reasons.push(text);
+        }
+    }
+    assert!(
+        reasons
+            .iter()
+            .all(|r| r.starts_with(&format!("ended {id} "))),
+        "{reasons:?}"
+    );
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let ids: Vec<&Value> = (list["sessions"].as_array().unwrap().iter())
+        .map(|s| &s["session_id"])
+        .collect();
+    assert!(!ids.contains(&&Value::String(id)), "{list}");
+}
+
+// The background flag must survive dormancy, a window opening the thread,
+// and a restart: the threads list names the thread after its plugin.
+#[tokio::test]
+async fn a_background_thread_keeps_its_flag_when_dormant_and_after_a_restart() {
+    let mut server = Server::start();
+    let work = server.folder("work", "resume.jsonl");
+    let project = server
+        .claude_dir()
+        .join("projects")
+        .join(support::project_key(&work));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"fix it"},"cwd":work,"sessionId":"c-bg"});
+    fs::write(project.join("c-bg.jsonl"), format!("{user}\n")).unwrap();
+    server.kill();
+    let background = json!({"by":"dispatch","name":"dispatch #7","started_at":5,"ended":true});
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"threads":[{"id":"s1-1","chat_id":"c-bg","cwd":work,"background":background}]})
+            .to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut client = server.client().await;
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let held = &list["sessions"][0];
+    assert_eq!(held["dormant"], true, "{held}");
+    assert_eq!(held["background"]["name"], "dispatch #7");
+    // A window opens it (it wakes): still a background thread.
+    let opened = client
+        .request(json!({"type":"session.open","session_id":"s1-1","cwd":""}))
+        .await
+        .unwrap();
+    assert_eq!(
+        opened["session"]["background"]["by"], "dispatch",
+        "{opened}"
+    );
+}
+
+// A kept thread that could not be held again was only logged: its window
+// came back to nothing, with no word why.
+#[tokio::test]
+async fn a_kept_thread_that_cannot_reopen_is_told_to_the_windows() {
+    let mut server = Server::start();
+    let work = server.folder("work", "resume.jsonl");
+    let project = server
+        .claude_dir()
+        .join("projects")
+        .join(support::project_key(&work));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"fix it"},"cwd":work,"sessionId":"c-bad"});
+    fs::write(project.join("c-bad.jsonl"), format!("{user}\n")).unwrap();
+    server.kill();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"threads":[{"id":"s1-1","chat_id":"c-bad","cwd":work,"effort":"warp","title":"fix the loader"}]})
+            .to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut client = server.client().await;
+    let text = notice(&mut client).await;
+    assert!(
+        text.starts_with("could not reopen fix the loader: "),
+        "{text}"
+    );
+}

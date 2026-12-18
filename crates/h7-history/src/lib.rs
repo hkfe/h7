@@ -11,7 +11,7 @@ use std::path::Path;
 
 pub use chats::{ChatSummary, chat_ids, find_chat, list_chats, list_folder_chats, one_line};
 pub use commands::{Kind, SlashCommand, Source, find_commands, with_cli_commands};
-pub use transcript::{Entry, last_context, load_transcript};
+pub use transcript::{Entry, last_context, load_timed_transcript, load_transcript, rfc3339_ms};
 
 /// The folder name Claude Code uses for a project: the folder's path with
 /// every UTF-16 unit that is not ASCII alphanumeric replaced by `-`, as

@@ -74,6 +74,10 @@ pub struct Kept {
     /// What the chat has cost so far: the next `claude` counts from 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cost_usd: f64,
+    /// When it last became busy, waiting or idle (Unix milliseconds): the
+    /// next server lists it as idle since then, not since it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
 }
 
 fn is_zero(cost: &f64) -> bool {
@@ -292,6 +296,7 @@ mod tests {
                 ],
                 aliases: vec!["c0".into()],
                 cost_usd: 1.25,
+                since_ms: Some(1_700_000_000_000),
             },
             Kept {
                 id: None,
@@ -312,6 +317,7 @@ mod tests {
                 rules: Vec::new(),
                 aliases: Vec::new(),
                 cost_usd: 0.0,
+                since_ms: None,
             },
         ];
         write(home.path(), 3, &threads).unwrap();
@@ -387,6 +393,7 @@ mod tests {
             rules: Vec::new(),
             aliases: Vec::new(),
             cost_usd: 0.0,
+            since_ms: None,
         };
         std::thread::scope(|scope| {
             for n in 0..8 {
