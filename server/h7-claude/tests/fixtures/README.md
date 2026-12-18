@@ -6,7 +6,7 @@ data and hook lines removed, and the `init` line's inventories (tools, MCP
 servers, slash commands, skills, plugins) cut to generic entries. No user
 names, home paths, emails, tokens or account ids.
 
-`fake-claude` (crates/fake-claude) replays these files in tests.
+`fake-claude` (devtools/fake-claude) replays these files in tests.
 
 | File | Recorded with | What it shows |
 |---|---|---|

@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { workspaceVersion } from "./version"
 
 const root = join(import.meta.dir, "..")
-const version = workspaceVersion(readFileSync(join(root, "..", "Cargo.toml"), "utf8"))
+const version = workspaceVersion(readFileSync(join(root, "..", "..", "Cargo.toml"), "utf8"))
 const outfile = join(root, "dist", process.platform === "win32" ? "h7.exe" : "h7")
 // OpenTUI loads its native library from one package per platform, and npm
 // installs only this machine's. On Linux the musl one is chosen at run time
