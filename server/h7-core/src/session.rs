@@ -636,6 +636,19 @@ impl Session {
         self.approve_always_in(request_id, RuleScope::Session)
     }
 
+    /// "Don't ask again" from a client that names no scope (a protocol-6
+    /// window, which shows the offer as "this session" whatever its
+    /// scopes): the session's rule where that is offered. Where the hooks
+    /// left only other scopes, the call is allowed once and no rule is
+    /// kept, rather than refused while the window has already let it go.
+    pub fn approve_always_unscoped(&self, request_id: &str) -> io::Result<()> {
+        let scopes = self.offer_scopes(request_id);
+        if !scopes.is_empty() && !scopes.contains(&RuleScope::Session) {
+            return self.approve(request_id, Approval::Allow);
+        }
+        self.approve_always(request_id)
+    }
+
     /// [`Session::approve_always`], with the rule kept where `scope` says:
     /// this session, or in `rules.json` for this folder or everywhere.
     /// Only a scope the request's offer names (see [`Session::offer_scopes`]);
