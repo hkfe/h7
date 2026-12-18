@@ -1,0 +1,449 @@
+//! Reading and writing `config.toml` by key, for plugin settings and the
+//! settings forms.
+//!
+//! Every write keeps the rest of the file as it is (comments, order,
+//! formatting), never writes a file it could not read back, and replaces
+//! the file whole (a reader never sees half of it). A write may name the
+//! [`Rev`] of the file it was based on: when the file changed since, the
+//! write is refused ([`ConfigError::Stale`]) instead of undoing the other
+//! change (two windows' settings forms).
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use sha2::{Digest, Sha256};
+use toml_edit::{DocumentMut, Item, Table};
+
+/// Which version of `config.toml` a change was based on: a hash of its
+/// bytes (empty bytes when there is no file).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Rev(String);
+
+impl Rev {
+    fn of(bytes: &[u8]) -> Rev {
+        let digest = Sha256::digest(bytes);
+        Rev(digest.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// A revision from its text, as a client sent it back.
+    pub fn from_text(text: &str) -> Rev {
+        Rev(text.to_string())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Rev {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Why `config.toml` was not written.
+#[derive(Debug)]
+pub enum ConfigError {
+    /// It changed since the revision the change was based on.
+    Stale {
+        current: Rev,
+    },
+    /// It cannot be read as TOML (or as UTF-8): it is left as it is
+    /// (`h7/config_invalid`).
+    Invalid(String),
+    /// The key path goes through a value that is not a table.
+    NotATable(String),
+    Io(io::Error),
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConfigError::Stale { .. } => write!(
+                f,
+                "config.toml changed in the meantime; nothing was written"
+            ),
+            ConfigError::Invalid(e) => {
+                write!(f, "config.toml is not valid TOML ({e}); it was not changed")
+            }
+            ConfigError::NotATable(key) => {
+                write!(f, "config.toml: {key} is not a table; it was not changed")
+            }
+            ConfigError::Io(e) => write!(f, "config.toml: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl From<ConfigError> for io::Error {
+    fn from(e: ConfigError) -> io::Error {
+        match e {
+            ConfigError::Io(e) => {
+                io::Error::new(e.kind(), format!("config.toml: {e}; it was not changed"))
+            }
+            ConfigError::Invalid(_) | ConfigError::NotATable(_) => {
+                io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+            }
+            ConfigError::Stale { .. } => io::Error::other(e.to_string()),
+        }
+    }
+}
+
+pub fn path(home: &Path) -> PathBuf {
+    home.join("config.toml")
+}
+
+/// The file's bytes; none when it does not exist.
+fn read(home: &Path) -> Result<Vec<u8>, ConfigError> {
+    match fs::read(path(home)) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(ConfigError::Io(e)),
+    }
+}
+
+/// The current revision of `config.toml`.
+pub fn rev(home: &Path) -> Result<Rev, ConfigError> {
+    read(home).map(|bytes| Rev::of(&bytes))
+}
+
+/// The whole file as a table, and its revision.
+pub fn get_all(home: &Path) -> Result<(toml::Table, Rev), ConfigError> {
+    let bytes = read(home)?;
+    let text = text_of(&bytes)?;
+    let table = toml::from_str(text).map_err(|e| ConfigError::Invalid(e.message().to_string()))?;
+    Ok((table, Rev::of(&bytes)))
+}
+
+/// The value at `key` (each item one TOML key), if any.
+pub fn get(home: &Path, key: &[&str]) -> Result<Option<toml::Value>, ConfigError> {
+    let (table, _) = get_all(home)?;
+    let Some((first, rest)) = key.split_first() else {
+        return Ok(Some(toml::Value::Table(table)));
+    };
+    let mut value = table.get(*first);
+    for part in rest {
+        value = value.and_then(|v| v.get(part));
+    }
+    Ok(value.cloned())
+}
+
+fn text_of(bytes: &[u8]) -> Result<&str, ConfigError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| ConfigError::Invalid("it is not UTF-8 (save it as UTF-8)".into()))?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
+}
+
+/// One writer at a time in this process; across processes the revision
+/// check and the whole-file replace keep changes from being lost.
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// Applies `change` to the document and writes it, unless the file
+/// changed since `based_on`. The new revision.
+pub fn edit(
+    home: &Path,
+    based_on: Option<&Rev>,
+    change: impl FnOnce(&mut DocumentMut) -> Result<(), ConfigError>,
+) -> Result<Rev, ConfigError> {
+    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let bytes = read(home)?;
+    let current = Rev::of(&bytes);
+    if let Some(based_on) = based_on
+        && *based_on != current
+    {
+        return Err(ConfigError::Stale { current });
+    }
+    let text = text_of(&bytes)?;
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| ConfigError::Invalid(e.message().to_string()))?;
+    change(&mut doc)?;
+    let mut out = doc.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if out == text {
+        return Ok(current);
+    }
+    // Never write a file H7 cannot read back.
+    toml::from_str::<toml::Table>(&out).map_err(|e| {
+        ConfigError::Invalid(format!("the change would not parse: {}", e.message()))
+    })?;
+    crate::home::write_replacing(&path(home), out.as_bytes()).map_err(ConfigError::Io)?;
+    Ok(Rev::of(out.as_bytes()))
+}
+
+/// The table at `key`, made (as `[a.b]`, its parents implicit) when
+/// missing.
+fn table_at<'a>(doc: &'a mut DocumentMut, key: &[&str]) -> Result<&'a mut Table, ConfigError> {
+    let mut table = doc.as_table_mut();
+    for (i, part) in key.iter().enumerate() {
+        let last = i + 1 == key.len();
+        if !table.contains_key(part) {
+            let mut new = Table::new();
+            new.set_implicit(!last);
+            table.insert(part, Item::Table(new));
+        }
+        let shown = key[..=i].join(".");
+        table = match table.get_mut(part) {
+            Some(Item::Table(t)) => t,
+            _ => return Err(ConfigError::NotATable(shown)),
+        };
+    }
+    Ok(table)
+}
+
+/// Sets (or, with `None`, removes) the value at `key`; the parent tables
+/// are made when missing. `based_on`: refuse if the file changed since.
+pub fn set(
+    home: &Path,
+    key: &[&str],
+    value: Option<toml_edit::Value>,
+    based_on: Option<&Rev>,
+) -> Result<Rev, ConfigError> {
+    let Some((last, parents)) = key.split_last() else {
+        return Err(ConfigError::NotATable(String::new()));
+    };
+    edit(home, based_on, |doc| {
+        match value {
+            Some(value) => {
+                let table = table_at(doc, parents)?;
+                match table.get_mut(last) {
+                    // Keep the key's own formatting and comments.
+                    Some(Item::Value(old)) => {
+                        let decor = old.decor().clone();
+                        *old = value;
+                        *old.decor_mut() = decor;
+                    }
+                    _ => {
+                        table.insert(last, Item::Value(value));
+                    }
+                }
+            }
+            None => {
+                if let Some(table) = existing_table(doc, parents) {
+                    table.remove(last);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+fn existing_table<'a>(
+    doc: &'a mut DocumentMut,
+    key: &[&str],
+) -> Option<&'a mut dyn toml_edit::TableLike> {
+    let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+    for part in key {
+        table = table.get_mut(part)?.as_table_like_mut()?;
+    }
+    Some(table)
+}
+
+/// Resets settings of `plugin` to their defaults, in one write: each of
+/// `keys` (a setting and its `renamed_from` name, say) is removed from
+/// `[plugins.<plugin>]` and from the legacy `[<plugin>]` table.
+pub fn reset(
+    home: &Path,
+    plugin: &str,
+    keys: &[&str],
+    based_on: Option<&Rev>,
+) -> Result<Rev, ConfigError> {
+    edit(home, based_on, |doc| {
+        for at in [vec!["plugins", plugin], vec![plugin]] {
+            if let Some(table) = existing_table(doc, &at) {
+                for key in keys {
+                    table.remove(key);
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Moves each plugin's legacy `[<plugin>]` keys under `[plugins.<plugin>]`
+/// (`h7 config migrate`), after copying the file to `config.toml.bak`. A
+/// key already set in the new table keeps the new value. What moved, one
+/// line each.
+pub fn migrate(home: &Path, plugins: &[&str]) -> Result<Vec<String>, ConfigError> {
+    let bytes = read(home)?;
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut moved = Vec::new();
+    let based_on = Rev::of(&bytes);
+    let mut planned = false;
+    edit(home, Some(&based_on), |doc| {
+        for plugin in plugins {
+            let Some(Item::Table(legacy)) = doc.get(plugin).cloned() else {
+                continue;
+            };
+            let entries: Vec<(String, Item)> = legacy
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect();
+            if entries.is_empty() {
+                continue;
+            }
+            if !planned {
+                fs::write(home.join("config.toml.bak"), &bytes).map_err(ConfigError::Io)?;
+                planned = true;
+            }
+            let target = table_at(doc, &["plugins", plugin])?;
+            for (key, value) in entries {
+                if target.contains_key(&key) {
+                    moved.push(format!(
+                        "[{plugin}].{key}: kept [plugins.{plugin}].{key}, which is set"
+                    ));
+                } else {
+                    target.insert(&key, value);
+                    moved.push(format!("[{plugin}].{key} -> [plugins.{plugin}].{key}"));
+                }
+            }
+            doc.remove(plugin);
+        }
+        Ok(())
+    })?;
+    Ok(moved)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn home(text: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        if !text.is_empty() {
+            fs::write(dir.path().join("config.toml"), text).unwrap();
+        }
+        dir
+    }
+
+    fn text(home: &tempfile::TempDir) -> String {
+        fs::read_to_string(home.path().join("config.toml")).unwrap()
+    }
+
+    #[test]
+    fn set_keeps_comments_and_order() {
+        let h = home(
+            "# mine\nmodel = 'opus' # the big one\n\n[plugins]\ndisabled = ['saver']\n\n[working]\nevery_s = 2\n",
+        );
+        set(
+            h.path(),
+            &["plugins", "discord", "client_id"],
+            Some("123".into()),
+            None,
+        )
+        .unwrap();
+        set(h.path(), &["model"], Some("sonnet".into()), None).unwrap();
+        assert_eq!(
+            text(&h),
+            "# mine\nmodel = \"sonnet\" # the big one\n\n[plugins]\ndisabled = ['saver']\n\n[plugins.discord]\nclient_id = \"123\"\n\n[working]\nevery_s = 2\n"
+        );
+        set(h.path(), &["plugins", "discord", "client_id"], None, None).unwrap();
+        assert!(!text(&h).contains("client_id"));
+        assert_eq!(
+            get(h.path(), &["working", "every_s"]).unwrap(),
+            Some(toml::Value::Integer(2))
+        );
+    }
+
+    #[test]
+    fn a_new_file_gets_only_the_table_it_needs() {
+        let h = home("");
+        set(
+            h.path(),
+            &["plugins", "working", "every_s"],
+            Some(2.5.into()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(text(&h), "[plugins.working]\nevery_s = 2.5\n");
+    }
+
+    #[test]
+    fn a_stale_revision_is_refused() {
+        let h = home("model = 'opus'\n");
+        let first = rev(h.path()).unwrap();
+        let second = set(h.path(), &["effort"], Some("high".into()), Some(&first)).unwrap();
+        assert_ne!(first, second);
+        let err = set(h.path(), &["effort"], Some("low".into()), Some(&first)).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::Stale { ref current } if *current == second),
+            "{err}"
+        );
+        assert!(text(&h).contains("high"));
+        // A missing file has a revision too.
+        let empty = home("");
+        let r = rev(empty.path()).unwrap();
+        set(empty.path(), &["model"], Some("opus".into()), Some(&r)).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_file_is_never_written() {
+        let h = home("model = \n");
+        assert!(matches!(
+            set(h.path(), &["model"], Some("opus".into()), None),
+            Err(ConfigError::Invalid(_))
+        ));
+        assert_eq!(text(&h), "model = \n");
+        let utf16: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain("model = 'opus'\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        fs::write(h.path().join("config.toml"), &utf16).unwrap();
+        assert!(set(h.path(), &["model"], Some("x".into()), None).is_err());
+        assert_eq!(fs::read(h.path().join("config.toml")).unwrap(), utf16);
+        // Through a value that is not a table.
+        let h = home("plugins = 3\n");
+        assert!(matches!(
+            set(h.path(), &["plugins", "x", "y"], Some(1.into()), None),
+            Err(ConfigError::NotATable(_))
+        ));
+        assert_eq!(text(&h), "plugins = 3\n");
+    }
+
+    #[test]
+    fn reset_clears_new_renamed_and_legacy_keys_at_once() {
+        let h = home(
+            "[working]\nevery_s = 3\nwords = ['a']\n\n[plugins.working]\nevery_s = 2\nevery = 5\n",
+        );
+        let before = rev(h.path()).unwrap();
+        reset(h.path(), "working", &["every_s", "every"], Some(&before)).unwrap();
+        let after = text(&h);
+        assert!(
+            !after.contains("every_s") && !after.contains("every ="),
+            "{after}"
+        );
+        assert!(after.contains("words"), "{after}");
+    }
+
+    #[test]
+    fn migrate_moves_legacy_tables_and_keeps_a_backup() {
+        let original = "# top\n[working]\nevery_s = 3 # slow\nwords = ['a']\n\n[plugins.working]\nwords = ['b']\n\n[other]\nx = 1\n";
+        let h = home(original);
+        let moved = migrate(h.path(), &["working", "discord"]).unwrap();
+        assert_eq!(moved.len(), 2, "{moved:?}");
+        assert_eq!(
+            fs::read_to_string(h.path().join("config.toml.bak")).unwrap(),
+            original
+        );
+        let (table, _) = get_all(h.path()).unwrap();
+        assert!(table.get("working").is_none());
+        let working = &table["plugins"]["working"];
+        assert_eq!(working["every_s"].as_integer(), Some(3));
+        assert_eq!(working["words"].as_array().unwrap()[0].as_str(), Some("b"));
+        assert_eq!(table["other"]["x"].as_integer(), Some(1));
+        // Nothing left to move: no new backup, nothing written.
+        fs::remove_file(h.path().join("config.toml.bak")).unwrap();
+        assert!(migrate(h.path(), &["working"]).unwrap().is_empty());
+        assert!(!h.path().join("config.toml.bak").exists());
+    }
+}
