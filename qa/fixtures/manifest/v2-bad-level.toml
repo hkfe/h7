@@ -1,0 +1,10 @@
+schema = 2
+name = "bad-level"
+version = "0.1.0"
+description = "Fixture"
+
+[h7]
+api = "^1.0"
+[errors.down]
+level = "fatal"
+message = "x"

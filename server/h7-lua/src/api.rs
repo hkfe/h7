@@ -213,6 +213,14 @@ pub fn plugin_h7(
             crate::error::plugin_error(lua, &name, &code.to_str()?, vars)
         })?,
     )?;
+    let api = lua.create_table()?;
+    api.set("version", crate::api_version::API_VERSION)?;
+    api.set(
+        "has",
+        lua.create_function(|_, name: String| Ok(crate::api_version::has(&name)))?,
+    )?;
+    api.set_readonly(true);
+    h7.set("api", api)?;
     let about = setup.about.clone().unwrap_or_else(|| crate::About {
         version: env!("CARGO_PKG_VERSION").into(),
         ..crate::About::default()
@@ -1366,7 +1374,41 @@ fn fs_table(lua: &Lua) -> Result<Table> {
                 .into_owned())
         })?,
     )?;
+    fs.set(
+        "exists",
+        lua.create_function(|_, path: String| Ok(exists(std::path::Path::new(&path))))?,
+    )?;
+    fs.set(
+        "find_up",
+        lua.create_function(|_, (dir, name): (String, String)| {
+            let found = find_up(std::path::Path::new(&dir), &name);
+            Ok(found.map(|p| p.to_string_lossy().into_owned()))
+        })?,
+    )?;
     Ok(fs)
+}
+
+/// `h7.fs.exists(path)`: a file or folder is there. Never asks a network
+/// share or a device (see [`readable`]): false for those.
+fn exists(path: &std::path::Path) -> bool {
+    readable(path) && std::fs::symlink_metadata(path).is_ok()
+}
+
+/// `h7.fs.find_up(dir, name)`: `dir/name`, else the same in each folder
+/// above `dir`, the nearest first, up to the root: what a plugin looks for
+/// to know the repository or project a folder is in (`.git`). `name` is
+/// one plain name, never a path.
+fn find_up(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let mut parts = std::path::Path::new(name).components();
+    let plain = matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();
+    if !plain || !readable(dir) {
+        return None;
+    }
+    (dir.ancestors())
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.join(name))
+        .find(|candidate| exists(candidate))
 }
 
 /// Whether `model` is a plain model name or alias (`haiku`,
@@ -2146,8 +2188,61 @@ fn readable(path: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::readable;
+    use super::{exists, find_up, readable};
     use std::path::Path;
+
+    #[test]
+    fn find_up_finds_the_nearest_and_stops_at_the_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let deep = repo.join("src").join("deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        assert_eq!(find_up(&deep, ".git"), Some(repo.join(".git")));
+        assert_eq!(find_up(&repo, ".git"), Some(repo.join(".git")));
+        // A nearer one wins.
+        std::fs::write(deep.join(".git"), "gitdir: elsewhere").unwrap();
+        assert_eq!(find_up(&deep, ".git"), Some(deep.join(".git")));
+        // Not found anywhere up to the root.
+        assert_eq!(find_up(&deep, "no-such-file-h7-test"), None);
+        // From a root itself.
+        let root = deep.ancestors().last().unwrap();
+        assert_eq!(find_up(root, "no-such-file-h7-test"), None);
+        // Only a plain name.
+        assert_eq!(find_up(&deep, "../repo"), None);
+        assert_eq!(find_up(&deep, "src/deep"), None);
+        assert_eq!(find_up(&deep, ""), None);
+    }
+
+    #[test]
+    fn find_up_follows_a_symlinked_folder_as_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        std::fs::create_dir_all(real.join("inner")).unwrap();
+        std::fs::write(temp.path().join("marker"), "").unwrap();
+        let link = temp.path().join("link");
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&real, &link).is_ok();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(&real, &link).is_ok();
+        // Windows without developer mode may not let a test make one.
+        if !made {
+            return;
+        }
+        let from = link.join("inner");
+        assert_eq!(find_up(&from, "marker"), Some(temp.path().join("marker")));
+        assert!(exists(&link));
+    }
+
+    #[test]
+    fn network_shares_and_devices_are_never_looked_at() {
+        if !cfg!(windows) {
+            return;
+        }
+        assert!(!exists(Path::new(r"\\host\share\x")));
+        assert_eq!(find_up(Path::new(r"\\host\share\repo"), ".git"), None);
+        assert_eq!(find_up(Path::new(r"\\?\C:\repo"), ".git"), None);
+    }
 
     #[test]
     fn local_files_are_readable() {

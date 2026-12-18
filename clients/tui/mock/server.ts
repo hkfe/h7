@@ -24,6 +24,8 @@ export interface Script {
   ui?: UiPiece[]
   /** Keys a script takes, with the pieces it shows for each. */
   keys?: Record<string, UiPiece[]>
+  /** Commands whose plugin does not answer in time: `command.run` is `busy`. */
+  busy?: string[]
   turns: Turn[]
 }
 
@@ -316,6 +318,7 @@ export class MockServer {
       case "commands.list":
         return this.ok(c, m.id, { commands: [...BUILTINS, ...(this.script.commands ?? [])] })
       case "command.run":
+        if (this.script.busy?.includes(m.name)) return this.error(c, m.id, "busy", `/${m.name} got no answer from the plugins in time; try again`)
         return this.ok(c, m.id, { handled: await this.command(c, m.name, m.args, session) })
       case "ui.reply": {
         const resolve = this.picks.get(m.ui_id)

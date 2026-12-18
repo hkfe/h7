@@ -718,6 +718,14 @@ class RegistryScriptTest(Base):
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
 
+    def test_check_accepts_the_notify_history_and_index_permissions(self):
+        self.w.plugin("finder", code="--! permissions: notify, history, index\nreturn nil\n")
+        (self.w.root / "plugin-registry/finder/plugin.toml").write_text(
+            manifest("finder") + 'permissions = ["notify", "history", "index"]\n'
+        )
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
+
     def test_check_wants_run_programs_declared_both_ways(self):
         self.w.plugin("runner", code="--! permissions: run\n--! run: gh, git\nreturn nil\n")
         toml = self.w.root / "plugin-registry/runner/plugin.toml"
