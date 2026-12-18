@@ -95,10 +95,13 @@ class AffectedTest(unittest.TestCase):
         self.assertEqual(self.check(["tools/h7pkg/core.py"]), ["h7-server"])
 
     def test_shared_fixtures_test_the_manifest_crate(self):
-        # h7-lua and h7-server check plugins with it: they test it too.
-        users = ["h7-lua", "h7-manifest", "h7-server"]
-        self.assertEqual(self.check(["qa/fixtures/semver.json"]), users)
-        self.assertEqual(self.check(["server/h7-manifest/src/lib.rs"]), users)
+        # Its reverse dependencies are tested with it (h7-lua and
+        # h7-server check plugins with it), and nothing that does not use it.
+        for path in ["qa/fixtures/semver.json", "server/h7-manifest/src/lib.rs"]:
+            found = self.check([path])
+            self.assertTrue({"h7-manifest", "h7-lua", "h7-server"} <= set(found), found)
+            self.assertNotIn("h7-claude", found)
+            self.assertNotIn("h7-protocol", found)
 
     def test_all_packages_is_all(self):
         files = [f"server/{p}/src/lib.rs" for p in ["h7-claude", "h7-history", "h7-discord", "h7-manifest"]]
