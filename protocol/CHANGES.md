@@ -35,6 +35,17 @@ client declares (`protocol/rust/src/caps.rs`).
   `internal` (the TUI). A line over 16 MiB is `too_large` with
   `details.limit`; a refused hello has `details.server` and
   `details.client`, the two ranges.
+- With `lanes`, replies can arrive out of order. Match them by request
+  id and keep ids unique while in flight. Session changes and `server.stop`
+  run in order, as do `command.run` and `ui.*` in a separate lane. The
+  read lane runs up to four requests at once across `chats.list`,
+  `sessions.list`, `commands.list` and `session.agent`. Without `lanes`,
+  requests still run one at a time apart from `chats.list`.
+- With `lanes`, `hello_ok.limits` includes `in_flight` (64 requests) and
+  `in_flight_bytes` (32 MiB of request lines). Both count queued and
+  running requests across all lanes on one connection. A request over
+  either limit is refused immediately with `overloaded`, `retry: true`
+  and `after_ms: 200` (`busy` without `errors.v2`).
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 

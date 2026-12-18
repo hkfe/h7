@@ -23,6 +23,8 @@ async function mock() {
 
 test("the handshake, then requests answered by id", async () => {
   const { address, server } = await mock()
+  // With lanes, the second request can finish first.
+  server.slow.set("session.open", 50)
   const client = await Client.connect(address)
   try {
     expect(client.serverVersion).toBe("0.1.0-mock")
@@ -400,6 +402,7 @@ describe("protocol 7", () => {
       expect(declared.kind).toBe("tui")
       expect(declared.name).toBe("h7-tui")
       expect(declared.caps).toEqual(CAPS)
+      expect(CAPS).toContain("lanes")
       expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
       expect(declared.pid).toBe(process.pid)
       expect((declared.platform as { os: string }).os).not.toBe("")

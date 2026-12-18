@@ -345,4 +345,6 @@ export type Limits = {
   max_line: number,
   backlog: number,
   max_backlog: number,
+  in_flight?: number,
+  in_flight_bytes?: number,
 };
