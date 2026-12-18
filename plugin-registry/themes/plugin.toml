@@ -1,7 +1,7 @@
 name = "themes"
-version = "0.2.1"
+version = "0.3.0"
 description = "The ember palette"
 author = "h7"
 requires = []
-min_h7 = "0.2.1"
+min_h7 = "0.3.0"
 default = true
