@@ -76,6 +76,25 @@ pub fn manifest_for(entry: &Path, name: &str) -> Read {
     }
 }
 
+/// A manifest read already (a bundled plugin's), as [`manifest_for`]
+/// would take it.
+pub fn given(m: &Manifest, name: &str) -> Read {
+    if m.name != name {
+        return Read::Invalid {
+            schema_2: m.schema >= 2,
+            problems: vec![format!(
+                "h7/manifest_invalid: plugin.toml names it {}, but it loads as {name}",
+                m.name
+            )],
+        };
+    }
+    if m.schema >= 2 || !m.settings.is_empty() {
+        Read::Valid(Box::new(m.clone()))
+    } else {
+        Read::Nothing
+    }
+}
+
 /// The parts of `config.toml` plugin `name`'s settings are read from:
 /// `[plugins.<name>]` and the legacy `[<name>]` (the values of the last
 /// time the file parsed, while it does not).

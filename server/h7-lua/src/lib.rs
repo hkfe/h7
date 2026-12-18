@@ -169,6 +169,11 @@ pub struct Setup {
     /// H7's bundled scripts: file name and code, loaded after the built-in
     /// one and before the user's.
     pub bundled: Vec<(&'static str, &'static str)>,
+    /// The manifests of `bundled` plugins, by plugin name (`motion`), as
+    /// `h7_manifest::parse_dir` reads them: a bundled plugin with one gets
+    /// its settings as a plugin folder's does. Tests use it; H7 itself
+    /// loads its defaults from the plugin folder.
+    pub manifests: Vec<(String, h7_manifest::Manifest)>,
     /// Plugins not to load, bundled or the user's, by name with or without
     /// `.luau`.
     pub disabled: Vec<String>,
@@ -967,10 +972,14 @@ impl Scripts {
             let Source::Code(file, _, _) = source else {
                 continue;
             };
-            let Some(f) = found.iter().find(|f| f.entry && f.file == *file) else {
-                continue;
+            let read = match found.iter().find(|f| f.entry && f.file == *file) {
+                Some(f) => settings::manifest_for(&f.path, name),
+                None => match self.setup.manifests.iter().find(|(n, _)| n == name) {
+                    Some((_, m)) => settings::given(m, name),
+                    None => continue,
+                },
             };
-            match settings::manifest_for(&f.path, name) {
+            match read {
                 settings::Read::Nothing => {}
                 settings::Read::Invalid { schema_2, problems } => {
                     let then = if schema_2 {
