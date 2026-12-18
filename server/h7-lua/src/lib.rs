@@ -70,6 +70,9 @@ pub use h7_protocol::{KeyBinding, Level, SessionInfo, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
 use serde::Serialize;
 
+/// Luau definitions for the plugin API, installed in `<home>/types` at server start.
+pub const TYPES: &str = include_str!("../types/h7.d.luau");
+
 /// Where a plugin comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Origin {
