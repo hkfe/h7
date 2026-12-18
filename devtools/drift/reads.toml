@@ -52,7 +52,7 @@
 
 "control_cancel_request" = ["type", "request_id"]
 "control_response" = [
-    "type", "response", "response.subtype", "response.error",
+    "type", "response", "response.request_id", "response.subtype", "response.error",
     "response.response", "response.response.model", "response.response.mode"
 ]
 "control_request" = ["type", "request_id", "request", "request.subtype"]

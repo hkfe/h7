@@ -191,14 +191,30 @@ fn truncate_line_leaves_half_a_line_without_a_newline() {
 fn control_replies_do_not_count_as_script_lines() {
     let folder = chat(Some(r#"{"exit_after_lines":1}"#));
     let dir = folder.path();
-    let request = r#"{"type":"control_request","request_id":"abc"}"#;
+    let request = r#"{"type":"control_request","request_id":"abc","request":{"subtype":"initialize","hooks":null}}"#;
     fs::write(dir.join("stdin"), format!("{request}\n{USER}")).unwrap();
     let out = Fake::start(dir, &[]).wait();
     assert_eq!(out.status.code(), Some(1));
     let mut parts = out.stdout.splitn(2, |&b| b == b'\n');
     let reply: Value = serde_json::from_slice(parts.next().unwrap()).unwrap();
     assert_eq!(reply["type"], "control_response");
+    assert_eq!(reply["response"]["subtype"], "success");
+    assert_eq!(reply["response"]["request_id"], "abc");
     assert_eq!(parts.next().unwrap(), lines(1).as_bytes());
+}
+
+#[test]
+fn malformed_control_responses_are_test_errors() {
+    for line in [
+        r#"{"type":"control_response","response":{"request_id":"abc"}}"#,
+        r#"{"type":"control_response","request_id":"abc","response":{"subtype":"success"}}"#,
+    ] {
+        let dir = chat(None);
+        fs::write(dir.path().join("stdin"), line).unwrap();
+        let out = Fake::start(dir.path(), &[]).wait();
+        assert_eq!(out.status.code(), Some(2), "{line}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("control_response"));
+    }
 }
 
 #[test]
