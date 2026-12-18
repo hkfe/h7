@@ -455,6 +455,10 @@ struct Registry {
     settings: settings::Book,
     /// The problems plugins raised (`ctx.problem`, `h7.fail`).
     problems: problems::Book,
+    /// What each plugin costs (shared with [`Scripts`]'s).
+    stats: StatsBook,
+    /// For each load under way, the time the loads it made took.
+    load_clock: Vec<Duration>,
     /// Schema-2 plugins whose `h7.config` read of another key was refused
     /// (said once each).
     config_private: BTreeSet<String>,
@@ -764,7 +768,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
     }
     let plugin = plugin_of(&file).to_string();
     let (id, env) = plugin_for(lua, registry, &plugin, origin)?;
-    let (outer, outer_acting) = {
+    let (outer, outer_acting, counted) = {
         let mut r = registry.borrow_mut();
         r.stack.push(name.to_string());
         let (wanted, runs) = permissions_of(&mut r, &id, name, &code);
@@ -776,6 +780,8 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             let plugin = plugin_of(&file).to_string();
             r.runs_declared.entry(plugin).or_default().extend(runs);
         }
+        // Its own load is counted (not a file it requires).
+        let counted = (name == plugin).then(|| Rc::clone(&id));
         // A library acts as the plugin that required it.
         let acting = match r.library(&id) {
             true => r.acting.clone(),
@@ -784,13 +790,28 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         (
             std::mem::replace(&mut r.loading, file.clone()),
             std::mem::replace(&mut r.acting, acting),
+            counted,
         )
     };
     let before = Registered::of(&registry.borrow());
+    registry.borrow_mut().load_clock.push(Duration::ZERO);
+    let started = Instant::now();
     let result = (lua.load(code).set_name(format!("@{file}")))
         .set_environment(env)
         .eval::<Value>();
+    let took = started.elapsed();
     let mut r = registry.borrow_mut();
+    let inner = r.load_clock.pop().unwrap_or_default();
+    if let Some(outer) = r.load_clock.last_mut() {
+        *outer += took;
+    }
+    if let Some(counted) = &counted {
+        r.stats.loaded(counted, took.saturating_sub(inner));
+        if result.is_err() {
+            r.stats.failed(counted);
+            r.stats.log(counted, &format!("error: {file} did not load"));
+        }
+    }
     r.loading = outer;
     r.acting = outer_acting;
     r.stack.pop();
@@ -1640,6 +1661,7 @@ impl Scripts {
             output,
             windows,
             problems,
+            stats: self.stats.clone(),
             setup: Rc::clone(&self.setup),
             bypass: self.setup.bypass.clone(),
             consent: self.consent.clone(),
@@ -1814,13 +1836,8 @@ impl Scripts {
                 continue;
             }
             let armed = self.gate.arm(self.setup.budgets.load);
-            let started = Instant::now();
             let loaded = load_module(&self.lua, &self.registry, &name);
             let trip = armed.and_then(|a| a.end());
-            if !name.contains('/') {
-                let owner = self.plugin_id(&name);
-                self.stats.loaded(&owner, started.elapsed());
-            }
             if let Err(e) = loaded {
                 // A file that could not be read; script errors are reported as they happen.
                 if self.registry.borrow_mut().failed.insert(name.clone()) {
@@ -2941,6 +2958,7 @@ impl Scripts {
         let why = format!("took longer than {} ms", trip.budget.as_millis());
         self.stats.overran(&id);
         self.stats.log(&id, &format!("overrun: {script}: {why}"));
+
         if let Some(log) = &self.setup.log {
             log(format!("plugins: the {} plugin {why}", id.label()));
         }
@@ -2955,7 +2973,7 @@ impl Scripts {
     /// An entry point of `id` raised an error.
     fn faulted(&self, id: &Rc<PluginId>, script: &str, error: &str, quiet: Duration) {
         self.stats.failed(id);
-        self.stats.log(id, &format!("error: {script}: {error}"));
+        self.stats.log(id, &stats::error_line(script, error));
         match self.faults.error(id, self.stamps_of(&id.name), quiet) {
             Verdict::Off(more) => {
                 self.notice(script, error, more);

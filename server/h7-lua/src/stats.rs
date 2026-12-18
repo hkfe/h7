@@ -4,8 +4,13 @@
 //! runtime H7 has, like the [`crate::FaultBook`]; the health page reads it.
 //!
 //! Times are taken for the outer entries only: one H7 called, not the
-//! plugin calls it made inside. A log line goes through the secret
-//! scrubber before it is kept.
+//! plugin calls it made inside. An entry that waits (an async command)
+//! counts each time it runs. A plugin's load time is its own, without the
+//! plugins it required meanwhile.
+//!
+//! The log keeps what happened, never what an error said: an error's text
+//! can hold anything (a token, a password), so a line has the file and,
+//! when the error starts with one, its code.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -109,12 +114,9 @@ impl StatsBook {
         self.with(|book| book.entry(id.clone()).or_default().errors += 1);
     }
 
-    /// Keeps `line` in `id`'s log, scrubbed of secrets; a line the
-    /// scrubber cannot read is not kept.
+    /// Keeps `line` in `id`'s log (cut to [`LINE_CHARS`]).
     pub(crate) fn log(&self, id: &PluginId, line: &str) {
-        let Some(line) = scrubbed(line) else {
-            return;
-        };
+        let line: String = line.chars().take(LINE_CHARS).collect();
         self.with(|book| {
             let log = &mut book.entry(id.clone()).or_default().log;
             if log.len() >= LOG_LINES {
@@ -125,11 +127,27 @@ impl StatsBook {
     }
 }
 
-fn scrubbed(line: &str) -> Option<String> {
-    thread_local! {
-        static SCRUBBER: Option<crate::Scrubber> = crate::Scrubber::new().ok();
+/// Characters kept of a log line.
+pub const LINE_CHARS: usize = 200;
+
+/// The log line for an error of `script`: the file, and the error's code
+/// when it starts with one (`h7/bad_argument: ...`), never its text.
+pub(crate) fn error_line(script: &str, error: &str) -> String {
+    let code = error.split(':').next().unwrap_or_default().trim();
+    let is_code = code.split_once('/').is_some_and(|(owner, name)| {
+        !owner.is_empty()
+            && !name.is_empty()
+            && owner
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    });
+    match is_code {
+        true => format!("error: {script} ({code})"),
+        false => format!("error: {script}"),
     }
-    SCRUBBER.with(|scrubber| scrubber.as_ref()?.scrub(line, &[]).ok())
 }
 
 #[cfg(test)]
@@ -168,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn the_log_keeps_the_last_lines_scrubbed() {
+    fn the_log_keeps_the_last_lines() {
         let book = StatsBook::new();
         for n in 0..LOG_LINES + 2 {
             book.log(&id("a"), &format!("line {n}"));
@@ -176,12 +194,22 @@ mod tests {
         let log = book.get(&id("a")).unwrap().log;
         assert_eq!(log.len(), LOG_LINES);
         assert_eq!(log[0], "line 2");
-        book.log(&id("a"), "token ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+        book.log(&id("a"), &"x".repeat(1000));
         let last = book.get(&id("a")).unwrap().log.back().cloned().unwrap();
-        assert!(
-            !last.contains("ghp_abcdefghijklmnopqrstuvwxyz0123456789"),
-            "{last}"
-        );
+        assert_eq!(last.len(), LINE_CHARS);
         assert!(book.get(&id("b")).is_none());
+    }
+
+    #[test]
+    fn an_error_line_never_has_the_errors_text() {
+        assert_eq!(
+            error_line("a.luau", "a/no_client: password=hunter2"),
+            "error: a.luau (a/no_client)"
+        );
+        assert_eq!(
+            error_line("a.luau", "password=hunter2: oops"),
+            "error: a.luau"
+        );
+        assert_eq!(error_line("a.luau", "token ghp_123"), "error: a.luau");
     }
 }
