@@ -48,6 +48,8 @@ mod api;
 mod budget;
 mod consent;
 mod env;
+pub mod error;
+pub mod json;
 mod ui;
 
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};

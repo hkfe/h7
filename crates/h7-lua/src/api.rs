@@ -176,6 +176,36 @@ pub fn plugin_h7(
         })?,
     )?;
     h7.set("fs", fs_table(lua)?)?;
+    h7.set("null", crate::json::null(lua))?;
+    h7.set(
+        "array",
+        lua.create_function(|lua, t: Value| {
+            let t = match t {
+                Value::Nil => lua.create_table()?,
+                Value::Table(t) => t,
+                other => {
+                    return Err(crate::error::bad_argument(format!(
+                        "h7.array takes a table, not a {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            crate::json::mark_array(lua, &t)?;
+            Ok(t)
+        })?,
+    )?;
+    let name = id.name.clone();
+    h7.set(
+        "error",
+        lua.create_function(move |lua, (code, vars): (Value, Option<Table>)| {
+            let Value::String(code) = code else {
+                return Err(crate::error::bad_argument(
+                    "h7.error takes a code such as \"not_found\"",
+                ));
+            };
+            crate::error::plugin_error(lua, &name, &code.to_str()?, vars)
+        })?,
+    )?;
     let about = setup.about.clone().unwrap_or_else(|| crate::About {
         version: env!("CARGO_PKG_VERSION").into(),
         ..crate::About::default()
