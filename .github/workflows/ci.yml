@@ -321,9 +321,29 @@ jobs:
           H7_HOME: ${{ runner.temp }}/h7-home
         run: |
           set -o pipefail
-          mkdir -p "$RUNNER_TEMP/qa"
-          target/debug/h7-qa run protocol/conformance qa/scenarios/smoke --json \
+          mkdir -p "$RUNNER_TEMP/qa/kept"
+          # A failed scenario's folder (home, server.log, work) is kept
+          # here and uploaded.
+          export TMPDIR="$RUNNER_TEMP/qa/kept" TEMP="$RUNNER_TEMP/qa/kept" TMP="$RUNNER_TEMP/qa/kept"
+          target/debug/h7-qa run protocol/conformance qa/scenarios/smoke --json --keep \
             | tee "$RUNNER_TEMP/qa/results.jsonl"
+      - name: Failed scenarios
+        if: failure()
+        run: |
+          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" - "$RUNNER_TEMP/qa/results.jsonl" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          print("### qa: failed scenarios\n")
+          for line in open(sys.argv[1], encoding="utf-8"):
+              try:
+                  r = json.loads(line)
+              except ValueError:
+                  continue
+              if r.get("passed"):
+                  continue
+              f = r.get("failure") or {}
+              print(f"- **{r.get('name')}** (`{r.get('file')}`), step {f.get('step')}: {f.get('why', '')[:500]}")
+          PY
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
