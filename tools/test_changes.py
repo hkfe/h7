@@ -45,6 +45,9 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["install.py"]), {"python"})
         self.assertEqual(runs(["tools/h7pkg/core.py"]), {"python", "index", "rust"})
         self.assertEqual(runs(["qa/fixtures/manifest/api-storage.toml"]), {"python", "rust"})
+        # The API reference is checked against the definitions.
+        self.assertEqual(runs(["docs/plugins/api.md"]), {"python"})
+        self.assertIn("python", runs(["server/h7-lua/types/h7.d.luau"]))
 
     def test_drift_and_its_fixtures(self):
         self.assertEqual(runs(["devtools/drift/drift.py"]), {"python"})
