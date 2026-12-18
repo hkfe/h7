@@ -1442,41 +1442,59 @@ export type RunResult = {
 --- @since 1.0
 export type Handler<T> = (event: T, ctx: Context) -> ()
 
+--- What h7.on returns: off() stops that handler; calling it again does nothing.
+--- @since 1.0
+export type Subscription = {
+  off: (self: Subscription) -> (),
+}
+
+--- An error value from H7 or h7.error: `code` is `h7/<code>` or `<plugin>/<code>`.
+--- tostring gives "<code>: <message>". The table is read-only.
+--- @since 1.0
+export type H7Error = {
+  code: string,
+  message: string,
+  retry: boolean?,
+  after_ms: number?,
+  details: any?,
+}
+
+
 --- Subscribe by kind. Literal names select the corresponding payload type.
 --- @since 1.0
 export type On =
-  ((kind: "opened", callback: Handler<OpenedEvent>) -> ())
-  & ((kind: "session_opened", callback: Handler<SessionOpenedEvent>) -> ())
-  & ((kind: "attached", callback: Handler<AttachedEvent>) -> ())
-  & ((kind: "detached", callback: Handler<DetachedEvent>) -> ())
-  & ((kind: "dormant", callback: Handler<DormantEvent>) -> ())
-  & ((kind: "woke", callback: Handler<WokeEvent>) -> ())
-  & ((kind: "closed", callback: Handler<ClosedEvent>) -> ())
-  & ((kind: "session_closed", callback: Handler<SessionClosedEvent>) -> ())
-  & ((kind: "started", callback: Handler<StartedEvent>) -> ())
-  & ((kind: "user", callback: Handler<UserEvent>) -> ())
-  & ((kind: "text_delta", callback: Handler<TextDeltaEvent>) -> ())
-  & ((kind: "thinking_delta", callback: Handler<ThinkingDeltaEvent>) -> ())
-  & ((kind: "text", callback: Handler<TextEvent>) -> ())
-  & ((kind: "thinking", callback: Handler<ThinkingEvent>) -> ())
-  & ((kind: "usage", callback: Handler<UsageEvent>) -> ())
-  & ((kind: "tool_call", callback: Handler<ToolCallEvent>) -> ())
-  & ((kind: "tool_output", callback: Handler<ToolOutputEvent>) -> ())
-  & ((kind: "tool_result", callback: Handler<ToolResultEvent>) -> ())
-  & ((kind: "approval_needed", callback: Handler<ApprovalNeededEvent>) -> ())
-  & ((kind: "question", callback: Handler<QuestionEvent>) -> ())
-  & ((kind: "approval_cancelled", callback: Handler<ApprovalCancelledEvent>) -> ())
-  & ((kind: "approval_resolved", callback: Handler<ApprovalResolvedEvent>) -> ())
-  & ((kind: "turn_ended", callback: Handler<TurnEndedEvent>) -> ())
-  & ((kind: "status", callback: Handler<StatusEvent>) -> ())
-  & ((kind: "ended", callback: Handler<EndedEvent>) -> ())
-  & ((kind: "notice", callback: Handler<NoticeEvent>) -> ())
-  & ((kind: "agent", callback: Handler<AgentEvent>) -> ())
-  & ((kind: "agent_event", callback: Handler<AgentStreamEvent>) -> ())
-  & ((kind: "todos", callback: Handler<TodosEvent>) -> ())
-  & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> ())
-  & ((kind: "*", callback: Handler<WildcardEvent>) -> ())
-  & ((kind: string, callback: Handler<H7Event>) -> ())
+  ((kind: "opened", callback: Handler<OpenedEvent>) -> Subscription)
+  & ((kind: "session_opened", callback: Handler<SessionOpenedEvent>) -> Subscription)
+  & ((kind: "attached", callback: Handler<AttachedEvent>) -> Subscription)
+  & ((kind: "detached", callback: Handler<DetachedEvent>) -> Subscription)
+  & ((kind: "dormant", callback: Handler<DormantEvent>) -> Subscription)
+  & ((kind: "woke", callback: Handler<WokeEvent>) -> Subscription)
+  & ((kind: "closed", callback: Handler<ClosedEvent>) -> Subscription)
+  & ((kind: "session_closed", callback: Handler<SessionClosedEvent>) -> Subscription)
+  & ((kind: "started", callback: Handler<StartedEvent>) -> Subscription)
+  & ((kind: "user", callback: Handler<UserEvent>) -> Subscription)
+  & ((kind: "text_delta", callback: Handler<TextDeltaEvent>) -> Subscription)
+  & ((kind: "thinking_delta", callback: Handler<ThinkingDeltaEvent>) -> Subscription)
+  & ((kind: "text", callback: Handler<TextEvent>) -> Subscription)
+  & ((kind: "thinking", callback: Handler<ThinkingEvent>) -> Subscription)
+  & ((kind: "usage", callback: Handler<UsageEvent>) -> Subscription)
+  & ((kind: "tool_call", callback: Handler<ToolCallEvent>) -> Subscription)
+  & ((kind: "tool_output", callback: Handler<ToolOutputEvent>) -> Subscription)
+  & ((kind: "tool_result", callback: Handler<ToolResultEvent>) -> Subscription)
+  & ((kind: "approval_needed", callback: Handler<ApprovalNeededEvent>) -> Subscription)
+  & ((kind: "question", callback: Handler<QuestionEvent>) -> Subscription)
+  & ((kind: "approval_cancelled", callback: Handler<ApprovalCancelledEvent>) -> Subscription)
+  & ((kind: "approval_resolved", callback: Handler<ApprovalResolvedEvent>) -> Subscription)
+  & ((kind: "turn_ended", callback: Handler<TurnEndedEvent>) -> Subscription)
+  & ((kind: "status", callback: Handler<StatusEvent>) -> Subscription)
+  & ((kind: "ended", callback: Handler<EndedEvent>) -> Subscription)
+  & ((kind: "notice", callback: Handler<NoticeEvent>) -> Subscription)
+  & ((kind: "agent", callback: Handler<AgentEvent>) -> Subscription)
+  & ((kind: "agent_event", callback: Handler<AgentStreamEvent>) -> Subscription)
+  & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
+  & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
+  & ((kind: "*", callback: Handler<WildcardEvent>) -> Subscription)
+  & ((kind: string, callback: Handler<H7Event>) -> Subscription)
 
 --- H7's plugin API. Each plugin gets its own table.
 --- @since 1.0
@@ -1591,4 +1609,23 @@ declare h7: {
   --- Pin or unpin a chat by Claude chat id.
   --- @since 1.0
   pin_chat: (id: string, pinned: boolean) -> (),
+  --- The chat functions, grouped: rename, pin and get.
+  --- @since 1.0
+  chats: {
+    --- Same as rename_chat.
+    rename: (id: string, name: string) -> string?,
+    --- Same as pin_chat.
+    pin: (id: string, pinned: boolean) -> (),
+    --- Same as chat.
+    get: (id: string) -> Chat?,
+  },
+  --- The JSON null: a value that stands for null in stored and sent data.
+  --- @since 1.0
+  null: any,
+  --- Mark a table (or a new empty one) as a JSON array, so {} encodes as [].
+  --- @since 1.0
+  array: <T>(t: T?) -> T,
+  --- A plugin error value, "<plugin>/<code>", with {name} filled from vars.
+  --- @since 1.0
+  error: (code: string, vars: {[string]: any}?) -> H7Error,
 }
