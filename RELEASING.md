@@ -55,7 +55,8 @@ Tags are `vX.Y.Z` and always match `Cargo.toml` on the tagged commit.
    new `## [X.Y.Z] - date` section together with the titles of the PRs
    merged since the last tag, commits that on `release/vX.Y.Z` and opens the
    PR **Release vX.Y.Z** into `master`. It also starts the required
-   workflows (CI, Build) on that branch.
+   workflow (CI, which builds the archives too) on that
+   branch.
 2. Review the PR. Edit `CHANGELOG.md` on the `release/vX.Y.Z` branch if the
    entry needs work (sort lines into *Added*, *Fixed*, ...; drop noise).
 3. **Merge the PR** with *Create a merge commit* once its checks are green.
@@ -77,7 +78,7 @@ Why the build runs inside *Tag release* rather than on a tag push: a tag
 pushed with the workflow's `GITHUB_TOKEN` does not start other workflows,
 so a `push: tags` trigger would never fire. *Tag release* therefore calls
 `release.yml`, which calls `build.yml`, as reusable workflows. For the same
-reason the release workflows start CI and Build themselves
+reason the release workflows start CI themselves
 (`gh workflow run`) on the branches they push. No personal token or app is
 needed.
 
@@ -202,8 +203,9 @@ These live in GitHub, not in files, so the workflows cannot set them.
 - `.github/workflows/ci.yml`: Rust, TUI, end-to-end and Python tests,
   actionlint, the plugin registry and its handler, and the `ci` gate.
   `.github/scripts/changes.py` decides which of them a change needs.
-- `.github/workflows/build.yml`: release archives for every target, on every
-  PR and called by *Release*.
+- `.github/workflows/build.yml`: release archives for every target, called
+  by CI (on PRs only when a build input changed or the PR is labelled
+  `build` or `preview`), by *Release*, and nightly.
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).
 - `.github/workflows/release.yml`: *Release* (called by *Tag release*;

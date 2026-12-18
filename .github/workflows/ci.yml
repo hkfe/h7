@@ -47,6 +47,8 @@ jobs:
       index: ${{ steps.plan.outputs.index }}
       luau: ${{ steps.plan.outputs.luau }}
       actionlint: ${{ steps.plan.outputs.actionlint }}
+      build: ${{ steps.plan.outputs.build }}
+      upload: ${{ steps.plan.outputs.upload }}
       rust_packages: ${{ steps.packages.outputs.packages }}
     steps:
       # The whole tree (shallow): cargo metadata reads every manifest.
@@ -359,6 +361,18 @@ jobs:
       - name: Every registry plugin loads
         run: cargo test --locked -p h7-server --test registry
 
+  # The release archives for every target (build.yml): on pull requests only
+  # when a build input changed or it is labelled `build` or `preview`
+  # (which also uploads them), always on pushes and in the merge queue.
+  build:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    uses: ./.github/workflows/build.yml
+    with:
+      upload: ${{ needs.changes.outputs.upload == 'true' }}
+    permissions:
+      contents: read
+
   # Flaky tests (passed only on retry), from every test job's JUnit: a
   # sticky comment on the pull request and an entry in the `flaky` issue.
   report:
@@ -397,7 +411,7 @@ jobs:
   # a job skipped as irrelevant counts as passed, a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, python, actionlint, index, luau, report]
+    needs: [changes, rust, tui, e2e, python, actionlint, index, luau, build, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

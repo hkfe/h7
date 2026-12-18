@@ -171,6 +171,9 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
 | `.github/workflows/` | actionlint |
+| `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `tui/package.json`, `tui/package-lock.json`, `tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
+| label `build` | build |
+| label `preview` | build, and its archives are uploaded (artifacts `h7-<target>`, 14 days) for `h7 update --pr N` |
 | `ci.yml` or CI's own scripts | every test job |
 
 Rust tests run only for the crates a change touches and the crates that
@@ -180,7 +183,9 @@ tests them all. The TUI always runs all its tests: they are fast.
 | docs, `*.md`, `site/` | none (`changes` and `ci` only) |
 
 Pushes to `staging` and `master`, the merge queue, a manual run
-(*Run workflow*) and the `ci:full` label run everything.
+(*Run workflow*) and the `ci:full` label run everything, the build too;
+the build also runs nightly. Labels are read when the run starts: after
+adding one, push or use *Re-run all jobs*.
 
 ## Pull requests
 

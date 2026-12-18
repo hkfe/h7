@@ -11,19 +11,31 @@ name: Build
 # release.yml calls this one (workflow_call) with the tag, downloads the
 # h7-* artifacts and publishes them. See RELEASING.md.
 
-# Runs on every pull request, so its checks can be required on staging and
-# master, and on pushes to the long lived branches.
+# CI (ci.yml) calls this one: on pull requests only when a build input
+# changed or the pull request is labelled `build` or `preview`
+# (.github/scripts/changes.py), and always on pushes to staging and master
+# and in the merge queue. It also runs nightly, by hand, and for releases.
+#
+# Uploads: always, except on pull requests, where only the `preview` label
+# uploads them (kept 14 days). `h7 update --pr N` takes them from the
+# latest successful CI run of the pull request's head commit: artifacts
+# h7-<target>, as for a release.
 on:
-  push:
-    branches: [staging, master]
-  pull_request:
+  schedule:
+    - cron: "17 3 * * *"
   workflow_dispatch:
   workflow_call:
     inputs:
       tag:
-        description: "Tag to build, e.g. v0.2.0; it must match the Cargo.toml version"
+        description: "Tag to build, e.g. v0.2.0; it must match the Cargo.toml version. Empty: an untagged build."
         type: string
-        required: true
+        required: false
+        default: ""
+      upload:
+        description: "Upload the archives as artifacts"
+        type: boolean
+        required: false
+        default: true
     outputs:
       version:
         description: "The version in the archive names, e.g. 0.2.0"
@@ -32,12 +44,8 @@ on:
 permissions:
   contents: read
 
-# Not keyed on github.workflow: in a called workflow that is the caller's
-# name, and would share (and deadlock on) the caller's group.
-concurrency:
-  group: build-${{ inputs.tag || github.ref }}
-  # Never cancel a release's build half way through.
-  cancel-in-progress: ${{ !inputs.tag }}
+# No concurrency group of its own: its callers (CI, Release) have theirs, and
+# a group here would cancel CI's build of one commit for another's.
 
 jobs:
   build:
@@ -201,9 +209,13 @@ jobs:
           ls -l
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        # A release, a push, the nightly and `preview` pull requests.
+        if: inputs.upload != false
         with:
           name: h7-${{ matrix.target }}
           path: package/*
           if-no-files-found: error
           # Already compressed.
           compression-level: 0
+          # Pull request previews: 14 days. 0 is the repository's default.
+          retention-days: ${{ github.event_name == 'pull_request' && 14 || 0 }}
