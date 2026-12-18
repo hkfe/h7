@@ -184,10 +184,10 @@ These live in GitHub, not in files, so the workflows cannot set them.
    - require one status check (GitHub Actions): `ci`, the gate at the
      end of `.github/workflows/ci.yml`. It passes when every job the change
      needed passed; jobs skipped as irrelevant count as passed. It runs on
-     every PR, in the merge queue (`merge_group`), and the release workflows
-     start it on the branches they push. Until the rulesets switch to it,
-     the per-job checks (`rust (...)`, `tui (...)`, `e2e (...)`,
-     `python (...)`, `actionlint`, `index`, `luau`) keep reporting. Do not
+     every PR (and in a merge queue, `merge_group`, should one become
+     available), and the release workflows start it on the branches they
+     push. Do not require the per-job checks (`rust (...)`, `tui (...)`,
+     ...): they skip when a change does not need them. Do not
      require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks
      and non-dispatch PRs.
    - no bypass for GitHub Actions: the workflows never push to `master` or

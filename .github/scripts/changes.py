@@ -94,6 +94,7 @@ CI_ITSELF = [
     ".github/scripts/changes.py",
     ".github/scripts/affected.py",
     ".github/scripts/junit_report.py",
+    ".github/scripts/bun-test.sh",
     "tools/test_changes.py",
     "tools/test_affected.py",
     "tools/test_junit_report.py",
