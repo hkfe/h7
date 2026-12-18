@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
 use serde::{Deserialize, Serialize};
@@ -86,40 +86,75 @@ struct Pending {
 #[derive(Clone)]
 pub struct Peer {
     outgoing: Arc<Mutex<Option<SyncSender<Value>>>>,
-    /// Taken when the reader stops.
+    /// Taken when the reader stops or the writer fails.
     pending: Arc<Mutex<Option<Pending>>>,
+}
+
+/// Workers keep pending replies alive without keeping the writer open.
+#[derive(Clone)]
+struct WeakPeer {
+    outgoing: Weak<Mutex<Option<SyncSender<Value>>>>,
+    pending: Arc<Mutex<Option<Pending>>>,
+}
+
+impl WeakPeer {
+    fn upgrade(&self) -> Option<Peer> {
+        Some(Peer {
+            outgoing: self.outgoing.upgrade()?,
+            pending: Arc::clone(&self.pending),
+        })
+    }
+
+    fn disconnect(&self) {
+        let waiting = {
+            // Use the same lock order as request so a caller that sees a
+            // closed connection can no longer enqueue messages either.
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(peer) = self.upgrade() {
+                peer.close();
+            }
+            pending.take()
+        };
+        if let Some(waiting) = waiting {
+            for reply in waiting.replies.into_values() {
+                let _ = reply.send(Err(RpcError::closed()));
+            }
+        }
+    }
 }
 
 impl Peer {
     /// Starts a reader and a writer, usually on a child's stdout and stdin.
+    /// The driver must drain the unbounded [`Incoming`] channel.
+    /// Dropping a request's reply receiver leaves the request registered
+    /// until the agent answers or the connection closes.
     pub fn start<R: Read + Send + 'static, W: Write + Send + 'static>(
         reader: R,
         writer: W,
         options: Options,
     ) -> (Self, Receiver<Incoming>) {
         let (outgoing, queue) = mpsc::sync_channel(options.queue);
-        thread::spawn(move || write_messages(writer, queue, options.omit_version));
-
         let (incoming, receiver) = mpsc::channel();
         let peer = Self {
             outgoing: Arc::new(Mutex::new(Some(outgoing))),
             pending: Arc::new(Mutex::new(Some(Pending::default()))),
         };
-        let pending = Arc::clone(&peer.pending);
+        let read_peer = WeakPeer {
+            outgoing: Arc::downgrade(&peer.outgoing),
+            pending: Arc::clone(&peer.pending),
+        };
+        let write_peer = read_peer.clone();
+        thread::spawn(move || write_messages(writer, queue, options.omit_version, &write_peer));
         thread::spawn(move || {
-            let _ = read_messages(reader, options.max_line, &incoming, &pending);
-            let waiting = pending.lock().unwrap_or_else(|e| e.into_inner()).take();
-            if let Some(waiting) = waiting {
-                for reply in waiting.replies.into_values() {
-                    let _ = reply.send(Err(RpcError::closed()));
-                }
-            }
+            let _ = read_messages(reader, options.max_line, &incoming, &read_peer);
+            read_peer.disconnect();
         });
         (peer, receiver)
     }
 
     /// Queues a request without waiting for the agent to read or answer it.
-    /// Once the reader stops, the receiver already holds a connection error.
+    /// Once the reader stops or the writer fails, the receiver already
+    /// holds a connection error.
     pub fn request(&self, method: &str, params: Value) -> io::Result<Receiver<Reply>> {
         let (reply, receiver) = mpsc::channel();
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -133,8 +168,8 @@ impl Peer {
             .ok_or_else(|| io::Error::other("out of request ids"))?;
         let mut message = call(method, params);
         message["id"] = id.into();
-        // The reader takes the same lock, so even an immediate reply waits
-        // for registration. A failed send leaves nothing pending.
+        // An immediate reply or a writer failure waits for registration
+        // under the same lock. A failed send leaves nothing pending.
         self.send(message)?;
         pending.last_id = id;
         pending.replies.insert(id, reply);
@@ -184,14 +219,23 @@ fn call(method: &str, params: Value) -> Value {
     message
 }
 
-fn write_messages(mut writer: impl Write, queue: Receiver<Value>, omit_version: bool) {
+fn write_messages(
+    mut writer: impl Write,
+    queue: Receiver<Value>,
+    omit_version: bool,
+    peer: &WeakPeer,
+) {
     for mut message in queue {
-        if !omit_version {
-            message["jsonrpc"] = "2.0".into();
+        if !omit_version && let Value::Object(fields) = &mut message {
+            fields.insert("jsonrpc".into(), "2.0".into());
+            if fields.get("params").is_some_and(Value::is_null) {
+                fields.remove("params");
+            }
         }
         let mut line = message.to_string();
         line.push('\n');
         if writer.write_all(line.as_bytes()).is_err() || writer.flush().is_err() {
+            peer.disconnect();
             return;
         }
     }
@@ -201,7 +245,7 @@ fn read_messages(
     reader: impl Read,
     max_line: usize,
     incoming: &Sender<Incoming>,
-    pending: &Mutex<Option<Pending>>,
+    peer: &WeakPeer,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(reader);
     let mut bytes = Vec::new();
@@ -227,10 +271,15 @@ fn read_messages(
         }
         match parse(&bytes) {
             Some(Message::Incoming(message)) => {
-                let _ = incoming.send(message);
+                if let Err(mpsc::SendError(Incoming::Request { id, .. })) = incoming.send(message)
+                    && let Some(peer) = peer.upgrade()
+                {
+                    let _ = peer.respond_error(&id, -32601, "no handler");
+                }
             }
             Some(Message::Response(id, reply)) => {
-                let sender = pending
+                let sender = peer
+                    .pending
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .as_mut()
@@ -273,7 +322,7 @@ fn parse(bytes: &[u8]) -> Option<Message> {
     let id = fields.get("id")?.as_i64()?;
     let reply = match fields.remove("error") {
         // A malformed error still answers the request.
-        Some(error) => Err(serde_json::from_value(error.clone()).unwrap_or(RpcError {
+        Some(error) => Err(RpcError::deserialize(&error).unwrap_or_else(|_| RpcError {
             code: -32603,
             message: error.to_string(),
             data: None,
@@ -385,7 +434,11 @@ mod tests {
             peer.respond_error(&Id::Num(7), -32601, "unknown").unwrap();
             for mut expected in [
                 json!({"id": 1, "method": "init", "params": {"name": "h7"}}),
-                json!({"id": 2, "method": "list", "params": null}),
+                if omit_version {
+                    json!({"id": 2, "method": "list", "params": null})
+                } else {
+                    json!({"id": 2, "method": "list"})
+                },
                 json!({"method": "ready", "params": {}}),
                 json!({"id": "a", "result": true}),
                 json!({"id": 7, "error": {"code": -32601, "message": "unknown"}}),
@@ -400,6 +453,32 @@ mod tests {
             assert_eq!(receive(&first), Ok(Value::Null));
             assert_eq!(receive(&second), Ok(json!([])));
         }
+    }
+
+    #[test]
+    fn versioned_notifications_omit_null_params() {
+        let (peer, _, _input, written) = start(Options::default());
+        peer.notify("ready", Value::Null).unwrap();
+        assert_eq!(
+            receive(&written),
+            json!({"jsonrpc": "2.0", "method": "ready"})
+        );
+    }
+
+    #[test]
+    fn requests_get_a_no_handler_error_when_incoming_is_dropped() {
+        let (_peer, incoming, mut input, written) = start(Options::default());
+        drop(incoming);
+        input.send(json!({"method": "log"}));
+        input.send(json!({"id": "a", "method": "approve"}));
+        assert_eq!(
+            receive(&written),
+            json!({
+                "jsonrpc": "2.0",
+                "id": "a",
+                "error": {"code": -32601, "message": "no handler"}
+            })
+        );
     }
 
     #[test]
@@ -509,6 +588,10 @@ mod tests {
                 })
             );
         }
+        assert_eq!(
+            peer.notify("late", Value::Null).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
     }
 
     #[test]
@@ -529,6 +612,64 @@ mod tests {
             incoming.recv_timeout(WAIT),
             Err(RecvTimeoutError::Disconnected)
         );
+    }
+
+    #[test]
+    fn writer_failure_fails_pending_and_later_requests_while_stdout_is_open() {
+        struct BrokenAfterFirst {
+            flushed: bool,
+            fail_on_flush: bool,
+        }
+
+        impl Write for BrokenAfterFirst {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.flushed && !self.fail_on_flush {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                if self.flushed && self.fail_on_flush {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                self.flushed = true;
+                Ok(())
+            }
+        }
+
+        for fail_on_flush in [false, true] {
+            let (reader, _input) = pipe();
+            let writer = BrokenAfterFirst {
+                flushed: false,
+                fail_on_flush,
+            };
+            let (peer, _) = Peer::start(reader, writer, Options::default());
+            let first = peer.request("first", Value::Null).unwrap();
+            let second = peer.request("second", Value::Null).unwrap();
+            assert_eq!(receive(&first), Err(RpcError::closed()));
+            assert_eq!(receive(&second), Err(RpcError::closed()));
+            let later = peer.request("later", Value::Null).unwrap();
+            assert_eq!(later.try_recv().unwrap(), Err(RpcError::closed()));
+            assert_eq!(
+                peer.notify("late", Value::Null).unwrap_err().kind(),
+                io::ErrorKind::BrokenPipe
+            );
+        }
+    }
+
+    #[test]
+    fn dropping_the_last_peer_closes_the_writer_but_keeps_pending_replies() {
+        let (peer, _, mut input, written) = start(Options::default());
+        let reply = peer.request("last", Value::Null).unwrap();
+        drop(peer);
+        assert_eq!(receive(&written)["id"], 1);
+        assert_eq!(
+            written.recv_timeout(WAIT),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        input.send(json!({"id": 1, "result": 42}));
+        assert_eq!(receive(&reply), Ok(json!(42)));
     }
 
     #[test]
