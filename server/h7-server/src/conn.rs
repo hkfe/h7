@@ -174,6 +174,8 @@ pub struct ClientInfo {
     pub protocol: u32,
     /// What it was granted (none for protocol 6).
     pub caps: CapSet,
+    /// When it said hello, in Unix milliseconds.
+    pub connected_ms: u64,
 }
 
 impl ClientInfo {
@@ -201,7 +203,61 @@ impl Conn {
         {
             return;
         }
-        self.send_line(line(&message));
+        self.send_line(line(&self.for_client(message)));
+    }
+
+    /// An error as this client reads it: without `errors.v2`, a code it
+    /// knows ([`ErrorCode::older`]) and no `retry`, `after_ms` or
+    /// `details`. Before hello the client is not known yet: likewise,
+    /// except that a refused hello keeps its `details` (a client ignores
+    /// fields it does not know).
+    fn for_client(&self, message: ServerMessage) -> ServerMessage {
+        let ServerMessage::Error {
+            id,
+            code,
+            message: text,
+            retry,
+            after_ms,
+            details,
+        } = message
+        else {
+            return message;
+        };
+        match self.info().map(|info| info.caps.has(caps::ERRORS_V2)) {
+            Some(true) => ServerMessage::Error {
+                id,
+                code,
+                message: text,
+                retry,
+                after_ms,
+                details,
+            },
+            Some(false) => ServerMessage::Error {
+                id,
+                code: code.older(),
+                message: text,
+                retry: false,
+                after_ms: None,
+                details: None,
+            },
+            // Only a refused hello says more: both protocol ranges.
+            None if code == ErrorCode::ProtocolMismatch => ServerMessage::Error {
+                id,
+                code,
+                message: text,
+                retry,
+                after_ms,
+                details,
+            },
+            None => ServerMessage::Error {
+                id,
+                code: code.older(),
+                message: text,
+                retry: false,
+                after_ms: None,
+                details: None,
+            },
+        }
     }
 
     /// Who the client is, once it said hello.
@@ -268,6 +324,27 @@ impl Conn {
             id,
             code,
             message: message.into(),
+            retry: false,
+            after_ms: None,
+            details: None,
+        });
+    }
+
+    /// [`Conn::error`] with `details` (`errors.v2`).
+    pub fn error_details(
+        &self,
+        id: Option<u64>,
+        code: ErrorCode,
+        message: impl Into<String>,
+        details: serde_json::Value,
+    ) {
+        self.send(ServerMessage::Error {
+            id,
+            code,
+            message: message.into(),
+            retry: false,
+            after_ms: None,
+            details: Some(details),
         });
     }
 
@@ -359,10 +436,11 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
                     "client {}: a request over 16 MiB, refused",
                     conn.id
                 ));
-                conn.error(
+                conn.error_details(
                     id,
-                    ErrorCode::BadRequest,
+                    ErrorCode::TooLarge,
                     "the message is over 16 MiB: send fewer or smaller images, or less text",
+                    serde_json::json!({ "limit": MAX_LINE }),
                 );
                 continue;
             }
@@ -434,7 +512,11 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
                         )
                     };
                     log::write(format!("client {}: hello refused: {why}", conn.id));
-                    conn.error(Some(id), ErrorCode::ProtocolMismatch, why);
+                    let details = serde_json::json!({
+                        "server": [mismatch.server.0, mismatch.server.1],
+                        "client": [low, high],
+                    });
+                    conn.error_details(Some(id), ErrorCode::ProtocolMismatch, why, details);
                     return false;
                 }
             };
@@ -463,6 +545,7 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
                 declaration,
                 protocol: spoken,
                 caps: granted,
+                connected_ms: crate::hub::now_ms(),
             };
             let before = hub.note_instance(&info);
             log::write(hello_line(&info, before));
@@ -778,6 +861,9 @@ fn fitting(message: &ServerMessage) -> String {
             id: Some(*id),
             code: ErrorCode::Internal,
             message: "the reply is too long to send".into(),
+            retry: false,
+            after_ms: None,
+            details: None,
         }),
         _ => String::new(),
     }

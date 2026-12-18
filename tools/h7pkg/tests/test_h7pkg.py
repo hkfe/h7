@@ -921,6 +921,22 @@ class RegistryScriptTest(Base):
         self.assertEqual(code, 1)
         self.assertIn("index.json is out of date", err)
 
+    def test_scaffold_settings_and_types_are_allowed_but_do_not_change_the_index(self):
+        self.w.plugin("sparkle")
+        self.w.build()
+        plugin = self.w.registry / "sparkle"
+        for rel in (".luaurc", ".gitignore", ".h7-types/h7.d.luau", ".vscode/settings.json"):
+            (plugin / rel).parent.mkdir(exist_ok=True)
+            (plugin / rel).write_text("{}\n")
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_check_still_rejects_other_hidden_and_backup_files(self):
+        self.w.plugin("sparkle", extra={".env": "private", "init.luau~": "backup"})
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        for rel in (".env", "init.luau~"):
+            self.assertIn(f"plugin-registry/sparkle/{rel}: hidden, generated or backup", err)
+
     def test_check_finds_bad_names_dependencies_and_cycles(self):
         self.w.plugin("a", requires=["b"])
         self.w.plugin("b", requires=["a"])
@@ -1089,6 +1105,13 @@ class RegistrySchema2Test(Base):
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             code = registry_script.main(["check"], self.w.root)
         return code, err.getvalue()
+
+    def test_scaffolded_plugins_pass_the_manifest_and_registry_checks(self):
+        self.w.build()
+        for template in ("minimal", "ui", "hook"):
+            self.ok("new", f"my-{template}", "--template", template, "--dir", str(self.w.registry),
+                    "--editor", "vscode")
+        self.assertEqual(self.check(), (0, ""))
 
     def test_a_mixed_tree_builds_and_index_json_is_unchanged(self):
         self.w.plugin("sparkle", requires=["motion"])
