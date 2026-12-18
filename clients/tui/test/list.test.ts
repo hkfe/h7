@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test"
 
 import type { Column, Row } from "../src/protocol"
-import { type ListPiece, type ListView, adopt, ago, listBody, listScreen, move, placeColumns } from "../src/ui/list"
+import { type ListPiece, type ListView, adopt, ago, barSpans, listBody, listScreen, move, placeColumns } from "../src/ui/list"
 import { plain } from "../src/view/text"
 
 const NOW = 1_700_000_000_000
@@ -148,4 +148,64 @@ test("a heading with a glyph keeps the glyph column (a plan's todo); the selecti
   expect(out[0]).toStartWith("   ◆ fix the layout math")
   expect(out[1]).toStartWith("▌  └ ⠋ trace the render path")
   expect(out[2]).toStartWith("   other agents")
+})
+
+test("a bar fills its fraction of the cell in half cells, and stops at the cell's edge", () => {
+  expect(plain(barSpans({ start: 0, len: 0.5 }, 10))).toBe("█████     ")
+  expect(plain(barSpans({ start: 0.25, len: 0.5 }, 10))).toBe("  ▐████▌  ")
+  expect(plain(barSpans({ start: 0.5, len: 0.9 }, 10))).toBe("     █████")
+  expect(plain(barSpans({ start: -1, len: 3 }, 4))).toBe("████")
+  // Any length shows at least half a cell; none, or not a number, nothing.
+  expect(plain(barSpans({ start: 0, len: 0.001 }, 10))).toBe("▌         ")
+  expect(plain(barSpans({ start: 1, len: 0.5 }, 10))).toBe("")
+  expect(plain(barSpans({ start: 0, len: 0 }, 10))).toBe("")
+  expect(plain(barSpans({ start: Number.NaN, len: Number.NaN }, 10))).toBe("")
+  expect(barSpans({ start: 0, len: 1 }, 0)).toEqual([])
+  // Accent unless the plugin gives a colour.
+  expect(barSpans({ start: 0, len: 1 }, 2)[0]!.style?.fg).toBe("accent")
+  expect(barSpans({ start: 0, len: 1, style: { fg: "ok" } }, 2)[0]!.style?.fg).toBe("ok")
+  // Only the colour: a spinner would make it wider than its cell.
+  expect(plain(barSpans({ start: 0, len: 0.5, style: { fg: "ok", spin: true } }, 4))).toBe("██  ")
+  expect(barSpans({ start: 0, len: 0.5, style: { fg: "ok", spin: true } }, 4)[0]!.style).toEqual({ fg: "ok" })
+})
+
+test("a bar keeps its place in a right-aligned column, and dims with its row", () => {
+  const cols: Column[] = [{ key: "bar", min: 10, align: "right" }]
+  const two: Row[] = [
+    { id: "a", cells: { bar: [{ text: "x" }] } },
+    { id: "b", dim: true, cells: { bar: { start: 0, len: 0.05 } } },
+  ]
+  const view = adopt(undefined, piece({ columns: cols, rows: two }))
+  const [, dim] = listBody(view, 20, 5, NOW)
+  // The bar is at the column's left, where start 0 puts it.
+  expect(plain(dim!).slice(5, 6)).toBe("▌")
+  const half = dim!.find((s) => s.text === "▌")
+  expect(half?.style?.fg).toBe("t4")
+})
+
+test("a bar column keeps to its width at 60, 100 and 160 columns", () => {
+  const cols: Column[] = [
+    { key: "day", min: 10 },
+    { key: "bar", min: 10, flex: true },
+    { key: "n", min: 6, align: "right" },
+  ]
+  const bars: Row[] = [
+    { id: "a", cells: { day: [{ text: "2026-12-17" }], bar: { start: 0, len: 1 }, n: [{ text: "1.2M" }] } },
+    { id: "b", cells: { day: [{ text: "2026-12-18" }], bar: { start: 0, len: 0.5 }, n: [{ text: "600k" }] } },
+    { id: "c", cells: { day: [{ text: "later" }], bar: { start: 0.75, len: 0.5 }, n: [{ text: "1" }] } },
+  ]
+  for (const w of [60, 100, 160]) {
+    const view = adopt(undefined, piece({ columns: cols, rows: bars }))
+    const lines = text(view, w, 10)
+    const barWidth = placeColumns(cols, w).find((p) => p.column.key === "bar")!.width
+    expect(lines.length).toBe(3)
+    for (const line of lines) expect(line.length).toBe(w)
+    // In half cells; row a is selected, so its line starts with the ▌ mark.
+    const halves = (line: string) => [...line].reduce((n, c) => n + (c === "█" ? 2 : c === "▌" || c === "▐" ? 1 : 0), 0)
+    expect(lines[0]!.split("█").length - 1).toBe(barWidth)
+    expect(halves(lines[1]!)).toBe(barWidth)
+    // The one past the end stops at the cell's edge, before the next column.
+    expect(lines[2]!.trimEnd().endsWith("1")).toBe(true)
+    expect(halves(lines[2]!)).toBe(2 * barWidth - Math.round(1.5 * barWidth))
+  }
 })

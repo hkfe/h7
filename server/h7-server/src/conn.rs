@@ -11,13 +11,15 @@
 //! thread).
 
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use h7_protocol::caps::{self, CapSet};
 use h7_protocol::framing::{MAX_LINE, encode};
 use h7_protocol::{
-    Agent, ClientMessage, ErrorCode, Event, PROTOCOL, ServerMessage, SessionInfo, transport,
+    Agent, ClientDeclaration, ClientMessage, ErrorCode, Event, Limits, MIN_PROTOCOL, PROTOCOL,
+    ServerMessage, SessionInfo, UiPiece, transport,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -163,17 +165,131 @@ const PART: usize = 4 * 1024 * 1024;
 /// How long a leaving client gets to take the messages queued for it.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Who a client said it is, once it said hello.
+#[derive(Debug, Clone)]
+pub struct ClientInfo {
+    pub conn: u64,
+    /// Its declaration; a protocol-6 hello's is made up (`legacy`).
+    pub declaration: ClientDeclaration,
+    pub protocol: u32,
+    /// What it was granted (none for protocol 6).
+    pub caps: CapSet,
+    /// When it said hello, in Unix milliseconds.
+    pub connected_ms: u64,
+}
+
+impl ClientInfo {
+    /// A protocol-6 client: served as before, with every piece.
+    pub fn legacy(&self) -> bool {
+        self.protocol < 7
+    }
+}
+
 /// A handle to send to one client. Clones share the connection.
 #[derive(Clone)]
 pub struct Conn {
     pub id: u64,
     outbox: mpsc::UnboundedSender<Outgoing>,
     backlog: Arc<Backlog>,
+    info: Arc<OnceLock<ClientInfo>>,
 }
 
 impl Conn {
+    /// Sends `message`; a UI piece the client did not ask for (see
+    /// [`Conn::wants`]) is left out.
     pub fn send(&self, message: ServerMessage) {
-        self.send_line(line(&message));
+        if let ServerMessage::Ui { piece, .. } = &message
+            && !self.wants(piece)
+        {
+            return;
+        }
+        self.send_line(line(&self.for_client(message)));
+    }
+
+    /// An error as this client reads it: without `errors.v2`, a code it
+    /// knows ([`ErrorCode::older`]) and no `retry`, `after_ms` or
+    /// `details`. Before hello the client is not known yet: likewise,
+    /// except that a refused hello keeps its `details` (a client ignores
+    /// fields it does not know).
+    fn for_client(&self, message: ServerMessage) -> ServerMessage {
+        let ServerMessage::Error {
+            id,
+            code,
+            message: text,
+            retry,
+            after_ms,
+            details,
+        } = message
+        else {
+            return message;
+        };
+        match self.info().map(|info| info.caps.has(caps::ERRORS_V2)) {
+            Some(true) => ServerMessage::Error {
+                id,
+                code,
+                message: text,
+                retry,
+                after_ms,
+                details,
+            },
+            Some(false) => ServerMessage::Error {
+                id,
+                code: code.older(),
+                message: text,
+                retry: false,
+                after_ms: None,
+                details: None,
+            },
+            // Only a refused hello says more: both protocol ranges.
+            None if code == ErrorCode::ProtocolMismatch => ServerMessage::Error {
+                id,
+                code,
+                message: text,
+                retry,
+                after_ms,
+                details,
+            },
+            None => ServerMessage::Error {
+                id,
+                code: code.older(),
+                message: text,
+                retry: false,
+                after_ms: None,
+                details: None,
+            },
+        }
+    }
+
+    /// Who the client is, once it said hello.
+    pub fn info(&self) -> Option<&ClientInfo> {
+        self.info.get()
+    }
+
+    /// Whether the client takes UI `piece`: a protocol-6 client takes
+    /// every piece, as before; a protocol-7 one only those its
+    /// capabilities cover. The one gate for pieces: [`Conn::send`] and the
+    /// `ui.load` reply use it.
+    pub fn wants(&self, piece: &UiPiece) -> bool {
+        let Some(info) = self.info() else {
+            return true;
+        };
+        if info.legacy() {
+            return true;
+        }
+        match piece {
+            UiPiece::Screen { .. } | UiPiece::Popup { .. } => info.caps.has(caps::UI_SCREEN),
+            UiPiece::Keys { .. } => info.caps.has(caps::UI_KEYS),
+            UiPiece::List { .. } => info.caps.has(caps::UI_LIST),
+            _ => true,
+        }
+    }
+
+    /// Whether the client is a window a person looks at (a protocol-6
+    /// one, or a `tui`, `web`, `desktop` or `mobile` one): only a window
+    /// takes the server's start-up warnings.
+    pub fn is_window(&self) -> bool {
+        self.info()
+            .is_none_or(|info| info.legacy() || info.declaration.kind.is_window())
     }
 
     /// Sends a message already made a line by [`line`]: one message to
@@ -208,6 +324,27 @@ impl Conn {
             id,
             code,
             message: message.into(),
+            retry: false,
+            after_ms: None,
+            details: None,
+        });
+    }
+
+    /// [`Conn::error`] with `details` (`errors.v2`).
+    pub fn error_details(
+        &self,
+        id: Option<u64>,
+        code: ErrorCode,
+        message: impl Into<String>,
+        details: serde_json::Value,
+    ) {
+        self.send(ServerMessage::Error {
+            id,
+            code,
+            message: message.into(),
+            retry: false,
+            after_ms: None,
+            details: Some(details),
         });
     }
 
@@ -239,6 +376,7 @@ where
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         outbox,
         backlog: Arc::clone(&backlog),
+        info: Arc::default(),
     };
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     log::write(format!("client {} connected", conn.id));
@@ -298,10 +436,11 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
                     "client {}: a request over 16 MiB, refused",
                     conn.id
                 ));
-                conn.error(
+                conn.error_details(
                     id,
-                    ErrorCode::BadRequest,
+                    ErrorCode::TooLarge,
                     "the message is over 16 MiB: send fewer or smaller images, or less text",
+                    serde_json::json!({ "limit": MAX_LINE }),
                 );
                 continue;
             }
@@ -324,34 +463,98 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
             Ok(message) => message,
             Err((id, why)) => {
                 conn.error(id, ErrorCode::BadRequest, why);
+                // Before hello it is most likely a hello this server
+                // cannot read (a malformed declaration): the connection
+                // closes, as for any refused hello.
+                if !greeted {
+                    return false;
+                }
                 continue;
             }
         };
         if let ClientMessage::Hello {
             id,
             protocol,
+            client,
+            version,
             nonce,
-            ..
+            min_protocol,
+            declaration,
         } = message
         {
-            if protocol != PROTOCOL {
-                // An older window would show a long chat cut short, so it
-                // is told to update rather than served.
-                let why = if protocol < PROTOCOL {
-                    format!(
-                        "this H7 is older than h7-server, which speaks protocol {PROTOCOL}, \
-                         not {protocol}: update H7, or stop the server with `h7 stop`"
-                    )
-                } else {
-                    format!("the server speaks protocol {PROTOCOL}, not {protocol}")
-                };
-                conn.error(Some(id), ErrorCode::ProtocolMismatch, why);
-                return false;
+            if greeted {
+                conn.error(Some(id), ErrorCode::BadRequest, "already said hello");
+                continue;
             }
+            let spoken = match h7_protocol::negotiate(protocol, min_protocol) {
+                Ok(spoken) => spoken,
+                Err(mismatch) => {
+                    let (low, high) = mismatch.client;
+                    let theirs = if low == high {
+                        format!("{high}")
+                    } else {
+                        format!("{low} to {high}")
+                    };
+                    // "speaks protocol N" with N the lowest this server
+                    // serves: `h7 stop` of any version reads it, and
+                    // says hello again with it.
+                    let why = if high < MIN_PROTOCOL {
+                        // An older window would show a long chat cut
+                        // short, so it is told to update rather than served.
+                        format!(
+                            "this H7 is older than h7-server, which speaks protocol \
+                             {MIN_PROTOCOL} to {PROTOCOL}, not {theirs}: update H7, or stop the \
+                             server with `h7 stop`"
+                        )
+                    } else {
+                        format!(
+                            "the server speaks protocol {MIN_PROTOCOL} to {PROTOCOL}, not {theirs}"
+                        )
+                    };
+                    log::write(format!("client {}: hello refused: {why}", conn.id));
+                    let details = serde_json::json!({
+                        "server": [mismatch.server.0, mismatch.server.1],
+                        "client": [low, high],
+                    });
+                    conn.error_details(Some(id), ErrorCode::ProtocolMismatch, why, details);
+                    return false;
+                }
+            };
+            let declaration = match (spoken, declaration) {
+                (6, _) => ClientDeclaration::legacy(&client, &version, conn.id),
+                (_, Some(declaration)) => match declaration.check() {
+                    Ok(()) => *declaration,
+                    Err(why) => {
+                        conn.error(Some(id), ErrorCode::BadRequest, why);
+                        return false;
+                    }
+                },
+                (_, None) => {
+                    let why = format!("a protocol-{spoken} hello needs a declaration");
+                    conn.error(Some(id), ErrorCode::BadRequest, why);
+                    return false;
+                }
+            };
+            let granted = if spoken >= 7 {
+                CapSet::grant(&declaration.caps)
+            } else {
+                CapSet::default()
+            };
+            let info = ClientInfo {
+                conn: conn.id,
+                declaration,
+                protocol: spoken,
+                caps: granted,
+                connected_ms: crate::hub::now_ms(),
+            };
+            let before = hub.note_instance(&info);
+            log::write(hello_line(&info, before));
+            let _ = conn.info.set(info);
             greeted = true;
+            let v7 = spoken >= 7;
             conn.send(ServerMessage::HelloOk {
                 id,
-                protocol: PROTOCOL,
+                protocol: spoken,
                 server_version: env!("CARGO_PKG_VERSION").into(),
                 epoch: hub.epoch(),
                 proof: if nonce.is_empty() {
@@ -359,6 +562,9 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
                 } else {
                     transport::proof(key, &nonce)
                 },
+                conn: v7.then_some(conn.id),
+                caps: if v7 { granted.names() } else { Vec::new() },
+                limits: v7.then_some(LIMITS),
             });
             // Every thread there is, before anything about one of them.
             let (hub, greeted_conn) = (Arc::clone(hub), conn.clone());
@@ -407,6 +613,34 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
             return true;
         }
     }
+}
+
+/// What one connection may cost the server, as `hello_ok` says.
+const LIMITS: Limits = Limits {
+    max_line: MAX_LINE as u64,
+    backlog: BACKLOG as u64,
+    max_backlog: MAX_BACKLOG as u64,
+};
+
+/// The log line for a hello: `client 17 hello: tui h7-tui 0.3.0
+/// windows/x86_64 bun 1.3.4 inst 7f3a9c1e protocol 7 caps ui.list`, and
+/// the connection the same client instance had before, if any.
+fn hello_line(info: &ClientInfo, before: Option<u64>) -> String {
+    let mut line = format!(
+        "client {} hello: {} protocol {}",
+        info.conn,
+        info.declaration.summary(),
+        info.protocol
+    );
+    let caps = info.caps.names();
+    if !caps.is_empty() {
+        line.push_str(&format!(" caps {}", caps.join(",")));
+    }
+    if let Some(before) = before {
+        let short: String = info.declaration.instance.chars().take(8).collect();
+        line.push_str(&format!(" (instance {short} was client {before})"));
+    }
+    line
 }
 
 /// A request, or the `id` (if any) and what is wrong with it. A lone
@@ -627,6 +861,9 @@ fn fitting(message: &ServerMessage) -> String {
             id: Some(*id),
             code: ErrorCode::Internal,
             message: "the reply is too long to send".into(),
+            retry: false,
+            after_ms: None,
+            details: None,
         }),
         _ => String::new(),
     }
@@ -910,6 +1147,7 @@ mod tests {
             id: 1,
             outbox,
             backlog: Arc::clone(&backlog),
+            info: Arc::default(),
         };
         let transcript: Vec<Arc<Event>> = (0..8).map(|_| Arc::new(text(1024 * 1024))).collect();
         conn.attach(Attach {
@@ -1175,7 +1413,15 @@ mod props {
             version in "\\PC{0,20}",
             nonce in "[0-9a-f]{0,32}",
         ) {
-            let message = ClientMessage::Hello { id, protocol, client, version, nonce };
+            let message = ClientMessage::Hello {
+                id,
+                protocol,
+                min_protocol: None,
+                client,
+                version,
+                nonce,
+                declaration: None,
+            };
             let line = encode(&message);
             let line = line.strip_suffix('\n').unwrap();
             prop_assert_eq!(parse(line).ok(), Some(message));

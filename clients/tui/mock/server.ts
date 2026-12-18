@@ -4,7 +4,7 @@
 import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
-import { type Chat, type ClientMessage, type Command, type Event, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
+import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
 
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
@@ -61,9 +61,17 @@ interface Session {
   pieces: Map<string, UiPiece>
 }
 
+/** The capabilities the mock grants, as h7-server's `caps::ALL`. */
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images"]
+
 interface Connection {
   socket: Socket
   helloDone: boolean
+  /** Its number, as `hello_ok` says (protocol 7). */
+  id: number
+  /** The protocol it speaks, and the capabilities it was granted. */
+  protocol?: number
+  caps?: string[]
   /** The one thread it is on. */
   on?: string
 }
@@ -74,6 +82,8 @@ export class MockServer {
   /** As the server's: each mock server is a new one, so no id it gives was another's. */
   private static epochs = 0
   private readonly epoch = ++MockServer.epochs
+  /** Connections made, for each one's number. */
+  private connected = 0
   /** Every request received, in order. */
   readonly received: ClientMessage[] = []
   private server: NetServer | undefined
@@ -148,7 +158,7 @@ export class MockServer {
   }
 
   private connect(socket: Socket) {
-    const connection: Connection = { socket, helloDone: false }
+    const connection: Connection = { socket, helloDone: false, id: ++this.connected }
     this.connections.add(connection)
     const reader = new LineReader()
     socket.on("data", (chunk: Buffer) => {
@@ -202,9 +212,18 @@ export class MockServer {
     const late = this.slow.get(m.type)
     if (late) await sleep(late)
     if (m.type === "hello") {
-      if (m.protocol !== PROTOCOL) return this.error(c, m.id, "protocol_mismatch", `protocol ${m.protocol} is not ${PROTOCOL}`)
+      // As h7-server negotiates: the highest both speak, from 6 to 7.
+      const spoken = Math.min(m.protocol, PROTOCOL)
+      if (spoken < MIN_PROTOCOL || spoken < (m.min_protocol ?? m.protocol))
+        return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${MIN_PROTOCOL} to ${PROTOCOL}, not ${m.protocol}`)
+      if (c.helloDone) return this.error(c, m.id, "bad_request", "already said hello")
+      if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", "a protocol-7 hello needs a declaration")
       c.helloDone = true
-      this.write(c, { type: "hello_ok", id: m.id, protocol: PROTOCOL, server_version: "0.1.0-mock", epoch: this.epoch })
+      c.protocol = spoken
+      const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap)) : []
+      c.caps = caps
+      const v7 = spoken >= 7 ? { conn: c.id, ...(caps.length > 0 ? { caps } : {}), limits: { max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20 } } : {}
+      this.write(c, { type: "hello_ok", id: m.id, protocol: spoken, server_version: "0.1.0-mock", epoch: this.epoch, ...v7 })
       return this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
     }
     if (!c.helloDone) return this.error(c, m.id, "bad_request", "say hello first")

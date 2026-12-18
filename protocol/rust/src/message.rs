@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Agent, Chat, Command, Event, SessionInfo, UiPiece};
+use crate::{Agent, Chat, ClientDeclaration, Command, Event, SessionInfo, UiPiece};
 
 /// A message a client sends. Every one carries an `id` the reply repeats.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -26,6 +26,14 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         #[cfg_attr(test, ts(as = "Option<String>", optional))]
         nonce: String,
+        /// Protocol 7: the lowest protocol the client speaks; `protocol`
+        /// is its highest. Without it the client speaks only `protocol`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_protocol: Option<u32>,
+        /// Protocol 7: who the client is. Required when protocol 7 is
+        /// spoken; a protocol-6 hello has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declaration: Option<Box<ClientDeclaration>>,
     },
     #[serde(rename = "chats.list")]
     ChatsList { id: u64, cwd: String, scope: Scope },
@@ -207,6 +215,18 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         #[cfg_attr(test, ts(as = "Option<String>", optional))]
         proof: String,
+        /// Protocol 7: this connection's number, as the server's log and
+        /// `h7 debug` name it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conn: Option<u64>,
+        /// Protocol 7: the capabilities granted, of those the client
+        /// declared.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+        caps: Vec<String>,
+        /// Protocol 7: what one connection may cost the server.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<Limits>,
     },
     /// A request succeeded; `result` has the request's result shape.
     Ok {
@@ -221,6 +241,18 @@ pub enum ServerMessage {
         id: Option<u64>,
         code: ErrorCode,
         message: String,
+        /// `errors.v2`: the same request may work if sent again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+        retry: bool,
+        /// `errors.v2`: wait at least this long before sending it again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_ms: Option<u64>,
+        /// `errors.v2`: what the code is about (a limit, both protocol
+        /// ranges).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(type = "unknown"))]
+        details: Option<Value>,
     },
     Event {
         session_id: String,
@@ -267,6 +299,18 @@ pub enum ServerMessage {
     },
 }
 
+/// What one connection may cost the server (`hello_ok`, protocol 7).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    /// The longest line, in bytes, either way.
+    pub max_line: u64,
+    /// Bytes waiting for the client past which it must catch up soon.
+    pub backlog: u64,
+    /// Bytes waiting for the client at which it is disconnected.
+    pub max_backlog: u64,
+}
+
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -277,6 +321,39 @@ pub enum ErrorCode {
     Busy,
     ClaudeFailed,
     Internal,
+    /// `errors.v2` from here on; a client without it gets the older code
+    /// [`ErrorCode::older`] gives.
+    Unauthorized,
+    Forbidden,
+    /// The server has too much to do; try again later.
+    Overloaded,
+    DeadlineExceeded,
+    Cancelled,
+    /// Over a limit (`details.limit`).
+    TooLarge,
+    /// The server cannot serve it now (it is stopping).
+    Unavailable,
+    /// A code this build does not know (from a newer server). Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ErrorCode {
+    /// What a client without `errors.v2` is sent instead: one of the six
+    /// codes it knows.
+    pub fn older(self) -> ErrorCode {
+        match self {
+            ErrorCode::Overloaded | ErrorCode::DeadlineExceeded | ErrorCode::Unavailable => {
+                ErrorCode::Busy
+            }
+            ErrorCode::Unauthorized
+            | ErrorCode::Forbidden
+            | ErrorCode::Cancelled
+            | ErrorCode::TooLarge => ErrorCode::BadRequest,
+            ErrorCode::Unknown => ErrorCode::Internal,
+            old => old,
+        }
+    }
 }
 
 /// Something sent with a message.

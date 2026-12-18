@@ -218,6 +218,7 @@ h7 --resume        pick a chat (Claude Code's and H7's alike)
 h7 --resume <id>   continue that chat
 h7 stop            stop the server
 h7 update          update H7 (see Install)
+h7 bug             write a bug report to a file (see below)
 ```
 
 The first `h7` starts `h7-server`; it keeps running after windows close
@@ -266,6 +267,31 @@ summary = "visible"                 # or "model" (Haiku writes it), "off"
 every = 6                           # turns between topic checks
 model = "haiku"                     # the model that names chats
 ```
+
+### Bug reports
+
+When `h7-server` panics it leaves a record in `crashes/` in the H7 home
+(only you can read it; the newest 20 are kept), and a server that ended
+without a clean stop is noted at the next start. `h7 bug` turns the newest
+into a report you can read and share:
+
+```
+h7 bug                 write a report; say where, how big, and what was redacted
+h7 bug --list          the crashes on file
+h7 bug --crash <id>    that crash instead of the newest
+h7 bug --with-log      add the last 300 lines of server.log
+h7 bug --out <file>    write it there (default: bug-reports/ in the H7 home)
+h7 bug --issue         then, if you say yes, file it as a public issue with gh
+```
+
+The report holds versions, the crash (message, place, backtrace), your
+plugins' names and versions, and the names of the keys your
+`config.toml` sets, never their values; never chats, titles or tool
+arguments. Every section is scrubbed first (tokens, keys, emails, your
+user name and home folder); if that fails, nothing is written. Nothing is
+sent anywhere: read it, then attach it to an issue if you like.
+`--issue` asks first, in a terminal only, and files that exact file with
+`gh issue create`; without `gh` it gives you the address to paste it.
 
 A plugin that asks a model (`autotitle`, `thinking` with
 `summary = "model"`) runs your own `claude` headless: no tools, at most
