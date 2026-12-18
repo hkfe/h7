@@ -124,13 +124,13 @@ impl Scrubber {
 
     fn scrub_now(&self, text: &str, names: &[String]) -> mlua::Result<String> {
         let names = (self.lua).create_sequence_from(names.iter().map(String::as_str))?;
-        let out: mlua::String = self.scrub.call((self.lua.create_string(text)?, names))?;
+        let out: mlua::LuaString = self.scrub.call((self.lua.create_string(text)?, names))?;
         Ok(out.to_string_lossy())
     }
 
     fn names_now(&self, text: &str) -> mlua::Result<Vec<String>> {
-        let names: Vec<mlua::String> = self.names.call(self.lua.create_string(text)?)?;
-        Ok(names.iter().map(mlua::String::to_string_lossy).collect())
+        let names: Vec<mlua::LuaString> = self.names.call(self.lua.create_string(text)?)?;
+        Ok(names.iter().map(mlua::LuaString::to_string_lossy).collect())
     }
 
     /// `text` scrubbed, and if it is the value of a key the scrubber takes
