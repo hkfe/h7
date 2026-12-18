@@ -44,6 +44,14 @@ pub const DEFAULT_FG: Rgb = Rgb(0xcc, 0xcc, 0xcc);
 
 /// The largest grid this format takes, either way.
 pub const MAX_SIDE: u16 = 1000;
+/// The most cells a grid may have (a 300x200 window; its pictures stay
+/// near 10 million pixels).
+pub const MAX_CELLS: u32 = 60_000;
+/// The largest `.snap` file read, in bytes.
+pub const MAX_FILE: u64 = 4 << 20;
+/// The most masks and palette entries a file may list.
+pub const MAX_MASKS: usize = 64;
+pub const MAX_PALETTE: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Rgb(pub u8, pub u8, pub u8);
@@ -241,6 +249,9 @@ impl Grid {
     /// Puts `text` at `(row, col)` in `style`, one grapheme a cell; a
     /// grapheme in `wide` takes two. For tests and tools.
     pub fn put(&mut self, row: u16, col: u16, text: &str, style: Style, wide: &[&str]) {
+        if row >= self.rows {
+            return;
+        }
         let mut col = col;
         for g in text.graphemes(true) {
             if col >= self.cols {
@@ -296,7 +307,7 @@ impl Grid {
     /// The text of row `row`, columns `col..col+cols`, trailing spaces cut.
     pub fn row_text(&self, row: u16, col: u16, cols: u16) -> String {
         let mut out = String::new();
-        for c in col..(col + cols).min(self.cols) {
+        for c in col..col.saturating_add(cols).min(self.cols) {
             out.push_str(&self.at(row, c).text);
         }
         out.trim_end().to_string()
@@ -305,6 +316,9 @@ impl Grid {
 
 /// Reads a `.snap` file.
 pub fn parse(text: &str) -> Result<Grid, SnapError> {
+    if text.len() as u64 > MAX_FILE {
+        return err(0, format!("larger than {MAX_FILE} bytes"));
+    }
     let lines: Vec<&str> = text.split('\n').collect();
     let mut n = 0usize;
     let mut next = |what: &str| -> Result<(usize, &str), SnapError> {
@@ -329,6 +343,7 @@ pub fn parse(text: &str) -> Result<Grid, SnapError> {
         .and_then(|s| s.split_once('x'))
         .and_then(|(c, r)| Some((c.parse::<u16>().ok()?, r.parse::<u16>().ok()?)))
         .filter(|&(c, r)| (1..=MAX_SIDE).contains(&c) && (1..=MAX_SIDE).contains(&r))
+        .filter(|&(c, r)| u32::from(c) * u32::from(r) <= MAX_CELLS)
         .map_or_else(|| err(ln, "bad size"), Ok)?;
     let (ln, l) = next("the cursor")?;
     let cursor = match l.strip_prefix("cursor ") {
@@ -361,6 +376,9 @@ pub fn parse(text: &str) -> Result<Grid, SnapError> {
         if mrows == 0 || mcols == 0 || !fits {
             return err(ln, "mask outside the grid");
         }
+        if masks.len() == MAX_MASKS {
+            return err(ln, format!("more than {MAX_MASKS} masks"));
+        }
         masks.push(Rect {
             row,
             col,
@@ -381,6 +399,9 @@ pub fn parse(text: &str) -> Result<Grid, SnapError> {
         };
         if index.parse::<usize>().ok() != Some(palette.len()) {
             return err(ln, "palette entries out of order");
+        }
+        if palette.len() == MAX_PALETTE {
+            return err(ln, format!("more than {MAX_PALETTE} palette entries"));
         }
         let fg = fg.strip_prefix("fg=").and_then(Rgb::parse);
         let bg = match bg.strip_prefix("bg=") {
@@ -404,6 +425,10 @@ pub fn parse(text: &str) -> Result<Grid, SnapError> {
         let Some(inner) = l.strip_prefix('|').and_then(|s| s.strip_suffix('|')) else {
             return err(ln, "a text row is not between | |");
         };
+        // Printed by `check`: nothing that would move a terminal's cursor.
+        if inner.chars().any(char::is_control) {
+            return err(ln, "a control character in a text row");
+        }
         texts.push((ln, inner));
     }
     let (ln, l) = next("wide")?;
@@ -424,6 +449,10 @@ pub fn parse(text: &str) -> Result<Grid, SnapError> {
         let (Some(row), Some(list)) = (row, list) else {
             return err(ln, "bad wide entry");
         };
+        // Each a lead whose second half is not another's lead, in order.
+        if list.windows(2).any(|w| w[1] < w[0] + 2) {
+            return err(ln, "wide columns overlap or are out of order");
+        }
         if wide.insert(row, list).is_some() {
             return err(ln, "a row is listed twice in wide");
         }
@@ -449,7 +478,7 @@ pub fn parse(text: &str) -> Result<Grid, SnapError> {
             let Some(style) = palette.get(i) else {
                 return err(ln, "style index past the palette");
             };
-            if k == 0 || out.len() + k > usize::from(cols) {
+            if k == 0 || k > usize::from(cols) - out.len() {
                 return err(ln, "style runs do not fill the row");
             }
             out.extend(std::iter::repeat_n(*style, k));
@@ -630,14 +659,35 @@ mod tests {
             ("scene sample", "scene ../x"),
             ("size 8x3", "size 0x3"),
             ("cursor 2 3", "cursor 9 9"),
-            ("  0: ", "  0: 9*1 "),
+            ("style\n  0: 0*2", "style\n  0: 9*2"),
+            ("0*2 1*1", "0*2 0*18446744073709551615 1*1"),
+            ("0*2 1*1", "0*1 1*1"),
+            ("wide\n  0: 3 5", "wide\n  0: 3 4"),
+            ("wide\n  0: 3 5", "wide\n  0: 5 3"),
             ("|hi ", "|hi  "),
+            ("|hi ", "|h\u{1b} "),
+            ("size 8x3", "size 301x200"),
         ] {
             let bad = good.replacen(from, to, 1);
             assert_ne!(bad, good, "{from}");
             assert!(parse(&bad).is_err(), "{to}");
         }
         assert!(parse(&format!("{good}extra\n")).is_err());
+    }
+
+    #[test]
+    fn a_file_past_the_limit_is_refused_unread() {
+        let big = "h7-snap 1\n".to_string() + &"\n".repeat(MAX_FILE as usize);
+        assert_eq!(parse(&big).unwrap_err().line, 0);
+    }
+
+    #[test]
+    fn put_and_row_text_stay_inside_the_grid() {
+        let mut g = sample();
+        let before = g.clone();
+        g.put(3, 0, "x", Style::default(), &[]);
+        assert_eq!(g, before);
+        assert_eq!(g.row_text(0, 1, u16::MAX), "i 世界");
     }
 
     #[test]
