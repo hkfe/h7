@@ -128,7 +128,8 @@ jobs:
       - name: Packages
         shell: bash
         run: |
-          if [ "$PACKAGES" = all ]; then args="--workspace"; else args="$(printf -- '-p %s ' $PACKAGES)"; fi
+          read -ra pkgs <<< "$PACKAGES"
+          if [ "$PACKAGES" = all ]; then args="--workspace"; else args="$(printf -- '-p %s ' "${pkgs[@]}")"; fi
           echo "NEXTEST_PACKAGES=$args" >> "$GITHUB_ENV"
           echo "Testing: $args"
       # The tiers (.config/nextest.toml): unit = tests in src/, integration =
@@ -136,11 +137,15 @@ jobs:
       # is reported as flaky (the report job).
       - name: Unit tests
         shell: bash
-        run: cargo nextest run --locked --profile ci-unit --no-tests=pass $NEXTEST_PACKAGES
+        run: |
+          read -ra args <<< "$NEXTEST_PACKAGES"
+          cargo nextest run --locked --profile ci-unit --no-tests=pass "${args[@]}"
       - name: Integration tests
         if: ${{ !cancelled() }}
         shell: bash
-        run: cargo nextest run --locked --profile ci-integration --no-tests=pass $NEXTEST_PACKAGES
+        run: |
+          read -ra args <<< "$NEXTEST_PACKAGES"
+          cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}"
       - name: Flaky tests
         if: ${{ !cancelled() }}
         shell: bash
