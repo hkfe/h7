@@ -58,7 +58,10 @@ def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[s
             return 1, [f"error: {e}"]
         except OSError as e:
             return 1, [f"error: {e}"]
-    return commands(args, env)
+    try:
+        return commands(args, env)
+    except core.Failure as e:
+        return 1, [f"error: {e}"]
 
 
 #: Commands that change the plugin folder: one runs at a time per home.

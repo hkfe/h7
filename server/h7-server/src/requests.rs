@@ -31,6 +31,8 @@ pub enum Flow {
 }
 
 pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) -> Flow {
+    // Chaos tests: a request that panics (`H7_CHAOS=request.panic=1`).
+    let _ = h7_core::testkit::fault("request.panic");
     let id = message.id();
     let result = match message {
         // The connection answers `hello` itself; nothing gets here.
