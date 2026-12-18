@@ -97,6 +97,7 @@ jobs:
     steps:
       - name: Not affected
         if: env.RUN != 'true'
+        shell: bash
         run: echo "No Rust inputs changed; nothing to do." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
         if: env.RUN == 'true'
