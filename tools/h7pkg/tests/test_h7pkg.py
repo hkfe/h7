@@ -802,5 +802,113 @@ class RegistryScriptTest(Base):
         self.assertEqual(code, 0, err.getvalue())
 
 
+def manifest_v2(name, version="0.1.0", extra="", default=False):
+    return (
+        f'schema = 2\nname = "{name}"\nversion = "{version}"\ndescription = "{name} plugin"\nauthors = ["test"]\n'
+        + ("default = true\n" if default else "")
+        + '\n[h7]\napi = "^1.0"\n'
+        + extra
+    )
+
+
+TOOL = registry_script.manifest_tool(REPO)
+
+
+@unittest.skipIf(TOOL is None, "needs the h7-manifest binary (cargo build -p h7-manifest, or H7_MANIFEST)")
+class RegistrySchema2Test(Base):
+    """Schema-2 manifests, checked by the h7-manifest binary (CI's index
+    job builds it)."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict("os.environ", {"H7_MANIFEST": str(TOOL)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def newer(self, name, text, changelog="## 0.1.0\n\n- First.\n", code="return {}\n"):
+        d = self.w.registry / name
+        d.mkdir(exist_ok=True)
+        (d / "plugin.toml").write_text(text, encoding="utf-8")
+        (d / "init.luau").write_text(code, encoding="utf-8")
+        if changelog is not None:
+            (d / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+
+    def check(self):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = registry_script.main(["check"], self.w.root)
+        return code, err.getvalue()
+
+    def test_a_mixed_tree_builds_and_index_json_is_unchanged(self):
+        self.w.plugin("sparkle", requires=["motion"])
+        self.w.build()
+        before = (self.w.registry / "index.json").read_bytes()
+        self.newer("shiny", manifest_v2("shiny", extra='[dependencies]\nsparkle = "*"\nmotion = "^0.2"\n'))
+        self.w.build()
+        self.assertEqual((self.w.registry / "index.json").read_bytes(), before)
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_an_invalid_schema_2_manifest_fails_with_its_code(self):
+        self.newer("shiny", manifest_v2("shiny", extra='colour = "red"\n'))
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("plugin-registry/shiny: ", err)
+        self.assertIn("h7/manifest_invalid", err)
+        self.assertIn("colour", err)
+
+    def test_reserved_names_are_refused(self):
+        self.newer("builtin", manifest_v2("builtin"))
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("plugin-registry/builtin: ", err)
+
+    def test_a_schema_2_dependency_must_exist(self):
+        self.newer("shiny", manifest_v2("shiny", extra='[dependencies]\nghost = "*"\n'))
+        code, err = self.check()
+        self.assertIn("plugin-registry/shiny: requires ghost, which is not in the registry", err)
+
+    def test_a_schema_1_plugin_cannot_need_a_schema_2_one(self):
+        self.newer("shiny", manifest_v2("shiny"))
+        self.w.plugin("old", requires=["shiny"])
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("plugin-registry/old: requires shiny, which uses schema 2", err)
+
+    def test_the_changelog_needs_a_section_for_the_version(self):
+        self.newer("shiny", manifest_v2("shiny", version="0.2.0"))
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("CHANGELOG.md: no section for version 0.2.0", err)
+        self.newer("shiny", manifest_v2("shiny", version="0.2.0"), changelog="# Changelog\n\n## [0.2.0] - 2026-12-18\n")
+        self.w.build()
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_a_lazy_plugin_may_not_set_lasting_things_when_it_loads(self):
+        text = manifest_v2("shiny", extra='[load]\nlazy = true\nevents = ["thinking"]\n')
+        self.newer("shiny", text, code="h7.theme({})\nreturn {}\n")
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("h7/lazy_lasting", err)
+
+    def test_a_schema_2_default_follows_h7s_version_and_bump_sets_it(self):
+        self.newer("shiny", manifest_v2("shiny", version="0.1.0", default=True, extra='[conflicts.x]\nversion = "*"\n'), changelog=None)
+        code, err = self.check()
+        self.assertIn("plugin-registry/shiny/plugin.toml: a default, version 0.1.0 is not H7's 0.2.0", err)
+        with redirect_stdout(io.StringIO()):
+            registry_script.main(["bump"], self.w.root)
+        text = (self.w.registry / "shiny/plugin.toml").read_text(encoding="utf-8")
+        self.assertIn('version = "0.2.0"', text)
+        self.assertIn('[conflicts.x]\nversion = "*"', text)
+        self.assertEqual(self.check(), (0, ""))
+
+    def test_without_the_binary_schema_2_is_a_clear_problem(self):
+        self.newer("shiny", manifest_v2("shiny"))
+        with mock.patch.dict("os.environ", {"H7_MANIFEST": str(self.w.root / "missing")}):
+            with mock.patch.object(registry_script, "manifest_tool", return_value=None):
+                code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("schema 2 needs the h7-manifest binary", err)
+
+
 if __name__ == "__main__":
     unittest.main()
