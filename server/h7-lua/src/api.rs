@@ -28,7 +28,8 @@ use h7_protocol::PickOption;
 /// `h7.sessions()`, `h7.clients()`, `h7.require(name)` (another script's
 /// module), and with a core `h7.rename_chat(id, name)` and
 /// `h7.pin_chat(id, pinned)`. Every function in it acts as `id`, whoever
-/// calls it.
+/// calls it, except the store: it uses the plugin acting at the time of
+/// each call, even inside a library.
 pub fn plugin_h7(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -255,6 +256,7 @@ pub fn plugin_h7(
     settings.set_readonly(true);
     h7.set("settings", settings)?;
     h7.set("fs", fs_table(lua)?)?;
+    h7.set("store", crate::store::table(lua, registry)?)?;
     h7.set(
         "now_ms",
         lua.create_function(|_, ()| {
