@@ -56,6 +56,7 @@ pub mod scrub;
 mod settings;
 pub mod stats;
 mod task;
+mod testkit;
 mod ui;
 
 pub use api_version::API_VERSION;
@@ -65,6 +66,7 @@ pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 pub use scrub::{ScrubError, Scrubber};
 pub use stats::{PluginStats, StatsBook, Times};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};
+pub use testkit::TestResult;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -167,6 +169,8 @@ pub struct Setup {
     /// earliest first: a later one's plugin replaces an earlier one's of
     /// the same name. Missing folders are fine.
     pub dirs: Vec<PathBuf>,
+    /// Install `h7test` for [`Scripts::run_spec`]. Off in the server.
+    pub testkit: bool,
     /// A trusted project folder: its `.h7/scripts` load after `dirs`, as
     /// plugins from that folder ([`Origin::Folder`]).
     pub folder: Option<PathBuf>,
@@ -216,6 +220,8 @@ pub struct Setup {
     pub run: Option<RunAccess>,
     /// Gives scripts that declare the `agents` permission `h7.agents`.
     pub agents: Option<AgentsAccess>,
+    /// Gives scripts that declare the `history` permission `h7.history`.
+    pub history: Option<HistoryAccess>,
     /// Lets scripts that declare the `bypass` permission turn Claude's
     /// approvals off (`bypassPermissions`).
     pub bypass: Option<BypassAccess>,
@@ -249,6 +255,41 @@ pub struct About {
     /// The H7 home.
     pub home: PathBuf,
 }
+
+/// What lets plugins read every Claude chat on the computer
+/// (`h7.history.scan`): whether the user let a plugin, letting it, and
+/// starting scan `id` off the plugin thread, whose batch comes back
+/// through [`Scripts::scanned`] with the same id.
+#[derive(Clone)]
+pub struct HistoryAccess {
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
+    pub start: StartHistory,
+}
+
+/// Starts scan `id` from `cursor` for a script, in the session it runs in.
+pub type StartHistory = Arc<dyn Fn(u64, HistoryJob, Option<&Session>) + Send + Sync>;
+
+/// What a plugin asked of Claude's chats.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HistoryJob {
+    /// `h7.history.scan` from this cursor.
+    Scan(Option<String>),
+    /// `h7.history.usage` since this time (Unix ms).
+    Usage(Option<u64>),
+}
+
+/// What came back.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HistoryAnswer {
+    Scan(ScanBatch),
+    Usage(Vec<UsageRow>),
+}
+
+/// The most chat lines, in bytes, one `h7.history.scan` reads.
+pub const SCAN_BYTES: u64 = 4 << 20;
+
+pub use h7_core::{ScanBatch, ScanItem, UsageRow};
 
 /// Forks a thread (`session:fork`): the thread, the message to end at and
 /// the new thread's name; the new thread's id, or why there is none.
@@ -472,6 +513,8 @@ struct Registry {
     globals: Option<Table>,
     /// What the scripts were given, for each plugin's `h7`.
     setup: Rc<Setup>,
+    /// Only test runtimes have a driver, a frozen clock and a work limit.
+    testkit: Option<Rc<RefCell<testkit::Kit>>>,
     commands: Vec<(ScriptCommand, Rc<PluginId>, Function)>,
     handlers: Vec<(String, String, Rc<PluginId>, Function)>,
     picks: BTreeMap<String, Pick>,
@@ -535,6 +578,11 @@ struct Registry {
     /// Plugins the user is being asked about for `agents`, and the starts
     /// that wait.
     agents_asking: BTreeMap<String, Vec<(AgentStart, Pick)>>,
+    /// Scans of the chats under way: id to the callback.
+    scans: BTreeMap<u64, Pick>,
+    /// Plugins the user is being asked about for `history`, and the scans
+    /// that wait (their cursors).
+    history_asking: BTreeMap<String, Vec<(HistoryJob, Pick)>>,
     /// Who may turn approvals off.
     bypass: Option<BypassAccess>,
     /// Plugins the user is being asked about for `bypass`, and the
@@ -1048,8 +1096,14 @@ impl Scripts {
     }
 
     pub fn load_with(setup: Setup) -> Scripts {
-        let faults = setup.faults.clone().unwrap_or_default();
         let stats = setup.stats.clone().unwrap_or_default();
+        // A test case can reset its own fault history without changing
+        // the book other runtimes share.
+        let faults = if setup.testkit {
+            FaultBook::new()
+        } else {
+            setup.faults.clone().unwrap_or_default()
+        };
         let consent = setup.consent.clone().unwrap_or_default();
         let mut scripts = Scripts {
             setup: Rc::new(setup),
@@ -1305,6 +1359,15 @@ impl Scripts {
         self.stamps = stamps(&found);
         self.manifest_stamps = manifest_stamps(&found);
         self.plugin_stamps = plugin_stamps(&found);
+        if self.setup.testkit {
+            match testkit::install(&self.lua, &self.registry) {
+                Ok(kit) => self.registry.borrow_mut().testkit = Some(kit),
+                Err(e) => {
+                    self.error("h7test", &e);
+                    return;
+                }
+            }
+        }
         if let Err(e) = env::test_clock_and_seed(&self.lua) {
             self.error("h7", &e);
         }
@@ -2008,6 +2071,36 @@ impl Scripts {
         true
     }
 
+    /// Calls back the script that started history job `id` with its
+    /// answer: a scan's batch (`{cursor, done, restarted, reset, gone,
+    /// items}`), usage rows, or `{error}`. False if no script waits for it.
+    pub fn scanned(&mut self, id: u64, result: Result<HistoryAnswer, String>) -> bool {
+        let Some(waiting) = self.registry.borrow_mut().scans.remove(&id) else {
+            return false;
+        };
+        let answer = match result {
+            Ok(HistoryAnswer::Scan(batch)) => api::batch_table(&self.lua, batch),
+            Ok(HistoryAnswer::Usage(rows)) => api::usage_table(&self.lua, rows),
+            Err(why) => (|| {
+                let t = self.lua.create_table()?;
+                t.set("error", why)?;
+                Ok(t)
+            })(),
+        };
+        match answer {
+            Ok(answer) => self.call(
+                &waiting.owner,
+                &waiting.script,
+                &waiting.function,
+                waiting.session.as_ref(),
+                Entry::Call,
+                answer,
+            ),
+            Err(e) => self.error(&waiting.script, &e),
+        }
+        true
+    }
+
     /// Hands a run's result (or why there is none) to the script that
     /// asked, as `{code, stdout, stderr}` or `{error}`. False if no run
     /// waits under `id` (its script was reloaded).
@@ -2053,7 +2146,7 @@ impl Scripts {
         let r = self.registry.borrow();
         if !r.ready.is_empty() {
             // Left over from a settle that ran its fill.
-            return Some(Instant::now());
+            return Some(r.now());
         }
         let timers = r.timers.values().map(|t| t.due);
         timers.chain(r.tasks.values().map(|t| t.wall)).min()
@@ -2063,7 +2156,7 @@ impl Scripts {
     /// about no session. An `h7.every` timer is due again a period after
     /// it was (or after now, when it fell behind). False if none was due.
     pub fn run_timers(&mut self) -> bool {
-        let now = Instant::now();
+        let now = self.registry.borrow().now();
         self.expire_tasks(now);
         let mut due: Vec<(Instant, u64)> = (self.registry.borrow().timers.iter())
             .filter(|(_, t)| t.due <= now)
@@ -2172,6 +2265,9 @@ impl Scripts {
         function: &Function,
         arg: impl mlua::IntoLuaMulti,
     ) -> Option<u64> {
+        if !self.registry.borrow().test_step() {
+            return None;
+        }
         let Caller { size, window, row } = from;
         let ctx = task::EntryCtx {
             session: session.cloned(),
@@ -2189,7 +2285,7 @@ impl Scripts {
                     thread,
                     ctx,
                     entry,
-                    wall: Instant::now() + task::WALL,
+                    wall: self.registry.borrow().now() + task::WALL,
                     future: None,
                 };
                 let lua = &self.lua;
@@ -2409,7 +2505,7 @@ impl Scripts {
                     return None;
                 }
                 let mut r = self.registry.borrow_mut();
-                if r.tasks_of(&task.owner) >= task::MAX_PARKED {
+                if Some(id) != r.test_driver() && r.tasks_of(&task.owner) >= task::MAX_PARKED {
                     drop(r);
                     let why = format!(
                         "has more than {} tasks waiting; this one was stopped",
@@ -2448,8 +2544,18 @@ impl Scripts {
             r.settling = true;
         }
         for _ in 0..SETTLE_SLICES {
-            let next = self.registry.borrow_mut().ready.pop_front();
-            let Some(next) = next else { break };
+            let next = {
+                let mut r = self.registry.borrow_mut();
+                let Some(next) = r.ready.pop_front() else {
+                    break;
+                };
+                if !r.test_step() {
+                    // The case failed. Its queue must not run in the next case.
+                    r.ready.clear();
+                    break;
+                }
+                next
+            };
             let (id, args) = match next {
                 task::Ready::Start(id) => (id, MultiValue::new()),
                 task::Ready::Resume(id, value, error) => {
@@ -2463,7 +2569,7 @@ impl Scripts {
             let Some(task) = self.registry.borrow_mut().tasks.remove(&id) else {
                 continue;
             };
-            if task.wall <= Instant::now() {
+            if task.wall <= self.registry.borrow().now() {
                 self.expire(task);
                 continue;
             }
@@ -2491,7 +2597,7 @@ impl Scripts {
             thread,
             ctx,
             entry: Entry::Call,
-            wall: Instant::now() + task::WALL,
+            wall: self.registry.borrow().now() + task::WALL,
             future: None,
         };
         let ctx = with_ctx.then_some(None);
@@ -2574,7 +2680,7 @@ impl Scripts {
         let why = format!("took longer than {} ms", trip.budget.as_millis());
         self.stats.overran(&id);
         self.stats.log(&id, &format!("overrun: {script}: {why}"));
-
+        self.test_fault(&script, &why);
         if let Some(log) = &self.setup.log {
             log(format!("plugins: the {} plugin {why}", id.label()));
         }
@@ -2590,6 +2696,7 @@ impl Scripts {
     fn faulted(&self, id: &Rc<PluginId>, script: &str, error: &str, quiet: Duration) {
         self.stats.failed(id);
         self.stats.log(id, &stats::error_line(script, error));
+        self.test_fault(script, error);
         match self.faults.error(id, self.stamps_of(&id.name), quiet) {
             Verdict::Off(more) => {
                 self.notice(script, error, more);
@@ -2619,6 +2726,12 @@ impl Scripts {
     /// views close, and the user is told once.
     fn turn_off(&self, id: &PluginId, reason: &str, last: &str) {
         let mut r = self.registry.borrow_mut();
+        if self.setup.testkit {
+            // Stop this case without tearing down the next case's commands,
+            // handlers and modules. The runner clears the flag between cases.
+            r.off.insert(id.clone());
+            return;
+        }
         let entry = match r.sources.get(&id.name) {
             Some(Source::Code(file, ..)) => file.clone(),
             _ => format!("{}.luau", id.name),
@@ -2673,6 +2786,7 @@ impl Scripts {
         r.presence_asking.remove(&name);
         r.run_asking.remove(&name);
         r.agents_asking.remove(&name);
+        r.history_asking.remove(&name);
         r.bypass_asking.remove(&name);
         r.sessions_asking.remove(&name);
         let gone: Vec<String> = (r.sources.keys())

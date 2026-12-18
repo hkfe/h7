@@ -53,6 +53,7 @@ fn generate() -> String {
         CellKind::decl(&cfg),
         Row::decl(&cfg),
         Cell::decl(&cfg),
+        BarCell::decl(&cfg),
         Hint::decl(&cfg),
         ErrorCode::decl(&cfg),
         Scope::decl(&cfg),
@@ -68,8 +69,14 @@ fn generate() -> String {
         UiItem::decl(&cfg),
         UiLoadResult::decl(&cfg),
         UiKeyResult::decl(&cfg),
+        ClientDeclaration::decl(&cfg),
+        ClientKind::decl(&cfg),
+        Platform::decl(&cfg),
+        Limits::decl(&cfg),
     ];
-    let mut out = format!("{HEADER}\nexport const PROTOCOL = {PROTOCOL}\n");
+    let mut out = format!(
+        "{HEADER}\nexport const PROTOCOL = {PROTOCOL}\nexport const MIN_PROTOCOL = {MIN_PROTOCOL}\n"
+    );
     for decl in decls {
         out.push_str(&format!("\nexport {}\n", tidy(&decl)));
     }
