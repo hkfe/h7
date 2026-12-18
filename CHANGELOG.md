@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
 Iteration 02: a new start. H7 is now a full-screen terminal app for Claude
 Code, with a Rust server, a TypeScript window and Luau plugins. Iteration 01
 (version 0.1.0, a Rust window for Claude Code and Codex) was never
