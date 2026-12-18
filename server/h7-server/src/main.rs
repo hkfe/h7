@@ -11,6 +11,7 @@
 
 mod commands;
 mod conn;
+mod crash;
 mod events;
 mod hub;
 mod job;
@@ -24,6 +25,8 @@ mod presence;
 mod requests;
 mod seed;
 
+use std::fs;
+use std::io;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -40,9 +43,14 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("seed") => return seed_command(&args[1..]),
+        // Hidden: stdin scrubbed to stdout, for tools (drift reports).
+        Some("scrub") => return scrub_command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
+        Some("plugin") => return plugin_command(&args[1..]),
         Some("--version" | "-V") => {
-            println!("h7-server {}", env!("CARGO_PKG_VERSION"));
+            // A testkit build says so: a release must never be one.
+            let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
+            println!("h7-server {}{testkit}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Some("--registry-ref") => {
@@ -60,6 +68,9 @@ fn main() -> ExitCode {
     };
     private_home(&home);
     log::init(&home);
+    h7_core::testkit::set_home(&home);
+    // A panic from here on leaves a record in <home>/crashes.
+    crash::install_hook(home.clone());
     // The home is this server's before anything in it changes.
     let endpoint = transport::endpoint(&home);
     let _lock = match lock::take(&home, &endpoint, lock::WAIT) {
@@ -90,6 +101,9 @@ fn main() -> ExitCode {
             .for_each(|line| log::write(format!("default plugins: {line}"))),
         Err(e) => log::write(format!("cannot install the default plugins: {e}")),
     }
+    if let Err(e) = install_types(&home) {
+        log::write(format!("cannot install types/h7.d.luau: {e}"));
+    }
     let core = match Core::with_home(home.clone()) {
         Ok(core) => core,
         Err(e) => return fail(format!("cannot read the config: {e}")),
@@ -102,6 +116,21 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime.block_on(serve(&home, core, key)),
         Err(e) => fail(format!("cannot start: {e}")),
     }
+}
+
+/// Installs this server's plugin definitions for Luau editors. Leave an
+/// up-to-date file alone so a restart does not trigger a reload.
+fn install_types(home: &Path) -> io::Result<()> {
+    let dir = home.join("types");
+    let path = dir.join("h7.d.luau");
+    let types = h7_lua::TYPES.as_bytes();
+    match fs::read(&path) {
+        Ok(bytes) if bytes == types => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(&dir)?,
+        Err(e) => return Err(e),
+    }
+    h7_core::write_replacing(&path, types)
 }
 
 async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
@@ -222,9 +251,116 @@ impl Failing {
     }
 }
 
-/// `h7-server seed [--reset] [--force] [name...]`: installs the default
-/// plugins (as at every start), or with `--reset` brings them back as
-/// shipped. Prints what it did.
+/// `h7-server plugin allow <name> <permission>`: lets a plugin of the
+/// user's plugin folder use a permission without asking, as answering its
+/// question "yes, always" does. Only from a shell: `/plugin` in the app
+/// refuses it, so a plugin cannot grant itself (or another) a permission.
+fn plugin_command(args: &[String]) -> ExitCode {
+    let usage = "usage: h7-server plugin allow <name> <permission>";
+    let [verb, name, permission] = args else {
+        eprintln!("{usage}");
+        return ExitCode::from(2);
+    };
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.len() <= 64
+            && (w.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if verb != "allow" || !word(name) {
+        eprintln!("{usage}");
+        return ExitCode::from(2);
+    }
+    // What plugins ask for: a known permission, or `run:<program>`.
+    const KNOWN: &[&str] = &[
+        "model", "presence", "agents", "bypass", "sessions", "manage", "guard", "context",
+        "prompt", "alter", "steer", "network",
+    ];
+    let known =
+        KNOWN.contains(&permission.as_str()) || permission.strip_prefix("run:").is_some_and(word);
+    if !known {
+        eprintln!(
+            "h7-server: {permission} is not a permission (they are {}, and run:<program>)",
+            KNOWN.join(", ")
+        );
+        return ExitCode::from(2);
+    }
+    let home = match transport::canonical_home(&transport::resolve_home()) {
+        Ok(home) => home,
+        Err(e) => {
+            eprintln!("h7-server: cannot use the H7 home: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let core = match Core::with_home(home) {
+        Ok(core) => core,
+        Err(e) => {
+            eprintln!("h7-server: cannot read the config: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match core.allow_plugin(name, permission) {
+        Ok(()) => {
+            println!("{name} may use {permission} (config.toml, [plugins.allowed])");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("h7-server: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `h7-server scrub [--json] [--name NAME]...`: stdin, scrubbed, to stdout.
+/// With `--json`, stdin is one JSON value and only its strings change.
+/// Nothing is written unless all of it was scrubbed.
+fn scrub_command(args: &[String]) -> ExitCode {
+    use std::io::{Read, Write};
+    let mut json = false;
+    let mut names = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match (arg.as_str(), args.as_slice().first()) {
+            ("--json", _) => json = true,
+            ("--name", Some(name)) => {
+                names.push(name.clone());
+                args.next();
+            }
+            _ => {
+                eprintln!("usage: h7-server scrub [--json] [--name NAME]...");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let mut input = String::new();
+    if let Err(e) = std::io::stdin().read_to_string(&mut input) {
+        eprintln!("h7-server scrub: cannot read stdin: {e}");
+        return ExitCode::FAILURE;
+    }
+    let out = h7_lua::Scrubber::new()
+        .map_err(|e| e.to_string())
+        .and_then(|s| {
+            if json {
+                let mut value: serde_json::Value =
+                    serde_json::from_str(&input).map_err(|e| format!("not JSON: {e}"))?;
+                s.scrub_json(&mut value, &names)
+                    .map_err(|e| e.to_string())?;
+                Ok(format!("{value}\n"))
+            } else {
+                s.scrub(&input, &names).map_err(|e| e.to_string())
+            }
+        });
+    match out {
+        Ok(text) => match std::io::stdout().write_all(text.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+        Err(e) => {
+            eprintln!("h7-server scrub: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 const CONFIG_USAGE: &str = "usage: h7-server config get <key> | set <key> <value> | unset <key>";
 
 /// `h7-server config`: reads and writes `config.toml` by dotted key, keeping
@@ -287,6 +423,9 @@ fn config_command(args: &[String]) -> ExitCode {
     }
 }
 
+/// `h7-server seed [--reset] [--force] [name...]`: installs the default
+/// plugins (as at every start), or with `--reset` brings them back as
+/// shipped. Prints what it did.
 fn seed_command(args: &[String]) -> ExitCode {
     let mut reset = false;
     let mut force = false;
@@ -356,6 +495,28 @@ fn private_home(home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_types_are_written_only_when_missing_or_changed() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("types").join("h7.d.luau");
+        install_types(home.path())?;
+        assert_eq!(fs::read_to_string(&path)?, h7_lua::TYPES);
+
+        // Backdate the file so even a fast rewrite would be visible.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))?;
+        let modified = fs::metadata(&path)?.modified()?;
+        install_types(home.path())?;
+        assert_eq!(fs::metadata(&path)?.modified()?, modified);
+
+        fs::write(&path, "old definitions")?;
+        install_types(home.path())?;
+        assert_eq!(fs::read_to_string(&path)?, h7_lua::TYPES);
+        Ok(())
+    }
 
     // An accept that kept failing was retried at once, forever, with a log
     // line each time.
