@@ -246,6 +246,18 @@ pub enum ServerMessage {
         id: Option<u64>,
         code: ErrorCode,
         message: String,
+        /// `errors.v2`: the same request may work if sent again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+        retry: bool,
+        /// `errors.v2`: wait at least this long before sending it again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_ms: Option<u64>,
+        /// `errors.v2`: what the code is about (a limit, both protocol
+        /// ranges).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(type = "unknown"))]
+        details: Option<Value>,
     },
     Event {
         session_id: String,
@@ -314,6 +326,39 @@ pub enum ErrorCode {
     Busy,
     ClaudeFailed,
     Internal,
+    /// `errors.v2` from here on; a client without it gets the older code
+    /// [`ErrorCode::older`] gives.
+    Unauthorized,
+    Forbidden,
+    /// The server has too much to do; try again later.
+    Overloaded,
+    DeadlineExceeded,
+    Cancelled,
+    /// Over a limit (`details.limit`).
+    TooLarge,
+    /// The server cannot serve it now (it is stopping).
+    Unavailable,
+    /// A code this build does not know (from a newer server). Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ErrorCode {
+    /// What a client without `errors.v2` is sent instead: one of the six
+    /// codes it knows.
+    pub fn older(self) -> ErrorCode {
+        match self {
+            ErrorCode::Overloaded | ErrorCode::DeadlineExceeded | ErrorCode::Unavailable => {
+                ErrorCode::Busy
+            }
+            ErrorCode::Unauthorized
+            | ErrorCode::Forbidden
+            | ErrorCode::Cancelled
+            | ErrorCode::TooLarge => ErrorCode::BadRequest,
+            ErrorCode::Unknown => ErrorCode::Internal,
+            old => old,
+        }
+    }
 }
 
 /// Something sent with a message.
