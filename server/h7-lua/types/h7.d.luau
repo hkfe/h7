@@ -1306,6 +1306,9 @@ export type Context = {
   --- Show a line in the chat. The level defaults to "info".
   --- @since 1.0
   notify: (text: string, level: Level?) -> (),
+  --- Show problem "<plugin>/<code>" from plugin.toml's [errors] and record it.
+  --- @since 1.0
+  problem: (code: string, vars: {[string]: any}?) -> H7Error,
   --- Set this script's status segment. Empty text removes it.
   --- @since 1.0
   status: (text: Line?, style: Style?, opts: StatusOptions?) -> (),
@@ -1735,4 +1738,7 @@ declare h7: {
   --- A plugin error value, "<plugin>/<code>", with {name} filled from vars.
   --- @since 1.0
   error: (code: string, vars: {[string]: any}?) -> H7Error,
+  --- Show problem "<plugin>/<code>" as ctx.problem does, then raise it.
+  --- @since 1.0
+  fail: (code: string, vars: {[string]: any}?) -> never,
 }
