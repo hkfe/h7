@@ -2011,6 +2011,10 @@ impl Host {
                 // or fails to load.
                 let lost = self.runtime(&key).map(|old| old.guard_owners());
                 scripts.adopt_lost(lost.unwrap_or_default());
+                // And what its plugins raised, with their rate limit.
+                if let Some(old) = self.runtime(&key) {
+                    scripts.adopt_problems(old);
+                }
                 match &key {
                     RuntimeKey::Global => self.global = scripts,
                     RuntimeKey::Folder(folder) => {
