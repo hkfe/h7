@@ -252,6 +252,31 @@ pub fn effective_settings(m: &Manifest, cfg: &toml::Table) -> Effective {
                     .or_else(|| renamed.and_then(|r| legacy.get(r).map(|v| (r, v))))?;
                 Some((v, vec![m.name.clone(), key.to_string()], true))
             });
+        if s.secret {
+            // A secret's value lives in secrets.toml (the plugin API reads
+            // it), never in config.toml: one found there is not used, and
+            // its value is never repeated.
+            if let Some((_, key, _)) = found {
+                out.problems.push(
+                    Problem::core(
+                        &m.name,
+                        "setting_invalid",
+                        format!("{} is a secret: it is not read from config.toml; set it in /plugins and remove it here", key.join(".")),
+                    )
+                    .with_key(key),
+                );
+            }
+            out.values.insert(s.key.clone(), None);
+            continue;
+        }
+        // An optional text setting set to "" is unset, whatever its default.
+        if s.optional
+            && s.kind.is_text()
+            && found.as_ref().is_some_and(|(v, ..)| v.as_str() == Some(""))
+        {
+            out.values.insert(s.key.clone(), None);
+            continue;
+        }
         let value = match found {
             None => s.default.clone(),
             Some((v, key, from_legacy)) => {

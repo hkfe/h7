@@ -90,6 +90,28 @@ pub fn check_set(
         }
     }
 
+    // Required dependencies form the graph; cycles are blocked.
+    let edges = |m: &Manifest| -> Vec<String> {
+        (m.dependencies.iter())
+            .filter(|(dep, _)| plugins.contains_key(dep.as_str()))
+            .map(|(dep, _)| dep.clone())
+            .collect()
+    };
+    for cycle in cycles(&plugins, &edges) {
+        let text = cycle.join(", ");
+        for name in &cycle {
+            blocked.entry(name.clone()).or_default().push(Problem::core(
+                name,
+                "dep_cycle",
+                format!("{text} need each other in a cycle"),
+            ));
+        }
+    }
+
+    // A plugin that needs a blocked one is blocked; then conflicts
+    // between the plugins still loading, and the dependents of their
+    // losers.
+    propagate(&plugins, &mut blocked);
     // Conflicts, either way round: the later name loses.
     let mut pairs: BTreeSet<(&str, &str, String)> = BTreeSet::new();
     for (name, m) in &plugins {
@@ -118,11 +140,8 @@ pub fn check_set(
         }
     }
     for (winner, loser, why) in pairs {
-        if !blocked.contains_key(loser)
-            || !blocked[loser]
-                .iter()
-                .any(|p| p.code.as_str() == "h7/conflict")
-        {
+        // A plugin already blocked neither wins nor loses.
+        if !blocked.contains_key(winner) && !blocked.contains_key(loser) {
             blocked
                 .entry(loser.to_string())
                 .or_default()
@@ -134,52 +153,7 @@ pub fn check_set(
         }
     }
 
-    // Required dependencies form the graph; cycles are blocked.
-    let edges = |m: &Manifest| -> Vec<String> {
-        (m.dependencies.iter())
-            .filter(|(dep, _)| plugins.contains_key(dep.as_str()))
-            .map(|(dep, _)| dep.clone())
-            .collect()
-    };
-    for cycle in cycles(&plugins, &edges) {
-        let text = cycle.join(", ");
-        for name in &cycle {
-            blocked.entry(name.clone()).or_default().push(Problem::core(
-                name,
-                "dep_cycle",
-                format!("{text} need each other in a cycle"),
-            ));
-        }
-    }
-
-    // A plugin that needs a blocked one is blocked, until nothing changes.
-    loop {
-        let mut more = Vec::new();
-        for (name, m) in &plugins {
-            if blocked.contains_key(*name) {
-                continue;
-            }
-            if let Some((dep, _)) = m
-                .dependencies
-                .iter()
-                .find(|(dep, d)| !d.optional && blocked.contains_key(dep.as_str()))
-            {
-                more.push((name.to_string(), dep.clone()));
-            }
-        }
-        if more.is_empty() {
-            break;
-        }
-        for (name, dep) in more {
-            let p = Problem::core(
-                &name,
-                "dep_blocked",
-                format!("{name} needs {dep}, which cannot load"),
-            )
-            .with_key(vec!["dependencies".into(), dep]);
-            blocked.entry(name).or_default().push(p);
-        }
-    }
+    propagate(&plugins, &mut blocked);
 
     // The order: dependencies first (optional ones too, when they load),
     // otherwise by name.
@@ -204,9 +178,18 @@ pub fn check_set(
                 order.push(n.to_string());
             }
             // Only optional dependencies can still form a cycle here: break
-            // it by name.
+            // it by name, among the plugins whose required ones are placed.
             None => {
-                if let Some(n) = ready.iter().copied().find(|n| !placed.contains(n)) {
+                let required_placed = |n: &&str| {
+                    (plugins[*n].dependencies.iter())
+                        .filter(|(_, d)| !d.optional)
+                        .all(|(d, _)| placed.contains(d.as_str()) || !ready.contains(&d.as_str()))
+                };
+                let n = (ready.iter().copied())
+                    .filter(|n| !placed.contains(n))
+                    .find(|n| required_placed(n))
+                    .or_else(|| ready.iter().copied().find(|n| !placed.contains(n)));
+                if let Some(n) = n {
                     placed.insert(n);
                     order.push(n.to_string());
                 }
@@ -261,4 +244,36 @@ fn cycles(
         groups.insert(group);
     }
     groups.into_iter().collect()
+}
+
+/// Blocks every plugin that needs a blocked one (`h7/dep_blocked`), until
+/// nothing changes.
+fn propagate(plugins: &BTreeMap<&str, &Manifest>, blocked: &mut BTreeMap<String, Vec<Problem>>) {
+    loop {
+        let mut more: Vec<(String, String)> = Vec::new();
+        for (name, m) in plugins {
+            if blocked.contains_key(*name) {
+                continue;
+            }
+            if let Some((dep, _)) = m
+                .dependencies
+                .iter()
+                .find(|(dep, d)| !d.optional && blocked.contains_key(dep.as_str()))
+            {
+                more.push((name.to_string(), dep.clone()));
+            }
+        }
+        if more.is_empty() {
+            break;
+        }
+        for (name, dep) in more {
+            let p = Problem::core(
+                &name,
+                "dep_blocked",
+                format!("{name} needs {dep}, which cannot load"),
+            )
+            .with_key(vec!["dependencies".into(), dep]);
+            blocked.entry(name).or_default().push(p);
+        }
+    }
 }

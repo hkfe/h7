@@ -62,6 +62,19 @@ impl Doc {
     }
 }
 
+/// Where the walk stops recording: a hostile file cannot make the index
+/// large (each entry holds its whole key path).
+const MAX_SPANS: usize = 10_000;
+const MAX_PATH_BYTES: usize = 1024;
+
+fn record(path: &[String], offset: usize, spans: &mut HashMap<Vec<String>, usize>) -> bool {
+    if spans.len() >= MAX_SPANS || path.iter().map(String::len).sum::<usize>() > MAX_PATH_BYTES {
+        return false;
+    }
+    spans.entry(path.to_vec()).or_insert(offset);
+    true
+}
+
 fn walk_table(
     table: &DeTable<'_>,
     path: &mut Vec<String>,
@@ -69,8 +82,9 @@ fn walk_table(
 ) {
     for (key, value) in table.iter() {
         path.push(key.get_ref().to_string());
-        spans.entry(path.clone()).or_insert(key.span().start);
-        walk_value(value, path, spans);
+        if record(path, key.span().start, spans) {
+            walk_value(value, path, spans);
+        }
         path.pop();
     }
 }
@@ -85,8 +99,9 @@ fn walk_value(
         DeValue::Array(items) => {
             for (i, item) in items.iter().enumerate() {
                 path.push(i.to_string());
-                spans.entry(path.clone()).or_insert(item.span().start);
-                walk_value(item, path, spans);
+                if record(path, item.span().start, spans) {
+                    walk_value(item, path, spans);
+                }
                 path.pop();
             }
         }

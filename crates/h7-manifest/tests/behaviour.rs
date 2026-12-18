@@ -306,3 +306,119 @@ fn the_core_catalog_has_every_code_used() {
         assert!(!doc.message.is_empty() && !doc.help.is_empty(), "{code}");
     }
 }
+
+#[test]
+fn a_required_dependency_loads_first_even_in_an_optional_cycle() {
+    let a = manifest("a", "1.0.0", "[dependencies]\nb = \"*\"\n");
+    let b = manifest(
+        "b",
+        "1.0.0",
+        "[dependencies]\na = { version = \"*\", optional = true }\n",
+    );
+    let o = Origin::Home;
+    let check = check_set(&[(&a, &o), (&b, &o)], &api(), &h7());
+    assert!(check.blocked.is_empty());
+    assert_eq!(check.order, ["b", "a"]);
+}
+
+#[test]
+fn a_blocked_plugin_neither_wins_nor_loses_a_conflict() {
+    let mut a = manifest("a", "1.0.0", "[conflicts]\nb = \"*\"\n");
+    a.h7.api = semver::VersionReq::parse("^2").unwrap();
+    let b = manifest("b", "1.0.0", "");
+    let o = Origin::Home;
+    let check = check_set(&[(&a, &o), (&b, &o)], &api(), &h7());
+    assert_eq!(codes(&check, "a"), ["h7/api_mismatch"]);
+    assert_eq!(codes(&check, "b"), Vec::<String>::new());
+    assert_eq!(check.order, ["b"]);
+    // A chain a - b - c: b loses to a, so c no longer conflicts.
+    let a = manifest("a", "1.0.0", "[conflicts]\nb = \"*\"\n");
+    let c = manifest("c", "1.0.0", "[conflicts]\nb = \"*\"\n");
+    let check = check_set(&[(&a, &o), (&b, &o), (&c, &o)], &api(), &h7());
+    assert_eq!(codes(&check, "b"), ["h7/conflict"]);
+    assert_eq!(check.order, ["a", "c"]);
+    // A conflict's loser takes its dependents with it.
+    let d = manifest("d", "1.0.0", "[dependencies]\nb = \"*\"\n");
+    let check = check_set(&[(&a, &o), (&b, &o), (&d, &o)], &api(), &h7());
+    assert_eq!(codes(&check, "d"), ["h7/dep_blocked"]);
+}
+
+#[test]
+fn an_optional_text_set_to_empty_reads_nil_despite_a_default() {
+    let m = manifest(
+        "x",
+        "0.1.0",
+        "[settings.base]\ntype = \"string\"\noptional = true\nmin_len = 1\ndefault = \"main\"\n",
+    );
+    let e = effective_settings(&m, &config("[plugins.x]\nbase = \"\"\n"));
+    assert_eq!(e.values["base"], None);
+    assert!(e.problems.is_empty(), "{:?}", e.problems);
+    let e = effective_settings(&m, &config(""));
+    assert_eq!(e.values["base"], Some(toml::Value::String("main".into())));
+}
+
+#[test]
+fn secrets_are_never_read_from_config_or_repeated() {
+    let m = manifest(
+        "x",
+        "0.1.0",
+        "[permissions]\nnetwork = { hosts = [\"api.github.com\"] }\n[settings.token]\ntype = \"string\"\noptional = true\nsecret = true\npattern = \"^ghp_\"\nhosts = [\"https://api.github.com:443\"]\n",
+    );
+    let e = effective_settings(
+        &m,
+        &config(
+            "[plugins.x]\ntoken = \"sentinel-secret-value\"\n[x]\ntoken = \"sentinel-secret-value\"\n",
+        ),
+    );
+    assert_eq!(e.values["token"], None);
+    assert_eq!(e.problems.len(), 1);
+    assert!(!format!("{:?}", e.problems).contains("sentinel"));
+}
+
+#[test]
+fn folders_need_a_manifest_or_an_entry_point() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(h7_manifest::parse_dir(&dir.path().join("missing")).is_err());
+    let empty = dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert!(h7_manifest::parse_dir(&empty).is_err());
+    let builtin = dir.path().join("builtin.luau");
+    std::fs::write(&builtin, "return {}").unwrap();
+    assert!(h7_manifest::parse_loose(&builtin).is_err());
+    let hello = dir.path().join("hello.luau");
+    std::fs::write(&hello, "--! permissions: model\nreturn {}").unwrap();
+    assert!(
+        h7_manifest::parse_loose(&hello)
+            .unwrap()
+            .permissions
+            .has("model")
+    );
+    assert!(h7_manifest::parse_loose(&dir.path().join("gone.luau")).is_err());
+}
+
+#[test]
+fn lazy_lasting_skips_comments() {
+    assert!(h7_manifest::lazy_lasting("-- example = h7.theme({})\n--h7.theme({})\n").is_empty());
+}
+
+#[test]
+fn a_huge_manifest_is_refused_and_a_wide_one_stays_small() {
+    let huge = format!("name = \"x\"\n[x-pad]\nv = \"{}\"\n", "a".repeat(300 << 10));
+    assert!(parse(&huge, "plugin.toml").is_err());
+    // A long key with many items: the place index stays bounded.
+    let key = "k".repeat(2000);
+    let items = vec!["1"; 20_000].join(",");
+    let wide = format!("name = \"x\"\n[x-pad]\n{key} = [{items}]\n");
+    assert!(parse(&wide, "plugin.toml").is_ok());
+}
+
+#[test]
+fn diagnostics_escape_control_characters() {
+    let text = "schema = 2\nname = \"x\"\nversion = \"0.1.0\"\ndescription = \"d\"\n\"bad\\nkey\\u001b[2J\" = 1\n[h7]\napi = \"^1\"\n";
+    let problems = parse(text, "plugin.toml").unwrap_err();
+    let shown = problems[0].to_string();
+    assert!(
+        !shown.contains('\n') && !shown.contains('\u{1b}'),
+        "{shown}"
+    );
+}

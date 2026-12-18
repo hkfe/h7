@@ -14,6 +14,10 @@ use crate::{
     Manifest, Permissions, RESERVED, SIMPLE_PERMISSIONS, Storage,
 };
 
+/// The largest `plugin.toml` read.
+const MAX_MANIFEST: usize = 256 << 10;
+/// The most problems one manifest reports.
+const MAX_PROBLEMS: usize = 100;
 const QUOTA_DEFAULT: u64 = 1 << 20;
 const QUOTA_MAX: u64 = 64 << 20;
 const LOG_QUOTA_DEFAULT: u64 = 16 << 20;
@@ -76,6 +80,16 @@ fn event_name(name: &str) -> bool {
         })
 }
 
+/// A bare program name, as `h7.run` takes it: `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`.
+fn program_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_alphanumeric() || b[0] == b'_')
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+}
+
 fn command_name(name: &str) -> bool {
     let b = name.as_bytes();
     !b.is_empty()
@@ -101,6 +115,9 @@ struct Ck<'a> {
 
 impl Ck<'_> {
     fn bad(&mut self, key: Vec<String>, message: impl Into<String>) {
+        if self.problems.len() >= MAX_PROBLEMS {
+            return;
+        }
         let level = if self.lenient {
             Level::Warn
         } else {
@@ -315,6 +332,17 @@ fn path_of(at: &[String], key: &str) -> Vec<String> {
 /// Reads one `plugin.toml`. `file` names it in problems. Schema 1 (no
 /// `schema` key) is read leniently; schema 2 strictly.
 pub fn parse(text: &str, file: &str) -> Result<crate::Manifest, Vec<Problem>> {
+    if text.len() > MAX_MANIFEST {
+        return Err(vec![Problem::core(
+            "",
+            "manifest_invalid",
+            format!(
+                "{file} is {} bytes; a manifest is at most {} KiB",
+                text.len(),
+                MAX_MANIFEST >> 10
+            ),
+        )]);
+    }
     let doc = match Doc::parse(text, file) {
         Ok(doc) => doc,
         Err(e) => {
@@ -327,12 +355,14 @@ pub fn parse(text: &str, file: &str) -> Result<crate::Manifest, Vec<Problem>> {
             return Err(vec![p]);
         }
     };
-    let plugin = doc
+    let plugin: String = (doc
         .table
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default()
-        .to_string();
+        .chars())
+    .take(64)
+    .collect();
     let mut ck = Ck {
         doc: &doc,
         plugin,
@@ -683,7 +713,7 @@ fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
             }
         }
         m.permissions.run = listed(ck, perms, "run", "programs", |program| {
-            if program.is_empty() || program.contains(['/', '\\', ' ']) {
+            if !program_name(program) {
                 Err(format!(
                     "{program:?} must be a program name, such as \"git\""
                 ))
@@ -1044,38 +1074,6 @@ fn parse_setting(
 ) -> Option<Setting> {
     ck.only(s, p, SETTING_KEYS);
     let kind = parse_kind(ck, s, p, true)?;
-    let allowed_params: &[&str] = match &kind {
-        Kind::Bool | Kind::Model => &[],
-        Kind::Int { .. } | Kind::Float { .. } => &["min", "max"],
-        Kind::String { .. } => &["pattern", "min_len", "max_len"],
-        Kind::Enum { .. } => &["values", "labels"],
-        Kind::List { .. } => &["item", "min_items", "max_items", "unique"],
-        Kind::Path { .. } => &["dir", "must_exist"],
-    };
-    let params = [
-        "min",
-        "max",
-        "pattern",
-        "min_len",
-        "max_len",
-        "values",
-        "labels",
-        "item",
-        "min_items",
-        "max_items",
-        "unique",
-        "dir",
-        "must_exist",
-    ];
-    for param in params
-        .iter()
-        .filter(|k| s.contains_key(**k) && !allowed_params.contains(k))
-    {
-        ck.bad(
-            path_of(p, param),
-            format!("{param} does not apply to a {} setting", kind.name()),
-        );
-    }
     let optional = ck.boolean(s, p, "optional").unwrap_or(false);
     let secret = ck.boolean(s, p, "secret").unwrap_or(false);
     let mut setting = Setting {
@@ -1178,10 +1176,12 @@ fn parse_kind(ck: &mut Ck<'_>, s: &Table, p: &[String], top: bool) -> Option<Kin
                         }
                     }
                 });
+            let (min_len, max_len) = (ck.unsigned(s, p, "min_len"), ck.unsigned(s, p, "max_len"));
+            check_range(ck, p, "len", min_len, max_len);
             Kind::String {
                 pattern,
-                min_len: ck.unsigned(s, p, "min_len"),
-                max_len: ck.unsigned(s, p, "max_len"),
+                min_len,
+                max_len,
             }
         }
         "enum" => {
@@ -1241,10 +1241,15 @@ fn parse_kind(ck: &mut Ck<'_>, s: &Table, p: &[String], top: bool) -> Option<Kin
                     return None;
                 }
             };
+            let (min_items, max_items) = (
+                ck.unsigned(s, p, "min_items"),
+                ck.unsigned(s, p, "max_items"),
+            );
+            check_range(ck, p, "items", min_items, max_items);
             Kind::List {
                 item: Box::new(item),
-                min_items: ck.unsigned(s, p, "min_items"),
-                max_items: ck.unsigned(s, p, "max_items"),
+                min_items,
+                max_items,
                 unique: ck.boolean(s, p, "unique").unwrap_or(false),
             }
         }
@@ -1266,7 +1271,53 @@ fn parse_kind(ck: &mut Ck<'_>, s: &Table, p: &[String], top: bool) -> Option<Kin
             return None;
         }
     };
+    let allowed: &[&str] = match &kind {
+        Kind::Bool | Kind::Model => &[],
+        Kind::Int { .. } | Kind::Float { .. } => &["min", "max"],
+        Kind::String { .. } => &["pattern", "min_len", "max_len"],
+        Kind::Enum { .. } => &["values", "labels"],
+        Kind::List { .. } => &["item", "min_items", "max_items", "unique"],
+        Kind::Path { .. } => &["dir", "must_exist"],
+    };
+    for param in PARAMS
+        .iter()
+        .filter(|k| s.contains_key(**k) && !allowed.contains(k))
+    {
+        ck.bad(
+            path_of(p, param),
+            format!("{param} does not apply to a {} setting", kind.name()),
+        );
+    }
     Some(kind)
+}
+
+/// The parameters of a kind; each applies to some kinds only.
+const PARAMS: &[&str] = &[
+    "min",
+    "max",
+    "pattern",
+    "min_len",
+    "max_len",
+    "values",
+    "labels",
+    "item",
+    "min_items",
+    "max_items",
+    "unique",
+    "dir",
+    "must_exist",
+];
+
+/// Refuses a `min` above its `max`: no value could be valid.
+fn check_range(ck: &mut Ck<'_>, p: &[String], what: &str, min: Option<u32>, max: Option<u32>) {
+    if let (Some(a), Some(b)) = (min, max)
+        && a > b
+    {
+        ck.bad(
+            path_of(p, &format!("min_{what}")),
+            format!("min_{what} is more than max_{what}"),
+        );
+    }
 }
 
 /// The `--!` header lines of a script: `(permissions, programs)`.
@@ -1328,6 +1379,13 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
     let mut m = match std::fs::read_to_string(&file) {
         Ok(text) => parse(&text, &file.to_string_lossy())?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !dir.join("init.luau").is_file() {
+                return Err(vec![Problem::core(
+                    &folder,
+                    "manifest_invalid",
+                    format!("{} has neither plugin.toml nor init.luau", dir.display()),
+                )]);
+            }
             if !legacy_name(&folder) || RESERVED.contains(&folder.as_str()) {
                 return Err(vec![Problem::core(
                     &folder,
@@ -1376,19 +1434,42 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
 }
 
 /// A single-file script, `<name>.luau`: a schema-1 stub with its headers.
-pub fn parse_loose(file: &Path) -> Manifest {
+pub fn parse_loose(file: &Path) -> Result<Manifest, Vec<Problem>> {
     let name = file
         .file_stem()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut m = blank(name);
-    let code = std::fs::read_to_string(file).unwrap_or_default();
+    if !legacy_name(&name) || RESERVED.contains(&name.as_str()) {
+        return Err(vec![Problem::core(
+            &name,
+            "manifest_invalid",
+            format!("{name:?} is not a plugin name"),
+        )]);
+    }
+    let code = std::fs::read_to_string(file).map_err(|e| {
+        vec![Problem::core(
+            &name,
+            "manifest_invalid",
+            format!("cannot read {}: {e}", file.display()),
+        )]
+    })?;
+    let mut m = blank(name.clone());
+    if !shaped_name(&name) {
+        m.warnings.push(
+            Problem::core(
+                &name,
+                "name_legacy",
+                format!("the name {name:?} is allowed only in schema 1"),
+            )
+            .with_level(Level::Warn),
+        );
+    }
     let (perms, runs) = headers(&code);
     let runs: Vec<String> = runs.into_iter().collect();
     for perm in &perms {
         add_v1_permission(&mut m.permissions, perm, &runs);
     }
-    m
+    Ok(m)
 }
 
 /// Calls a lazy plugin may not make when it loads, as text at the start of
@@ -1407,7 +1488,7 @@ const LASTING: &[&str] = &[
 /// again when the plugin loads.
 pub fn lazy_lasting(code: &str) -> Vec<(u32, String)> {
     (code.lines().enumerate())
-        .filter(|(_, l)| !l.starts_with([' ', '\t']))
+        .filter(|(_, l)| !l.starts_with([' ', '\t']) && !l.starts_with("--"))
         .filter_map(|(i, l)| {
             let call = LASTING
                 .iter()

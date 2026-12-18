@@ -140,9 +140,15 @@ impl fmt::Display for Problem {
         if let Some((file, line, column)) = &self.at {
             write!(f, "{file}:{line}:{column}: ")?;
         }
-        write!(f, "{} {}: {}", self.level, self.code, self.message)?;
+        write!(
+            f,
+            "{} {}: {}",
+            self.level,
+            self.code,
+            printable(&self.message)
+        )?;
         if !self.key.is_empty() {
-            write!(f, " (at {})", self.key.join("."))?;
+            write!(f, " (at {})", printable(&self.key.join(".")))?;
         }
         Ok(())
     }
@@ -189,4 +195,18 @@ pub fn core_errors() -> &'static BTreeMap<String, ErrorDoc> {
 /// One code of H7's catalog, without `h7/`.
 pub fn core_error(code: &str) -> Option<&'static ErrorDoc> {
     core_errors().get(code)
+}
+
+/// Text with control characters escaped, so a manifest's keys cannot add
+/// lines or terminal codes to what `h7-manifest check` prints.
+fn printable(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
 }

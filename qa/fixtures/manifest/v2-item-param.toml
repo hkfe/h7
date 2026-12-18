@@ -1,0 +1,11 @@
+schema = 2
+name = "item-param"
+version = "0.1.0"
+description = "Fixture"
+
+[h7]
+api = "^1.0"
+[settings.flags]
+type = "list"
+item = { type = "bool", max = 3 }
+default = []
