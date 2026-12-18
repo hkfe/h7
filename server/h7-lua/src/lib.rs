@@ -1478,8 +1478,8 @@ impl Scripts {
                 continue;
             };
             let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
-                .filter(|(wanted, _, owner, _)| wanted == "settings_changed" && owner.name == name)
-                .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()))
+                .filter(|(wanted, _, owner, ..)| wanted == "settings_changed" && owner.name == name)
+                .map(|(_, script, owner, f, ..)| (script.clone(), Rc::clone(owner), f.clone()))
                 .collect();
             if handlers.is_empty() {
                 continue;
