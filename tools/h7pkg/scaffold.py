@@ -24,7 +24,13 @@ def new(name: str, directory: str, template: str, editor: str | None) -> Path:
         )
     if name in RESERVED:
         raise core.Failure(f"plugin name {name!r} is reserved by H7")
-    target = Path(directory) / name
+    parent = Path(directory)
+    target = parent / name
+    if target.is_symlink() or (target.exists() and target.resolve().parent != parent.resolve()):
+        raise core.Failure(f"{target} is a link; make the plugin in a real folder")
+    # On a case-insensitive disk, `Foo` would pass for `foo`.
+    if target.exists() and name not in os.listdir(parent):
+        raise core.Failure(f"{target} exists with a different case")
     target.mkdir(parents=True, exist_ok=True)
     if any(target.iterdir()):
         raise core.Failure(f"{target} is not empty")
@@ -40,9 +46,20 @@ def copy_types(home: Path, path: str) -> Path:
     source = home / "types" / "h7.d.luau"
     if not source.is_file():
         raise core.Failure(f"missing {source}: start H7 once; the server installs it")
-    target = Path(path) / ".h7-types" / source.name
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
+    root = Path(path)
+    folder = root / ".h7-types"
+    if folder.is_symlink() or (folder.exists() and folder.resolve().parent != root.resolve()):
+        raise core.Failure(f"{folder} is a link; remove it and run this again")
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / source.name
+    # A new file renamed over the old one: never writes through a link.
+    temp = folder / f".{source.name}.{os.getpid()}.tmp"
+    try:
+        shutil.copyfile(source, temp)
+        os.replace(temp, target)
+    finally:
+        if temp.exists():
+            temp.unlink()
     return target
 
 
@@ -51,6 +68,7 @@ def run_tests(server: str | None, path: str) -> tuple[int, list[str]]:
         raise core.Failure("h7 plugin test needs H7_SERVER set to the h7-server executable")
     done = subprocess.run(
         [server, "plugin-test", path],
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         encoding="utf-8",

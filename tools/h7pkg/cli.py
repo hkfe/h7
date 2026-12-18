@@ -90,7 +90,8 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
         folder = scaffold.new(args.names[0], args.dir, args.template, args.editor)
         return 0, [f"created {folder}"]
     if args.command in ("test", "types"):
-        if len(args.names) > 1:
+        options = args.dir != "." or args.editor or args.template != "minimal"
+        if len(args.names) > 1 or options:
             return 2, [f"usage: h7 plugin {args.command} [path]"]
         path = args.names[0] if args.names else "."
         if args.command == "test":

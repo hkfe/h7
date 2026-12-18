@@ -144,7 +144,7 @@ def load(root: Path) -> tuple[dict, list[str]]:
             canonical, found = v2_entry(folder, manifest, tool, where)
             problems += found
             if canonical is not None:
-                problems += file_problems(folder, where)
+                problems += file_problems(folder, where, bool(canonical.get("default")))
                 version = h7_version(root)
                 if canonical.get("default") and canonical["version"] != version:
                     problems.append(
@@ -185,7 +185,7 @@ def load(root: Path) -> tuple[dict, list[str]]:
                 problems.append(f"{where}/plugin.toml: {key} is empty")
         problems += permission_problems(folder, manifest.get("permissions", []), where)
         problems += run_problems(folder, manifest, where)
-        problems += file_problems(folder, where)
+        problems += file_problems(folder, where, default)
         files = core.read_dir(folder)
         plugins[folder.name] = {
             "version": str(manifest.get("version", "")),
@@ -209,13 +209,16 @@ def load(root: Path) -> tuple[dict, list[str]]:
     return {"format": core.INDEX_FORMAT, "plugins": plugins}, problems
 
 
-def file_problems(folder: Path, where: str) -> list[str]:
-    """Allow the scaffold's local files. core.read_dir leaves them out of
-    the index and hash along with all other clutter."""
+def file_problems(folder: Path, where: str, default: bool) -> list[str]:
+    """Allow the scaffold's local files, except in a default plugin: the
+    server embeds and hashes every file of those (build.rs, seed.rs), so
+    one would look edited. core.read_dir leaves them out of the index and
+    hash along with all other clutter."""
     problems = []
     for path in sorted(folder.rglob("*")):
         rel = path.relative_to(folder).as_posix()
-        if rel in (".luaurc", ".gitignore") or rel.startswith((".h7-types/", ".vscode/")):
+        local = rel in (".luaurc", ".gitignore") or rel.startswith((".h7-types/", ".vscode/"))
+        if local and not default:
             continue
         if core.clutter(rel) and path.is_file():
             problems.append(f"{where}/{rel}: hidden, generated or backup files do not belong here")

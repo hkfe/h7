@@ -111,7 +111,10 @@ class ScaffoldTest(unittest.TestCase):
 
     def test_bad_arguments(self):
         for args in (["new"], ["new", "a", "b"], ["test", "a", "b"], ["types", "a", "b"],
-                     ["new", "a", "--template", "http"], ["new", "a", "--editor", "unknown"]):
+                     ["new", "a", "--template", "http"], ["new", "a", "--editor", "unknown"],
+                     # Options of new only: test and types take a path.
+                     ["types", "--dir", "elsewhere"], ["test", "--editor", "vscode"],
+                     ["types", "--template", "ui"]):
             with self.subTest(args=args), redirect_stderr(io.StringIO()):
                 self.assertEqual(cli.run(args, self.env)[0], 2)
         self.assertEqual(list(self.root.iterdir()), [])
