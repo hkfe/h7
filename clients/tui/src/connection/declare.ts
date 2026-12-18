@@ -6,8 +6,8 @@ import { randomBytes } from "node:crypto"
 
 import type { ClientDeclaration, ClientKind, Platform } from "../protocol"
 
-/** What this client understands, including replies in any order. */
-export const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes"]
+/** What this client understands. Not lanes yet: the app relies on its requests running in the order it sent them (a mode change before a send). */
+export const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2"]
 
 /** The longest text field the server takes. */
 const MAX_TEXT = 64
