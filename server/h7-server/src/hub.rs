@@ -1653,11 +1653,22 @@ impl Hub {
                     // The "don't ask again" offer as the approvals hooks
                     // left it.
                     if let Event::ApprovalNeeded {
-                        request_id, always, ..
+                        request_id,
+                        always,
+                        always_scopes,
+                        ..
                     } = event
-                        && let Some(offer) = session.offer(request_id)
                     {
-                        *always = offer;
+                        if let Some(offer) = session.offer(request_id) {
+                            *always = offer;
+                        }
+                        // None: the session only, as before scopes.
+                        *always_scopes = always.as_ref().and_then(|_| {
+                            let scopes: Vec<_> = (session.offer_scopes(request_id).into_iter())
+                                .filter_map(approve_scope)
+                                .collect();
+                            (!scopes.is_empty()).then_some(scopes)
+                        });
                     }
                 }
             }
@@ -1782,6 +1793,18 @@ fn stored_log(session: &Session) -> Vec<Event> {
         }));
     }
     log
+}
+
+/// A "don't ask again" scope as the protocol names it; none for those a
+/// click never makes.
+fn approve_scope(scope: h7_core::gate::RuleScope) -> Option<h7_protocol::ApproveScope> {
+    use h7_core::gate::RuleScope;
+    match scope {
+        RuleScope::Session => Some(h7_protocol::ApproveScope::Session),
+        RuleScope::Folder => Some(h7_protocol::ApproveScope::Folder),
+        RuleScope::Global => Some(h7_protocol::ApproveScope::Global),
+        RuleScope::Config => None,
+    }
 }
 
 /// What is kept of a session for the next server, with its status as

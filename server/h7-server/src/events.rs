@@ -178,6 +178,8 @@ fn convert_whole(event: &Core) -> Option<Event> {
             tool_use_id,
         } => Event::ApprovalNeeded {
             always: h7_core::Rule::for_request(&tool, &input).map(|r| r.label()),
+            // Filled in by the hub, which knows the session's offer.
+            always_scopes: None,
             request_id,
             tool,
             input,
@@ -494,6 +496,7 @@ mod tests {
             tool: "MultiEdit".into(),
             input,
             always: None,
+            always_scopes: None,
             agent_id: None,
             tool_use_id: Some("t1".into()),
             cut: false,

@@ -159,7 +159,7 @@ struct State {
     /// covered them: the attempt, its deadline and the rule the hooks
     /// were shown. Only that attempt's answer counts, and only for that
     /// rule.
-    regating: HashMap<String, (u64, Instant, Rule)>,
+    regating: HashMap<String, (u64, Instant, Rule, RuleScope)>,
     /// Open approvals the hooks did not all pass in time (one asked, or
     /// failed, or was lost, or the deadline came): "don't ask again" on
     /// another request never allows them.
@@ -316,6 +316,16 @@ impl Session {
     /// the offer. `None` when core's own ([`Rule::for_request`]) stands.
     pub fn offer(&self, request_id: &str) -> Option<Option<String>> {
         (self.state().offers.get(request_id)).map(|o| o.as_ref().map(|o| o.label.clone()))
+    }
+
+    /// Where "don't ask again" may keep the rule for open request
+    /// `request_id`, as hooks left it: empty if it is not offered.
+    pub fn offer_scopes(&self, request_id: &str) -> Vec<RuleScope> {
+        let state = self.state();
+        let Some((tool, input)) = state.pending.get(request_id) else {
+            return Vec::new();
+        };
+        (state.offer_of(request_id, tool, input)).map_or_else(Vec::new, |o| o.scopes)
     }
 
     /// Holds the session's phase: no wake, sleep, message or relaunch runs
@@ -565,16 +575,45 @@ impl Session {
     /// again as if the new rule had covered it from the start: only one
     /// they all pass is allowed, the others stay open.
     pub fn approve_always(&self, request_id: &str) -> io::Result<()> {
+        self.approve_always_in(request_id, RuleScope::Session)
+    }
+
+    /// [`Session::approve_always`], with the rule kept where `scope` says:
+    /// this session, or in `rules.json` for this folder or everywhere.
+    /// Only a scope the request's offer names (see [`Session::offer_scopes`]);
+    /// nothing is allowed if the rule cannot be kept.
+    pub fn approve_always_in(&self, request_id: &str, scope: RuleScope) -> io::Result<()> {
         let mut state = self.state();
-        if matches!(state.offers.get(request_id), Some(None)) {
-            return Err(io::Error::new(
+        let not_offered = |what: &str| {
+            io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "\"don't ask again\" is not offered for this request",
-            ));
+                format!("\"don't ask again\" {what} is not offered for this request"),
+            )
+        };
+        if matches!(state.offers.get(request_id), Some(None)) {
+            return Err(not_offered(""));
+        }
+        if scope != RuleScope::Session {
+            let (tool, input) = (state.pending.get(request_id).cloned())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such request"))?;
+            let offer = state.offer_of(request_id, &tool, &input);
+            if !offer.is_some_and(|o| o.scopes.contains(&scope)) {
+                return Err(not_offered(&format!("for {}", scope.name())));
+            }
+            let (Some((home, _)), Some(rule)) = (&state.trust, Rule::for_request(&tool, &input))
+            else {
+                return Err(not_offered(&format!("for {}", scope.name())));
+            };
+            let at = match scope {
+                RuleScope::Folder => crate::home::RuleHome::Folder(&state.status.cwd),
+                _ => crate::home::RuleHome::Everywhere,
+            };
+            crate::home::add_rule(home, at, &rule)?;
         }
         let (tool, input) = state.resolve(request_id)?;
         let rule = Rule::for_request(&tool, &input);
-        if let Some(rule) = &rule
+        if scope == RuleScope::Session
+            && let Some(rule) = &rule
             && !state.rules.contains(rule)
         {
             state.rules.push(rule.clone());
@@ -598,7 +637,7 @@ impl Session {
             let eligible = vec![Eligible {
                 label: rule.label(),
                 rule: rule.clone(),
-                scope: RuleScope::Session,
+                scope,
             }];
             let deadline = state.deadline;
             let mut asks = Vec::new();
@@ -611,9 +650,10 @@ impl Session {
                 let ask = state.gate_request(&id, &tool, &input, agent, eligible.clone(), offer);
                 state.attempts += 1;
                 let attempt = state.attempts;
-                state
-                    .regating
-                    .insert(id, (attempt, Instant::now() + deadline, rule.clone()));
+                state.regating.insert(
+                    id,
+                    (attempt, Instant::now() + deadline, rule.clone(), scope),
+                );
                 asks.push((ask, attempt));
             }
             drop(state);
@@ -908,7 +948,7 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
 fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<Verdicts>) {
     let Some(inner) = inner.upgrade() else { return };
     let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
-    let Some((mine, due, shown)) = state.regating.get(request_id).cloned() else {
+    let Some((mine, due, shown, scope)) = state.regating.get(request_id).cloned() else {
         return;
     };
     if mine != attempt {
@@ -921,7 +961,7 @@ fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option
     };
     // Only the rule the hooks were shown, if the session still has it.
     let eligible: Vec<Eligible> = (state.eligible(&tool, &input).into_iter())
-        .filter(|e| e.rule == shown && e.scope == RuleScope::Session)
+        .filter(|e| e.rule == shown && e.scope == scope)
         .collect();
     let offer = state.offer_of(request_id, &tool, &input);
     match gate::compose(&eligible, offer.clone(), verdicts.as_ref()) {
@@ -1114,10 +1154,21 @@ impl State {
         if let Some(shaped) = self.offers.get(id) {
             return shaped.clone();
         }
-        Rule::for_request(tool, input).map(|rule| Offer {
-            label: rule.label(),
-            rule,
-            scopes: vec![RuleScope::Session],
+        Rule::for_request(tool, input).map(|rule| {
+            // Kept beyond the session only with H7's home to keep it in,
+            // and everywhere only if it means the same in every folder.
+            let scopes = (RuleScope::OFFERABLE.into_iter())
+                .filter(|scope| match scope {
+                    RuleScope::Session => true,
+                    RuleScope::Folder => self.trust.is_some(),
+                    _ => self.trust.is_some() && crate::home::everywhere_ok(&rule),
+                })
+                .collect();
+            Offer {
+                label: rule.label(),
+                rule,
+                scopes,
+            }
         })
     }
 
