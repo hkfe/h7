@@ -191,6 +191,15 @@ Pushes to `staging` and `master`, the merge queue, a manual run
 the build also runs nightly. Labels are read when the run starts: after
 adding one, push or use *Re-run all jobs*.
 
+*Upgrade smoke* (`.github/workflows/upgrade.yml`) installs the last
+release before the source-tree move (`v0.2.1`) from source on Linux,
+Windows and macOS, runs `h7 update` to the pull request's commit, and
+checks that the new build is clean and up to date. It runs on pull
+requests that change `scripts/build*`, `tools/h7up/`, `install.py`,
+`.gitignore`, `Cargo.toml` or the TUI's `package.json`, and from
+*Run workflow* with another `from` tag. It is not required and not part
+of `ci`: if your change touches those paths, check that it is green.
+
 Reports:
 
 - Each test job's summary lists its tests' time and the slowest ones.

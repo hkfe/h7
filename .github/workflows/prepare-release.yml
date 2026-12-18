@@ -120,7 +120,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
-          git add Cargo.toml Cargo.lock CHANGELOG.md tui/package.json tui/package-lock.json
+          # Either layout (tui/ before v0.3, clients/tui/ after): a hotfix from
+          # master can predate the move. plugin-registry holds the default
+          # plugins that release.py set-version bumps.
+          git add -u -- Cargo.toml Cargo.lock CHANGELOG.md plugin-registry \
+            ':(glob)**/package.json' ':(glob)**/package-lock.json'
+          git diff --cached --name-only
           git commit -m "Release v$NEXT"
           git push origin "$branch"
           {
