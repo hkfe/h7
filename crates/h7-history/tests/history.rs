@@ -8,7 +8,8 @@ use std::time::{Duration, SystemTime};
 
 use h7_history::{
     Entry, Kind, Source, chat_ids, find_chat, find_commands, last_context, list_chats,
-    list_folder_chats, load_transcript, one_line, project_key, with_cli_commands,
+    list_folder_chats, load_timed_transcript, load_transcript, one_line, project_key, rfc3339_ms,
+    with_cli_commands,
 };
 use serde_json::json;
 
@@ -721,4 +722,74 @@ fn project_commands_come_from_the_folders_up_to_the_repository_root() {
     let shared = all.iter().find(|c| c.name == "shared").unwrap();
     assert_eq!(shared.description, "Run shared from sub");
     assert_eq!(found(&claude, &sub).len(), 3);
+}
+
+#[test]
+fn transcript_entries_carry_their_line_times() {
+    let entries = load_timed_transcript(&fixtures().join("sessions/tools.jsonl")).unwrap();
+    // 2026-12-03T10:00:00.000Z
+    let first = 1_796_292_000_000;
+    assert_eq!(entries[0].0, Some(first));
+    assert_eq!(
+        entries[0].1,
+        Entry::User("List the files here, please.\nThen say done.".into())
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|(at, _)| at.is_some_and(|at| at >= first))
+    );
+    let plain: Vec<Entry> = entries.into_iter().map(|(_, e)| e).collect();
+    assert_eq!(
+        plain,
+        load_transcript(&fixtures().join("sessions/tools.jsonl")).unwrap()
+    );
+}
+
+#[test]
+fn a_line_without_a_timestamp_has_none() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chat.jsonl");
+    let timed = json!({"type":"user","message":{"role":"user","content":"one"},"timestamp":"2026-12-03T10:00:00Z"});
+    let bare = json!({"type":"user","message":{"role":"user","content":"two"}});
+    let bad =
+        json!({"type":"user","message":{"role":"user","content":"three"},"timestamp":"yesterday"});
+    fs::write(&path, format!("{timed}\n{bare}\n{bad}\n")).unwrap();
+    let times: Vec<Option<u64>> = (load_timed_transcript(&path).unwrap().into_iter())
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(times, [Some(1_796_292_000_000), None, None]);
+}
+
+#[test]
+fn rfc3339_parses_fractions_and_zulu() {
+    assert_eq!(rfc3339_ms("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(rfc3339_ms("1970-01-01T00:00:01.5Z"), Some(1_500));
+    assert_eq!(
+        rfc3339_ms("2026-12-03T10:00:00.123456Z"),
+        Some(1_796_292_000_123)
+    );
+    assert_eq!(
+        rfc3339_ms("2000-02-29T12:00:00.000Z"),
+        Some(951_825_600_000)
+    );
+    // An offset is taken away.
+    assert_eq!(
+        rfc3339_ms("2026-12-03T12:00:00+02:00"),
+        Some(1_796_292_000_000)
+    );
+    assert_eq!(
+        rfc3339_ms("2026-12-03T05:00:00-05:00"),
+        Some(1_796_292_000_000)
+    );
+    for bad in [
+        "",
+        "2026-12-03",
+        "2026-13-03T10:00:00Z",
+        "2026-12-03T10:00:00",
+        "2026-12-03T10:00:00.Z",
+        "x026-12-03T10:00:00Z",
+    ] {
+        assert_eq!(rfc3339_ms(bad), None, "{bad}");
+    }
 }
