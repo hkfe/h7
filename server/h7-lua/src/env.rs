@@ -29,6 +29,39 @@ pub fn sandbox(lua: &Lua) -> Result<Table> {
     Ok(base.unwrap_or(proxy))
 }
 
+/// In a testkit build, under `H7_TEST_CLOCK`, `os.time()` (the current
+/// time) is that clock, and under `H7_TEST_SEED` `math.random` starts
+/// from a seed of its own (one for the VM all plugins share): the same
+/// plugins draw the same frames. Before
+/// [`sandbox`], which makes the libraries read-only.
+pub fn test_clock_and_seed(lua: &Lua) -> Result<()> {
+    if !h7_core::testkit::ON {
+        return Ok(());
+    }
+    let os: Table = lua.globals().get("os")?;
+    if std::env::var_os("H7_TEST_CLOCK").is_some() {
+        let real: mlua::Function = os.get("time")?;
+        os.set(
+            "time",
+            lua.create_function(move |_, at: Value| {
+                if at.is_nil() {
+                    let secs = (h7_core::testkit::now().duration_since(std::time::UNIX_EPOCH))
+                        .map_or(0, |d| d.as_secs());
+                    return Ok(Value::Number(secs as f64));
+                }
+                real.call::<Value>(at)
+            })?,
+        )?;
+    }
+    if let Some(seed) = h7_core::testkit::seed_for("lua") {
+        let math: Table = lua.globals().get("math")?;
+        let randomseed: mlua::Function = math.get("randomseed")?;
+        // Luau's math.randomseed takes a 32-bit integer.
+        randomseed.call::<()>((seed % (1 << 31)) as i32)?;
+    }
+    Ok(())
+}
+
 /// A plugin's own environment: `{ h7 = h7 }`. The plugin's globals stay in
 /// it; reads fall through to the read-only `globals`.
 pub fn plugin_env(lua: &Lua, globals: &Table, h7: Table) -> Result<Table> {

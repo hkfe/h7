@@ -20,10 +20,16 @@ toml.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
+[features]
+# Chaos test hooks (h7_core::testkit): faults, a fixed clock, seeded
+# plugins. Never in a release build; `--version` says `+testkit`.
+testkit = ["h7-core/testkit", "h7-lua/testkit"]
+
 [build-dependencies]
 toml.workspace = true
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
