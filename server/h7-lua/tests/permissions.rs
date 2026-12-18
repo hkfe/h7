@@ -1,0 +1,190 @@
+//! A schema-2 plugin's permissions come from its `plugin.toml`: the
+//! prompt shows why it asks, its `--!` lines are only checked against the
+//! manifest, and a project folder's plugin never gets `manage`.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use h7_lua::{PresenceAccess, Scripts, Setup, UiPiece};
+
+#[derive(Default)]
+struct FakePresence {
+    allowed: Mutex<Vec<String>>,
+}
+
+impl FakePresence {
+    fn access(self: &Arc<Self>) -> PresenceAccess {
+        let (a, b) = (self.clone(), self.clone());
+        PresenceAccess {
+            allowed: Arc::new(move |p: &h7_lua::PluginId| {
+                a.allowed.lock().unwrap().contains(&p.name)
+            }),
+            allow: Arc::new(move |p: &h7_lua::PluginId| {
+                b.allowed.lock().unwrap().push(p.name.clone())
+            }),
+            set: Arc::new(|_| {}),
+            status: Arc::new(|| ("waiting".into(), String::new())),
+        }
+    }
+}
+
+const CODE: &str = r#"h7.command("show", "Show", function(args, ctx)
+  h7.presence.set({ details = "x" })
+end)"#;
+
+fn manifest(permissions: &str) -> String {
+    format!(
+        "schema = 2\nname = \"shower\"\nversion = \"1.0.0\"\ndescription = \"x\"\n\n[h7]\napi = \"^1\"\n\n[permissions]\n{permissions}\n"
+    )
+}
+
+fn plugin(dir: &Path, manifest: &str, code: &str) {
+    let plugin = dir.join("shower");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(plugin.join("plugin.toml"), manifest).unwrap();
+    fs::write(plugin.join("init.luau"), code).unwrap();
+}
+
+fn load(setup: Setup) -> (Scripts, Arc<FakePresence>) {
+    let presence = Arc::new(FakePresence::default());
+    let scripts = Scripts::load_with(Setup {
+        presence: Some(presence.access()),
+        ..setup
+    });
+    (scripts, presence)
+}
+
+fn pieces(scripts: &mut Scripts) -> Vec<UiPiece> {
+    scripts.take_output().into_iter().map(|u| u.piece).collect()
+}
+
+fn asked(scripts: &mut Scripts) -> String {
+    assert!(scripts.run_command("show", "", None));
+    let shown = pieces(scripts);
+    match &shown[..] {
+        [UiPiece::Pick { title, .. }] => title.clone(),
+        _ => panic!("{shown:?}"),
+    }
+}
+
+#[test]
+fn the_prompt_says_why_the_manifest_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(
+        dir.path(),
+        &manifest("presence = \"shows what you do on Discord\""),
+        CODE,
+    );
+    let (mut scripts, _) = load(Setup {
+        dirs: vec![dir.path().to_path_buf()],
+        ..Setup::default()
+    });
+    assert_eq!(pieces(&mut scripts), []);
+    let title = asked(&mut scripts);
+    assert!(
+        title.ends_with("\nwhy: shows what you do on Discord"),
+        "{title}"
+    );
+}
+
+#[test]
+fn a_permission_without_a_reason_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(dir.path(), &manifest("presence = true"), CODE);
+    let (mut scripts, _) = load(Setup {
+        dirs: vec![dir.path().to_path_buf()],
+        ..Setup::default()
+    });
+    assert!(asked(&mut scripts).ends_with("\n(no reason given)"));
+}
+
+#[test]
+fn the_manifest_wins_over_the_header_which_is_said_to_disagree() {
+    let dir = tempfile::tempdir().unwrap();
+    // The header asks for presence, the manifest for model only.
+    plugin(
+        dir.path(),
+        &manifest("model = \"names chats\""),
+        &format!("--! permissions: presence\n{CODE}"),
+    );
+    let (mut scripts, _) = load(Setup {
+        dirs: vec![dir.path().to_path_buf()],
+        ..Setup::default()
+    });
+    let shown = pieces(&mut scripts);
+    let [UiPiece::Notice { text, .. }] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert!(text.starts_with("h7/header_mismatch: shower:"), "{text}");
+    assert!(scripts.run_command("show", "", None));
+    let shown = pieces(&mut scripts);
+    let [UiPiece::Notice { text, .. }] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert!(
+        text.contains("h7.presence is only for plugins that ask for it"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_header_that_matches_is_fine() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(
+        dir.path(),
+        &manifest("presence = \"why not\""),
+        &format!("--! permissions: presence\n{CODE}"),
+    );
+    let (mut scripts, _) = load(Setup {
+        dirs: vec![dir.path().to_path_buf()],
+        ..Setup::default()
+    });
+    assert_eq!(pieces(&mut scripts), []);
+}
+
+#[test]
+fn an_old_plugin_keeps_its_header_and_its_plain_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("shower.luau"),
+        format!("--! permissions: presence\n{CODE}"),
+    )
+    .unwrap();
+    let (mut scripts, _) = load(Setup {
+        dirs: vec![dir.path().to_path_buf()],
+        ..Setup::default()
+    });
+    let title = asked(&mut scripts);
+    assert!(!title.contains('\n'), "{title}");
+}
+
+#[test]
+fn a_project_folders_plugin_never_gets_manage() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let scripts_dir = project.path().join(".h7").join("scripts");
+    plugin(
+        &scripts_dir,
+        &manifest("manage = \"installs things\"\npresence = true"),
+        CODE,
+    );
+    let (mut scripts, _) = load(Setup {
+        dirs: vec![home.path().to_path_buf()],
+        folder: Some(project.path().to_path_buf()),
+        folder_only: true,
+        ..Setup::default()
+    });
+    let shown = pieces(&mut scripts);
+    let [UiPiece::Notice { text, .. }] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert!(
+        text.contains("asks for manage, which a project folder's plugin never gets"),
+        "{text}"
+    );
+    // Its other permissions stand.
+    assert!(asked(&mut scripts).ends_with("\n(no reason given)"));
+}

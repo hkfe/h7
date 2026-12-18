@@ -539,6 +539,72 @@ pub fn declared_runs(code: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The permissions module `name` of plugin `id` declares, and the
+/// programs it runs. A plugin with a schema-2 manifest declares them in
+/// its `[permissions]`; its `--!` lines are read only to say when they
+/// disagree (`h7/header_mismatch`). A project folder's plugin never gets
+/// `manage`.
+fn permissions_of(
+    r: &mut Registry,
+    id: &PluginId,
+    name: &str,
+    code: &str,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (header, header_runs) = (declared(code), declared_runs(code));
+    let manifest = (r.settings.plugins.get(&id.name))
+        .filter(|(m, _)| m.schema >= 2)
+        .map(|(m, _)| Rc::clone(m));
+    let (mut wanted, runs) = match &manifest {
+        None => (header, header_runs),
+        Some(m) => {
+            let wanted: BTreeSet<String> = m.permissions.names().into_iter().collect();
+            let runs: BTreeSet<String> = (m.permissions.run.iter())
+                .flat_map(|run| run.items.iter().cloned())
+                .collect();
+            // Only the plugin's own file is read for the header: its others
+            // load later, and their lines are as ignored.
+            let headed = !header.is_empty() || !header_runs.is_empty();
+            if name == id.name && headed && (header != wanted || header_runs != runs) {
+                let doc = h7_manifest::core_errors().get("header_mismatch");
+                let said = doc.map_or("its --! lines and its plugin.toml disagree", |d| {
+                    d.message.as_str()
+                });
+                r.show(UiPiece::Notice {
+                    text: format!("h7/header_mismatch: {}: {said}", id.label()),
+                    level: Level::Warn,
+                });
+            }
+            (wanted, runs)
+        }
+    };
+    if matches!(id.origin, Origin::Folder(_)) && wanted.remove("manage") {
+        r.show(UiPiece::Notice {
+            text: format!(
+                "{} asks for manage, which a project folder's plugin never gets",
+                id.label()
+            ),
+            level: Level::Warn,
+        });
+    }
+    (wanted, runs)
+}
+
+/// Why plugin `id` asks for permission `kind`, as its manifest says:
+/// `None` for a plugin without a schema-2 manifest; `Some(None)` for one
+/// that gives no reason.
+fn reason_of(r: &Registry, id: &PluginId, kind: &str) -> Option<Option<String>> {
+    let (m, _) = r.settings.plugins.get(&id.name)?;
+    if m.schema < 2 {
+        return None;
+    }
+    let p = &m.permissions;
+    Some(match kind {
+        "run" => p.run.as_ref().and_then(|l| l.why.clone()),
+        "network" => p.network.as_ref().and_then(|l| l.why.clone()),
+        _ => p.simple.get(kind).cloned().flatten(),
+    })
+}
+
 /// Where a script comes from, as `h7.require` finds it.
 #[derive(Clone)]
 enum Source {
@@ -604,12 +670,11 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
     let (outer, outer_acting) = {
         let mut r = registry.borrow_mut();
         r.stack.push(name.to_string());
-        let wanted = declared(&code);
+        let (wanted, runs) = permissions_of(&mut r, &id, name, &code);
         if !wanted.is_empty() {
             let plugin = plugin_of(&file).to_string();
             r.declared.entry(plugin).or_default().extend(wanted);
         }
-        let runs = declared_runs(&code);
         if !runs.is_empty() {
             let plugin = plugin_of(&file).to_string();
             r.runs_declared.entry(plugin).or_default().extend(runs);

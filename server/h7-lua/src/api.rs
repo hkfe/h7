@@ -1363,6 +1363,13 @@ fn ask(
         r.show_again(ui_id.clone(), piece);
         return ui_id;
     }
+    // The app never offers `manage`: it is granted from a shell only.
+    debug_assert!(kind != "manage", "manage is never asked for in the app");
+    let title = match crate::reason_of(r, id, kind) {
+        None => title,
+        Some(Some(why)) => format!("{title}\nwhy: {why}"),
+        Some(None) => format!("{title}\n(no reason given)"),
+    };
     let piece = UiPiece::Pick { title, options };
     let ui_id = r.show(piece.clone());
     r.consent.ask(id, kind, &ui_id, piece, grants);

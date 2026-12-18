@@ -66,6 +66,12 @@ pub fn access(grants: &Grants, presence: &Arc<Presence>) -> PresenceAccess {
 /// app id.
 pub fn info_line(home: &Path, name: &str, describe: impl FnOnce() -> String) -> Option<String> {
     let scripts = home.join("scripts");
+    // A schema-2 plugin declares it in its plugin.toml.
+    if let Ok(m) = h7_manifest::parse_dir(&scripts.join(name))
+        && m.schema >= 2
+    {
+        return (m.permissions.has("presence")).then(|| format!("  presence:    {}", describe()));
+    }
     let code = std::fs::read_to_string(scripts.join(name).join("init.luau"))
         .or_else(|_| std::fs::read_to_string(scripts.join(format!("{name}.luau"))))
         .ok()?;
@@ -95,6 +101,26 @@ mod tests {
         );
         assert_eq!(info_line(home.path(), "plain", || unreachable!()), None);
         assert_eq!(info_line(home.path(), "missing", || unreachable!()), None);
+        // A schema-2 plugin: its plugin.toml says, not its --! lines.
+        let manifest = |permissions: &str| {
+            format!(
+                "schema = 2\nname = \"discord\"\nversion = \"1.0.0\"\ndescription = \"x\"\n\n[h7]\napi = \"^1\"\n\n[permissions]\n{permissions}\n"
+            )
+        };
+        let toml = scripts.join("discord/plugin.toml");
+        std::fs::write(&toml, manifest("presence = \"shows your work\"")).unwrap();
+        std::fs::write(scripts.join("discord/init.luau"), "return nil\n").unwrap();
+        assert_eq!(
+            info_line(home.path(), "discord", || "connected to Discord".into()),
+            Some("  presence:    connected to Discord".into())
+        );
+        std::fs::write(&toml, manifest("model = true")).unwrap();
+        std::fs::write(
+            scripts.join("discord/init.luau"),
+            "--! permissions: presence\nreturn nil\n",
+        )
+        .unwrap();
+        assert_eq!(info_line(home.path(), "discord", || unreachable!()), None);
     }
 
     #[test]
