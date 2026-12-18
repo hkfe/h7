@@ -131,6 +131,8 @@ jobs:
           set -euo pipefail
           exe=""
           if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          # A build with the testkit feature (chaos hooks) says
+          # `+testkit` here, and fails: a release must never be one.
           server="$("dist/h7-server$exe" --version | tr -d '\r')"
           echo "$server"
           if [ "$server" != "h7-server $BASE" ]; then
