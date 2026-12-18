@@ -10,14 +10,17 @@
 --   [plugins.approvals]
 --   deny = ["Bash(rm -rf *)", "Write(**/.env)", "Edit(**/.env)"]
 --   ask  = ["Bash(git push*)", "WebFetch(*.internal)"]
---   offer_scopes = ["session"]   -- where "don't ask again" may keep a rule
+--   offer_scopes = ["session"]   # where "don't ask again" may keep a rule
 --
 -- A pattern is `Tool` (every call of it) or `Tool(glob)`. The glob is
 -- matched against the command (Bash, PowerShell: the whole command and each
 -- part of a compound one), the file path (Read, Edit, MultiEdit, Write,
--- NotebookEdit; `\` read as `/`, any case on Windows) or the URL's host
--- (WebFetch). `*` is any run of characters (in a path, within one folder),
--- `**` any run across folders, `?` one character.
+-- NotebookEdit; `\` read as `/` in both, any case on Windows) or the
+-- URL's host (WebFetch, any case). `*` is any run of characters (in a
+-- path, within one folder), `**` any run across folders, `?` one
+-- character. A compound command is split at `;`, `&`, `|` and line
+-- breaks even inside quotes: a part may match that is only quoted text,
+-- so a list asks or denies more, never less.
 --
 -- Lists are a convenience, not a sandbox: a command can reach the same
 -- thing in ways a glob does not see (a script, a variable, `$(...)`).
@@ -32,16 +35,40 @@ local FILE_TOOLS = { Read = true, Edit = true, MultiEdit = true, Write = true, N
 local SCOPES = { session = true, folder = true, global = true }
 local windows = h7.about().os == "windows"
 
+-- The byte after the UTF-8 character that starts at byte `t`.
+local function after(text: string, t: number): number
+  local b = string.byte(text, t)
+  if b == nil or b < 0xC0 then
+    return t + 1
+  end
+  local n = if b >= 0xF0 then 4 elseif b >= 0xE0 then 3 else 2
+  return math.min(t + n, #text + 1)
+end
+
 -- Whether all of `text` matches glob `pat`. In a path, `*` and `?` stop
--- at `/`, and `**/` also matches no folder at all.
+-- at `/`, and a `**/` folder also matches no folder at all. Each
+-- (pattern, text) position is tried once, so many stars stay quick.
 local function glob(pat: string, text: string, path: boolean): boolean
+  local seen = {}
+  local width = #text + 2
   local function from(p: number, t: number): boolean
-    while p <= #pat do
+    local key = p * width + t
+    local known = seen[key]
+    if known ~= nil then
+      return known
+    end
+    local result = (function(): boolean
+      if p > #pat then
+        return t > #text
+      end
       local c = string.sub(pat, p, p)
       if c == "*" then
         if string.sub(pat, p + 1, p + 1) == "*" then
           local rest = p + 2
-          if string.sub(pat, rest, rest) == "/" and from(rest + 1, t) then
+          local whole = path
+            and (p == 1 or string.sub(pat, p - 1, p - 1) == "/")
+            and string.sub(pat, rest, rest) == "/"
+          if whole and from(rest + 1, t) then
             return true
           end
           for k = t, #text + 1 do
@@ -64,13 +91,14 @@ local function glob(pat: string, text: string, path: boolean): boolean
         if t > #text or (path and string.sub(text, t, t) == "/") then
           return false
         end
+        return from(p + 1, after(text, t))
       elseif string.sub(text, t, t) ~= c then
         return false
       end
-      p += 1
-      t += 1
-    end
-    return t > #text
+      return from(p + 1, t + 1)
+    end)()
+    seen[key] = result
+    return result
   end
   return from(1, 1)
 end
@@ -101,7 +129,7 @@ local function subjects(tool: string, input: any): ({ string }, boolean)
     return all, false
   end
   if FILE_TOOLS[tool] then
-    local file = input.file_path or input.notebook_path
+    local file = if tool == "NotebookEdit" then input.notebook_path else input.file_path
     if type(file) ~= "string" then
       return {}, true
     end
@@ -132,8 +160,13 @@ local function matching(list: any, tool: string, input: any): string?
         if pat == nil then
           return spec
         end
-        if path and windows then
-          pat = string.lower((string.gsub(pat, "\\", "/")))
+        if path then
+          pat = string.gsub(pat, "\\", "/")
+          if windows then
+            pat = string.lower(pat)
+          end
+        elseif tool == "WebFetch" then
+          pat = string.lower(pat)
         end
         for _, text in texts do
           if glob(pat, text, path) then
@@ -183,7 +216,7 @@ local function configured(): boolean
   end
   return some(h7.config("plugins.approvals.deny"))
     or some(h7.config("plugins.approvals.ask"))
-    or h7.config("plugins.approvals.offer_scopes") ~= nil
+    or type(h7.config("plugins.approvals.offer_scopes")) == "table"
 end
 
 local hooked = false

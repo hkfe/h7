@@ -179,3 +179,59 @@ fn lists_added_later_apply_from_the_next_message() {
     let v = ask(&mut scripts, "Bash", json!({"command": "rm -rf /"}));
     assert!(matches!(v.answers[0].1, Narrow::Deny { .. }));
 }
+
+#[test]
+fn notebooks_hosts_and_globs_match_as_documented() {
+    let (_temp, mut scripts) = load(
+        r#"
+[plugins.approvals]
+deny = ["NotebookEdit(**/*.ipynb)", "WebFetch(*.Internal)", "Bash(echo **/report)", "Read(?.txt)"]
+"#,
+    );
+    let deny = |v: &Verdicts| matches!(v.answers[0].1, Narrow::Deny { .. });
+    // A notebook's path is `notebook_path`, whatever `file_path` says.
+    let v = ask(
+        &mut scripts,
+        "NotebookEdit",
+        json!({"notebook_path": "/w/a.ipynb", "file_path": 3}),
+    );
+    assert!(deny(&v));
+    let v = ask(
+        &mut scripts,
+        "NotebookEdit",
+        json!({"notebook_path": "/w/a.py", "file_path": "/w/a.ipynb"}),
+    );
+    assert!(!deny(&v));
+    // Hosts are matched in any case.
+    let v = ask(
+        &mut scripts,
+        "WebFetch",
+        json!({"url": "https://wiki.internal/x"}),
+    );
+    assert!(deny(&v));
+    // `**/` drops a folder only in paths.
+    let v = ask(&mut scripts, "Bash", json!({"command": "echo report"}));
+    assert!(!deny(&v));
+    let v = ask(&mut scripts, "Bash", json!({"command": "echo a/b/report"}));
+    assert!(deny(&v));
+    // `?` is one character, not one byte.
+    let v = ask(&mut scripts, "Read", json!({"file_path": "é.txt"}));
+    assert!(deny(&v));
+    let v = ask(&mut scripts, "Read", json!({"file_path": "ab.txt"}));
+    assert!(!deny(&v));
+}
+
+#[test]
+fn many_stars_stay_quick() {
+    let (_temp, mut scripts) = load(
+        r#"
+[plugins.approvals]
+deny = ["Bash(*a*a*a*a*a*a*a*a*a*a*a*a*b)"]
+"#,
+    );
+    let begun = Instant::now();
+    let command = "a".repeat(200);
+    let v = ask(&mut scripts, "Bash", json!({ "command": command }));
+    assert_eq!(v.answers[0].1, Narrow::Pass);
+    assert!(begun.elapsed() < Duration::from_secs(2));
+}
