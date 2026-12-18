@@ -29,6 +29,7 @@ testkit = ["h7-core/testkit", "h7-lua/testkit"]
 toml.workspace = true
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
