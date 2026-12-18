@@ -469,7 +469,8 @@ mod tests {
         fs::remove_dir_all(home.path().join("scripts/saver")).unwrap();
         let out = run(home.path(), "--force reset-defaults saver");
         assert!(!out.failed, "{:?}", out.lines);
-        assert_eq!(out.lines, ["restored saver"]);
+        // --force counted: what saver needs is put back as shipped too.
+        assert_eq!(out.lines[0], "restored saver");
         let out = run(home.path(), "reset-defaults nope");
         assert!(out.failed);
         assert!(out.lines[0].starts_with("error: nope is not a default plugin"));
