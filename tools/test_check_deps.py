@@ -147,6 +147,14 @@ class RustTest(Base):
         crates["server/h7-lua"] = crate("h7-lua", 'h7-server = { path = "../h7-server" }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R6")
 
+    def test_r9_a_leaf_depends_on_nothing_internal(self):
+        crates = dict(BASE)
+        crates["server/h7-backend"] = crate("h7-backend")
+        crates["server/h7-claude"] = crate("h7-claude", 'h7-backend = { path = "../h7-backend" }\n')
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+        crates["server/h7-backend"] = crate("h7-backend", 'h7-protocol = { path = "../../protocol/rust" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R9")
+
     def test_r7_h7_names_are_path_dependencies(self):
         crates = dict(BASE)
         crates["server/h7-core"] = crate("h7-core", 'h7-protocol = "0.2"\n')
