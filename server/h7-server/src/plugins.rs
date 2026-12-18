@@ -1125,7 +1125,12 @@ impl Host {
             here: Here::default(),
             wanted,
         };
+        // No plugin command starts while the plugins are read. One that
+        // runs already (it held up seeding) does not hold H7 up: what it
+        // changes reloads once it is done.
+        let whole = h7_core::plugins_lock::try_hold(host.core.h7_home());
         host.global = Scripts::load_with(host.setup(&RuntimeKey::Global));
+        drop(whole);
         host.listen();
         host
     }
@@ -1402,6 +1407,11 @@ impl Host {
             return None;
         }
         self.bare.remove(&folder);
+        // Its runtime reads the home's plugins too (as libraries). The
+        // lock keeps a plugin command from starting meanwhile; one already
+        // running does not hold the runtime up (nothing here waits): what
+        // it changes reloads once it is done.
+        let _whole = h7_core::plugins_lock::try_hold(self.core.h7_home());
         let key = RuntimeKey::Folder(folder.clone());
         let scripts = Scripts::load_with(self.setup(&key));
         self.folders.insert(
@@ -1934,13 +1944,6 @@ impl Host {
         let Some(hub) = self.hub.upgrade() else {
             return;
         };
-        let rebuild = match disabled_plugins(&self.core) {
-            Some(disabled) if disabled != self.disabled => {
-                self.disabled = disabled;
-                true
-            }
-            _ => false,
-        };
         let gone: Vec<PathBuf> = (self.folders.keys())
             .filter(|folder| {
                 folder_scripts(&self.core, folder).is_none() || !self.core.folder_trusted(folder)
@@ -1959,6 +1962,22 @@ impl Host {
                 folder.display()
             ));
         }
+        // Defaults H7 could not seed at start (a plugin command held the
+        // folder) are seeded once it is free.
+        crate::seed::retry_pending(self.core.h7_home());
+        // A plugin command is changing the plugin folder: what is there
+        // may be half of it. Nothing reloads until it is done; the lock is
+        // held while the files are read, so none starts meanwhile.
+        let Some(_whole) = h7_core::plugins_lock::try_hold(self.core.h7_home()) else {
+            return;
+        };
+        let rebuild = match disabled_plugins(&self.core) {
+            Some(disabled) if disabled != self.disabled => {
+                self.disabled = disabled;
+                true
+            }
+            _ => false,
+        };
         // Whether a default is still H7's own is worked out again before
         // any changed code loads: the new code never runs on old trust.
         let mut changed = rebuild;
