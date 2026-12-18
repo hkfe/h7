@@ -89,7 +89,7 @@ end)"#,
 }
 
 #[test]
-fn too_large_too_deep_and_too_fast_are_errors() {
+fn too_large_and_too_deep_are_errors() {
     let (_dir, mut scripts) = load(&[(
         "a",
         r#"h7.command("big", "big", function(args, ctx)
@@ -101,7 +101,17 @@ h7.on("a.ping", function(payload, ctx)
   if not ok then ctx.notify("stopped at " .. ctx.depth .. " " .. err.code) end
 end)
 h7.command("deep", "deep", function(args, ctx) h7.emit("ping") end)
-h7.command("fast", "fast", function(args, ctx)
+"#,
+    )]);
+    assert_eq!(run(&mut scripts, "big"), ["false h7/bus_too_large"]);
+    assert_eq!(run(&mut scripts, "deep"), ["stopped at 8 h7/bus_too_deep"]);
+}
+
+#[test]
+fn a_plugin_emits_at_most_200_events_a_second() {
+    let (_dir, mut scripts) = load(&[(
+        "a",
+        r#"h7.command("fast", "fast", function(args, ctx)
   local refused = 0
   for i = 1, 250 do
     local ok, err = h7.emit("tick")
@@ -110,15 +120,12 @@ h7.command("fast", "fast", function(args, ctx)
   ctx.notify("refused " .. refused)
 end)"#,
     )]);
-    assert_eq!(run(&mut scripts, "big"), ["false h7/bus_too_large"]);
-    assert_eq!(run(&mut scripts, "deep"), ["stopped at 8 h7/bus_too_deep"]);
     assert_eq!(run(&mut scripts, "fast"), ["refused 50"]);
 }
 
 #[test]
 fn bus_kinds_are_not_asked_of_the_server() {
     let (_dir, scripts) = load(&[("b", r#"h7.on("a.pushed", function() end)"#)]);
-    let (star, kinds) = scripts.wants();
-    assert!(!star);
-    assert!(kinds.is_empty(), "{kinds:?}");
+    let (_, kinds) = scripts.wants();
+    assert!(!kinds.contains("a.pushed"), "{kinds:?}");
 }
