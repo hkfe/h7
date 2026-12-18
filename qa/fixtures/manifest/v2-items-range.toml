@@ -1,0 +1,13 @@
+schema = 2
+name = "items-range"
+version = "0.1.0"
+description = "Fixture"
+
+[h7]
+api = "^1.0"
+[settings.ids]
+type = "list"
+item = "string"
+default = []
+min_items = 3
+max_items = 1

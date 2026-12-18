@@ -1,0 +1,12 @@
+schema = 2
+name = "len-range"
+version = "0.1.0"
+description = "Fixture"
+
+[h7]
+api = "^1.0"
+[settings.id]
+type = "string"
+optional = true
+min_len = 5
+max_len = 2
