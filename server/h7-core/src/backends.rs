@@ -30,6 +30,9 @@ use serde::Deserialize;
 /// The backend every thread runs on unless it names another.
 pub const DEFAULT: &str = "claude";
 
+/// The backends H7 knows without a `kind`.
+const BUILT_IN: &[&str] = &["claude", "codex", "gemini", "opencode"];
+
 /// One `[backends.<id>]` table of `config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -81,7 +84,22 @@ impl Backends {
             match table.as_table() {
                 Some(table) => {
                     for (id, value) in table {
+                        // Serde would take an array as the fields in order.
+                        if !value.is_table() {
+                            errors.push(format!("[backends.{id}]: must be a table"));
+                            continue;
+                        }
                         match value.clone().try_into::<BackendConfig>() {
+                            // A built-in one only takes program and enabled:
+                            // anything else leaves the whole table out.
+                            Ok(config)
+                                if BUILT_IN.contains(&id.as_str())
+                                    && (config.kind.is_some() || !config.command.is_empty()) =>
+                            {
+                                errors.push(format!(
+                                    "[backends.{id}]: {id} is built in; set only program and enabled"
+                                ));
+                            }
                             Ok(config) => {
                                 configs.insert(id.clone(), config);
                             }
@@ -108,42 +126,45 @@ impl Backends {
                 experimental: false,
             },
         );
-        let codex = config_of("codex");
+        // Only an enabled one is looked for on PATH: listing never waits
+        // on a slow folder of PATH.
+        let program = |id: &str| -> (Option<PathBuf>, bool) {
+            let config = config_of(id);
+            let enabled = config.enabled == Some(true);
+            let program = config
+                .program
+                .or_else(|| (!enabled).then(|| PathBuf::from(id)));
+            (program, enabled)
+        };
+        let (codex, enabled) = program("codex");
         by_id.insert(
             "codex".into(),
             Entry {
-                backend: Arc::new(CodexBackend::new(
-                    codex.program.clone().unwrap_or_else(|| on_path("codex")),
-                )),
-                enabled: codex.enabled == Some(true),
+                backend: Arc::new(CodexBackend::new(codex.unwrap_or_else(|| on_path("codex")))),
+                enabled,
                 experimental: true,
             },
         );
-        let gemini = config_of("gemini");
+        let (gemini, enabled) = program("gemini");
         by_id.insert(
             "gemini".into(),
             Entry {
-                backend: Arc::new(AcpBackend::gemini(gemini.program.clone())),
-                enabled: gemini.enabled == Some(true),
+                backend: Arc::new(AcpBackend::gemini(gemini)),
+                enabled,
                 experimental: true,
             },
         );
-        let opencode = config_of("opencode");
+        let (opencode, enabled) = program("opencode");
         by_id.insert(
             "opencode".into(),
             Entry {
-                backend: Arc::new(AcpBackend::opencode(opencode.program.clone())),
-                enabled: opencode.enabled == Some(true),
+                backend: Arc::new(AcpBackend::opencode(opencode)),
+                enabled,
                 experimental: true,
             },
         );
         for (id, config) in &configs {
             if by_id.contains_key(id) {
-                if config.kind.is_some() || !config.command.is_empty() {
-                    errors.push(format!(
-                        "[backends.{id}]: {id} is built in; set only program and enabled"
-                    ));
-                }
                 continue;
             }
             match custom(id, config) {
@@ -195,12 +216,13 @@ fn custom(id: &str, config: &BackendConfig) -> Result<Entry, String> {
         Some(other) => return Err(format!("unknown kind {other:?}; the only kind is \"acp\"")),
         None => return Err("not built in: set kind = \"acp\" and command".into()),
     }
-    if config.command.is_empty() {
+    if config.command.first().is_none_or(|p| p.trim().is_empty()) {
         return Err("an acp agent needs command = [\"program\", \"args\"...]".into());
     }
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err("an id is letters, digits, - and _".into());
     }
@@ -304,5 +326,27 @@ mod tests {
     fn claude_can_be_pointed_at_another_program_but_not_disabled() {
         let (backends, _) = parse("[backends.claude]\nenabled = false\n");
         assert!(backends.get("claude").is_some());
+    }
+
+    #[test]
+    fn a_table_that_is_not_one_or_a_bad_built_in_override_changes_nothing() {
+        let (registry, errors) = parse(
+            "[backends]\nfoo = [\"acp\", \"Foo\", \"x\", [\"foo\"], {}, true]\n\
+             [backends.codex]\nenabled = true\ncommand = [\"x\"]\n",
+        );
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(registry.get("foo").is_none());
+        assert!(
+            registry.get("codex").is_none(),
+            "the bad table is left out whole"
+        );
+    }
+
+    #[test]
+    fn a_blank_program_is_refused() {
+        let (registry, errors) =
+            parse("[backends.x]\nkind = \"acp\"\ncommand = [\" \"]\nenabled = true\n");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(registry.get("x").is_none());
     }
 }
