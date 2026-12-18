@@ -364,6 +364,10 @@ impl Hub {
             true => Log::Unread { since: log },
             false => Log::Read(log),
         };
+        // Its approvals go through the plugins' hooks, which can only
+        // narrow them (see `h7_core::gate`).
+        let thread = Arc::new(std::sync::OnceLock::new());
+        session.set_policy(self.plugins.policy(Arc::clone(&thread)));
         let mut state = self.state();
         let id = match kept.filter(|id| !state.sessions.contains_key(id)) {
             Some(id) => id,
@@ -372,6 +376,7 @@ impl Hub {
                 format!("s{}-{}", self.epoch, state.next)
             }
         };
+        let _ = thread.set(id.clone());
         let live = Live {
             session,
             snapshot,
@@ -1644,6 +1649,15 @@ impl Hub {
                     } = event
                     {
                         *agent_id = session.agent_for_request(request_id);
+                    }
+                    // The "don't ask again" offer as the approvals hooks
+                    // left it.
+                    if let Event::ApprovalNeeded {
+                        request_id, always, ..
+                    } = event
+                        && let Some(offer) = session.offer(request_id)
+                    {
+                        *always = offer;
                     }
                 }
             }
