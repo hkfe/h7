@@ -286,6 +286,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-codex"
+version = "0.2.1"
+dependencies = [
+ "h7-backend",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "h7-core"
 version = "0.2.1"
 dependencies = [
