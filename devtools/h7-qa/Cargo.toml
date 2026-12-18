@@ -1,0 +1,18 @@
+[package]
+name = "h7-qa"
+description = "Scripted QA client: runs TOML scenarios against a real h7-server on a temp home with fake-claude. Never released."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-client = { path = "../../protocol/client" }
+h7-protocol = { path = "../../protocol/rust" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

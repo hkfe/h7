@@ -169,7 +169,20 @@ pub fn read(home: &Path) -> io::Result<Held> {
         .unwrap_or(0);
     let threads = (stored.threads.into_iter())
         .filter_map(|thread| match serde_json::from_value::<Kept>(thread) {
-            Ok(kept) => Some(kept),
+            Ok(mut kept) => {
+                // A rule no approval could make now (a shell allowed whole,
+                // by an older build or a hand edit) is asked again instead.
+                let before = kept.rules.len();
+                kept.rules.retain(Rule::is_valid);
+                if kept.rules.len() < before {
+                    log::write(format!(
+                        "{FILE}: {} rule(s) of chat {} dropped: they would allow more than an approval can",
+                        before - kept.rules.len(),
+                        kept.chat_id
+                    ));
+                }
+                Some(kept)
+            }
             Err(e) => {
                 log::write(format!("{FILE}: a thread is skipped: {e}"));
                 None
@@ -388,6 +401,10 @@ mod tests {
 
     #[test]
     fn threads_written_are_read_back() {
+        let fetch = serde_json::json!({"url": "https://[::1]:8080/docs"});
+        let web = Rule::for_request("WebFetch", &fetch).unwrap();
+        let edit = serde_json::json!({"file_path": "/work/src/a.rs"});
+        let file = Rule::for_request("Edit", &edit).unwrap();
         let home = tempfile::tempdir().unwrap();
         assert_eq!(read(home.path()).unwrap(), Held::default());
         let threads = vec![
@@ -403,11 +420,14 @@ mod tests {
                 plugin_bypass: false,
                 interrupted: false,
                 rules: vec![
-                    Rule::Tool("Edit".into()),
+                    Rule::Tool("Glob".into()),
                     Rule::Command {
                         tool: "Bash".into(),
                         words: vec!["cargo".into(), "test".into()],
                     },
+                    // Rules as approvals make them come back as they were.
+                    web.clone(),
+                    file.clone(),
                 ],
                 aliases: vec!["c0".into()],
                 cost_usd: 1.25,
@@ -436,7 +456,10 @@ mod tests {
             },
         ];
         write(home.path(), 3, &threads).unwrap();
-        assert_eq!(read(home.path()).unwrap(), Held { epoch: 3, threads });
+        let back = read(home.path()).unwrap();
+        assert!(back.threads[0].rules[2].allows("WebFetch", &fetch));
+        assert!(back.threads[0].rules[3].allows("Edit", &edit));
+        assert_eq!(back, Held { epoch: 3, threads });
         write(home.path(), 4, &[]).unwrap();
         assert_eq!(
             read(home.path()).unwrap(),
@@ -683,6 +706,51 @@ mod tests {
         let read = read(home.path()).unwrap().threads;
         let ids: Vec<&str> = read.iter().map(|k| k.chat_id.as_str()).collect();
         assert_eq!(ids, ["c1", "c3"]);
+    }
+
+    #[test]
+    fn rules_no_approval_could_make_are_dropped_when_read() {
+        let home = tempfile::tempdir().unwrap();
+        let text = r#"{"threads":[{"chat_id":"c1","cwd":"/a","rules":[
+            {"tool":"Bash"},
+            {"tool":"Glob"},
+            {"command":{"tool":"Bash","words":["cargo","test"]}},
+            {"command":{"tool":"Bash","words":["bash"]}},
+            {"files":{"tool":"Write","dir":""}},
+            {"files":{"tool":"Write","dir":"/a/src"}},
+            {"files":{"tool":"NotebookEdit","dir":"/a/nb"}},
+            {"files":{"tool":"Write","dir":"/a/.git"}},
+            {"files":{"tool":"Write","dir":"/a/../b"}},
+            {"host":{"tool":"WebFetch","host":"[::1]:8080"}},
+            {"host":{"tool":"WebFetch","host":"docs.rs"}},
+            {"host":{"tool":"WebFetch","host":"[::1"}},
+            {"host":{"tool":"WebFetch","host":"\t"}}
+        ]}]}"#;
+        fs::write(home.path().join(FILE), text).unwrap();
+        let held = read(home.path()).unwrap();
+        let files = |tool: &str, dir: &str| Rule::Files {
+            tool: tool.into(),
+            dir: PathBuf::from(dir),
+        };
+        let host = |host: &str| Rule::Host {
+            tool: "WebFetch".into(),
+            host: host.into(),
+        };
+        assert_eq!(
+            held.threads[0].rules,
+            [
+                Rule::Tool("Glob".into()),
+                Rule::Command {
+                    tool: "Bash".into(),
+                    words: vec!["cargo".into(), "test".into()],
+                },
+                files("Write", ""),
+                files("Write", "/a/src"),
+                files("NotebookEdit", "/a/nb"),
+                host("[::1]:8080"),
+                host("docs.rs"),
+            ]
+        );
     }
 
     #[test]
