@@ -253,7 +253,7 @@ impl Hub {
 
     /// Takes in a session and starts passing its events on. Its id.
     pub fn add(self: &Arc<Self>, session: Session) -> String {
-        self.add_with(session, None, None, None)
+        self.add_with(session, None, None, None, None)
     }
 
     /// Takes in a session a plugin started in the background: the agents
@@ -266,7 +266,7 @@ impl Hub {
         origin: Origin,
     ) -> String {
         let bypass = session.status().mode == BYPASS;
-        let id = self.add_with(session, Some(background), None, None);
+        let id = self.add_with(session, Some(background), None, None, None);
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.origin = Some(origin);
             live.plugin_bypass = bypass;
@@ -330,13 +330,15 @@ impl Hub {
     /// Takes in a session; `naming`, for one whose chat is not read (a
     /// thread held again), is what it is listed as, else it is read. It
     /// keeps id `kept` (a thread held again) unless that is taken; else it
-    /// gets a new one.
+    /// gets a new one. `since_ms` is when a thread held again last did
+    /// something, so it is not listed as idle since now.
     fn add_with(
         self: &Arc<Self>,
         session: Session,
         background: Option<Background>,
         naming: Option<Naming>,
         kept: Option<String>,
+        since_ms: Option<u64>,
     ) -> String {
         let events = session.listen();
         let log = stored_log(&session);
@@ -374,7 +376,10 @@ impl Hub {
             clients: BTreeMap::new(),
             active: Instant::now(),
             ui: BTreeMap::new(),
-            sent: SessionInfo::default(),
+            sent: SessionInfo {
+                since_ms,
+                ..SessionInfo::default()
+            },
             naming,
             aliases: Vec::new(),
             background,
@@ -498,11 +503,18 @@ impl Hub {
         if let Some(effort) = &thread.effort {
             session.set_effort(effort)?;
         }
+        // A file from before it was kept: when the chat last changed.
+        let since_ms = (thread.since_ms).or_else(|| {
+            let (chat, _) = self.core.chat(&thread.chat_id)?;
+            let at = chat.modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(at.as_millis() as u64)
+        });
         let id = self.add_with(
             session,
             thread.background.clone(),
             Some(naming),
             thread.id.clone(),
+            since_ms,
         );
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
@@ -809,6 +821,18 @@ impl Hub {
             Some(before) => before != folder,
             None => false,
         }
+    }
+
+    /// The thread window `conn_id` shows (`Some(None)`: none), `None` if
+    /// there is no such window.
+    pub fn window_thread(&self, conn_id: u64) -> Option<Option<Session>> {
+        let state = self.state();
+        state.conns.get(&conn_id)?;
+        let on = state.attached.get(&conn_id);
+        Some(
+            on.and_then(|id| state.sessions.get(id))
+                .map(|live| live.session.clone()),
+        )
     }
 
     /// Takes window `conn_id` off thread `session_id`, if it is on it.
@@ -1235,7 +1259,31 @@ impl Hub {
     pub fn deliver(&self, conn: Option<&Conn>, shown: Shown) {
         let mut state = self.state();
         let conns: Vec<Conn> = state.conns.values().cloned().collect();
-        let closes = (shown.ui.iter()).any(|ui| matches!(ui.piece, UiPiece::Close { .. }));
+        // What goes to one window alone, as about the thread it shows now;
+        // nowhere once the window is gone.
+        let windows: BTreeMap<String, Option<(Conn, Option<String>)>> = (shown.windows.iter())
+            .map(|(ui_id, window)| {
+                let to = (state.conns.get(window))
+                    .map(|conn| (conn.clone(), state.attached.get(window).cloned()));
+                (ui_id.clone(), to)
+            })
+            .collect();
+        let to_window = |ui: &Ui| -> bool {
+            let Some(to) = windows.get(&ui.ui_id) else {
+                return false;
+            };
+            if let Some((conn, session_id)) = to {
+                conn.send(ServerMessage::Ui {
+                    ui_id: ui.ui_id.clone(),
+                    session_id: session_id.clone(),
+                    piece: ui.piece.clone(),
+                });
+            }
+            true
+        };
+        let closes = (shown.ui.iter()).any(|ui| {
+            matches!(ui.piece, UiPiece::Close { .. }) && !shown.windows.contains_key(&ui.ui_id)
+        });
         // Every window, as the scripts share their views: the global
         // runtime's for every thread (until views are per window).
         let folder: BTreeMap<u64, Conn> = match shown.session_id.as_deref() {
@@ -1261,6 +1309,9 @@ impl Hub {
                 None => conns,
             };
             for ui in shown.ui {
+                if to_window(&ui) {
+                    continue;
+                }
                 if gone && matches!(ui.piece, UiPiece::Status { .. } | UiPiece::Panel { .. }) {
                     continue;
                 }
@@ -1275,6 +1326,9 @@ impl Hub {
             return;
         };
         for ui in shown.ui {
+            if to_window(&ui) {
+                continue;
+            }
             if matches!(ui.piece, UiPiece::Close { .. }) {
                 // About no session: a window on another chat of the folder
                 // takes it as about the chat it shows.
@@ -1695,6 +1749,7 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         rules: snapshot.rules.clone(),
         aliases: live.aliases.clone(),
         cost_usd: status.cost_usd,
+        since_ms: live.sent.since_ms,
     })
 }
 
@@ -1718,10 +1773,11 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
     let waiting = live.snapshot.waiting();
     let changed =
         live.sent.rev == 0 || live.sent.busy != status.busy || live.sent.waiting != waiting;
-    let since_ms = if changed {
-        Some(now_ms())
-    } else {
-        live.sent.since_ms
+    let since_ms = match (changed, live.sent.since_ms) {
+        // A thread held again: idle since it last did something.
+        (true, Some(kept)) if live.sent.rev == 0 && !status.busy && !waiting => Some(kept),
+        (true, _) => Some(now_ms()),
+        (false, kept) => kept,
     };
     let now = SessionInfo {
         session_id: session_id.into(),

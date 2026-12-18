@@ -352,7 +352,7 @@ fn run_command(
         plugin_command(hub, conn, session.map(|(id, _)| id), args);
         return Ok(json!(CommandRunResult { handled: true }));
     }
-    let shown = hub.plugins.run(cwd, name, args, session);
+    let shown = hub.plugins.run(cwd, name, args, session, conn.id);
     hub.settle();
     let handled = shown.is_some();
     if let Some(shown) = shown {
@@ -395,7 +395,12 @@ fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args:
                 }
             })
             .collect();
-        hub.deliver(Some(&conn), plugins::Shown { session_id, ui });
+        let shown = plugins::Shown {
+            session_id,
+            ui,
+            ..plugins::Shown::default()
+        };
+        hub.deliver(Some(&conn), shown);
     });
 }
 
@@ -422,6 +427,7 @@ fn ui_key(
         None => PathBuf::from(cwd),
     };
     let shown = hub.plugins.key(plugins::Key {
+        window: conn.id,
         cwd,
         key,
         view,

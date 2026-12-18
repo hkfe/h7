@@ -89,11 +89,36 @@ holding:
 - `h7` and `h7-server` (`.exe` on Windows), both smoke tested with
   `--version`;
 - `h7pkg/`, the plugin install handler (needs Python 3.9 or newer);
+- `h7up/`, the updater behind `h7 update` (Python 3.9 or newer);
 - `LICENSE`, `CHANGELOG.md` and a short `README.txt`.
 
 Targets: `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`,
 `aarch64-apple-darwin` and `x86_64-apple-darwin`. The release also has
 `SHA256SUMS`, covering every archive.
+
+### How installs pick a release up
+
+`h7 update` on an H7 unpacked from an archive (or installed into
+`~/.h7/versions/` by an earlier such update: `install.json` says
+`"mode": "release"`) reads `GET /repos/hkfe/h7/releases` without a
+token, takes the highest version that is not a draft and, unless the
+user passed `--pre`, not a pre-release, and downloads
+`h7-<version>-<target>.(zip|tar.gz)` and `SHA256SUMS` from it
+(`tools/h7up/release.py`). So for every release:
+
+- keep the archive names and the single top folder of the same name
+  that build.yml packs, and keep `SHA256SUMS` listing every archive;
+- a release without an archive for some target tells the users on it
+  that it has no build for them; nothing is installed;
+- a pre-release (`X.Y.Z-rc.N`) must be marked *pre-release* on GitHub
+  (release.yml does), or every release install takes it;
+- deleting or retagging a published release changes what `h7 update`
+  offers at once.
+
+The updater inside an archive is the one that runs: the `h7up/` of 0.2.0
+predates release mode, so an H7 unpacked from 0.2.0 answers `h7 update`
+with "was not installed with install.py". Those users download the next
+archive by hand once; from then on `h7 update` works.
 
 ### The first release
 
