@@ -797,6 +797,10 @@ def undo(home: Path, data: dict) -> list[str]:
         kept = kept_dir / name
         gone = kept_dir / f".gone-{n}"
         ours = os.path.lexists(final) and _is_installed(final, step)
+        if ours:
+            # A step killed before its swap began has no folder of its own
+            # yet: what goes, goes there.
+            kept_dir.mkdir(parents=True, exist_ok=True)
         if os.path.lexists(kept):
             # The swap started: what is there now is the new one (or nothing).
             if os.path.lexists(final):
