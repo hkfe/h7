@@ -45,10 +45,11 @@ pub fn manifest_for(entry: &Path, name: &str) -> Read {
         return Read::Nothing;
     };
     let schema = match toml::from_str::<toml::Table>(&text) {
-        Ok(table) => table
-            .get("schema")
-            .and_then(toml::Value::as_integer)
-            .unwrap_or(1),
+        // A schema that is not a number is a new manifest gone wrong.
+        Ok(table) => match table.get("schema") {
+            None => 1,
+            Some(v) => v.as_integer().unwrap_or(2),
+        },
         Err(e) => {
             return Read::Invalid {
                 schema_2: false,
