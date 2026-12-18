@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use h7_core::Core;
-use h7_lua::{Scripts, Setup, UiPiece};
+use h7_lua::{Scripts, SettingsPoll, Setup, UiPiece};
 
 const MANIFEST: &str = r#"schema = 2
 name = "greeter"
@@ -174,20 +174,112 @@ fn a_change_raises_settings_changed_and_a_reload_key_reloads() {
     let world = World::new("[plugins.greeter]\ncount = 1\n");
     let mut scripts = world.scripts();
     texts(&mut scripts);
-    assert!(!scripts.settings_if_changed());
+    assert_eq!(scripts.settings_if_changed(), SettingsPoll::Same);
 
     world.config("[plugins.greeter]\ncount = 3\ngreeting = \"hey\"\n");
-    assert!(!scripts.settings_if_changed());
+    assert_eq!(scripts.settings_if_changed(), SettingsPoll::Raised);
     assert_eq!(texts(&mut scripts), ["changed greeting,count"]);
     assert_eq!(run(&mut scripts, "show"), ["hey x3 nick=nil every=1"]);
 
     // The same values written differently: nothing.
     world.config("[plugins.greeter]\ngreeting = 'hey'\ncount = 3\n");
-    assert!(!scripts.settings_if_changed());
+    assert_eq!(scripts.settings_if_changed(), SettingsPoll::Same);
     assert!(texts(&mut scripts).is_empty());
 
     // A reload = true key: the plugin loads again with the new value.
     world.config("[plugins.greeter]\ncount = 3\ngreeting = \"hey\"\nevery_s = 5\n");
-    assert!(scripts.settings_if_changed());
+    assert_eq!(scripts.settings_if_changed(), SettingsPoll::Reloaded);
     assert_eq!(run(&mut scripts, "show"), ["hey x3 nick=nil every=5"]);
+}
+
+#[test]
+fn a_schema_2_plugin_with_a_wrong_manifest_does_not_load() {
+    let world = World::new("");
+    let toml = world.home.join("scripts/greeter/plugin.toml");
+    fs::write(&toml, MANIFEST.replace("default = 2", "default = \"two\"")).unwrap();
+    let mut scripts = world.scripts();
+    let said = texts(&mut scripts);
+    assert!(said.iter().any(|t| t.contains("not loaded")), "{said:?}");
+    assert!(scripts.commands().iter().all(|c| c.name != "show"));
+
+    // Named otherwise than its folder.
+    fs::write(
+        &toml,
+        MANIFEST.replace("name = \"greeter\"", "name = \"other\""),
+    )
+    .unwrap();
+    let mut scripts = world.scripts();
+    let said = texts(&mut scripts);
+    assert!(
+        said.iter().any(|t| t.contains("h7/manifest_invalid")),
+        "{said:?}"
+    );
+    assert!(scripts.commands().iter().all(|c| c.name != "show"));
+
+    // Not TOML: said, and it loads as an old plugin would.
+    fs::write(&toml, "schema = = 2").unwrap();
+    let mut scripts = world.scripts();
+    let said = texts(&mut scripts);
+    assert!(
+        said.iter().any(|t| t.contains("not valid TOML")),
+        "{said:?}"
+    );
+    assert!(scripts.commands().iter().any(|c| c.name == "show"));
+}
+
+#[test]
+fn editing_only_plugin_toml_reloads() {
+    let world = World::new("");
+    let mut scripts = world.scripts();
+    assert_eq!(run(&mut scripts, "show"), ["hi x2 nick=nil every=1"]);
+    let toml = world.home.join("scripts/greeter/plugin.toml");
+    let before = fs::metadata(&toml).unwrap().modified().unwrap();
+    fs::write(
+        &toml,
+        MANIFEST.replace("default = \"hi\"", "default = \"hello\""),
+    )
+    .unwrap();
+    let file = fs::File::options().write(true).open(&toml).unwrap();
+    file.set_modified(before + Duration::from_secs(2)).unwrap();
+    assert!(scripts.reload_if_changed());
+    assert_eq!(run(&mut scripts, "show"), ["hello x2 nick=nil every=1"]);
+}
+
+#[test]
+fn a_secret_setting_is_never_read_from_config() {
+    let manifest = format!(
+        "{MANIFEST}\n[settings.token]\ntype = \"string\"\nsecret = true\noptional = true\ndefault = \"\"\ntitle = \"Token\"\n"
+    );
+    let world = World::new("[plugins.greeter]\ntoken = \"sentinel-123\"\ncount = 4\n");
+    fs::write(world.home.join("scripts/greeter/plugin.toml"), manifest).unwrap();
+    fs::write(
+        world.home.join("scripts/greeter/init.luau"),
+        r#"h7.command("leak", "", function(args, ctx)
+            local all = h7.config("plugins.greeter")
+            ctx.notify(tostring(h7.settings.token) .. " " .. tostring(h7.config("plugins.greeter.token"))
+                .. " " .. tostring(all.token) .. " " .. tostring(all.count))
+        end)"#,
+    )
+    .unwrap();
+    let mut scripts = world.scripts();
+    let said = texts(&mut scripts);
+    assert!(said.iter().all(|t| !t.contains("sentinel")), "{said:?}");
+    assert_eq!(run(&mut scripts, "leak"), ["nil nil nil 4"]);
+}
+
+#[test]
+fn a_value_made_wrong_is_said_though_nothing_changed() {
+    let world = World::new("");
+    let mut scripts = world.scripts();
+    texts(&mut scripts);
+    // count stays at its default, 2: no event, but a notice.
+    world.config("[plugins.greeter]\ncount = -1\n");
+    assert_eq!(scripts.settings_if_changed(), SettingsPoll::Raised);
+    let said = texts(&mut scripts);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("h7/setting_invalid"), "{said:?}");
+    // Said once, not at every change.
+    world.config("[plugins.greeter]\ncount = -1\ngreeting = 'x'\n");
+    assert_eq!(scripts.settings_if_changed(), SettingsPoll::Raised);
+    assert_eq!(texts(&mut scripts), ["changed greeting"]);
 }

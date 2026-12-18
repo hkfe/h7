@@ -17,33 +17,63 @@ use h7_manifest::Manifest;
 /// A setting's value: `None` for an optional one that is unset.
 pub type Values = BTreeMap<String, Option<toml::Value>>;
 
-/// The manifest of the plugin whose entry file is `entry`, when it is a
-/// plugin folder's `init.luau` beside a `plugin.toml` that declares
-/// settings or is schema 2. A manifest that does not parse: its problems,
-/// one line each.
-pub fn manifest_for(entry: &Path) -> Option<Result<Manifest, Vec<String>>> {
-    if entry.file_name()? != "init.luau" {
-        return None;
-    }
-    let dir = entry.parent()?;
-    if !dir.join("plugin.toml").is_file() {
-        return None;
-    }
-    match h7_manifest::parse_dir(dir) {
-        Ok(m) if m.schema >= 2 || !m.settings.is_empty() => Some(Ok(m)),
-        Ok(_) => None,
-        // An old manifest that does not parse loads as before (it
-        // declares no settings); a schema-2 one is said.
-        Err(_) if !schema_2(&dir.join("plugin.toml")) => None,
-        Err(problems) => Some(Err(problems.iter().map(|p| p.to_string()).collect())),
-    }
+/// What a plugin's `plugin.toml` says, for its settings.
+pub enum Read {
+    /// No manifest, or an old one without settings: nothing to do.
+    Nothing,
+    /// One with settings, or a schema-2 one.
+    Valid(Box<Manifest>),
+    /// One that is wrong: each problem, one line. A schema-2 plugin with
+    /// one does not load; an old one loads as it always has.
+    Invalid {
+        schema_2: bool,
+        problems: Vec<String>,
+    },
 }
 
-/// Whether the manifest says `schema = 2` (or later).
-fn schema_2(file: &Path) -> bool {
-    let text = std::fs::read_to_string(file).unwrap_or_default();
-    let table: Option<toml::Table> = toml::from_str(&text).ok();
-    (table.and_then(|t| t.get("schema").and_then(toml::Value::as_integer))).is_some_and(|n| n >= 2)
+/// The manifest of plugin `name`, whose entry file is `entry`: a plugin
+/// folder's `init.luau` beside a `plugin.toml`.
+pub fn manifest_for(entry: &Path, name: &str) -> Read {
+    if entry.file_name().is_none_or(|f| f != "init.luau") {
+        return Read::Nothing;
+    }
+    let Some(dir) = entry.parent() else {
+        return Read::Nothing;
+    };
+    let file = dir.join("plugin.toml");
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Read::Nothing;
+    };
+    let schema = match toml::from_str::<toml::Table>(&text) {
+        Ok(table) => table
+            .get("schema")
+            .and_then(toml::Value::as_integer)
+            .unwrap_or(1),
+        Err(e) => {
+            return Read::Invalid {
+                schema_2: false,
+                problems: vec![format!("plugin.toml is not valid TOML: {}", e.message())],
+            };
+        }
+    };
+    let schema_2 = schema >= 2;
+    match h7_manifest::parse_dir(dir) {
+        Ok(m) if m.name != name => Read::Invalid {
+            schema_2,
+            problems: vec![format!(
+                "h7/manifest_invalid: plugin.toml names it {}, but it loads as {name}",
+                m.name
+            )],
+        },
+        Ok(m) if m.schema >= 2 || !m.settings.is_empty() => Read::Valid(Box::new(m)),
+        Ok(_) => Read::Nothing,
+        Err(problems) if schema_2 => Read::Invalid {
+            schema_2,
+            problems: problems.iter().map(|p| p.to_string()).collect(),
+        },
+        // An old manifest H7 never checked: it loads as before.
+        Err(_) => Read::Nothing,
+    }
 }
 
 /// The parts of `config.toml` plugin `name`'s settings are read from:
@@ -77,6 +107,8 @@ pub fn effective(m: &Manifest, core: Option<&Core>) -> (Values, Vec<String>) {
 #[derive(Default)]
 pub struct Book {
     pub plugins: BTreeMap<String, (Rc<Manifest>, Values)>,
+    /// What was wrong with each plugin's values when last read.
+    pub problems: BTreeMap<String, Vec<String>>,
 }
 
 /// What changed for one plugin since its values were last read.
@@ -94,11 +126,22 @@ impl Book {
         values.get(key).cloned().flatten()
     }
 
-    /// Reads every plugin's values again; what changed, by plugin.
-    pub fn refresh(&mut self, core: Option<&Core>) -> BTreeMap<String, Change> {
+    /// Reads every plugin's values again; what changed, by plugin, and
+    /// what is newly wrong (plugin, problem).
+    pub fn refresh(
+        &mut self,
+        core: Option<&Core>,
+    ) -> (BTreeMap<String, Change>, Vec<(String, String)>) {
         let mut changes = BTreeMap::new();
+        let mut said = Vec::new();
         for (name, (m, values)) in &mut self.plugins {
-            let (now, _) = effective(m, core);
+            let (now, problems) = effective(m, core);
+            let before = self.problems.insert(name.clone(), problems.clone());
+            for p in problems {
+                if !before.as_ref().is_some_and(|b| b.contains(&p)) {
+                    said.push((name.clone(), p));
+                }
+            }
             if now == *values {
                 continue;
             }
@@ -117,7 +160,36 @@ impl Book {
                 },
             );
         }
-        changes
+        (changes, said)
+    }
+
+    /// `value`, read with `h7.config(key)` by plugin `name`, without the
+    /// values of its secret settings (they never come from config.toml).
+    pub fn scrub(&self, name: &str, key: &str, value: toml::Value) -> Option<toml::Value> {
+        let Some((m, _)) = self.plugins.get(name) else {
+            return Some(value);
+        };
+        let secret: Vec<&str> = (m.settings.iter().filter(|s| s.secret))
+            .flat_map(|s| std::iter::once(s.key.as_str()).chain(s.renamed_from.as_deref()))
+            .collect();
+        if secret.is_empty() {
+            return Some(value);
+        }
+        let own = format!("plugins.{name}");
+        if key == own {
+            let mut value = value;
+            if let Some(table) = value.as_table_mut() {
+                table.retain(|k, _| !secret.contains(&k));
+            }
+            return Some(value);
+        }
+        match key
+            .strip_prefix(&own)
+            .and_then(|rest| rest.strip_prefix('.'))
+        {
+            Some(rest) if secret.contains(&rest.split('.').next().unwrap_or(rest)) => None,
+            _ => Some(value),
+        }
     }
 }
 

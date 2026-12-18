@@ -854,6 +854,9 @@ pub struct Scripts {
     plugin_stamps: BTreeMap<String, Stamps>,
     /// `config.toml`'s change time when the settings were last read.
     config_stamp: Option<SystemTime>,
+    /// Each plugin folder's `plugin.toml` and its change time (none: no
+    /// such file): adding, editing or removing one reloads.
+    manifest_stamps: Vec<(PathBuf, Option<SystemTime>)>,
     /// The deadline of the entry point that runs.
     gate: Rc<Gate>,
     faults: FaultBook,
@@ -915,6 +918,7 @@ impl Scripts {
             stamps: Vec::new(),
             plugin_stamps: BTreeMap::new(),
             config_stamp: None,
+            manifest_stamps: Vec::new(),
             gate: Rc::default(),
             faults,
             consent,
@@ -923,35 +927,59 @@ impl Scripts {
         scripts
     }
 
-    /// The settings of the plugins in `order` (those that load) whose
-    /// folder has a `plugin.toml` with settings; what is wrong with one is
-    /// a notice.
-    fn read_settings(&mut self, found: &[Found], order: &[String]) -> settings::Book {
+    /// The settings of every plugin that may load here (those in `order`,
+    /// and libraries) whose folder's `plugin.toml` declares some, from the
+    /// file that wins its name in `sources`. What is wrong with one is a
+    /// notice; a schema-2 plugin whose manifest is wrong does not load (its
+    /// name is returned).
+    fn read_settings(
+        &mut self,
+        found: &[Found],
+        sources: &BTreeMap<String, Source>,
+    ) -> (settings::Book, Vec<String>) {
         self.config_stamp = self.config_time();
         let core = self.setup.core.clone();
         let mut book = settings::Book::default();
+        let mut refused = Vec::new();
         let mut notices = Vec::new();
-        for f in found.iter().filter(|f| f.entry && order.contains(&f.name)) {
-            match settings::manifest_for(&f.path) {
-                None => {}
-                Some(Err(problems)) => {
-                    notices.extend(problems.into_iter().map(|p| (f.file.clone(), p)));
+        for (name, source) in sources {
+            let Source::Code(file, _, _) = source else {
+                continue;
+            };
+            let Some(f) = found.iter().find(|f| f.entry && f.file == *file) else {
+                continue;
+            };
+            match settings::manifest_for(&f.path, name) {
+                settings::Read::Nothing => {}
+                settings::Read::Invalid { schema_2, problems } => {
+                    let then = if schema_2 {
+                        "not loaded"
+                    } else {
+                        "loaded anyway"
+                    };
+                    for p in problems {
+                        notices.push(format!("script {file}: {p} ({then})"));
+                    }
+                    if schema_2 {
+                        refused.push(name.clone());
+                    }
                 }
-                Some(Ok(m)) => {
+                settings::Read::Valid(m) => {
                     let (values, problems) = settings::effective(&m, core.as_deref());
-                    notices.extend(problems.into_iter().map(|p| (f.file.clone(), p)));
-                    book.plugins.insert(f.name.clone(), (Rc::new(m), values));
+                    notices.extend(problems.iter().map(|p| format!("script {file}: {p}")));
+                    book.problems.insert(name.clone(), problems);
+                    book.plugins.insert(name.clone(), (Rc::new(*m), values));
                 }
             }
         }
         let mut r = self.registry.borrow_mut();
-        for (file, text) in notices {
+        for text in notices {
             r.show(UiPiece::Notice {
-                text: format!("script {file}: {text}"),
+                text,
                 level: Level::Warn,
             });
         }
-        book
+        (book, refused)
     }
 
     /// `config.toml`'s change time, with a core.
@@ -962,27 +990,39 @@ impl Scripts {
             .ok()
     }
 
+    /// Whether `config.toml` changed since the plugins' settings were read
+    /// (and some plugin has settings).
+    pub fn settings_pending(&self) -> bool {
+        !self.registry.borrow().settings.plugins.is_empty()
+            && self.config_time() != self.config_stamp
+    }
+
     /// When `config.toml` changed: reads the plugins' settings again; one
     /// whose values changed gets `settings_changed` (`{ kind, keys }`), and
-    /// all reload when a `reload = true` setting changed. True if they
-    /// reloaded.
-    pub fn settings_if_changed(&mut self) -> bool {
-        if self.registry.borrow().settings.plugins.is_empty() {
-            return false;
+    /// all reload when a `reload = true` setting changed. A value newly
+    /// wrong is a notice.
+    pub fn settings_if_changed(&mut self) -> SettingsPoll {
+        if !self.settings_pending() {
+            return SettingsPoll::Same;
         }
-        let now = self.config_time();
-        if now == self.config_stamp {
-            return false;
-        }
-        self.config_stamp = now;
+        self.config_stamp = self.config_time();
         let core = self.setup.core.clone();
-        let changes = self.registry.borrow_mut().settings.refresh(core.as_deref());
+        let (changes, said) = self.registry.borrow_mut().settings.refresh(core.as_deref());
         if changes
             .values()
             .any(|c| matches!(c, settings::Change::Reload))
         {
             self.reload();
-            return true;
+            return SettingsPoll::Reloaded;
+        }
+        let mut poll = SettingsPoll::Same;
+        for (name, text) in said {
+            let file = self.plugin_file(&name);
+            self.registry.borrow_mut().show(UiPiece::Notice {
+                text: format!("script {file}: {text}"),
+                level: Level::Warn,
+            });
+            poll = SettingsPoll::Raised;
         }
         #[derive(Serialize)]
         struct Changed {
@@ -1000,6 +1040,7 @@ impl Scripts {
             if handlers.is_empty() {
                 continue;
             }
+            poll = SettingsPoll::Raised;
             let event = Changed {
                 kind: "settings_changed",
                 keys,
@@ -1023,12 +1064,21 @@ impl Scripts {
                 );
             }
         }
-        false
+        poll
+    }
+
+    /// How plugin `name`'s entry file is named in notices.
+    fn plugin_file(&self, name: &str) -> String {
+        match self.registry.borrow().sources.get(name) {
+            Some(Source::Code(file, _, _)) => file.clone(),
+            _ => format!("{name}/init.luau"),
+        }
     }
 
     /// Reloads all scripts when a file was added, changed or removed.
     pub fn reload_if_changed(&mut self) -> bool {
-        if stamps(&scan(&self.dirs())) == self.stamps {
+        let found = scan(&self.dirs());
+        if stamps(&found) == self.stamps && manifest_stamps(&found) == self.manifest_stamps {
             return false;
         }
         self.reload();
@@ -1069,6 +1119,7 @@ impl Scripts {
         }));
         let found = scan(&self.dirs());
         self.stamps = stamps(&found);
+        self.manifest_stamps = manifest_stamps(&found);
         self.plugin_stamps = plugin_stamps(&found);
         match env::sandbox(&self.lua) {
             Ok(globals) => self.registry.borrow_mut().globals = Some(globals),
@@ -1177,7 +1228,14 @@ impl Scripts {
                 )
             });
         }
-        let book = self.read_settings(&found, &order);
+        let (book, refused) = self.read_settings(&found, &sources);
+        for name in &refused {
+            sources.insert(
+                name.clone(),
+                Source::Unreadable("its plugin.toml is not valid".into()),
+            );
+        }
+        order.retain(|name| !refused.contains(name));
         {
             let mut r = self.registry.borrow_mut();
             r.sources = sources;
@@ -1995,6 +2053,18 @@ const BUILTIN: &str = "builtin.luau";
 /// agent's finished blocks.
 pub const OPT_IN_KINDS: [&str; 3] = ["text_delta", "thinking_delta", "agent_event"];
 
+/// What [`Scripts::settings_if_changed`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPoll {
+    /// Nothing changed, or nobody listens.
+    Same,
+    /// Plugins were told (`settings_changed`, or a notice): what they
+    /// showed is waiting in [`Scripts::take_output`].
+    Raised,
+    /// A `reload = true` setting changed: the scripts reloaded.
+    Reloaded,
+}
+
 /// Event kinds that were renamed: the new name, then the old one. A
 /// handler for either hears both, for one release.
 pub const LEGACY_KINDS: [(&str, &str); 2] =
@@ -2079,6 +2149,19 @@ fn scan(dirs: &[(PathBuf, Origin)]) -> Vec<Found> {
 }
 
 /// The script files and their change times.
+/// The `plugin.toml` beside each plugin folder's `init.luau`, and its
+/// change time.
+fn manifest_stamps(found: &[Found]) -> Vec<(PathBuf, Option<SystemTime>)> {
+    (found.iter())
+        .filter(|f| f.entry && f.path.file_name().is_some_and(|n| n == "init.luau"))
+        .filter_map(|f| f.path.parent().map(|d| d.join("plugin.toml")))
+        .map(|p| {
+            let time = fs::metadata(&p).and_then(|m| m.modified()).ok();
+            (p, time)
+        })
+        .collect()
+}
+
 fn stamps(found: &[Found]) -> Vec<(PathBuf, Option<SystemTime>)> {
     found.iter().map(|f| (f.path.clone(), f.time)).collect()
 }

@@ -191,7 +191,9 @@ pub fn plugin_h7(
                 }
                 return Ok(Value::Nil);
             }
-            match c.as_ref().and_then(|core| core.setting(&key)) {
+            let value = c.as_ref().and_then(|core| core.setting(&key));
+            let value = value.and_then(|v| r.borrow().settings.scrub(&owner.name, &key, v));
+            match value {
                 Some(value) => to_lua(lua, &value),
                 None => Ok(Value::Nil),
             }
@@ -205,7 +207,12 @@ pub fn plugin_h7(
         "__index",
         lua.create_function(move |lua, (_, key): (Value, String)| {
             match r.borrow().settings.get(&owner.name, &key) {
-                Some(value) => to_lua(lua, &value),
+                Some(value) => {
+                    // A list it holds is read-only too.
+                    let value = to_lua(lua, &value)?;
+                    crate::env::freeze_deep(&value);
+                    Ok(value)
+                }
                 None => Ok(Value::Nil),
             }
         })?,
@@ -219,7 +226,9 @@ pub fn plugin_h7(
         })?,
     )?;
     meta.set("__metatable", false)?;
+    meta.set_readonly(true);
     settings.set_metatable(Some(meta))?;
+    settings.set_readonly(true);
     h7.set("settings", settings)?;
     h7.set("fs", fs_table(lua)?)?;
     let api = lua.create_table()?;
