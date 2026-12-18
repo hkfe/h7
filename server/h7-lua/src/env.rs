@@ -31,7 +31,8 @@ pub fn sandbox(lua: &Lua) -> Result<Table> {
 
 /// In a testkit build, under `H7_TEST_CLOCK`, `os.time()` (the current
 /// time) is that clock, and under `H7_TEST_SEED` `math.random` starts
-/// from a seed of its own: the same plugins draw the same frames. Before
+/// from a seed of its own (one for the VM all plugins share): the same
+/// plugins draw the same frames. Before
 /// [`sandbox`], which makes the libraries read-only.
 pub fn test_clock_and_seed(lua: &Lua) -> Result<()> {
     if !h7_core::testkit::ON {
@@ -55,8 +56,8 @@ pub fn test_clock_and_seed(lua: &Lua) -> Result<()> {
     if let Some(seed) = h7_core::testkit::seed_for("lua") {
         let math: Table = lua.globals().get("math")?;
         let randomseed: mlua::Function = math.get("randomseed")?;
-        // Luau takes the seed as a number: keep it exact.
-        randomseed.call::<()>((seed % (1 << 52)) as f64)?;
+        // Luau's math.randomseed takes a 32-bit integer.
+        randomseed.call::<()>((seed % (1 << 31)) as i32)?;
     }
     Ok(())
 }

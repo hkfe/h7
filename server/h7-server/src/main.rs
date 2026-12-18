@@ -61,6 +61,7 @@ fn main() -> ExitCode {
     };
     private_home(&home);
     log::init(&home);
+    h7_core::testkit::set_home(&home);
     // The home is this server's before anything in it changes.
     let endpoint = transport::endpoint(&home);
     let _lock = match lock::take(&home, &endpoint, lock::WAIT) {
