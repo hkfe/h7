@@ -154,6 +154,8 @@ if [ -z "$dir" ] && [ "$tty" = 1 ]; then
     dir=$answer
 fi
 [ -n "$dir" ] || dir=$default_dir
+# A ~ typed at the prompt is the home folder, as the shell would have it.
+# shellcheck disable=SC2088
 case $dir in
     "~") dir=$HOME ;;
     "~/"*) dir=$HOME/${dir#"~/"} ;;

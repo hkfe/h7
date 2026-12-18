@@ -202,7 +202,7 @@ function Install-H7 {
             Write-Host "installing h7 $ver ($target) into $home7"
             $sums = Join-Path $tmp 'SHA256SUMS'
             try { Get-H7Download "$base/SHA256SUMS" $sums }
-            catch { throw "cannot download $base/SHA256SUMS: is there a release v$ver? See https://github.com/$repo/releases" }
+            catch { throw "cannot download $base/SHA256SUMS: is there a release v${ver}? See https://github.com/$repo/releases" }
             $expected = $null
             foreach ($line in Get-Content $sums) {
                 if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $name) { $expected = $Matches[1].ToLower(); break }
@@ -212,7 +212,12 @@ function Install-H7 {
             $archive = Join-Path $tmp $name
             try { Get-H7Download "$base/$name" $archive }
             catch { throw "cannot download $base/$name" }
-            $got = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLower()
+            # .NET, not Get-FileHash: its module may not load when PowerShell 7
+            # started this Windows PowerShell.
+            $sha = [Security.Cryptography.SHA256]::Create()
+            $stream = [IO.File]::OpenRead($archive)
+            try { $got = (($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) -join '') }
+            finally { $stream.Dispose(); $sha.Dispose() }
             if ($got -ne $expected) {
                 throw ("SHA-256 MISMATCH: $name is not the file release v$ver lists.`n" +
                     "  downloaded: $got`n  SHA256SUMS: $expected`n" +
