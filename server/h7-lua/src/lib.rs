@@ -45,11 +45,13 @@
 //! handlers, commands, keys and callbacks (see [`PluginId`]).
 
 mod api;
+pub mod api_version;
 mod budget;
 mod consent;
 mod env;
 mod ui;
 
+pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
 
