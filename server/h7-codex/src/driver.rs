@@ -321,12 +321,23 @@ impl Driver for CodexDriver {
         approval: Approval,
         then_mode: Option<&str>,
     ) -> io::Result<()> {
+        let allow = match approval {
+            Approval::Allow => true,
+            Approval::Deny(_) => false,
+            // Codex runs what it asked about: an edited input would be
+            // ignored, so it is refused, not allowed.
+            Approval::AllowEdited(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Codex cannot run a command with changed input",
+                ));
+            }
+        };
         let mut session = lock(&self.session);
         let (id, prompt) = session
             .mapper
             .pending(request_id)
             .ok_or(io::ErrorKind::NotFound)?;
-        let allow = !matches!(approval, Approval::Deny(_));
         let response = match prompt {
             Prompt::Decision => json!({"decision": if allow { "accept" } else { "decline" }}),
             Prompt::Permissions(requested) => {
