@@ -45,6 +45,7 @@ jobs:
       rust: ${{ steps.plan.outputs.rust }}
       tui: ${{ steps.plan.outputs.tui }}
       e2e: ${{ steps.plan.outputs.e2e }}
+      snap: ${{ steps.plan.outputs.snap }}
       python: ${{ steps.plan.outputs.python }}
       index: ${{ steps.plan.outputs.index }}
       luau: ${{ steps.plan.outputs.luau }}
@@ -291,6 +292,138 @@ jobs:
           path: ${{ runner.temp }}/junit/
           if-no-files-found: ignore
           retention-days: 14
+      - name: Kill leftover servers
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
+            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
+          else
+            pkill -9 -x h7-server || true
+            pkill -9 -x fake-claude || true
+          fi
+
+  # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
+  # with their baselines. Advisory for now: not in `ci.needs` (QN-7 makes
+  # the ubuntu leg required once it has proved stable). The ubuntu leg is
+  # the reference: on a pull request it also draws the pictures of what
+  # changed since the base (`snap-report`, which snap-comment.yml posts).
+  # The other systems compare without failing, so a difference between
+  # systems shows in their summaries.
+  snap:
+    name: snap (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.snap == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
+    timeout-minutes: 30
+    env:
+      # Same as the rust job, so its cache key matches.
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - run: cargo build --locked -p h7-server -p fake-claude -p h7-snap
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: clients/tui
+      - name: Draw the scenes
+        working-directory: clients/tui
+        env:
+          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          # Each scene has a home of its own; this one is never used.
+          H7_HOME: ${{ runner.temp }}/h7-home
+        # Twice each, in fresh worlds: a scene that draws two frames fails here.
+        run: node_modules/.bin/bun snap/run.ts --out "$RUNNER_TEMP/head" --repeat 2
+      - name: Compare with the baselines
+        id: check
+        run: |
+          set +e
+          target/debug/h7-snap check --baseline clients/tui/snap/baselines --current "$RUNNER_TEMP/head" \
+            > "$RUNNER_TEMP/check.txt"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/check.txt"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Snapshots ($RUNNER_OS)"
+            echo
+            if [ "$code" -eq 0 ]; then
+              echo "Every scene matches its baseline."
+            else
+              echo "The screens differ from \`clients/tui/snap/baselines\`. If the change is meant, run"
+              echo "\`npm run snap -- --update\` in \`clients/tui\` (H7_SERVER set) and commit the baselines."
+            fi
+            echo
+            echo '```'
+            head -c 60000 "$RUNNER_TEMP/check.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # What the pull request changes on screen: the base's baselines
+      # against the frames drawn now.
+      - name: Pictures of the change
+        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          base="$RUNNER_TEMP/base"
+          mkdir -p "$base"
+          git fetch --depth=1 origin "$BASE_SHA"
+          # None at the base (the scenes are new): every scene is added.
+          if git cat-file -e "$BASE_SHA:clients/tui/snap/baselines" 2>/dev/null; then
+            git archive "$BASE_SHA" clients/tui/snap/baselines | tar -x -C "$base" --strip-components=4
+          fi
+          out="$RUNNER_TEMP/snap-report"
+          target/debug/h7-snap report --base "$base" --head "$RUNNER_TEMP/head" --out "$out"
+          python3 - "$out/meta.json" <<'PY'
+          import json, os, sys
+          meta = {
+              "pr": int(os.environ["PR"]),
+              "head_sha": os.environ["HEAD_SHA"],
+              "merge_sha": os.environ["MERGE_SHA"],
+              "base_sha": os.environ["BASE_SHA"],
+              "run_id": int(os.environ["RUN_ID"]),
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as f:
+              json.dump(meta, f)
+              f.write("\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: snap-report
+          path: ${{ runner.temp }}/snap-report/
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: snap-frames-${{ matrix.os }}
+          path: ${{ runner.temp }}/head/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: The scenes match their baselines
+        env:
+          CODE: ${{ steps.check.outputs.code }}
+        run: test "$CODE" = 0
       - name: Kill leftover servers
         if: always()
         run: |

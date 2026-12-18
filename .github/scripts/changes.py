@@ -70,6 +70,10 @@ GROUPS = {
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.
     "e2e": RUST_INPUTS + ["plugin-registry/*", "clients/tui/*", "tui/*"],
+    # The snapshot scenes (clients/tui/snap): whatever can change a frame
+    # (the TUI, the server and its plugins, fake-claude) or how frames are
+    # compared and drawn (h7-snap, which RUST_INPUTS has).
+    "snap": RUST_INPUTS + ["plugin-registry/*", "clients/tui/*"],
     # install.py, tools/ (h7up, h7pkg, the tests of .github/scripts) and what
     # those tests read.
     "python": [
@@ -154,7 +158,7 @@ FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 # The pulls/N/files API lists at most 3000 files: more may be missing.
 MAX_FILES = 3000
 
-KEYS = ["rust", "tui", "e2e", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
+KEYS = ["rust", "tui", "e2e", "snap", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
 
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
@@ -180,7 +184,7 @@ def plan(event, files, labels, ref=""):
     labels = set(labels)
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
     result = {}
-    for key in ["rust", "tui", "e2e", "python", "index", "luau", "actionlint"]:
+    for key in ["rust", "tui", "e2e", "snap", "python", "index", "luau", "actionlint"]:
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, GROUPS[key]) for f in files)
     # A staging push builds only when a build input changed: the pull request
     # already ran the tests, the nightly builds staging anyway, and four
