@@ -13,7 +13,7 @@
 //! answer is kept in `<home>/trusted.json`. In a folder that brings plugins, its
 //! commands and keys replace the global ones of the same name there.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -441,9 +441,13 @@ fn now_ms() -> u64 {
 }
 
 /// What a script showed, and the session it is about.
+#[derive(Default)]
 pub struct Shown {
     pub session_id: Option<String>,
     pub ui: Vec<Ui>,
+    /// The pieces shown for one window (from its key or command, or
+    /// inside `h7.window`), by `ui_id`: they go to that window alone.
+    pub windows: BTreeMap<String, u64>,
 }
 
 enum Job {
@@ -456,6 +460,8 @@ enum Job {
         name: String,
         args: String,
         session: Option<(String, Session)>,
+        /// The window that sent it.
+        window: u64,
         reply: Sender<Option<Shown>>,
     },
     /// A model call a script made has its answer.
@@ -501,6 +507,7 @@ enum Job {
         reply: Sender<Vec<Ui>>,
     },
     Key {
+        window: u64,
         cwd: PathBuf,
         key: String,
         view: Option<String>,
@@ -512,6 +519,8 @@ enum Job {
 
 /// A key for the scripts: a bound key, or one for an open screen or popup.
 pub struct Key {
+    /// The window that sent it: what the scripts show for it goes there.
+    pub window: u64,
     pub cwd: PathBuf,
     pub key: String,
     pub view: Option<String>,
@@ -577,6 +586,7 @@ impl Plugins {
         name: String,
         args: String,
         session: Option<(String, Session)>,
+        window: u64,
     ) -> Option<Shown> {
         let (reply, answer) = mpsc::channel();
         let job = Job::Run {
@@ -584,6 +594,7 @@ impl Plugins {
             name,
             args,
             session,
+            window,
             reply,
         };
         let _ = self.jobs.send(job);
@@ -678,6 +689,7 @@ impl Plugins {
     pub fn key(&self, key: Key) -> Option<Shown> {
         let (reply, answer) = mpsc::channel();
         let _ = self.jobs.send(Job::Key {
+            window: key.window,
             cwd: key.cwd,
             key: key.key,
             view: key.view,
@@ -785,13 +797,14 @@ impl Host {
                 name,
                 args,
                 session,
+                window,
                 reply,
             } => {
                 let (session_id, session) = session.unzip();
                 self.at(Some(&cwd));
                 let runtime = self.command_runtime(&cwd, &name);
                 let shown = self.runtime(&runtime).and_then(|scripts| {
-                    (scripts.run_command(&name, &args, session.as_ref()))
+                    (scripts.run_command_from(Some(window), &name, &args, session.as_ref()))
                         .then(|| scripts.take_output())
                 });
                 let shown = shown.map(|ui| self.shown(&runtime, session_id, ui));
@@ -911,6 +924,7 @@ impl Host {
                 let _ = reply.send(pieces);
             }
             Job::Key {
+                window,
                 cwd,
                 key,
                 view,
@@ -923,14 +937,20 @@ impl Host {
                 let folder = self.folder_runtime(&cwd, true);
                 // The folder's own view or binding, else the global one.
                 let runtime = match (folder, &view) {
-                    (Some(folder), Some(view)) if self.has(&folder, |s| s.shows(view)) => folder,
+                    (Some(folder), Some(view))
+                        if self.has(&folder, |s| s.shows_in(Some(window), view)) =>
+                    {
+                        folder
+                    }
                     (Some(folder), None) if self.has(&folder, |s| s.binds(&key)) => folder,
                     _ => RuntimeKey::Global,
                 };
                 let shown = self.runtime(&runtime).and_then(|scripts| {
                     let handled = match &view {
-                        Some(view) => scripts.view_key(view, &key, session.as_ref(), size),
-                        None => scripts.key(&key, session.as_ref(), size),
+                        Some(view) => {
+                            scripts.view_key_from(Some(window), view, &key, session.as_ref(), size)
+                        }
+                        None => scripts.key_from(Some(window), &key, session.as_ref(), size),
                     };
                     handled.then(|| scripts.take_output())
                 });
@@ -1070,6 +1090,7 @@ impl Host {
             let shown = Shown {
                 session_id: Some(session_id),
                 ui: ui.clone(),
+                ..Shown::default()
             };
             hub.deliver(None, shown);
         }
@@ -1105,6 +1126,7 @@ impl Host {
         Some(Shown {
             session_id: None,
             ui: Vec::new(),
+            ..Shown::default()
         })
     }
 
@@ -1181,6 +1203,7 @@ impl Host {
             return Shown {
                 session_id: None,
                 ui: vec![notice(text, Level::Info)],
+                ..Shown::default()
             };
         }
         if let Err(e) = self.core.trust_folder(cwd) {
@@ -1189,6 +1212,7 @@ impl Host {
             return Shown {
                 session_id: None,
                 ui: vec![notice(text, Level::Error)],
+                ..Shown::default()
             };
         }
         log::write(format!("trusted {}", cwd.display()));
@@ -1218,6 +1242,7 @@ impl Host {
         Shown {
             session_id: None,
             ui,
+            ..Shown::default()
         }
     }
 
@@ -1225,12 +1250,16 @@ impl Host {
     /// showed inside `h7.with` goes to that thread now, and the rest is
     /// returned. Notes the pick-lists so their answers find their runtime.
     fn shown(&mut self, runtime: &RuntimeKey, session_id: Option<String>, ui: Vec<Ui>) -> Shown {
-        let routes = (self.runtime(runtime))
-            .map(Scripts::take_routes)
+        let (routes, windows) = (self.runtime(runtime))
+            .map(|scripts| (scripts.take_routes(), scripts.take_windows()))
             .unwrap_or_default();
         let mut elsewhere: Vec<(String, Vec<Ui>)> = Vec::new();
         let mut here = Vec::new();
         for piece in ui {
+            if windows.contains_key(&piece.ui_id) {
+                here.push(piece);
+                continue;
+            }
             let to = routes
                 .get(&piece.ui_id)
                 .filter(|to| Some(*to) != session_id.as_ref());
@@ -1251,15 +1280,38 @@ impl Host {
                     Shown {
                         session_id: Some(to),
                         ui,
+                        ..Shown::default()
                     },
                 );
             }
         }
         self.note_picks(runtime, session_id.as_ref(), &here);
+        let windows = windows
+            .into_iter()
+            .filter(|(id, _)| here.iter().any(|ui| ui.ui_id == *id))
+            .collect();
         Shown {
             session_id,
             ui: here,
+            windows,
         }
+    }
+
+    /// Sends what was shown for one window there (once), and returns the
+    /// rest, for the threads it goes to.
+    fn windowed(&self, shown: Shown) -> Vec<Ui> {
+        let Shown { ui, windows, .. } = shown;
+        let (windowed, rest): (Vec<Ui>, Vec<Ui>) =
+            (ui.into_iter()).partition(|ui| windows.contains_key(&ui.ui_id));
+        if let (false, Some(hub)) = (windowed.is_empty(), self.hub.upgrade()) {
+            let shown = Shown {
+                ui: windowed,
+                windows,
+                ..Shown::default()
+            };
+            hub.deliver(None, shown);
+        }
+        rest
     }
 
     fn note_picks(&mut self, runtime: &RuntimeKey, session_id: Option<&String>, ui: &[Ui]) {
@@ -1307,6 +1359,10 @@ impl Host {
             id_of: Some(Arc::new({
                 let hub = hub.clone();
                 move |session: &Session| hub.upgrade().and_then(|hub| hub.id_of(session))
+            })),
+            window: Some(Arc::new({
+                let hub = hub.clone();
+                move |window: u64| hub.upgrade().and_then(|hub| hub.window_thread(window))
             })),
             drive: Some(sessions_access(&grants)),
             chat_changed: Some(Arc::new({
@@ -1378,7 +1434,8 @@ impl Host {
             match &key {
                 RuntimeKey::Global => self.deliver(&key, None, ui),
                 RuntimeKey::Folder(folder) => {
-                    let Shown { ui, .. } = self.shown(&key, None, ui);
+                    let shown = self.shown(&key, None, ui);
+                    let ui = self.windowed(shown);
                     self.to_folder(&folder.clone(), ui);
                 }
             }
@@ -1484,7 +1541,8 @@ impl Host {
             let loaded = scripts.loaded();
             let ui = scripts.take_output();
             // A question the scripts asked as they loaded can be answered.
-            let ui = self.shown(&key, None, ui).ui;
+            let shown = self.shown(&key, None, ui);
+            let ui = self.windowed(shown);
             for session_id in threads {
                 // What a script that is gone showed leaves every window.
                 hub.forget_scripts(&session_id, &loaded);
@@ -1504,6 +1562,7 @@ impl Host {
                     Shown {
                         session_id: Some(session_id),
                         ui,
+                        ..Shown::default()
                     },
                 );
             }

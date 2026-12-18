@@ -823,16 +823,22 @@ async fn a_removed_script_takes_its_segment_theme_and_screen_with_it() {
     .await;
 
     fs::remove_file(server.home.join("scripts/gone.luau")).unwrap();
-    // The segment goes, the screen closes and the theme is the client's own.
-    let removed = ui_until(&mut client, |p| p["kind"] == "status").await;
+    // The segment goes, the screen closes (in the window that opened it,
+    // first) and the theme is the client's own.
+    let (mut removed, mut closed, mut theme) = (None, false, None);
+    while removed.is_none() || !closed || theme.is_none() {
+        let piece = next_ui(&mut client).await["piece"].clone();
+        match piece["kind"].as_str() {
+            Some("status") => removed = Some(piece),
+            Some("close") => closed |= piece["key"] == "gone_screen",
+            Some("theme") => theme = Some(piece),
+            _ => {}
+        }
+    }
+    let removed = removed.unwrap();
     assert_eq!(removed["text"], "");
     assert_eq!(removed["key"], shown["key"]);
-    ui_until(&mut client, |p| {
-        p["kind"] == "close" && p["key"] == "gone_screen"
-    })
-    .await;
-    let theme = ui_until(&mut client, |p| p["kind"] == "theme").await;
-    assert_eq!(theme["colors"], json!({}));
+    assert_eq!(theme.unwrap()["colors"], json!({}));
 
     // A window that attaches now is not sent the old segment.
     let mut late = server.client().await;
@@ -995,4 +1001,67 @@ async fn autotitle_names_a_chat_after_its_first_exchange() {
     );
     let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
     assert!(!config.contains("[plugins.allowed]"), "{config}");
+}
+
+// Views were shared by every window: a screen one window opened with a key
+// showed in the others on the thread, and a redraw went to all of them.
+#[tokio::test]
+async fn a_view_opened_in_one_window_is_drawn_in_that_window_alone() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "board.luau",
+        r##"local open = {}
+           local function draw(ctx)
+             ctx.screen("board", {"board " .. ctx.window}, {
+               on_key = function(key, ctx) ctx.close("board") end,
+             })
+           end
+           h7.key("f2", "board", function(ctx)
+             open[ctx.window] = true
+             draw(ctx)
+           end)
+           h7.key("f3", "redraw", function(ctx)
+             for window in open do
+               h7.window(window, draw)
+             end
+             ctx.notify("redrawn")
+           end)"##,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    let key = |key: &str, view: Option<&str>| json!({"type":"ui.key","session_id":id,"cwd":dir,"key":key,"view":view,"columns":100,"rows":30});
+    assert_eq!(a.request(key("f2", None)).await.unwrap()["handled"], true);
+    let shown = next_ui(&mut a).await;
+    assert_eq!(shown["piece"]["kind"], "screen");
+    assert_eq!(shown["session_id"], id);
+    // Window b redraws every open board: a gets it, b only its notice.
+    assert_eq!(b.request(key("f3", None)).await.unwrap()["handled"], true);
+    let redrawn = next_ui(&mut b).await;
+    assert_eq!(redrawn["piece"]["kind"], "notice");
+    assert_eq!(
+        next_ui(&mut a).await["piece"]["lines"],
+        shown["piece"]["lines"]
+    );
+    // b has no board to send keys to; a closes its own.
+    assert_eq!(
+        b.request(key("esc", Some("board"))).await.unwrap()["handled"],
+        false
+    );
+    assert_eq!(
+        a.request(key("esc", Some("board"))).await.unwrap()["handled"],
+        true
+    );
+    assert_eq!(next_ui(&mut a).await["piece"]["kind"], "close");
+    assert!(b.queued().iter().all(|m| m["type"] != "ui"));
 }
