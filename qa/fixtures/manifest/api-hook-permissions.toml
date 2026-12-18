@@ -1,0 +1,15 @@
+schema = 2
+name = "hook-permissions"
+version = "0.1.0"
+description = "Contract fixture"
+authors = ["h7"]
+
+[h7]
+api = "^1.0"
+
+[permissions]
+guard = "blocks messages that paste secrets"
+context = "adds the git status to each message"
+prompt = true
+alter = "adds --dry-run to risky commands"
+steer = "keeps Claude going until the tests pass"

@@ -169,7 +169,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `tui/` | tui, e2e (`tui/src/protocol.ts`: rust too) |
 | `plugin-registry/` | rust, e2e, index, luau |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `qa/fixtures/` | python |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `tui/package.json`, `tui/package-lock.json`, `tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
@@ -186,6 +186,15 @@ Pushes to `staging` and `master`, the merge queue, a manual run
 (*Run workflow*) and the `ci:full` label run everything, the build too;
 the build also runs nightly. Labels are read when the run starts: after
 adding one, push or use *Re-run all jobs*.
+
+*Upgrade smoke* (`.github/workflows/upgrade.yml`) installs the last
+release before the source-tree move (`v0.2.1`) from source on Linux,
+Windows and macOS, runs `h7 update` to the pull request's commit, and
+checks that the new build is clean and up to date. It runs on pull
+requests that change `scripts/build*`, `tools/h7up/`, `install.py`,
+`.gitignore`, `Cargo.toml` or the TUI's `package.json`, and from
+*Run workflow* with another `from` tag. It is not required and not part
+of `ci`: if your change touches those paths, check that it is green.
 
 Reports:
 
