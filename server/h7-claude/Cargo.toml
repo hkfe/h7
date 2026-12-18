@@ -1,0 +1,19 @@
+[package]
+name = "h7-claude"
+description = "Runs the claude CLI in stream-json mode and turns its output into typed events."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-backend = { path = "../h7-backend" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
+tempfile.workspace = true

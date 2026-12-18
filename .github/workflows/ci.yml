@@ -26,9 +26,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Only a pull request's older runs are cancelled; every push to staging
-  # and master gets its full run.
+  # A pull request's newer run cancels its older one. A push to a branch
+  # waits for that branch's running run, and a newer push replaces a waiting
+  # one: it holds every earlier commit, so under a burst of merges staging
+  # gets the run of its latest commit instead of a queue of stale ones.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'pr' || github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -43,6 +45,8 @@ jobs:
       rust: ${{ steps.plan.outputs.rust }}
       tui: ${{ steps.plan.outputs.tui }}
       e2e: ${{ steps.plan.outputs.e2e }}
+      qa: ${{ steps.plan.outputs.qa }}
+      snap: ${{ steps.plan.outputs.snap }}
       python: ${{ steps.plan.outputs.python }}
       index: ${{ steps.plan.outputs.index }}
       luau: ${{ steps.plan.outputs.luau }}
@@ -67,6 +71,10 @@ jobs:
           # Read now, not from the event: a re-run sees labels added since.
           gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' > "$RUNNER_TEMP/labels"
           echo "$(wc -l < "$RUNNER_TEMP/files") changed path(s); labels: $(tr '\n' ' ' < "$RUNNER_TEMP/labels")"
+      # The layout and dependency rules (scripts/check-deps.py): here, so
+      # every pull request is checked, whatever it changes.
+      - name: Dependency rules
+        run: python3 scripts/check-deps.py
       - name: Plan
         id: plan
         env:
@@ -116,17 +124,32 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      - name: Lock dir backstop
+        shell: bash
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # One cache per OS, shared with e2e and luau (same key), saved only
+      # from staging: pull request caches would evict it and no other
+      # branch could use them.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The server builds without Discord too (NP-31): once, on Linux.
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy --locked -p h7-server --no-default-features -- -D warnings
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # The tests start fake-claude, which is not built for other packages.
-      - run: cargo build --locked -p fake-claude
+      # The tests start fake-claude, which is not built for other packages,
+      # and h7-qa's start h7-server.
+      - run: cargo build --locked -p fake-claude -p h7-server
       - name: Packages
         shell: bash
         run: |
@@ -148,7 +171,12 @@ jobs:
         run: |
           read -ra args <<< "$NEXTEST_PACKAGES"
           cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}"
-      - name: Flaky tests
+      # The chaos hooks (h7_core::testkit), in a build that has them.
+      - name: Testkit tests
+        if: ${{ !cancelled() && (contains(env.NEXTEST_PACKAGES, 'h7-server') || env.NEXTEST_PACKAGES == '--workspace') }}
+        shell: bash
+        run: cargo nextest run --locked --profile ci-testkit -p h7-core -p h7-server --features h7-server/testkit
+      - name: Flaky tests and timing
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -156,12 +184,13 @@ jobs:
         run: |
           mkdir -p junit
           if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
-          for tier in unit integration; do
+          for tier in unit integration testkit; do
             xml="target/nextest/ci-$tier/junit.xml"
             [ -f "$xml" ] || continue
             cp "$xml" "junit/rust-$tier.xml"
             "$py" .github/scripts/junit_report.py nextest-flaky "$xml" \
               --job "rust ($OS) $tier" --out "junit/flaky-rust-$tier.json"
+            "$py" .github/scripts/junit_report.py timing "$xml" --title "rust ($OS): $tier tests"
           done
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -191,17 +220,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - working-directory: tui
+      - working-directory: clients/tui
         run: npm ci
-      - working-directory: tui
+      - working-directory: clients/tui
         run: npm run typecheck
       # Every TUI test (they are fast). A failed test file runs once more;
       # a test that passes then is reported as flaky.
       - name: Unit tests
-        working-directory: tui
+        working-directory: clients/tui
         env:
           JOB: tui (${{ matrix.os }})
-        run: ../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" tui
+        run: ../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" tui
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -210,7 +239,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The TUI against the real h7-server (tui/test/*.e2e.test.ts), with
+  # The TUI against the real h7-server (clients/tui/test/*.e2e.test.ts), with
   # fake-claude as `claude`. The tests start the server hidden, each with its
   # own temp H7_HOME, and stop it at the end; the last step kills any left.
   e2e:
@@ -232,6 +261,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      - name: Lock dir backstop
+        shell: bash
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       # Reuses the rust job's cache (same key); only the rust job saves it.
       - uses: Swatinem/rust-cache@v2
@@ -243,9 +277,9 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-        working-directory: tui
+        working-directory: clients/tui
       - name: bun test (e2e)
-        working-directory: tui
+        working-directory: clients/tui
         env:
           H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
           # Nothing may touch the runner's ~/.h7, even by mistake.
@@ -253,7 +287,16 @@ jobs:
           JOB: e2e (${{ matrix.os }})
           # A skipped e2e test is a failure here: that is what this job is for.
           NO_SKIPS: "1"
-        run: ../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" e2e e2e.test
+          # The snapshot scenes' frames (test/snap.e2e.test.ts).
+          SNAP_OUT: ${{ runner.temp }}/snap
+        run: ../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" e2e e2e.test
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: snap-${{ matrix.os }}
+          path: ${{ runner.temp }}/snap/
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -261,6 +304,213 @@ jobs:
           path: ${{ runner.temp }}/junit/
           if-no-files-found: ignore
           retention-days: 14
+      - name: Kill leftover servers
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
+            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
+          else
+            pkill -9 -x h7-server || true
+            pkill -9 -x fake-claude || true
+          fi
+
+  # h7-qa's scenarios (devtools/h7-qa): the protocol's conformance and the
+  # smoke tests, each against a fresh h7-server on a temp home with
+  # fake-claude as `claude`. A failure prints the step, what it expected
+  # and the end of the server's log; the JSON results are kept.
+  qa:
+    name: qa (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.qa == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # Same as the rust job, so its cache key matches.
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - run: cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
+      - name: Scenarios
+        env:
+          # Nothing may touch the runner's ~/.h7, even by mistake.
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/qa/kept"
+          # A failed scenario's folder (home, server.log, work) is kept
+          # here and uploaded.
+          export TMPDIR="$RUNNER_TEMP/qa/kept" TEMP="$RUNNER_TEMP/qa/kept" TMP="$RUNNER_TEMP/qa/kept"
+          target/debug/h7-qa run protocol/conformance qa/scenarios/smoke --json --keep \
+            | tee "$RUNNER_TEMP/qa/results.jsonl"
+      - name: Failed scenarios
+        if: failure()
+        run: |
+          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" - "$RUNNER_TEMP/qa/results.jsonl" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          print("### qa: failed scenarios\n")
+          for line in open(sys.argv[1], encoding="utf-8"):
+              try:
+                  r = json.loads(line)
+              except ValueError:
+                  continue
+              if r.get("passed"):
+                  continue
+              f = r.get("failure") or {}
+              print(f"- **{r.get('name')}** (`{r.get('file')}`), step {f.get('step')}: {f.get('why', '')[:500]}")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: qa-${{ matrix.os }}
+          path: ${{ runner.temp }}/qa/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Kill leftover servers
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
+            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
+          else
+            pkill -9 -x h7-server || true
+            pkill -9 -x fake-claude || true
+          fi
+
+  # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
+  # with their baselines. In `ci.needs`, but only the ubuntu leg can fail
+  # it (the others continue on error). The ubuntu leg is the reference: on a pull request it also draws the pictures of what
+  # changed since the base (`snap-report`, which snap-comment.yml posts).
+  # The other systems compare without failing, so a difference between
+  # systems shows in their summaries.
+  snap:
+    name: snap (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.snap == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
+    timeout-minutes: 30
+    env:
+      # Same as the rust job, so its cache key matches.
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - run: cargo build --locked -p h7-server -p fake-claude -p h7-snap
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: clients/tui
+      - name: Draw the scenes
+        working-directory: clients/tui
+        env:
+          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          # Each scene has a home of its own; this one is never used.
+          H7_HOME: ${{ runner.temp }}/h7-home
+        # Twice each, in fresh worlds: a scene that draws two frames fails here.
+        run: node_modules/.bin/bun snap/run.ts --out "$RUNNER_TEMP/head" --repeat 2
+      - name: Compare with the baselines
+        id: check
+        run: |
+          set +e
+          target/debug/h7-snap check --baseline clients/tui/snap/baselines --current "$RUNNER_TEMP/head" \
+            > "$RUNNER_TEMP/check.txt"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/check.txt"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Snapshots ($RUNNER_OS)"
+            echo
+            if [ "$code" -eq 0 ]; then
+              echo "Every scene matches its baseline."
+            else
+              echo "The screens differ from \`clients/tui/snap/baselines\`. If the change is meant, run"
+              echo "\`npm run snap -- --update\` in \`clients/tui\` (H7_SERVER set) and commit the baselines."
+            fi
+            echo
+            echo '```'
+            head -c 60000 "$RUNNER_TEMP/check.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # What the pull request changes on screen: the base's baselines
+      # against the frames drawn now.
+      - name: Pictures of the change
+        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          base="$RUNNER_TEMP/base"
+          mkdir -p "$base"
+          git fetch --depth=1 origin "$BASE_SHA"
+          # None at the base (the scenes are new): every scene is added.
+          if git cat-file -e "$BASE_SHA:clients/tui/snap/baselines" 2>/dev/null; then
+            git archive "$BASE_SHA" clients/tui/snap/baselines | tar -x -C "$base" --strip-components=4
+          fi
+          out="$RUNNER_TEMP/snap-report"
+          target/debug/h7-snap report --base "$base" --head "$RUNNER_TEMP/head" --out "$out"
+          python3 - "$out/meta.json" <<'PY'
+          import json, os, sys
+          meta = {
+              "pr": int(os.environ["PR"]),
+              "head_sha": os.environ["HEAD_SHA"],
+              "merge_sha": os.environ["MERGE_SHA"],
+              "base_sha": os.environ["BASE_SHA"],
+              "run_id": int(os.environ["RUN_ID"]),
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as f:
+              json.dump(meta, f)
+              f.write("\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: snap-report
+          path: ${{ runner.temp }}/snap-report/
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: snap-frames-${{ matrix.os }}
+          path: ${{ runner.temp }}/head/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: The scenes match their baselines
+        env:
+          CODE: ${{ steps.check.outputs.code }}
+        run: test "$CODE" = 0
       - name: Kill leftover servers
         if: always()
         run: |
@@ -291,18 +541,24 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
-      # install.py, h7 update and the plugin handler promise Python 3.9;
+      # install.py, h7 update, drift and the plugin handler promise Python 3.9;
       # the registry script (in the rest of the handler's tests) needs 3.11.
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.oldest }}
       - run: python -m unittest discover -s tools/h7up -t tools -v
+      - run: python -m unittest discover -s devtools/drift -p "test_*.py" -v
+      # The docs generator runs on Vercel's Python 3.9.
+      - name: The docs generator on the oldest Python
+        run: python -m unittest discover -s devtools/docs -t devtools/docs -v
       - name: The plugin handler on the oldest Python, without tomllib
         run: python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: python -m unittest discover -s tools -v
+      - name: devtools (the snapshot comment's checks)
+        run: python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v
 
   # Lints the workflow files themselves (and their shell, with shellcheck).
   actionlint:
@@ -329,14 +585,26 @@ jobs:
     needs: changes
     if: needs.changes.outputs.index == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # Schema-2 manifests are checked by h7-manifest (registry.py runs it).
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - name: The manifest checker
+        run: |
+          cargo build --locked -p h7-manifest
+          echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
       - name: Registry index, names and dependencies
         run: python scripts/registry.py check
       - name: Install handler and dispatch bot tests
@@ -407,11 +675,67 @@ jobs:
           python3 .github/scripts/junit_report.py post junit --repo "$REPO" \
             --run-url "$RUN_URL" --sha "$SHA" --pr "$PR"
 
+  # Coverage (cargo-llvm-cov) of the Rust tests, on pushes to staging only:
+  # an artifact (lcov.info and the HTML report) and a summary. Test failures
+  # are the rust job's to report; here they only lower the numbers.
+  coverage:
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      - name: Lock dir backstop
+        shell: bash
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      # For the toolchain rust-toolchain.toml pins.
+      - run: rustup component add llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: coverage
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
+      - name: Tests with coverage
+        run: |
+          set -euo pipefail
+          cargo llvm-cov nextest --locked --workspace --profile ci-coverage --ignore-run-fail --no-report
+          cargo llvm-cov report --lcov --output-path lcov.info
+          cargo llvm-cov report --html
+          cargo llvm-cov report --summary-only | tee coverage.txt
+      - name: Summary
+        run: |
+          {
+            echo "### Rust coverage"
+            echo
+            echo '```'
+            # The TOTAL line first, then every file.
+            grep '^TOTAL' coverage.txt || true
+            echo
+            cat coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            lcov.info
+            coverage.txt
+            target/llvm-cov/html/
+          retention-days: 30
+
   # The one required check. Passes when every job that had to run passed;
   # a job skipped as irrelevant counts as passed, a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, python, actionlint, index, luau, build, report]
+    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

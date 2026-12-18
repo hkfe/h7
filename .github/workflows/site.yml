@@ -1,8 +1,9 @@
 name: Site
 
-# The h7.dev landing page: site/ is served as is by Vercel (vercel.json),
-# whose build only copies in packaging/install/install.sh and install.ps1
-# (h7.dev/install.sh, /install.ps1) and checks that relative links
+# h7.dev: site/ is served by Vercel (vercel.json), whose build is
+# scripts/site-build.sh: it copies in packaging/install/install.sh and
+# install.ps1 (h7.dev/install.sh, /install.ps1), builds the docs
+# (h7.dev/docs, devtools/docs/build.py) and checks that relative links
 # resolve. Runs that same build, and checks vercel.json is valid JSON.
 
 on:
@@ -13,6 +14,11 @@ on:
       - "scripts/check-site-links.sh"
       - "packaging/install/install.*"
       - ".github/workflows/site.yml"
+      - "scripts/site-build.sh"
+      - "devtools/docs/**"
+      - "docs/guide/**"
+      - "plugin-registry/index.json"
+      - "plugin-registry/*/plugin.toml"
   push:
     branches: [staging, master]
     paths:
@@ -21,6 +27,11 @@ on:
       - "scripts/check-site-links.sh"
       - "packaging/install/install.*"
       - ".github/workflows/site.yml"
+      - "scripts/site-build.sh"
+      - "devtools/docs/**"
+      - "docs/guide/**"
+      - "plugin-registry/index.json"
+      - "plugin-registry/*/plugin.toml"
   workflow_dispatch:
 
 permissions:
@@ -36,8 +47,17 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: The Vercel build (copies in the install scripts, checks links)
-        run: eval "$(jq -r .buildCommand vercel.json)"
+      # Vercel's build image has Python 3.9; the oldest setup-python has for
+      # this Ubuntu is 3.10 (the python job tests the generator on 3.9).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: The Vercel build (install scripts, the docs, the link check)
+        run: |
+          test "$(jq -r .buildCommand vercel.json)" = "bash scripts/site-build.sh"
+          bash scripts/site-build.sh
+      - name: The docs were built
+        run: test -s site/docs/index.html && test -s site/docs/guide/install.html
       - name: The install scripts are served
         run: test -s site/install.sh && test -s site/install.ps1
       - name: vercel.json is valid JSON

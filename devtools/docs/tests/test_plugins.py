@@ -1,0 +1,111 @@
+"""The plugin directory (devtools/docs/h7docs/plugins.py): index formats,
+the manifest reader, escaping, and the pages for this repo's registry."""
+
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+DOCS = Path(__file__).resolve().parents[1]
+ROOT = DOCS.parents[1]
+sys.path.insert(0, str(DOCS))
+
+from h7docs import model, plugins, render  # noqa: E402
+
+
+class Fixture:
+    def __init__(self, index, manifests=None):
+        self.root = Path(tempfile.mkdtemp())
+        reg = self.root / "plugin-registry"
+        reg.mkdir()
+        (reg / "index.json").write_text(json.dumps(index), encoding="utf-8")
+        for name, text in (manifests or {}).items():
+            (reg / name).mkdir()
+            (reg / name / "plugin.toml").write_text(text, encoding="utf-8")
+
+    def close(self):
+        shutil.rmtree(self.root)
+
+
+class PluginsTest(unittest.TestCase):
+    def fixture(self, index, manifests=None):
+        f = Fixture(index, manifests)
+        self.addCleanup(f.close)
+        return f
+
+    def test_format_1_keys_are_names_and_default_is_false_when_missing(self):
+        f = self.fixture({"format": 1, "plugins": {"b": {"version": "1"}, "a": {"version": "2", "default": True}}})
+        index = plugins.load_index(f.root / "plugin-registry")
+        self.assertEqual(index["b"]["default"], False)
+        section = plugins.load_plugins(f.root)
+        # The directory first, then the defaults, then the rest.
+        self.assertEqual([p.slug for p in section.pages], ["index", "a", "b"])
+        self.assertEqual(section.pages[0].url, "/docs/plugins")
+
+    def test_a_list_of_entries_with_names(self):
+        f = self.fixture({"format": 2, "plugins": [{"name": "x", "version": "1"}]})
+        self.assertEqual(list(plugins.load_index(f.root / "plugin-registry")), ["x"])
+
+    def test_the_manifest_reader(self):
+        f = self.fixture(
+            {"format": 1, "plugins": {}},
+            {"p": 'name = "p"\npermissions = ["model", "run"]  # why\nrun = ["gh"]\n[settings]\npermissions = ["no"]\n'},
+        )
+        m = plugins.read_manifest(f.root / "plugin-registry" / "p" / "plugin.toml")
+        self.assertEqual(m, {"name": "p", "permissions": ["model", "run"], "run": ["gh"]})
+
+    def test_permissions_requires_and_newer_fields_show(self):
+        f = self.fixture(
+            {
+                "format": 1,
+                "plugins": {
+                    "dep": {"version": "1"},
+                    "p": {
+                        "version": "1",
+                        "requires": ["dep", "gone"],
+                        "settings": {"every": {"description": "turns between checks"}},
+                        "errors": ["E_NO_GH"],
+                    },
+                },
+            },
+            {"p": 'permissions = ["run"]\nrun = ["git"]\n'},
+        )
+        page = {p.slug: p for p in plugins.load_plugins(f.root).pages}["p"]
+        self.assertIn('<a href="/docs/plugins/dep">dep</a>', page.body)
+        self.assertIn("<li>gone</li>", page.body)
+        self.assertIn("<code>run</code>", page.body)
+        self.assertIn("<code>git</code>", page.body)
+        self.assertIn("turns between checks", page.body)
+        self.assertIn("E_NO_GH", page.body)
+
+    def test_registry_text_is_escaped(self):
+        evil = '<script>alert(1)</script>" onmouseover="x'
+        f = self.fixture({"format": 1, "plugins": {"p": {"version": evil, "description": evil, "author": evil}}})
+        section = plugins.load_plugins(f.root)
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out)
+        render.write_site(out, [section], "1.0.0")
+        for path in out.rglob("*.html"):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("<script>", text, path)
+            self.assertNotIn('" onmouseover="', text, path)
+
+    def test_this_registry(self):
+        section = plugins.load_plugins(ROOT)
+        slugs = [p.slug for p in section.pages]
+        self.assertIn("motion", slugs)
+        self.assertIn("dispatch", slugs)
+        guide = model.load_guide(ROOT)
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out)
+        render.write_site(out, [guide, section], "1.0.0")
+        self.assertTrue((out / "plugins" / "index.html").is_file())
+        text = (out / "plugins" / "dispatch.html").read_text(encoding="utf-8")
+        self.assertIn("h7 plugin install dispatch", text)
+        self.assertIn("<code>agents</code>", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

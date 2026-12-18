@@ -1,0 +1,204 @@
+"""The docs generator (devtools/docs): the Markdown subset, front matter,
+the nav order, escaping, the built site and the palette's contrast.
+Python 3.9, standard library only."""
+
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+DOCS = Path(__file__).resolve().parents[1]
+ROOT = DOCS.parents[1]
+sys.path.insert(0, str(DOCS))
+
+from h7docs import markdown, model, render  # noqa: E402
+
+
+class MarkdownTest(unittest.TestCase):
+    def html(self, text):
+        return markdown.render(text)[0]
+
+    def test_headings_get_unique_ids(self):
+        body, heads = markdown.render("## The server\n\n## The server\n### `h7 stop` & more")
+        self.assertIn('<h2 id="the-server">', body)
+        self.assertIn('<h2 id="the-server-1">', body)
+        self.assertEqual([h[1] for h in heads], ["the-server", "the-server-1", "h7-stop-more"])
+
+    def test_paragraphs_join_lines(self):
+        self.assertEqual(self.html("one\ntwo\n\nthree"), "<p>one two</p>\n<p>three</p>")
+
+    def test_inline(self):
+        self.assertEqual(
+            markdown.inline("**bold** *it* `a<b` [x](http://e/?a=1&b=2)"),
+            '<strong>bold</strong> <em>it</em> <code>a&lt;b</code> <a href="http://e/?a=1&amp;b=2">x</a>',
+        )
+
+    def test_code_blocks_are_escaped_and_kept_verbatim(self):
+        out = self.html("```toml\na = \"<b>\"  # **not bold**\n```")
+        self.assertEqual(out, '<pre><code class="lang-toml">a = &quot;&lt;b&gt;&quot;  # **not bold**</code></pre>')
+
+    def test_lists(self):
+        self.assertEqual(self.html("- a\n- b\n  more"), "<ul><li>a</li><li>b more</li></ul>")
+        self.assertEqual(self.html("1. a\n2. b"), "<ol><li>a</li><li>b</li></ol>")
+
+    def test_tables(self):
+        out = self.html("| A | B |\n| --- | --- |\n| `x\\|y` | 2 |")
+        self.assertIn("<th>A</th><th>B</th>", out)
+        self.assertIn("<td><code>x|y</code></td><td>2</td>", out)
+
+    def test_blockquote_and_rule(self):
+        self.assertEqual(self.html("> said\n\n---"), "<blockquote><p>said</p></blockquote>\n<hr>")
+
+    def test_html_in_the_source_is_text(self):
+        out = self.html('<script>alert(1)</script> [x](javascript:"><b>)')
+        self.assertNotIn("<script>", out)
+        self.assertNotIn('"><b>', out)
+        self.assertIn("&lt;script&gt;", out)
+
+    def test_links_are_rewritten(self):
+        out = markdown.render("[k](keys.md#the-chat)", lambda u: "/docs/guide/keys#the-chat")[0]
+        self.assertIn('href="/docs/guide/keys#the-chat"', out)
+
+
+class FrontMatterTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def page(self, name, text):
+        path = self.dir / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_a_page(self):
+        p = model.load_page(self.page("x.md", "---\ntitle: X\norder: 3\n---\nbody\n"), "guide")
+        self.assertEqual((p.title, p.order, p.body.strip(), p.url), ("X", 3, "body", "/docs/guide/x"))
+
+    def test_errors_name_the_file_and_line(self):
+        cases = {
+            "nofm.md": ("# hi\n", 1, "front matter"),
+            "notitle.md": ("---\norder: 1\n---\n", 1, "title"),
+            "typo.md": ("---\ntitle: A\ntitel: B\n---\n", 3, "unknown front matter key 'titel'"),
+            "open.md": ("---\ntitle: A\n", 1, "closing"),
+            "order.md": ("---\ntitle: A\norder: first\n---\n", 1, "whole number"),
+            "Bad_Name.md": ("---\ntitle: A\n---\n", 1, "file name"),
+        }
+        for name, (text, line, words) in cases.items():
+            with self.assertRaises(model.DocsError, msg=name) as caught:
+                model.load_page(self.page(name, text), "guide")
+            self.assertEqual(caught.exception.line, line, name)
+            self.assertIn(words, str(caught.exception), name)
+            self.assertIn(name, str(caught.exception))
+
+    def test_version(self):
+        self.assertRegex(model.workspace_version(ROOT), r"^\d+\.\d+\.\d+")
+
+
+class SiteTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.out = Path(tempfile.mkdtemp())
+        cls.sections = [model.load_guide(ROOT)]
+        cls.written = render.write_site(cls.out, cls.sections, "9.9.9")
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.out)
+
+    def test_the_guide_is_in_order(self):
+        slugs = [p.slug for p in self.sections[0].pages]
+        self.assertEqual(slugs[:3], ["install", "first-thread", "keys"])
+        self.assertEqual(slugs[-1], "troubleshooting")
+
+    def test_every_page_is_written(self):
+        self.assertTrue((self.out / "index.html").is_file())
+        for page in self.sections[0].pages:
+            self.assertTrue((self.out / "guide" / f"{page.slug}.html").is_file(), page.slug)
+
+    def test_a_page_has_the_window_the_nav_and_the_version(self):
+        text = (self.out / "guide" / "keys.html").read_text(encoding="utf-8")
+        self.assertIn('<header class="titlebar">', text)
+        self.assertIn("docs</a> · Guide · Keys", text)
+        self.assertIn('<span class="ver">v9.9.9</span>', text)
+        self.assertIn('<a href="/docs/guide/keys" aria-current="page">Keys</a>', text)
+        self.assertIn('href="/docs.css"', text)
+
+    def test_links_between_pages_use_the_site_urls(self):
+        text = (self.out / "guide" / "install.html").read_text(encoding="utf-8")
+        self.assertIn('href="/docs/guide/first-thread"', text)
+        # Only the "edit this page" link names a Markdown file (on GitHub).
+        self.assertEqual(re.findall(r'href="(?!https://github.com/)[^"]*\.md[#"]', text), [])
+
+    def test_no_external_assets(self):
+        for path in self.written:
+            text = path.read_text(encoding="utf-8")
+            for ref in re.findall(r'(?:src|href)="([^"]+)"', text):
+                if ref.startswith(("http://", "https://")):
+                    self.assertNotRegex(text, r'<(?:script|link)[^>]+' + re.escape(ref), path)
+
+    def test_the_search_index(self):
+        import json
+
+        entries = json.loads((self.out / "search.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(entries), len(self.sections[0].pages))
+        for entry in entries:
+            self.assertEqual(set(entry), {"t", "u", "s", "h", "x"})
+            self.assertTrue(entry["u"].startswith("/docs/"))
+            for pair in entry["h"]:
+                self.assertEqual(len(pair), 2)
+            self.assertNotRegex(entry["x"], r"<(?:a|p|h[1-4]|code|li|ul|pre|div|table|td|th)[ >]")
+        keys = next(e for e in entries if e["u"] == "/docs/guide/keys")
+        self.assertIn(["the-input", "The input"], keys["h"])
+        self.assertIn("Shift+Enter", keys["x"])
+        self.assertNotIn("# The input", keys["x"])
+
+    def test_prev_and_next_follow_the_nav(self):
+        text = (self.out / "guide" / "first-thread.html").read_text(encoding="utf-8")
+        self.assertIn('<link rel="prev" href="/docs/guide/install">', text)
+        self.assertIn('<link rel="next" href="/docs/guide/keys">', text)
+        first = (self.out / "guide" / "install.html").read_text(encoding="utf-8")
+        self.assertNotIn('rel="prev"', first)
+        self.assertIn('<script src="/docs.js" defer></script>', first)
+
+    def test_no_box_drawing_glyphs(self):
+        for path in self.written:
+            text = path.read_text(encoding="utf-8")
+            self.assertIsNone(re.search("[\u2500-\u257f]", text), path)
+
+
+def luminance(hex_colour):
+    value = hex_colour.lstrip("#")
+    channels = [int(value[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+    linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def contrast(a, b):
+    la, lb = sorted([luminance(a), luminance(b)], reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+class ContrastTest(unittest.TestCase):
+    def test_text_tokens_are_readable(self):
+        css = (ROOT / "site" / "style.css").read_text(encoding="utf-8")
+        tokens = dict(re.findall(r"--([\w-]+):\s*(#[0-9a-fA-F]{6})", css))
+        for text in ["t0", "t1", "t2", "code", "accent"]:
+            for ground in ["bg", "faint"]:
+                ratio = contrast(tokens[text], tokens[ground])
+                self.assertGreaterEqual(ratio, 4.5, f"--{text} on --{ground}: {ratio:.2f}:1")
+
+    def test_footer_and_docs_text_use_readable_tokens(self):
+        readable = {"t0", "t1", "t2", "code", "accent"}
+        for name in ["style.css", "docs.css"]:
+            css = (ROOT / "site" / name).read_text(encoding="utf-8")
+            for rule in re.findall(r"(footer[^{]*|\.docs[^{]*|\.content[^{]*|\.side[^{]*|\.titlebar[^{]*)\{([^}]*)\}", css):
+                for token in re.findall(r"(?<![-\w])color:\s*var\(--([\w-]+)\)", rule[1]):
+                    if "anchor" in rule[0] or "::before" in rule[0]:
+                        continue
+                    self.assertIn(token, readable | {"accent-dim"}, f"{name}: {rule[0].strip()} uses --{token}")
+
+
+if __name__ == "__main__":
+    unittest.main()

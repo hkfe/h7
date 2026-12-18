@@ -1,0 +1,12 @@
+{
+  "valid": true,
+  "normalized": {
+    "permissions.network.hosts": [
+      "api.github.com",
+      "*.example.com",
+      "http://localhost:8080",
+      "https://10.0.0.5:8443"
+    ],
+    "permissions.network.why": "reads pull requests"
+  }
+}

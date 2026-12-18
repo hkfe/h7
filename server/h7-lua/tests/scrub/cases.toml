@@ -1,0 +1,262 @@
+# What the scrubber (server/h7-lua/lua/scrub.luau) does to text, run
+# against the Rust `Scrubber` and against `h7.scrub` in a plugin
+# (tests/scrub.rs). Each case: `input` (a string, or parts joined so that
+# secret scanners do not take a fake key for a real one), `want` (omitted:
+# the input stays as it is) and `names` (extra user names; default
+# ["Zed-Q"]).
+
+[[case]]
+name = "home paths go"
+input = "failed at C:\\Users\\heliosfr\\Documents\\h7\\src\\main.rs:3"
+want = "failed at ~\\Documents\\h7\\src\\main.rs:3"
+
+[[case]]
+name = "unix homes go and so does the name"
+input = "cwd /home/alice/work and /Users/bob/x, then alice said hi"
+want = "cwd ~/work and ~/x, then <user> said hi"
+
+[[case]]
+name = "any case"
+input = "c:/users/HeliosFR/.h7 is HELIOSFR's"
+want = "~/.h7 is <user>'s"
+
+[[case]]
+name = "shared folders are not people; given names go"
+input = "C:\\Users\\Public\\x by zed-q"
+want = "C:\\Users\\Public\\x by <user>"
+
+[[case]]
+name = "non-ASCII names"
+input = "resume crashes, José here, path C:\\Users\\José\\proj"
+want = "resume crashes, <user> here, path ~\\proj"
+
+[[case]]
+name = "non-ASCII names, not inside a word"
+input = "/home/Zoë/x by Zoë, not Zoëy"
+want = "~/x by <user>, not Zoëy"
+
+[[case]]
+name = "CJK names"
+input = "C:\\Users\\田中\\a: 田中 wrote it, 田中さん too"
+want = "~\\a: <user> wrote it, 田中さん too"
+
+[[case]]
+name = "accented first letter"
+input = "C:\\Users\\Émile\\a then Émile, and xÉmile"
+want = "~\\a then <user>, and xÉmile"
+
+[[case]]
+name = "a name with a space goes whole"
+input = "C:\\Users\\John Smith\\proj: John Smith and John"
+want = "~\\proj: <user> and <user>"
+
+[[case]]
+name = "without a separator, only the first word"
+input = "see C:\\Users\\alice is broken, alice"
+want = "see ~ is broken, <user>"
+
+[[case]]
+name = "domain profile folders"
+input = "C:\\Users\\alice.CORP\\x by alice and alice.CORP"
+want = "~\\x by <user> and <user>"
+
+[[case]]
+name = "shared folders with spaces stay"
+input = "C:\\Users\\Default User\\x"
+want = "C:\\Users\\Default User\\x"
+
+[[case]]
+name = "emails"
+input = "mail me at jane.doe+h7@example.co.uk now"
+want = "mail me at <email> now"
+
+[[case]]
+name = "GitHub tokens"
+input = "gh token ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+want = "gh token <token>"
+
+[[case]]
+name = "GitHub fine-grained tokens"
+input = "pat github_pat_11ABCDEFG0123456789_abcdefXYZ"
+want = "pat <token>"
+
+[[case]]
+name = "Anthropic keys"
+input = "key sk-ant-api03-AbCdEf_123-xyz"
+want = "key <token>"
+
+[[case]]
+name = "OpenAI keys"
+input = "openai sk-proj-abcdefghij0123456789"
+want = "openai <token>"
+
+[[case]]
+name = "Slack tokens"
+input = "slack xoxb-1234-5678-abcdEFGH"
+want = "slack <token>"
+
+[[case]]
+name = "AWS key ids"
+input = ["aws AKIA", "ABCDEFGHIJKLMNOP"]
+want = "aws <token>"
+
+[[case]]
+name = "bearer tokens"
+input = "Authorization: Bearer abcdefghijklmnop.qrstuvwx"
+want = "Authorization: Bearer <token>"
+
+[[case]]
+name = "JWTs"
+input = "jwt eyJhbGciOi.eyJzdWIiOiIx.c2lnbmF0dXJl"
+want = "jwt <token>"
+
+[[case]]
+name = "keys and passwords"
+input = "API_KEY=hunter2 and password: \"p4ss\""
+want = "API_KEY=<redacted> and password: \"<redacted>\""
+
+[[case]]
+name = "a secret's key inside another key's value"
+input = "Error: password=hunter2 and url: https://h.example/x?token=abc123"
+want = "Error: password=<redacted> and url: https://h.example/x?token=<redacted>"
+
+[[case]]
+name = "URL credentials"
+input = "https://bob:s3cret@github.com/o/r"
+want = "https://<redacted>@github.com/o/r"
+
+[[case]]
+name = "long mixed blobs"
+input = "blob 9f8e7d6c5b4a39281706f5e4d3c2b1a0ZZ99yyxx done"
+want = "blob <secret> done"
+
+[[case]]
+name = "basic auth headers"
+input = "curl -H \"Authorization: Basic YWxpY2U6aHVudGVyMg==\" https://api.internal/x"
+want = "curl -H \"Authorization: Basic <token>\" https://api.internal/x"
+
+[[case]]
+name = "token auth headers"
+input = "curl -H 'Authorization: token abc' x"
+want = "curl -H 'Authorization: token <token>' x"
+
+[[case]]
+name = "bare basic auth"
+input = "auth Basic YWxpY2U6aHVudGVyMg=="
+want = "auth Basic <token>"
+
+[[case]]
+name = "password flags"
+input = "mysql --password hunter2 --user root"
+want = "mysql --password <redacted> --user root"
+
+[[case]]
+name = "token flags, quoted"
+input = "gh auth login --with-token \"abc\""
+want = "gh auth login --with-token \"<redacted>\""
+
+[[case]]
+name = "AWS secrets by name"
+input = ["aws configure set aws_secret_access_key wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY"]
+want = "aws configure set aws_secret_access_key <redacted>"
+
+[[case]]
+name = "base64 with slashes"
+input = ["key wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY end"]
+want = "key <secret> end"
+
+[[case]]
+name = "Slack webhooks"
+input = ["https://hooks.slack.com/services/", "T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX"]
+want = "https://hooks.slack.com/services/<token>"
+
+[[case]]
+name = "Discord webhooks"
+input = ["https://discord.com/api/webhooks/", "123456789012345678/abcDEF-123_xyz"]
+want = "https://discord.com/api/webhooks/<token>"
+
+[[case]]
+name = "URL signatures"
+input = "https://a.blob.core.windows.net/c/f?sv=2022-11-02&sig=AbCdEf%2Bgh12%2Fxyz%3D"
+want = "https://a.blob.core.windows.net/c/f?sv=2022-11-02&sig=<redacted>"
+
+[[case]]
+name = "curl -u"
+input = "curl -u admin:hunter2 https://api.internal/x"
+want = "curl -u admin:<redacted> https://api.internal/x"
+
+[[case]]
+name = "curl --user"
+input = "curl --user 'admin:hunter2' x"
+want = "curl --user 'admin:<redacted>' x"
+
+[[case]]
+name = "curl --proxy-user"
+input = "curl --proxy-user a:b x"
+want = "curl --proxy-user a:<redacted> x"
+
+[[case]]
+name = "mysql -p glued"
+input = "mysql -uroot -pS3cret shop"
+want = "mysql -uroot -p<redacted> shop"
+
+[[case]]
+name = "sshpass -p"
+input = "sshpass -p S3cret ssh deploy@host"
+want = "sshpass -p <redacted> ssh deploy@host"
+
+[[case]]
+name = "token flags"
+input = "cli --token abc123"
+want = "cli --token <redacted>"
+
+[[case]]
+name = "ordinary -u and -p stay"
+input = "docker run -u 1000:1000 img; git push -u origin main; mysql -p shop"
+
+[[case]]
+name = "paths and numbers stay"
+input = "cargo test --manifest-path crates/h7-server/src/thread/state.rs -p h7-server; see D:/work/Project2/MyComponentFile2.tsx; claude --max-tokens 1200; GITHUB_TOKEN is set; max_tokens 1200"
+
+[[case]]
+name = "names with spaces in paths"
+input = "failed at C:\\Users\\John Smith\\proj\\a.rs, ask John Smith"
+want = "failed at ~\\proj\\a.rs, ask <user>"
+
+[[case]]
+name = "other paths keep their spaces"
+input = "C:/Users/Ann Lee/x and D:\\My Files\\y"
+want = "~/x and D:\\My Files\\y"
+
+[[case]]
+name = "short password keys"
+input = "export DB_PASS=Winter2026 && psql -h db"
+want = "export DB_PASS=<redacted> && psql -h db"
+
+[[case]]
+name = "more short password keys"
+input = "PGPASS=hunter2 MYSQL_PWD=hunter3"
+want = "PGPASS=<redacted> MYSQL_PWD=<redacted>"
+
+[[case]]
+name = "mysql -p after -u"
+input = "mysql -u root -phunter2 shop"
+want = "mysql -u root -p<redacted> shop"
+
+[[case]]
+name = "passed and -p stay"
+input = "tests passed: 12, mkdir -p out"
+
+[[case]]
+name = "account and session ids"
+input = "session 3f2a9c1e-7b4d-4e8f-9a0b-1c2d3e4f5a6b of acct_9XyZ12 in org-AbC123 by user_77aB"
+want = "session <id> of <id> in <id> by <id>"
+
+[[case]]
+name = "Discord ids"
+input = "discord 123456789012345678 said"
+want = "discord <id> said"
+
+[[case]]
+name = "ordinary text stays"
+input = "H7 0.2.0 on windows x86_64: model opus, mode default, 42% context, $0.12; author: me; a basic idea; tokens 1200"

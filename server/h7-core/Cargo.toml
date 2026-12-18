@@ -1,0 +1,34 @@
+[package]
+name = "h7-core"
+description = "Sessions and the core API that the TUI and scripts use."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-acp = { path = "../h7-acp" }
+h7-backend = { path = "../h7-backend" }
+h7-claude = { path = "../h7-claude" }
+h7-codex = { path = "../h7-codex" }
+h7-history = { path = "../h7-history" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+toml_edit = { version = "0.23", default-features = false, features = ["parse", "display"] }
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects"] }
+
+[features]
+# Chaos test hooks (src/testkit.rs). Never in a release build.
+testkit = []
+
+[dev-dependencies]
+h7-backend = { path = "../h7-backend", features = ["fake"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

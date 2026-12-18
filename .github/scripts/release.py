@@ -10,7 +10,7 @@
         version that was never tagged).
     release.py set-version V
         Rewrite `[workspace.package] version` in the root Cargo.toml, and the
-        version in tui/package.json and tui/package-lock.json. (The TUI's
+        version in clients/tui/package.json and clients/tui/package-lock.json. (The TUI's
         build reads Cargo.toml; the package files are kept equal to it.)
     release.py changelog V DATE PRS_JSON [--last-tag TAG]
         Prepend a `## [V] - DATE` section to CHANGELOG.md. Text under
@@ -44,8 +44,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CARGO_TOML = ROOT / "Cargo.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
-TUI_PACKAGE = ROOT / "tui" / "package.json"
-TUI_LOCK = ROOT / "tui" / "package-lock.json"
+TUI_PACKAGE = ROOT / "clients" / "tui" / "package.json"
+TUI_LOCK = ROOT / "clients" / "tui" / "package-lock.json"
 
 _IDENT = r"(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
 SEMVER = re.compile(
@@ -118,6 +118,18 @@ def set_version(version: str) -> None:
     CARGO_TOML.write_text("".join(lines), encoding="utf-8")
     set_npm_version(TUI_PACKAGE, version, ["version"])
     set_npm_version(TUI_LOCK, version, ["version"], ["packages", "", "version"])
+    bump_default_plugins()
+
+
+def bump_default_plugins() -> None:
+    """Default plugins carry H7's own version (registry.py check fails a
+    release otherwise): bump them and rebuild the index."""
+    registry = ROOT / "scripts" / "registry.py"
+    if not registry.exists():
+        return
+    done = subprocess.run([sys.executable, str(registry), "bump"], cwd=ROOT, capture_output=True, text=True)
+    if done.returncode != 0:
+        fail(f"registry.py bump failed: {(done.stderr or done.stdout).strip()}")
 
 
 def set_npm_version(path: Path, version: str, *keys: list[str]) -> None:

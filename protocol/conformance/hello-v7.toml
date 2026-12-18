@@ -1,0 +1,39 @@
+# The protocol-7 hello: a range of protocols and a declaration. The server
+# answers with the protocol both speak, the connection's number, the
+# capabilities it grants and its limits.
+name = "hello-v7"
+clients = ["a", "newer", "only7"]
+
+[client.a]
+no_hello = true
+[client.newer]
+no_hello = true
+[client.only7]
+no_hello = true
+
+[[step]]
+client = "a"
+send = { type = "hello", protocol = 7, min_protocol = 6, client = "h7-qa", version = "0.3.0", declaration = { kind = "qa", name = "h7-qa", version = "0.3.0", platform = { os = "linux", arch = "x86_64", runtime = "rust" }, caps = ["ui.screen", "ui.keys", "ui.list", "images"], instance = "0123456789abcdef", label = "a" } }
+expect = { type = "hello_ok", protocol = 7, epoch = 1, server_version = "*", conn = "*", caps = { "$all" = ["ui.screen", "ui.keys", "ui.list", "images"] }, limits = { max_line = 16777216 } }
+
+[[step]]
+client = "a"
+expect = { type = "sessions_changed", full = true, sessions = [] }
+
+# A capability the server does not know is not granted, and is no error.
+[[step]]
+client = "only7"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "debug", name = "h7-debug", version = "0.3.0", caps = ["ui.screen", "from.later"], instance = "fedcba9876543210" } }
+expect = { type = "hello_ok", protocol = 7, caps = ["ui.screen"] }
+expect_absent = ["caps.1"]
+
+# A newer client that still speaks 7 is served 7.
+[[step]]
+client = "newer"
+send = { type = "hello", protocol = 9, min_protocol = 7, client = "h7-tui", version = "9.0.0", declaration = { kind = "tui", name = "h7-tui", version = "9.0.0", caps = [], instance = "00112233aabbccdd" } }
+expect = { type = "hello_ok", protocol = 7 }
+
+[[step]]
+client = "newer"
+send = { type = "sessions.list" }
+expect = { type = "ok", result = { sessions = [] } }

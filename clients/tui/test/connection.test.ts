@@ -1,0 +1,611 @@
+import { describe, expect, test } from "bun:test"
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { MockServer } from "../mock/server"
+import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
+import { Client, type EventMessage, ServerError } from "../src/connection/client"
+import { CAPS, clip, terminal } from "../src/connection/declare"
+import { encode } from "../src/connection/lines"
+import { MIN_PROTOCOL, PROTOCOL } from "../src/protocol"
+import { connectError, connectOrStart, START_TIMEOUT_MS, startDetached } from "../src/connection/start"
+import { stopServer } from "../src/connection/stop"
+import { demo, freshAddress, waitFor } from "./helpers"
+
+async function mock() {
+  const address = freshAddress()
+  const server = new MockServer(demo)
+  await server.listen(address)
+  return { address, server }
+}
+
+test("the handshake, then requests answered by id", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  try {
+    expect(client.serverVersion).toBe("0.1.0-mock")
+    const [opened, chats] = await Promise.all([
+      client.request({ type: "session.open", cwd: "/work/demo" }),
+      client.request({ type: "chats.list", cwd: "/work/demo", scope: "all" }),
+    ])
+    expect(opened.session.session_id).toMatch(/^s\d+-\d+$/)
+    expect(opened.transcript).toEqual([])
+    expect(chats.chats.map((c) => c.id)).toEqual(["chat-1", "chat-2"])
+    expect(server.received.map((m) => [m.type, m.id])).toEqual([
+      ["hello", 1],
+      ["session.open", 2],
+      ["chats.list", 3],
+    ])
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+test("error replies reject with their code", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  try {
+    const error = await client.request({ type: "session.send", session_id: "nope", text: "x" }).catch((e) => e)
+    expect(error).toBeInstanceOf(ServerError)
+    expect((error as ServerError).code).toBe("not_found")
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+test("events stream for an opened session, in seq order", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  const events: EventMessage[] = []
+  // The transcript's events; the record (`session_updated`) has no seq of its own.
+  client.onEvent((m) => {
+    if (m.event.kind !== "session_updated") events.push(m)
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    await client.request({ type: "session.send", session_id: session.session_id, text: "Reply with exactly: pong" })
+    await waitFor(() => events.some((e) => e.event.kind === "turn_ended"), "the turn to end")
+    const kinds = events.map((e) => e.event.kind)
+    expect(kinds.slice(0, 3)).toEqual(["user", "status", "started"])
+    expect(kinds).toContain("text")
+    expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1))
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+test("a second client attaches to a live session and sees it", async () => {
+  const { address, server } = await mock()
+  const first = await Client.connect(address)
+  const second = await Client.connect(address)
+  const seen: string[] = []
+  second.onEvent((m) => seen.push(m.event.kind))
+  try {
+    const { session } = await first.request({ type: "session.open", cwd: "/work/demo" })
+    const attached = await second.request({ type: "session.open", session_id: session.session_id, cwd: "/work/demo" })
+    expect(attached.session.attached_clients).toBe(2)
+    await first.request({ type: "session.send", session_id: session.session_id, text: "pong" })
+    await waitFor(() => seen.includes("turn_ended"), "the second client to see the turn")
+  } finally {
+    first.close()
+    second.close()
+    await server.close()
+  }
+})
+
+test("a protocol mismatch is refused", async () => {
+  const address = freshAddress()
+  const server = createServer((socket) =>
+    socket.on("data", () =>
+      socket.write(encode({ type: "error", id: 1, code: "protocol_mismatch", message: "need protocol 2" })),
+    ),
+  )
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  try {
+    const error = await Client.connect(address).catch((e) => e)
+    // The user is told how to get a server of the same version.
+    expect((error as Error).message).toContain("h7 stop")
+    expect((error as Error).message).toContain("need protocol 2")
+  } finally {
+    server.close()
+  }
+})
+
+test("a long transcript comes in parts and is put together before the reply resolves", async () => {
+  const address = freshAddress()
+  const user = (text: string) => ({ kind: "user", text })
+  const session = { session_id: "s1", rev: 1, title: "", pinned: false, cwd: "/w", mode: "default", busy: false, waiting: false, attached_clients: 1 }
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello") {
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", epoch: 1 }))
+        } else {
+          // The latest events in the reply, then the earlier ones, oldest first, then a live event.
+          socket.write(encode({ type: "ok", id: message.id, result: { session, transcript: [user("e")], more: true } }))
+          socket.write(encode({ type: "transcript", id: message.id, session_id: "s1", events: [user("a"), user("b")], last: false }))
+          socket.write(encode({ type: "transcript", id: message.id, session_id: "s1", events: [user("c"), user("d")], last: true }))
+          socket.write(encode({ type: "event", session_id: "s1", seq: 6, event: user("f") }))
+        }
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const client = await Client.connect(address)
+  const live: string[] = []
+  let resolved = false
+  client.onEvent((m) => live.push(`${m.event.kind === "user" ? m.event.text : ""}:${resolved}`))
+  try {
+    const opened = await client.request({ type: "session.open", session_id: "s1", cwd: "/w" }).then((r) => {
+      resolved = true
+      return r
+    })
+    expect(opened.transcript.map((e) => (e.kind === "user" ? e.text : ""))).toEqual(["a", "b", "c", "d", "e"])
+    expect(opened.more).toBe(false)
+    await waitFor(() => live.length > 0, "the live event")
+    expect(live.map((l) => l.split(":")[0])).toEqual(["f"])
+  } finally {
+    client.close()
+    server.close()
+  }
+})
+
+test("a long agent comes in parts and is put together before the reply resolves", async () => {
+  const address = freshAddress()
+  const text = (text: string) => ({ kind: "text", text })
+  const agent = { id: "toolu_a", n: 1, name: "refactor", kind: "", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [] }
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello") {
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x" }))
+        } else {
+          socket.write(encode({ type: "ok", id: message.id, result: { agent, events: [text("c")], more: true } }))
+          socket.write(encode({ type: "transcript", id: message.id, session_id: "s1", events: [text("a")], last: false }))
+          socket.write(encode({ type: "transcript", id: message.id, session_id: "s1", events: [text("b")], last: true }))
+        }
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const client = await Client.connect(address)
+  try {
+    const result = await client.request({ type: "session.agent", session_id: "s1", agent_id: "toolu_a" })
+    expect(result.events.map((e) => (e.kind === "text" ? e.text : ""))).toEqual(["a", "b", "c"])
+    expect(result.agent.id).toBe("toolu_a")
+    expect(result.more).toBe(false)
+    expect("transcript" in result).toBe(false)
+  } finally {
+    client.close()
+    server.close()
+  }
+})
+
+test("startup starts the server when nothing listens, then retries", async () => {
+  const address = freshAddress()
+  const server = new MockServer(demo)
+  let started = ""
+  const client = await connectOrStart({
+    address,
+    server: "/bin/h7-server",
+    start: (path) => {
+      started = path
+      setTimeout(() => void server.listen(address), 300)
+    },
+  })
+  try {
+    expect(started).toBe("/bin/h7-server")
+    expect(client.serverVersion).toBe("0.1.0-mock")
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+test("the server key is made once per home and kept", () => {
+  const home = join(mkdtempSync(join(tmpdir(), "h7-test-")), "h7")
+  const key = serverKey(home)
+  expect(key).toMatch(/^[0-9a-f]{64}$/)
+  expect(serverKey(home)).toBe(key)
+  expect(readFileSync(join(home, KEY_FILE), "utf8")).toBe(key)
+  expect(readdirSync(home)).toEqual([KEY_FILE])
+  // As h7-protocol's transport::proof computes it.
+  expect(serverProof("k", "n")).toBe("eeb742228baf2de9ddb5f27076ff202201ac1deb482573362256b0fd7bba1ed3")
+})
+
+/** A server that answers hello with `proof(nonce)`, recording each hello. */
+async function prover(address: string, proof: (nonce: string) => string | undefined) {
+  const hellos: Record<string, unknown>[] = []
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type !== "hello") continue
+        hellos.push(message)
+        const answer = proof(message.nonce)
+        socket.write(
+          encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", ...(answer ? { proof: answer } : {}) }),
+        )
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  return { server, hellos }
+}
+
+// The pipe's name can be guessed, and on Windows another user can create
+// it before our server does: a window must not send them its prompts.
+test("startup refuses a server that cannot prove it knows the home's key", async () => {
+  const address = freshAddress()
+  const key = "ab".repeat(32)
+  const { server, hellos } = await prover(address, () => "0".repeat(64))
+  let started = false
+  try {
+    const error = await connectOrStart({ address, key, start: () => void (started = true) }).catch((e) => e)
+    expect(String(error)).toContain("not your h7-server")
+    expect(started).toBe(false)
+    expect(typeof hellos[0]?.nonce).toBe("string")
+    // One that says nothing about the key is refused too.
+    const silentAddress = freshAddress()
+    const silent = await prover(silentAddress, () => undefined)
+    const quiet = await Client.connect(silentAddress, undefined, key).catch((e) => e)
+    silent.server.close()
+    expect(String(quiet)).toContain("not your h7-server")
+  } finally {
+    server.close()
+  }
+})
+
+test("startup uses a server that proves it knows the home's key", async () => {
+  const address = freshAddress()
+  const key = "cd".repeat(32)
+  const { server, hellos } = await prover(address, (nonce) => serverProof(key, nonce))
+  try {
+    const client = await connectOrStart({ address, key, start: () => {} })
+    client.close()
+    // Each connection proves it afresh.
+    const again = await Client.connect(address, undefined, key)
+    again.close()
+    expect(hellos.map((h) => h.nonce)).toHaveLength(2)
+    expect(hellos[0]?.nonce).not.toBe(hellos[1]?.nonce)
+  } finally {
+    server.close()
+  }
+})
+
+test("startup waits longer than a new server waits for the old one to let go", () => {
+  // h7-server's lock::WAIT is 15 s.
+  expect(START_TIMEOUT_MS).toBeGreaterThan(15_000)
+})
+
+test("startup stops waiting as soon as the started server exits", async () => {
+  const began = Date.now()
+  const error = await connectOrStart({ address: freshAddress(), start: () => ({ exited: () => "it exited with code 3" }) }).catch((e) => e)
+  expect(String(error)).toContain("it exited with code 3")
+  expect(Date.now() - began).toBeLessThan(2000)
+})
+
+test("startup gives up after the timeout", async () => {
+  const error = await connectOrStart({ address: freshAddress(), timeoutMs: 300, start: () => {} }).catch((e) => e)
+  expect(String(error)).toContain("could not reach h7-server")
+})
+
+test("a closed connection rejects what is pending and says so", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  let closed = false
+  client.onClose(() => (closed = true))
+  await server.close()
+  await waitFor(() => closed, "the close")
+  const error = await client.request({ type: "sessions.list" }).catch((e) => e)
+  expect(String(error)).toContain("closed")
+})
+
+// `h7 stop` is what a version mismatch asks for, but it said hello with its own protocol and was refused.
+test("h7 stop reaches a server of another version by speaking its protocol", async () => {
+  const address = freshAddress()
+  const stops: number[] = []
+  const server = createServer((socket) => {
+    let protocol = 0
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello" && message.protocol !== 2) {
+          socket.write(encode({ type: "error", id: message.id, code: "protocol_mismatch", message: `the server speaks protocol 2, not ${message.protocol}` }))
+          socket.end()
+        } else if (message.type === "hello") {
+          protocol = message.protocol
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: 2, server_version: "old" }))
+        } else if (message.type === "server.stop") {
+          stops.push(protocol)
+          socket.write(encode({ type: "ok", id: message.id, result: {} }))
+        }
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  try {
+    const client = await Client.connectAny(address)
+    await client.request({ type: "server.stop" })
+    client.close()
+    expect(stops).toEqual([2])
+    // A server that is not there is still an error.
+    server.close()
+    expect(await Client.connectAny(freshAddress()).catch(() => "none")).toBe("none")
+  } finally {
+    server.close()
+  }
+})
+
+/** A server that speaks only `speaks` and refuses other hellos as h7-server does, recording each hello. */
+test("a hello_ok outside the protocols asked for is refused", async () => {
+  for (const chosen of [4, 9]) {
+    const address = freshAddress()
+    const server = createServer((socket) => {
+      socket.on("data", (chunk) => {
+        const message = JSON.parse(chunk.toString().split("\n")[0]!)
+        socket.write(encode({ type: "hello_ok", id: message.id, protocol: chosen, server_version: "x", epoch: 1 }))
+      })
+    })
+    await new Promise<void>((r) => server.listen(address, () => r()))
+    try {
+      const client = await Client.connect(address)
+      client.close()
+      throw new Error(`protocol ${chosen} was accepted`)
+    } catch (error) {
+      expect(String(error)).toContain(`protocol ${chosen}, outside`)
+    } finally {
+      server.close()
+    }
+  }
+})
+
+async function speaking(address: string, speaks: number, refusal: (theirs: number) => string) {
+  const hellos: Record<string, unknown>[] = []
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type !== "hello") continue
+        hellos.push(message)
+        if (message.protocol === speaks) {
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: speaks, server_version: "x", epoch: 1 }))
+        } else {
+          socket.write(encode({ type: "error", id: message.id, code: "protocol_mismatch", message: refusal(message.protocol) }))
+          socket.end()
+        }
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  return { server, hellos }
+}
+
+describe("protocol 7", () => {
+  test("a window says the protocols it speaks and who it is", async () => {
+    const address = freshAddress()
+    const { server, hellos } = await prover(address, () => undefined)
+    try {
+      const client = await Client.connect(address)
+      client.close()
+      const hello = hellos[0] as { protocol: number; min_protocol: number; declaration: Record<string, unknown> }
+      expect(hello.protocol).toBe(PROTOCOL)
+      expect(hello.min_protocol).toBe(MIN_PROTOCOL)
+      const declared = hello.declaration
+      expect(declared.kind).toBe("tui")
+      expect(declared.name).toBe("h7-tui")
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2"])
+      expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
+      expect(declared.pid).toBe(process.pid)
+      expect((declared.platform as { os: string }).os).not.toBe("")
+      // One instance for the process: a reconnect says the same.
+      const again = await Client.connect(address)
+      again.close()
+      expect((hellos[1] as typeof hello).declaration.instance).toBe(declared.instance)
+    } finally {
+      server.close()
+    }
+  })
+
+  test("a server that speaks only protocol 6 (h7-server 0.2) is spoken to in 6, without a declaration", async () => {
+    const address = freshAddress()
+    const { server, hellos } = await speaking(address, 6, (theirs) => `the server speaks protocol 6, not ${theirs}`)
+    try {
+      const client = await Client.connect(address)
+      expect(client.protocol).toBe(6)
+      client.close()
+      expect(hellos.map((h) => h.protocol)).toEqual([PROTOCOL, 6])
+      expect(hellos[1]?.declaration).toBeUndefined()
+      expect(hellos[1]?.min_protocol).toBeUndefined()
+    } finally {
+      server.close()
+    }
+  })
+
+  test("a server that speaks only newer protocols is another version: h7 stop", async () => {
+    const address = freshAddress()
+    const { server, hellos } = await speaking(address, 9, (theirs) => `the server speaks protocol 8 to 9, not ${theirs}`)
+    try {
+      const error = await Client.connect(address).catch((e) => e)
+      expect(String(error)).toContain("h7 stop")
+      expect(hellos).toHaveLength(1)
+    } finally {
+      server.close()
+    }
+  })
+
+  test("h7 stop declares itself a cli client, not a window", async () => {
+    const address = freshAddress()
+    const { server, hellos } = await prover(address, () => undefined)
+    try {
+      const client = await Client.connectAny(address)
+      client.close()
+      const declared = (hellos[0] as { declaration: { kind: string; name: string } }).declaration
+      expect(declared.kind).toBe("cli")
+      expect(declared.name).toBe("h7-stop")
+    } finally {
+      server.close()
+    }
+  })
+
+  test("an unknown error code is internal, and errors.v2 hints are kept", () => {
+    expect(new ServerError("a_code_from_later", "x").code).toBe("internal")
+    expect(new ServerError("too_large", "x").code).toBe("too_large")
+    const hinted = new ServerError("overloaded", "x", true, 250, { limit: 4 })
+    expect([hinted.retry, hinted.afterMs, hinted.details]).toEqual([true, 250, { limit: 4 }])
+    expect(CAPS).toContain("errors.v2")
+  })
+
+  test("text fields lose control characters and stay within the server's limit", () => {
+    expect(clip("xterm\u001b[31m")).toBe("xterm[31m")
+    expect([...clip("x".repeat(100))]).toHaveLength(64)
+    expect(terminal({ WT_SESSION: "1", TERM: "xterm" })).toBe("windows-terminal")
+    expect(terminal({ TERM_PROGRAM: "WezTerm" })).toBe("WezTerm")
+    expect(terminal({})).toBeUndefined()
+  })
+})
+
+describe("h7 stop", () => {
+  test("nothing listening is not running, and a success", async () => {
+    expect(await stopServer(freshAddress())).toEqual({ code: 0, text: "h7-server is not running" })
+  })
+
+  test("a running server is asked to stop", async () => {
+    const { address, server } = await mock()
+    let stopped = false
+    server.onStop = () => void (stopped = true)
+    expect(await stopServer(address)).toEqual({ code: 0, text: "" })
+    await waitFor(() => stopped, "the stop")
+  })
+
+  test("a server that cannot be reached or refuses to stop is an error, not 'not running'", async () => {
+    const address = freshAddress()
+    // It says hello, then refuses server.stop.
+    const server = createServer((socket) => {
+      let buffer = ""
+      socket.on("data", (chunk) => {
+        buffer += chunk.toString()
+        const lines = buffer.split("\n")
+        buffer = lines.pop() ?? ""
+        for (const line of lines) {
+          const message = JSON.parse(line)
+          if (message.type === "hello") socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", epoch: 1 }))
+          else socket.write(encode({ type: "error", id: message.id, code: "forbidden", message: "not allowed" }))
+        }
+      })
+    })
+    await new Promise<void>((r) => server.listen(address, () => r()))
+    try {
+      expect(await stopServer(address)).toEqual({ code: 1, text: "h7: h7-server did not stop: not allowed" })
+    } finally {
+      server.close()
+    }
+    // One that hangs up on hello is not reachable.
+    const rude = createServer((socket) => socket.on("data", () => socket.destroy()))
+    const other = freshAddress()
+    await new Promise<void>((r) => rude.listen(other, () => r()))
+    try {
+      const result = await stopServer(other)
+      expect(result.code).toBe(1)
+      expect(result.text).toStartWith("h7: cannot reach h7-server:")
+    } finally {
+      rude.close()
+    }
+  })
+})
+
+test("half a surrogate pair goes as U+FFFD, so the server can read the line", () => {
+  const line = encode({ type: "session.send", id: 1, text: "a\uD83D b \uDE00 c 😀" })
+  expect(JSON.parse(line).text).toBe("a\uFFFD b \uFFFD c 😀")
+  expect(line).not.toContain("\\ud")
+})
+
+test("an error with no id ends the one request waiting", async () => {
+  const address = freshAddress()
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type === "hello") socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", epoch: 1 }))
+        else socket.write(encode({ type: "error", code: "bad_request", message: "not JSON: lone surrogate" }))
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const client = await Client.connect(address)
+  try {
+    const error = await client.request({ type: "chats.list", cwd: "/work", scope: "all" }).catch((e) => e)
+    expect(error).toBeInstanceOf(ServerError)
+    expect(String(error.message)).toContain("not JSON")
+  } finally {
+    client.close()
+    server.close()
+  }
+})
+
+describe("starting the server", () => {
+  // A server that failed at once (a bad config.toml) was only seen as
+  // `connect ENOENT` after the whole wait, its reason in a log nobody read.
+  test("a server that exits says so at once, with its log's last line", async () => {
+    const log = join(mkdtempSync(join(tmpdir(), "h7-test-")), "server.log")
+    writeFileSync(log, "1700000000 h7-server 0.1 listening\n1700000001 cannot read the config: bad toml\n")
+    const began = Date.now()
+    const error = await connectOrStart({
+      address: freshAddress(),
+      log,
+      timeoutMs: 10_000,
+      start: () => ({ exited: () => "it exited with code 1" }),
+    }).catch((e) => e)
+    expect(String(error)).toContain("it exited with code 1: cannot read the config: bad toml")
+    expect(String(error)).toContain(log)
+    expect(Date.now() - began).toBeLessThan(5000)
+  })
+
+  // A spawn error was an 'error' event nobody listened to: an uncaught
+  // exception. A bare name was refused though PATH has it.
+  test("a server that cannot be spawned is a failed start, not a crash; a bare name is looked up", async () => {
+    const started = startDetached("h7-no-such-server-for-tests")
+    await waitFor(() => started.exited() !== undefined, "the failed start")
+    expect(started.exited()).toMatch(/cannot start h7-no-such-server-for-tests|exited/)
+    expect(() => startDetached(join(tmpdir(), "h7-missing", "h7-server"))).toThrow("not found")
+  })
+
+  // A pipe held by an elevated server gave a bare EPERM.
+  test("a pipe the window may not open says an elevated server holds it", () => {
+    const denied = Object.assign(new Error("connect EPERM"), { code: "EPERM" })
+    expect(connectError(denied, "\\\\.\\pipe\\h7-x").message).toContain("started as administrator")
+    const other = Object.assign(new Error("boom"), { code: "EPIPE" })
+    expect(connectError(other, "x")).toBe(other)
+  })
+})

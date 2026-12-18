@@ -36,10 +36,10 @@ ALL = [
     "rustfmt.toml",
     ".rustfmt.toml",
     ".config/nextest.toml",
-    "crates/h7-protocol/*",
+    "protocol/rust/*",
     # Generated from h7-protocol, which checks it is current.
-    "tui/src/protocol.ts",
-    "crates/fake-claude/*",
+    "clients/tui/src/protocol.ts",
+    "devtools/fake-claude/*",
     ".github/workflows/ci.yml",
     ".github/scripts/changes.py",
     ".github/scripts/affected.py",
@@ -47,8 +47,18 @@ ALL = [
 
 # Paths outside the crates that packages' tests or builds read.
 EXTRA = {
-    "plugin-registry/*": ["h7-lua", "h7-server"],
+    "devtools/fuzz/regressions/*": ["h7-fuzz-targets"],
+    "plugin-registry/*": ["h7-lua", "h7-server", "h7-manifest"],
     "tools/h7pkg/*": ["h7-server"],
+    # The shared manifest and semver cases (h7-manifest's tests read them,
+    # and every registry plugin's manifest).
+    "qa/fixtures/*": ["h7-manifest"],
+    # h7-qa's tests parse every scenario.
+    "qa/scenarios/*": ["h7-qa"],
+    "qa/fixtures/*.jsonl": ["h7-qa"],
+    "protocol/conformance/*": ["h7-qa"],
+    # h7-claude's reads.rs checks the parser against the drift manifest.
+    "devtools/drift/reads.toml": ["h7-claude"],
 }
 
 

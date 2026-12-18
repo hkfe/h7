@@ -1,0 +1,580 @@
+use serde_json::json;
+
+use super::*;
+
+fn parse_all(fixture: &str) -> Vec<Event> {
+    let mut parser = Parser::new();
+    fixture.lines().flat_map(|line| parser.line(line)).collect()
+}
+
+const TEXT: &str = include_str!("../../tests/fixtures/text.jsonl");
+const PARTIAL: &str = include_str!("../../tests/fixtures/partial_thinking_tool.jsonl");
+const ALLOW: &str = include_str!("../../tests/fixtures/approval_allow.jsonl");
+const DENY: &str = include_str!("../../tests/fixtures/approval_deny.jsonl");
+const ASK: &str = include_str!("../../tests/fixtures/ask_user_question.jsonl");
+const CONTROL: &str = include_str!("../../tests/fixtures/control_responses.jsonl");
+const COMPACT: &str = include_str!("../../tests/fixtures/compact.jsonl");
+const SLASH: &str = include_str!("../../tests/fixtures/slash_command.jsonl");
+
+#[test]
+fn init_becomes_started_with_its_inventory() {
+    let events = parse_all(TEXT);
+    let Event::Started {
+        session_id,
+        model,
+        cwd,
+        permission_mode,
+        tools,
+        mcp_servers,
+        slash_commands,
+    } = &events[0]
+    else {
+        panic!("first event is not Started: {events:?}");
+    };
+    assert_eq!(session_id, "4dc73d39-8383-4de2-9a29-ae27cf1d62c5");
+    assert_eq!(model, "claude-fable-5-2");
+    assert_eq!(cwd, "REDACTED_PATH");
+    assert_eq!(permission_mode, "default");
+    assert_eq!(tools, &["Bash", "Read"]);
+    assert_eq!(mcp_servers, &["example-server"]);
+    assert_eq!(slash_commands, &["example-command", "review"]);
+}
+
+#[test]
+fn a_plain_reply_is_text_then_turn_ended() {
+    let events = parse_all(TEXT);
+    assert_eq!(
+        events[1],
+        Event::Text {
+            text: "pong".into()
+        }
+    );
+    let Event::TurnEnded {
+        context_tokens,
+        cost_usd,
+        is_error,
+        ..
+    } = events[2]
+    else {
+        panic!("no TurnEnded: {events:?}");
+    };
+    assert_eq!(context_tokens, 2 + 23561 + 18079);
+    assert!(cost_usd > 0.38);
+    assert!(!is_error);
+    assert_eq!(events.len(), 3);
+}
+
+#[test]
+fn repeated_init_lines_of_one_session_start_it_once() {
+    let started = parse_all(COMPACT)
+        .into_iter()
+        .filter(|e| matches!(e, Event::Started { .. }))
+        .count();
+    assert_eq!(started, 1);
+}
+
+#[test]
+fn a_later_init_of_the_session_reports_a_changed_mode_or_model() {
+    let init = |mode: &str, model: &str| {
+        json!({"type": "system", "subtype": "init", "session_id": "s1", "cwd": "/w",
+               "model": model, "permissionMode": mode})
+        .to_string()
+    };
+    let mut parser = Parser::new();
+    assert!(matches!(
+        parser.line(&init("plan", "m1")).as_slice(),
+        [Event::Started { .. }]
+    ));
+    assert_eq!(parser.line(&init("plan", "m1")), vec![]);
+    // Claude left plan mode on its own: the next turn's init says so.
+    assert_eq!(
+        parser.line(&init("default", "m1")),
+        vec![Event::ModeChanged {
+            mode: "default".into()
+        }]
+    );
+    assert_eq!(
+        parser.line(&init("default", "m2")),
+        vec![Event::ModelChanged { model: "m2".into() }]
+    );
+    // A mode H7 set and the CLI confirmed is not reported again.
+    parser.line(
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"h7-1","response":{"mode":"acceptEdits"}}}"#,
+    );
+    assert_eq!(parser.line(&init("acceptEdits", "m2")), vec![]);
+}
+
+#[test]
+fn partial_messages_stream_thinking_and_text_deltas() {
+    let events = parse_all(PARTIAL);
+    assert!(events.contains(&Event::ThinkingDelta {
+        text: String::new()
+    }));
+    assert!(events.contains(&Event::TextDelta {
+        text: "Done.".into()
+    }));
+    assert!(events.contains(&Event::Text {
+        text: "Done.".into()
+    }));
+}
+
+#[test]
+fn tool_use_and_its_result_are_paired_by_id() {
+    let events = parse_all(PARTIAL);
+    assert!(events.contains(&Event::ToolCall {
+        id: "toolu_01PHZQjrS74Ab6XvQzvmLYFc".into(),
+        name: "Bash".into(),
+        input: json!({"command": "echo hello", "description": "Print hello"}),
+    }));
+    assert!(events.contains(&Event::ToolResult {
+        id: "toolu_01PHZQjrS74Ab6XvQzvmLYFc".into(),
+        output: "hello".into(),
+        is_error: false,
+    }));
+}
+
+#[test]
+fn can_use_tool_becomes_approval_needed() {
+    let events = parse_all(ALLOW);
+    assert!(events.contains(&Event::ApprovalNeeded {
+        request_id: "c77288bc-646e-43e9-ab69-6646ede63098".into(),
+        tool: "Write".into(),
+        input: json!({"file_path": "REDACTED_PATH\\probe.txt", "content": "hi"}),
+        tool_use_id: Some("toolu_011mNBy9tWuWGH5PZGajhN3h".into()),
+    }));
+}
+
+#[test]
+fn a_denied_tool_result_is_an_error() {
+    let events = parse_all(DENY);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ToolResult { output, is_error: true, .. } if output == "denied by user"
+    )));
+}
+
+#[test]
+fn ask_user_question_becomes_a_question() {
+    let events = parse_all(ASK);
+    let Some(Event::Question {
+        request_id,
+        questions,
+        input,
+        ..
+    }) = events.iter().find(|e| matches!(e, Event::Question { .. }))
+    else {
+        panic!("no Question: {events:?}");
+    };
+    assert_eq!(request_id, "0b7c4e8e-ask");
+    assert_eq!(questions.len(), 2);
+    assert_eq!(questions[0].question, "What should the project be?");
+    assert_eq!(questions[0].options[1].label, "A game");
+    assert!(!questions[0].multi_select);
+    assert!(questions[1].multi_select);
+    assert!(input["questions"].is_array());
+}
+
+#[test]
+fn only_the_pending_initialize_response_is_consumed() {
+    let refused = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"error","error":"unsupported"}}"#;
+    let success = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"success","response":{"model":"m"}}}"#;
+    let other = r#"{"type":"control_response","response":{"request_id":"h7-1","subtype":"error","error":"refused"}}"#;
+    for reply in [refused, success] {
+        let mut parser = Parser::new();
+        parser.initialize();
+        assert!(matches!(
+            parser.line(other).as_slice(),
+            [Event::Notice { .. }]
+        ));
+        assert!(parser.line(reply).is_empty());
+        assert!(matches!(
+            parser.line(refused).as_slice(),
+            [Event::Notice { .. }]
+        ));
+    }
+}
+
+#[test]
+fn malformed_lines_omit_excerpts_while_initialize_is_pending() {
+    let mut parser = Parser::new();
+    parser.initialize();
+    let truncated = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"error","error":"PRIVATE_SENTINEL"#;
+    for line in [truncated, "other malformed line"] {
+        assert_eq!(
+            parser.line(line),
+            [Event::Notice {
+                text: "skipped a line from claude that is not JSON".into(),
+            }]
+        );
+    }
+    let reply = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"success"}}"#;
+    assert!(parser.line(reply).is_empty());
+    assert!(matches!(
+        parser.line("oops").as_slice(),
+        [Event::Notice { text }] if text.contains("oops")
+    ));
+}
+
+#[test]
+fn control_responses_report_model_mode_and_refusals() {
+    let events = parse_all(CONTROL);
+    assert_eq!(
+        events[0],
+        Event::ModeChanged {
+            mode: "plan".into()
+        }
+    );
+    assert!(matches!(&events[1], Event::Notice { text } if text.contains("bypassPermissions")));
+    assert_eq!(
+        events[4],
+        Event::ModelChanged {
+            model: "claude-haiku-5-5".into()
+        }
+    );
+}
+
+#[test]
+fn cancel_request_withdraws_an_approval() {
+    let mut parser = Parser::new();
+    let events = parser.line(r#"{"type":"control_cancel_request","request_id":"r1"}"#);
+    assert_eq!(
+        events,
+        vec![Event::ApprovalCancelled {
+            request_id: "r1".into()
+        }]
+    );
+}
+
+#[test]
+fn compact_boundary_becomes_compacted_and_the_next_turn_answers() {
+    let events = parse_all(COMPACT);
+    assert!(events.contains(&Event::Compacted {
+        pre_tokens: 38784,
+        post_tokens: 10990
+    }));
+    assert!(events.contains(&Event::Text {
+        text: "alpha".into()
+    }));
+    let turns = events
+        .iter()
+        .filter(|e| matches!(e, Event::TurnEnded { .. }))
+        .count();
+    assert_eq!(turns, 2);
+}
+
+#[test]
+fn turn_ended_reads_the_context_window() {
+    let events = parse_all(COMPACT);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::TurnEnded {
+            context_window: 1_000_000,
+            ..
+        }
+    )));
+}
+
+// modelUsage also lists subagent and helper models; the first by name
+// (a haiku sorts before opus) gave the meter its window.
+#[test]
+fn the_context_window_is_the_main_models() {
+    let lines = [
+        json!({"type":"system","subtype":"init","session_id":"s","model":"claude-opus-9","permissionMode":"default"}),
+        json!({"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-sonnet-9","role":"assistant","content":[]}}),
+        json!({"type":"result","modelUsage":{
+            "claude-haiku-9":{"contextWindow":200_000},
+            "claude-opus-9":{"contextWindow":1_000_000},
+            "claude-sonnet-9":{"contextWindow":400_000}}}),
+    ];
+    let mut parser = Parser::new();
+    let events: Vec<Event> = lines
+        .iter()
+        .flat_map(|l| parser.line(&l.to_string()))
+        .collect();
+    let windows: Vec<u64> = (events.iter())
+        .filter_map(|e| match e {
+            Event::TurnEnded { context_window, .. } => Some(*context_window),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(windows, [400_000]);
+}
+
+// What a local command printed came back as a user line, and was dropped.
+#[test]
+fn a_local_commands_output_is_a_notice() {
+    let events = parse_all(COMPACT);
+    assert!(events.contains(&Event::Notice {
+        text: "Compacted".into()
+    }));
+    let mut parser = Parser::new();
+    let line = json!({"type": "user", "parent_tool_use_id": null, "message": {"role": "user",
+        "content": [{"type": "text", "text": "<local-command-stderr>no such thing</local-command-stderr>"}]}});
+    assert_eq!(
+        parser.line(&line.to_string()),
+        [Event::Notice {
+            text: "no such thing".into()
+        }]
+    );
+}
+
+// `/compact`'s turn has no assistant message: its context is what the
+// compaction left, not the count from before it.
+#[test]
+fn a_compaction_sets_the_context_and_a_resumed_chat_starts_from_its_own() {
+    let events = parse_all(COMPACT);
+    let first = events.iter().find_map(|e| match e {
+        Event::TurnEnded { context_tokens, .. } => Some(*context_tokens),
+        _ => None,
+    });
+    assert_eq!(first, Some(10990));
+    let mut parser = Parser::with_context(4321);
+    let result = json!({"type": "result", "total_cost_usd": 0.0});
+    assert!(matches!(
+        &parser.line(&result.to_string())[..],
+        [Event::TurnEnded {
+            context_tokens: 4321,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn an_expanded_slash_command_replies_like_any_turn() {
+    let events = parse_all(SLASH);
+    assert!(events.contains(&Event::Text {
+        text: "PROBE-OK alpha".into()
+    }));
+    // The CLI's synthetic user text (the command body) is not a user message.
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::UserMessage { .. }))
+    );
+}
+
+#[test]
+fn a_line_that_is_not_json_is_a_notice() {
+    let mut parser = Parser::new();
+    assert!(matches!(&parser.line("oops")[..], [Event::Notice { .. }]));
+    assert!(parser.line("").is_empty());
+    assert!(parser.line(r#"{"type":"rate_limit_event"}"#).is_empty());
+}
+
+#[test]
+fn a_lone_surrogate_escape_does_not_drop_the_line() {
+    let mut parser = Parser::new();
+    let line = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"cut \ud83d","is_error":false}]}}"#;
+    assert_eq!(
+        parser.line(line),
+        [Event::ToolResult {
+            id: "t1".into(),
+            output: "cut \u{fffd}".into(),
+            is_error: false,
+        }]
+    );
+}
+
+#[test]
+fn replacing_lone_surrogates_keeps_pairs_and_escaped_backslashes() {
+    assert_eq!(
+        replace_lone_surrogates(r#""\ud83d\ude00 \\ud83d \udc00\ud83d""#),
+        r#""\ud83d\ude00 \\ud83d \ufffd\ufffd""#
+    );
+}
+
+const SUBAGENTS: &str = include_str!("../../tests/fixtures/subagents.jsonl");
+
+#[test]
+fn subagent_lines_are_nested_under_their_task() {
+    let events = parse_all(SUBAGENTS);
+    let nested: Vec<&Event> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Nested { parent, event } if parent == "toolu_task1" => Some(event.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(nested[0], Event::ToolCall { name, .. } if name == "TodoWrite"));
+    assert!(nested.contains(&&Event::Text {
+        text: "The auth module is fine.".into()
+    }));
+    // Counted from each message's `message_delta`, not the early snapshot
+    // its assistant lines carry.
+    let usage: Vec<u64> = nested
+        .iter()
+        .filter_map(|e| match e {
+            Event::Usage { output_tokens } => Some(*output_tokens),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usage, [12, 40, 8]);
+    assert!(
+        nested
+            .iter()
+            .any(|e| matches!(e, Event::ToolResult { id, .. } if id == "toolu_n2"))
+    );
+    // The main chat's own events stay as they are.
+    assert!(events.contains(&Event::Text {
+        text: "Done.".into()
+    }));
+    let approval = events
+        .iter()
+        .find_map(|e| match e {
+            Event::ApprovalNeeded { tool_use_id, .. } => tool_use_id.clone(),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(approval, "toolu_n2");
+}
+
+#[test]
+fn a_subagent_message_counts_its_tokens_once() {
+    let mut parser = Parser::new();
+    let line = r#"{"type":"assistant","parent_tool_use_id":"p","message":{"id":"m1","usage":{"output_tokens":9},"content":[{"type":"text","text":"a"}]}}"#;
+    assert_eq!(parser.line(line).len(), 2);
+    assert_eq!(parser.line(line).len(), 1);
+    let streamed = r#"{"type":"stream_event","parent_tool_use_id":"p","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}"#;
+    assert!(parser.line(streamed).is_empty());
+}
+
+#[test]
+fn a_streamed_subagent_message_counts_its_final_tokens_not_the_snapshot() {
+    let mut parser = Parser::new();
+    let lines = [
+        r#"{"type":"stream_event","parent_tool_use_id":"p","event":{"type":"message_start","message":{"id":"m1","usage":{"output_tokens":7}}}}"#,
+        r#"{"type":"assistant","parent_tool_use_id":"p","message":{"id":"m1","usage":{"output_tokens":7},"content":[{"type":"thinking","thinking":"x"}]}}"#,
+        r#"{"type":"assistant","parent_tool_use_id":"p","message":{"id":"m1","usage":{"output_tokens":7},"content":[{"type":"text","text":"a"}]}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":"p","event":{"type":"message_delta","usage":{"output_tokens":337}}}"#,
+    ];
+    let usage: Vec<Event> = lines
+        .iter()
+        .flat_map(|l| parser.line(l))
+        .filter(
+            |e| matches!(e, Event::Nested { event, .. } if matches!(**event, Event::Usage { .. })),
+        )
+        .collect();
+    assert_eq!(
+        usage,
+        [Event::Nested {
+            parent: "p".into(),
+            event: Box::new(Event::Usage { output_tokens: 337 }),
+        }]
+    );
+}
+
+#[test]
+fn thinking_blocks_start_and_finish_and_messages_count_their_tokens() {
+    let events = parse_all(PARTIAL);
+    let start = events.iter().position(|e| *e == Event::ThinkingStarted);
+    let end = events.iter().position(|e| {
+        *e == Event::Thinking {
+            text: String::new(),
+        }
+    });
+    assert!(start.unwrap() < end.unwrap(), "{events:?}");
+    assert!(events.contains(&Event::Usage { output_tokens: 157 }));
+}
+
+#[test]
+fn tool_progress_with_output_becomes_tool_output() {
+    let mut parser = Parser::new();
+    let line = r#"{"type":"tool_progress","tool_use_id":"t1","parent_tool_use_id":null,"output":"running 3 tests"}"#;
+    assert_eq!(
+        parser.line(line),
+        vec![Event::ToolOutput {
+            id: "t1".into(),
+            text: "running 3 tests".into()
+        }]
+    );
+    let timer = r#"{"type":"tool_progress","tool_use_id":"t1","parent_tool_use_id":null,"elapsed_time_seconds":3}"#;
+    assert!(parser.line(timer).is_empty());
+}
+
+// A synthetic message (an API error) carries a zeroed usage: it must not
+// set the context meter to 0.
+#[test]
+fn a_synthetic_message_leaves_the_context_size_alone() {
+    let mut parser = Parser::new();
+    parser.line(
+        r#"{"type":"assistant","message":{"model":"claude-x","content":[],"usage":{"input_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000}}}"#,
+    );
+    parser.line(
+        r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: overloaded"}],"usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}"#,
+    );
+    let events = parser.line(r#"{"type":"result","subtype":"success","is_error":false}"#);
+    assert!(
+        matches!(
+            &events[..],
+            [Event::TurnEnded {
+                context_tokens: 1105,
+                ..
+            }]
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_failed_turn_says_why_before_it_ends() {
+    let mut parser = Parser::new();
+    let notice = |line: &str| -> String {
+        match &Parser::new().line(line)[..] {
+            [
+                Event::Notice { text },
+                Event::TurnEnded { is_error: true, .. },
+            ] => text.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        notice(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["stream closed","retry later"]}"#
+        ),
+        "the turn failed: stream closed; retry later"
+    );
+    assert_eq!(
+        notice(
+            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"boom"}"#
+        ),
+        "the turn failed: boom"
+    );
+    assert_eq!(
+        notice(r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#),
+        "the turn failed: error_max_turns"
+    );
+    // A turn that did not fail has no notice.
+    assert!(matches!(
+        &parser.line(r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#)[..],
+        [Event::TurnEnded {
+            is_error: false,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn a_control_request_h7_does_not_handle_gets_an_error_answer() {
+    let mut parser = Parser::new();
+    let events = parser.line(
+        r#"{"type":"control_request","request_id":"req-9","request":{"subtype":"elicitation","mcp_server_name":"x"}}"#,
+    );
+    assert!(
+        matches!(&events[..], [Event::Notice { text }] if text.contains("elicitation")),
+        "{events:?}"
+    );
+    let replies = parser.take_replies();
+    assert_eq!(replies.len(), 1);
+    let reply: serde_json::Value = serde_json::from_str(&replies[0]).unwrap();
+    assert_eq!(
+        reply,
+        json!({"type":"control_response","response":{"subtype":"error","request_id":"req-9",
+               "error":"H7 does not support the elicitation request"}})
+    );
+    assert!(parser.take_replies().is_empty());
+    // An approval request is not answered by the parser.
+    parser.line(
+        r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}"#,
+    );
+    assert!(parser.take_replies().is_empty());
+}

@@ -1,0 +1,23 @@
+# A window that drops and comes back finds its thread with what happened.
+name = "reconnect"
+fake_claude = "text.jsonl"
+
+[[step]]
+send = { type = "session.open", cwd = "$WORK" }
+save = { sid = "result.session.session_id" }
+
+[[step]]
+send = { type = "session.send", session_id = "$sid", text = "ping" }
+
+[[step]]
+expect = { type = "event", event = { kind = "turn_ended" } }
+
+[[step]]
+disconnect = true
+
+[[step]]
+reconnect = true
+
+[[step]]
+send = { type = "session.open", session_id = "$sid", cwd = "" }
+expect = { result = { session = { session_id = "$sid" }, transcript = { "$all" = [{ kind = "user", text = "ping" }, { kind = "text", text = "pong" }] } } }

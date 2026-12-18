@@ -1,0 +1,882 @@
+//! The core API against the fake `claude` and fixture folders.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::Duration;
+
+use h7_core::{Approval, Core, Event, Open, Phase, Scope};
+use serde_json::{Value, json};
+
+fn fake_claude() -> PathBuf {
+    let exe = std::env::current_exe().expect("test exe path");
+    let dir = exe
+        .ancestors()
+        .find(|d| {
+            d.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX))
+                .is_file()
+        })
+        .expect("fake-claude is not built: run `cargo build -p fake-claude`");
+    let path = dir.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        path.exists(),
+        "fake-claude is not built: run `cargo test --workspace`"
+    );
+    path
+}
+
+fn claude_fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../h7-claude/tests/fixtures")
+        .join(name)
+}
+
+struct World {
+    temp: tempfile::TempDir,
+    core: Core,
+}
+
+impl World {
+    /// Temp H7 and Claude folders; config points at fake-claude.
+    fn new() -> World {
+        let temp = tempfile::tempdir().unwrap();
+        let h7 = temp.path().join("h7");
+        fs::create_dir_all(&h7).unwrap();
+        let config = format!("claude = {}\n", toml_string(&fake_claude()));
+        fs::write(h7.join("config.toml"), config).unwrap();
+        let core = Core::new(h7, temp.path().join("claude")).unwrap();
+        World { temp, core }
+    }
+
+    /// A chat folder where fake-claude will replay `fixture`.
+    fn folder(&self, name: &str, fixture: &str) -> PathBuf {
+        let dir = self.temp.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy(claude_fixture(fixture), dir.join("fake-claude.jsonl")).unwrap();
+        dir
+    }
+
+    /// A stored Claude chat `id` that ran in `dir`.
+    fn stored_chat(&self, dir: &Path, id: &str) {
+        let project = self
+            .temp
+            .path()
+            .join("claude/projects")
+            .join(h7_history_key(dir));
+        fs::create_dir_all(&project).unwrap();
+        let user = json!({"type": "user", "message": {"role": "user", "content": "earlier question"},
+                          "cwd": dir, "sessionId": id});
+        let reply = json!({"type": "assistant", "message": {"role": "assistant",
+                           "content": [{"type": "text", "text": "earlier answer"}]}});
+        fs::write(
+            project.join(format!("{id}.jsonl")),
+            format!("{user}\n{reply}\n"),
+        )
+        .unwrap();
+    }
+}
+
+fn h7_history_key(dir: &Path) -> String {
+    dir.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
+fn toml_string(path: &Path) -> String {
+    format!("'{}'", path.display())
+}
+
+fn until(events: &Receiver<Event>, stop: impl Fn(&Event) -> bool) -> Vec<Event> {
+    let mut seen = Vec::new();
+    loop {
+        let event = events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("event in time");
+        let done = stop(&event);
+        seen.push(event);
+        if done {
+            return seen;
+        }
+    }
+}
+
+fn log_args(dir: &Path) -> Vec<Vec<String>> {
+    fs::read_to_string(dir.join("fake-claude.log"))
+        .unwrap()
+        .lines()
+        .filter(|l| l.starts_with('['))
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+fn log_lines(dir: &Path) -> Vec<Value> {
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let mut lines = log.lines().filter(|l| l.starts_with('{')).peekable();
+    let _ = lines.next_if_eq(&h7_claude::initialize(&[]));
+    lines.map(|l| serde_json::from_str(l).unwrap()).collect()
+}
+
+#[test]
+fn a_new_chat_starts_claude_on_the_first_message() {
+    let world = World::new();
+    let dir = world.folder("new", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    assert!(!session.status().running);
+    assert!(!dir.join("fake-claude.log").exists());
+    let events = session.subscribe();
+    session.send("Reply with exactly: pong").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(
+        seen[0],
+        Event::UserMessage {
+            text: "Reply with exactly: pong".into()
+        }
+    );
+    assert!(matches!(seen[1], Event::Started { .. }));
+    let status = session.status();
+    assert_eq!(
+        status.session_id.as_deref(),
+        Some("4dc73d39-8383-4de2-9a29-ae27cf1d62c5")
+    );
+    assert_eq!(status.model.as_deref(), Some("claude-fable-5-2"));
+    assert!(!status.busy);
+    assert!(status.running);
+    assert!(status.cost_usd > 0.0);
+    assert!(!log_args(&dir)[0].contains(&"--resume".to_string()));
+    assert_eq!(session.slash_commands(), ["example-command", "review"]);
+}
+
+#[test]
+fn an_old_chat_keeps_the_time_of_each_line() {
+    let world = World::new();
+    let dir = world.folder("old", "resume.jsonl");
+    world.stored_chat(&dir, "chat-1");
+    // The question says when it was asked; the answer says nothing.
+    let project = world
+        .temp
+        .path()
+        .join("claude/projects")
+        .join(h7_history_key(&dir));
+    let file = project.join("chat-1.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    let mut lines: Vec<Value> = (text.lines())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    lines[0]["timestamp"] = json!("2026-12-18T00:00:01.000Z");
+    let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    fs::write(&file, lines.join("\n") + "\n").unwrap();
+    let session = world.core.open(Open::Chat("chat-1".into())).unwrap();
+    let timed = session.history_timed();
+    assert_eq!(timed.len(), 2);
+    assert_eq!(timed[0].0, Some(1_797_552_001_000));
+    assert_eq!(timed[1].0, None);
+    assert_eq!(
+        timed.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>(),
+        session.history()
+    );
+}
+
+#[test]
+fn an_old_chat_shows_its_history_and_resumes_in_its_folder() {
+    let world = World::new();
+    let dir = world.folder("old", "resume.jsonl");
+    world.stored_chat(&dir, "chat-1");
+    let session = world.core.open(Open::Chat("chat-1".into())).unwrap();
+    assert_eq!(
+        session.history(),
+        vec![
+            Event::UserMessage {
+                text: "earlier question".into()
+            },
+            Event::Text {
+                text: "earlier answer".into()
+            },
+        ]
+    );
+    assert_eq!(session.status().cwd, dir);
+    let events = session.subscribe();
+    session.send("and now?").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = &log_args(&dir)[0];
+    let at = args.iter().position(|a| a == "--resume").unwrap();
+    assert_eq!(args[at + 1], "chat-1");
+}
+
+#[test]
+fn approvals_are_answered_with_the_input_claude_asked_about() {
+    let world = World::new();
+    let dir = world.folder("approve", "approval_allow.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = seen.last() else {
+        unreachable!()
+    };
+    session.approve(request_id, Approval::Allow).unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let reply = &log_lines(&dir)[1]["response"]["response"];
+    assert_eq!(reply["updatedInput"]["content"], "hi");
+}
+
+#[test]
+fn approving_the_plan_takes_the_session_out_of_plan_mode() {
+    let world = World::new();
+    let dir = world.folder("plan", "text.jsonl");
+    let lines = [
+        json!({"type": "system", "subtype": "init", "session_id": "plan-1", "cwd": "/w",
+               "model": "m", "permissionMode": "plan", "tools": [], "mcp_servers": [],
+               "slash_commands": []}),
+        json!({"type": "control_request", "request_id": "p1",
+               "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode",
+                           "input": {"plan": "edit a.txt"}, "permission_suggestions": []}}),
+        json!({"type": "result", "subtype": "success", "is_error": false,
+               "total_cost_usd": 0.0, "duration_ms": 1, "usage": {}}),
+    ];
+    let script: Vec<String> = lines.iter().map(Value::to_string).collect();
+    fs::write(dir.join("fake-claude.jsonl"), script.join("\n")).unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("plan it").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert_eq!(session.status().mode, "plan");
+    session.approve("p1", Approval::Allow).unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(seen.contains(&Event::ModeChanged {
+        mode: "default".into()
+    }));
+    assert_eq!(session.status().mode, "default");
+    let reply = &log_lines(&dir)[1]["response"]["response"];
+    assert_eq!(reply["behavior"], "allow");
+    assert_eq!(
+        reply["updatedPermissions"],
+        json!([{"type": "setMode", "mode": "default", "destination": "session"}])
+    );
+}
+
+#[test]
+fn questions_are_answered_with_answers() {
+    let world = World::new();
+    let dir = world.folder("ask", "ask_user_question.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("help me pick").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::Question { .. }));
+    let Some(Event::Question { request_id, .. }) = seen.last() else {
+        unreachable!()
+    };
+    let answers = BTreeMap::from([("What should the project be?".into(), "A game".into())]);
+    session.answer(request_id, answers).unwrap();
+    session.close();
+    let reply = &log_lines(&dir)[1]["response"]["response"];
+    assert_eq!(
+        reply["updatedInput"]["answers"]["What should the project be?"],
+        "A game"
+    );
+    assert!(reply["updatedInput"]["questions"].is_array());
+}
+
+#[test]
+fn after_claude_exits_the_next_message_restarts_it_with_resume() {
+    let world = World::new();
+    let dir = world.folder("crash", "text.jsonl");
+    fs::write(dir.join("fake-claude.exit"), "1").unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(!session.status().running);
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 2);
+    assert!(args[1].contains(&"4dc73d39-8383-4de2-9a29-ae27cf1d62c5".to_string()));
+}
+
+// The CLI counts each process's cost from 0: a chat's cost goes on
+// across a relaunch.
+#[test]
+fn the_chat_cost_adds_up_across_claude_processes() {
+    let world = World::new();
+    let dir = world.folder("cost", "text.jsonl");
+    fs::write(dir.join("fake-claude.exit"), "1").unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    let cost = |seen: Vec<Event>| match seen.last() {
+        Some(Event::TurnEnded { cost_usd, .. }) => *cost_usd,
+        other => panic!("{other:?}"),
+    };
+    session.send("one").unwrap();
+    let first = cost(until(&events, |e| matches!(e, Event::TurnEnded { .. })));
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    session.send("two").unwrap();
+    let second = cost(until(&events, |e| matches!(e, Event::TurnEnded { .. })));
+    assert!(first > 0.0);
+    assert!((second - 2.0 * first).abs() < 1e-9, "{first} then {second}");
+    assert!((session.status().cost_usd - second).abs() < 1e-9);
+}
+
+#[test]
+fn model_and_mode_chosen_before_the_first_message_go_on_the_command_line() {
+    let world = World::new();
+    let dir = world.folder("flags", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.set_model("haiku").unwrap();
+    session.set_mode("plan").unwrap();
+    assert_eq!(
+        events.recv().unwrap(),
+        Event::ModelChanged {
+            model: "haiku".into()
+        }
+    );
+    assert_eq!(
+        events.recv().unwrap(),
+        Event::ModeChanged {
+            mode: "plan".into()
+        }
+    );
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir)[0].join(" ");
+    assert!(
+        args.contains("--model haiku --permission-mode plan"),
+        "{args}"
+    );
+}
+
+/// The arguments of `dir`'s first `claude`, after one message.
+fn first_launch(world: &World, dir: &Path) -> String {
+    let session = world.core.open(Open::New(dir.to_path_buf())).unwrap();
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.close();
+    log_args(dir)[0].join(" ")
+}
+
+#[test]
+fn a_folders_own_claude_settings_and_mcp_servers_wait_for_the_user_to_trust_it() {
+    let world = World::new();
+    // A cloned repo whose `.claude` hooks would run at once under `-p`.
+    let cloned = world.folder("cloned", "text.jsonl");
+    fs::create_dir_all(cloned.join(".claude")).unwrap();
+    fs::write(cloned.join(".claude").join("settings.json"), "{}").unwrap();
+    assert!(world.core.brings_claude_config(&cloned));
+    let args = first_launch(&world, &cloned);
+    assert!(
+        args.ends_with("--setting-sources user --strict-mcp-config"),
+        "{args}"
+    );
+
+    // Its `.mcp.json` alone is enough.
+    let mcp = world.folder("mcp", "text.jsonl");
+    fs::write(mcp.join(".mcp.json"), "{}").unwrap();
+    assert!(first_launch(&world, &mcp).contains("--strict-mcp-config"));
+
+    // Trusted, it loads as the user's own folder would.
+    let trusted = world.folder("trusted", "text.jsonl");
+    fs::create_dir_all(trusted.join(".claude")).unwrap();
+    fs::write(trusted.join(".claude").join("settings.json"), "{}").unwrap();
+    world.core.trust_folder(&trusted).unwrap();
+    assert!(!first_launch(&world, &trusted).contains("--setting-sources"));
+
+    // A folder with no settings of its own is not restricted.
+    let plain = world.folder("plain", "text.jsonl");
+    assert!(!world.core.brings_claude_config(&plain));
+    assert!(!first_launch(&world, &plain).contains("--setting-sources"));
+}
+
+#[test]
+fn chats_can_be_named_and_pinned_in_h7() {
+    let world = World::new();
+    let here = world.folder("here", "text.jsonl");
+    let other = world.folder("other", "text.jsonl");
+    world.stored_chat(&here, "chat-here");
+    world.stored_chat(&other, "chat-other");
+    let ids = |scope| {
+        world
+            .core
+            .list_chats(scope)
+            .into_iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(Scope::Here(here.clone())), ["chat-here"]);
+    assert_eq!(ids(Scope::All(here.clone())), ["chat-here", "chat-other"]);
+    world.core.pin_chat("chat-other", true).unwrap();
+    world.core.rename_chat("chat-other", "Pinned one").unwrap();
+    let chats = world.core.list_chats(Scope::All(here.clone()));
+    assert_eq!(chats[0].id, "chat-other");
+    assert_eq!(chats[0].title, "Pinned one");
+}
+
+// A name with a line break or an escape sequence was kept raw and broke
+// the lists; a blank one showed a blank row.
+#[test]
+fn a_name_is_kept_as_one_clean_line_and_a_blank_one_removes_it() {
+    let world = World::new();
+    let here = world.folder("here", "text.jsonl");
+    world.stored_chat(&here, "c");
+    let kept = world
+        .core
+        .rename_chat("c", "  Release\n  prep \u{1b}[2J ")
+        .unwrap();
+    assert_eq!(kept.as_deref(), Some("Release prep [2J"));
+    let (chat, extras) = world.core.chat("c").unwrap();
+    assert_eq!(chat.title, "Release prep [2J");
+    assert_eq!(extras.name.as_deref(), Some("Release prep [2J"));
+    assert_eq!(world.core.rename_chat("c", " \t\n ").unwrap(), None);
+    assert_eq!(world.core.chat("c").unwrap().1.name, None);
+    assert_eq!(
+        h7_core::clean_name(&"é".repeat(100))
+            .unwrap()
+            .chars()
+            .count(),
+        81
+    );
+}
+
+// autotitle must know whether the user named a chat: a name a plugin gave
+// is recorded with that plugin's name, any other rename clears it.
+#[test]
+fn rename_by_records_who() {
+    let world = World::new();
+    let here = world.folder("here", "text.jsonl");
+    world.stored_chat(&here, "c");
+    let kept = world.core.rename_chat_by("c", "Auto", Some("autotitle"));
+    assert_eq!(kept.unwrap().as_deref(), Some("Auto"));
+    let extras = world.core.chat("c").unwrap().1;
+    assert_eq!(extras.name.as_deref(), Some("Auto"));
+    assert_eq!(extras.named_by.as_deref(), Some("autotitle"));
+    // A blank name removes the name, and who gave it with it.
+    world.core.rename_chat_by("c", " ", Some("chats")).unwrap();
+    assert_eq!(world.core.chat("c").unwrap().1.named_by, None);
+}
+
+#[test]
+fn a_plain_rename_clears_named_by() {
+    let world = World::new();
+    let here = world.folder("here", "text.jsonl");
+    world.stored_chat(&here, "c");
+    world
+        .core
+        .rename_chat_by("c", "Auto", Some("autotitle"))
+        .unwrap();
+    world.core.rename_chat("c", "Mine").unwrap();
+    let extras = world.core.chat("c").unwrap().1;
+    assert_eq!(extras.name.as_deref(), Some("Mine"));
+    assert_eq!(extras.named_by, None);
+}
+
+#[test]
+fn move_chat_keeps_named_by() {
+    let world = World::new();
+    world
+        .core
+        .rename_chat_by("old", "Auto", Some("autotitle"))
+        .unwrap();
+    world.core.move_chat("old", "new").unwrap();
+    let all = world.core.chat_extras();
+    assert!(!all.contains_key("old"));
+    assert_eq!(all["new"].name.as_deref(), Some("Auto"));
+    assert_eq!(all["new"].named_by.as_deref(), Some("autotitle"));
+}
+
+#[test]
+fn an_old_chat_whose_folder_is_gone_does_not_open_elsewhere() {
+    let world = World::new();
+    let dir = world.folder("renamed", "resume.jsonl");
+    world.stored_chat(&dir, "chat-1");
+    fs::remove_dir_all(&dir).unwrap();
+    let Err(e) = world.core.open(Open::Chat("chat-1".into())) else {
+        panic!("a chat whose folder is gone opened in another folder");
+    };
+    assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    assert!(e.to_string().contains("is gone"), "{e}");
+}
+
+#[test]
+fn opening_an_unknown_chat_is_an_error() {
+    let world = World::new();
+    assert!(world.core.open(Open::Chat("nope".into())).is_err());
+}
+
+/// The position of `flag` in `args`, and what follows it.
+fn flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let at = args.iter().position(|a| a == flag)?;
+    args.get(at + 1).map(String::as_str)
+}
+
+// Item 10: the CLI takes `--effort` only at launch. A new effort applies
+// from the next message: `claude` restarts then with `--resume` (the same
+// chat) and the new `--effort`, never in a turn.
+#[test]
+fn a_new_effort_restarts_claude_at_the_next_message_resuming_the_chat() {
+    let world = World::new();
+    let dir = world.folder("effort", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    assert_eq!(session.status().effort, None);
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let id = session.status().session_id.unwrap();
+
+    session.set_effort("high").unwrap();
+    assert_eq!(
+        events.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Event::EffortChanged {
+            effort: "high".into()
+        }
+    );
+    assert_eq!(session.status().effort.as_deref(), Some("high"));
+    // Nothing restarts until the next message.
+    assert_eq!(log_args(&dir).len(), 1);
+    assert!(session.status().running);
+
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert_eq!(flag(&args[0], "--effort"), None);
+    assert_eq!(flag(&args[1], "--effort"), Some("high"));
+    assert_eq!(flag(&args[1], "--resume"), Some(id.as_str()));
+
+    // The same effort again changes nothing; the next message goes to the
+    // same process.
+    session.set_effort("high").unwrap();
+    session.send("three").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(log_args(&dir).len(), 2);
+    // Only what the CLI takes.
+    let wrong = session.set_effort("extreme").unwrap_err();
+    assert!(wrong.to_string().contains("low, medium, high, xhigh, max"));
+}
+
+// `default` drops `--effort` again: the CLI picks, from the next message.
+#[test]
+fn the_default_effort_launches_without_the_flag() {
+    let world = World::new();
+    let dir = world.folder("default-effort", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_effort("high").unwrap();
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let id = session.status().session_id.unwrap();
+
+    session.set_effort("default").unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::EffortChanged { effort } if effort == "default"),
+    );
+    assert_eq!(session.status().effort, None);
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert_eq!(flag(&args[0], "--effort"), Some("high"));
+    assert_eq!(flag(&args[1], "--effort"), None);
+    assert_eq!(flag(&args[1], "--resume"), Some(id.as_str()));
+    // Already the default: nothing changes.
+    session.set_effort("default").unwrap();
+    assert!(session.status().running);
+}
+
+// Without `--permission-mode` Claude starts in its settings' `defaultMode`
+// (acceptEdits, plan...). A mode chosen, `default` too, or one Claude
+// reported, goes on every launch; a new chat nobody chose a mode for
+// leaves Claude's own.
+#[test]
+fn a_chosen_default_mode_goes_on_every_launch() {
+    let world = World::new();
+    let dir = world.folder("mode", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(flag(&log_args(&dir)[0], "--permission-mode"), None);
+    // A relaunch keeps the mode Claude ran in.
+    session.set_effort("high").unwrap();
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(
+        flag(&log_args(&dir)[1], "--permission-mode"),
+        Some("default")
+    );
+
+    let dir = world.folder("chosen", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.set_mode("default").unwrap();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(
+        flag(&log_args(&dir)[0], "--permission-mode"),
+        Some("default")
+    );
+}
+
+// The old `claude` exits before the `--resume` one starts, even when it
+// takes a moment: a chat never has two `claude`s writing it at once.
+#[test]
+fn a_new_effort_waits_for_the_old_claude_to_exit_before_the_new_one_starts() {
+    let world = World::new();
+    let dir = world.folder("linger", "text.jsonl");
+    // Longer than a dropped `claude` gets (1 s): one retired for a new
+    // effort is not killed while it writes its chat.
+    fs::write(dir.join("fake-claude.linger"), "1600").unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.set_effort("high").unwrap();
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let order: Vec<&str> = log
+        .lines()
+        .filter_map(|l| {
+            if l.starts_with('[') {
+                Some("launch")
+            } else if l == "\"exit\"" {
+                Some("exit")
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(order, ["launch", "exit", "launch"], "{log}");
+    // The old process's exit is not the session's: it still runs.
+    assert!(session.status().running);
+}
+
+#[test]
+fn a_new_effort_before_the_first_message_is_its_launch_and_config_sets_one() {
+    let world = World::new();
+    let dir = world.folder("first", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_effort("low").unwrap();
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 1);
+    assert_eq!(flag(&args[0], "--effort"), Some("low"));
+
+    let config = world.temp.path().join("h7/config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{text}effort = \"max\"\n")).unwrap();
+    let core = Core::new(
+        world.temp.path().join("h7"),
+        world.temp.path().join("claude"),
+    )
+    .unwrap();
+    let dir = world.folder("configured", "text.jsonl");
+    let session = core.open(Open::New(dir.clone())).unwrap();
+    assert_eq!(session.status().effort.as_deref(), Some("max"));
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(flag(&log_args(&dir)[0], "--effort"), Some("max"));
+}
+
+#[test]
+fn close_stops_claude_for_every_handle_and_refuses_more_messages() {
+    let world = World::new();
+    let dir = world.folder("close", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    // A handle kept elsewhere, as a plugin's view keeps one.
+    let kept = session.clone();
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(kept.status().running);
+    session.close();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(!kept.status().running);
+    assert_eq!(kept.phase(), Phase::Closed);
+    let refused = kept.send("again").unwrap_err();
+    assert!(refused.to_string().contains("closed"), "{refused}");
+    // One launch only: nothing started it again.
+    assert_eq!(log_args(&dir).len(), 1);
+}
+
+// T4a-1: a new effort restarted `claude` while a background subagent still
+// worked: it was killed, and its record stayed `running` for good. Now the
+// effort waits for the agents, and the user is told.
+#[test]
+fn a_new_effort_waits_for_running_subagents_and_says_so() {
+    let world = World::new();
+    let dir = world.folder("agents", "subagents.jsonl");
+    let lines: Vec<String> = fs::read_to_string(dir.join("fake-claude.jsonl"))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    // Turn one starts a Task whose result never comes (it runs on in the
+    // background); turn two only answers.
+    let n = lines.len();
+    let (init, task, done, result) = (&lines[0], &lines[3], &lines[n - 2], &lines[n - 1]);
+    fs::write(
+        dir.join("fake-claude.jsonl"),
+        format!("{init}\n{task}\n{result}\n{done}\n{result}\n"),
+    )
+    .unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        (session.agents().iter()).any(|a| a.state == h7_core::AgentState::Running),
+        "{:?}",
+        session.agents()
+    );
+    session.set_effort("high").unwrap();
+    session.send("two").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, Event::Notice { text } if text.contains("running agents finish"))),
+        "{seen:?}"
+    );
+    // Not restarted: the agent was not killed, and still runs.
+    assert_eq!(log_args(&dir).len(), 1);
+    assert!((session.agents().iter()).any(|a| a.state == h7_core::AgentState::Running));
+    // Nor does it go to sleep under the agent.
+    assert!(!session.transition().sleep());
+}
+
+#[test]
+fn phase_follows_send_ask_answer_turn_end_sleep_wake_close() {
+    let world = World::new();
+    let dir = world.folder("phase", "approval_allow.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    assert_eq!(session.phase(), Phase::Idle);
+    // No chat yet: nothing to resume, so it does not sleep.
+    assert!(!session.transition().sleep());
+
+    session.send("write it").unwrap();
+    assert_eq!(session.phase(), Phase::Busy);
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
+        unreachable!()
+    };
+    // Waiting wins over busy, and nothing sleeps under an open ask.
+    assert_eq!(session.phase(), Phase::Waiting);
+    assert!(session.snapshot().waiting());
+    assert!(!session.transition().sleep());
+    session.approve(request_id, Approval::Allow).unwrap();
+    assert_eq!(session.phase(), Phase::Busy);
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert_eq!(session.phase(), Phase::Idle);
+
+    // Idle with a chat: it sleeps, and a wake reads its chat again.
+    let chat = session.status().session_id.unwrap();
+    world.stored_chat(&dir, &chat);
+    assert!(session.transition().sleep());
+    assert_eq!(session.phase(), Phase::Asleep);
+    assert!(session.snapshot().asleep());
+    assert!(session.history().is_empty());
+    assert!(!session.transition().sleep(), "asleep already");
+    assert!(session.transition().wake().unwrap());
+    assert!(!session.transition().wake().unwrap(), "awake already");
+    assert_eq!(session.phase(), Phase::Idle);
+    assert!(!session.history().is_empty());
+
+    // Asleep again, a message wakes it and resumes the chat.
+    assert!(session.transition().sleep());
+    session.send("more").unwrap();
+    assert_ne!(session.phase(), Phase::Asleep);
+    until(&events, |e| matches!(e, Event::Started { .. }));
+    let launches = log_args(&dir);
+    assert_eq!(launches.len(), 2, "{launches:?}");
+    assert_eq!(flag(&launches[1], "--resume"), Some(chat.as_str()));
+
+    session.close();
+    assert_eq!(session.phase(), Phase::Closed);
+    assert!(!session.transition().sleep());
+    assert!(!session.transition().wake().unwrap());
+}
+
+#[test]
+fn sleep_waits_for_a_held_transition() {
+    let world = World::new();
+    let dir = world.folder("held", "text.jsonl");
+    world.stored_chat(&dir, "held-chat");
+    let session = world.core.dormant("held-chat", dir);
+    assert_eq!(session.phase(), Phase::Asleep);
+    let held = session.transition();
+    assert!(held.wake().unwrap());
+    let (slept, went) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let other = session.clone();
+        scope.spawn(move || {
+            let slept_now = other.transition().sleep();
+            slept.send(slept_now).unwrap();
+        });
+        // The sleep waits while the transition is held.
+        assert!(went.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(held.phase(), Phase::Idle);
+        drop(held);
+        assert!(went.recv_timeout(Duration::from_secs(10)).unwrap());
+    });
+    assert_eq!(session.phase(), Phase::Asleep);
+}
+
+#[test]
+fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answered() {
+    let world = World::new();
+    // Two turns that each ask for an approval, so each is still running
+    // while the test looks.
+    let dir = world.folder("queue", "approval_allow.jsonl");
+    let turn = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    fs::write(dir.join("fake-claude.jsonl"), format!("{turn}\n{turn}")).unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
+        unreachable!()
+    };
+    session.send("also update the docs").unwrap();
+    // Held: claude got one message so far.
+    let users = |dir: &Path| {
+        (log_lines(dir).into_iter())
+            .filter(|l| l["type"] == "user")
+            .count()
+    };
+    assert_eq!(users(&dir), 1);
+    session.approve(request_id, Approval::Allow).unwrap();
+    let first = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        first
+            .iter()
+            .all(|e| !matches!(e, Event::UserMessage { text } if text == "also update the docs")),
+        "{first:?}"
+    );
+    // The first turn ended; the queued message's turn starts at once.
+    let next = events.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        next,
+        Event::UserMessage {
+            text: "also update the docs".into()
+        }
+    );
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
+        unreachable!()
+    };
+    assert!(session.status().busy, "the queued message's turn runs");
+    session.approve(request_id, Approval::Allow).unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(!session.status().busy);
+    assert_eq!(session.phase(), Phase::Idle);
+    assert_eq!(users(&dir), 2);
+    session.close();
+}

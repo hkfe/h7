@@ -1,0 +1,24 @@
+{
+  "name": "h7-tui",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun src/main.tsx",
+    "dev:mock": "bun mock/dev.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p .",
+    "build": "bun scripts/build.ts",
+    "snap": "bun snap/run.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@opentui/core": "^0.9.17",
+    "@opentui/solid": "^0.9.17",
+    "solid-js": "^1.9.21"
+  }
+}

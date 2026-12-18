@@ -1,8 +1,8 @@
 name = "thinking"
-version = "0.2.1"
+version = "0.3.0"
 description = "A few words about each finished thinking block"
 author = "h7"
 requires = ["motion"]
 permissions = ["model"]
-min_h7 = "0.2.1"
+min_h7 = "0.3.0"
 default = true

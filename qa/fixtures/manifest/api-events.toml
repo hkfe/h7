@@ -1,0 +1,14 @@
+schema = 2
+name = "events"
+version = "0.1.0"
+description = "Contract fixture"
+authors = ["h7"]
+
+[h7]
+api = "^1.0"
+
+[events.pushed]
+doc = "A branch was pushed."
+payload = "Pushed"
+
+[events."status.changed"]

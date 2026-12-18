@@ -1,0 +1,44 @@
+# The protocol-6 hello, as every v0.2.x window says it: the baseline every
+# later protocol must keep serving.
+name = "hello-v6"
+clients = ["a", "early", "wrong"]
+
+[client.a]
+no_hello = true
+[client.early]
+no_hello = true
+[client.wrong]
+no_hello = true
+
+# Nothing is served before a hello.
+[[step]]
+client = "early"
+send = { type = "sessions.list" }
+expect = { type = "error", code = "bad_request" }
+
+[[step]]
+client = "a"
+send = { type = "hello", protocol = 6, client = "h7-tui", version = "0.2.1" }
+expect = { type = "hello_ok", protocol = 6, epoch = 1, server_version = "*" }
+# Nothing protocol 7 added.
+expect_absent = ["proof", "conn", "caps", "limits"]
+
+# Then every thread there is, once.
+[[step]]
+client = "a"
+expect = { type = "sessions_changed", full = true, sessions = [] }
+expect_absent = ["sessions.0"]
+
+[[step]]
+client = "a"
+send = { type = "sessions.list" }
+expect = { type = "ok", result = { sessions = [] } }
+expect_absent = ["result.sessions.0"]
+
+# A protocol the server does not speak is refused, in words `h7 stop`
+# reads, and the connection closes.
+[[step]]
+client = "wrong"
+send = { type = "hello", protocol = 99, client = "h7-tui", version = "9.9.9" }
+expect = { type = "error", code = "protocol_mismatch", message = "~speaks protocol" }
+expect_closed = true

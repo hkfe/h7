@@ -1,0 +1,526 @@
+//! The messages: requests from clients, replies, events and UI from the
+//! server.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{Agent, Chat, ClientDeclaration, Command, Event, SessionInfo, UiPiece};
+
+/// A message a client sends. Every one carries an `id` the reply repeats.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum ClientMessage {
+    #[serde(rename = "hello")]
+    Hello {
+        id: u64,
+        protocol: u32,
+        client: String,
+        version: String,
+        /// Random text the server must answer with its `proof`: a client
+        /// that sends one knows it reached its own server, not a program
+        /// that took the pipe's name (see `transport`).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<String>", optional))]
+        nonce: String,
+        /// Protocol 7: the lowest protocol the client speaks; `protocol`
+        /// is its highest. Without it the client speaks only `protocol`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_protocol: Option<u32>,
+        /// Protocol 7: who the client is. Required when protocol 7 is
+        /// spoken; a protocol-6 hello has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declaration: Option<Box<ClientDeclaration>>,
+    },
+    #[serde(rename = "chats.list")]
+    ChatsList { id: u64, cwd: String, scope: Scope },
+    /// Puts this window on a thread, and leaves the one it was on (which
+    /// ends if nobody used it): thread `session_id` if the server holds
+    /// it; else the thread that has chat `chat_id`, reopened from
+    /// Claude's files if need be; else a new thread in `cwd`. Only a
+    /// `chat_id` that names no chat is an error (`not_found`). The reply
+    /// ([`SessionResult`]) carries the thread's transcript; its live
+    /// events follow, in order.
+    #[serde(rename = "session.open")]
+    SessionOpen {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
+        cwd: String,
+    },
+    #[serde(rename = "session.detach")]
+    SessionDetach { id: u64, session_id: String },
+    /// Ends a session for good: its `claude` stops, every window on it
+    /// gets `ended`, and it is no longer listed. Its chat, if Claude
+    /// stored one, opens again with `session.open`.
+    #[serde(rename = "session.close")]
+    SessionClose { id: u64, session_id: String },
+    #[serde(rename = "session.send")]
+    SessionSend {
+        id: u64,
+        session_id: String,
+        text: String,
+        /// Images sent with the text (files go in the text as `@path`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attachments: Option<Vec<Attachment>>,
+    },
+    #[serde(rename = "session.approve")]
+    SessionApprove {
+        id: u64,
+        session_id: String,
+        request_id: String,
+        decision: Decision,
+        /// Run the tool with this input instead (allow only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(type = "unknown"))]
+        input: Option<Value>,
+        /// What Claude is told (deny only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// Where `always` keeps the rule (always only): one of the
+        /// approval's `always_scopes`; `session` if none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<ApproveScope>,
+    },
+    #[serde(rename = "session.answer")]
+    SessionAnswer {
+        id: u64,
+        session_id: String,
+        request_id: String,
+        /// Question text to the chosen label.
+        #[cfg_attr(test, ts(type = "Record<string, string>"))]
+        answers: BTreeMap<String, String>,
+    },
+    #[serde(rename = "session.interrupt")]
+    SessionInterrupt { id: u64, session_id: String },
+    #[serde(rename = "session.set_model")]
+    SessionSetModel {
+        id: u64,
+        session_id: String,
+        model: String,
+    },
+    #[serde(rename = "session.set_mode")]
+    SessionSetMode {
+        id: u64,
+        session_id: String,
+        mode: String,
+    },
+    /// A subagent and its own events so far.
+    #[serde(rename = "session.agent")]
+    SessionAgent {
+        id: u64,
+        session_id: String,
+        agent_id: String,
+    },
+    #[serde(rename = "sessions.list")]
+    SessionsList { id: u64 },
+    #[serde(rename = "commands.list")]
+    CommandsList {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        cwd: String,
+    },
+    #[serde(rename = "command.run")]
+    CommandRun {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        cwd: String,
+        name: String,
+        args: String,
+    },
+    /// The answer to a `pick`: the chosen index, or `null` if dismissed.
+    #[serde(rename = "ui.reply")]
+    UiReply {
+        id: u64,
+        ui_id: String,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = false))]
+        value: Option<u64>,
+    },
+    /// The folder's lasting script UI (`theme`, `keys`), in the reply.
+    #[serde(rename = "ui.load")]
+    UiLoad { id: u64, cwd: String },
+    /// A key scripts bound (see the `keys` piece), or a key for the
+    /// screen or popup `view` (also `tick`). `columns` and `rows` are the
+    /// window's size.
+    #[serde(rename = "ui.key")]
+    UiKey {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        cwd: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<String>,
+        #[serde(default)]
+        columns: u32,
+        #[serde(default)]
+        rows: u32,
+        /// The id of the row selected in list `view`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<String>,
+    },
+    #[serde(rename = "server.stop")]
+    ServerStop { id: u64 },
+    /// Protocol 7: the agent CLIs a thread can run on, from the server's
+    /// `config.toml` (`[backends.<id>]`). Claude Code is always first.
+    #[serde(rename = "backends.list")]
+    BackendsList { id: u64 },
+}
+
+impl ClientMessage {
+    pub fn id(&self) -> u64 {
+        match self {
+            ClientMessage::Hello { id, .. }
+            | ClientMessage::ChatsList { id, .. }
+            | ClientMessage::SessionOpen { id, .. }
+            | ClientMessage::SessionDetach { id, .. }
+            | ClientMessage::SessionClose { id, .. }
+            | ClientMessage::SessionSend { id, .. }
+            | ClientMessage::SessionApprove { id, .. }
+            | ClientMessage::SessionAnswer { id, .. }
+            | ClientMessage::SessionInterrupt { id, .. }
+            | ClientMessage::SessionSetModel { id, .. }
+            | ClientMessage::SessionSetMode { id, .. }
+            | ClientMessage::SessionAgent { id, .. }
+            | ClientMessage::SessionsList { id }
+            | ClientMessage::CommandsList { id, .. }
+            | ClientMessage::CommandRun { id, .. }
+            | ClientMessage::UiReply { id, .. }
+            | ClientMessage::UiLoad { id, .. }
+            | ClientMessage::UiKey { id, .. }
+            | ClientMessage::ServerStop { id }
+            | ClientMessage::BackendsList { id } => *id,
+        }
+    }
+}
+
+/// A message the server sends.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    HelloOk {
+        id: u64,
+        protocol: u32,
+        server_version: String,
+        /// This server's epoch: each server of the home has a higher one
+        /// than the last. A thread id names one thread across restarts.
+        epoch: u64,
+        /// `transport::proof` of the home's server key and the `hello`'s
+        /// nonce; left out when the client sent none.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<String>", optional))]
+        proof: String,
+        /// Protocol 7: this connection's number, as the server's log and
+        /// `h7 debug` name it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conn: Option<u64>,
+        /// Protocol 7: the capabilities granted, of those the client
+        /// declared.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+        caps: Vec<String>,
+        /// Protocol 7: what one connection may cost the server.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<Limits>,
+    },
+    /// A request succeeded; `result` has the request's result shape.
+    Ok {
+        id: u64,
+        #[cfg_attr(test, ts(type = "unknown"))]
+        result: Value,
+    },
+    /// A request failed. A line that could not be read at all gets an
+    /// error without an `id`.
+    Error {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+        code: ErrorCode,
+        message: String,
+        /// `errors.v2`: the same request may work if sent again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+        retry: bool,
+        /// `errors.v2`: wait at least this long before sending it again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_ms: Option<u64>,
+        /// `errors.v2`: what the code is about (a limit, both protocol
+        /// ranges).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(type = "unknown"))]
+        details: Option<Value>,
+    },
+    Event {
+        session_id: String,
+        seq: u64,
+        event: Event,
+    },
+    Ui {
+        ui_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        piece: UiPiece,
+    },
+    /// A chat was renamed, pinned or unpinned: sent to every client, so
+    /// lists of chats stay right whether the chat is open or not.
+    ChatsChanged { chat: Chat },
+    /// Sessions were added, changed or removed: sent to every client,
+    /// attached or not, so any window knows every thread. Changes close
+    /// together come as one message. `sessions` holds the new records
+    /// (keep the highest `rev` of each), `removed` the ids of sessions
+    /// gone. With `full`, `sessions` is every session there is: it
+    /// replaces what the client knew (sent once, after `hello_ok`).
+    SessionsChanged {
+        sessions: Vec<SessionInfo>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+        removed: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+        full: bool,
+    },
+    /// The server stops because a client asked (`server.stop`, as `h7
+    /// stop` does), not because it failed: sent to every client before it
+    /// goes. A window then does not start a new server; it waits for one
+    /// to appear (an upgrade), or leaves.
+    ServerStopping {},
+    /// Part of the transcript of a `session.open`, `session.attach` or
+    /// `session.agent` reply with `more` (see [`SessionResult`] and
+    /// [`AgentResult`]); `id` is the request's.
+    Transcript {
+        id: u64,
+        session_id: String,
+        events: Vec<Event>,
+        last: bool,
+    },
+}
+
+/// What one connection may cost the server (`hello_ok`, protocol 7).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    /// The longest line, in bytes, either way.
+    pub max_line: u64,
+    /// Bytes waiting for the client past which it must catch up soon.
+    pub backlog: u64,
+    /// Bytes waiting for the client at which it is disconnected.
+    pub max_backlog: u64,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    ProtocolMismatch,
+    BadRequest,
+    NotFound,
+    Busy,
+    ClaudeFailed,
+    Internal,
+    /// `errors.v2` from here on; a client without it gets the older code
+    /// [`ErrorCode::older`] gives.
+    Unauthorized,
+    Forbidden,
+    /// The server has too much to do; try again later.
+    Overloaded,
+    DeadlineExceeded,
+    Cancelled,
+    /// Over a limit (`details.limit`).
+    TooLarge,
+    /// The server cannot serve it now (it is stopping).
+    Unavailable,
+    /// A code this build does not know (from a newer server). Never sent.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ErrorCode {
+    /// What a client without `errors.v2` is sent instead: one of the six
+    /// codes it knows.
+    pub fn older(self) -> ErrorCode {
+        match self {
+            ErrorCode::Overloaded | ErrorCode::DeadlineExceeded | ErrorCode::Unavailable => {
+                ErrorCode::Busy
+            }
+            ErrorCode::Unauthorized
+            | ErrorCode::Forbidden
+            | ErrorCode::Cancelled
+            | ErrorCode::TooLarge => ErrorCode::BadRequest,
+            ErrorCode::Unknown => ErrorCode::Internal,
+            old => old,
+        }
+    }
+}
+
+/// Something sent with a message.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Attachment {
+    /// An image: `image/png`, `image/jpeg`, `image/gif` or `image/webp`,
+    /// base64; at most [`MAX_IMAGE_BYTES`] of base64.
+    Image { media_type: String, data: String },
+}
+
+/// The largest image a message takes, as base64: the API refuses a longer
+/// one, so the image itself can be at most 3.75 MiB.
+pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// The most images a message takes.
+pub const MAX_IMAGES: usize = 10;
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    Here,
+    All,
+}
+
+/// Where "don't ask again" keeps its rule: for the rest of this session,
+/// for every thread in this folder, or for every thread.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApproveScope {
+    Session,
+    Folder,
+    Global,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+    /// Allow, and allow the calls the approval's `always` rule covers
+    /// without asking for the rest of the session.
+    Always,
+    Deny,
+}
+
+/// `result` of `backends.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackendsListResult {
+    pub backends: Vec<BackendEntry>,
+}
+
+/// One agent CLI in `backends.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackendEntry {
+    /// `claude`, `codex`, `gemini`, `opencode`, or a `config.toml` name.
+    pub id: String,
+    /// The name to show.
+    pub name: String,
+    /// A thread may run on it.
+    pub enabled: bool,
+    /// Its driver is not proven against the real CLI yet.
+    pub experimental: bool,
+    /// Why it is off, if it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// `result` of `chats.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatsListResult {
+    pub chats: Vec<Chat>,
+}
+
+/// `result` of `session.open` and `session.attach`. Live events for the
+/// session follow this reply, continuing after the transcript's last event.
+///
+/// A long transcript does not fit one line: the reply then has its latest
+/// events and `more`, and `transcript` messages with the same `id` follow
+/// at once with the events before them, oldest first, the last one marked
+/// `last`. Live events come after those.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionResult {
+    pub session: SessionInfo,
+    pub transcript: Vec<Event>,
+    /// Earlier events follow in `transcript` messages.
+    #[serde(default)]
+    pub more: bool,
+    /// The `seq` of the newest event the transcript has seen: the live
+    /// events that follow the reply go on from it, one after another.
+    #[serde(default)]
+    pub seq: u64,
+}
+
+/// `result` of `sessions.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionsListResult {
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// `result` of `commands.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandsListResult {
+    pub commands: Vec<Command>,
+}
+
+/// `result` of `command.run`. `false`: no H7 command has the name; send the
+/// text to Claude.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandRunResult {
+    pub handled: bool,
+}
+
+/// `result` of `session.agent`.
+///
+/// Many events do not fit one line: as with [`SessionResult`], the reply
+/// then has the latest events and `more`, and `transcript` messages with
+/// the same `id` follow at once with the events before them, oldest first,
+/// the last one marked `last`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentResult {
+    pub agent: Agent,
+    pub events: Vec<Event>,
+    /// Earlier events follow in `transcript` messages.
+    #[serde(default)]
+    pub more: bool,
+    /// The `index` of the subagent's next `agent_event`: one below it is
+    /// in this reply already, whenever it reaches the client.
+    #[serde(default)]
+    pub next: u64,
+}
+
+/// A script UI piece and its id.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiItem {
+    pub ui_id: String,
+    pub piece: UiPiece,
+}
+
+/// `result` of `ui.load`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiLoadResult {
+    pub pieces: Vec<UiItem>,
+}
+
+/// `result` of `ui.key`: false when no script took the key. What the
+/// script shows comes as `ui` messages before the reply.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiKeyResult {
+    pub handled: bool,
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the TUI's tests (bun test) for CI, from tui/:
+# Runs the TUI's tests (bun test) for CI, from clients/tui/:
 #
 #   bun-test.sh OUT_DIR NAME [FILTER...]
 #
@@ -51,6 +51,8 @@ if [ "$code" -ne 0 ]; then
     fi
     final="$retry"
 fi
+
+"$py" "$report" timing "$first" --title "${JOB:-$name}: tests"
 
 if [ "${NO_SKIPS:-}" = 1 ]; then
     read -r passed failed skipped < <("$py" "$report" counts "$first" | tr -d '\r')

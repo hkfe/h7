@@ -13,6 +13,9 @@ Standard library only, plus the `gh` CLI for `post`.
         in RETRY (the failed files run again).
     junit_report.py counts XML...
         Print `passed failed skipped`.
+    junit_report.py timing XML... --title TITLE [--top N]
+        Append a Markdown table to $GITHUB_STEP_SUMMARY (or print it): the
+        tests, their total time and the N slowest.
     junit_report.py post DIR --repo OWNER/NAME --run-url URL --sha SHA [--pr N]
         Read every flaky JSON under DIR. With --pr, write the sticky
         "Flaky" comment on the pull request (updated in place on every
@@ -117,6 +120,34 @@ def counts(paths):
             s = status(case)
             totals["passed" if s == "flaky" else s] += 1
     return totals
+
+
+def timing(paths, title, top=10):
+    """Markdown: how many tests ran, how long they took, the slowest."""
+    rows = []
+    for path in paths:
+        for case, file in cases(path):
+            try:
+                seconds = float(case.get("time") or 0)
+            except ValueError:
+                seconds = 0.0
+            rows.append((seconds, test_id(case, file), status(case)))
+    c = {"passed": 0, "failed": 0, "skipped": 0, "flaky": 0}
+    for _, _, s in rows:
+        c[s] += 1
+    total = sum(r[0] for r in rows)
+    lines = [
+        f"### {title}",
+        "",
+        f"{len(rows)} tests, {total:.1f} s of test time: {c['passed']} passed, "
+        f"{c['flaky']} flaky, {c['failed']} failed, {c['skipped']} skipped.",
+        "",
+    ]
+    slowest = sorted(rows, key=lambda r: -r[0])[:top]
+    if slowest:
+        lines += ["| Slowest | Time |", "| --- | ---: |"]
+        lines += [f"| `{name}` | {seconds:.2f} s |" for seconds, name, _ in slowest]
+    return "\n".join(lines) + "\n\n"
 
 
 def collect(directory):
@@ -233,6 +264,10 @@ def main(argv=None):
     p.add_argument("--out", required=True)
     p = sub.add_parser("counts")
     p.add_argument("xml", nargs="+")
+    p = sub.add_parser("timing")
+    p.add_argument("xml", nargs="+")
+    p.add_argument("--title", required=True)
+    p.add_argument("--top", type=int, default=10)
     p = sub.add_parser("post")
     p.add_argument("dir")
     p.add_argument("--repo", required=True)
@@ -254,6 +289,14 @@ def main(argv=None):
     elif args.command == "counts":
         c = counts(args.xml)
         print(f"{c['passed']} {c['failed']} {c['skipped']}")
+    elif args.command == "timing":
+        text = timing([x for x in args.xml if Path(x).exists()], args.title, args.top)
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as f:
+                f.write(text)
+        else:
+            print(text)
     elif args.command == "post":
         entries = collect(args.dir)
         print(f"{len(entries)} flaky test(s)")

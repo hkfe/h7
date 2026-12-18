@@ -1,0 +1,1451 @@
+//! One client connection: the handshake, then requests one at a time.
+//! Everything the server sends goes through the connection's outbox, so
+//! replies and events leave in the order they were queued.
+//!
+//! The outbox is bounded, by the bytes waiting: a client that stops
+//! reading (a suspended or stuck window) while messages keep coming is
+//! disconnected, rather than growing the server's memory. A window that
+//! only pauses (a console held by a text selection, a slow redraw) has
+//! [`STALL`] to catch up from over [`BACKLOG`], up to [`MAX_BACKLOG`]; one
+//! disconnected comes back by itself (it reconnects and reopens its
+//! thread).
+
+use std::io;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use h7_protocol::caps::{self, CapSet};
+use h7_protocol::framing::{MAX_LINE, encode};
+use h7_protocol::{
+    Agent, ClientDeclaration, ClientMessage, ErrorCode, Event, Limits, MIN_PROTOCOL, PROTOCOL,
+    ServerMessage, SessionInfo, UiPiece, transport,
+};
+use serde::Serialize;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{Notify, mpsc, oneshot};
+
+use crate::crash;
+use crate::hub::Hub;
+use crate::log;
+use crate::requests::{self, Flow};
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Past this many bytes waiting for the client, it has [`STALL`] to get
+/// back under it.
+pub const BACKLOG: usize = 4 * 1024 * 1024;
+
+/// How long a client may stay over [`BACKLOG`].
+pub const STALL: Duration = Duration::from_secs(30);
+
+/// Overrides [`STALL`], in milliseconds; for tests.
+pub const STALL_ENV: &str = "H7_OUTBOX_STALL_MS";
+
+/// A client with this many bytes waiting is disconnected at once: what one
+/// window can cost the server.
+pub const MAX_BACKLOG: usize = 64 * 1024 * 1024;
+
+/// What a queued message costs besides its line.
+const OVERHEAD: usize = 64;
+
+/// What waits in a connection's outbox.
+struct Backlog {
+    /// Bytes queued and not yet written.
+    waiting: AtomicUsize,
+    /// When `waiting` went over [`BACKLOG`], in ms from `start`; 0 if it
+    /// is under.
+    over_since: AtomicU64,
+    start: Instant,
+    /// Told when the client must go.
+    stalled: Notify,
+    /// [`STALL`], or the test override.
+    stall: Duration,
+}
+
+impl Backlog {
+    fn now(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64 + 1
+    }
+
+    fn queued(&self, bytes: usize) {
+        let waiting = self.waiting.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        if waiting > MAX_BACKLOG {
+            self.stalled.notify_one();
+        } else {
+            self.over(waiting);
+        }
+    }
+
+    /// Counts a session reply's lines once they are made: a client that
+    /// does not take them goes after [`STALL`], but a long chat is no
+    /// reason on its own to drop a window (no [`MAX_BACKLOG`]).
+    fn queued_reply(&self, bytes: usize) {
+        let waiting = self.waiting.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        self.over(waiting);
+    }
+
+    fn over(&self, waiting: usize) {
+        if waiting > BACKLOG {
+            let _ = (self.over_since).compare_exchange(
+                0,
+                self.now(),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    fn written(&self, bytes: usize) {
+        let waiting = self
+            .waiting
+            .fetch_sub(bytes, Ordering::Relaxed)
+            .saturating_sub(bytes);
+        if waiting <= BACKLOG {
+            self.over_since.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// Returns once the client has been over [`BACKLOG`] for [`STALL`], or
+    /// over [`MAX_BACKLOG`].
+    async fn stalled(&self) {
+        loop {
+            tokio::select! {
+                _ = self.stalled.notified() => return,
+                _ = tokio::time::sleep(self.stall / 10) => {}
+            }
+            let since = self.over_since.load(Ordering::Relaxed);
+            if since != 0 && self.now().saturating_sub(since) >= self.stall.as_millis() as u64 {
+                return;
+            }
+        }
+    }
+}
+
+enum Outgoing {
+    /// A message, already a line (so what waits is what it costs); shared
+    /// by every client it goes to.
+    Line(Arc<str>),
+    /// A `session.open` reply, cut into lines that fit.
+    Attach(Box<Attach>),
+    /// Answered once everything queued before it is written.
+    Flush(oneshot::Sender<()>),
+}
+
+impl Outgoing {
+    /// What it holds while it waits. An attach's transcript is shared with
+    /// the session's log: it costs no more until the writer makes its
+    /// lines (then they count, see [`Backlog::queued_reply`]).
+    fn cost(&self) -> usize {
+        match self {
+            Outgoing::Line(line) => line.len() + OVERHEAD,
+            Outgoing::Attach(_) | Outgoing::Flush(_) => OVERHEAD,
+        }
+    }
+}
+
+/// The reply to `session.open`: request `id`, the
+/// session's record and its whole transcript.
+pub struct Attach {
+    pub id: u64,
+    pub session_id: String,
+    pub session: SessionInfo,
+    /// Shared with the session's log: taking it copies no event.
+    pub transcript: Vec<Arc<Event>>,
+    /// The seq of the session's newest event.
+    pub seq: u64,
+}
+
+/// The most the transcript in a reply, or in one `transcript` message,
+/// takes as JSON (plus one event, at most [`crate::events::MAX_ASK`]); lines stay
+/// under [`MAX_LINE`].
+const PART: usize = 4 * 1024 * 1024;
+
+/// How long a leaving client gets to take the messages queued for it.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Who a client said it is, once it said hello.
+#[derive(Debug, Clone)]
+pub struct ClientInfo {
+    pub conn: u64,
+    /// Its declaration; a protocol-6 hello's is made up (`legacy`).
+    pub declaration: ClientDeclaration,
+    pub protocol: u32,
+    /// What it was granted (none for protocol 6).
+    pub caps: CapSet,
+    /// When it said hello, in Unix milliseconds.
+    pub connected_ms: u64,
+}
+
+impl ClientInfo {
+    /// A protocol-6 client: served as before, with every piece.
+    pub fn legacy(&self) -> bool {
+        self.protocol < 7
+    }
+}
+
+/// A handle to send to one client. Clones share the connection.
+#[derive(Clone)]
+pub struct Conn {
+    pub id: u64,
+    outbox: mpsc::UnboundedSender<Outgoing>,
+    backlog: Arc<Backlog>,
+    info: Arc<OnceLock<ClientInfo>>,
+}
+
+impl Conn {
+    /// Sends `message`; a UI piece the client did not ask for (see
+    /// [`Conn::wants`]) is left out.
+    pub fn send(&self, message: ServerMessage) {
+        if let ServerMessage::Ui { piece, .. } = &message
+            && !self.wants(piece)
+        {
+            return;
+        }
+        self.send_line(line(&self.for_client(message)));
+    }
+
+    /// An error as this client reads it: without `errors.v2`, a code it
+    /// knows ([`ErrorCode::older`]) and no `retry`, `after_ms` or
+    /// `details`. Before hello the client is not known yet: likewise,
+    /// except that a refused hello keeps its `details` (a client ignores
+    /// fields it does not know).
+    fn for_client(&self, message: ServerMessage) -> ServerMessage {
+        let ServerMessage::Error {
+            id,
+            code,
+            message: text,
+            retry,
+            after_ms,
+            details,
+        } = message
+        else {
+            return message;
+        };
+        match self.info().map(|info| info.caps.has(caps::ERRORS_V2)) {
+            Some(true) => ServerMessage::Error {
+                id,
+                code,
+                message: text,
+                retry,
+                after_ms,
+                details,
+            },
+            Some(false) => ServerMessage::Error {
+                id,
+                code: code.older(),
+                message: text,
+                retry: false,
+                after_ms: None,
+                details: None,
+            },
+            // Only a refused hello says more: both protocol ranges.
+            None if code == ErrorCode::ProtocolMismatch => ServerMessage::Error {
+                id,
+                code,
+                message: text,
+                retry,
+                after_ms,
+                details,
+            },
+            None => ServerMessage::Error {
+                id,
+                code: code.older(),
+                message: text,
+                retry: false,
+                after_ms: None,
+                details: None,
+            },
+        }
+    }
+
+    /// Who the client is, once it said hello.
+    pub fn info(&self) -> Option<&ClientInfo> {
+        self.info.get()
+    }
+
+    /// Whether the client takes UI `piece`: a protocol-6 client takes
+    /// every piece, as before; a protocol-7 one only those its
+    /// capabilities cover. The one gate for pieces: [`Conn::send`] and the
+    /// `ui.load` reply use it.
+    pub fn wants(&self, piece: &UiPiece) -> bool {
+        let Some(info) = self.info() else {
+            return true;
+        };
+        if info.legacy() {
+            return true;
+        }
+        match piece {
+            UiPiece::Screen { .. } | UiPiece::Popup { .. } => info.caps.has(caps::UI_SCREEN),
+            UiPiece::Keys { .. } => info.caps.has(caps::UI_KEYS),
+            UiPiece::List { .. } => info.caps.has(caps::UI_LIST),
+            _ => true,
+        }
+    }
+
+    /// Whether the client is a window a person looks at (a protocol-6
+    /// one, or a `tui`, `web`, `desktop` or `mobile` one): only a window
+    /// takes the server's start-up warnings.
+    pub fn is_window(&self) -> bool {
+        self.info()
+            .is_none_or(|info| info.legacy() || info.declaration.kind.is_window())
+    }
+
+    /// Sends a message already made a line by [`line`]: one message to
+    /// many clients is encoded once.
+    pub fn send_line(&self, line: Arc<str>) {
+        self.queue(Outgoing::Line(line));
+    }
+
+    /// Replies with a session's record and transcript: the transcript is
+    /// turned into lines by the connection's writer, not by the caller.
+    pub fn attach(&self, attach: Attach) {
+        self.queue(Outgoing::Attach(Box::new(attach)));
+    }
+
+    /// Queues without waiting (see [`Backlog`]).
+    fn queue(&self, outgoing: Outgoing) {
+        let bytes = outgoing.cost();
+        // Counted before the writer can take it.
+        self.backlog.queued(bytes);
+        if self.outbox.send(outgoing).is_err() {
+            self.backlog.written(bytes);
+        }
+    }
+
+    pub fn ok(&self, id: u64, result: impl Serialize) {
+        let result = serde_json::to_value(result).unwrap_or(Value::Null);
+        self.send(ServerMessage::Ok { id, result });
+    }
+
+    pub fn error(&self, id: Option<u64>, code: ErrorCode, message: impl Into<String>) {
+        self.send(ServerMessage::Error {
+            id,
+            code,
+            message: message.into(),
+            retry: false,
+            after_ms: None,
+            details: None,
+        });
+    }
+
+    /// [`Conn::error`] with `details` (`errors.v2`).
+    pub fn error_details(
+        &self,
+        id: Option<u64>,
+        code: ErrorCode,
+        message: impl Into<String>,
+        details: serde_json::Value,
+    ) {
+        self.send(ServerMessage::Error {
+            id,
+            code,
+            message: message.into(),
+            retry: false,
+            after_ms: None,
+            details: Some(details),
+        });
+    }
+
+    async fn flush(&self) {
+        let (done, wait) = oneshot::channel();
+        self.backlog.queued(OVERHEAD);
+        if self.outbox.send(Outgoing::Flush(done)).is_ok() {
+            let _ = wait.await;
+        }
+    }
+}
+
+/// Serves one client until it disconnects (or asks the server to stop).
+/// `key` is the home's server key, to prove this is its server.
+pub async fn serve<S>(stream: S, hub: Arc<Hub>, stop: Arc<Notify>, key: Arc<str>)
+where
+    S: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (read, write) = tokio::io::split(stream);
+    let (outbox, queue) = mpsc::unbounded_channel();
+    let backlog = Arc::new(Backlog {
+        waiting: AtomicUsize::new(0),
+        over_since: AtomicU64::new(0),
+        start: Instant::now(),
+        stalled: Notify::new(),
+        stall: stall(),
+    });
+    let conn = Conn {
+        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        outbox,
+        backlog: Arc::clone(&backlog),
+        info: Arc::default(),
+    };
+    let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
+    log::write(format!("client {} connected", conn.id));
+    let stopping = tokio::select! {
+        stopping = read_all(read, &conn, &hub, &key) => Some(stopping),
+        _ = backlog.stalled() => None,
+    };
+    // What is queued goes out, unless the client stops reading: then it
+    // is dropped (after a while at most, if the client already left), so
+    // the client always leaves its sessions.
+    match stopping {
+        Some(_) => {
+            let flushed = tokio::select! {
+                _ = conn.flush() => true,
+                _ = backlog.stalled() => false,
+                _ = tokio::time::sleep(FLUSH_TIMEOUT) => false,
+            };
+            if !flushed {
+                log::write(format!(
+                    "client {}: did not take its last messages, disconnected",
+                    conn.id
+                ));
+                writer.abort();
+            }
+        }
+        None => {
+            let waiting = backlog.waiting.load(Ordering::Relaxed);
+            log::write(format!(
+                "client {}: stopped reading ({waiting} bytes waiting), disconnected",
+                conn.id
+            ));
+            // What waits is dropped, and the pipe with it.
+            writer.abort();
+        }
+    }
+    let stopping = stopping.unwrap_or(false);
+    let hub_for_disconnect = Arc::clone(&hub);
+    let id = conn.id;
+    let _ = tokio::task::spawn_blocking(move || hub_for_disconnect.disconnect(id)).await;
+    drop(conn);
+    let _ = writer.await;
+    log::write(format!("client {id} disconnected"));
+    if stopping {
+        stop.notify_one();
+    }
+}
+
+/// Reads requests until the client goes. True if it asked to stop.
+async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key: &str) -> bool {
+    let mut reader = BufReader::new(read);
+    let mut greeted = false;
+    loop {
+        let line = match read_line(&mut reader).await {
+            Ok(Some(Line::Text(line))) => line,
+            Ok(Some(Line::TooLong(id))) => {
+                log::write(format!(
+                    "client {}: a request over 16 MiB, refused",
+                    conn.id
+                ));
+                conn.error_details(
+                    id,
+                    ErrorCode::TooLarge,
+                    "the message is over 16 MiB: send fewer or smaller images, or less text",
+                    serde_json::json!({ "limit": MAX_LINE }),
+                );
+                continue;
+            }
+            Ok(None) => return false,
+            Err(e) => {
+                log::write(format!("client {}: {e}", conn.id));
+                return false;
+            }
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        if hub.is_stopping() {
+            // Its threads are being closed: served now, it would hear
+            // they are gone. The window waits for a server instead.
+            log::write(format!("client {}: the server is stopping", conn.id));
+            return false;
+        }
+        let message = match parse(&line) {
+            Ok(message) => message,
+            Err((id, why)) => {
+                conn.error(id, ErrorCode::BadRequest, why);
+                // Before hello it is most likely a hello this server
+                // cannot read (a malformed declaration): the connection
+                // closes, as for any refused hello.
+                if !greeted {
+                    return false;
+                }
+                continue;
+            }
+        };
+        if let ClientMessage::Hello {
+            id,
+            protocol,
+            client,
+            version,
+            nonce,
+            min_protocol,
+            declaration,
+        } = message
+        {
+            if greeted {
+                conn.error(Some(id), ErrorCode::BadRequest, "already said hello");
+                continue;
+            }
+            let spoken = match h7_protocol::negotiate(protocol, min_protocol) {
+                Ok(spoken) => spoken,
+                Err(mismatch) => {
+                    let (low, high) = mismatch.client;
+                    let theirs = if low == high {
+                        format!("{high}")
+                    } else {
+                        format!("{low} to {high}")
+                    };
+                    // "speaks protocol N" with N the lowest this server
+                    // serves: `h7 stop` of any version reads it, and
+                    // says hello again with it.
+                    let why = if high < MIN_PROTOCOL {
+                        // An older window would show a long chat cut
+                        // short, so it is told to update rather than served.
+                        format!(
+                            "this H7 is older than h7-server, which speaks protocol \
+                             {MIN_PROTOCOL} to {PROTOCOL}, not {theirs}: update H7, or stop the \
+                             server with `h7 stop`"
+                        )
+                    } else {
+                        format!(
+                            "the server speaks protocol {MIN_PROTOCOL} to {PROTOCOL}, not {theirs}"
+                        )
+                    };
+                    log::write(format!("client {}: hello refused: {why}", conn.id));
+                    let details = serde_json::json!({
+                        "server": [mismatch.server.0, mismatch.server.1],
+                        "client": [low, high],
+                    });
+                    conn.error_details(Some(id), ErrorCode::ProtocolMismatch, why, details);
+                    return false;
+                }
+            };
+            let declaration = match (spoken, declaration) {
+                (6, _) => ClientDeclaration::legacy(&client, &version, conn.id),
+                (_, Some(declaration)) => match declaration.check() {
+                    Ok(()) => *declaration,
+                    Err(why) => {
+                        conn.error(Some(id), ErrorCode::BadRequest, why);
+                        return false;
+                    }
+                },
+                (_, None) => {
+                    let why = format!("a protocol-{spoken} hello needs a declaration");
+                    conn.error(Some(id), ErrorCode::BadRequest, why);
+                    return false;
+                }
+            };
+            let granted = if spoken >= 7 {
+                CapSet::grant(&declaration.caps)
+            } else {
+                CapSet::default()
+            };
+            let info = ClientInfo {
+                conn: conn.id,
+                declaration,
+                protocol: spoken,
+                caps: granted,
+                connected_ms: crate::hub::now_ms(),
+            };
+            let before = hub.note_instance(&info);
+            log::write(hello_line(&info, before));
+            let _ = conn.info.set(info);
+            greeted = true;
+            let v7 = spoken >= 7;
+            conn.send(ServerMessage::HelloOk {
+                id,
+                protocol: spoken,
+                server_version: env!("CARGO_PKG_VERSION").into(),
+                epoch: hub.epoch(),
+                proof: if nonce.is_empty() {
+                    String::new()
+                } else {
+                    transport::proof(key, &nonce)
+                },
+                conn: v7.then_some(conn.id),
+                caps: if v7 { granted.names() } else { Vec::new() },
+                limits: v7.then_some(LIMITS),
+            });
+            // Every thread there is, before anything about one of them.
+            let (hub, greeted_conn) = (Arc::clone(hub), conn.clone());
+            let _ = tokio::task::spawn_blocking(move || hub.greet(&greeted_conn)).await;
+            continue;
+        }
+        if !greeted {
+            conn.error(
+                Some(message.id()),
+                ErrorCode::BadRequest,
+                "send hello first",
+            );
+            continue;
+        }
+        let (hub, request_conn) = (Arc::clone(hub), conn.clone());
+        if matches!(message, ClientMessage::ChatsList { .. }) {
+            // Listing chats reads Claude's files and can take long; the
+            // window's sends, approvals and interrupts are not held behind
+            // it. Replies carry their request's id, so order does not matter.
+            let request_id = message.id();
+            tokio::task::spawn_blocking(move || {
+                let handled = crash::guarded(|| requests::handle(&hub, &request_conn, message));
+                if handled.is_err() {
+                    failed(&request_conn, request_id, "it panicked");
+                }
+            });
+            continue;
+        }
+        let request_id = message.id();
+        let handled = tokio::task::spawn_blocking(move || {
+            crash::guarded(|| requests::handle(&hub, &request_conn, message))
+        })
+        .await;
+        let flow = match handled {
+            Ok(Ok(flow)) => flow,
+            Ok(Err(_)) => {
+                failed(conn, request_id, "it panicked");
+                Flow::Continue
+            }
+            Err(e) => {
+                failed(conn, request_id, &e.to_string());
+                Flow::Continue
+            }
+        };
+        if flow == Flow::Stop {
+            return true;
+        }
+    }
+}
+
+/// What one connection may cost the server, as `hello_ok` says.
+const LIMITS: Limits = Limits {
+    max_line: MAX_LINE as u64,
+    backlog: BACKLOG as u64,
+    max_backlog: MAX_BACKLOG as u64,
+};
+
+/// The log line for a hello: `client 17 hello: tui h7-tui 0.3.0
+/// windows/x86_64 bun 1.3.4 inst 7f3a9c1e protocol 7 caps ui.list`, and
+/// the connection the same client instance had before, if any.
+fn hello_line(info: &ClientInfo, before: Option<u64>) -> String {
+    let mut line = format!(
+        "client {} hello: {} protocol {}",
+        info.conn,
+        info.declaration.summary(),
+        info.protocol
+    );
+    let caps = info.caps.names();
+    if !caps.is_empty() {
+        line.push_str(&format!(" caps {}", caps.join(",")));
+    }
+    if let Some(before) = before {
+        let short: String = info.declaration.instance.chars().take(8).collect();
+        line.push_str(&format!(" (instance {short} was client {before})"));
+    }
+    line
+}
+
+/// A request, or the `id` (if any) and what is wrong with it. A lone
+/// UTF-16 surrogate escape (which JavaScript writes) is read as U+FFFD; a
+/// line that is still not JSON is answered under the `id` at its start or
+/// end, so the client's request does not wait for ever.
+fn parse(line: &str) -> Result<ClientMessage, (Option<u64>, String)> {
+    let line = h7_core::lenient_json(line);
+    let value: Value = serde_json::from_str(&line).map_err(|e| {
+        (
+            line_id(line.as_bytes(), line.as_bytes()),
+            format!("not JSON: {e}"),
+        )
+    })?;
+    let id = value.get("id").and_then(Value::as_u64);
+    serde_json::from_value(value).map_err(|e| (id, format!("not a request: {e}")))
+}
+
+/// A request line, or one over [`MAX_LINE`] that was read past.
+enum Line {
+    Text(String),
+    /// Its `id`, when it shows at the line's start or end.
+    TooLong(Option<u64>),
+}
+
+/// How much of a long line's start and end is kept to find its `id`.
+const EDGE: usize = 64;
+
+async fn read_line(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+) -> io::Result<Option<Line>> {
+    let mut bytes = Vec::new();
+    let read = (&mut *reader)
+        .take(MAX_LINE as u64 + 1)
+        .read_until(b'\n', &mut bytes)
+        .await?;
+    if read == 0 {
+        return Ok(None);
+    }
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+    } else if bytes.len() > MAX_LINE {
+        // The rest of the line is skipped, so the connection stays usable
+        // and the request can be answered.
+        let head = bytes[..EDGE].to_vec();
+        let mut tail = bytes[bytes.len() - EDGE..].to_vec();
+        drop(bytes);
+        loop {
+            let buf = reader.fill_buf().await?;
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            let (part, used, done) = match buf.iter().position(|&b| b == b'\n') {
+                Some(at) => (&buf[..at], at + 1, true),
+                None => (buf, buf.len(), false),
+            };
+            tail.extend_from_slice(part);
+            let extra = tail.len().saturating_sub(EDGE);
+            tail.drain(..extra);
+            reader.consume(used);
+            if done {
+                return Ok(Some(Line::TooLong(line_id(&head, &tail))));
+            }
+        }
+    }
+    String::from_utf8(bytes)
+        .map(|text| Some(Line::Text(text)))
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// The `id` of a request from its line's first and last bytes: `{"id":N,`
+/// at the start or `,"id":N}` at the end, as clients put it.
+fn line_id(head: &[u8], tail: &[u8]) -> Option<u64> {
+    head_id(&String::from_utf8_lossy(head)).or_else(|| tail_id(&String::from_utf8_lossy(tail)))
+}
+
+fn head_id(head: &str) -> Option<u64> {
+    let rest = head
+        .trim_start()
+        .strip_prefix('{')?
+        .trim_start()
+        .strip_prefix("\"id\"")?
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if !rest[end..].trim_start().starts_with(',') {
+        return None;
+    }
+    rest[..end].parse().ok()
+}
+
+fn tail_id(tail: &str) -> Option<u64> {
+    let tail = tail.trim_end().strip_suffix('}')?.trim_end();
+    let before = tail.trim_end_matches(|c: char| c.is_ascii_digit());
+    let id = &tail[before.len()..];
+    let key = before
+        .trim_end()
+        .strip_suffix(':')?
+        .trim_end()
+        .strip_suffix("\"id\"")?;
+    if !key.trim_end().ends_with(',') {
+        return None;
+    }
+    id.parse().ok()
+}
+
+async fn write_all(
+    mut write: impl AsyncWrite + Unpin,
+    mut queue: mpsc::UnboundedReceiver<Outgoing>,
+    backlog: Arc<Backlog>,
+) {
+    // What waits stops counting once it is written, not when it is taken
+    // from the queue.
+    while let Some(outgoing) = queue.recv().await {
+        let cost = outgoing.cost();
+        match outgoing {
+            Outgoing::Line(line) => {
+                let sent = chaos_write() && write.write_all(line.as_bytes()).await.is_ok();
+                backlog.written(cost);
+                if !sent {
+                    return;
+                }
+            }
+            Outgoing::Attach(attach) => {
+                // Turning a long transcript into JSON takes a while.
+                let lines = tokio::task::spawn_blocking(move || attach_lines(*attach))
+                    .await
+                    .unwrap_or_default();
+                backlog.queued_reply(lines.iter().map(String::len).sum());
+                backlog.written(cost);
+                for line in lines {
+                    let sent = chaos_write() && write.write_all(line.as_bytes()).await.is_ok();
+                    backlog.written(line.len());
+                    if !sent {
+                        return;
+                    }
+                }
+            }
+            Outgoing::Flush(done) => {
+                let _ = write.flush().await;
+                backlog.written(cost);
+                let _ = done.send(());
+            }
+        }
+    }
+    let _ = write.flush().await;
+}
+
+/// A handler that panicked still answers, so the client does not wait for
+/// ever (its record is in `<home>/crashes`).
+fn failed(conn: &Conn, request_id: u64, why: &str) {
+    log::write(format!(
+        "client {}: request {request_id} failed: {why}",
+        conn.id
+    ));
+    conn.error(
+        Some(request_id),
+        ErrorCode::Internal,
+        "the server failed on this request",
+    );
+}
+
+/// False when a chaos test breaks this write (`conn.write`). A pause
+/// waits off the runtime's few workers, so other clients go on.
+fn chaos_write() -> bool {
+    if !h7_core::testkit::ON {
+        return true;
+    }
+    let multi = tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if multi {
+        tokio::task::block_in_place(|| h7_core::testkit::fault("conn.write")).is_ok()
+    } else {
+        h7_core::testkit::fault("conn.write").is_ok()
+    }
+}
+
+/// [`STALL`], or the test override.
+fn stall() -> Duration {
+    stall_from(std::env::var(STALL_ENV).ok())
+}
+
+/// [`STALL`], or `ms` (a test's), never under [`crate::hub::MIN_OVERRIDE`]:
+/// a value left in a shell must not make the server spin or drop windows
+/// at once.
+fn stall_from(ms: Option<String>) -> Duration {
+    (ms.and_then(|ms| ms.trim().parse().ok()))
+        .map(|ms: u64| Duration::from_millis(ms).max(crate::hub::MIN_OVERRIDE))
+        .unwrap_or(STALL)
+}
+
+/// `message` as a line, to send with [`Conn::send_line`]: encoded once
+/// for every client it goes to.
+pub fn line(message: &ServerMessage) -> Arc<str> {
+    fitting(message).into()
+}
+
+/// `message` as a line. One over [`MAX_LINE`] never goes out, as the client
+/// would drop the connection: a reply becomes an error, anything else is
+/// left out.
+fn fitting(message: &ServerMessage) -> String {
+    let line = encode(message);
+    if line.len() <= MAX_LINE {
+        return line;
+    }
+    log::write(format!(
+        "a message of {} bytes was too long to send",
+        line.len()
+    ));
+    match message {
+        ServerMessage::Ok { id, .. } => encode(&ServerMessage::Error {
+            id: Some(*id),
+            code: ErrorCode::Internal,
+            message: "the reply is too long to send".into(),
+            retry: false,
+            after_ms: None,
+            details: None,
+        }),
+        _ => String::new(),
+    }
+}
+
+/// The lines of a session reply: the reply with the transcript's latest
+/// events, at most [`PART`] of them, then, if there were more, the earlier
+/// ones in `transcript` messages of at most [`PART`] each, oldest first.
+fn attach_lines(attach: Attach) -> Vec<String> {
+    let Attach {
+        id,
+        session_id,
+        session,
+        transcript,
+        seq,
+    } = attach;
+    let session = serde_json::to_string(&session).unwrap_or_else(|_| "{}".into());
+    paged_lines(
+        id,
+        &session_id,
+        transcript.iter().map(|e| &**e),
+        |list, more| {
+            format!(
+                "{{\"type\":\"ok\",\"id\":{id},\"result\":{{\"session\":{session},\"transcript\":{list},\"more\":{more},\"seq\":{seq}}}}}\n"
+            )
+        },
+    )
+}
+
+/// The lines of a `session.agent` reply: like [`attach_lines`], the reply
+/// with the subagent's latest events, at most [`PART`] of them, then the
+/// earlier ones in `transcript` messages, oldest first.
+pub fn agent_lines(
+    id: u64,
+    session_id: &str,
+    agent: &Agent,
+    events: &[Event],
+    next: u64,
+) -> Vec<String> {
+    let agent = serde_json::to_string(agent).unwrap_or_else(|_| "{}".into());
+    paged_lines(id, session_id, events.iter(), |list, more| {
+        format!(
+            "{{\"type\":\"ok\",\"id\":{id},\"result\":{{\"agent\":{agent},\"events\":{list},\"more\":{more},\"next\":{next}}}}}\n"
+        )
+    })
+}
+
+/// `events` cut into parts that fit a line: `reply` makes the first line
+/// from the latest part (a JSON list) and whether more follow, then the
+/// earlier parts follow in `transcript` messages for request `id`.
+fn paged_lines<'a>(
+    id: u64,
+    session_id: &str,
+    events: impl Iterator<Item = &'a Event>,
+    reply: impl FnOnce(&str, bool) -> String,
+) -> Vec<String> {
+    let events: Vec<String> = events
+        .map(|e| {
+            let line = serde_json::to_string(e).unwrap_or_else(|_| "null".into());
+            // The log keeps only events that fit; never a line too long.
+            if line.len() <= crate::events::MAX_ASK {
+                return line;
+            }
+            let fitted = crate::events::fit(e.clone());
+            serde_json::to_string(&fitted).unwrap_or_else(|_| "null".into())
+        })
+        .collect();
+    // From the end: the reply's part, then the earlier parts.
+    let mut parts: Vec<&[String]> = Vec::new();
+    let mut end = events.len();
+    while end > 0 || parts.is_empty() {
+        let mut start = end;
+        let mut size = 0;
+        while start > 0 && (start == end || size + events[start - 1].len() <= PART) {
+            start -= 1;
+            size += events[start].len() + 1;
+        }
+        parts.push(&events[start..end]);
+        end = start;
+    }
+    let list = |part: &[String]| format!("[{}]", part.join(","));
+    let more = parts.len() > 1;
+    let mut lines = vec![reply(&list(parts[0]), more)];
+    let session_id = serde_json::to_string(session_id).unwrap_or_default();
+    let earlier = &parts[1..];
+    for (i, part) in earlier.iter().rev().enumerate() {
+        let last = i + 1 == earlier.len();
+        lines.push(format!(
+            "{{\"type\":\"transcript\",\"id\":{id},\"session_id\":{session_id},\"events\":{},\"last\":{last}}}\n",
+            list(part)
+        ));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events;
+
+    fn text(n: usize) -> Event {
+        Event::Text {
+            text: "x".repeat(n),
+        }
+    }
+
+    #[test]
+    fn a_long_transcript_comes_in_parts_that_fit_and_add_up() {
+        let transcript: Vec<Event> = (0..40).map(|_| text(PART / 8)).collect();
+        let lines = attach_lines(Attach {
+            id: 7,
+            session_id: "s1".into(),
+            session: SessionInfo::default(),
+            transcript: transcript.iter().cloned().map(Arc::new).collect(),
+            seq: 0,
+        });
+        assert!(lines.len() > 2, "{}", lines.len());
+        let mut parts: Vec<ServerMessage> = lines
+            .iter()
+            .map(|l| {
+                assert!(l.len() < MAX_LINE && l.ends_with('\n'));
+                serde_json::from_str(l).unwrap()
+            })
+            .collect();
+        let ServerMessage::Ok { id: 7, result } = parts.remove(0) else {
+            panic!("not the reply")
+        };
+        let reply: h7_protocol::SessionResult = serde_json::from_value(result).unwrap();
+        assert!(reply.more);
+        let mut whole = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            let ServerMessage::Transcript {
+                id: 7,
+                session_id,
+                events,
+                last,
+            } = part
+            else {
+                panic!("not a part")
+            };
+            assert_eq!(session_id, "s1");
+            assert_eq!(*last, i + 1 == parts.len());
+            whole.extend(events.iter().cloned());
+        }
+        whole.extend(reply.transcript);
+        assert_eq!(whole, transcript);
+    }
+
+    // A long subagent's events once went in one reply, and a reply over
+    // MAX_LINE became an error: its transcript could never be opened.
+    #[test]
+    fn a_long_agent_comes_in_parts_that_fit_and_add_up() {
+        let events: Vec<Event> = (0..40).map(|_| text(MAX_LINE / 20)).collect();
+        let agent = Agent {
+            id: "toolu_a".into(),
+            n: 1,
+            name: "refactor".into(),
+            kind: "general-purpose".into(),
+            state: h7_protocol::AgentState::Running,
+            action: None,
+            started_at: 0,
+            ended_at: None,
+            tools: 0,
+            tokens: 0,
+            todos: Vec::new(),
+            result: None,
+            todo: None,
+        };
+        let lines = agent_lines(9, "s1", &agent, &events, 40);
+        assert!(lines.len() > 2, "{}", lines.len());
+        let mut parts: Vec<ServerMessage> = lines
+            .iter()
+            .map(|l| {
+                assert!(l.len() < MAX_LINE && l.ends_with('\n'));
+                serde_json::from_str(l).unwrap()
+            })
+            .collect();
+        let ServerMessage::Ok { id: 9, result } = parts.remove(0) else {
+            panic!("not the reply")
+        };
+        let reply: h7_protocol::AgentResult = serde_json::from_value(result).unwrap();
+        assert!(reply.more);
+        assert_eq!(reply.next, 40);
+        assert_eq!(reply.agent, agent);
+        let mut whole = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            let ServerMessage::Transcript {
+                id: 9,
+                session_id,
+                events,
+                last,
+            } = part
+            else {
+                panic!("not a part")
+            };
+            assert_eq!(session_id, "s1");
+            assert_eq!(*last, i + 1 == parts.len());
+            whole.extend(events.iter().cloned());
+        }
+        whole.extend(reply.events);
+        assert_eq!(whole, events);
+
+        let short = agent_lines(10, "s1", &agent, &events[..1], 1);
+        assert_eq!(short.len(), 1);
+        let ServerMessage::Ok { result, .. } = serde_json::from_str(&short[0]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(result["more"], false);
+        assert_eq!(result["events"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_short_transcript_is_one_reply() {
+        let lines = attach_lines(Attach {
+            id: 1,
+            session_id: "s1".into(),
+            session: SessionInfo::default(),
+            transcript: vec![Arc::new(text(10))],
+            seq: 0,
+        });
+        assert_eq!(lines.len(), 1);
+        let message: ServerMessage = serde_json::from_str(&lines[0]).unwrap();
+        let ServerMessage::Ok { result, .. } = message else {
+            panic!()
+        };
+        assert_eq!(result["more"], false);
+        assert_eq!(result["transcript"][0]["text"], "x".repeat(10));
+        let empty = attach_lines(Attach {
+            id: 2,
+            session_id: "s1".into(),
+            session: SessionInfo::default(),
+            transcript: Vec::new(),
+            seq: 0,
+        });
+        assert_eq!(empty.len(), 1);
+    }
+
+    // The log keeps only events that fit, but a line is never too long
+    // even if one did not.
+    #[test]
+    fn a_huge_event_in_a_transcript_still_makes_lines_that_fit() {
+        let thinking = Event::Thinking {
+            id: "t1".into(),
+            text: "z".repeat(20 * 1024 * 1024),
+            duration_ms: None,
+        };
+        let lines = attach_lines(Attach {
+            id: 3,
+            session_id: "s1".into(),
+            session: SessionInfo::default(),
+            transcript: vec![Arc::new(text(10)), Arc::new(thinking)],
+            seq: 0,
+        });
+        assert!(lines.iter().all(|l| l.len() < MAX_LINE));
+        let whole = lines.concat();
+        assert!(whole.contains("more bytes cut]"));
+    }
+
+    #[test]
+    fn a_test_override_is_never_under_the_floor() {
+        assert_eq!(stall_from(None), STALL);
+        assert_eq!(stall_from(Some("0".into())), crate::hub::MIN_OVERRIDE);
+        assert_eq!(stall_from(Some("1000".into())), Duration::from_secs(1));
+    }
+
+    // T4b-14: an attach counted 64 bytes however long its transcript, so a
+    // window stuck in one held it all and never went.
+    #[tokio::test]
+    async fn the_lines_of_a_reply_count_until_they_are_written() {
+        let (ours, mut theirs) = tokio::io::duplex(1024);
+        let backlog = Arc::new(Backlog {
+            waiting: AtomicUsize::new(0),
+            over_since: AtomicU64::new(0),
+            start: Instant::now(),
+            stalled: Notify::new(),
+            stall: STALL,
+        });
+        let (outbox, queue) = mpsc::unbounded_channel();
+        let writer = tokio::spawn(write_all(ours, queue, Arc::clone(&backlog)));
+        let conn = Conn {
+            id: 1,
+            outbox,
+            backlog: Arc::clone(&backlog),
+            info: Arc::default(),
+        };
+        let transcript: Vec<Arc<Event>> = (0..8).map(|_| Arc::new(text(1024 * 1024))).collect();
+        conn.attach(Attach {
+            id: 1,
+            session_id: "s1".into(),
+            session: SessionInfo::default(),
+            transcript,
+            seq: 0,
+        });
+        // The client reads nothing: the reply's 8 MiB wait, and count.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while backlog.waiting.load(Ordering::Relaxed) < 8 * 1024 * 1024 {
+            assert!(Instant::now() < deadline, "the reply was not counted");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_ne!(backlog.over_since.load(Ordering::Relaxed), 0);
+        // Once read, nothing waits.
+        drop(conn);
+        let mut sink = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut theirs, &mut sink)
+            .await
+            .unwrap();
+        writer.await.unwrap();
+        assert_eq!(backlog.waiting.load(Ordering::Relaxed), 0);
+    }
+
+    // A send over 16 MiB (a few large screenshots) dropped the window's
+    // connection: it is skipped and answered instead.
+    #[tokio::test]
+    async fn a_line_over_the_limit_is_skipped_and_its_id_found() {
+        let mut input = br#"{"type":"session.send","session_id":"s1","text":""#.to_vec();
+        input.resize(input.len() + MAX_LINE, b'x');
+        input.extend_from_slice(b"\",\"id\":42}\n{\"id\":43}\n");
+        let mut reader = BufReader::new(&input[..]);
+        let first = read_line(&mut reader).await.unwrap();
+        assert!(matches!(first, Some(Line::TooLong(Some(42)))));
+        let second = read_line(&mut reader).await.unwrap();
+        assert!(matches!(second, Some(Line::Text(t)) if t == r#"{"id":43}"#));
+        assert!(read_line(&mut reader).await.unwrap().is_none());
+    }
+
+    // The reader's edges: a line of exactly MAX_LINE is served, one byte
+    // more is refused, CRLF counts as LF, a last line without its `\n` is
+    // read, and bytes that are not UTF-8 are an error (the connection
+    // closes).
+    #[tokio::test]
+    async fn the_line_reader_s_edges() {
+        let mut input = vec![b'x'; MAX_LINE];
+        input.push(b'\n');
+        input.extend_from_slice(&[b'y'; MAX_LINE + 1]);
+        input.extend_from_slice(b"\n{\"a\":1}\r\n{}");
+        let mut reader = BufReader::new(&input[..]);
+        let fits = read_line(&mut reader).await.unwrap();
+        assert!(matches!(fits, Some(Line::Text(t)) if t.len() == MAX_LINE));
+        let over = read_line(&mut reader).await.unwrap();
+        assert!(matches!(over, Some(Line::TooLong(None))));
+        let crlf = read_line(&mut reader).await.unwrap();
+        assert!(matches!(crlf, Some(Line::Text(t)) if t == r#"{"a":1}"#));
+        let last = read_line(&mut reader).await.unwrap();
+        assert!(matches!(last, Some(Line::Text(t)) if t == "{}"));
+        assert!(read_line(&mut reader).await.unwrap().is_none());
+
+        let mut reader = BufReader::new(&b"{\"a\":\"\xff\"}\n"[..]);
+        assert!(read_line(&mut reader).await.is_err());
+    }
+
+    // JavaScript writes a lone surrogate (text cut inside an emoji) as an
+    // escape serde_json rejects: the request is read, and a line that is
+    // still not JSON is answered under its id.
+    #[test]
+    fn a_lone_surrogate_is_read_and_bad_json_keeps_its_id() {
+        let message = parse(r#"{"id":5,"type":"chats.list","cwd":"C:\\w\ud83d","scope":"here"}"#);
+        let Ok(ClientMessage::ChatsList { cwd, .. }) = &message else {
+            panic!("{message:?}");
+        };
+        assert_eq!(cwd.as_str(), "C:\\w\u{fffd}");
+        let Err((id, why)) = parse(r#"{"id":6,"type":"chats.list","cwd":}"#) else {
+            panic!("parsed");
+        };
+        assert_eq!(id, Some(6));
+        assert!(why.starts_with("not JSON"), "{why}");
+    }
+
+    #[test]
+    fn a_long_line_s_id_is_found_at_either_end() {
+        assert_eq!(line_id(br#"{"id": 7, "type":"#, br#"xx"}"#), Some(7));
+        assert_eq!(
+            line_id(br#"{"type":"x""#, b"\"x\" , \"id\" : 9 }\r"),
+            Some(9)
+        );
+        assert_eq!(line_id(br#"{"type":"x""#, br#"{"a":1,"id":9}}"#), None);
+        assert_eq!(line_id(br#"{"a":{"id":3,"#, br#"x"}"#), None);
+    }
+
+    #[test]
+    fn a_huge_event_is_cut_to_fit() {
+        let huge = Event::ToolResult {
+            id: "t1".into(),
+            output: "y".repeat(20 * 1024 * 1024),
+            is_error: false,
+        };
+        let cut = events::fit(huge);
+        assert!(events::size(&cut) <= events::MAX_EVENT);
+        let Event::ToolResult { output, .. } = cut else {
+            panic!("{cut:?}")
+        };
+        assert!(output.starts_with("yyy") && output.ends_with("more bytes cut]"));
+        let small = text(5);
+        assert_eq!(events::fit(small.clone()), small);
+    }
+}
+
+/// Properties of request lines: any bytes, any split.
+#[cfg(test)]
+mod props {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use proptest::prelude::*;
+    use tokio::io::{BufReader, ReadBuf};
+
+    use super::*;
+
+    /// A reader that hands out its bytes in the given chunk sizes, in turn.
+    struct Chunks {
+        data: Vec<u8>,
+        at: usize,
+        sizes: Vec<usize>,
+        turn: usize,
+    }
+
+    impl tokio::io::AsyncRead for Chunks {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            let this = &mut *self;
+            let size = this.sizes[this.turn % this.sizes.len()].max(1);
+            this.turn += 1;
+            let end = (this.at + size)
+                .min(this.data.len())
+                .min(this.at + buf.remaining());
+            buf.put_slice(&this.data[this.at..end]);
+            this.at = end;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        Text(String),
+        TooLong(Option<u64>),
+        Error(io::ErrorKind),
+    }
+
+    /// Every line `read_line` finds in `data`, split as `sizes` say and
+    /// read through a buffer of `capacity` bytes; it stops at an error.
+    fn read_all(data: Vec<u8>, sizes: Vec<usize>, capacity: usize) -> Vec<Seen> {
+        let chunks = Chunks {
+            data,
+            at: 0,
+            sizes,
+            turn: 0,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut reader = BufReader::with_capacity(capacity, chunks);
+            let mut seen = Vec::new();
+            loop {
+                match read_line(&mut reader).await {
+                    Ok(None) => return seen,
+                    Ok(Some(Line::Text(t))) => seen.push(Seen::Text(t)),
+                    Ok(Some(Line::TooLong(id))) => seen.push(Seen::TooLong(id)),
+                    Err(e) => {
+                        seen.push(Seen::Error(e.kind()));
+                        return seen;
+                    }
+                }
+            }
+        })
+    }
+
+    /// A line's text: anything but a line break, not ending in CR (which
+    /// would read as a CRLF).
+    fn text() -> impl Strategy<Value = String> {
+        "[^\n]{0,40}".prop_filter("ends in CR", |t| !t.ends_with('\r'))
+    }
+
+    fn sizes() -> impl Strategy<Value = Vec<usize>> {
+        prop::collection::vec(1usize..64, 1..8)
+    }
+
+    proptest! {
+        #[test]
+        fn lines_are_the_same_however_they_are_split(
+            lines in prop::collection::vec((text(), any::<bool>()), 0..8),
+            open_end in any::<bool>(),
+            sizes in sizes(),
+            capacity in 1usize..64,
+        ) {
+            let mut data = Vec::new();
+            let mut want = Vec::new();
+            let n = lines.len();
+            for (i, (line, crlf)) in lines.into_iter().enumerate() {
+                data.extend_from_slice(line.as_bytes());
+                // The last line may come without its line break, unless it
+                // is empty (then there is no line).
+                let last = i + 1 == n;
+                if !(last && open_end && !line.is_empty()) {
+                    data.extend_from_slice(if crlf { b"\r\n" } else { b"\n" });
+                }
+                want.push(Seen::Text(line));
+            }
+            prop_assert_eq!(read_all(data, sizes, capacity), want);
+        }
+
+        #[test]
+        fn bytes_that_are_not_utf8_are_an_error_wherever_they_are_cut(
+            before in text(),
+            after in text(),
+            bad in prop::sample::select(vec![vec![0xffu8], vec![0xc3], vec![0xed, 0xa0, 0x80], vec![0xf8, 0x88]]),
+            sizes in sizes(),
+            capacity in 1usize..64,
+        ) {
+            let mut data = before.into_bytes();
+            data.extend_from_slice(&bad);
+            data.extend_from_slice(after.as_bytes());
+            data.extend_from_slice(b"\n{}\n");
+            prop_assert_eq!(
+                read_all(data, sizes, capacity),
+                vec![Seen::Error(io::ErrorKind::InvalidData)]
+            );
+        }
+
+        #[test]
+        fn parse_never_panics(line in "\\PC{0,200}") {
+            let _ = parse(&line);
+        }
+
+        #[test]
+        fn a_bad_line_is_answered_under_the_id_at_its_start_or_end(
+            id in any::<u64>(),
+            junk in "[a-z\"{}:, ]{0,30}",
+            at_start in any::<bool>(),
+        ) {
+            // A control character outside a string: never JSON.
+            let line = if at_start {
+                format!("{{\"id\":{id},\u{1}{junk}")
+            } else {
+                format!("{{{junk}\u{1},\"id\":{id}}}")
+            };
+            prop_assert_eq!(parse(&line).map_err(|(id, _)| id).err(), Some(Some(id)));
+        }
+
+        #[test]
+        fn an_encoded_request_parses_back_the_same(
+            id in any::<u64>(),
+            protocol in any::<u32>(),
+            client in "\\PC{0,20}",
+            version in "\\PC{0,20}",
+            nonce in "[0-9a-f]{0,32}",
+        ) {
+            let message = ClientMessage::Hello {
+                id,
+                protocol,
+                min_protocol: None,
+                client,
+                version,
+                nonce,
+                declaration: None,
+            };
+            let line = encode(&message);
+            let line = line.strip_suffix('\n').unwrap();
+            prop_assert_eq!(parse(line).ok(), Some(message));
+        }
+    }
+
+    proptest! {
+        // Lines over the limit are 16 MiB: a few cases.
+        #![proptest_config(ProptestConfig::with_cases(4))]
+
+        #[test]
+        fn a_line_over_the_limit_is_skipped_whatever_the_split(
+            id in any::<u64>(),
+            sizes in prop::collection::vec(1usize..(1 << 20), 1..4),
+            capacity in 1usize..8192,
+            next in text(),
+        ) {
+            let mut data = br#"{"type":"session.send","text":""#.to_vec();
+            data.resize(data.len() + MAX_LINE, b'x');
+            data.extend_from_slice(format!("\",\"id\":{id}}}\n{next}\n").as_bytes());
+            prop_assert_eq!(
+                read_all(data, sizes, capacity),
+                vec![Seen::TooLong(Some(id)), Seen::Text(next)]
+            );
+        }
+    }
+}

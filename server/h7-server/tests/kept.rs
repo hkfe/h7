@@ -1,0 +1,635 @@
+//! Threads outlive the server: the next one holds every thread that had a
+//! chat again, dormant, as it was (rules too), and starts its `claude`
+//! with `--resume` only when a message needs it. Closed threads are
+//! forgotten.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use support::{Client, Server, project_key};
+
+/// The chat id `resume.jsonl` reports.
+const CHAT: &str = "00000000-0000-0000-0000-000000000000";
+
+/// A chat Claude has stored for `dir`.
+fn stored_chat(server: &Server, dir: &Path) {
+    stored_chat_as(server, dir, CHAT);
+}
+
+/// Chat `id`, as Claude stores it for `dir`.
+fn stored_chat_as(server: &Server, dir: &Path, id: &str) {
+    let project = server.claude_dir().join("projects").join(project_key(dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier question"},
+                      "cwd":dir,"sessionId":id});
+    let reply = json!({"type":"assistant","message":{"role":"assistant",
+                       "content":[{"type":"text","text":"earlier answer"}]}});
+    fs::write(
+        project.join(format!("{id}.jsonl")),
+        format!("{user}\n{reply}\n"),
+    )
+    .unwrap();
+}
+
+/// Starts the server again with `threads` as the threads it keeps.
+fn restart_with(server: &mut Server, threads: Value) {
+    server.kill();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({ "threads": threads }).to_string(),
+    )
+    .unwrap();
+    server.restart();
+}
+
+/// The chat launches fake-claude logged in `dir` (not one-off calls).
+fn launches(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join("fake-claude.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.starts_with('[') && l.contains("stream-json"))
+        .map(str::to_string)
+        .collect()
+}
+
+async fn sessions(client: &mut Client) -> Vec<Value> {
+    let listed = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    listed["sessions"].as_array().unwrap().clone()
+}
+
+/// Waits for the server to list a session for chat `chat`.
+async fn listed(client: &mut Client, chat: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(found) = (sessions(client).await.into_iter()).find(|s| s["chat_id"] == chat) {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "chat {chat} is not held again");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Stops the server as `h7 stop` does, and starts it again.
+async fn stop_and_start(server: &mut Server, client: &mut Client) {
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    server.wait_exit();
+    server.restart();
+}
+
+#[tokio::test]
+async fn a_thread_is_held_again_after_a_restart_and_resumes() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.set_model","session_id":id,"model":"haiku"}))
+        .await
+        .unwrap();
+    a.request(json!({"type":"session.set_mode","session_id":id,"mode":"plan"}))
+        .await
+        .unwrap();
+    // A thread nobody wrote in has no chat: it is not kept.
+    a.request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(server.home.join("threads.json"))
+        .unwrap_or_default()
+        .contains("\"plan\"")
+    {
+        assert!(Instant::now() < deadline, "the thread was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = server.client().await;
+    let again = listed(&mut b, CHAT).await;
+    assert_eq!(again["dormant"], true);
+    assert_eq!(again["model"], "haiku");
+    assert_eq!(again["mode"], "plan");
+    assert_eq!(again["title"], "earlier question");
+    assert_eq!(sessions(&mut b).await.len(), 1, "only the chat is held");
+    // Held, not started: no `claude` until a message.
+    assert!(launches(&dir).is_empty(), "{:?}", launches(&dir));
+
+    let attached = b
+        .request(json!({"type":"session.open","session_id":again["session_id"],"cwd":""}))
+        .await
+        .unwrap();
+    assert_eq!(attached["transcript"][0]["text"], "earlier question");
+    assert_ne!(attached["session"]["dormant"], true);
+    b.request(json!({"type":"session.send","session_id":again["session_id"],"text":"more"}))
+        .await
+        .unwrap();
+    b.events_until("turn_ended").await;
+    let launched = launches(&dir);
+    assert_eq!(launched.len(), 1, "{launched:?}");
+    for arg in [
+        "--resume",
+        CHAT,
+        "--model",
+        "haiku",
+        "--permission-mode",
+        "plan",
+    ] {
+        assert!(launched[0].contains(arg), "{arg}: {launched:?}");
+    }
+
+    // After a crash too.
+    drop(b);
+    server.restart();
+    let mut c = server.client().await;
+    listed(&mut c, CHAT).await;
+}
+
+#[tokio::test]
+async fn a_closed_thread_is_forgotten() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(server.home.join("threads.json"))
+        .unwrap_or_default()
+        .contains(CHAT)
+    {
+        assert!(Instant::now() < deadline, "the thread was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    a.request(json!({"type":"session.close","session_id":id}))
+        .await
+        .unwrap();
+    // Forgotten within moments, not only at stop: a crash keeps it closed.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(server.home.join("threads.json"))
+        .unwrap()
+        .contains(CHAT)
+    {
+        assert!(Instant::now() < deadline, "the thread was not forgotten");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = server.client().await;
+    // Give a reopening server time to list it, were it kept.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(sessions(&mut b).await.is_empty());
+}
+
+#[tokio::test]
+async fn rules_survive_a_restart() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    let events = a.events_until("approval_needed").await;
+    let request_id = events.last().unwrap()["event"]["request_id"].clone();
+    // Yes, and don't ask again.
+    a.request(json!({"type":"session.approve","session_id":id,
+                     "request_id":request_id,"decision":"always"}))
+        .await
+        .unwrap();
+    a.events_until("turn_ended").await;
+    let chat = a.request(json!({"type":"sessions.list"})).await.unwrap()["sessions"][0]["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Claude has stored the chat (fake-claude writes none).
+    stored_chat_as(&server, &dir, &chat);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(server.home.join("threads.json"))
+        .unwrap_or_default()
+        .contains("Write")
+    {
+        assert!(Instant::now() < deadline, "the rule was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = server.client().await;
+    let again = listed(&mut b, &chat).await;
+    let id = again["session_id"].clone();
+    b.request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    b.request(json!({"type":"session.send","session_id":id,"text":"write it again"}))
+        .await
+        .unwrap();
+    // The same Write is allowed by the rule: nobody is asked.
+    let events = b.events_until("turn_ended").await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["event"]["kind"] == "approval_needed"),
+        "{events:?}"
+    );
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    assert_eq!(log.matches("\"behavior\":\"allow\"").count(), 2, "{log}");
+}
+
+// A thread whose chat file or folder was gone came back listed, and every
+// send to it failed; it came back after each restart.
+#[tokio::test]
+async fn a_thread_whose_chat_or_folder_is_gone_is_not_held_again() {
+    let mut server = Server::start();
+    let here = server.folder("here", "resume.jsonl");
+    let moved = server.folder("moved", "resume.jsonl");
+    stored_chat_as(&server, &here, "c-kept");
+    stored_chat_as(&server, &moved, "c-moved");
+    let deleted = server.temp.path().join("deleted");
+    fs::remove_dir_all(&moved).unwrap();
+    restart_with(
+        &mut server,
+        json!([
+            {"chat_id":"c-kept","cwd":here},
+            {"chat_id":"c-no-file","cwd":here},
+            {"chat_id":"c-moved","cwd":moved},
+            {"chat_id":"c-deleted","cwd":deleted},
+        ]),
+    );
+    let mut client = server.client().await;
+    let held: Vec<Value> = sessions(&mut client).await;
+    let chats: Vec<&str> = held
+        .iter()
+        .map(|s| s["chat_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(chats, ["c-kept"]);
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("c-no-file: Claude no longer has it"), "{log}");
+    assert!(log.contains("c-moved: its folder"), "{log}");
+}
+
+// When Claude's chats could not be listed (no projects folder: another
+// Claude folder, say), every kept thread was taken for deleted, and
+// threads.json was written over with none of them.
+#[tokio::test]
+async fn kept_threads_are_held_when_claude_s_chats_cannot_be_listed() {
+    let mut server = Server::start();
+    let here = server.folder("here", "resume.jsonl");
+    let _ = fs::remove_dir_all(server.claude_dir().join("projects"));
+    restart_with(&mut server, json!([{"chat_id":"c-unlisted","cwd":here}]));
+    let mut client = server.client().await;
+    listed(&mut client, "c-unlisted").await;
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("cannot list Claude's chats"), "{log}");
+}
+
+// Every kept thread's chat was read on start just for its title. Now the
+// title kept is listed as it is, and nothing is read until it is used.
+#[tokio::test]
+async fn a_held_thread_is_listed_with_its_kept_title_without_reading_its_chat() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    restart_with(
+        &mut server,
+        json!([{"chat_id":CHAT,"cwd":dir,"title":"the kept title"}]),
+    );
+    let mut client = server.client().await;
+    let held = listed(&mut client, CHAT).await;
+    assert_eq!(held["title"], "the kept title");
+    assert_eq!(held["dormant"], true);
+}
+
+// The last server's threads came back on a thread of their own while
+// windows reconnected: a window that opened its chat first got a fresh
+// session with the config's settings, and that was then kept over the
+// thread's own. Now they are back before any window is served.
+#[tokio::test]
+async fn a_window_that_reopens_its_chat_at_once_gets_its_kept_settings() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    let mut threads = Vec::new();
+    // Many threads before it: the last to come back.
+    for n in 0..300 {
+        let id = format!("c-{n:03}");
+        stored_chat_as(&server, &dir, &id);
+        threads.push(json!({"chat_id":id,"cwd":dir,"title":"x"}));
+    }
+    stored_chat(&server, &dir);
+    threads.push(
+        json!({"chat_id":CHAT,"cwd":dir,"model":"haiku","mode":"plan",
+        "effort":"high","rules":[{"tool":"Write"}]}),
+    );
+    restart_with(&mut server, json!(threads));
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    assert_eq!(opened["session"]["mode"], "plan");
+    assert_eq!(opened["session"]["model"], "haiku");
+    assert_eq!(opened["session"]["effort"], "high");
+    assert_eq!(sessions(&mut client).await.len(), 301);
+}
+
+// A thread in `bypassPermissions` woke in it after a restart, whatever the
+// config said. Now only a thread a plugin started so keeps it, and only
+// while that plugin may still turn approvals off.
+#[tokio::test]
+async fn bypass_survives_a_restart_only_for_a_plugin_that_may_still_use_it() {
+    let mut server = Server::start();
+    let config = server.home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("permission_mode = \"acceptEdits\"\n[plugins.allowed]\nfriend = [\"bypass\"]\n");
+    fs::write(&config, text).unwrap();
+    let dir = server.folder("chat", "resume.jsonl");
+    for id in ["c-user", "c-friend", "c-stranger"] {
+        stored_chat_as(&server, &dir, id);
+    }
+    let job = |by: &str| json!({"by":by,"name":"job","started_at":1});
+    restart_with(
+        &mut server,
+        json!([
+            {"chat_id":"c-user","cwd":dir,"mode":"bypassPermissions"},
+            {"chat_id":"c-friend","cwd":dir,"mode":"bypassPermissions",
+             "plugin_bypass":true,"background":job("friend")},
+            {"chat_id":"c-stranger","cwd":dir,"mode":"bypassPermissions",
+             "plugin_bypass":true,"background":job("stranger")},
+        ]),
+    );
+    let mut client = server.client().await;
+    let mode = |held: &[Value], chat: &str| {
+        (held.iter().find(|s| s["chat_id"] == chat))
+            .map(|s| s["mode"].as_str().unwrap().to_string())
+            .unwrap()
+    };
+    let held = sessions(&mut client).await;
+    assert_eq!(mode(&held, "c-user"), "acceptEdits");
+    assert_eq!(mode(&held, "c-friend"), "bypassPermissions");
+    assert_eq!(mode(&held, "c-stranger"), "acceptEdits");
+
+    // And a window's bypass is not written down.
+    let user = (held.iter().find(|s| s["chat_id"] == "c-user")).unwrap()["session_id"].clone();
+    client
+        .request(json!({"type":"session.set_mode","session_id":user,"mode":"bypassPermissions"}))
+        .await
+        .unwrap();
+    client
+        .request(json!({"type":"session.set_model","session_id":user,"model":"opus"}))
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let kept = loop {
+        let kept: Value =
+            serde_json::from_str(&fs::read_to_string(server.home.join("threads.json")).unwrap())
+                .unwrap();
+        let user = (kept["threads"].as_array().unwrap().iter())
+            .find(|t| t["chat_id"] == "c-user")
+            .cloned()
+            .unwrap();
+        if user["model"] == "opus" {
+            break user;
+        }
+        assert!(Instant::now() < deadline, "the thread was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_ne!(kept["mode"], "bypassPermissions", "{kept}");
+}
+
+// A thread that waited for an answer (or ran a turn) when the server
+// stopped came back with the turn simply gone: nothing said why.
+#[tokio::test]
+async fn a_turn_cut_short_by_a_restart_says_so() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    a.events_until("approval_needed").await;
+    let chat = a.request(json!({"type":"sessions.list"})).await.unwrap()["sessions"][0]["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    stored_chat_as(&server, &dir, &chat);
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = server.client().await;
+    let again = listed(&mut b, &chat).await;
+    let attached = b
+        .request(json!({"type":"session.open","session_id":again["session_id"],"cwd":""}))
+        .await
+        .unwrap();
+    let last = attached["transcript"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["kind"], "notice", "{attached}");
+    assert!(last["text"].as_str().unwrap().contains("cut short"));
+}
+
+// threads.json was written as threads changed, but a change made just
+// before `h7 stop` could miss it: the list is written once more at stop,
+// each thread as it is then.
+#[tokio::test]
+async fn a_thread_closed_just_before_stop_stays_closed() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(server.home.join("threads.json"))
+        .unwrap_or_default()
+        .contains(CHAT)
+    {
+        assert!(Instant::now() < deadline, "the thread was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    a.request(json!({"type":"session.close","session_id":id}))
+        .await
+        .unwrap();
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = server.client().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(sessions(&mut b).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_rule_given_just_before_stop_is_kept() {
+    // The chat id approval_allow.jsonl reports.
+    const ALLOW_CHAT: &str = "14ff1a9f-3ad8-4db9-ba46-b7bc9b5e7bdd";
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    let events = a.events_until("approval_needed").await;
+    let request_id = events.last().unwrap()["event"]["request_id"].clone();
+    a.request(json!({"type":"session.approve","session_id":id,
+                     "request_id":request_id,"decision":"always"}))
+        .await
+        .unwrap();
+    // At once: no event of the answer has reached the hub's record yet.
+    a.request(json!({"type":"server.stop"})).await.unwrap();
+    server.wait_exit();
+    let kept = fs::read_to_string(server.home.join("threads.json")).unwrap();
+    assert!(
+        kept.contains(ALLOW_CHAT) && kept.contains("Write"),
+        "{kept}"
+    );
+}
+
+// Ids started over at `s1` with each server: a window that came back
+// after a restart and attached by id could land on another window's
+// thread. Now each start is a new epoch, new ids carry it, and a kept
+// thread keeps its id.
+#[tokio::test]
+async fn the_epoch_goes_up_at_every_start_and_ids_are_kept() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir);
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert_eq!(id, "s1-1");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let file = loop {
+        let text = fs::read_to_string(server.home.join("threads.json")).unwrap_or_default();
+        if text.contains(CHAT) {
+            break serde_json::from_str::<Value>(&text).unwrap();
+        }
+        assert!(Instant::now() < deadline, "the thread was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(file["epoch"], 1);
+    assert_eq!(file["threads"][0]["id"], id);
+
+    server.restart();
+    let mut b = server.client().await;
+    let again = listed(&mut b, CHAT).await;
+    assert_eq!(again["session_id"], id);
+    let new = b
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    assert_eq!(new["session"]["session_id"], "s2-1");
+    let file: Value =
+        serde_json::from_str(&fs::read_to_string(server.home.join("threads.json")).unwrap())
+            .unwrap();
+    assert_eq!(file["epoch"], 2);
+}
+
+// A server that could not write its epoch logged it and served anyway:
+// the next start read the old epoch and gave the same thread ids again.
+// Now it refuses to start, and a later start, the file fixed, is one
+// past the last epoch kept.
+#[tokio::test]
+async fn a_server_that_cannot_keep_its_epoch_does_not_start() {
+    let mut server = Server::start();
+    let hello = Client::connect(&server.endpoint).await.hello().await;
+    assert_eq!(hello["epoch"], 1);
+    server.kill();
+    let file = server.home.join("threads.json");
+    let aside = server.home.join("threads.aside");
+    fs::rename(&file, &aside).unwrap();
+    // A folder where the file goes: neither read nor written, on any OS.
+    fs::create_dir(&file).unwrap();
+    server.restart();
+    let status = server.wait_exit();
+    assert!(!status.success(), "{status:?}");
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("cannot record the server epoch in"), "{log}");
+
+    fs::remove_dir(&file).unwrap();
+    fs::rename(&aside, &file).unwrap();
+    server.restart();
+    let hello = Client::connect(&server.endpoint).await.hello().await;
+    assert_eq!(hello["epoch"], 2);
+}
+
+// A dormant thread was listed as idle since the server started (0 s), and
+// one from before the time was kept as idle since then too.
+#[tokio::test]
+async fn a_dormant_thread_keeps_its_last_activity_across_a_restart() {
+    let mut server = Server::start();
+    let here = server.folder("here", "resume.jsonl");
+    stored_chat_as(&server, &here, "c-kept");
+    stored_chat_as(&server, &here, "c-old");
+    let mtime = fs::metadata(
+        server
+            .claude_dir()
+            .join("projects")
+            .join(project_key(&here))
+            .join("c-old.jsonl"),
+    )
+    .unwrap()
+    .modified()
+    .unwrap()
+    .duration_since(std::time::UNIX_EPOCH)
+    .unwrap()
+    .as_millis() as u64;
+    restart_with(
+        &mut server,
+        json!([
+            {"id":"s1-1","chat_id":"c-kept","cwd":here,"since_ms":1_700_000_000_000u64},
+            {"id":"s1-2","chat_id":"c-old","cwd":here},
+        ]),
+    );
+    let mut client = server.client().await;
+    let held = sessions(&mut client).await;
+    let since = |chat: &str| {
+        (held.iter())
+            .find(|s| s["chat_id"] == chat)
+            .and_then(|s| s["since_ms"].as_u64())
+    };
+    assert_eq!(since("c-kept"), Some(1_700_000_000_000));
+    assert_eq!(since("c-old"), Some(mtime));
+    // Kept so by this server, the old one's too.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let kept = fs::read_to_string(server.home.join("threads.json")).unwrap_or_default();
+        if kept.contains(&mtime.to_string()) && kept.contains("1700000000000") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{kept}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

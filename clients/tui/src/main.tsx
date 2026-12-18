@@ -1,0 +1,135 @@
+// `h7`: the terminal UI. It attaches to h7-server, starting it if needed.
+
+import { createCliRenderer, type CliRenderer, type PasteEvent } from "@opentui/core"
+import { render } from "@opentui/solid"
+import { homedir } from "node:os"
+import { join } from "node:path"
+
+import { type Args, parseArgs, USAGE } from "./args"
+import { runBug } from "./bug"
+import { h7Home, serverAddress, serverKey } from "./connection/address"
+import { CLIENT_VERSION, Client } from "./connection/client"
+import { Link } from "./connection/link"
+import { connectOrStart } from "./connection/start"
+import { stopServer } from "./connection/stop"
+import { installCrashHandlers, isCrashing } from "./crash"
+import { runPlugin } from "./plugin"
+import { runUpdate } from "./update"
+import { SYSTEM_CLIPBOARD } from "./input/clipboard"
+import { fromTerminal } from "./input/terminal"
+import { App } from "./state/app"
+import { Window } from "./ui/window"
+
+/** Leaves the alternate screen: the terminal shows what it showed before `h7`. */
+async function shutdown(renderer: CliRenderer | undefined) {
+  if (!renderer || renderer.isDestroyed) return
+  renderer.destroy()
+  await renderer.closed.catch(() => {})
+}
+
+async function newestChatHere(client: Link, cwd: string): Promise<string | undefined> {
+  const { chats } = await client.request({ type: "chats.list", cwd, scope: "here" })
+  const newest = [...chats].sort((a, b) => b.updated_at - a.updated_at)[0]
+  return newest?.id
+}
+
+async function run(args: Extract<Args, { kind: "run" }>) {
+  // The window is drawn later: until then leaving has no screen to put back.
+  let renderer: CliRenderer | undefined
+  // An error nobody caught: recorded, the terminal put back, exit 1.
+  installCrashHandlers(() => h7Home(), {
+    restore: () => Promise.race([shutdown(renderer), Bun.sleep(1_000)]),
+    exit: (code) => process.exit(code),
+    stderr: (text) => void process.stderr.write(text),
+  })
+  const cwd = process.cwd()
+  const address = serverAddress(h7Home())
+  // Only our own server is used: the pipe's name can be taken by another user.
+  const key = serverKey(h7Home())
+  // A dropped connection comes back the way the first came: the server is
+  // started (hidden) if none listens. After `h7 stop` none is started: the
+  // window waits for one (an upgrade), or leaves.
+  const connect = () => connectOrStart({ address, key, log: join(h7Home(), "server.log") })
+  const find = () => Client.connect(address, undefined, key)
+  const client = new Link(await connect(), { connect, find })
+  const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir() })
+  let leaving = false
+  const leave = async (code: number, message?: string) => {
+    // A crash being handled leaves with 1, whatever comes next.
+    if (leaving || isCrashing()) return
+    leaving = true
+    // The window's thread lets it go as the connection closes.
+    // A message not sent yet is not lost with the window.
+    const draft = code === 0 ? "" : app.draft()
+    await shutdown(renderer)
+    client.close()
+    if (message) process.stderr.write(`${message}\n`)
+    if (draft) process.stderr.write(`h7: your unsent message was:\n${draft}\n`)
+    const id = app.session?.chat_id
+    if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
+    process.exit(code)
+  }
+  // Before anything is awaited: a drop while the chat opens or the window
+  // starts is heard, and the window opens its thread again or leaves.
+  client.onLost((stopped) => app.lost(stopped))
+  client.onBack(() => void app.reconnected())
+  client.onGone((error) => void leave(1, `h7: lost the connection to h7-server and could not get it back: ${error.message}`))
+  const chatId = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
+  await app.open(chatId)
+  if (args.pick) await app.openChatPicker()
+  if (leaving) return
+
+  renderer = await createCliRenderer({
+    screenMode: "alternate-screen",
+    consoleMode: "disabled",
+    exitOnCtrlC: false,
+    useMouse: true,
+    autoFocus: false,
+    targetFps: 60,
+    useKittyKeyboard: { events: process.platform === "win32" },
+  })
+  renderer.keyInput.on("keypress", (event) => {
+    if (event.eventType === "release") return
+    app.input(fromTerminal(event))
+  })
+  renderer.keyInput.on("paste", (event: PasteEvent) => app.pasted(new TextDecoder().decode(event.bytes)))
+  app.onChange(() => {
+    if (app.quit) void leave(0)
+  })
+  await render(() => <Window app={app} clipboard={SYSTEM_CLIPBOARD} />, renderer)
+}
+
+async function stop() {
+  const { code, text } = await stopServer(serverAddress(h7Home()))
+  if (code === 0) {
+    if (text) console.log(text)
+    return
+  }
+  process.stderr.write(`${text}\n`)
+  process.exit(code)
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2))
+  switch (args.kind) {
+    case "help":
+      return console.log(USAGE)
+    case "version":
+      return console.log(`h7 ${CLIENT_VERSION}`)
+    case "stop":
+      return stop()
+    case "plugin":
+      return process.exit(runPlugin(args.argv))
+    case "update":
+      return process.exit(runUpdate(args.argv))
+    case "bug":
+      return process.exit(runBug(args.argv))
+    case "run":
+      return run(args)
+  }
+}
+
+main().catch((error: Error) => {
+  process.stderr.write(`h7: ${error.message}\n`)
+  process.exit(1)
+})

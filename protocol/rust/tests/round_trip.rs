@@ -1,0 +1,1073 @@
+//! Every message against the JSON the spec shows, both ways.
+
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+
+use h7_protocol::*;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+/// `value` serializes to `expected` and `expected` parses back to `value`.
+fn check<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: T, expected: Value) {
+    assert_eq!(serde_json::to_value(&value).unwrap(), expected);
+    assert_eq!(serde_json::from_value::<T>(expected).unwrap(), value);
+}
+
+#[test]
+fn client_messages() {
+    use ClientMessage as C;
+    check(
+        C::Hello {
+            id: 1,
+            protocol: PROTOCOL,
+            client: "h7-tui".into(),
+            version: "0.1.0".into(),
+            nonce: String::new(),
+            min_protocol: None,
+            declaration: None,
+        },
+        json!({"type":"hello","id":1,"protocol":PROTOCOL,"client":"h7-tui","version":"0.1.0"}),
+    );
+    check(
+        C::Hello {
+            id: 1,
+            protocol: PROTOCOL,
+            client: "h7-tui".into(),
+            version: "0.1.0".into(),
+            nonce: "ab12".into(),
+            min_protocol: None,
+            declaration: None,
+        },
+        json!({"type":"hello","id":1,"protocol":PROTOCOL,"client":"h7-tui","version":"0.1.0","nonce":"ab12"}),
+    );
+    check(
+        C::Hello {
+            id: 1,
+            protocol: 7,
+            client: "h7-tui".into(),
+            version: "0.3.0".into(),
+            nonce: String::new(),
+            min_protocol: Some(6),
+            declaration: Some(Box::new(ClientDeclaration {
+                kind: ClientKind::Tui,
+                name: "h7-tui".into(),
+                version: "0.3.0".into(),
+                platform: Platform {
+                    os: "windows".into(),
+                    arch: "x86_64".into(),
+                    runtime: Some("bun 1.3.4".into()),
+                    terminal: None,
+                },
+                caps: vec!["ui.list".into()],
+                instance: "7f3a9c1e7f3a9c1e".into(),
+                pid: None,
+                label: None,
+            })),
+        },
+        json!({"type":"hello","id":1,"protocol":7,"client":"h7-tui","version":"0.3.0","min_protocol":6,
+               "declaration":{"kind":"tui","name":"h7-tui","version":"0.3.0",
+                              "platform":{"os":"windows","arch":"x86_64","runtime":"bun 1.3.4"},
+                              "caps":["ui.list"],"instance":"7f3a9c1e7f3a9c1e"}}),
+    );
+    check(
+        C::ChatsList {
+            id: 2,
+            cwd: "/w".into(),
+            scope: Scope::Here,
+        },
+        json!({"type":"chats.list","id":2,"cwd":"/w","scope":"here"}),
+    );
+    check(
+        C::SessionOpen {
+            id: 3,
+            session_id: None,
+            chat_id: None,
+            cwd: "/w".into(),
+        },
+        json!({"type":"session.open","id":3,"cwd":"/w"}),
+    );
+    check(
+        C::SessionOpen {
+            id: 3,
+            session_id: None,
+            chat_id: Some("c1".into()),
+            cwd: "/w".into(),
+        },
+        json!({"type":"session.open","id":3,"chat_id":"c1","cwd":"/w"}),
+    );
+    check(
+        C::SessionOpen {
+            id: 4,
+            session_id: Some("s2-1".into()),
+            chat_id: Some("c1".into()),
+            cwd: "/w".into(),
+        },
+        json!({"type":"session.open","id":4,"session_id":"s2-1","chat_id":"c1","cwd":"/w"}),
+    );
+    // Gone in protocol 5: one `session.open` moves the window.
+    assert!(
+        serde_json::from_value::<ClientMessage>(
+            json!({"type":"session.attach","id":4,"session_id":"s1"})
+        )
+        .is_err()
+    );
+    check(
+        C::SessionDetach {
+            id: 5,
+            session_id: "s1".into(),
+        },
+        json!({"type":"session.detach","id":5,"session_id":"s1"}),
+    );
+    check(
+        C::SessionClose {
+            id: 5,
+            session_id: "s1".into(),
+        },
+        json!({"type":"session.close","id":5,"session_id":"s1"}),
+    );
+    check(
+        C::SessionSend {
+            id: 6,
+            session_id: "s1".into(),
+            text: "hi".into(),
+            attachments: None,
+        },
+        json!({"type":"session.send","id":6,"session_id":"s1","text":"hi"}),
+    );
+    check(
+        C::SessionSend {
+            id: 7,
+            session_id: "s1".into(),
+            text: "what is in [Image #1]?".into(),
+            attachments: Some(vec![Attachment::Image {
+                media_type: "image/png".into(),
+                data: "iVBORw0K".into(),
+            }]),
+        },
+        json!({"type":"session.send","id":7,"session_id":"s1","text":"what is in [Image #1]?",
+               "attachments":[{"kind":"image","media_type":"image/png","data":"iVBORw0K"}]}),
+    );
+    check(
+        C::SessionApprove {
+            id: 7,
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            decision: Decision::Allow,
+            input: Some(json!({"a": 1})),
+            reason: None,
+            scope: None,
+        },
+        json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
+               "decision":"allow","input":{"a":1}}),
+    );
+    check(
+        C::SessionApprove {
+            id: 7,
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            decision: Decision::Deny,
+            input: None,
+            reason: Some("no".into()),
+            scope: None,
+        },
+        json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
+               "decision":"deny","reason":"no"}),
+    );
+    check(
+        C::SessionApprove {
+            id: 7,
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            decision: Decision::Always,
+            input: None,
+            reason: None,
+            scope: None,
+        },
+        json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
+               "decision":"always"}),
+    );
+    check(
+        C::SessionApprove {
+            id: 7,
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            decision: Decision::Always,
+            input: None,
+            reason: None,
+            scope: Some(ApproveScope::Global),
+        },
+        json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
+               "decision":"always","scope":"global"}),
+    );
+    check(
+        C::SessionAnswer {
+            id: 8,
+            session_id: "s1".into(),
+            request_id: "r2".into(),
+            answers: BTreeMap::from([("Which?".into(), "A".into())]),
+        },
+        json!({"type":"session.answer","id":8,"session_id":"s1","request_id":"r2",
+               "answers":{"Which?":"A"}}),
+    );
+    check(
+        C::SessionInterrupt {
+            id: 9,
+            session_id: "s1".into(),
+        },
+        json!({"type":"session.interrupt","id":9,"session_id":"s1"}),
+    );
+    check(
+        C::SessionSetModel {
+            id: 10,
+            session_id: "s1".into(),
+            model: "haiku".into(),
+        },
+        json!({"type":"session.set_model","id":10,"session_id":"s1","model":"haiku"}),
+    );
+    check(
+        C::SessionSetMode {
+            id: 11,
+            session_id: "s1".into(),
+            mode: "plan".into(),
+        },
+        json!({"type":"session.set_mode","id":11,"session_id":"s1","mode":"plan"}),
+    );
+    check(
+        C::SessionsList { id: 12 },
+        json!({"type":"sessions.list","id":12}),
+    );
+    check(
+        C::BackendsList { id: 31 },
+        json!({"type":"backends.list","id":31}),
+    );
+    check(
+        C::CommandsList {
+            id: 13,
+            session_id: None,
+            cwd: "/w".into(),
+        },
+        json!({"type":"commands.list","id":13,"cwd":"/w"}),
+    );
+    check(
+        C::CommandRun {
+            id: 14,
+            session_id: Some("s1".into()),
+            cwd: "/w".into(),
+            name: "model".into(),
+            args: "haiku".into(),
+        },
+        json!({"type":"command.run","id":14,"session_id":"s1","cwd":"/w","name":"model",
+               "args":"haiku"}),
+    );
+    check(
+        C::UiReply {
+            id: 15,
+            ui_id: "u1".into(),
+            value: Some(2),
+        },
+        json!({"type":"ui.reply","id":15,"ui_id":"u1","value":2}),
+    );
+    check(
+        C::UiReply {
+            id: 15,
+            ui_id: "u1".into(),
+            value: None,
+        },
+        json!({"type":"ui.reply","id":15,"ui_id":"u1","value":null}),
+    );
+    check(
+        C::ServerStop { id: 16 },
+        json!({"type":"server.stop","id":16}),
+    );
+}
+
+#[test]
+fn server_messages() {
+    use ServerMessage as S;
+    check(
+        S::HelloOk {
+            id: 1,
+            protocol: 2,
+            server_version: "0.1.0".into(),
+            epoch: 7,
+            proof: String::new(),
+            conn: None,
+            caps: vec![],
+            limits: None,
+        },
+        json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0","epoch":7}),
+    );
+    check(
+        S::HelloOk {
+            id: 1,
+            protocol: 2,
+            server_version: "0.1.0".into(),
+            epoch: 7,
+            proof: "cd34".into(),
+            conn: None,
+            caps: vec![],
+            limits: None,
+        },
+        json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0","epoch":7,"proof":"cd34"}),
+    );
+    check(
+        S::HelloOk {
+            id: 1,
+            protocol: 7,
+            server_version: "0.3.0".into(),
+            epoch: 7,
+            proof: String::new(),
+            conn: Some(17),
+            caps: vec!["ui.list".into()],
+            limits: Some(Limits {
+                max_line: 16,
+                backlog: 4,
+                max_backlog: 64,
+            }),
+        },
+        json!({"type":"hello_ok","id":1,"protocol":7,"server_version":"0.3.0","epoch":7,"conn":17,
+               "caps":["ui.list"],"limits":{"max_line":16,"backlog":4,"max_backlog":64}}),
+    );
+    check(S::ServerStopping {}, json!({"type":"server_stopping"}));
+    check(
+        S::Ok {
+            id: 7,
+            result: json!({}),
+        },
+        json!({"type":"ok","id":7,"result":{}}),
+    );
+    check(
+        S::Error {
+            id: Some(1),
+            code: ErrorCode::ProtocolMismatch,
+            message: "m".into(),
+            retry: false,
+            after_ms: None,
+            details: None,
+        },
+        json!({"type":"error","id":1,"code":"protocol_mismatch","message":"m"}),
+    );
+    check(
+        S::Error {
+            id: None,
+            code: ErrorCode::BadRequest,
+            message: "m".into(),
+            retry: false,
+            after_ms: None,
+            details: None,
+        },
+        json!({"type":"error","code":"bad_request","message":"m"}),
+    );
+    for (code, name) in [
+        (ErrorCode::NotFound, "not_found"),
+        (ErrorCode::Busy, "busy"),
+        (ErrorCode::ClaudeFailed, "claude_failed"),
+        (ErrorCode::Internal, "internal"),
+        (ErrorCode::Unauthorized, "unauthorized"),
+        (ErrorCode::Forbidden, "forbidden"),
+        (ErrorCode::Overloaded, "overloaded"),
+        (ErrorCode::DeadlineExceeded, "deadline_exceeded"),
+        (ErrorCode::Cancelled, "cancelled"),
+        (ErrorCode::TooLarge, "too_large"),
+        (ErrorCode::Unavailable, "unavailable"),
+    ] {
+        check(code, json!(name));
+    }
+    // errors.v2: a hint to try again, and what the code is about.
+    check(
+        S::Error {
+            id: Some(3),
+            code: ErrorCode::TooLarge,
+            message: "m".into(),
+            retry: true,
+            after_ms: Some(250),
+            details: Some(json!({"limit": 16})),
+        },
+        json!({"type":"error","id":3,"code":"too_large","message":"m","retry":true,
+               "after_ms":250,"details":{"limit":16}}),
+    );
+    // A code from a newer server decodes, as unknown.
+    let later: ErrorCode = serde_json::from_value(json!("a_code_from_later")).unwrap();
+    assert_eq!(later, ErrorCode::Unknown);
+    for (new, old) in [
+        (ErrorCode::Overloaded, ErrorCode::Busy),
+        (ErrorCode::DeadlineExceeded, ErrorCode::Busy),
+        (ErrorCode::Unavailable, ErrorCode::Busy),
+        (ErrorCode::Unauthorized, ErrorCode::BadRequest),
+        (ErrorCode::Forbidden, ErrorCode::BadRequest),
+        (ErrorCode::Cancelled, ErrorCode::BadRequest),
+        (ErrorCode::TooLarge, ErrorCode::BadRequest),
+        (ErrorCode::Unknown, ErrorCode::Internal),
+        (ErrorCode::NotFound, ErrorCode::NotFound),
+    ] {
+        assert_eq!(new.older(), old, "{new:?}");
+    }
+    check(
+        S::Event {
+            session_id: "s1".into(),
+            seq: 42,
+            event: Event::TextDelta { text: "…".into() },
+        },
+        json!({"type":"event","session_id":"s1","seq":42,"event":{"kind":"text_delta","text":"…"}}),
+    );
+    check(
+        S::Ui {
+            ui_id: "u1".into(),
+            session_id: None,
+            piece: UiPiece::Action {
+                name: Action::ClearScreen,
+                arg: None,
+                session_id: None,
+                back: None,
+            },
+        },
+        json!({"type":"ui","ui_id":"u1","piece":{"kind":"action","name":"clear_screen"}}),
+    );
+    check(
+        S::ChatsChanged {
+            chat: Chat {
+                id: "c1".into(),
+                title: "Release prep".into(),
+                cwd: "/w".into(),
+                updated_at: 5,
+                pinned: false,
+                name: Some("Release prep".into()),
+            },
+        },
+        json!({"type":"chats_changed","chat":{"id":"c1","title":"Release prep","cwd":"/w",
+               "updated_at":5,"pinned":false,"name":"Release prep"}}),
+    );
+    check(
+        S::Transcript {
+            id: 4,
+            session_id: "s1".into(),
+            events: vec![Event::User { text: "hi".into() }],
+            last: true,
+        },
+        json!({"type":"transcript","id":4,"session_id":"s1",
+               "events":[{"kind":"user","text":"hi"}],"last":true}),
+    );
+}
+
+#[test]
+fn events() {
+    check(
+        Event::Started {
+            session_id: "c1".into(),
+            model: "m".into(),
+            cwd: "/w".into(),
+            tools: vec!["Bash".into()],
+            mcp_servers: vec![],
+            slash_commands: vec!["review".into()],
+        },
+        json!({"kind":"started","session_id":"c1","model":"m","cwd":"/w","tools":["Bash"],
+               "mcp_servers":[],"slash_commands":["review"]}),
+    );
+    check(
+        Event::User { text: "hi".into() },
+        json!({"kind":"user","text":"hi"}),
+    );
+    check(
+        Event::ThinkingDelta { text: "t".into() },
+        json!({"kind":"thinking_delta","text":"t"}),
+    );
+    check(
+        Event::Text { text: "a".into() },
+        json!({"kind":"text","text":"a"}),
+    );
+    check(
+        Event::ToolCall {
+            id: "t1".into(),
+            name: "Bash".into(),
+            input: json!({"command": "ls"}),
+        },
+        json!({"kind":"tool_call","id":"t1","name":"Bash","input":{"command":"ls"}}),
+    );
+    check(
+        Event::ToolResult {
+            id: "t1".into(),
+            output: "x".into(),
+            is_error: false,
+        },
+        json!({"kind":"tool_result","id":"t1","output":"x","is_error":false}),
+    );
+    check(
+        Event::Thinking {
+            id: "t1".into(),
+            text: String::new(),
+            duration_ms: Some(4200),
+        },
+        json!({"kind":"thinking","id":"t1","text":"","duration_ms":4200}),
+    );
+    check(
+        Event::Usage {
+            output_tokens: 1200,
+        },
+        json!({"kind":"usage","output_tokens":1200}),
+    );
+    check(
+        Event::ToolOutput {
+            id: "x".into(),
+            text: "ok".into(),
+        },
+        json!({"kind":"tool_output","id":"x","text":"ok"}),
+    );
+    check(
+        Event::ApprovalNeeded {
+            request_id: "r1".into(),
+            tool: "Write".into(),
+            input: json!({}),
+            always: None,
+            always_scopes: None,
+            agent_id: None,
+            tool_use_id: None,
+            cut: false,
+        },
+        json!({"kind":"approval_needed","request_id":"r1","tool":"Write","input":{}}),
+    );
+    check(
+        Event::ApprovalNeeded {
+            request_id: "r1".into(),
+            tool: "Bash".into(),
+            input: json!({"command": "psql -f x.sql"}),
+            always: Some("psql".into()),
+            always_scopes: Some(vec![ApproveScope::Session, ApproveScope::Folder]),
+            agent_id: Some("toolu_t".into()),
+            tool_use_id: Some("toolu_b".into()),
+            cut: true,
+        },
+        json!({"kind":"approval_needed","request_id":"r1","tool":"Bash",
+               "input":{"command":"psql -f x.sql"},"always":"psql",
+               "always_scopes":["session","folder"],"agent_id":"toolu_t",
+               "tool_use_id":"toolu_b","cut":true}),
+    );
+    check(
+        Event::Question {
+            request_id: "r2".into(),
+            questions: vec![Question {
+                question: "Which?".into(),
+                header: "H".into(),
+                multi_select: false,
+                options: vec![QuestionOption {
+                    label: "A".into(),
+                    description: "d".into(),
+                }],
+            }],
+            agent_id: None,
+            tool_use_id: None,
+            cut: false,
+        },
+        json!({"kind":"question","request_id":"r2","questions":[{"question":"Which?","header":"H",
+               "multi_select":false,"options":[{"label":"A","description":"d"}]}]}),
+    );
+    let agent = Agent {
+        id: "toolu_t".into(),
+        n: 1,
+        name: "audit".into(),
+        kind: String::new(),
+        state: AgentState::Waiting,
+        action: Some("Bash cargo test".into()),
+        started_at: 5,
+        ended_at: None,
+        tools: 2,
+        tokens: 90,
+        todos: vec![Todo {
+            content: "read".into(),
+            status: "completed".into(),
+            active_form: None,
+        }],
+        result: None,
+        todo: None,
+    };
+    check(
+        Event::Agent {
+            agent: agent.clone(),
+        },
+        json!({"kind":"agent","agent":{"id":"toolu_t","n":1,"name":"audit","kind":"","state":"waiting",
+               "action":"Bash cargo test","started_at":5,"tools":2,"tokens":90,
+               "todos":[{"content":"read","status":"completed"}]}}),
+    );
+    check(
+        Event::AgentEvent {
+            agent_id: "toolu_t".into(),
+            index: 3,
+            event: Box::new(Event::Text { text: "hi".into() }),
+        },
+        json!({"kind":"agent_event","agent_id":"toolu_t","index":3,"event":{"kind":"text","text":"hi"}}),
+    );
+    check(
+        Event::Todos { todos: vec![] },
+        json!({"kind":"todos","todos":[]}),
+    );
+    check(
+        Event::ApprovalCancelled {
+            request_id: "r1".into(),
+        },
+        json!({"kind":"approval_cancelled","request_id":"r1"}),
+    );
+    check(
+        Event::ApprovalResolved {
+            request_id: "r1".into(),
+        },
+        json!({"kind":"approval_resolved","request_id":"r1"}),
+    );
+    check(
+        Event::TurnEnded {
+            usage: json!({"output_tokens": 3}),
+            cost_usd: 0.5,
+            duration_ms: 10,
+            context_used: 100,
+            context_window: 200,
+            is_error: false,
+        },
+        json!({"kind":"turn_ended","usage":{"output_tokens":3},"cost_usd":0.5,"duration_ms":10,
+               "context_used":100,"context_window":200}),
+    );
+    check(
+        Event::TurnEnded {
+            usage: json!({}),
+            cost_usd: 0.5,
+            duration_ms: 10,
+            context_used: 100,
+            context_window: 200,
+            is_error: true,
+        },
+        json!({"kind":"turn_ended","usage":{},"cost_usd":0.5,"duration_ms":10,
+               "context_used":100,"context_window":200,"is_error":true}),
+    );
+    check(
+        Event::Status {
+            model: Some("m".into()),
+            mode: "default".into(),
+            effort: Some("high".into()),
+            busy: true,
+        },
+        json!({"kind":"status","model":"m","mode":"default","effort":"high","busy":true}),
+    );
+    check(
+        Event::Ended {
+            reason: "exit".into(),
+        },
+        json!({"kind":"ended","reason":"exit"}),
+    );
+    check(
+        Event::Notice {
+            text: "n".into(),
+            level: Level::Warn,
+        },
+        json!({"kind":"notice","text":"n","level":"warn"}),
+    );
+}
+
+#[test]
+fn ui_pieces() {
+    check(
+        UiPiece::Status {
+            key: "cost".into(),
+            text: "$1".into(),
+            style: Some(Style {
+                fg: Some("green".into()),
+                bold: Some(true),
+                ..Style::default()
+            }),
+            spans: None,
+            slot: None,
+        },
+        json!({"kind":"status","key":"cost","text":"$1","style":{"fg":"green","bold":true}}),
+    );
+    check(
+        UiPiece::Notice {
+            text: "n".into(),
+            level: Level::Info,
+        },
+        json!({"kind":"notice","text":"n","level":"info"}),
+    );
+    check(
+        UiPiece::Pick {
+            title: "T".into(),
+            options: vec![
+                PickOption {
+                    label: "a".into(),
+                    description: None,
+                    current: None,
+                },
+                PickOption {
+                    label: "b".into(),
+                    description: Some("d".into()),
+                    current: Some(true),
+                },
+            ],
+        },
+        json!({"kind":"pick","title":"T","options":[{"label":"a"},{"label":"b","description":"d","current":true}]}),
+    );
+    check(
+        UiPiece::Panel {
+            key: "p".into(),
+            title: "P".into(),
+            lines: vec![vec![Span {
+                text: "x".into(),
+                style: Some(Style {
+                    dim: Some(true),
+                    italic: Some(true),
+                    fg: Some("accent".into()),
+                    ..Style::default()
+                }),
+            }]],
+        },
+        json!({"kind":"panel","key":"p","title":"P",
+               "lines":[[{"text":"x","style":{"fg":"accent","dim":true,"italic":true}}]]}),
+    );
+    check(
+        UiPiece::Status {
+            key: "s".into(),
+            text: "2/5 tasks".into(),
+            style: None,
+            spans: Some(vec![Span {
+                text: "⠹".into(),
+                style: Some(Style {
+                    fg: Some("#ff8f40".into()),
+                    bg: Some("head_bg".into()),
+                    underline: Some(true),
+                    spin: Some(true),
+                    ..Style::default()
+                }),
+            }]),
+            slot: Some(Slot::Top),
+        },
+        json!({"kind":"status","key":"s","text":"2/5 tasks","spans":[{"text":"⠹",
+               "style":{"fg":"#ff8f40","bg":"head_bg","underline":true,"spin":true}}],
+               "slot":"top"}),
+    );
+    check(
+        UiPiece::Action {
+            name: Action::OpenAgent,
+            arg: Some("toolu_1".into()),
+            session_id: None,
+            back: None,
+        },
+        json!({"kind":"action","name":"open_agent","arg":"toolu_1"}),
+    );
+    check(
+        UiPiece::Theme {
+            name: "ember".into(),
+            colors: [("accent".to_string(), "#ff8f40".to_string())].into(),
+        },
+        json!({"kind":"theme","name":"ember","colors":{"accent":"#ff8f40"}}),
+    );
+    check(
+        UiPiece::Keys {
+            bindings: vec![KeyBinding {
+                key: "idle".into(),
+                description: "screensaver".into(),
+                after_ms: Some(300000),
+            }],
+        },
+        json!({"kind":"keys","bindings":[{"key":"idle","description":"screensaver","after_ms":300000}]}),
+    );
+    check(
+        UiPiece::Screen {
+            key: "agents".into(),
+            lines: vec![],
+            view: Some(ScreenView {
+                agent_id: "toolu_1".into(),
+            }),
+            hint: None,
+            tick_ms: Some(330),
+            transition: Some(Transition {
+                kind: TransitionKind::Dissolve,
+                ms: 330,
+                ease: Some("standard".into()),
+                first_only: None,
+            }),
+        },
+        json!({"kind":"screen","key":"agents","lines":[],"view":{"agent_id":"toolu_1"},"tick_ms":330,
+               "transition":{"kind":"dissolve","ms":330,"ease":"standard"}}),
+    );
+    check(
+        UiPiece::Popup {
+            key: "tasks".into(),
+            title: "tasks".into(),
+            right: None,
+            footer: Some("esc".into()),
+            lines: vec![],
+            width: Some(76),
+            transition: None,
+        },
+        json!({"kind":"popup","key":"tasks","title":"tasks","footer":"esc","lines":[],"width":76}),
+    );
+    check(
+        UiPiece::Close {
+            key: "tasks".into(),
+        },
+        json!({"kind":"close","key":"tasks"}),
+    );
+    check(
+        UiPiece::Label {
+            target: "t1".into(),
+            text: "argv".into(),
+            style: None,
+        },
+        json!({"kind":"label","target":"t1","text":"argv"}),
+    );
+    let sweep = Anim {
+        kind: Some(AnimKind::Sweep),
+        ms: Some(2200),
+        ease: Some("sine".into()),
+        looping: Some(true),
+        delay_ms: Some(3800),
+        to: Some("forge_light".into()),
+        strength: Some(0.9),
+        width: Some(4),
+        ..Anim::default()
+    };
+    check(
+        UiPiece::Motion {
+            tokens: BTreeMap::from([("fast".into(), 120), ("normal".into(), 240)]),
+            easings: BTreeMap::from([("standard".into(), [0.4, 0.0, 0.2, 1.0])]),
+            presets: BTreeMap::from([("ember_sweep".into(), sweep)]),
+            reduced: false,
+            fps: Some(60),
+        },
+        json!({"kind":"motion","tokens":{"fast":120,"normal":240},"easings":{"standard":[0.4,0.0,0.2,1.0]},
+               "presets":{"ember_sweep":{"kind":"sweep","ms":2200,"ease":"sine","loop":true,"delay_ms":3800,
+                                         "to":"forge_light","strength":0.9,"width":4}},
+               "reduced":false,"fps":60}),
+    );
+    check(
+        Span {
+            text: "⠋".into(),
+            style: Some(Style {
+                fg: Some("agent".into()),
+                anim: Some(Anim {
+                    preset: Some("spinner".into()),
+                    frames: Some(vec!["a".into(), "b".into()]),
+                    ..Anim::default()
+                }),
+                ..Style::default()
+            }),
+        },
+        json!({"text":"⠋","style":{"fg":"agent","anim":{"preset":"spinner","frames":["a","b"]}}}),
+    );
+    check(
+        ClientMessage::UiKey {
+            id: 3,
+            session_id: None,
+            cwd: "/w".into(),
+            key: "tick".into(),
+            view: Some("saver".into()),
+            columns: 80,
+            rows: 24,
+            row: None,
+        },
+        json!({"type":"ui.key","id":3,"cwd":"/w","key":"tick","view":"saver","columns":80,"rows":24}),
+    );
+    check(
+        ClientMessage::UiLoad {
+            id: 4,
+            cwd: "/w".into(),
+        },
+        json!({"type":"ui.load","id":4,"cwd":"/w"}),
+    );
+    check(UiKeyResult { handled: true }, json!({"handled":true}));
+    for (action, name) in [
+        (Action::OpenAgent, "open_agent"),
+        (Action::Resume, "resume"),
+        (Action::Help, "help"),
+        (Action::Quit, "quit"),
+        (Action::Compose, "compose"),
+        (Action::Toast, "toast"),
+    ] {
+        check(action, json!(name));
+    }
+}
+
+// A pick answered in one window is withdrawn from the others by its id.
+#[test]
+fn answered_serialises_as_type_answered() {
+    check(
+        UiPiece::Answered {
+            ui_id: "ui-7".into(),
+        },
+        json!({"kind":"answered","ui_id":"ui-7"}),
+    );
+    check(
+        ServerMessage::Ui {
+            ui_id: "ui-8".into(),
+            session_id: Some("s1".into()),
+            piece: UiPiece::Answered {
+                ui_id: "ui-7".into(),
+            },
+        },
+        json!({"type":"ui","ui_id":"ui-8","session_id":"s1","piece":{"kind":"answered","ui_id":"ui-7"}}),
+    );
+}
+
+#[test]
+fn shapes_and_results() {
+    let chat = Chat {
+        id: "c1".into(),
+        title: "T".into(),
+        cwd: "/w".into(),
+        updated_at: 1_700_000_000_000,
+        pinned: true,
+        name: Some("T".into()),
+    };
+    check(
+        ChatsListResult {
+            chats: vec![chat.clone()],
+        },
+        json!({"chats":[{"id":"c1","title":"T","cwd":"/w","updated_at":1_700_000_000_000u64,
+               "pinned":true,"name":"T"}]}),
+    );
+    check(
+        BackendsListResult {
+            backends: vec![
+                BackendEntry {
+                    id: "claude".into(),
+                    name: "Claude Code".into(),
+                    enabled: true,
+                    experimental: false,
+                    why: None,
+                },
+                BackendEntry {
+                    id: "codex".into(),
+                    name: "Codex CLI".into(),
+                    enabled: false,
+                    experimental: true,
+                    why: Some("off".into()),
+                },
+            ],
+        },
+        json!({"backends":[
+            {"id":"claude","name":"Claude Code","enabled":true,"experimental":false},
+            {"id":"codex","name":"Codex CLI","enabled":false,"experimental":true,"why":"off"}]}),
+    );
+    let session = SessionInfo {
+        session_id: "s1".into(),
+        chat_id: None,
+        cwd: "/w".into(),
+        model: None,
+        mode: "default".into(),
+        busy: false,
+        waiting: false,
+        attached_clients: 1,
+        ..SessionInfo::default()
+    };
+    check(
+        SessionResult {
+            session: session.clone(),
+            transcript: vec![Event::User { text: "hi".into() }],
+            more: false,
+            seq: 7,
+        },
+        json!({"session":{"session_id":"s1","rev":0,"title":"","pinned":false,"cwd":"/w",
+               "mode":"default","busy":false,"waiting":false,"attached_clients":1},"transcript":[{"kind":"user","text":"hi"}],
+               "more":false,"seq":7}),
+    );
+    check(
+        ServerMessage::SessionsChanged {
+            sessions: vec![session.clone()],
+            removed: vec!["s2".into()],
+            full: false,
+        },
+        json!({"type":"sessions_changed","sessions":[{"session_id":"s1","rev":0,"title":"",
+               "pinned":false,"cwd":"/w","mode":"default","busy":false,"waiting":false,
+               "attached_clients":1}],"removed":["s2"]}),
+    );
+    check(
+        ServerMessage::SessionsChanged {
+            sessions: vec![],
+            removed: vec![],
+            full: true,
+        },
+        json!({"type":"sessions_changed","sessions":[],"full":true}),
+    );
+    check(
+        Event::SessionUpdated {
+            session: SessionInfo {
+                rev: 3,
+                chat_id: Some("c1".into()),
+                title: "Release prep".into(),
+                name: Some("Release prep".into()),
+                pinned: true,
+                effort: Some("high".into()),
+                ..session.clone()
+            },
+        },
+        json!({"kind":"session_updated","session":{"session_id":"s1","rev":3,"chat_id":"c1",
+               "title":"Release prep","name":"Release prep","pinned":true,"cwd":"/w",
+               "mode":"default","effort":"high","busy":false,"waiting":false,
+               "attached_clients":1}}),
+    );
+    // A background session a plugin started.
+    check(
+        Event::SessionUpdated {
+            session: SessionInfo {
+                background: Some(h7_protocol::Background {
+                    by: "dispatch".into(),
+                    name: "dispatch #7".into(),
+                    started_at: 5,
+                    action: Some("Bash cargo test".into()),
+                    tools: 2,
+                    ended: false,
+                }),
+                ..session.clone()
+            },
+        },
+        json!({"kind":"session_updated","session":{"session_id":"s1","rev":0,"title":"",
+               "pinned":false,"cwd":"/w","mode":"default","busy":false,"waiting":false,
+               "attached_clients":1,"background":{"by":"dispatch","name":"dispatch #7",
+               "started_at":5,"action":"Bash cargo test","tools":2,"ended":false}}}),
+    );
+    check(
+        SessionsListResult {
+            sessions: vec![session],
+        },
+        json!({"sessions":[{"session_id":"s1","rev":0,"title":"","pinned":false,"cwd":"/w",
+               "mode":"default","busy":false,"waiting":false,"attached_clients":1}]}),
+    );
+    check(
+        CommandsListResult {
+            commands: vec![Command {
+                name: "hello".into(),
+                description: "d".into(),
+                source: Source::Script,
+                detail: Some("hello.luau".into()),
+                runs: true,
+            }],
+        },
+        json!({"commands":[{"name":"hello","description":"d","source":"script",
+               "detail":"hello.luau","runs":true}]}),
+    );
+    for (source, name) in [
+        (Source::H7, "h7"),
+        (Source::Claude, "claude"),
+        (Source::User, "user"),
+        (Source::Project, "project"),
+        (Source::Skill, "skill"),
+        (Source::Plugin, "plugin"),
+    ] {
+        check(source, json!(name));
+    }
+    check(
+        CommandRunResult { handled: false },
+        json!({"handled": false}),
+    );
+}
+
+#[test]
+fn unknown_fields_are_ignored_and_a_missing_reply_value_is_null() {
+    let message: ClientMessage =
+        serde_json::from_value(json!({"type":"ui.reply","id":1,"ui_id":"u","extra":true})).unwrap();
+    assert_eq!(
+        message,
+        ClientMessage::UiReply {
+            id: 1,
+            ui_id: "u".into(),
+            value: None
+        }
+    );
+    assert_eq!(message.id(), 1);
+}

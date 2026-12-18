@@ -1,0 +1,12 @@
+{
+  "valid": true,
+  "normalized": {
+    "exports.provides": {
+      "git.log": "2.0.0",
+      "git.status": "1.3.0"
+    },
+    "exports.uses": {
+      "motion.frames": "^1"
+    }
+  }
+}

@@ -27,10 +27,10 @@ Inside H7 the command is `/plugin install discord`. The first time the plugin sh
 
 ## Privacy
 
-Set these under `[discord]` in `config.toml`:
+Set these under `[plugins.discord]` in `config.toml`:
 
 ```toml
-[discord]
+[plugins.discord]
 show_title = false     # the chat's name (yours or autotitle's), never its first message
 show_folder = false    # the chat's folder name
 show_action = false    # the program or file's name: "Running cargo" or "Edit lib.rs", not "Running Bash" (never arguments, URLs, searches or folders)
@@ -38,6 +38,8 @@ show_model = true      # Opus, Sonnet or Haiku, in the logo's tooltip
 model_images = []      # model art your app has: "opus", "sonnet", "haiku"
 # client_id = "..."    # your own Discord app; see below
 ```
+
+The old `[discord]` table still works for any key that `[plugins.discord]` does not set.
 
 With the defaults, Discord shows `Coding with Claude` and the tool (`Running Bash`), never a title, a path or a command.
 
@@ -52,9 +54,11 @@ H7 uses the `h7.dev` Discord app by default. To show your own name and art inste
 5. Copy the **Application ID** from **General Information** into `config.toml`:
 
    ```toml
-   [discord]
+   [plugins.discord]
    client_id = "123456789012345678"
    ```
+
+   Or, from a shell: `h7-server config set plugins.discord.client_id '"123456789012345678"'`.
 
 H7 reads `client_id` again before each connection, so you don't need to restart it. If the setting is missing or empty, H7 uses the `h7.dev` app.
 
@@ -64,4 +68,4 @@ New art assets can take a few minutes to show up in Discord.
 
 The plugin uses `h7.presence`, which only a plugin with a `--! permissions: presence` line may call. [CONTRIBUTING](../CONTRIBUTING.md#writing-a-plugin) describes the API.
 
-H7's default app id is `DEFAULT_CLIENT_ID` in `crates/h7-discord/src/lib.rs`.
+H7's default app id is `DEFAULT_CLIENT_ID` in `server/h7-discord/src/lib.rs`.

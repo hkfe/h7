@@ -108,12 +108,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: build-${{ matrix.target }}
+          # Saved only from staging (see ci.yml's rust job).
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: tui/package-lock.json
+          cache-dependency-path: clients/tui/package-lock.json
 
       - name: Build
         env:
@@ -129,6 +131,8 @@ jobs:
           set -euo pipefail
           exe=""
           if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+          # A build with the testkit feature (chaos hooks) says
+          # `+testkit` here, and fails: a release must never be one.
           server="$("dist/h7-server$exe" --version | tr -d '\r')"
           echo "$server"
           if [ "$server" != "h7-server $BASE" ]; then
