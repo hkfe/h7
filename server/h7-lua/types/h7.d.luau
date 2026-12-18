@@ -1184,12 +1184,26 @@ export type ListColumn = {
   drop: number?,
 }
 
---- A line of text or a time the client keeps up to date.
+--- A line of text, a time the client keeps up to date, or a bar.
 --- @since 1.0
 export type ListCell = Line | {
   --- Unix time in milliseconds to count from, or zero to show nothing.
   --- @since 1.0
   ago_ms: number,
+} | ListBar
+
+--- A bar across its cell, in fractions of the cell's width.
+--- @since 1.0
+export type ListBar = {
+  --- Where it starts, 0 to 1 (default 0).
+  --- @since 1.0
+  start: number?,
+  --- How much it fills, 0 to 1; the end stops at the cell's edge.
+  --- @since 1.0
+  len: number,
+  --- Its colour is style.fg (accent if none).
+  --- @since 1.0
+  style: Style?,
 }
 
 --- A row in a list.
@@ -1580,6 +1594,52 @@ export type On =
 
 --- H7's plugin API. Each plugin gets its own table.
 --- @since 1.0
+--- One line of a Claude chat, from h7.history.scan.
+--- @since 1.0
+export type HistoryItem = {
+  chat_id: string,
+  cwd: string?,
+  entry_id: string?,
+  at_ms: number?,
+  --- "user" or "assistant".
+  role: string,
+  text: string,
+}
+
+--- What h7.history.usage counts from.
+--- @since 1.0
+export type UsageOptions = {
+  --- Unix time in whole milliseconds, as h7.now_ms() gives.
+  since_ms: number?,
+}
+
+--- What one model used on one UTC day (h7.history.usage).
+--- @since 1.0
+export type UsageRow = {
+  --- YYYY-MM-DD.
+  day: string,
+  model: string,
+  input_tokens: number,
+  output_tokens: number,
+  cache_creation_tokens: number,
+  cache_read_tokens: number,
+  --- Claude's replies counted.
+  messages: number,
+}
+
+--- A batch of h7.history.scan: pass cursor to the next call. reset lists
+--- chats to read again from the start, gone the chats deleted.
+--- @since 1.0
+export type HistoryBatch = {
+  cursor: string?,
+  done: boolean?,
+  restarted: boolean?,
+  reset: {string}?,
+  gone: {string}?,
+  items: {HistoryItem}?,
+  error: string?,
+}
+
 declare h7: {
   --- Plugin API version and feature checks.
   --- This table is read-only.
@@ -1691,6 +1751,18 @@ declare h7: {
   --- Pin or unpin a chat by Claude chat id.
   --- @since 1.0
   pin_chat: (id: string, pinned: boolean) -> (),
+  --- Read every Claude chat on this computer with the history permission
+  --- (asked once; never for folder plugins), a batch at a time.
+  --- @since 1.0
+  history: {
+    --- Read the batch after cursor (nil: from the start), off the plugin thread.
+    --- @since 1.0
+    scan: (cursor: string?, callback: (batch: HistoryBatch, ctx: Context) -> ()) -> (),
+    --- Tokens Claude used by UTC day and model, oldest first (each reply
+    --- once), since since_ms if given. Shares scan's one-at-a-time limit.
+    --- @since 1.0
+    usage: (opts: UsageOptions?, callback: (rows: {UsageRow}, ctx: Context) -> ()) -> (),
+  },
   --- Run a function as a task of its own, once the entry point under way
   --- returns. Its future gets what the function returns, or its error.
   --- At most 32 tasks per plugin.

@@ -8,6 +8,7 @@ pub mod backends;
 pub mod config;
 pub mod gate;
 mod home;
+pub mod plugins_lock;
 pub mod rules;
 pub mod run;
 mod session;
@@ -21,7 +22,12 @@ pub use h7_claude::complete;
 pub use h7_claude::help_has as claude_help_has;
 pub use h7_claude::json::lenient as lenient_json;
 pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
-pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
+pub use h7_history::scan as history_scan;
+pub use h7_history::usage as history_usage;
+pub use h7_history::{
+    ChatSummary, Kind, ScanBatch, ScanItem, SlashCommand, Source, UsageRow, one_line,
+    with_cli_commands,
+};
 pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
 pub use rules::Rule;
 pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
@@ -77,6 +83,11 @@ impl Core {
 
     pub fn h7_home(&self) -> &Path {
         &self.h7_home
+    }
+
+    /// Claude's own folder (`~/.claude`), where its chats are.
+    pub fn claude_dir(&self) -> &Path {
+        &self.claude_dir
     }
 
     /// A `config.toml` value by its dotted key, read now.
