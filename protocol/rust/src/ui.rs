@@ -273,13 +273,28 @@ pub struct Row {
     pub heading: bool,
 }
 
-/// A list cell: styled text, or a time the client shows as `ago`.
+/// A list cell: styled text, a time the client shows as `ago`, or a bar.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Cell {
     Ago { ago_ms: u64 },
+    Bar(BarCell),
     Spans(Vec<Span>),
+}
+
+/// A bar across its cell: it starts `start` of the way in and fills `len`
+/// of the width, both fractions 0..=1. The client clamps the end to the
+/// cell. `style.fg` colours it (`accent` if none).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BarCell {
+    #[serde(default)]
+    pub start: f64,
+    pub len: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<Style>,
 }
 
 /// A key and what it does, for a keys line.
@@ -558,6 +573,41 @@ mod tests {
                             "dim":true}],
                    "selected":"t:s1-2","keys":[{"key":"enter","label":"open"}],
                    "empty":"no threads yet"}),
+        );
+    }
+
+    #[test]
+    fn a_bar_cell_round_trips_next_to_the_others() {
+        let cells = BTreeMap::from([
+            (
+                "bar".to_string(),
+                Cell::Bar(BarCell {
+                    start: 0.25,
+                    len: 0.5,
+                    style: Some(Style {
+                        fg: Some("ok".into()),
+                        ..Style::default()
+                    }),
+                }),
+            ),
+            ("at".to_string(), Cell::Ago { ago_ms: 5 }),
+            ("name".to_string(), Cell::Spans(vec![])),
+        ]);
+        let wire = json!({"bar":{"start":0.25,"len":0.5,"style":{"fg":"ok"}},
+                          "at":{"ago_ms":5},"name":[]});
+        assert_eq!(serde_json::to_value(&cells).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<BTreeMap<String, Cell>>(wire).unwrap(),
+            cells
+        );
+        // `start` may be left out.
+        assert_eq!(
+            serde_json::from_value::<Cell>(json!({"len":1})).unwrap(),
+            Cell::Bar(BarCell {
+                start: 0.0,
+                len: 1.0,
+                style: None
+            })
         );
     }
 

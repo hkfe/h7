@@ -53,6 +53,7 @@ fn generate() -> String {
         CellKind::decl(&cfg),
         Row::decl(&cfg),
         Cell::decl(&cfg),
+        BarCell::decl(&cfg),
         Hint::decl(&cfg),
         ErrorCode::decl(&cfg),
         Scope::decl(&cfg),

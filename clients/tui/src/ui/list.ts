@@ -6,7 +6,7 @@
 // their stamp with no message from the server. The selection is the
 // window's: it moves locally, and is kept by row id across redraws.
 
-import type { Column, Row, UiPiece } from "../protocol"
+import type { BarCell, Column, Row, UiPiece } from "../protocol"
 import { type Line, type Style, clip, plain, pluginStyle, span, width } from "../view/text"
 
 export type ListPiece = Extract<UiPiece, { kind: "list" }>
@@ -133,15 +133,42 @@ function one(s: { text: string; style?: Parameters<typeof pluginStyle>[0] } | un
   return pad(clip([span(s.text, pluginStyle(s.style))], cells), cells)
 }
 
-/** A cell's spans now: an `ago` cell is its time. */
-function cellSpans(row: Row, column: Column, now: number): Line {
+/**
+ * A bar `w` cells wide, drawn in half cells (`▌`, `█`, `▐`): it starts
+ * `start` of the way in and fills `len`, both kept in 0..1 and the end at
+ * most 1. A bar with any length shows at least half a cell.
+ */
+export function barSpans(bar: BarCell, w: number): Line {
+  if (w <= 0) return []
+  const f = (v: number | undefined) => (typeof v === "number" && Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0)
+  const start = f(bar.start)
+  const len = Math.min(f(bar.len), 1 - start)
+  if (len <= 0) return []
+  const halves = 2 * w
+  const a = Math.min(halves - 1, Math.round(start * halves))
+  let b = Math.min(halves, Math.round((start + len) * halves))
+  if (b <= a) b = a + 1
+  let text = ""
+  for (let i = Math.floor(a / 2); 2 * i < b; i++) {
+    const left = 2 * i >= a && 2 * i < b
+    const right = 2 * i + 1 >= a && 2 * i + 1 < b
+    text += left && right ? "█" : left ? "▌" : "▐"
+  }
+  const lead = Math.floor(a / 2)
+  const style: Style = { ...pluginStyle(bar.style), fg: bar.style?.fg || "accent" }
+  return lead > 0 ? [span(" ".repeat(lead)), span(text, style)] : [span(text, style)]
+}
+
+/** A cell's spans now, `w` cells wide: an `ago` cell is its time, a bar its blocks. */
+function cellSpans(row: Row, column: Column, now: number, w: number): Line {
   const cell = row.cells[column.key]
   if (cell === undefined) return []
-  if (!Array.isArray(cell)) {
+  if (Array.isArray(cell)) return cell.map((s) => span(s.text, pluginStyle(s.style)))
+  if ("ago_ms" in cell) {
     const text = ago(cell.ago_ms, now)
     return text ? [span(text, T3)] : []
   }
-  return cell.map((s) => span(s.text, pluginStyle(s.style)))
+  return barSpans(cell, w)
 }
 
 /** Rows that can be selected: not headings. */
@@ -244,7 +271,7 @@ function rowLine(rows: Row[], i: number, placed: Placed[], w: number, selected: 
     if (k > 0) line.push(span(" ".repeat(GAP)))
     const lead = k === 0 ? 2 * depth + (glyph ? 0 : -2) : 0
     const cw = Math.max(0, p.width - lead)
-    const text = cutSpans(cellSpans(row, p.column, now), cw)
+    const text = cutSpans(cellSpans(row, p.column, now, cw), cw)
     line.push(...pad(text, cw, p.column.align === "right"))
   })
   let out = pad(clip(line, w), w)

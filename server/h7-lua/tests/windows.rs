@@ -243,6 +243,45 @@ fn ctx_list_shows_in_this_window_only() {
 }
 
 #[test]
+fn bar_cells_stay_inside_their_cell() {
+    let world = World::new(
+        r#"
+h7.key("ctrl+b", "bars", function(ctx)
+  ctx.list("bars", {
+    title = "bars",
+    columns = { { key = "bar", min = 10, flex = true } },
+    rows = {
+      { id = "half", cells = { bar = { len = 0.5 } } },
+      { id = "past", cells = { bar = { start = 0.5, len = 0.75 } } },
+      { id = "wide", cells = { bar = { start = -1, len = 2, style = { fg = "ok" } } } },
+      { id = "nan", cells = { bar = { start = 0 / 0, len = 0 / 0 } } },
+    },
+  })
+end)
+"#,
+    );
+    let mut scripts = world.scripts();
+    assert!(scripts.key_from(Some(1), "ctrl+b", None, SIZE));
+    let shown = shown(&mut scripts);
+    let wire = serde_json::to_value(&shown[0].1).unwrap();
+    let cells: Vec<_> = wire["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["cells"]["bar"].clone())
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            serde_json::json!({"start":0.0,"len":0.5}),
+            serde_json::json!({"start":0.5,"len":0.5}),
+            serde_json::json!({"start":0.0,"len":1.0,"style":{"fg":"ok"}}),
+            serde_json::json!({"start":0.0,"len":0.0}),
+        ]
+    );
+}
+
+#[test]
 fn enter_on_a_list_gives_the_script_the_row_id_and_the_action_its_thread_and_back() {
     let world = World::new(LIST);
     let mut scripts = world.scripts();

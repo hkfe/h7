@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use h7_protocol::{Cell, Column, Hint, PickOption, Row, Span, Style, UiPiece};
+use h7_protocol::{BarCell, Cell, Column, Hint, PickOption, Row, Span, Style, UiPiece};
 use mlua::{Lua, LuaSerdeExt, Result, Table, Value};
 
 /// `{fg = "green", bold = true}`, or nil.
@@ -84,7 +84,8 @@ fn span(lua: &Lua, value: Value) -> Result<Span> {
 
 /// `ctx.list`'s spec: `{title, placement, columns, rows, selected, right,
 /// keys, empty, width, transition}`. A row is `{id, depth, mark, glyph,
-/// cells, dim, heading}`; a cell is spans (or a string), or `{ago_ms = t}`;
+/// cells, dim, heading}`; a cell is spans (or a string), `{ago_ms = t}`, or
+/// a bar `{start = 0.2, len = 0.5, style = {fg = "ok"}}`;
 /// `keys` is `{{"enter", "open"}, ...}`.
 pub fn list(lua: &Lua, key: String, spec: Table) -> Result<UiPiece> {
     let columns: Vec<Column> = match spec.get::<Value>("columns")? {
@@ -130,6 +131,19 @@ pub fn list(lua: &Lua, key: String, spec: Table) -> Result<UiPiece> {
     })
 }
 
+/// A bar cell, kept inside its cell: both fractions in 0..=1 (not a
+/// number: 0), and the end at most 1.
+fn bar(lua: &Lua, t: &Table) -> Result<BarCell> {
+    let fraction = |v: f64| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    let start = fraction(t.get::<Option<f64>>("start")?.unwrap_or(0.0));
+    let len = fraction(t.get::<f64>("len")?).min(1.0 - start);
+    Ok(BarCell {
+        start,
+        len,
+        style: style(lua, t.get("style")?)?,
+    })
+}
+
 fn row(lua: &Lua, row: Table) -> Result<Row> {
     let one = |value: Value| -> Result<Option<Span>> {
         match value {
@@ -145,6 +159,7 @@ fn row(lua: &Lua, row: Table) -> Result<Row> {
                 Value::Table(t) if t.contains_key("ago_ms")? => Cell::Ago {
                     ago_ms: t.get::<f64>("ago_ms")?.max(0.0) as u64,
                 },
+                Value::Table(t) if t.contains_key("len")? => Cell::Bar(bar(lua, t)?),
                 _ => Cell::Spans(spans(lua, value)?),
             };
             cells.insert(key, cell);
