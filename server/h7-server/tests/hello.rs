@@ -276,3 +276,34 @@ async fn a_v7_client_gets_only_the_pieces_it_declared() {
         .any(|m| m["type"] == "ui" && m["piece"]["text"] == "went");
     assert!(notice, "{:?}", without.queued());
 }
+
+#[tokio::test]
+async fn a_qa_client_watching_a_thread_is_not_a_window_on_it() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut qa = connect(&server).await;
+    qa.hello_v7(declaration("qa", "0123456789abcdef", &[]))
+        .await
+        .unwrap();
+    let opened = qa
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session_id"].clone();
+    let attached = |listed: &Value| {
+        (listed["sessions"].as_array().unwrap().iter())
+            .find(|s| s["session_id"] == id)
+            .map(|s| s["attached_clients"].clone())
+    };
+    let listed = qa.request(json!({"type":"sessions.list"})).await.unwrap();
+    assert_eq!(attached(&listed), Some(json!(0)), "{listed}");
+    // A protocol-6 window on it counts.
+    let mut window = connect(&server).await;
+    window.hello().await;
+    window
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    let listed = qa.request(json!({"type":"sessions.list"})).await.unwrap();
+    assert_eq!(attached(&listed), Some(json!(1)), "{listed}");
+}

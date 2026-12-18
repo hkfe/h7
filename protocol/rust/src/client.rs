@@ -148,11 +148,12 @@ impl ClientDeclaration {
         if self.caps.len() > MAX_CAPS {
             return Err(format!("declaration.caps: at most {MAX_CAPS}"));
         }
-        for cap in &self.caps {
+        for (i, cap) in self.caps.iter().enumerate() {
             let good = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
             if cap.is_empty() || cap.len() > MAX_CAP || !cap.chars().all(good) {
+                // By place, not by value: the value may be long.
                 return Err(format!(
-                    "declaration.caps: {cap:?} is not 1 to {MAX_CAP} of a-z 0-9 . _ -"
+                    "declaration.caps[{i}]: not 1 to {MAX_CAP} of a-z 0-9 . _ -"
                 ));
             }
         }

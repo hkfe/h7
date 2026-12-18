@@ -25,6 +25,7 @@ expect = { type = "sessions_changed", full = true, sessions = [] }
 client = "only7"
 send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "debug", name = "h7-debug", version = "0.3.0", caps = ["ui.screen", "from.later"], instance = "fedcba9876543210" } }
 expect = { type = "hello_ok", protocol = 7, caps = ["ui.screen"] }
+expect_absent = ["caps.1"]
 
 # A newer client that still speaks 7 is served 7.
 [[step]]

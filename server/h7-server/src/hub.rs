@@ -1412,7 +1412,9 @@ impl Hub {
                 // A question from a session no window shows (a background
                 // one, or one left open): every window gets it, as about no
                 // session, or nobody could answer.
-                None if live.clients.is_empty() && matches!(ui.piece, UiPiece::Pick { .. }) => {
+                None if !live.clients.values().any(Conn::is_window)
+                    && matches!(ui.piece, UiPiece::Pick { .. }) =>
+                {
                     for client in &conns {
                         client.send(ServerMessage::Ui {
                             ui_id: ui.ui_id.clone(),
@@ -1864,7 +1866,8 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         since_ms,
         action: live.action.clone(),
         asks: (live.asks.first()).map(|(_, what)| what.clone()),
-        attached_clients: live.clients.len() as u32,
+        // Windows only: a qa or debug client watching is nobody looking.
+        attached_clients: live.clients.values().filter(|c| c.is_window()).count() as u32,
         background: live.background.clone(),
         dormant: live.snapshot.asleep(),
     };
