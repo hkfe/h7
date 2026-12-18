@@ -201,7 +201,7 @@ Since 1.0.
 ### `h7.complete`
 
 ```luau
-h7.complete: (spec: Completion, callback: (answer: Answer, ctx: Context) -> ()) -> ()
+h7.complete: ((spec: Completion, callback: (answer: Answer, ctx: Context) -> ()) -> ()) & ((spec: Completion) -> Future<Answer>)
 ```
 
 Ask a model outside the chat. Requires the model permission.
@@ -261,7 +261,7 @@ Since 1.0.
 ### `h7.agents.start`
 
 ```luau
-h7.agents.start: (spec: AgentStart, callback: (result: AgentResult, ctx: Context) -> ()) -> ()
+h7.agents.start: ((spec: AgentStart, callback: (result: AgentResult, ctx: Context) -> ()) -> ()) & ((spec: AgentStart) -> Future<AgentResult>)
 ```
 
 Start a session and receive its id or an error. Listen for background_ended for results.
@@ -271,7 +271,7 @@ Since 1.0.
 ### `h7.run`
 
 ```luau
-h7.run: (spec: Run, callback: (result: RunResult, ctx: Context) -> ()) -> ()
+h7.run: ((spec: Run, callback: (result: RunResult, ctx: Context) -> ()) -> ()) & ((spec: Run) -> Future<RunResult>)
 ```
 
 Run a declared program with the run permission.
@@ -355,6 +355,16 @@ h7.pin_chat: (id: string, pinned: boolean) -> ()
 ```
 
 Pin or unpin a chat by Claude chat id.
+
+Since 1.0.
+
+### `h7.spawn`
+
+```luau
+h7.spawn: <T>(fn: () -> T) -> Future<T>
+```
+
+Run a function as a task of its own, once the entry point under way returns. Its future gets what the function returns, or its error. At most 32 tasks per plugin.
 
 Since 1.0.
 
@@ -997,6 +1007,9 @@ export type ApprovalNeededEvent = {
   --- Rule the user can allow for the rest of the session, if offered.
   --- @since 1.0
   always: string?,
+  --- Where that rule may be kept: "session", "folder", "global".
+  --- @since 1.0
+  always_scopes: {string}?,
   --- Id of the subagent asking for approval, if any.
   --- @since 1.0
   agent_id: string?,
@@ -1597,10 +1610,62 @@ export type Session = {
   --- Read the main agent's latest todo list.
   --- @since 1.0
   todos: (self: Session) -> {Todo},
+  --- What this plugin keeps about the thread's chat ({} before it has one).
+  --- @since 1.0
+  meta: (self: Session) -> {[string]: any},
+  --- Set or remove (nil) one key of it; with inherit, a fork gets it too.
+  --- An error before the thread has a chat.
+  --- @since 1.0
+  set_meta: (self: Session, key: string, value: any, opts: MetaOptions?) -> (),
+  --- Open a new thread with this thread's transcript; its first message
+  --- starts a chat of its own. Another plugin's thread needs sessions.
+  --- @since 1.0
+  fork: (self: Session, opts: ForkOptions?) -> ForkResult,
 }
 ```
 
 A handle to a thread. Driving another thread requires the sessions permission.
+
+Since 1.0.
+
+### `MetaOptions`
+
+```luau
+export type MetaOptions = {
+  --- A fork of the chat gets the key too.
+  inherit: boolean?,
+}
+```
+
+How set_meta keeps a key.
+
+Since 1.0.
+
+### `ForkOptions`
+
+```luau
+export type ForkOptions = {
+  --- The new thread's name; "fork: <the thread's name>" if nil.
+  name: string?,
+  --- The message the fork ends at (needs a claude that can).
+  at_entry: string?,
+}
+```
+
+What session:fork makes.
+
+Since 1.0.
+
+### `ForkResult`
+
+```luau
+export type ForkResult = {
+  session_id: string?,
+  error: string?,
+}
+```
+
+The new thread's id, or why there is none.
 
 Since 1.0.
 
@@ -1617,6 +1682,12 @@ export type Chat = {
   --- Plugin that supplied the name, if any.
   --- @since 1.0
   named_by: string?,
+  --- What this plugin keeps about the chat (its own only, at most 4 KiB).
+  --- @since 1.0
+  meta: (self: Chat) -> {[string]: any},
+  --- Set or remove (nil) one key of it; with inherit, a fork gets it too.
+  --- @since 1.0
+  set_meta: (self: Chat, key: string, value: any, opts: MetaOptions?) -> (),
 }
 ```
 
@@ -2388,6 +2459,21 @@ export type ApprovalVerdict = {
 ```
 
 An approvals hook's answer. nil passes. A hook can only narrow: "allow" counts as "pass". offer = false hides "don't ask again"; offer = {scopes = {...}} keeps only these scopes.
+
+Since 1.0.
+
+### `Future`
+
+```luau
+export type Future<T> = {
+  await: (self: Future<T>) -> (T?, H7Error?),
+  done: (self: Future<T>) -> boolean,
+  cancel: (self: Future<T>) -> (),
+  on_done: (self: Future<T>, callback: (value: T?, err: H7Error?) -> ()) -> (),
+}
+```
+
+Work under way: h7.spawn, and h7.complete, h7.run and h7.agents.start called without a callback, return one. Inside a task (any entry point, or a spawned function), :await() waits for it and returns (value, nil) or (nil, error). It is userdata, not a table.
 
 Since 1.0.
 
