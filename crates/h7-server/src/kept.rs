@@ -114,11 +114,17 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 /// The threads kept in `home` and its epoch; none if the file is
 /// missing. A thread that does not parse is skipped; a file that does not
 /// parse at all is moved to `threads.json.bad` (both logged), so it is not
-/// written over.
-pub fn read(home: &Path) -> Held {
+/// written over, and its epoch is kept if it can still be found in it.
+///
+/// A file that is there but cannot be read (no access, a folder, a disk
+/// error) is an error: holding nothing and starting over at epoch 1 would
+/// give ids an earlier server gave, and write over its threads.
+pub fn read(home: &Path) -> io::Result<Held> {
     let path = home.join(FILE);
-    let Ok(text) = fs::read_to_string(&path) else {
-        return Held::default();
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Held::default()),
+        Err(e) => return Err(e),
     };
     let stored = match serde_json::from_str::<Stored>(&text) {
         Ok(stored) => stored,
@@ -131,7 +137,10 @@ pub fn read(home: &Path) -> Held {
             log::write(format!(
                 "{FILE} does not parse ({e}): no thread is held again; {moved}"
             ));
-            return Held::default();
+            return Ok(Held {
+                epoch: salvage_epoch(&text),
+                threads: Vec::new(),
+            });
         }
     };
     let threads = (stored.threads.into_iter())
@@ -143,22 +152,44 @@ pub fn read(home: &Path) -> Held {
             }
         })
         .collect();
-    Held {
+    Ok(Held {
         epoch: stored.epoch,
         threads,
-    }
+    })
+}
+
+/// The epoch of a file that does not parse, if `"epoch": <n>` is still in
+/// it (the largest, if there are several); 0 if not.
+fn salvage_epoch(text: &str) -> u64 {
+    let key = "\"epoch\"";
+    (text.match_indices(key))
+        .filter_map(|(at, _)| {
+            let rest = text[at + key.len()..].trim_start().strip_prefix(':')?;
+            let rest = rest.trim_start();
+            let end = rest
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(rest.len());
+            rest[..end].parse::<u64>().ok()
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// Starts a server's epoch: one past the last, written before anything
 /// is held (the server holds the home's lock). The threads to hold again,
 /// and the new epoch.
-pub fn start(home: &Path) -> Held {
-    let held = read(home);
-    let epoch = held.epoch + 1;
-    if let Err(e) = write(home, epoch, &held.threads) {
-        log::write(format!("cannot keep the threads: {e}"));
-    }
-    Held { epoch, ..held }
+///
+/// An error if the file cannot be read or the new epoch cannot be
+/// written: the server must not start then, as the next one would read
+/// the old epoch again and give the same thread ids a second time.
+pub fn start(home: &Path) -> io::Result<Held> {
+    let held = read(home)?;
+    let epoch = held
+        .epoch
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("the epoch is at its largest"))?;
+    write(home, epoch, &held.threads)?;
+    Ok(Held { epoch, ..held })
 }
 
 /// Writes `threads` as the ones to hold again: whole, to a temporary file
@@ -274,7 +305,7 @@ mod tests {
     #[test]
     fn threads_written_are_read_back() {
         let home = tempfile::tempdir().unwrap();
-        assert_eq!(read(home.path()), Held::default());
+        assert_eq!(read(home.path()).unwrap(), Held::default());
         let threads = vec![
             Kept {
                 id: Some("s3-1".into()),
@@ -321,10 +352,10 @@ mod tests {
             },
         ];
         write(home.path(), 3, &threads).unwrap();
-        assert_eq!(read(home.path()), Held { epoch: 3, threads });
+        assert_eq!(read(home.path()).unwrap(), Held { epoch: 3, threads });
         write(home.path(), 4, &[]).unwrap();
         assert_eq!(
-            read(home.path()),
+            read(home.path()).unwrap(),
             Held {
                 epoch: 4,
                 threads: Vec::new()
@@ -341,25 +372,81 @@ mod tests {
             r#"{"threads":[{"chat_id":"c1","cwd":"/a"}]}"#,
         )
         .unwrap();
-        let first = start(home.path());
+        let first = start(home.path()).unwrap();
         assert_eq!(first.epoch, 1);
         assert_eq!(first.threads[0].chat_id, "c1");
         assert_eq!(first.threads[0].id, None);
-        let second = start(home.path());
+        let second = start(home.path()).unwrap();
         assert_eq!(second.epoch, 2);
         assert_eq!(second.threads, first.threads);
-        assert_eq!(read(home.path()).epoch, 2);
+        assert_eq!(read(home.path()).unwrap().epoch, 2);
     }
 
     #[test]
     fn a_broken_file_holds_nothing_and_is_kept_aside() {
         let home = tempfile::tempdir().unwrap();
         fs::write(home.path().join(FILE), "{not json").unwrap();
-        assert_eq!(read(home.path()), Held::default());
+        assert_eq!(read(home.path()).unwrap(), Held::default());
         // Not written over by the next list: it is moved aside.
         let bad = fs::read_to_string(home.path().join(format!("{FILE}.bad"))).unwrap();
         assert_eq!(bad, "{not json");
         assert!(!home.path().join(FILE).exists());
+    }
+
+    // A file that did not parse started the epoch over at 1: the next
+    // server gave ids an earlier one had given.
+    #[test]
+    fn a_broken_file_keeps_its_epoch_if_it_can() {
+        let home = tempfile::tempdir().unwrap();
+        fs::write(home.path().join(FILE), r#"{"epoch": 41, "threads": [{"#).unwrap();
+        assert_eq!(start(home.path()).unwrap().epoch, 42);
+        assert_eq!(salvage_epoch(r#"{"epoch":7,"x":{"epoch" : 9}}"#), 9);
+        assert_eq!(salvage_epoch(r#"{"epoch":"7"}"#), 0);
+        assert_eq!(salvage_epoch("{not json"), 0);
+    }
+
+    // A failed write was logged and the server went on with an epoch it
+    // had not kept: the next start read the old one and gave the same
+    // thread ids again.
+    #[test]
+    fn a_start_that_cannot_keep_its_epoch_fails() {
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), 5, &[]).unwrap();
+        // A folder where the file goes: the rename over it fails on
+        // every OS, and so does reading it.
+        let aside = home.path().join("aside.json");
+        fs::rename(home.path().join(FILE), &aside).unwrap();
+        fs::create_dir(home.path().join(FILE)).unwrap();
+        assert!(read(home.path()).is_err());
+        assert!(start(home.path()).is_err());
+        // No temporary file is left, and nothing was moved aside.
+        let names: Vec<String> = fs::read_dir(home.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+        fs::remove_dir(home.path().join(FILE)).unwrap();
+        fs::rename(&aside, home.path().join(FILE)).unwrap();
+        assert_eq!(start(home.path()).unwrap().epoch, 6);
+    }
+
+    // The file reads, but the new epoch cannot be written (a home made
+    // read-only here; a full disk in the wild).
+    #[cfg(unix)]
+    #[test]
+    fn a_start_whose_write_fails_fails_and_the_next_is_one_higher() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), 5, &[]).unwrap();
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        // Root writes anyway: nothing to see then.
+        let writable = fs::write(home.path().join("probe"), "").is_ok();
+        if !writable {
+            assert!(start(home.path()).is_err());
+            assert_eq!(read(home.path()).unwrap().epoch, 5);
+        }
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(start(home.path()).unwrap().epoch, 6);
     }
 
     #[test]
@@ -371,7 +458,7 @@ mod tests {
             {"chat_id":"c3","cwd":"/c","title":"three"}
         ]}"#;
         fs::write(home.path().join(FILE), text).unwrap();
-        let read = read(home.path()).threads;
+        let read = read(home.path()).unwrap().threads;
         let ids: Vec<&str> = read.iter().map(|k| k.chat_id.as_str()).collect();
         assert_eq!(ids, ["c1", "c3"]);
     }
@@ -407,7 +494,7 @@ mod tests {
             }
         });
         // Whatever won, the file is one whole list.
-        assert_eq!(read(home.path()).threads.len(), 1);
+        assert_eq!(read(home.path()).unwrap().threads.len(), 1);
         let left: Vec<_> = fs::read_dir(home.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
