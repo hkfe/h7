@@ -281,6 +281,7 @@ fn salvage_epoch(text: &str) -> u64 {
 /// written: the server must not start then, as the next one would read
 /// the old epoch again and give the same thread ids a second time.
 pub fn start(home: &Path) -> io::Result<Held> {
+    remove_temps(home);
     let held = read(home)?;
     let epoch = (held.epoch.checked_add(1))
         .ok_or_else(|| io::Error::other("the epoch is at its largest"))?;
@@ -302,6 +303,7 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         drop(file);
+        h7_core::testkit::fault("kept.rename")?;
         replace(&temp, &path)
     })();
     if written.is_err() {
@@ -314,6 +316,34 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+/// Removes the temporary files of servers that died writing (killed
+/// between writing one and renaming it). Only at start, with the home's
+/// lock held: no other server is writing.
+fn remove_temps(home: &Path) {
+    let Ok(entries) = fs::read_dir(home) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if is_temp(&entry.file_name().to_string_lossy()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// A name [`write`] or [`keep_aside`] gives its temporary file:
+/// `threads.json.<pid>-<n>.tmp` or `threads.json.bad.<pid>-<n>.tmp`.
+fn is_temp(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(&format!("{FILE}.")) else {
+        return false;
+    };
+    let rest = rest.strip_prefix("bad.").unwrap_or(rest);
+    let Some((pid, n)) = rest.strip_suffix(".tmp").and_then(|r| r.split_once('-')) else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(pid) && digits(n)
 }
 
 /// A new file only its owner reads (first messages and rules are in it).
@@ -375,6 +405,26 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn only_its_own_temporary_files_are_temporary() {
+        for name in ["threads.json.12-0.tmp", "threads.json.bad.12-345.tmp"] {
+            assert!(is_temp(name), "{name}");
+        }
+        for name in [
+            "threads.json",
+            "threads.json.backup.tmp",
+            "threads.json.12.tmp",
+            "threads.json.12-.tmp",
+            "threads.json.-1.tmp",
+            "threads.json.a-1.tmp",
+            "threads.json.bad.backup.tmp",
+            "threads.json.12-0.tmp.keep",
+            "other.json.12-0.tmp",
+        ] {
+            assert!(!is_temp(name), "{name}");
+        }
+    }
 
     /// v0.2.0's thread, frozen: a server rolled back to v0.2.x must still
     /// read every thread this one writes (it skips one that does not parse).

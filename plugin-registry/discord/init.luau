@@ -14,7 +14,8 @@
 -- every 30 s when Discord is not running, and clears it when H7 exits.
 -- `/plugin info discord` says how the connection is.
 --
--- Privacy, under [discord] in config.toml:
+-- Privacy, under [plugins.discord] in config.toml (the old [discord]
+-- still counts for a key the new table does not set):
 --
 --   show_title = false     -- the chat's name, given by you or by autotitle
 --                          -- (names can be private); never its first
@@ -57,7 +58,10 @@ local HEARD = {
 local discord = {}
 
 local function setting(key: string, default)
-  local value = h7.config("discord." .. key)
+  local value = h7.config("plugins.discord." .. key)
+  if value == nil then
+    value = h7.config("discord." .. key)
+  end
   if value == nil then
     return default
   end

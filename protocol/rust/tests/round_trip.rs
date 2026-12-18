@@ -25,6 +25,8 @@ fn client_messages() {
             client: "h7-tui".into(),
             version: "0.1.0".into(),
             nonce: String::new(),
+            min_protocol: None,
+            declaration: None,
         },
         json!({"type":"hello","id":1,"protocol":PROTOCOL,"client":"h7-tui","version":"0.1.0"}),
     );
@@ -35,8 +37,39 @@ fn client_messages() {
             client: "h7-tui".into(),
             version: "0.1.0".into(),
             nonce: "ab12".into(),
+            min_protocol: None,
+            declaration: None,
         },
         json!({"type":"hello","id":1,"protocol":PROTOCOL,"client":"h7-tui","version":"0.1.0","nonce":"ab12"}),
+    );
+    check(
+        C::Hello {
+            id: 1,
+            protocol: 7,
+            client: "h7-tui".into(),
+            version: "0.3.0".into(),
+            nonce: String::new(),
+            min_protocol: Some(6),
+            declaration: Some(Box::new(ClientDeclaration {
+                kind: ClientKind::Tui,
+                name: "h7-tui".into(),
+                version: "0.3.0".into(),
+                platform: Platform {
+                    os: "windows".into(),
+                    arch: "x86_64".into(),
+                    runtime: Some("bun 1.3.4".into()),
+                    terminal: None,
+                },
+                caps: vec!["ui.list".into()],
+                instance: "7f3a9c1e7f3a9c1e".into(),
+                pid: None,
+                label: None,
+            })),
+        },
+        json!({"type":"hello","id":1,"protocol":7,"client":"h7-tui","version":"0.3.0","min_protocol":6,
+               "declaration":{"kind":"tui","name":"h7-tui","version":"0.3.0",
+                              "platform":{"os":"windows","arch":"x86_64","runtime":"bun 1.3.4"},
+                              "caps":["ui.list"],"instance":"7f3a9c1e7f3a9c1e"}}),
     );
     check(
         C::ChatsList {
@@ -256,6 +289,9 @@ fn server_messages() {
             server_version: "0.1.0".into(),
             epoch: 7,
             proof: String::new(),
+            conn: None,
+            caps: vec![],
+            limits: None,
         },
         json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0","epoch":7}),
     );
@@ -266,8 +302,29 @@ fn server_messages() {
             server_version: "0.1.0".into(),
             epoch: 7,
             proof: "cd34".into(),
+            conn: None,
+            caps: vec![],
+            limits: None,
         },
         json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0","epoch":7,"proof":"cd34"}),
+    );
+    check(
+        S::HelloOk {
+            id: 1,
+            protocol: 7,
+            server_version: "0.3.0".into(),
+            epoch: 7,
+            proof: String::new(),
+            conn: Some(17),
+            caps: vec!["ui.list".into()],
+            limits: Some(Limits {
+                max_line: 16,
+                backlog: 4,
+                max_backlog: 64,
+            }),
+        },
+        json!({"type":"hello_ok","id":1,"protocol":7,"server_version":"0.3.0","epoch":7,"conn":17,
+               "caps":["ui.list"],"limits":{"max_line":16,"backlog":4,"max_backlog":64}}),
     );
     check(S::ServerStopping {}, json!({"type":"server_stopping"}));
     check(
@@ -282,6 +339,9 @@ fn server_messages() {
             id: Some(1),
             code: ErrorCode::ProtocolMismatch,
             message: "m".into(),
+            retry: false,
+            after_ms: None,
+            details: None,
         },
         json!({"type":"error","id":1,"code":"protocol_mismatch","message":"m"}),
     );
@@ -290,6 +350,9 @@ fn server_messages() {
             id: None,
             code: ErrorCode::BadRequest,
             message: "m".into(),
+            retry: false,
+            after_ms: None,
+            details: None,
         },
         json!({"type":"error","code":"bad_request","message":"m"}),
     );
@@ -298,8 +361,44 @@ fn server_messages() {
         (ErrorCode::Busy, "busy"),
         (ErrorCode::ClaudeFailed, "claude_failed"),
         (ErrorCode::Internal, "internal"),
+        (ErrorCode::Unauthorized, "unauthorized"),
+        (ErrorCode::Forbidden, "forbidden"),
+        (ErrorCode::Overloaded, "overloaded"),
+        (ErrorCode::DeadlineExceeded, "deadline_exceeded"),
+        (ErrorCode::Cancelled, "cancelled"),
+        (ErrorCode::TooLarge, "too_large"),
+        (ErrorCode::Unavailable, "unavailable"),
     ] {
         check(code, json!(name));
+    }
+    // errors.v2: a hint to try again, and what the code is about.
+    check(
+        S::Error {
+            id: Some(3),
+            code: ErrorCode::TooLarge,
+            message: "m".into(),
+            retry: true,
+            after_ms: Some(250),
+            details: Some(json!({"limit": 16})),
+        },
+        json!({"type":"error","id":3,"code":"too_large","message":"m","retry":true,
+               "after_ms":250,"details":{"limit":16}}),
+    );
+    // A code from a newer server decodes, as unknown.
+    let later: ErrorCode = serde_json::from_value(json!("a_code_from_later")).unwrap();
+    assert_eq!(later, ErrorCode::Unknown);
+    for (new, old) in [
+        (ErrorCode::Overloaded, ErrorCode::Busy),
+        (ErrorCode::DeadlineExceeded, ErrorCode::Busy),
+        (ErrorCode::Unavailable, ErrorCode::Busy),
+        (ErrorCode::Unauthorized, ErrorCode::BadRequest),
+        (ErrorCode::Forbidden, ErrorCode::BadRequest),
+        (ErrorCode::Cancelled, ErrorCode::BadRequest),
+        (ErrorCode::TooLarge, ErrorCode::BadRequest),
+        (ErrorCode::Unknown, ErrorCode::Internal),
+        (ErrorCode::NotFound, ErrorCode::NotFound),
+    ] {
+        assert_eq!(new.older(), old, "{new:?}");
     }
     check(
         S::Event {

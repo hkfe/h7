@@ -13,7 +13,7 @@
 //! The sessions that have a chat are kept in the H7 home (see [`kept`]):
 //! the next server holds them again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -22,14 +22,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
-use h7_lua::{Ui, UiPiece};
+use h7_lua::{ClientView, Ui, UiPiece};
 use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
 
-use crate::conn::{self, Attach, Conn};
+use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::kept::{self, Kept};
 use crate::log;
-use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts};
+use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts, client_view};
 
 /// How long a session stays with no client attached, no turn running and
 /// no approval or question open. Then it goes dormant: its `claude` stops,
@@ -152,7 +152,13 @@ struct State {
     /// Kept threads that could not be held again: the first window to
     /// say hello is told.
     unopened: Vec<String>,
+    /// Each client instance's last connection (protocol 7), oldest
+    /// first: a reconnect names the connection it had.
+    instances: VecDeque<(String, u64)>,
 }
+
+/// The most client instances [`Hub::note_instance`] remembers.
+const INSTANCES: usize = 256;
 
 struct Live {
     session: Session,
@@ -372,7 +378,7 @@ impl Hub {
                 event.extend(end);
             }
             let (runtime, cwd) = (origin.runtime.clone(), origin.cwd.clone());
-            (self.plugins).about(runtime, cwd, from.clone(), event);
+            (self.plugins).about(runtime, Some(cwd), from.clone(), event);
         }
     }
 
@@ -982,6 +988,21 @@ impl Hub {
         }
     }
 
+    /// Client `conn_id` (once it said hello) and the thread it shows.
+    pub fn client(&self, conn_id: u64) -> Option<ClientView> {
+        let state = self.state();
+        let conn = state.conns.get(&conn_id)?;
+        client_view(conn, state.attached.get(&conn_id).cloned())
+    }
+
+    /// Every client that said hello and the thread it shows, if any.
+    pub fn clients(&self) -> Vec<ClientView> {
+        let state = self.state();
+        (state.conns.iter())
+            .filter_map(|(id, conn)| client_view(conn, state.attached.get(id).cloned()))
+            .collect()
+    }
+
     /// The thread window `conn_id` shows (`Some(None)`: none), `None` if
     /// there is no such window.
     pub fn window_thread(&self, conn_id: u64) -> Option<Option<Session>> {
@@ -1030,6 +1051,13 @@ impl Hub {
     /// has not said hello, or speaks another protocol, hears nothing).
     pub fn greet(&self, conn: &Conn) {
         let mut state = self.state();
+        let warnings = if conn.is_window() {
+            std::mem::take(&mut state.unopened)
+        } else {
+            // A QA, debug or command-line client is no window: the
+            // warnings wait for one.
+            Vec::new()
+        };
         state.conns.insert(conn.id, conn.clone());
         let sessions = (state.sessions.iter_mut())
             .map(|(id, live)| update(id, live, None))
@@ -1040,7 +1068,7 @@ impl Hub {
             removed: Vec::new(),
             full: true,
         });
-        for text in std::mem::take(&mut state.unopened) {
+        for text in warnings {
             conn.send(ServerMessage::Ui {
                 ui_id: h7_lua::next_ui_id(),
                 session_id: None,
@@ -1050,6 +1078,29 @@ impl Hub {
                 },
             });
         }
+        drop(state);
+        self.plugins.client_event("client_joined", conn, None);
+    }
+
+    /// Notes client `info`'s instance on its connection; the connection
+    /// the instance had before, if it had one. Protocol-6 clients have no
+    /// instance.
+    pub fn note_instance(&self, info: &ClientInfo) -> Option<u64> {
+        if info.legacy() {
+            return None;
+        }
+        let instance = &info.declaration.instance;
+        let mut state = self.state();
+        let instances = &mut state.instances;
+        let before = (instances.iter())
+            .position(|(known, _)| known == instance)
+            .and_then(|at| instances.remove(at))
+            .map(|(_, conn)| conn);
+        instances.push_back((instance.clone(), info.conn));
+        while instances.len() > INSTANCES {
+            instances.pop_front();
+        }
+        before
     }
 
     /// Tells every client of the sessions changed or removed since it
@@ -1094,15 +1145,18 @@ impl Hub {
 
     /// A client went away: it is on no thread any more.
     pub fn disconnect(&self, conn_id: u64) {
-        let left = {
-            let mut state = self.state();
-            state.conns.remove(&conn_id);
-            state.loaded.remove(&conn_id);
-            match state.attached.remove(&conn_id) {
-                Some(on) => leave(&mut state, &on, conn_id),
-                None => None,
-            }
+        let mut state = self.state();
+        let Some(conn) = state.conns.remove(&conn_id) else {
+            // It never said hello.
+            return;
         };
+        state.loaded.remove(&conn_id);
+        let session = state.attached.remove(&conn_id);
+        let left = session
+            .as_deref()
+            .and_then(|on| leave(&mut state, on, conn_id));
+        drop(state);
+        self.plugins.client_event("client_left", &conn, session);
         self.left(left);
     }
 
@@ -1562,7 +1616,9 @@ impl Hub {
                 // A question from a session no window shows (a background
                 // one, or one left open): every window gets it, as about no
                 // session, or nobody could answer.
-                None if live.clients.is_empty() && matches!(ui.piece, UiPiece::Pick { .. }) => {
+                None if !live.clients.values().any(Conn::is_window)
+                    && matches!(ui.piece, UiPiece::Pick { .. }) =>
+                {
                     for client in &conns {
                         client.send(ServerMessage::Ui {
                             ui_id: ui.ui_id.clone(),
@@ -2057,7 +2113,8 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         since_ms,
         action: live.action.clone(),
         asks: (live.asks.first()).map(|(_, what)| what.clone()),
-        attached_clients: live.clients.len() as u32,
+        // Windows only: a qa or debug client watching is nobody looking.
+        attached_clients: live.clients.values().filter(|c| c.is_window()).count() as u32,
         background: live.background.clone(),
         dormant: live.snapshot.asleep(),
     };
@@ -2093,7 +2150,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
 }
 
 /// Unix time in milliseconds.
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     h7_core::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
