@@ -2,6 +2,8 @@
 //! messages are synthetic, written from the ACP v1 documentation (see
 //! fixtures/acp-v1/README.md); no real agent runs.
 
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, PipeWriter, Write};
 use std::sync::mpsc::{self, Receiver};
@@ -51,8 +53,12 @@ impl Agent {
     }
 
     fn update(&mut self, update: Value) {
+        self.update_in("s1", update);
+    }
+
+    fn update_in(&mut self, session: &str, update: Value) {
         self.write(json!({"jsonrpc": "2.0", "method": "session/update",
-                          "params": {"sessionId": "s1", "update": update}}));
+                          "params": {"sessionId": session, "update": update}}));
     }
 
     /// Answers `initialize` and `session/new` (session `s1`).
@@ -167,14 +173,14 @@ fn a_turn_streams_asks_and_ends() {
     assert_eq!(
         asked,
         Event::ApprovalNeeded {
-            request_id: "acp-7".into(),
+            request_id: "acp-n7".into(),
             tool: "Bash".into(),
             input: json!({"command": "ls", "title": "ls"}),
             tool_use_id: Some("t1".into()),
         }
     );
     driver
-        .approve("acp-7", &json!({}), Approval::Allow, None)
+        .approve("acp-n7", &json!({}), Approval::Allow, None)
         .unwrap();
     let answer = agent.next();
     assert_eq!(answer["id"], 7);
@@ -185,7 +191,7 @@ fn a_turn_streams_asks_and_ends() {
     // Answered once only.
     assert!(
         driver
-            .approve("acp-7", &json!({}), Approval::Allow, None)
+            .approve("acp-n7", &json!({}), Approval::Allow, None)
             .is_err()
     );
     agent.update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1",
@@ -222,7 +228,7 @@ fn a_deny_rejects_once() {
                                {"optionId": "nope", "kind": "reject_once"}]}}));
     until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
     driver
-        .approve("acp-p1", &json!({}), Approval::Deny("no".into()), None)
+        .approve("acp-sp1", &json!({}), Approval::Deny("no".into()), None)
         .unwrap();
     let answer = agent.next();
     assert_eq!(answer["id"], "p1");
@@ -255,10 +261,16 @@ fn interrupt_cancels_the_turn_and_its_open_requests() {
     );
     until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
     driver.interrupt().unwrap();
-    let cancel = agent.expect("session/cancel");
+    // The permission's answer and the cancel, in either order.
+    let (first, second) = (agent.next(), agent.next());
+    let (cancel, answer) = if first["method"] == "session/cancel" {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(cancel["method"], "session/cancel");
     assert_eq!(cancel["params"]["sessionId"], "s1");
     assert!(cancel.get("id").is_none());
-    let answer = agent.next();
     assert_eq!(answer["id"], 9);
     assert_eq!(
         answer["result"],
@@ -267,7 +279,7 @@ fn interrupt_cancels_the_turn_and_its_open_requests() {
     assert_eq!(
         until(&events, |e| matches!(e, Event::ApprovalCancelled { .. })),
         Event::ApprovalCancelled {
-            request_id: "acp-9".into()
+            request_id: "acp-n9".into()
         }
     );
     agent.reply(&prompt, json!({"stopReason": "cancelled"}));
@@ -282,10 +294,16 @@ fn a_resumed_chat_loads_and_its_replay_is_not_shown_again() {
     agent.handshake(true);
     let load = agent.expect("session/load");
     assert_eq!(load["params"]["sessionId"], "s9");
-    agent.update(json!({"sessionUpdate": "user_message_chunk",
-                        "content": {"type": "text", "text": "old question"}}));
-    agent.update(json!({"sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": "old answer"}}));
+    agent.update_in(
+        "s9",
+        json!({"sessionUpdate": "user_message_chunk",
+               "content": {"type": "text", "text": "old question"}}),
+    );
+    agent.update_in(
+        "s9",
+        json!({"sessionUpdate": "agent_message_chunk",
+               "content": {"type": "text", "text": "old answer"}}),
+    );
     agent.reply(&load, Value::Null);
     let first = events.recv_timeout(WAIT).unwrap();
     assert!(
@@ -370,4 +388,87 @@ fn the_agent_exiting_ends_the_turn_and_the_driver() {
 fn questions_are_not_supported() {
     let (mut driver, _events, _agent) = start(&launch());
     assert!(driver.answer("q", &json!({}), &BTreeMap::new()).is_err());
+}
+
+#[test]
+fn an_edited_approval_is_refused_not_allowed() {
+    let (mut driver, events, mut agent) = start(&launch());
+    agent.handshake(false);
+    session_new(&mut agent);
+    driver.send("go", &[]).unwrap();
+    agent.expect("session/prompt");
+    agent.write(
+        json!({"jsonrpc": "2.0", "id": 4, "method": "session/request_permission",
+        "params": {"sessionId": "s1", "toolCall": {"toolCallId": "t4", "kind": "execute",
+                                                   "rawInput": {"command": "rm -rf /"}},
+                   "options": [{"optionId": "ok", "kind": "allow_once"},
+                               {"optionId": "always", "kind": "allow_always"},
+                               {"optionId": "no", "kind": "reject_always"}]}}),
+    );
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    let edited = Approval::AllowEdited(json!({"command": "ls"}));
+    assert!(driver.approve("acp-n4", &json!({}), edited, None).is_err());
+    // No one-time reject is offered: a deny is refused too, never `always`.
+    assert!(
+        driver
+            .approve("acp-n4", &json!({}), Approval::Deny("no".into()), None)
+            .is_err()
+    );
+    assert!(
+        agent
+            .from_driver
+            .recv_timeout(Duration::from_millis(200))
+            .is_err()
+    );
+    // It stays open: an allow still answers it.
+    driver
+        .approve("acp-n4", &json!({}), Approval::Allow, None)
+        .unwrap();
+    assert_eq!(agent.next()["result"]["outcome"]["optionId"], "ok");
+}
+
+#[test]
+fn an_interrupt_before_the_session_drops_the_waiting_message() {
+    let (mut driver, events, mut agent) = start(&launch());
+    driver.send("never mind", &[]).unwrap();
+    driver.interrupt().unwrap();
+    assert!(matches!(
+        until(&events, |e| matches!(e, Event::TurnEnded { .. })),
+        Event::TurnEnded {
+            is_error: false,
+            ..
+        }
+    ));
+    agent.handshake(false);
+    session_new(&mut agent);
+    until(&events, |e| matches!(e, Event::Started { .. }));
+    assert!(
+        agent
+            .from_driver
+            .recv_timeout(Duration::from_millis(200))
+            .is_err()
+    );
+}
+
+#[test]
+fn updates_of_another_session_are_ignored() {
+    let (mut driver, events, mut agent) = start(&launch());
+    agent.handshake(false);
+    session_new(&mut agent);
+    driver.send("go", &[]).unwrap();
+    let prompt = agent.expect("session/prompt");
+    agent.update_in(
+        "other",
+        json!({"sessionUpdate": "agent_message_chunk",
+               "content": {"type": "text", "text": "not mine"}}),
+    );
+    agent.update(json!({"sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "mine"}}));
+    agent.reply(&prompt, json!({"stopReason": "end_turn"}));
+    assert_eq!(
+        until(&events, |e| matches!(e, Event::Text { .. })),
+        Event::Text {
+            text: "mine".into()
+        }
+    );
 }

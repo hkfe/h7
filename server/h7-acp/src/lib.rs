@@ -229,6 +229,18 @@ impl Backend for AcpBackend {
     }
 
     fn spawn(&self, launch: &Launch) -> io::Result<(Box<dyn Driver>, Receiver<Event>)> {
+        // An ACP agent reads the folder's own config (its MCP servers,
+        // its settings) whatever H7 asks: only a trusted folder.
+        if !launch.project_settings {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} runs only in a folder you trust: trust {} first",
+                    self.name,
+                    launch.cwd.display()
+                ),
+            ));
+        }
         let mut command = self.command();
         command
             .args(self.args())
@@ -327,6 +339,7 @@ mod tests {
         let error = backend
             .spawn(&Launch {
                 cwd: std::env::temp_dir(),
+                project_settings: true,
                 ..Launch::default()
             })
             .err()
@@ -335,5 +348,20 @@ mod tests {
             error.to_string().contains("could not start Nope"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn an_untrusted_folder_is_refused_before_anything_runs() {
+        let backend = AcpBackend::custom("nope", "Nope", &["h7-no-such-agent-xyz".into()], &[]);
+        let error = backend
+            .spawn(&Launch {
+                cwd: std::env::temp_dir(),
+                project_settings: false,
+                ..Launch::default()
+            })
+            .err()
+            .expect("it is refused");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains("trust"), "{error}");
     }
 }

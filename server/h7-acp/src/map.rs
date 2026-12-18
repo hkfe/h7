@@ -5,7 +5,7 @@
 //! `Thinking`) is emitted at every boundary (a tool call, a permission
 //! request, the turn's end), so text, tools and text keep their order.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use h7_backend::Event;
 use serde_json::{Map, Value, json};
@@ -34,22 +34,12 @@ pub struct PermissionOption {
     pub kind: String,
 }
 
-/// The option to answer with: H7's own rules do "always", so only the
-/// `_once` kinds are picked; an agent that offers no `_once` option of
-/// that side gets its `_always` one only if nothing else fits.
+/// The option to answer with: only the `_once` kinds, never the
+/// `_always` ones (the agent would remember those; H7's own rules do
+/// "always"). `None` if the agent offers no one-time option of that side.
 pub fn pick_option(options: &[PermissionOption], allow: bool) -> Option<String> {
-    let (once, always) = if allow {
-        ("allow_once", "allow_always")
-    } else {
-        ("reject_once", "reject_always")
-    };
-    (options.iter().find(|o| o.kind == once))
-        .or_else(|| {
-            (!allow)
-                .then(|| options.iter().find(|o| o.kind == always))
-                .flatten()
-        })
-        .map(|o| o.id.clone())
+    let once = if allow { "allow_once" } else { "reject_once" };
+    (options.iter().find(|o| o.kind == once)).map(|o| o.id.clone())
 }
 
 /// What one ACP session has streamed so far in the current turn.
@@ -60,6 +50,12 @@ pub struct Mapper {
     thinking_started: bool,
     /// Tool calls that have not finished.
     open_tools: HashSet<String>,
+    /// Every tool call's H7 name and input, for a permission request that
+    /// names only its id.
+    tools: HashMap<String, (String, Value)>,
+    /// The latest content of each open tool call: an update that only
+    /// finishes it keeps it.
+    outputs: HashMap<String, String>,
     plans: u64,
 }
 
@@ -70,19 +66,28 @@ impl Mapper {
 
     /// The finished text and thinking blocks, if any streamed.
     pub fn flush(&mut self) -> Vec<Event> {
-        let mut events = Vec::new();
-        if self.thinking_started {
-            events.push(Event::Thinking {
-                text: std::mem::take(&mut self.thinking),
-            });
-            self.thinking_started = false;
-        }
-        if !self.text.is_empty() {
-            events.push(Event::Text {
-                text: std::mem::take(&mut self.text),
-            });
-        }
+        let mut events = self.flush_thinking();
+        events.extend(self.flush_text());
         events
+    }
+
+    fn flush_thinking(&mut self) -> Vec<Event> {
+        if !self.thinking_started {
+            return Vec::new();
+        }
+        self.thinking_started = false;
+        vec![Event::Thinking {
+            text: std::mem::take(&mut self.thinking),
+        }]
+    }
+
+    fn flush_text(&mut self) -> Vec<Event> {
+        if self.text.is_empty() {
+            return Vec::new();
+        }
+        vec![Event::Text {
+            text: std::mem::take(&mut self.text),
+        }]
     }
 
     /// The events of one `session/update` notification's `update`.
@@ -94,12 +99,16 @@ impl Mapper {
                 if text.is_empty() {
                     return Vec::new();
                 }
+                // Thinking that came before ends first.
+                let mut events = self.flush_thinking();
                 self.text.push_str(&text);
-                vec![Event::TextDelta { text }]
+                events.push(Event::TextDelta { text });
+                events
             }
             "agent_thought_chunk" => {
                 let text = content_text(&update["content"]);
-                let mut events = Vec::new();
+                // Text that came before ends first.
+                let mut events = self.flush_text();
                 if !self.thinking_started {
                     self.thinking_started = true;
                     events.push(Event::ThinkingStarted);
@@ -146,11 +155,13 @@ impl Mapper {
                 .entry("title")
                 .or_insert_with(|| Value::String(title.into()));
         }
+        let input = Value::Object(input);
         self.open_tools.insert(id.into());
+        self.tools.insert(id.into(), (name.clone(), input.clone()));
         let mut events = vec![Event::ToolCall {
             id: id.into(),
             name,
-            input: Value::Object(input),
+            input,
         }];
         events.extend(self.tool_call_update(update));
         events
@@ -160,22 +171,29 @@ impl Mapper {
         let Some(id) = update["toolCallId"].as_str() else {
             return Vec::new();
         };
+        // A content list replaces the one before; none keeps it.
+        let fresh = update["content"].is_array();
         let output = tool_content(&update["content"]);
         match update["status"].as_str() {
             Some(status @ ("completed" | "failed")) => {
                 if !self.open_tools.remove(id) {
                     return Vec::new();
                 }
+                let kept = self.outputs.remove(id).unwrap_or_default();
+                let output = if fresh { output } else { kept };
                 vec![Event::ToolResult {
                     id: id.into(),
                     output,
                     is_error: status == "failed",
                 }]
             }
-            _ if !output.is_empty() && self.open_tools.contains(id) => vec![Event::ToolOutput {
-                id: id.into(),
-                text: output,
-            }],
+            _ if !output.is_empty() && self.open_tools.contains(id) => {
+                self.outputs.insert(id.into(), output.clone());
+                vec![Event::ToolOutput {
+                    id: id.into(),
+                    text: output,
+                }]
+            }
             _ => Vec::new(),
         }
     }
@@ -195,7 +213,8 @@ impl Mapper {
             })
             .collect();
         self.plans += 1;
-        let id = format!("acp-plan-{}", self.plans);
+        // `h7:` keeps it apart from the agent's own tool call ids.
+        let id = format!("h7:plan-{}", self.plans);
         vec![
             Event::ToolCall {
                 id: id.clone(),
@@ -216,6 +235,8 @@ impl Mapper {
         let mut events = self.flush();
         let mut open: Vec<String> = self.open_tools.drain().collect();
         open.sort();
+        self.outputs.clear();
+        self.tools.clear();
         for id in open {
             events.push(Event::ToolResult {
                 id,
@@ -255,13 +276,27 @@ fn tool_content(content: &Value) -> String {
     parts.join("\n")
 }
 
-/// The permission request's tool call as an approval's tool and input.
-pub fn permission_tool(tool_call: &Value) -> (String, Value) {
+impl Mapper {
+    /// A permission request's tool call as an approval's tool and input.
+    /// A request that names only the call's id gets what the call said.
+    pub fn permission_tool(&self, tool_call: &Value) -> (String, Value) {
+        let described = tool_call["kind"].is_string() || tool_call["rawInput"].is_object();
+        let known = (tool_call["toolCallId"].as_str()).and_then(|id| self.tools.get(id));
+        match known {
+            Some(known) if !described => known.clone(),
+            _ => permission_tool(tool_call),
+        }
+    }
+}
+
+/// A permission request's tool call as an approval's tool and input.
+fn permission_tool(tool_call: &Value) -> (String, Value) {
     let title = tool_call["title"].as_str().unwrap_or_default();
     let name = canonical(tool_call["kind"].as_str().unwrap_or_default(), title);
     let mut input = match &tool_call["rawInput"] {
         Value::Object(map) => map.clone(),
-        _ => Map::new(),
+        Value::Null => Map::new(),
+        other => Map::from_iter([("input".to_string(), other.clone())]),
     };
     if !title.is_empty() {
         input
@@ -453,7 +488,7 @@ mod tests {
             {"optionId": "r1", "kind": "reject_always"}
         ]}));
         assert_eq!(pick_option(&only_always, true), None);
-        assert_eq!(pick_option(&only_always, false).as_deref(), Some("r1"));
+        assert_eq!(pick_option(&only_always, false), None);
     }
 
     #[test]
@@ -470,6 +505,80 @@ mod tests {
                 &json!({"sessionUpdate": "available_commands_update", "availableCommands": []})
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_permission_naming_only_the_call_gets_what_the_call_said() {
+        let mut map = Mapper::new();
+        map.update(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "t5", "kind": "execute",
+                           "title": "rm -rf build", "rawInput": {"command": "rm -rf build"}}),
+        );
+        let (tool, input) = map.permission_tool(&json!({"toolCallId": "t5"}));
+        assert_eq!(tool, "Bash");
+        assert_eq!(input["command"], "rm -rf build");
+        // A request that describes the call itself is shown as it says.
+        let (tool, _) = map.permission_tool(&json!({"toolCallId": "t5", "kind": "edit"}));
+        assert_eq!(tool, "Edit");
+        // Input that is not an object is kept.
+        let (_, input) = map.permission_tool(&json!({"kind": "execute", "rawInput": "ls"}));
+        assert_eq!(input["input"], "ls");
+    }
+
+    #[test]
+    fn a_status_only_completion_keeps_the_last_output() {
+        let mut map = Mapper::new();
+        map.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "t6", "kind": "execute"}));
+        map.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t6",
+            "content": [{"type": "content", "content": {"type": "text", "text": "built"}}]}),
+        );
+        let done = map.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t6",
+                                      "status": "completed"}),
+        );
+        assert_eq!(
+            done,
+            [Event::ToolResult {
+                id: "t6".into(),
+                output: "built".into(),
+                is_error: false
+            }]
+        );
+    }
+
+    #[test]
+    fn text_and_thinking_end_when_the_other_starts() {
+        let mut map = Mapper::new();
+        let mut seen = map.update(&chunk("agent_thought_chunk", "plan"));
+        seen.extend(map.update(&chunk("agent_message_chunk", "answer")));
+        seen.extend(map.update(&chunk("agent_thought_chunk", "more")));
+        seen.extend(map.flush());
+        assert_eq!(
+            seen,
+            [
+                Event::ThinkingStarted,
+                Event::ThinkingDelta {
+                    text: "plan".into()
+                },
+                Event::Thinking {
+                    text: "plan".into()
+                },
+                Event::TextDelta {
+                    text: "answer".into()
+                },
+                Event::Text {
+                    text: "answer".into()
+                },
+                Event::ThinkingStarted,
+                Event::ThinkingDelta {
+                    text: "more".into()
+                },
+                Event::Thinking {
+                    text: "more".into()
+                },
+            ]
         );
     }
 }

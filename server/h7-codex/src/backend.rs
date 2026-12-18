@@ -129,6 +129,18 @@ impl Backend for CodexBackend {
     }
 
     fn spawn(&self, launch: &Launch) -> io::Result<(Box<dyn Driver>, Receiver<Event>)> {
+        if launch.fork {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Codex threads cannot be forked yet",
+            ));
+        }
+        if !launch.project_settings {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "To start Codex, trust the folder first.",
+            ));
+        }
         let mut child = self
             .command()
             .current_dir(&launch.cwd)
