@@ -391,7 +391,7 @@ pub fn plugin_h7(
 
 /// `h7.spawn(fn)`: runs `fn` as a task of its own, once the entry point
 /// under way returns. Its future gets what `fn` returns, or its error.
-fn spawn(
+pub(crate) fn spawn(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
     owner: &Rc<PluginId>,

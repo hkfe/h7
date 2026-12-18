@@ -1600,6 +1600,7 @@ impl Host {
         Setup {
             // A folder's plugins may use the home ones as libraries.
             dirs: vec![core.h7_home().join("scripts")],
+            testkit: false,
             folder_only: folder.is_some(),
             folder,
             builtin,

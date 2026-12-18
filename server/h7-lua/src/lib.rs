@@ -52,12 +52,14 @@ mod env;
 pub mod error;
 pub mod json;
 mod task;
+mod testkit;
 mod ui;
 
 pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};
+pub use testkit::TestResult;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,6 +159,8 @@ pub struct Setup {
     /// earliest first: a later one's plugin replaces an earlier one's of
     /// the same name. Missing folders are fine.
     pub dirs: Vec<PathBuf>,
+    /// Install `h7test` for [`Scripts::run_spec`]. Off in the server.
+    pub testkit: bool,
     /// A trusted project folder: its `.h7/scripts` load after `dirs`, as
     /// plugins from that folder ([`Origin::Folder`]).
     pub folder: Option<PathBuf>,
@@ -886,6 +890,7 @@ pub(crate) fn next_call_id() -> u64 {
 pub struct Scripts {
     setup: Rc<Setup>,
     lua: Lua,
+    testkit: Option<Rc<RefCell<testkit::Kit>>>,
     registry: Rc<RefCell<Registry>>,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
     /// Each plugin's files and their change times, by plugin name.
@@ -957,6 +962,7 @@ impl Scripts {
         let mut scripts = Scripts {
             setup: Rc::new(setup),
             lua: Lua::new(),
+            testkit: None,
             registry: Rc::default(),
             stamps: Vec::new(),
             plugin_stamps: BTreeMap::new(),
@@ -1024,6 +1030,15 @@ impl Scripts {
         let found = scan(&self.dirs());
         self.stamps = stamps(&found);
         self.plugin_stamps = plugin_stamps(&found);
+        if self.setup.testkit {
+            self.testkit = match testkit::install(&self.lua, &self.registry) {
+                Ok(kit) => Some(kit),
+                Err(e) => {
+                    self.error("h7test", &e);
+                    return;
+                }
+            };
+        }
         match env::sandbox(&self.lua) {
             Ok(globals) => self.registry.borrow_mut().globals = Some(globals),
             Err(e) => {
@@ -2261,6 +2276,7 @@ impl Scripts {
             api::script_of(&r, &id)
         });
         let why = format!("took longer than {} ms", trip.budget.as_millis());
+        self.test_fault(&script, &why);
         if let Some(log) = &self.setup.log {
             log(format!("plugins: the {} plugin {why}", id.label()));
         }
@@ -2274,6 +2290,7 @@ impl Scripts {
 
     /// An entry point of `id` raised an error.
     fn faulted(&self, id: &Rc<PluginId>, script: &str, error: &str, quiet: Duration) {
+        self.test_fault(script, error);
         match self.faults.error(id, self.stamps_of(&id.name), quiet) {
             Verdict::Off(more) => {
                 self.notice(script, error, more);

@@ -8,6 +8,8 @@
 //! `h7-server seed [--reset] [--force] [name...]` installs the default
 //! plugins into the H7 home and exits (see [`seed`]); the server seeds by
 //! itself at every start.
+//! `h7-server plugin-test <dir> [--json]` runs one plugin's specs in
+//! temporary homes (see [`plugin_test`]).
 
 mod commands;
 mod conn;
@@ -19,6 +21,7 @@ mod listener;
 mod lock;
 mod log;
 mod pkg;
+mod plugin_test;
 mod plugins;
 mod presence;
 mod requests;
@@ -40,6 +43,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("seed") => return seed_command(&args[1..]),
+        Some("plugin-test") => return plugin_test::command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
         Some("--version" | "-V") => {
             println!("h7-server {}", env!("CARGO_PKG_VERSION"));
