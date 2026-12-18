@@ -1,17 +1,19 @@
 //! One chat with Claude: its `claude` process (started on the first
 //! message) and its live state.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use h7_claude::{Approval, Claude, Event, Image, Launch};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
+use crate::gate::{self, Eligible, Final, GateRequest, Offer, Policy, RuleScope, Verdicts};
 use crate::rules::Rule;
 
 /// What a session's listeners hear: its events, and what they changed
@@ -150,6 +152,26 @@ struct State {
     queued: VecDeque<(String, Vec<Image>)>,
     /// What "don't ask again" allowed for the rest of the session.
     rules: Vec<Rule>,
+    /// Approvals held while plugin hooks decide on them: clients have not
+    /// seen them yet (see [`gate`]).
+    gating: HashMap<String, Gating>,
+    /// Open approvals re-checked by the hooks after "don't ask again"
+    /// covered them: the attempt, its deadline and the rule the hooks
+    /// were shown. Only that attempt's answer counts, and only for that
+    /// rule.
+    regating: HashMap<String, (u64, Instant, Rule)>,
+    /// Open approvals the hooks did not all pass in time (one asked, or
+    /// failed, or was lost, or the deadline came): "don't ask again" on
+    /// another request never allows them.
+    vetoed: HashSet<String>,
+    /// The offers hooks shaped, for the open requests they asked about.
+    offers: HashMap<String, Option<Offer>>,
+    /// The plugin hooks approvals go through, if the server set them.
+    policy: Option<Arc<dyn Policy>>,
+    /// Counts the hooks' attempts: each answer names its own.
+    attempts: u64,
+    /// How long the hooks get: [`gate::GATE_DEADLINE`].
+    deadline: Duration,
     subscribers: Vec<Sender<Event>>,
     listeners: Vec<Sender<Update>>,
     agents: Agents,
@@ -175,6 +197,10 @@ struct State {
     /// H7's folder and Claude's: the folder's own Claude settings load
     /// only if the user trusted it (see [`Launch::project_settings`]).
     trust: Option<(PathBuf, PathBuf)>,
+    /// A fork not started yet: the chat it forks, and the message it ends
+    /// at. Until Claude gives it its own id, each launch forks again: a
+    /// plain resume would continue the chat it forks.
+    fork: Option<(String, Option<String>)>,
 }
 
 impl Session {
@@ -209,6 +235,13 @@ impl Session {
             pending: HashMap::new(),
             queued: VecDeque::new(),
             rules: Vec::new(),
+            gating: HashMap::new(),
+            regating: HashMap::new(),
+            vetoed: HashSet::new(),
+            offers: HashMap::new(),
+            policy: None,
+            attempts: 0,
+            deadline: gate::GATE_DEADLINE,
             subscribers: Vec::new(),
             listeners: Vec::new(),
             agents,
@@ -221,6 +254,7 @@ impl Session {
             life: Life::Awake,
             store: None,
             trust: None,
+            fork: None,
         };
         Session {
             inner: Arc::new(Inner {
@@ -262,6 +296,25 @@ impl Session {
         self
     }
 
+    /// Makes the session a fork of the chat it resumes, ending at message
+    /// `at` if given: its first `claude` starts a new chat from it. Until
+    /// then it has no chat id of its own, so nothing done to "its chat"
+    /// (a name, a pin, plugin meta) reaches the chat it forks.
+    pub(crate) fn with_fork(self, at: Option<String>) -> Session {
+        {
+            let mut state = self.state();
+            if let Some(chat) = state.status.session_id.take() {
+                state.fork = Some((chat, at));
+            }
+        }
+        self
+    }
+
+    /// The chat this session forks, while Claude has not given it its own id.
+    pub fn forking(&self) -> Option<String> {
+        self.state().fork.as_ref().map(|(chat, _)| chat.clone())
+    }
+
     /// Marks a session made with no transcript as asleep.
     pub(crate) fn doze(&self) {
         self.state().life = Life::Asleep;
@@ -270,6 +323,23 @@ impl Session {
     /// Where the session is now.
     pub fn phase(&self) -> Phase {
         self.state().phase()
+    }
+
+    /// Installs the plugin hooks approvals go through (see [`gate`]):
+    /// while it is active, a request is held until its hooks answer or
+    /// [`gate::GATE_DEADLINE`] passes, and only then allowed, asked or
+    /// denied. With none, or none active, nothing waits.
+    pub fn set_policy(&self, policy: Arc<dyn Policy>) {
+        // The old one goes after the lock: it may still answer.
+        let old = self.state().policy.replace(policy);
+        drop(old);
+    }
+
+    /// The "don't ask again" label clients show for an open request, when
+    /// plugin hooks changed it from core's: `Some(None)` if they removed
+    /// the offer. `None` when core's own ([`Rule::for_request`]) stands.
+    pub fn offer(&self, request_id: &str) -> Option<Option<String>> {
+        (self.state().offers.get(request_id)).map(|o| o.as_ref().map(|o| o.label.clone()))
     }
 
     /// Holds the session's phase: no wake, sleep, message or relaunch runs
@@ -449,7 +519,11 @@ impl Session {
         // `claude`s never have the chat open at once. Not while a subagent
         // still works: that would kill it; the effort waits, and the user
         // is told.
-        if state.relaunch && !state.status.busy && state.pending.is_empty() {
+        if state.relaunch
+            && !state.status.busy
+            && state.pending.is_empty()
+            && state.gating.is_empty()
+        {
             if state.agents.active() {
                 if !state.relaunch_told {
                     state.relaunch_told = true;
@@ -510,8 +584,18 @@ impl Session {
     /// Allows an approval and, for the rest of the session, the calls its
     /// rule covers (see [`Rule`]); they are allowed without asking,
     /// those already waiting (parallel calls) included.
+    ///
+    /// While plugin hooks are active, each waiting call is checked by them
+    /// again as if the new rule had covered it from the start: only one
+    /// they all pass is allowed, the others stay open.
     pub fn approve_always(&self, request_id: &str) -> io::Result<()> {
         let mut state = self.state();
+        if matches!(state.offers.get(request_id), Some(None)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "\"don't ask again\" is not offered for this request",
+            ));
+        }
         let (tool, input) = state.resolve(request_id)?;
         let rule = Rule::for_request(&tool, &input);
         if let Some(rule) = &rule
@@ -523,13 +607,49 @@ impl Session {
         let Some(rule) = rule else {
             return Ok(());
         };
+        // Not those the hooks held back: the user answers them.
         let mut covered: Vec<String> = (state.pending.iter())
-            .filter(|(_, (tool, input))| {
-                tool != h7_claude::QUESTION_TOOL && rule.allows(tool, input)
+            .filter(|(id, (tool, input))| {
+                tool != h7_claude::QUESTION_TOOL
+                    && rule.allows(tool, input)
+                    && !state.vetoed.contains(*id)
+                    && !state.regating.contains_key(*id)
             })
             .map(|(id, _)| id.clone())
             .collect();
         covered.sort();
+        if let Some(policy) = state.policy.clone().filter(|p| p.active(&state.status.cwd)) {
+            let eligible = vec![Eligible {
+                label: rule.label(),
+                rule: rule.clone(),
+                scope: RuleScope::Session,
+            }];
+            let deadline = state.deadline;
+            let mut asks = Vec::new();
+            for id in covered {
+                let Some((tool, input)) = state.pending.get(&id).cloned() else {
+                    continue;
+                };
+                let agent = state.agents.for_request(&id);
+                let offer = state.offer_of(&id, &tool, &input);
+                let ask = state.gate_request(&id, &tool, &input, agent, eligible.clone(), offer);
+                state.attempts += 1;
+                let attempt = state.attempts;
+                state
+                    .regating
+                    .insert(id, (attempt, Instant::now() + deadline, rule.clone()));
+                asks.push((ask, attempt));
+            }
+            drop(state);
+            for (ask, attempt) in asks {
+                let id = ask.request_id.clone();
+                let inner = Arc::downgrade(&self.inner);
+                ask_hooks(policy.as_ref(), ask, deadline, move |verdicts| {
+                    regated(&inner, &id, attempt, verdicts)
+                });
+            }
+            return Ok(());
+        }
         for id in covered {
             let (tool, input) = state.resolve(&id)?;
             state.approve(&id, &tool, &input, Approval::Allow)?;
@@ -629,7 +749,8 @@ impl Session {
         let launch = Launch {
             program: self.inner.program.clone(),
             cwd: state.status.cwd.clone(),
-            resume: state.status.session_id.clone(),
+            resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
+                .or_else(|| state.status.session_id.clone()),
             model: state.status.model.clone(),
             // Always once known, `default` too: without the flag Claude
             // starts in its settings' `defaultMode`, not the chat's.
@@ -641,9 +762,13 @@ impl Session {
                 crate::home::trusted(h7_home, cwd)
                     || !crate::home::brings_claude_config(claude_dir, cwd)
             }),
+            fork_session: state.fork.is_some(),
+            resume_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
         };
         let (claude, events) = Claude::spawn(&launch)?;
         state.claude = Some(claude);
+        // Requests of an earlier process are not answered any more.
+        state.forget_gating();
         state.cost_base = state.status.cost_usd;
         state.status.running = true;
         state.generation += 1;
@@ -663,27 +788,189 @@ impl Session {
 
 /// Folds one process's events into the session and passes them on.
 fn pump(inner: Weak<Inner>, generation: u64, events: Receiver<Event>) {
-    for mut event in events {
+    for event in events {
         let Some(inner) = inner.upgrade() else { return };
-        let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
-        if state.generation != generation {
+        if !follow(&inner, generation, event) {
             return;
         }
-        if state.allowed_by_rule(&event) {
-            continue;
+    }
+}
+
+/// Folds one event of process `generation` into the session and passes it
+/// on. False once that process is no longer the session's.
+fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
+    let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
+    if state.generation != generation {
+        return false;
+    }
+    // A request clients never saw, withdrawn while its hooks decide.
+    if let Event::ApprovalCancelled { request_id } = &event
+        && state.gating.remove(request_id).is_some()
+    {
+        return true;
+    }
+    // Never ask the hooks with the lock held: the user answers other
+    // requests meanwhile.
+    if let Some((policy, ask, attempt)) = state.hold(&event) {
+        let deadline = state.deadline;
+        drop(state);
+        let id = ask.request_id.clone();
+        let weak = Arc::downgrade(inner);
+        ask_hooks(policy.as_ref(), ask, deadline, move |verdicts| {
+            gated(&weak, &id, attempt, verdicts)
+        });
+        return true;
+    }
+    if state.allowed_by_rule(&event) {
+        return true;
+    }
+    // The chat's cost: what the processes before this one spent, and
+    // this one's own total.
+    if let Event::TurnEnded { cost_usd, .. } = &mut event {
+        *cost_usd += state.cost_base;
+    }
+    state.fold(&event);
+    let changes = state.agents.fold(&event, now_ms());
+    let turn_ended = matches!(event, Event::TurnEnded { .. });
+    state.broadcast(event);
+    state.tell(changes);
+    if turn_ended {
+        state.send_queued();
+    }
+    true
+}
+
+/// Asks the hooks about one request: `done` gets their answers, or `None`
+/// once `deadline` passes, whichever comes first (the caller makes sure
+/// only the first counts).
+fn ask_hooks(
+    policy: &dyn Policy,
+    ask: GateRequest,
+    deadline: Duration,
+    done: impl Fn(Option<Verdicts>) + Send + Sync + 'static,
+) {
+    let done = Arc::new(done);
+    let late = Arc::clone(&done);
+    let timer = thread::Builder::new()
+        .name("h7-gate".into())
+        .spawn(move || {
+            thread::sleep(deadline);
+            late(None);
+        });
+    // No thread for the deadline: the user is asked at once.
+    if timer.is_err() {
+        done(None);
+        return;
+    }
+    policy.decide(
+        ask,
+        deadline,
+        Box::new(move |verdicts| done(Some(verdicts))),
+    );
+}
+
+/// True if every hook answered pass, in time.
+fn all_passed(verdicts: Option<&Verdicts>) -> bool {
+    verdicts.is_some_and(|v| {
+        v.missing.is_empty()
+            && v.lost.is_empty()
+            && (v.answers.iter()).all(|(_, narrow, _)| *narrow == gate::Narrow::Pass)
+    })
+}
+
+/// The hooks answered a held request, or its deadline passed: it is
+/// allowed, shown to the user, or denied. Only the answer of its own
+/// attempt counts, once; none for a request withdrawn or a process gone
+/// since, and one after the deadline counts as none.
+fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<Verdicts>) {
+    let Some(inner) = inner.upgrade() else { return };
+    let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
+    if state.gating.get(request_id).map(|held| held.attempt) != Some(attempt) {
+        return;
+    }
+    let Some(held) = state.gating.remove(request_id) else {
+        return;
+    };
+    let verdicts = verdicts.filter(|_| Instant::now() <= held.due);
+    // Only rules the session still has: one taken back meanwhile allows
+    // nothing.
+    let now = state.all_rules();
+    let eligible: Vec<Eligible> = (held.eligible.iter())
+        .filter(|e| {
+            now.iter()
+                .any(|(rule, scope)| *rule == e.rule && *scope == e.scope)
+        })
+        .cloned()
+        .collect();
+    match gate::compose(&eligible, held.offer.clone(), verdicts.as_ref()) {
+        Final::Allow { .. } => {
+            // A `claude` that went meanwhile has nothing to answer.
+            let _ = state.approve(request_id, &held.tool, &held.input, Approval::Allow);
         }
-        // The chat's cost: what the processes before this one spent, and
-        // this one's own total.
-        if let Event::TurnEnded { cost_usd, .. } = &mut event {
-            *cost_usd += state.cost_base;
+        Final::Ask { offer } => {
+            if !all_passed(verdicts.as_ref()) {
+                state.vetoed.insert(request_id.to_string());
+            }
+            if offer != held.offer {
+                state.offers.insert(request_id.to_string(), offer);
+            }
+            state.fold(&held.event);
+            let changes = state.agents.fold(&held.event, now_ms());
+            state.broadcast(held.event);
+            state.tell(changes);
         }
-        state.fold(&event);
-        let changes = state.agents.fold(&event, now_ms());
-        let turn_ended = matches!(event, Event::TurnEnded { .. });
-        state.broadcast(event);
-        state.tell(changes);
-        if turn_ended {
-            state.send_queued();
+        Final::Deny { by, reason } => {
+            let text = format!("denied by {by}: {reason}");
+            let denied = Approval::Deny(text.clone());
+            let _ = state.approve(request_id, &held.tool, &held.input, denied);
+            state.broadcast(Event::Notice { text });
+        }
+    }
+}
+
+/// The hooks answered an open request "don't ask again" covered, or its
+/// deadline passed: allowed only if they all passed in time, denied if
+/// one denied. Otherwise it stays open for the user, and no later "don't
+/// ask again" allows it.
+fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<Verdicts>) {
+    let Some(inner) = inner.upgrade() else { return };
+    let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
+    let Some((mine, due, shown)) = state.regating.get(request_id).cloned() else {
+        return;
+    };
+    if mine != attempt {
+        return;
+    }
+    state.regating.remove(request_id);
+    let verdicts = verdicts.filter(|_| Instant::now() <= due);
+    let Some((tool, input)) = state.pending.get(request_id).cloned() else {
+        return;
+    };
+    // Only the rule the hooks were shown, if the session still has it.
+    let eligible: Vec<Eligible> = (state.eligible(&tool, &input).into_iter())
+        .filter(|e| e.rule == shown && e.scope == RuleScope::Session)
+        .collect();
+    let offer = state.offer_of(request_id, &tool, &input);
+    match gate::compose(&eligible, offer.clone(), verdicts.as_ref()) {
+        Final::Allow { .. } => {
+            if state.resolve(request_id).is_ok() {
+                let _ = state.approve(request_id, &tool, &input, Approval::Allow);
+            }
+        }
+        // Any deny wins, even of a call the user was asked about.
+        Final::Deny { by, reason } => {
+            if state.resolve(request_id).is_ok() {
+                let text = format!("denied by {by}: {reason}");
+                let _ = state.approve(request_id, &tool, &input, Approval::Deny(text.clone()));
+                state.broadcast(Event::Notice { text });
+            }
+        }
+        Final::Ask { offer: shaped } => {
+            state.vetoed.insert(request_id.to_string());
+            // Narrowed further: "don't ask again" on it follows.
+            if shaped != offer {
+                state.offers.insert(request_id.to_string(), shaped);
+            }
         }
     }
 }
@@ -726,10 +1013,24 @@ fn stored_agents(cwd: &Path, history: &[(Option<u64>, Event)]) -> Agents {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
+    crate::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// An approval held while plugin hooks decide on it.
+struct Gating {
+    /// Which ask of the hooks: only its answer counts.
+    attempt: u64,
+    /// After this, an answer counts as none.
+    due: Instant,
+    /// The event, shown to clients only if the user is asked.
+    event: Event,
+    tool: String,
+    input: Value,
+    eligible: Vec<Eligible>,
+    offer: Option<Offer>,
 }
 
 /// A session's phase, held: see [`Session::transition`].
@@ -756,6 +1057,7 @@ impl Transition<'_> {
             let mut state = self.session.state();
             if state.phase() != Phase::Idle
                 || state.agents.active()
+                || !state.gating.is_empty()
                 || state.status.session_id.is_none()
             {
                 return false;
@@ -790,6 +1092,95 @@ impl State {
         }
     }
 
+    /// Holds an approval for the plugin hooks when they are active: what to
+    /// ask them. `None` (nothing held) for any other event, or with no
+    /// active hooks.
+    fn hold(&mut self, event: &Event) -> Option<(Arc<dyn Policy>, GateRequest, u64)> {
+        let Event::ApprovalNeeded {
+            request_id,
+            tool,
+            input,
+            tool_use_id,
+        } = event
+        else {
+            return None;
+        };
+        // A request that reuses an open one's id replaces it: what the
+        // hooks said of the old one no longer counts.
+        self.regating.remove(request_id);
+        self.vetoed.remove(request_id);
+        let policy = self.policy.clone().filter(|p| p.active(&self.status.cwd))?;
+        let eligible = self.eligible(tool, input);
+        let offer = Rule::for_request(tool, input).map(|rule| Offer {
+            label: rule.label(),
+            rule,
+            scopes: vec![RuleScope::Session],
+        });
+        let agent_id = (tool_use_id.as_deref()).and_then(|call| self.agents.owner_of_call(call));
+        let ask = self.gate_request(request_id, tool, input, agent_id, eligible, offer);
+        self.attempts += 1;
+        let attempt = self.attempts;
+        self.gating.insert(
+            request_id.clone(),
+            Gating {
+                attempt,
+                due: Instant::now() + self.deadline,
+                event: event.clone(),
+                tool: tool.clone(),
+                input: input.clone(),
+                eligible: ask.eligible.clone(),
+                offer: ask.offer.clone(),
+            },
+        );
+        Some((policy, ask, attempt))
+    }
+
+    /// The "don't ask again" offer of open request `id` as it stands: as
+    /// hooks shaped it, else core's.
+    fn offer_of(&self, id: &str, tool: &str, input: &Value) -> Option<Offer> {
+        if let Some(shaped) = self.offers.get(id) {
+            return shaped.clone();
+        }
+        Rule::for_request(tool, input).map(|rule| Offer {
+            label: rule.label(),
+            rule,
+            scopes: vec![RuleScope::Session],
+        })
+    }
+
+    /// Requests held or re-checked for a process that is gone: their
+    /// answers no longer count.
+    fn forget_gating(&mut self) {
+        self.gating.clear();
+        self.regating.clear();
+        self.vetoed.clear();
+        self.offers.clear();
+    }
+
+    /// What the hooks are told about a request.
+    fn gate_request(
+        &self,
+        request_id: &str,
+        tool: &str,
+        input: &Value,
+        agent_id: Option<String>,
+        eligible: Vec<Eligible>,
+        offer: Option<Offer>,
+    ) -> GateRequest {
+        GateRequest {
+            session_id: self.status.session_id.clone().unwrap_or_default(),
+            request_id: request_id.into(),
+            generation: self.generation,
+            tool: tool.into(),
+            input: input.clone(),
+            cwd: self.status.cwd.clone(),
+            agent_id,
+            mode: self.status.mode.clone(),
+            eligible,
+            offer,
+        }
+    }
+
     /// Answers an approval a "don't ask again" rule covers. True if it did:
     /// nobody is asked.
     fn allowed_by_rule(&mut self, event: &Event) -> bool {
@@ -802,11 +1193,40 @@ impl State {
         else {
             return false;
         };
-        if !self.rules.iter().any(|r| r.allows(tool, input)) {
+        if self.eligible(tool, input).is_empty() {
             return false;
         }
         self.approve(request_id, tool, input, Approval::Allow)
             .is_ok()
+    }
+
+    /// Every rule the user made that applies here, with where it is kept:
+    /// this session's, then the folder's, everywhere's and config.toml's
+    /// (`[approvals] allow`). A folder's own `.h7` never adds any.
+    fn all_rules(&self) -> Vec<(Rule, RuleScope)> {
+        let mut all: Vec<(Rule, RuleScope)> = (self.rules.iter())
+            .map(|r| (r.clone(), RuleScope::Session))
+            .collect();
+        if let Some((home, _)) = &self.trust {
+            let (folder, global) = crate::home::scoped_rules(home, &self.status.cwd);
+            let (config, _) = crate::home::config_allow(home);
+            all.extend(folder.into_iter().map(|r| (r, RuleScope::Folder)));
+            all.extend(global.into_iter().map(|r| (r, RuleScope::Global)));
+            all.extend(config.into_iter().map(|r| (r, RuleScope::Config)));
+        }
+        all
+    }
+
+    /// The user's rules that allow this call, wherever they are kept.
+    fn eligible(&self, tool: &str, input: &Value) -> Vec<Eligible> {
+        (self.all_rules().into_iter())
+            .filter(|(rule, _)| rule.allows(tool, input))
+            .map(|(rule, scope)| Eligible {
+                label: rule.label(),
+                rule,
+                scope,
+            })
+            .collect()
     }
 
     /// Writes the answer to an approval. Allowing Claude's plan
@@ -847,6 +1267,14 @@ impl State {
                 slash_commands,
                 ..
             } => {
+                // A fork has its own chat now: later launches resume it.
+                if self
+                    .fork
+                    .as_ref()
+                    .is_some_and(|(chat, _)| chat != session_id)
+                {
+                    self.fork = None;
+                }
                 status.session_id = Some(session_id.clone());
                 status.model = Some(model.clone());
                 status.mode = permission_mode.clone();
@@ -861,6 +1289,8 @@ impl State {
             } => {
                 let asked = (tool.clone(), input.clone());
                 self.pending.insert(request_id.clone(), asked);
+                // An old re-check of the same id does not answer this one.
+                self.regating.remove(request_id);
             }
             Event::Question {
                 request_id, input, ..
@@ -870,6 +1300,9 @@ impl State {
             }
             Event::ApprovalCancelled { request_id } => {
                 self.pending.remove(request_id);
+                self.offers.remove(request_id);
+                self.regating.remove(request_id);
+                self.vetoed.remove(request_id);
             }
             Event::ModelChanged { model } => status.model = Some(model.clone()),
             Event::ModeChanged { mode } => {
@@ -902,6 +1335,7 @@ impl State {
                 status.busy = false;
                 status.running = false;
                 self.pending.clear();
+                self.forget_gating();
                 self.claude = None;
                 if !self.queued.is_empty() {
                     self.queued.clear();
@@ -958,6 +1392,9 @@ impl State {
     /// open, its subagent (if any) runs on, and every listener hears
     /// `ApprovalResolved`, so other windows drop it. Its tool and input.
     fn resolve(&mut self, request_id: &str) -> io::Result<(String, Value)> {
+        self.offers.remove(request_id);
+        self.regating.remove(request_id);
+        self.vetoed.remove(request_id);
         let asked = self.pending.remove(request_id).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
@@ -1101,5 +1538,280 @@ mod tests {
             (agents[0].started_at, agents[0].ended_at),
             (2_000, Some(7_000))
         );
+    }
+
+    /// Hooks that answer with `verdicts`, or never if `None`; each request
+    /// they are asked about is recorded.
+    struct Stub {
+        verdicts: Option<gate::Verdicts>,
+        asked: Mutex<Vec<GateRequest>>,
+    }
+
+    impl Policy for Stub {
+        fn active(&self, _: &std::path::Path) -> bool {
+            true
+        }
+        fn decide(
+            &self,
+            req: GateRequest,
+            _deadline: std::time::Duration,
+            done: Box<dyn FnOnce(gate::Verdicts) + Send>,
+        ) {
+            self.asked.lock().unwrap().push(req);
+            if let Some(v) = &self.verdicts {
+                done(v.clone());
+            }
+        }
+    }
+
+    fn gated_session(verdicts: Option<gate::Verdicts>) -> (Session, Arc<Stub>, Receiver<Update>) {
+        let session = Session::new(
+            PathBuf::from("claude"),
+            PathBuf::from("."),
+            None,
+            None,
+            None,
+            Vec::new(),
+            0,
+        );
+        let stub = Arc::new(Stub {
+            verdicts,
+            asked: Mutex::new(Vec::new()),
+        });
+        session.set_policy(stub.clone());
+        // The tests say when the deadline comes: the real one never does.
+        session.state().deadline = Duration::from_secs(3600);
+        let updates = session.listen();
+        (session, stub, updates)
+    }
+
+    fn asks(id: &str, command: &str) -> Event {
+        Event::ApprovalNeeded {
+            request_id: id.into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": command }),
+            tool_use_id: None,
+        }
+    }
+
+    fn heard(updates: &Receiver<Update>) -> Vec<Event> {
+        updates
+            .try_iter()
+            .filter_map(|u| match u {
+                Update::Event(e) => Some(e),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn answers(narrow: gate::Narrow, choice: gate::OfferChoice) -> Option<gate::Verdicts> {
+        Some(gate::Verdicts {
+            answers: vec![("guard".into(), narrow, choice)],
+            ..gate::Verdicts::default()
+        })
+    }
+
+    #[test]
+    fn a_held_request_is_shown_only_once_the_hooks_ask() {
+        let (session, stub, updates) = gated_session(None);
+        assert!(follow(&session.inner, 0, asks("r1", "cargo test")));
+        // Held: nobody has seen it, and it is not open yet.
+        assert!(heard(&updates).is_empty());
+        assert!(!session.waiting());
+        let asked = stub.asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].request_id, "r1");
+        assert_eq!(asked[0].offer.as_ref().unwrap().label, "cargo test");
+        assert!(asked[0].eligible.is_empty());
+        // The deadline: it asks, with core's offer.
+        gated(&Arc::downgrade(&session.inner), "r1", 1, None);
+        assert!(matches!(
+            &heard(&updates)[..],
+            [Event::ApprovalNeeded { .. }]
+        ));
+        assert!(session.waiting());
+        assert_eq!(session.offer("r1"), None);
+        // A late answer changes nothing.
+        gated(&Arc::downgrade(&session.inner), "r1", 1, None);
+        assert!(heard(&updates).is_empty());
+    }
+
+    #[test]
+    fn a_request_withdrawn_while_held_is_never_shown() {
+        let (session, _stub, updates) = gated_session(None);
+        follow(&session.inner, 0, asks("r1", "cargo test"));
+        let cancelled = Event::ApprovalCancelled {
+            request_id: "r1".into(),
+        };
+        assert!(follow(&session.inner, 0, cancelled));
+        gated(&Arc::downgrade(&session.inner), "r1", 1, None);
+        assert!(heard(&updates).is_empty());
+        assert!(!session.waiting());
+    }
+
+    #[test]
+    fn an_answer_for_an_old_process_is_dropped() {
+        let (session, _stub, updates) = gated_session(None);
+        follow(&session.inner, 0, asks("r1", "cargo test"));
+        // The process went and another started.
+        {
+            let mut state = session.state();
+            state.generation += 1;
+            state.forget_gating();
+        }
+        gated(&Arc::downgrade(&session.inner), "r1", 1, None);
+        assert!(heard(&updates).is_empty());
+        // Its events are not followed either.
+        assert!(!follow(&session.inner, 0, asks("r2", "ls")));
+    }
+
+    #[test]
+    fn a_deny_tells_the_user_who_refused() {
+        let deny = gate::Narrow::Deny {
+            reason: "no pushes".into(),
+        };
+        let (session, _stub, updates) = gated_session(answers(deny, Default::default()));
+        follow(&session.inner, 0, asks("r1", "git push"));
+        let seen = heard(&updates);
+        assert_eq!(
+            seen,
+            [Event::Notice {
+                text: "denied by guard: no pushes".into()
+            }]
+        );
+        assert!(!session.waiting());
+    }
+
+    #[test]
+    fn hooks_that_pass_allow_only_what_a_rule_covers() {
+        let pass = answers(gate::Narrow::Pass, Default::default());
+        let (session, stub, updates) = gated_session(pass);
+        session.set_rules(vec![Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["cargo".into(), "test".into()],
+        }]);
+        // Covered: answered without asking (no `claude` here to hear it).
+        follow(&session.inner, 0, asks("r1", "cargo test x"));
+        assert!(heard(&updates).is_empty());
+        assert_eq!(stub.asked.lock().unwrap()[0].eligible.len(), 1);
+        // Not covered: asked.
+        follow(&session.inner, 0, asks("r2", "cargo build"));
+        assert!(matches!(
+            &heard(&updates)[..],
+            [Event::ApprovalNeeded { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_suppressed_offer_cannot_be_kept() {
+        let choice = gate::OfferChoice {
+            suppress: true,
+            scopes: None,
+        };
+        let (session, _stub, updates) = gated_session(answers(gate::Narrow::Ask, choice));
+        follow(&session.inner, 0, asks("r1", "cargo test"));
+        assert_eq!(heard(&updates).len(), 1);
+        assert_eq!(session.offer("r1"), Some(None));
+        let refused = session.approve_always("r1").unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+        // Still open: the user can answer it once.
+        assert!(session.waiting());
+        assert!(session.rules().is_empty());
+    }
+
+    #[test]
+    fn only_the_answer_of_the_current_attempt_counts() {
+        let (session, _stub, updates) = gated_session(None);
+        follow(&session.inner, 0, asks("r1", "cargo test"));
+        // An answer for another attempt at the same id changes nothing.
+        gated(&Arc::downgrade(&session.inner), "r1", 7, None);
+        assert!(heard(&updates).is_empty());
+        gated(&Arc::downgrade(&session.inner), "r1", 1, None);
+        assert_eq!(heard(&updates).len(), 1);
+    }
+
+    #[test]
+    fn an_answer_after_the_deadline_counts_as_none() {
+        let (session, _stub, updates) = gated_session(None);
+        session.set_rules(vec![Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["cargo".into(), "test".into()],
+        }]);
+        follow(&session.inner, 0, asks("r1", "cargo test"));
+        // Its deadline has passed when the pass comes: asked, not allowed.
+        if let Some(held) = session.state().gating.get_mut("r1") {
+            held.due = Instant::now() - Duration::from_millis(1);
+        }
+        let pass = answers(gate::Narrow::Pass, Default::default());
+        gated(&Arc::downgrade(&session.inner), "r1", 1, pass);
+        assert!(matches!(
+            &heard(&updates)[..],
+            [Event::ApprovalNeeded { .. }]
+        ));
+        assert!(session.waiting());
+    }
+
+    #[test]
+    fn dont_ask_again_never_allows_what_the_hooks_held_back() {
+        let ask = answers(gate::Narrow::Ask, Default::default());
+        let (session, stub, updates) = gated_session(ask);
+        follow(&session.inner, 0, asks("r1", "cargo test a"));
+        follow(&session.inner, 0, asks("r2", "cargo test b"));
+        assert_eq!(heard(&updates).len(), 2);
+        // Both were asked by a hook: kept for the user, whatever rule
+        // comes (tests/gate.rs answers one "don't ask again").
+        let state = session.state();
+        assert!(state.vetoed.contains("r1") && state.vetoed.contains("r2"));
+        assert_eq!(stub.asked.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_rule_taken_back_while_held_allows_nothing() {
+        let (session, _stub, updates) = gated_session(None);
+        session.set_rules(vec![Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["cargo".into(), "test".into()],
+        }]);
+        follow(&session.inner, 0, asks("r1", "cargo test"));
+        session.set_rules(Vec::new());
+        let pass = answers(gate::Narrow::Pass, Default::default());
+        gated(&Arc::downgrade(&session.inner), "r1", 1, pass);
+        assert!(matches!(
+            &heard(&updates)[..],
+            [Event::ApprovalNeeded { .. }]
+        ));
+        assert!(session.waiting());
+    }
+
+    #[test]
+    fn a_held_approval_keeps_the_thread_awake() {
+        let (session, _stub, _updates) = gated_session(None);
+        follow(&session.inner, 0, asks("r1", "cargo test"));
+        assert!(!session.state().gating.is_empty());
+    }
+
+    #[test]
+    fn without_active_hooks_nothing_is_held() {
+        struct Idle;
+        impl Policy for Idle {
+            fn active(&self, _: &std::path::Path) -> bool {
+                false
+            }
+            fn decide(
+                &self,
+                _: GateRequest,
+                _: std::time::Duration,
+                _: Box<dyn FnOnce(gate::Verdicts) + Send>,
+            ) {
+                panic!("an idle policy is never asked");
+            }
+        }
+        let (session, _stub, updates) = gated_session(None);
+        session.set_policy(Arc::new(Idle));
+        follow(&session.inner, 0, asks("r1", "cargo test"));
+        assert!(matches!(
+            &heard(&updates)[..],
+            [Event::ApprovalNeeded { .. }]
+        ));
     }
 }

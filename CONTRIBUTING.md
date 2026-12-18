@@ -85,6 +85,25 @@ scripts/         build, registry.py, pr-label.sh
 docs/            design specs, plans and the README's images
 ```
 
+### Dependency rules
+
+`scripts/check-deps.py` checks them on every pull request (CI's `changes`
+job), from the files alone: `python scripts/check-deps.py`.
+
+- `protocol/rust` (`h7-protocol`, the wire types) depends on no other H7
+  crate; other crates under `protocol/` depend only on `protocol/`.
+- `server/` crates depend only on `protocol/rust` and `server/`; only
+  `devtools/` may depend on `h7-server`.
+- A client under `clients/<name>/` uses only `protocol/` (Rust crates)
+  and imports only its own files and `protocol/ts/` (TypeScript).
+- `devtools/` may use anything except clients.
+- Every crate is listed by name in the root `members`; nothing is tracked
+  under the old `crates/` or `tui/`; the public paths that shipped tools
+  and old updaters read (`plugin-registry/index.json`, `scripts/build`,
+  `install.py`, ...) stay where they are.
+
+An exception goes in the script's `ALLOW`, with the reason.
+
 `clients/tui/src/protocol.ts` is generated from `h7-protocol`; don't edit it by
 hand. The design is
 [`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
@@ -121,6 +140,23 @@ node_modules\.bin\bun test
 
 CI runs what a change needs (see [CI](#ci) below); run the rest
 yourself before you open a pull request.
+
+### Running QA
+
+`h7-qa` runs scenarios: TOML files of requests and expected replies and
+events, each against a fresh `h7-server` on a temp home with fake-claude
+(it never touches `~/.h7` or `~/.claude`). The protocol's conformance
+scenarios are in `protocol/conformance`, the smoke ones in
+`qa/scenarios/smoke`, their fixtures in `qa/fixtures`.
+
+```
+cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
+target\debug\h7-qa run protocol\conformance qa\scenarios\smoke
+```
+
+`--json` prints one line per scenario, with the failing step, what it
+expected and the last messages the client got; `--keep` keeps a failed
+scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
 
 ### Test tiers
 
@@ -173,7 +209,9 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `clients/tui/` | tui, e2e (`clients/tui/src/protocol.ts`: rust too) |
 | `plugin-registry/` | rust, e2e, index, luau |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `qa/fixtures/` | python |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
+| `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
+| `server/h7-manifest/` | rust, e2e, index (`registry.py` runs it) |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
@@ -267,6 +305,18 @@ end)
   `h7.sessions()` no longer lists it;
   `dormant` when an idle one with a chat stops its `claude` but stays
   listed, and `woke` when it reads its chat again; `*` for all).
+- `h7.approvals.on_request(fn(req, ctx))` reviews each tool approval
+  before it is shown (one hook per plugin; no permission needed). `req`
+  is read only: `tool`, `input`, `cwd`, `mode`, `agent_id`, `eligible`
+  (the user's rules that would allow it) and `offer` (the "don't ask
+  again" offer). Return nil to pass, `{verdict = "ask"}` to always show
+  it, `{verdict = "deny", reason = "..."}` to refuse it (Claude and the
+  user are told who and why), and `offer = false` or `offer = {scopes =
+  {...}}` to remove or narrow the offer. A hook can only narrow: `allow`
+  counts as pass. One that errors or takes longer than 250 ms counts as
+  asking; one whose plugin is turned off keeps every request asking until
+  it loads again or is disabled. The default `approvals` plugin is one:
+  `[plugins.approvals] deny`, `ask` and `offer_scopes` in config.toml.
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)` (`bypassPermissions` needs the `bypass` permission, see
   below), `:set_effort(e)` (from the next message), `:status()`,
@@ -280,6 +330,7 @@ end)
   (an option is a string or `{label, description, current}`);
   `ctx.action(name, arg?, {session_id?, back?}?)` runs `resume`, `help`,
   `quit`, `clear_screen`, `open_agent`, `open_session` (a session id),
+  `open_chat` (a stored chat id, opened in the window's folder),
   `compose` (puts `arg` in the input for the user to edit and send) or
   `toast` (shows `arg` for a moment, outside the transcript). For
   `open_agent`, `session_id` names the agent's thread when it is not the
@@ -297,6 +348,23 @@ end)
   window moves the selection with the arrows (it skips headings and keeps
   it on its row id across redraws); other keys reach `fn`, and `ctx.row`
   is the selected row's id. `selected` counts when the list first shows.
+- `h7.chat(id)` is `{name, pinned, named_by}` or nil. Its `:meta()` is
+  what this plugin keeps about the chat (a table, `{}` at first) and
+  `:set_meta(key, value, {inherit = true}?)` sets a key (`nil` removes
+  it; with `inherit`, a fork of the chat gets it too). A plugin sees only
+  its own, at most 4 KiB per chat; folder plugins keep none
+  (`E_META_FOLDER`). `ctx.session:meta()` and `:set_meta` do the same for
+  the thread's chat, once it has one.
+- `ctx.session:fork({name, at_entry}?)` opens a new thread with the
+  thread's transcript, named `name` or `fork: <the thread's name>`, and
+  returns `{session_id}` or `{error}`. Its first message starts a new
+  chat (`claude --fork-session`); the thread forked keeps its chat. The
+  fork keeps the mode (approvals turned off become `default`), model and
+  effort, not "don't ask again" rules, and of each plugin's meta only the
+  keys marked `inherit`. A fork that never ran is not held again after a
+  restart. `at_entry` (a message's id) needs a `claude` with
+  `--resume-session-at`, else it is an error. Another plugin's thread
+  only with what driving it needs (`sessions`).
 - `ctx.window` is the id of the window a key came from (nil for an
   event); `h7.window(id, fn(ctx))` runs `fn` as in that window, its thread
   as `ctx.session`, so a timer can redraw one window's list. It returns
@@ -304,6 +372,12 @@ end)
   Screens, popups and lists a key opens are that window's alone.
 - `h7.about()` is `{version, ref, os, arch, home}`: H7's version, the
   branch it was built from, the system, and the H7 home.
+- `h7.scrub(text, names?)` takes home paths, user names (those in the
+  text's home paths and `names`), emails, tokens, keys and account ids out
+  of text before it leaves the machine; `h7.scrub_names(text)` lists the
+  user names in its home paths. Pure, so no permission; feature `scrub`.
+  Rust has the same scrubber (`h7_lua::Scrubber`), and so does
+  `h7-server scrub [--json] [--name NAME]` (stdin to stdout).
 - `h7.theme(name, colors)` sets the palette; `h7.key(key, description,
   fn(ctx), {after_ms})` binds a key (`idle` fires after a quiet spell);
   `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box
@@ -313,7 +387,10 @@ end)
   `waiting`, `since_ms` when that last changed, `action` from the latest
   tool call, `attached_clients`, ...);
   `h7.fs.read(path)`, `h7.fs.parent(path)` and `h7.fs.join(dir, path)`
-  read small text files;
+  read small text files; `h7.fs.exists(path)` says whether a file or
+  folder is there, and `h7.fs.find_up(dir, name)` returns `dir/name` or
+  the nearest one in a folder above it (`nil` if none), as for `.git`
+  (never on a network share);
   `h7.working_words(words, {every_ms, style})` sets the words the working
   line shows while Claude thinks.
 - `h7.complete({model, prompt, max_tokens}, fn(answer, ctx))` asks a
@@ -367,6 +444,11 @@ end)
   default plugins may). Without the line it is an error. The first time,
   `session:set_mode` asks the user and changes the mode once they allow
   it; after "Don't allow" it is an error until H7 restarts.
+- Three permissions reach past a thread, so a plugin a folder's
+  `.h7/scripts` brings never gets them: `notify` (OS notifications;
+  H7's defaults have it), `history` (read every Claude Code chat on the
+  computer; always asked, H7's defaults too) and `index` (a full-text
+  index of the plugin's own, in H7's home; every home plugin has it).
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
@@ -393,7 +475,8 @@ Plugins reach the registry by pull request to this repo:
    author = "you"
    requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
-   permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions); must match init.luau's
+   permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions,
+                               # notify, history, index); must match init.luau's
                                # `--! permissions:` line
    run = ["gh"]                # with the run permission: the programs, as in
                                # init.luau's `--! run:` line

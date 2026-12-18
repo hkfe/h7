@@ -35,6 +35,10 @@ RUST_INPUTS = [
     "server/*",
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
+    "devtools/h7-qa/*",
+    # h7-qa's scenarios and stored chats: its tests parse every one.
+    "qa/scenarios/*",
+    "qa/fixtures/*.jsonl",
     # Legacy (branches from before the move to layout C); check-deps L1
     # fails them. Remove after v0.3.1.
     "crates/*",
@@ -53,7 +57,7 @@ GROUPS = {
     # Plugins are tested from Rust (h7-lua, h7-server's registry test), the
     # server reads tools/h7pkg (pkg.rs), and h7-protocol checks the TUI's
     # generated protocol.ts.
-    "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts"],
+    "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts", "qa/fixtures/*"],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*"],
@@ -73,7 +77,8 @@ GROUPS = {
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
     ],
-    "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*"],
+    # registry.py checks schema-2 manifests with the h7-manifest binary.
+    "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*", "server/h7-manifest/*"],
     "luau": ["plugin-registry/*"],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
@@ -123,6 +128,7 @@ CI_ITSELF = [
     ".github/scripts/affected.py",
     ".github/scripts/junit_report.py",
     ".github/scripts/bun-test.sh",
+    "scripts/check-deps.py",
     "tools/test_changes.py",
     "tools/test_affected.py",
     "tools/test_junit_report.py",

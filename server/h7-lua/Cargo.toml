@@ -12,10 +12,16 @@ h7-discord = { path = "../h7-discord" }
 h7-protocol = { path = "../../protocol/rust" }
 mlua.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+
+[features]
+# Under H7_TEST_CLOCK and H7_TEST_SEED: os.time and math.random fixed.
+testkit = ["h7-core/testkit"]
 
 [dev-dependencies]
-serde_json.workspace = true
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true
