@@ -1,0 +1,135 @@
+# Plugin manifest (`plugin.toml`)
+
+Every plugin folder has a `plugin.toml`. H7 reads it before any of the
+plugin's code runs. Schema 2 declares everything about a plugin; schema 1,
+the older form, is still read.
+
+The checker is `h7-manifest` (`server/h7-manifest`):
+
+    h7-manifest check <folder>        every problem, with file, line and column
+    h7-manifest json <folder>         the manifest as canonical JSON
+
+The shared cases are in [`qa/fixtures/manifest/`](../../qa/fixtures/manifest/README.md).
+The names shared with the plugin API and approvals are decided in
+[`contract.md`](contract.md).
+
+## Schema 2
+
+```toml
+schema = 2
+name = "discord"                  # lowercase letters, digits and -, at most 40
+version = "0.3.0"                 # semver, no +build
+description = "Discord Rich Presence"
+authors = ["h7"]
+license = "MIT"                   # optional
+repository = "https://github.com/hkfe/h7"   # optional
+keywords = ["presence"]           # optional
+changelog = "CHANGELOG.md"        # optional
+default = false                   # H7 ships and seeds it
+
+[h7]
+api = "^1.0"                      # required: the plugin API range
+min = "0.3.0"                     # optional: the oldest H7
+
+[dependencies]
+motion = "^0.3"
+sparkle = { version = "^0.3", optional = true }
+
+[conflicts]
+other-presence = { version = "*", reason = "both set your Discord activity" }
+
+[permissions]                     # the reason shown when asking, or true
+presence = "shows what you do in H7 on your Discord profile"
+run = { programs = ["gh", "git"], why = "reads the branch" }
+
+[load]
+lazy = false
+events = []                       # event kinds that load it; "*" is refused
+files = []                        # globs at a folder's root, on session.open
+
+[commands.celebrate]
+description = "Celebrate something: /celebrate <what>"
+
+[keys."ctrl+b"]
+description = "agents"
+
+[settings.client_id]
+type = "string"
+optional = true
+pattern = "^[0-9]{0,20}$"
+title = "Discord application id"
+help = "Leave empty to use H7's own app."
+
+[errors.no_client]
+level = "warn"
+message = "Discord is not running, or it has no IPC pipe."
+help = "Start the Discord desktop app. H7 tries again every 30 s."
+```
+
+Unknown keys are errors, except tables and keys starting with `x-`, which
+are free for tools. `[exports]`, `[storage]` and `[events.<name>]` follow
+[`contract.md`](contract.md).
+
+Version ranges follow Cargo's rules: `^0.3` allows `0.3.x`, `^1.2` allows
+`1.x` from `1.2.0`, `~1.2` allows `1.2.x`, and ranges combine with commas
+(`>=1.0, <2.0`).
+
+### Permissions
+
+`model`, `presence`, `agents`, `bypass`, `sessions`, `manage` and the hook
+permissions `guard`, `context`, `prompt`, `alter` and `steer` each take
+the reason as text, or `true` for none (the prompt then says "no reason
+given"). `run` lists `programs` and `network` lists `hosts`, each with an
+optional `why`. A plugin with a hook permission loads eagerly.
+
+### Settings
+
+Each `[settings.<key>]` has a `type`:
+
+| type | value | parameters |
+|---|---|---|
+| `bool` | true or false | |
+| `int` | a whole number | `min`, `max` |
+| `float` | a number; a whole number is accepted | `min`, `max` |
+| `string` | text; a whole number is accepted, as its digits | `pattern`, `min_len`, `max_len` |
+| `enum` | one of `values` | `values`, `labels` |
+| `list` | a list of `item`; one value is accepted as a list of it | `item`, `min_items`, `max_items`, `unique` |
+| `path` | a path | `dir`, `must_exist` |
+| `model` | a model alias or id | |
+
+And for every type: `default` (required unless `optional = true`),
+`optional`, `title`, `help`, `group`, `advanced`, `secret`, `reload`,
+`deprecated` and `renamed_from`. An optional `string`, `path` or `model`
+set to `""` reads as unset.
+
+The values live in `config.toml` under `[plugins.<name>]`. H7 reads, in
+order: that table's key, its `renamed_from` key, the old `[<name>]` table
+(until 0.5, with the note `h7/legacy_setting`), then the default. A value
+that does not check is replaced by the default, with `h7/setting_invalid`;
+a key the plugin does not declare gives `h7/setting_unknown`.
+
+`secret = true` masks a value in the UI and logs. It is not a secret
+store: a secret's value is never read from `config.toml`.
+
+### Errors
+
+A plugin declares its error codes under `[errors.<code>]` (`<code>`:
+lowercase letters, digits and `_`), shown as `<plugin>/<code>`. H7's own
+codes are `h7/<code>`, listed in `server/h7-manifest/src/core_errors.toml`.
+
+## Schema 1
+
+No `schema` key. Only `name` is required; `version`, `description`,
+`author`, `requires`, `min_h7`, `permissions`, `run` and `default` are
+read, and a wrong value is a warning, not an error. The permissions are
+the `--! permissions:` and `--! run:` header lines of every `.luau` file
+in the folder. A folder without `plugin.toml` is read the same way, named
+after the folder.
+
+## Together
+
+The plugins of one runtime are checked together: each needs the plugin
+API it names, its H7 floor, and its required dependencies in range. A
+cycle blocks every plugin in it; a plugin whose dependency cannot load
+cannot load either. Of two conflicting plugins, the one whose name sorts
+later is not loaded. The rest load each after what it needs.
