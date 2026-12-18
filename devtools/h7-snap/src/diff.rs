@@ -93,7 +93,9 @@ pub fn diff(before: &Grid, after: &Grid) -> SceneDiff {
     }
     let (b, a) = masked(before, after);
     let (cols, rows) = (usize::from(a.cols), usize::from(a.rows));
-    let differs: Vec<bool> = (b.cells.iter().zip(&a.cells)).map(|(x, y)| x != y).collect();
+    let differs: Vec<bool> = (b.cells.iter().zip(&a.cells))
+        .map(|(x, y)| x != y)
+        .collect();
     let mut boxes = groups(&differs, cols, rows);
     merge_close(&mut boxes);
     if boxes.len() > MAX_REGIONS {

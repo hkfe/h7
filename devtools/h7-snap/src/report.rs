@@ -21,8 +21,8 @@ pub fn load_dir(dir: &Path) -> Result<BTreeMap<String, Grid>, String> {
     };
     for entry in entries {
         let path = entry.map_err(|e| e.to_string())?.path();
-        let Some(name) = (path.file_name().and_then(|n| n.to_str()))
-            .and_then(|n| n.strip_suffix(".snap"))
+        let Some(name) =
+            (path.file_name().and_then(|n| n.to_str())).and_then(|n| n.strip_suffix(".snap"))
         else {
             continue;
         };
@@ -128,7 +128,12 @@ pub fn check_text(
             SceneDiff::Changed(regions) => {
                 out.push_str(&format!("{name}: changed\n"));
                 for r in regions {
-                    out.push_str(&format!("  {}: {} ({})\n", r.n, where_text(r), r.kind.name()));
+                    out.push_str(&format!(
+                        "  {}: {} ({})\n",
+                        r.n,
+                        where_text(r),
+                        r.kind.name()
+                    ));
                     for line in &r.before {
                         out.push_str(&format!("    - {line}\n"));
                     }

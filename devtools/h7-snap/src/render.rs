@@ -486,7 +486,10 @@ pub fn highlight(
 ) -> (Image, Image) {
     let regions: Vec<(u8, Rect, RegionKind)> = match d {
         SceneDiff::Changed(regions) => regions.iter().map(|r| (r.n, r.rect, r.kind)).collect(),
-        SceneDiff::Resized { after: (cols, rows), .. } => vec![(
+        SceneDiff::Resized {
+            after: (cols, rows),
+            ..
+        } => vec![(
             1,
             Rect {
                 row: 0,

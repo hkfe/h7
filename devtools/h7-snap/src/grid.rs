@@ -153,7 +153,10 @@ impl Cell {
     pub fn is_blank(&self) -> bool {
         (self.text == " " || self.text.is_empty())
             && self.style.bg.is_none()
-            && !self.style.attrs.has(Attrs::REVERSE | Attrs::UNDERLINE | Attrs::STRIKE)
+            && !self
+                .style
+                .attrs
+                .has(Attrs::REVERSE | Attrs::UNDERLINE | Attrs::STRIKE)
     }
 }
 
