@@ -127,12 +127,16 @@ test.skipIf(!SERVER)(
       await until(() => kinds().filter((k) => k === "turn_ended").length === 2, "the second turn")
       await until(() => hasReply(app, "pong"), "the reply")
 
-      // The agents plugin's ctrl+b screen and ctrl+t popup, through ui.key.
+      // The agents plugin's ctrl+b threads list and ctrl+t popup, through ui.key.
       await until(() => app.bindings.some((b) => b.key === "ctrl+b"), "the bound keys")
       press(app, ctrl("b"))
-      await until(() => app.screens.has("agents"), "the agents screen")
+      await until(() => app.screens.has("threads"), "the threads list")
+      // This window's thread is on it, first, marked.
+      const top = app.listOf("threads")!.piece.rows[0]!
+      expect(top.id).toBe(`t:${app.session!.session_id}`)
+      expect(top.mark?.text).toBe("▶")
       press(app, "escape")
-      await until(() => !app.screens.has("agents"), "the agents screen to close")
+      await until(() => !app.screens.has("threads"), "the threads list to close")
       press(app, ctrl("t"))
       await until(() => app.popups.has("tasks"), "the tasks popup")
       press(app, "escape")

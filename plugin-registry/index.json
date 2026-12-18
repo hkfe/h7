@@ -4,12 +4,12 @@
     "agents": {
       "author": "h7",
       "default": true,
-      "description": "The agents screen (ctrl+b) and the tasks popup (ctrl+t)",
+      "description": "The threads list (ctrl+b) and the plan (ctrl+t)",
       "files": [
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "07545cfc723f68639f10b46e8145b35f87d2922c3ef350e669658197b0d1ef3b",
+      "hash": "7f0abc28f2c6ec3eb5f0b47c12251dfdd0f631460493d5bcfb5111dfadb7b4ec",
       "min_h7": "0.2.0",
       "requires": [
         "motion"
