@@ -1557,6 +1557,7 @@ fn turn_ended() -> Event {
         duration_ms: 1,
         context_used: 0,
         context_window: 0,
+        is_error: false,
     }
 }
 
