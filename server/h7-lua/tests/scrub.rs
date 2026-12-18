@@ -115,7 +115,8 @@ fn plugins_find_names_and_can_ask_for_the_scrubber() {
     assert_eq!(run(&mut scripts, "has", ""), "true");
     assert_eq!(
         run(&mut scripts, "names", r"C:\Users\Ann Lee\x and /home/bob/y"),
-        "Ann Lee|bob"
+        // The first word of a name with a space goes too (dispatch relies on it).
+        "Ann Lee|Ann|bob"
     );
 }
 

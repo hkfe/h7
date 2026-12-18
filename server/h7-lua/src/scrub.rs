@@ -67,48 +67,106 @@ impl Scrubber {
     /// `text` without what identifies the user; `names` are user names
     /// to take out besides those in its home paths.
     pub fn scrub(&self, text: &str, names: &[String]) -> Result<String, ScrubError> {
-        self.timed(text.len(), || {
-            let names = self
-                .lua
-                .create_sequence_from(names.iter().map(String::as_str))?;
-            let out: mlua::String = self.scrub.call((self.lua.create_string(text)?, names))?;
-            Ok(out.to_string_lossy())
-        })
+        self.timed(text.len(), || self.scrub_now(text, names))
     }
 
     /// The user names in `text`'s home paths (`C:\Users\<name>`, `/home/<name>`).
     pub fn names(&self, text: &str) -> Result<Vec<String>, ScrubError> {
-        self.timed(text.len(), || {
-            let names: Vec<mlua::String> = self.names.call(self.lua.create_string(text)?)?;
-            Ok(names.iter().map(mlua::String::to_string_lossy).collect())
-        })
+        self.timed(text.len(), || self.names_now(text))
     }
 
     /// Scrubs every string in `value`; keys, numbers and the shape stay.
+    /// The user names in any string's home paths go from all of them, and
+    /// a value under a key that names a secret (`"password": ...`) goes as
+    /// it would after `password=`. On an error `value` is half done: drop
+    /// it.
     pub fn scrub_json(
         &self,
         value: &mut serde_json::Value,
         names: &[String],
     ) -> Result<(), ScrubError> {
-        let mut todo = vec![value];
+        use serde_json::Value;
+        let mut texts = Vec::new();
+        let mut todo = vec![&*value];
         while let Some(v) = todo.pop() {
             match v {
-                serde_json::Value::String(s) => *s = self.scrub(s, names)?,
-                serde_json::Value::Array(items) => todo.extend(items.iter_mut()),
-                serde_json::Value::Object(map) => todo.extend(map.values_mut()),
+                Value::String(s) => texts.push(s.clone()),
+                Value::Array(items) => todo.extend(items),
+                Value::Object(map) => todo.extend(map.values()),
                 _ => {}
             }
         }
-        Ok(())
+        let bytes = texts.iter().map(String::len).sum();
+        self.timed(bytes, || {
+            let mut all: Vec<String> = names.to_vec();
+            for text in &texts {
+                all.extend(self.names_now(text)?);
+            }
+            all.sort();
+            all.dedup();
+            // Each value with the key it is under, if any.
+            let mut todo: Vec<(Option<String>, &mut Value)> = vec![(None, value)];
+            while let Some((key, v)) = todo.pop() {
+                match v {
+                    Value::String(s) => *s = self.scrub_under(key.as_deref(), s, &all)?,
+                    Value::Array(items) => {
+                        todo.extend(items.iter_mut().map(|i| (key.clone(), i)));
+                    }
+                    Value::Object(map) => {
+                        todo.extend(map.iter_mut().map(|(k, i)| (Some(k.clone()), i)));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        })
     }
 
+    fn scrub_now(&self, text: &str, names: &[String]) -> mlua::Result<String> {
+        let names = (self.lua).create_sequence_from(names.iter().map(String::as_str))?;
+        let out: mlua::String = self.scrub.call((self.lua.create_string(text)?, names))?;
+        Ok(out.to_string_lossy())
+    }
+
+    fn names_now(&self, text: &str) -> mlua::Result<Vec<String>> {
+        let names: Vec<mlua::String> = self.names.call(self.lua.create_string(text)?)?;
+        Ok(names.iter().map(mlua::String::to_string_lossy).collect())
+    }
+
+    /// `text` scrubbed, and if it is the value of a key the scrubber takes
+    /// as a secret's name (`password=...`), redacted as that value is.
+    fn scrub_under(&self, key: Option<&str>, text: &str, names: &[String]) -> mlua::Result<String> {
+        let plain = self.scrub_now(text, names)?;
+        let word = |k: &&str| {
+            !k.is_empty()
+                && k.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        };
+        let Some(key) = key.filter(word) else {
+            return Ok(plain);
+        };
+        let prefix = format!("{key}=");
+        let keyed = self.scrub_now(&format!("{prefix}{text}"), names)?;
+        Ok(match keyed.strip_prefix(&prefix) {
+            Some(rest) if rest.contains("<redacted>") && !plain.contains("<redacted>") => {
+                rest.to_string()
+            }
+            _ => plain,
+        })
+    }
+
+    /// Runs `f` with a deadline of two seconds a megabyte of `bytes`.
     fn timed<R>(&self, bytes: usize, f: impl FnOnce() -> mlua::Result<R>) -> Result<R, ScrubError> {
-        let megabytes = u32::try_from(bytes / (1 << 20) + 1).unwrap_or(u32::MAX);
-        self.deadline
-            .set(Some(Instant::now() + PER_MB.saturating_mul(megabytes)));
+        let megabytes = u32::try_from(bytes.div_ceil(1 << 20).max(1)).unwrap_or(u32::MAX);
+        let deadline = Instant::now() + PER_MB.saturating_mul(megabytes);
+        self.deadline.set(Some(deadline));
         let out = f();
         self.deadline.set(None);
-        Ok(out?)
+        let out = out?;
+        if Instant::now() > deadline {
+            return Err(ScrubError("took too long".into()));
+        }
+        Ok(out)
     }
 }
 
@@ -141,6 +199,27 @@ mod tests {
         assert_eq!(
             s.names("/home/bob/x and /home/carol/y").unwrap(),
             ["bob", "carol"]
+        );
+    }
+
+    #[test]
+    fn json_secrets_go_by_their_key_and_names_from_any_field() {
+        let s = Scrubber::new().unwrap();
+        let mut v = serde_json::json!({
+            "password": "hunter2",
+            "path": "/home/ann/x",
+            "author": "ann",
+            "note": "plain words",
+        });
+        s.scrub_json(&mut v, &[]).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "password": "<redacted>",
+                "path": "~/x",
+                "author": "<user>",
+                "note": "plain words",
+            })
         );
     }
 

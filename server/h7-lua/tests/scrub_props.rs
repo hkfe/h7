@@ -83,7 +83,16 @@ fn name() -> impl Strategy<Value = String> {
         word("田中山本佐藤鈴木高橋"),
     ]
     .prop_filter("not a shared folder", |n| {
-        !["public", "default", "shared"].contains(&n.to_lowercase().as_str())
+        let words: Vec<String> = n.to_lowercase().split(' ').map(String::from).collect();
+        // Nor a word the texts around it have (it would go from them too).
+        let taken = |w: &String| {
+            [
+                "public", "default", "shared", "all", "proj", "users", "home", "by",
+            ]
+            .contains(&w.as_str())
+                || WORDS.iter().any(|x| x.eq_ignore_ascii_case(w))
+        };
+        !words.iter().any(taken)
     })
 }
 
@@ -107,12 +116,22 @@ proptest! {
     }
 
     #[test]
-    fn home_folders_and_their_users_never_survive(name in name(), words in ordinary()) {
-        let text = format!(r"C:\Users\{name}\proj and /home/{name}/x: {words}, by {name}");
+    fn windows_homes_and_their_users_never_survive(name in name(), words in ordinary()) {
+        let text = format!(r"C:\Users\{name}\proj: {words}, by {name}");
         let out = scrub(&text);
-        prop_assert!(!out.contains(&format!(r"Users\{name}")), "{}", out);
-        prop_assert!(!out.contains(&format!("home/{name}")), "{}", out);
-        prop_assert!(!out.ends_with(&format!(" {name}")), "{}", out);
+        prop_assert_eq!(out, format!(r"~\proj: {}, by <user>", scrub(&words)));
+    }
+
+    // A Unix home path ends at a space (`/home/Ann Lee/x` is read as
+    // `/home/Ann`), so only names without one.
+    #[test]
+    fn unix_homes_and_their_users_never_survive(
+        name in name().prop_filter("no space", |n| !n.contains(' ')),
+        words in ordinary(),
+    ) {
+        let text = format!("/home/{name}/x: {words}, by {name}");
+        let out = scrub(&text);
+        prop_assert_eq!(out, format!("~/x: {}, by <user>", scrub(&words)));
     }
 }
 
