@@ -280,6 +280,7 @@ version = "0.2.1"
 dependencies = [
  "h7-claude",
  "h7-history",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",

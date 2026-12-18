@@ -3,24 +3,67 @@
 //! `--! permissions: presence` once the user lets them.
 //!
 //! The app id is `[discord] client_id` in config.toml, else
-//! [`h7_discord::DEFAULT_CLIENT_ID`]; it is read again before each
+//! `h7_discord::DEFAULT_CLIENT_ID`; it is read again before each
 //! connection, so setting it needs no restart.
+//!
+//! Built without the `discord` feature, there is no connection: plugins
+//! may still call `h7.presence`, and nothing is shown.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use h7_core::Core;
-use h7_discord::{Options, Presence};
+#[cfg(feature = "discord")]
+use h7_discord::Options;
+#[cfg(feature = "discord")]
+pub use h7_discord::Presence;
 use h7_lua::{PluginId, PresenceAccess};
 
 use crate::plugins::Grants;
 
+/// The Discord connection, in a server built without Discord: none.
+#[cfg(not(feature = "discord"))]
+pub struct Presence;
+
+#[cfg(not(feature = "discord"))]
+impl Presence {
+    pub fn clear(&self) {}
+
+    pub fn stop(&self, _wait: std::time::Duration) {}
+
+    pub fn describe(&self) -> String {
+        "this H7 is built without Discord".into()
+    }
+}
+
+/// Built without Discord: nothing to start.
+#[cfg(not(feature = "discord"))]
+pub fn start(_core: &Arc<Core>) -> Arc<Presence> {
+    Arc::new(Presence)
+}
+
+/// Built without Discord: plugins may ask, and what they show goes
+/// nowhere.
+#[cfg(not(feature = "discord"))]
+pub fn access(grants: &Grants, presence: &Arc<Presence>) -> PresenceAccess {
+    let (a, b) = (grants.clone(), grants.clone());
+    let p = Arc::clone(presence);
+    PresenceAccess {
+        allowed: Arc::new(move |id: &PluginId| a.allowed(id, "presence")),
+        allow: Arc::new(move |id: &PluginId| b.allow(id, "presence", "show a Discord activity")),
+        set: Arc::new(|_: Option<h7_lua::Activity>| {}),
+        status: Arc::new(move || ("off".to_string(), p.describe())),
+    }
+}
+
 /// Where to look for Discord instead of its own pipes or sockets: paths
 /// separated as in `PATH`. For tests, which must never reach a real
 /// Discord.
+#[cfg(feature = "discord")]
 pub const IPC_ENV: &str = "H7_DISCORD_IPC";
 
 /// The app id config.toml sets, else H7's.
+#[cfg(feature = "discord")]
 fn client_id(core: &Core) -> String {
     let configured = core.setting("discord.client_id");
     let text = configured.as_ref().and_then(|v| {
@@ -31,6 +74,7 @@ fn client_id(core: &Core) -> String {
 
 /// Starts the connection's thread; it connects once a plugin shows
 /// something.
+#[cfg(feature = "discord")]
 pub fn start(core: &Arc<Core>) -> Arc<Presence> {
     let c = Arc::clone(core);
     let mut options = Options::new(Arc::new(move || client_id(&c)));
@@ -42,6 +86,7 @@ pub fn start(core: &Arc<Core>) -> Arc<Presence> {
 
 /// What plugins get: H7's default plugins may show an activity; others
 /// once the user said so.
+#[cfg(feature = "discord")]
 pub fn access(grants: &Grants, presence: &Arc<Presence>) -> PresenceAccess {
     let (a, b) = (grants.clone(), grants.clone());
     let allowed = move |id: &PluginId| a.allowed(id, "presence");
@@ -97,6 +142,7 @@ mod tests {
         assert_eq!(info_line(home.path(), "missing", || unreachable!()), None);
     }
 
+    #[cfg(feature = "discord")]
     #[test]
     fn the_app_id_is_read_from_config_toml_each_time() {
         let dir = tempfile::tempdir().unwrap();
