@@ -378,13 +378,81 @@ Pin or unpin a chat by Claude chat id.
 
 Since 1.0.
 
+### `h7.store`
+
+```luau
+h7.store: {...}
+```
+
+This plugin's key-value store, kept in the H7 home across restarts. Values are JSON (h7.null and h7.array round-trip); 1 MiB per store.
+
+### `h7.store.get`
+
+```luau
+h7.store.get: (key: string) -> any
+```
+
+The value of key, a fresh copy, or nil.
+
+Since 1.0.
+
+### `h7.store.set`
+
+```luau
+h7.store.set: (key: string, value: any) -> (boolean, H7Error?)
+```
+
+Set key to value: true, or false and h7/store_quota or h7/store_unserializable (the old value stays).
+
+Since 1.0.
+
+### `h7.store.delete`
+
+```luau
+h7.store.delete: (key: string) -> ()
+```
+
+Remove key.
+
+Since 1.0.
+
+### `h7.store.keys`
+
+```luau
+h7.store.keys: (prefix: string?) -> {string}
+```
+
+The keys, sorted, starting with prefix if given.
+
+Since 1.0.
+
+### `h7.store.usage`
+
+```luau
+h7.store.usage: () -> {bytes: number, quota: number}
+```
+
+Bytes used and the quota.
+
+Since 1.0.
+
+### `h7.store.flush`
+
+```luau
+h7.store.flush: () -> Future<boolean>
+```
+
+A future resolved once what was set is on disk.
+
+Since 1.0.
+
 ### `h7.emit`
 
 ```luau
 h7.emit: (name: string, payload: any?) -> (boolean, H7Error?)
 ```
 
-Publish "<plugin>.<name>" to the plugins of this runtime; they hear it with h7.on("<plugin>.<name>", fn(payload, ctx)) once the entry point under way returns, with ctx.from and ctx.depth set by H7. The payload must be JSON (at most 64 KiB). Returns true, or false and an error (h7/bus_too_large, h7/bus_too_deep, h7/bus_rate).
+Publish "<plugin>.<name>". Built-in and home plugins reach every runtime. Folder plugins reach their own folder and global handlers that opt in. Handlers registered with h7.on("<plugin>.<name>", fn(payload, ctx)) run after the emitter returns, with ctx.from and ctx.depth set by H7. The payload must be JSON (at most 64 KiB). A receiving runtime with a full queue logs and drops the event without retrying. Returns true on local acceptance, or false and an error (h7/bus_too_large, h7/bus_too_deep, h7/bus_rate).
 
 Since 1.0.
 
@@ -2747,6 +2815,34 @@ A handler receives the read-only payload followed by the callback context.
 
 Since 1.0.
 
+### `BusContext`
+
+```luau
+export type BusContext = Context & {
+  from: {
+    plugin: string,
+    origin: "builtin" | "home" | "folder",
+    folder: string?,
+  },
+  --- The first emit has depth 1. Each reply adds one.
+  depth: number,
+}
+```
+
+H7 supplies the sender and depth for events published with h7.emit.
+
+Since 1.0.
+
+### `BusHandler`
+
+```luau
+export type BusHandler = (payload: any, ctx: BusContext) -> ()
+```
+
+A handler for "<plugin>.<name>" receives the sender's JSON payload.
+
+Since 1.0.
+
 ### `ApprovalRequest`
 
 ```luau
@@ -2861,10 +2957,10 @@ export type On =
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
   & ((kind: "*", callback: Handler<WildcardEvent>) -> Subscription)
-  & ((kind: string, callback: Handler<H7Event>) -> Subscription)
+  & ((kind: string, callback: BusHandler, opts: {from_folders: boolean?}?) -> Subscription)
 ```
 
-Subscribe by kind. Literal names select the corresponding payload type.
+Subscribe by kind. Literal names select the corresponding payload type. Global handlers hear a folder plugin's bus events only with {from_folders = true}.
 
 Since 1.0.
 
