@@ -1,0 +1,15 @@
+h7-snap 1
+scene masked
+size 16x2
+cursor none
+mask 0 0 1 5
+mask 1 2 1 1
+palette
+  0 fg=#cccccc bg=- a=
+text
+|       h7 0.2.1 |
+|a世 b            |
+wide
+style
+  0: 0*16
+  1: 0*16
