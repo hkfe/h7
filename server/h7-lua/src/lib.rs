@@ -45,11 +45,13 @@
 //! handlers, commands, keys and callbacks (see [`PluginId`]).
 
 mod api;
+pub mod api_version;
 mod budget;
 mod consent;
 mod env;
 mod ui;
 
+pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
 
@@ -348,7 +350,14 @@ pub use h7_core::run::{Output as RunOutput, Run};
 
 /// What a plugin may declare it needs, in a `--! permissions: model` line.
 /// `run` also needs the programs, in a `--! run: gh, git` line.
-pub const PERMISSIONS: [&str; 6] = ["model", "presence", "run", "agents", "bypass", "sessions"];
+///
+/// `notify` (OS notifications), `history` (read every Claude Code chat on
+/// the computer) and `index` (a full-text index of the plugin's own) are
+/// never given to a plugin a folder's `.h7/scripts` brings, and `history`
+/// is always asked for, H7's own defaults included.
+pub const PERMISSIONS: [&str; 9] = [
+    "model", "presence", "run", "agents", "bypass", "sessions", "notify", "history", "index",
+];
 
 /// Every session the server has.
 pub type SessionList = Arc<dyn Fn() -> Vec<SessionInfo> + Send + Sync>;

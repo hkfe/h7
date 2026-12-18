@@ -1307,6 +1307,9 @@ export class App {
       case "open_session":
         if (arg) void this.openSession(arg).catch((error) => this.fail("could not open that session", error))
         return
+      case "open_chat":
+        if (arg) void this.open(arg, this.cwd).catch((error) => this.fail("could not open the chat", error))
+        return
       case "resume":
         return void this.openChatPicker()
       case "help":
