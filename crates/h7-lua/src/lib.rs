@@ -50,10 +50,12 @@ mod consent;
 mod env;
 pub mod error;
 pub mod json;
+mod task;
 mod ui;
 
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
+pub use task::{MAX_PARKED, MAX_TASKS, WALL};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,7 +69,7 @@ use std::time::{Duration, Instant, SystemTime};
 use budget::{Gate, Stamps, Trip, Verdict};
 use h7_core::{Completion, Core, Session};
 pub use h7_protocol::{KeyBinding, Level, SessionInfo, UiPiece};
-use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
+use mlua::{Function, IntoLuaMulti, Lua, LuaSerdeExt, MultiValue, Table, ThreadStatus, Value};
 use serde::Serialize;
 
 /// Where a plugin comes from.
@@ -473,6 +475,16 @@ struct Registry {
     off: BTreeSet<PluginId>,
     /// Plugins turned off since [`Scripts::take_dropped`] last ran.
     dropped: Vec<PluginId>,
+    /// Parked tasks, by id (see `task.rs`).
+    tasks: BTreeMap<u64, task::Task>,
+    /// The id of the last task.
+    next_task: u64,
+    /// The task that runs, and its thread.
+    current_task: Option<(u64, mlua::Thread)>,
+    /// What runs once the entry point under way returns.
+    ready: std::collections::VecDeque<task::Ready>,
+    /// Whether [`Scripts::settle`] runs.
+    settling: bool,
 }
 
 /// The plugin a script file belongs to: `autotitle/init.luau` and
@@ -847,7 +859,7 @@ pub struct Scripts {
 
 /// Which kind of entry point runs, for its budget.
 #[derive(Clone, Copy)]
-enum Entry {
+pub(crate) enum Entry {
     Event,
     Key,
     Call,
@@ -879,6 +891,9 @@ struct Timer {
     script: String,
     owner: Rc<PluginId>,
     function: Function,
+    /// The task of its last run, while that waits: an `h7.every` timer
+    /// does not run again meanwhile.
+    task: Option<u64>,
 }
 
 impl Scripts {
@@ -1089,6 +1104,8 @@ impl Scripts {
             }
         }
         self.adopt_presence(presence_owner);
+        // What files spawned while loading runs now.
+        self.settle();
     }
 
     /// The plugin whose activity shows on Discord, if one of these
@@ -1167,7 +1184,8 @@ impl Scripts {
                 ..Caller::default()
             },
             Entry::Call,
-            |ctx| function.call((args, ctx)),
+            &function,
+            args,
         );
         true
     }
@@ -1328,7 +1346,8 @@ impl Scripts {
                 row: None,
             },
             Entry::Key,
-            |ctx| function.call(ctx),
+            &function,
+            (),
         );
         true
     }
@@ -1398,7 +1417,8 @@ impl Scripts {
                 row,
             },
             entry,
-            |ctx| function.call((key, ctx)),
+            &function,
+            key,
         );
         true
     }
@@ -1556,14 +1576,16 @@ impl Scripts {
 
     /// What scripts showed since the last call, errors as `error` notices.
     pub fn take_output(&mut self) -> Vec<Ui> {
+        self.settle();
         std::mem::take(&mut self.registry.borrow_mut().output)
     }
 
-    /// When the next timer is due, if one waits.
+    /// When the next timer is due, or a waiting task runs out of time
+    /// ([`WALL`]), if one waits.
     pub fn next_timer(&self) -> Option<Instant> {
-        (self.registry.borrow().timers.values())
-            .map(|t| t.due)
-            .min()
+        let r = self.registry.borrow();
+        let timers = r.timers.values().map(|t| t.due);
+        timers.chain(r.tasks.values().map(|t| t.wall)).min()
     }
 
     /// Runs the timers that are due, oldest due first, each with a `ctx`
@@ -1571,6 +1593,7 @@ impl Scripts {
     /// it was (or after now, when it fell behind). False if none was due.
     pub fn run_timers(&mut self) -> bool {
         let now = Instant::now();
+        self.expire_tasks(now);
         let mut due: Vec<(Instant, u64)> = (self.registry.borrow().timers.iter())
             .filter(|(_, t)| t.due <= now)
             .map(|(id, t)| (t.due, *id))
@@ -1581,7 +1604,15 @@ impl Scripts {
             // One that ran before may have cancelled it.
             let found = {
                 let mut r = self.registry.borrow_mut();
+                let r = &mut *r;
                 match r.timers.get_mut(&id) {
+                    // Its last run still waits: this one is skipped.
+                    Some(timer) if timer.task.is_some_and(|t| r.tasks.contains_key(&t)) => {
+                        if let Some(every) = timer.every {
+                            timer.due = (timer.due + every).max(now);
+                        }
+                        None
+                    }
                     Some(timer) => {
                         let found = (
                             timer.script.clone(),
@@ -1602,14 +1633,18 @@ impl Scripts {
             let Some((script, owner, function)) = found else {
                 continue;
             };
-            self.with_ctx(
+            let parked = self.with_ctx(
                 &owner,
                 &script,
                 None,
                 Caller::default(),
                 Entry::Timer,
-                |ctx| function.call(ctx),
+                &function,
+                (),
             );
+            if let Some(timer) = self.registry.borrow_mut().timers.get_mut(&id) {
+                timer.task = parked;
+            }
         }
         ran
     }
@@ -1641,14 +1676,21 @@ impl Scripts {
         if self.registry.borrow().off.contains(&**owner) {
             return;
         }
-        self.with_ctx(owner, script, session, Caller::default(), entry, |ctx| {
-            function.call((arg, ctx))
-        });
+        self.with_ctx(
+            owner,
+            script,
+            session,
+            Caller::default(),
+            entry,
+            function,
+            arg,
+        );
     }
 
-    /// Runs `f`, an entry point of plugin `owner`, with a fresh `ctx` and
-    /// its budget, reporting an error. `owner` is the acting plugin
-    /// meanwhile.
+    /// Runs `function(arg, ctx)`, an entry point of plugin `owner`, as a
+    /// task with a fresh `ctx` and its budget, reporting an error. `owner`
+    /// is the acting plugin meanwhile. The task's id if it waits (parked).
+    #[allow(clippy::too_many_arguments)]
     fn with_ctx(
         &self,
         owner: &Rc<PluginId>,
@@ -1656,49 +1698,270 @@ impl Scripts {
         session: Option<&Session>,
         from: Caller,
         entry: Entry,
-        f: impl FnOnce(mlua::Table) -> mlua::Result<()>,
-    ) {
+        function: &Function,
+        arg: impl mlua::IntoLuaMulti,
+    ) -> Option<u64> {
         let Caller { size, window, row } = from;
-        let (outer, outer_session, outer_acting, outer_own, outer_window, outer_row) = {
+        let ctx = task::EntryCtx {
+            session: session.cloned(),
+            own: session.cloned(),
+            window,
+            row,
+            within: None,
+        };
+        let parked = match self.lua.create_thread(function.clone()) {
+            Ok(thread) => {
+                let id = self.registry.borrow_mut().next_task_id();
+                let task = task::Task {
+                    owner: Rc::clone(owner),
+                    script: script.to_string(),
+                    thread,
+                    ctx,
+                    entry,
+                    wall: Instant::now() + task::WALL,
+                    future: None,
+                };
+                let lua = &self.lua;
+                self.slice(id, task, Some(size), |ctx| {
+                    let mut args = arg.into_lua_multi(lua)?;
+                    args.extend(ctx.map(Value::Table));
+                    Ok(args)
+                })
+            }
+            Err(e) => {
+                self.error(script, &e);
+                None
+            }
+        };
+        self.settle();
+        parked
+    }
+
+    /// Runs one slice of task `id`: its registry state restored, its
+    /// budget armed, its thread resumed with `args`. With `ctx` (an entry
+    /// point's first slice, with its window's size), `args` also gets a
+    /// fresh `ctx` table, made with the entry's state set. Parks it again
+    /// if it waits; else it is done, and its future (if any) resolved. The
+    /// task's id if it parked.
+    fn slice(
+        &self,
+        id: u64,
+        task: task::Task,
+        ctx: Option<Option<Size>>,
+        args: impl FnOnce(Option<Table>) -> mlua::Result<MultiValue>,
+    ) -> Option<u64> {
+        if self.registry.borrow().off.contains(&*task.owner) {
+            if let Some(future) = &task.future {
+                let off = error::H7Error::new(error::Code::Cancelled, "the plugin is turned off");
+                let _ = task::cancel_with(&self.lua, &self.registry, future, &off);
+            }
+            return None;
+        }
+        let outer = {
             let mut r = self.registry.borrow_mut();
             (
-                std::mem::replace(&mut r.running, script.into()),
-                std::mem::replace(&mut r.session, session.cloned()),
-                r.acting.replace(Rc::clone(owner)),
-                std::mem::replace(&mut r.own, session.cloned()),
-                std::mem::replace(&mut r.window, window),
-                std::mem::replace(&mut r.row, row),
+                std::mem::replace(&mut r.running, task.script.clone()),
+                std::mem::replace(&mut r.session, task.ctx.session.clone()),
+                r.acting.replace(Rc::clone(&task.owner)),
+                std::mem::replace(&mut r.own, task.ctx.own.clone()),
+                std::mem::replace(&mut r.window, task.ctx.window),
+                std::mem::replace(&mut r.row, task.ctx.row.clone()),
+                std::mem::replace(&mut r.within, task.ctx.within.clone()),
+                r.current_task.replace((id, task.thread.clone())),
             )
         };
         let budgets = &self.setup.budgets;
-        let budget = match entry {
+        let budget = match task.entry {
             Entry::Event => budgets.event,
             Entry::Key => budgets.key,
             Entry::Call | Entry::Timer => budgets.call,
         };
         let armed = self.gate.arm(budget);
-        let result =
-            api::context(&self.lua, &self.registry, owner, script, session, size).and_then(f);
+        let ctx = match ctx {
+            Some(size) => api::context(
+                &self.lua,
+                &self.registry,
+                &task.owner,
+                &task.script,
+                task.ctx.session.as_ref(),
+                size,
+            )
+            .map(Some),
+            None => Ok(None),
+        };
+        let result = ctx
+            .and_then(args)
+            .and_then(|args| task.thread.resume::<MultiValue>(args));
         let trip = armed.and_then(|a| a.end());
-        let mut r = self.registry.borrow_mut();
-        r.running = outer;
-        r.session = outer_session;
-        r.acting = outer_acting;
-        r.own = outer_own;
-        r.window = outer_window;
-        r.row = outer_row;
-        drop(r);
+        {
+            let mut r = self.registry.borrow_mut();
+            let (running, session, acting, own, window, row, within, current) = outer;
+            r.running = running;
+            r.session = session;
+            r.acting = acting;
+            r.own = own;
+            r.window = window;
+            r.row = row;
+            r.within = within;
+            r.current_task = current;
+        }
         // Errors from handlers are told at most every `quiet`; one the
         // user caused (a command, a key) always is.
-        let quiet = match entry {
+        let quiet = match task.entry {
             Entry::Event | Entry::Timer => budgets.quiet,
             Entry::Key | Entry::Call => Duration::ZERO,
         };
+        let failed = |code: error::Code, why: &str| {
+            if let Some(future) = &task.future {
+                let _ = task::cancel_with(
+                    &self.lua,
+                    &self.registry,
+                    future,
+                    &error::H7Error::new(code, why),
+                );
+            }
+        };
         match (trip, result) {
-            (Some(trip), _) => self.tripped(owner, trip, Some(quiet)),
-            (None, Err(e)) => self.faulted(owner, script, &clean(&e), quiet),
-            (None, Ok(())) => {}
+            (Some(trip), _) => {
+                let why = format!("took longer than {} ms", trip.budget.as_millis());
+                self.tripped(&task.owner, trip, Some(quiet));
+                failed(error::Code::DeadlineExceeded, &why);
+                None
+            }
+            (None, Err(e)) => {
+                let why = clean(&e);
+                self.faulted(&task.owner, &task.script, &why, quiet);
+                failed(error::Code::Internal, &why);
+                None
+            }
+            (None, Ok(values)) if task.thread.status() == ThreadStatus::Resumable => {
+                if !task::is_await(&self.lua, &values) {
+                    let why = "yielded outside a future's :await(); a task waits only on futures";
+                    self.faulted(&task.owner, &task.script, why, quiet);
+                    failed(error::Code::NotAsync, why);
+                    return None;
+                }
+                // Cancelled meanwhile (its own future): it never resumes.
+                if (task.future.as_ref()).is_some_and(|f| f.borrow().result.is_some()) {
+                    return None;
+                }
+                let mut r = self.registry.borrow_mut();
+                if r.tasks_of(&task.owner) >= task::MAX_PARKED {
+                    drop(r);
+                    let why = format!(
+                        "has more than {} tasks waiting; this one was stopped",
+                        task::MAX_PARKED
+                    );
+                    self.faulted(&task.owner, &task.script, &why, quiet);
+                    failed(error::Code::TooMany, &why);
+                    return None;
+                }
+                r.tasks.insert(id, task);
+                Some(id)
+            }
+            (None, Ok(values)) => {
+                if let Some(future) = &task.future {
+                    let value = values.into_iter().next().unwrap_or(Value::Nil);
+                    task::resolve(&mut self.registry.borrow_mut(), future, value, Value::Nil);
+                }
+                None
+            }
         }
+    }
+
+    /// Runs what became ready (tasks resumed, tasks spawned, `:on_done`
+    /// callbacks), until nothing is. Only from the top: never inside
+    /// another entry point.
+    fn settle(&self) {
+        {
+            let mut r = self.registry.borrow_mut();
+            if r.settling || r.current_task.is_some() {
+                return;
+            }
+            r.settling = true;
+        }
+        loop {
+            let next = self.registry.borrow_mut().ready.pop_front();
+            let Some(next) = next else { break };
+            match next {
+                task::Ready::Start(id) | task::Ready::Resume(id, ..)
+                    if !self.registry.borrow().tasks.contains_key(&id) => {}
+                task::Ready::Start(id) => {
+                    let Some(task) = self.registry.borrow_mut().tasks.remove(&id) else {
+                        continue;
+                    };
+                    self.slice(id, task, None, |_| Ok(MultiValue::new()));
+                }
+                task::Ready::Resume(id, value, error) => {
+                    let Some(task) = self.registry.borrow_mut().tasks.remove(&id) else {
+                        continue;
+                    };
+                    self.slice(id, task, None, |_| {
+                        Ok(MultiValue::from_vec(vec![value, error]))
+                    });
+                }
+                task::Ready::Done(call, value, error) => {
+                    let task::DoneCall {
+                        function,
+                        owner,
+                        script,
+                        ctx,
+                    } = call;
+                    let thread = match self.lua.create_thread(function) {
+                        Ok(thread) => thread,
+                        Err(e) => {
+                            self.error(&script, &e);
+                            continue;
+                        }
+                    };
+                    let id = self.registry.borrow_mut().next_task_id();
+                    let task = task::Task {
+                        owner,
+                        script,
+                        thread,
+                        ctx,
+                        entry: Entry::Call,
+                        wall: Instant::now() + task::WALL,
+                        future: None,
+                    };
+                    self.slice(id, task, None, |_| {
+                        Ok(MultiValue::from_vec(vec![value, error]))
+                    });
+                }
+            }
+        }
+        self.registry.borrow_mut().settling = false;
+    }
+
+    /// Drops the tasks past their wall-clock cap; their futures get
+    /// `h7/deadline_exceeded`.
+    fn expire_tasks(&self, now: Instant) {
+        let late: Vec<(u64, task::Task)> = {
+            let mut r = self.registry.borrow_mut();
+            let ids: Vec<u64> = (r.tasks.iter())
+                .filter(|(_, t)| t.wall <= now)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| r.tasks.remove(&id).map(|t| (id, t)))
+                .collect()
+        };
+        for (_, task) in late {
+            let why = format!(
+                "waited longer than {} s and was stopped",
+                task::WALL.as_secs()
+            );
+            self.faulted(&task.owner, &task.script, &why, self.setup.budgets.quiet);
+            if let Some(future) = &task.future {
+                let _ = task::cancel_with(
+                    &self.lua,
+                    &self.registry,
+                    future,
+                    &error::H7Error::new(error::Code::DeadlineExceeded, why),
+                );
+            }
+        }
+        self.settle();
     }
 
     /// The plugin named `name` (a module name or file), as loaded; else
@@ -1785,6 +2048,7 @@ impl Scripts {
         r.completions.retain(|_, pick| !mine(&pick.owner));
         r.runs.retain(|_, pick| !mine(&pick.owner));
         r.timers.retain(|_, timer| !mine(&timer.owner));
+        r.tasks.retain(|_, task| !mine(&task.owner));
         let views: Vec<(Option<u64>, String)> = (r.views.iter())
             .filter(|(_, view)| mine(&view.owner))
             .map(|(slot, _)| slot.clone())

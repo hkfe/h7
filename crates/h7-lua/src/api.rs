@@ -11,6 +11,8 @@ use h7_core::Session;
 use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Slot, Transition, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
+use crate::error::{Code, H7Error};
+use crate::task::{FutureState, LuaFuture, Ready, Task};
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, ModelAccess,
     Origin, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScriptCommand,
@@ -226,8 +228,10 @@ pub fn plugin_h7(
     let model = setup.model.clone();
     h7.set(
         "complete",
-        lua.create_function(move |lua, (spec, function): (Table, Function)| {
-            complete(lua, &r, &owner, model.as_ref(), spec, function)
+        lua.create_function(move |lua, (spec, function): (Table, Option<Function>)| {
+            let (function, future) = callback_or_future(lua, &r, function)?;
+            complete(lua, &r, &owner, model.as_ref(), spec, function)?;
+            Ok(future)
         })?,
     )?;
     h7.set(
@@ -242,9 +246,16 @@ pub fn plugin_h7(
     let runner = setup.run.clone();
     h7.set(
         "run",
-        lua.create_function(move |lua, (spec, function): (Table, Function)| {
-            run(lua, &r, &owner, runner.as_ref(), spec, function)
+        lua.create_function(move |lua, (spec, function): (Table, Option<Function>)| {
+            let (function, future) = callback_or_future(lua, &r, function)?;
+            run(lua, &r, &owner, runner.as_ref(), spec, function)?;
+            Ok(future)
         })?,
+    )?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
+    h7.set(
+        "spawn",
+        lua.create_function(move |lua, function: Function| spawn(lua, &r, &owner, function))?,
     )?;
     let r = Rc::clone(registry);
     h7.set(
@@ -344,6 +355,91 @@ pub fn plugin_h7(
         )?;
     }
     Ok(h7)
+}
+
+/// `h7.spawn(fn)`: runs `fn` as a task of its own, once the entry point
+/// under way returns. Its future gets what `fn` returns, or its error.
+fn spawn(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    owner: &Rc<PluginId>,
+    function: Function,
+) -> Result<LuaFuture> {
+    let state = FutureState::new();
+    let future = LuaFuture {
+        state: Rc::clone(&state),
+        registry: Rc::clone(registry),
+    };
+    let mut r = registry.borrow_mut();
+    let script = script_of(&r, owner);
+    let (owner, script) = registrant(&r, owner, &script);
+    if r.tasks_of(&owner) >= crate::task::MAX_TASKS {
+        drop(r);
+        let error = H7Error::new(
+            Code::TooMany,
+            format!(
+                "the {} plugin already has {} tasks",
+                owner.label(),
+                crate::task::MAX_TASKS
+            ),
+        );
+        crate::task::cancel_with(lua, registry, &state, &error)?;
+        return Ok(future);
+    }
+    let thread = lua.create_thread(function)?;
+    let id = r.next_task_id();
+    state.borrow_mut().task = Some(id);
+    let task = Task {
+        owner,
+        script,
+        thread,
+        ctx: r.entry_ctx(),
+        entry: crate::Entry::Call,
+        wall: Instant::now() + crate::task::WALL,
+        future: Some(state),
+    };
+    r.tasks.insert(id, task);
+    r.ready.push_back(Ready::Start(id));
+    Ok(future)
+}
+
+/// The callback a plugin gave, or, without one, a callback that resolves
+/// a fresh future with the answer: `(answer, nil)`, or `(nil, error)` for
+/// an answer `{error = why}`.
+fn callback_or_future(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    function: Option<Function>,
+) -> Result<(Function, Option<LuaFuture>)> {
+    if let Some(function) = function {
+        return Ok((function, None));
+    }
+    let state = FutureState::new();
+    let future = LuaFuture {
+        state: Rc::clone(&state),
+        registry: Rc::clone(registry),
+    };
+    let r = Rc::clone(registry);
+    let resolver = lua.create_function(move |lua, (answer, _ctx): (Value, Value)| {
+        let why = match &answer {
+            Value::Table(t) => t.raw_get::<Option<String>>("error")?,
+            _ => None,
+        };
+        let (value, error) = match why {
+            Some(why) => {
+                let code = if why.starts_with("not allowed") {
+                    Code::PermDenied
+                } else {
+                    Code::Unavailable
+                };
+                crate::task::failure(lua, &H7Error::new(code, why))?
+            }
+            None => (answer, Value::Nil),
+        };
+        crate::task::resolve(&mut r.borrow_mut(), &state, value, error);
+        Ok(())
+    })?;
+    Ok((resolver, Some(future)))
 }
 
 /// The file of plugin `id` that runs or loads now (`dispatch/sanitize.luau`
@@ -745,6 +841,7 @@ fn timer(
             script,
             owner,
             function,
+            task: None,
         },
     );
     Ok(LuaTimer {
@@ -1822,8 +1919,10 @@ fn agents_table(
     let (r, owner) = (Rc::clone(registry), Rc::clone(id));
     agents.set(
         "start",
-        lua.create_function(move |lua, (spec, function): (Table, Function)| {
-            start_agent(lua, &r, &owner, access.as_ref(), spec, function)
+        lua.create_function(move |lua, (spec, function): (Table, Option<Function>)| {
+            let (function, future) = callback_or_future(lua, &r, function)?;
+            start_agent(lua, &r, &owner, access.as_ref(), spec, function)?;
+            Ok(future)
         })?,
     )?;
     Ok(agents)
