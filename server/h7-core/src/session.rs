@@ -296,11 +296,13 @@ impl Session {
     }
 
     /// Makes the session a fork of the chat it resumes, ending at message
-    /// `at` if given: its first `claude` starts a new chat from it.
+    /// `at` if given: its first `claude` starts a new chat from it. Until
+    /// then it has no chat id of its own, so nothing done to "its chat"
+    /// (a name, a pin, plugin meta) reaches the chat it forks.
     pub(crate) fn with_fork(self, at: Option<String>) -> Session {
         {
             let mut state = self.state();
-            if let Some(chat) = state.status.session_id.clone() {
+            if let Some(chat) = state.status.session_id.take() {
                 state.fork = Some((chat, at));
             }
         }
@@ -746,7 +748,8 @@ impl Session {
         let launch = Launch {
             program: self.inner.program.clone(),
             cwd: state.status.cwd.clone(),
-            resume: state.status.session_id.clone(),
+            resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
+                .or_else(|| state.status.session_id.clone()),
             model: state.status.model.clone(),
             // Always once known, `default` too: without the flag Claude
             // starts in its settings' `defaultMode`, not the chat's.

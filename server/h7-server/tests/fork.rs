@@ -100,6 +100,25 @@ fn launches(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Waits until the server loaded the test's script.
+async fn until_loaded(client: &mut Client, dir: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        let names: Vec<&Value> = (listed["commands"].as_array().into_iter().flatten())
+            .map(|c| &c["name"])
+            .collect();
+        if names.contains(&&json!("forkit")) && names.contains(&&json!("tag")) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the script was not loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 async fn until(what: &str, done: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done() {
@@ -110,13 +129,15 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 
 #[tokio::test]
 async fn a_fork_is_a_new_chat_and_leaves_the_thread_it_forks() {
-    let mut server = Server::start();
+    // This claude cannot fork at a message.
+    let mut server = Server::start_with(&[("FAKE_CLAUDE_FORK_AT", "0")]);
     let scripts = server.home.join("scripts");
     fs::create_dir_all(&scripts).unwrap();
     fs::write(scripts.join("forker.luau"), FORKER).unwrap();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     let mut a = server.client().await;
+    until_loaded(&mut a, &dir).await;
     let opened = a
         .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
         .await
@@ -128,18 +149,25 @@ async fn a_fork_is_a_new_chat_and_leaves_the_thread_it_forks() {
     assert_eq!(run(&mut a, &parent, &dir, "tag", "").await, "tagged");
     until("the parent is kept", || threads(&server).contains(CHAT)).await;
 
-    // At a message: this claude cannot.
-    let refused = run(&mut a, &parent, &dir, "forkit", "at").await;
-    assert!(refused.contains("cannot fork at a message"), "{refused}");
+    // At a message: this claude cannot (once the server found out).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let refused = run(&mut a, &parent, &dir, "forkit", "at").await;
+        if refused.contains("cannot fork at a message") {
+            break;
+        }
+        assert!(refused.contains("try again"), "{refused}");
+        assert!(Instant::now() < deadline, "{refused}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     let fork = run(&mut a, &parent, &dir, "forkit", "").await;
     assert!(fork.starts_with('s'), "{fork}");
     let listed = session(&mut a, &fork).await;
     assert_eq!(listed["name"], "fork: earlier question");
     assert_eq!(listed["mode"], "plan");
-    // Not started: not kept.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!threads(&server).contains(&fork), "{}", threads(&server));
+    // Not started: no chat of its own, so not the parent's either.
+    assert!(listed.get("chat_id").is_none_or(Value::is_null), "{listed}");
 
     a.request(json!({"type":"session.open","session_id":fork,"cwd":""}))
         .await
@@ -160,13 +188,14 @@ async fn a_fork_is_a_new_chat_and_leaves_the_thread_it_forks() {
     .await;
     let forked = session(&mut a, &fork).await;
     assert_eq!(forked["chat_id"], FORK);
+    assert!(forked.get("aliases").is_none(), "{forked}");
     let extras = chats(&server);
     assert_eq!(extras[FORK]["plugins"]["forker"]["group"], "work");
     assert!(extras[FORK]["plugins"]["forker"].get("seen").is_none());
     // The thread forked is as it was.
     let was = session(&mut a, parent.as_str().unwrap()).await;
     assert_eq!(was["chat_id"], CHAT);
-    assert_eq!(was["aliases"], json!([]));
+    assert!(was.get("aliases").is_none(), "{was}");
     assert_eq!(extras[CHAT]["plugins"]["forker"]["seen"], 3);
     until("the fork is kept", || threads(&server).contains(FORK)).await;
     // As Claude writes it.
