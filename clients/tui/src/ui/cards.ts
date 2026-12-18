@@ -155,7 +155,9 @@ export function approvalBox(
   const { tool, input } = card
   const inner = Math.max(8, columns - 3)
   const path = relative(str(input, "file_path"), cwd)
-  const room = Math.max(3, rows - 9)
+  // The body gets what the borders, the question and the options leave.
+  const options = approvalOptions(card)
+  const room = Math.max(3, rows - 6 - options.length)
   let title = tool
   let question = "Do you want to proceed?"
   let body: Line[] = []
@@ -242,7 +244,6 @@ export function approvalBox(
       body = cap(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)
     } else body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
   }
-  const options = approvalOptions(card)
   const content: Line[] = [
     [],
     ...body,
