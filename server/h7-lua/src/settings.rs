@@ -23,6 +23,9 @@ pub enum Read {
     Nothing,
     /// One with settings, or a schema-2 one.
     Valid(Box<Manifest>),
+    /// An old one without settings: it only counts for the plugins that
+    /// need it (`check_set`).
+    Old(Box<Manifest>),
     /// One that is wrong: each problem, one line. A schema-2 plugin with
     /// one does not load; an old one loads as it always has.
     Invalid {
@@ -67,7 +70,7 @@ pub fn manifest_for(entry: &Path, name: &str) -> Read {
             )],
         },
         Ok(m) if m.schema >= 2 || !m.settings.is_empty() => Read::Valid(Box::new(m)),
-        Ok(_) => Read::Nothing,
+        Ok(m) => Read::Old(Box::new(m)),
         Err(problems) if schema_2 => Read::Invalid {
             schema_2,
             problems: problems.iter().map(|p| p.to_string()).collect(),
@@ -92,7 +95,7 @@ pub fn given(m: &Manifest, name: &str) -> Read {
     if m.schema >= 2 || !m.settings.is_empty() {
         Read::Valid(Box::new(m.clone()))
     } else {
-        Read::Nothing
+        Read::Old(Box::new(m.clone()))
     }
 }
 

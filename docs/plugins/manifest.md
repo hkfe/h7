@@ -70,6 +70,17 @@ Unknown keys are errors, except tables and keys starting with `x-`, which
 are free for tools. `[exports]`, `[storage]` and `[events.<name>]` follow
 [`contract.md`](contract.md).
 
+When the plugins load, H7 checks each runtime's plugins together. Each
+plugin's `[h7] api` must match the plugin API (`h7.about().api`) and its
+`[h7] min` must be at most this H7. Its dependencies must be there, at
+versions that match, and it must not conflict with another (of two that
+conflict, the one whose name sorts later is blocked). A schema-2 plugin
+that fails a check does not load, and neither does any plugin that needs
+it. Each failure is a notice (`h7/api_mismatch`, `h7/h7_too_old`,
+`h7/dep_missing`, `h7/dep_version`, `h7/dep_blocked`, `h7/conflict`,
+`h7/dep_cycle`). The rest load each after what it needs. A plugin with an
+old manifest loads as it always has.
+
 Version ranges follow Cargo's rules: `^0.3` allows `0.3.x`, `^1.2` allows
 `1.x` from `1.2.0`, `~1.2` allows `1.2.x`, and ranges combine with commas
 (`>=1.0, <2.0`).

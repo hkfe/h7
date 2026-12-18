@@ -1033,12 +1033,14 @@ impl Scripts {
         &mut self,
         found: &[Found],
         sources: &BTreeMap<String, Source>,
-    ) -> (settings::Book, Vec<String>) {
+    ) -> (settings::Book, Vec<String>, Vec<String>) {
         self.config_stamp = self.config_time();
         let core = self.setup.core.clone();
         let mut book = settings::Book::default();
         let mut refused = Vec::new();
         let mut notices = Vec::new();
+        // Every manifest read, for the check of the plugins together.
+        let mut set: Vec<(Rc<h7_manifest::Manifest>, h7_manifest::Origin, String)> = Vec::new();
         for (name, source) in sources {
             let Source::Code(file, _, origin) = source else {
                 continue;
@@ -1053,8 +1055,14 @@ impl Scripts {
                     None => continue,
                 },
             };
+            let set_origin = match origin {
+                Origin::Builtin => h7_manifest::Origin::Builtin,
+                Origin::Home => h7_manifest::Origin::Home,
+                Origin::Folder(folder) => h7_manifest::Origin::Folder(folder.clone()),
+            };
             match read {
                 settings::Read::Nothing => {}
+                settings::Read::Old(m) => set.push((Rc::new(*m), set_origin, file.clone())),
                 settings::Read::Invalid { schema_2, problems } => {
                     let then = if schema_2 {
                         "not loaded"
@@ -1072,10 +1080,37 @@ impl Scripts {
                     let (values, problems) = settings::effective(&m, core.as_deref());
                     notices.extend(problems.iter().map(|p| format!("script {file}: {p}")));
                     book.problems.insert(name.clone(), problems);
-                    book.plugins.insert(name.clone(), (Rc::new(*m), values));
+                    let m = Rc::new(*m);
+                    set.push((Rc::clone(&m), set_origin, file.clone()));
+                    book.plugins.insert(name.clone(), (m, values));
                 }
             }
         }
+        // The plugins together: the API and H7 they need, what they need
+        // of each other, conflicts. A schema-2 plugin that cannot load
+        // does not, nor do the ones that need it; an old plugin loads as
+        // it always has. The order is each after what it needs.
+        let order = {
+            let pairs: Vec<(&h7_manifest::Manifest, &h7_manifest::Origin)> =
+                set.iter().map(|(m, o, _)| (&**m, o)).collect();
+            let api = semver::Version::parse(API_VERSION).unwrap_or(semver::Version::new(1, 0, 0));
+            let h7 = semver::Version::parse(env!("CARGO_PKG_VERSION"))
+                .unwrap_or(semver::Version::new(0, 0, 0));
+            let check = h7_manifest::check_set(&pairs, &api, &h7);
+            for (name, problems) in &check.blocked {
+                let Some((m, _, file)) = set.iter().find(|(m, _, _)| m.name == *name) else {
+                    continue;
+                };
+                if m.schema < 2 || refused.contains(name) {
+                    continue;
+                }
+                for p in problems {
+                    notices.push(format!("script {file}: {p} (not loaded)"));
+                }
+                refused.push(name.clone());
+            }
+            check.order
+        };
         let mut r = self.registry.borrow_mut();
         for text in notices {
             r.show(UiPiece::Notice {
@@ -1083,7 +1118,7 @@ impl Scripts {
                 level: Level::Warn,
             });
         }
-        (book, refused)
+        (book, refused, order)
     }
 
     /// `config.toml`'s change time, with a core.
@@ -1366,7 +1401,22 @@ impl Scripts {
                 )
             });
         }
-        let (book, refused) = self.read_settings(&found, &sources);
+        let (book, refused, wanted) = self.read_settings(&found, &sources);
+        // The plugins with manifests load each after what it needs, in
+        // the places they had among the others.
+        let slots: Vec<usize> = (order.iter().enumerate())
+            .filter(|(_, name)| wanted.contains(name))
+            .map(|(at, _)| at)
+            .collect();
+        let sorted: Vec<&String> = (wanted.iter())
+            .filter(|name| order.contains(name))
+            .collect();
+        if slots.len() == sorted.len() {
+            let sorted: Vec<String> = sorted.into_iter().cloned().collect();
+            for (at, name) in slots.into_iter().zip(sorted) {
+                order[at] = name;
+            }
+        }
         // A refused plugin does not load, nor do its other files (for a
         // plugin that requires them). It counts as failed: a guard it had
         // is lost, not gone.

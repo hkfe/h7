@@ -310,6 +310,7 @@ pub fn plugin_h7(
         lua.create_function(move |lua, ()| {
             let table = lua.create_table()?;
             table.set("version", about.version.clone())?;
+            table.set("api", crate::api_version::API_VERSION)?;
             table.set("ref", about.git_ref.clone())?;
             table.set("os", std::env::consts::OS)?;
             table.set("arch", std::env::consts::ARCH)?;
