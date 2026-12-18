@@ -7,12 +7,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
+### Added
+
+- **Backends (experimental).** A thread can run on agent CLIs other than
+  Claude Code: an ACP driver for the Gemini CLI, OpenCode and any ACP
+  agent, and a Codex CLI driver over its app-server. A registry lists the
+  agent CLIs a thread can run on; protocol 7 adds `backends.list`.
+- **Fork a thread.** `/fork [name]` (the default `fork` plugin) starts a
+  new thread from the one you are in.
+- **"Don't ask again" where you choose.** An approval rule can apply to the
+  session, the folder or everywhere, and is kept in `config.toml`. The
+  default `approvals` plugin adds deny and ask lists.
+- **`h7 bug`.** Writes a scrubbed local bug report; `h7 bug --issue` files
+  it on GitHub after you say yes. The server and the window keep private
+  crash records, and the server notices an unclean exit at the next start.
+- **Plugin manifests (schema 2).** `plugin.toml` declares a plugin's
+  settings (`h7.settings`, `settings_changed`), its permissions (the
+  question shows the reason), what it needs, and the problems it can raise
+  (`ctx.problem`, `h7.fail`). A runtime's plugins are checked together and
+  load after what they need.
+- **More plugin API.** `h7.store` (a key-value store per plugin); `h7.emit`,
+  an event bus across runtimes; entry points run as tasks, with futures,
+  `:await` and `h7.spawn`; `h7.error` and a strict JSON codec;
+  `h7.api.version` and `h7.api.has`; `h7.fs.find_up` and `h7.fs.exists`;
+  `h7.scrub`; `h7.history.scan` and `h7.history.usage`;
+  `h7.approvals.on_request`; per-plugin chat meta; times on every event
+  and history entry. Plugins can open a chat by id, put a bar cell in a
+  list piece, and see the connected clients (so does `/version`).
+- **Plugin tools.** `h7 plugin new`, `test` and `types`;
+  `h7-server plugin-test`; `h7.d.luau` type definitions. An install that
+  stops part-way is undone. `h7pkg remove` keeps a plugin's data
+  (`--purge` deletes it). Lockfile version 2.
+- **Plugin health.** Load and entry times, overruns, errors and a log per
+  plugin, shown at the end of `/plugin info`.
+- **Two opt-in plugins:** `usage` (`/usage` by day and model) and
+  `timeline` (`/timeline` of a thread).
+- **Protocol 7.** The hello negotiates 6 to 7 and a client says who it is;
+  errors are typed, with retry hints. The window falls back to protocol 6
+  against an older server. `h7-client` is a Rust client for the protocol.
+- **h7.dev/docs:** a guide, the plugin directory, search, and a plugin API
+  reference.
+
 ### Changed
 
 - The source tree is reorganised: `protocol/`, `server/`, `clients/tui/`,
   `devtools/`. `h7 update` from a source install handles the move.
   Afterwards you may delete the leftover `tui/` folder in your clone (it
   holds only `node_modules` and `dist`).
+- Discord is behind a cargo feature. Its settings move to
+  `[plugins.discord]`; the old table still counts.
+- `/plugin` passes arguments as JSON and runs only the commands a plugin
+  lists.
+- Default plugin trust follows the code that loads; `/plugins` stays
+  global.
+- H7 and h7pkg share the plugin folder lock.
+- `config.toml` is written key by key and keeps its formatting.
+
+### Fixed
+
+- Shell approval rules check the command as sent, and a saved rule that
+  skips the floor allows nothing.
+- The server refuses to start when it cannot write the thread epoch.
+- A plugin command that times out is an error, never a prompt to Claude.
+- Control replies from Claude are never dropped.
+- A timer or task that a plugin's `health()` leaves behind is dropped.
+- h7pkg recovery no longer blocks every plugin command after an early kill.
+- `h7.store` finishes a pending purge before the store is read.
+- A schema-2 plugin may ask for history.
+- The scrubber redacts a secret inside another key's value.
+- A "don't ask again" from a v0.2 window no longer strands the call.
+- `/plugin`: options before `reset-defaults` are read as options.
 
 ## [0.2.1] - 2026-12-18
 

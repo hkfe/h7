@@ -9,12 +9,12 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "40751f56e4a36b9d1f9fda006eef3573ae57ccde3495bcbead29f197071de672",
-      "min_h7": "0.2.1",
+      "hash": "5ea896b3255599fa0bbf677a39e9aee313ef7ae6c8aa42ac53e1e652a29aeaee",
+      "min_h7": "0.3.0",
       "requires": [
         "motion"
       ],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "approvals": {
       "author": "h7",
@@ -24,10 +24,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "c213394a596da45357ac32acf505e9b306d2a65d9eb2d880f26ac5de4df81790",
-      "min_h7": "0.2.1",
+      "hash": "199a130ae911297f26b2677018d03db1597e02913e5d4f65fa15c01fc53fcc03",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "autotitle": {
       "author": "h7",
@@ -37,10 +37,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "9b9725463d83128d3a0fa2c7e78ee4376be8fc4d85356f6a437bdbf5cd004715",
-      "min_h7": "0.2.1",
+      "hash": "6008394cc4dcb11309230efd678056c23a853a5be95e60a91c531dfe70f8968e",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "celebrate": {
       "author": "h7",
@@ -65,10 +65,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "b68d22e2daecc1a7aa338aaf1564cd6e1db75b145a101e930a94dc329734fffd",
-      "min_h7": "0.2.1",
+      "hash": "712f899a52cef0d6347befe3ab00d0dfd113854bd1d97343a41e9952442e35e5",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "discord": {
       "author": "h7",
@@ -104,10 +104,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "7eaab7e85154dc1dba74d2bcf368c56347b1a27184afe62033a7cb7705bdbe9d",
-      "min_h7": "0.2.1",
+      "hash": "da43dc4207773303c320aeb0dcd77bbb3fcfdd9f6fa84e7c51ece85bdf873713",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "git": {
       "author": "h7",
@@ -117,10 +117,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "08f25d1fc187f50e5a112e2e7627a6d05f9ed7310a64e4caa66ebcbc5841654a",
-      "min_h7": "0.2.1",
+      "hash": "ed3a16b6d8bb7dd17f532619adba7330fae55099da595a33bdf556c8917c1480",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "models": {
       "author": "h7",
@@ -130,10 +130,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "c475624298f4e1066fd25f3832db0425ee07fe89bf83e08da1ac7c05e186cbb8",
-      "min_h7": "0.2.1",
+      "hash": "f98b12bef966c667c1cec441a62e53f8f374edd4d9371d5adcf0e586acd01ebb",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "motion": {
       "author": "h7",
@@ -143,10 +143,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "883df759bc01c5b44af04a0c104321704885f3fe9c38531d88661249e7cfa8ff",
-      "min_h7": "0.2.1",
+      "hash": "90e573024855dbc08e003f4633d789ed89d3ec49ff7a5e007576fca910695dab",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "saver": {
       "author": "h7",
@@ -156,12 +156,12 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "e68d096cc1cbe18a4f3bbaad5704b243761091c722a924f9981d0910a1fcd96f",
-      "min_h7": "0.2.1",
+      "hash": "38b365ba6368ad94e3d434f6ffda631d04a53cec14b5ab22aed9ea760488b0d2",
+      "min_h7": "0.3.0",
       "requires": [
         "motion"
       ],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "sparkle": {
       "author": "h7",
@@ -186,12 +186,12 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "03d98661d3ff2d9d9ab9ee709a65dadffb4b2b7f9f7fec39e6f573997b8fc17f",
-      "min_h7": "0.2.1",
+      "hash": "91b3c67c43a113b4bcd4a9c47e118af878bfab25abb95e2c10a40cece44a04dd",
+      "min_h7": "0.3.0",
       "requires": [
         "motion"
       ],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "themes": {
       "author": "h7",
@@ -201,10 +201,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "5406407b4d2290c162a4b1af8d4ecd7282a0d6efa81d3204af8ade586b1390d0",
-      "min_h7": "0.2.1",
+      "hash": "bfd87949314927ca53ae8a995dc52077043d132bd6d63a61b185f1be10b6197c",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "thinking": {
       "author": "h7",
@@ -214,12 +214,12 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "279d509b7f95c5765b86dd5b267a7042f4a73a5f68a1e4d9c729e3fa71873bd3",
-      "min_h7": "0.2.1",
+      "hash": "7a74e0aacdc99b6c5d15a2ac85f7f68785616a2743d01ec85dede4f0497b4aa7",
+      "min_h7": "0.3.0",
       "requires": [
         "motion"
       ],
-      "version": "0.2.1"
+      "version": "0.3.0"
     },
     "timeline": {
       "author": "h7",
@@ -254,12 +254,12 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "6690031b00ccc129fc362d14f03509e3320721932a05a8362a99da6578cac2ca",
-      "min_h7": "0.2.1",
+      "hash": "91252781a51f61a51df164249c035c60e0c0a68a149ef9544277d3ac09621638",
+      "min_h7": "0.3.0",
       "requires": [
         "motion"
       ],
-      "version": "0.2.1"
+      "version": "0.3.0"
     }
   }
 }
