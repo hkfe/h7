@@ -1268,10 +1268,11 @@ impl Scripts {
         }
         let (book, refused) = self.read_settings(&found, &sources);
         for name in &refused {
-            sources.insert(
-                name.clone(),
-                Source::Unreadable("its plugin.toml is not valid".into()),
-            );
+            if let Some(Source::Code(_, _, origin)) = sources.get(name) {
+                let origin = origin.clone();
+                let why = "its plugin.toml is not valid".to_string();
+                sources.insert(name.clone(), Source::Unreadable(why, origin));
+            }
         }
         order.retain(|name| !refused.contains(name));
         {
