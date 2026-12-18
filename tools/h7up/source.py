@@ -29,8 +29,17 @@ from typing import Optional
 
 from .core import Build, Failure, Say, System
 
-#: The folders scripts/build reads: a new file in one goes into the build.
-BUILT_FROM = ("Cargo.toml", "Cargo.lock", "crates", "plugin-registry", "tools", "tui", "scripts")
+#: The folders scripts/build reads: a new untracked file in one goes into the build.
+BUILT_FROM = (
+    "Cargo.toml",
+    "Cargo.lock",
+    "protocol",
+    "server",
+    "clients/tui",
+    "plugin-registry",
+    "tools",
+    "scripts",
+)
 
 #: Branches H7 no longer moves on, and the branch that took over from each.
 #: A clean clone on one of them is switched over by ``h7 update``.

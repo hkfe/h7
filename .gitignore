@@ -1,7 +1,11 @@
 /target
 /dist
-tui/node_modules
-tui/dist
+/clients/*/node_modules
+/clients/*/dist
+# Left behind in clones updated across the move to clients/ (v0.3). Kept
+# for good: an old `h7 update` checks tui/ for new files.
+/tui/node_modules
+/tui/dist
 __pycache__/
 # Copied in by the site build (vercel.json)
 /site/install.sh

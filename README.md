@@ -15,7 +15,7 @@ thread on it and Luau plugins.
 | `ctrl+b`: the agents dashboard | The screensaver, after five idle minutes |
 
 These are real frames of the TUI against a made-up session, drawn by
-[`tui/scripts/render-readme-images.tsx`](tui/scripts/render-readme-images.tsx).
+[`clients/tui/scripts/render-readme-images.tsx`](clients/tui/scripts/render-readme-images.tsx).
 
 H7 is a preview (iteration 02). See [Status](#status).
 

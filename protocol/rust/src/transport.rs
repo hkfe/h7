@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn the_proof_hashes_the_key_and_the_nonce() {
         // sha256("h7-server-proof\nk\nn\n"); the TUI checks the same
-        // value (tui/test/connection.test.ts).
+        // value (clients/tui/test/connection.test.ts).
         assert_eq!(
             proof("k", "n"),
             "eeb742228baf2de9ddb5f27076ff202201ac1deb482573362256b0fd7bba1ed3"
