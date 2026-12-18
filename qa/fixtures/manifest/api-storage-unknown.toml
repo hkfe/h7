@@ -1,0 +1,12 @@
+schema = 2
+name = "storage-unknown"
+version = "0.1.0"
+description = "Contract fixture"
+authors = ["h7"]
+
+[h7]
+api = "^1.0"
+
+[storage]
+quota = "1MB"
+sqlite = true

@@ -29,8 +29,13 @@ import os
 import sys
 from fnmatch import fnmatchcase
 
-# `*` matches across `/`: "crates/*" is everything under crates/.
+# `*` matches across `/`: "server/*" is everything under server/.
 RUST_INPUTS = [
+    "protocol/*",
+    "server/*",
+    "devtools/fake-claude/*",
+    # Legacy (branches from before the move to layout C); check-deps L1
+    # fails them. Remove after v0.3.1.
     "crates/*",
     "Cargo.toml",
     "Cargo.lock",
@@ -47,13 +52,13 @@ GROUPS = {
     # Plugins are tested from Rust (h7-lua, h7-server's registry test), the
     # server reads tools/h7pkg (pkg.rs), and h7-protocol checks the TUI's
     # generated protocol.ts.
-    "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "tui/src/protocol.ts"],
+    "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts"],
     # The TUI, and the protocol it is generated from (ts-rs).
-    "tui": ["tui/*", "crates/h7-protocol/*"],
+    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.
-    "e2e": RUST_INPUTS + ["plugin-registry/*", "tui/*"],
+    "e2e": RUST_INPUTS + ["plugin-registry/*", "clients/tui/*", "tui/*"],
     # install.py, tools/ (h7up, h7pkg, the tests of .github/scripts) and what
     # those tests read.
     "python": [
@@ -62,6 +67,9 @@ GROUPS = {
         ".github/scripts/*",
         "scripts/registry.py",
         ".github/workflows/dispatch-bot.yml",
+        ".github/dispatch-app.json",
+        # Shared fixtures (tools/test_contract_fixtures.py checks them).
+        "qa/fixtures/*",
     ],
     "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*"],
     "luau": ["plugin-registry/*"],
@@ -76,9 +84,9 @@ GROUPS = {
         "scripts/pe-imports.py",
         ".cargo/*",
         "rust-toolchain.toml",
-        "tui/package.json",
-        "tui/package-lock.json",
-        "tui/scripts/*",
+        "clients/tui/package.json",
+        "clients/tui/package-lock.json",
+        "clients/tui/scripts/*",
         ".github/workflows/build.yml",
         ".github/workflows/release.yml",
         ".github/workflows/tag-release.yml",
@@ -86,6 +94,24 @@ GROUPS = {
         ".github/scripts/release.py",
     ],
 }
+
+# Paths that need no job: docs, the site, packaging and repo meta. Only the
+# tests read this list (every tracked path either plans a job or is here),
+# so a new top-level path is placed by a person, deliberately.
+NO_JOB = [
+    "docs/*",
+    "*.md",
+    "site/*",
+    "vercel.json",
+    "packaging/*",
+    "LICENSE",
+    ".gitignore",
+    ".gitattributes",
+    "scripts/check-site-links.sh",
+    "scripts/pr-label.sh",
+    ".github/pull_request_template.md",
+    ".github/ISSUE_TEMPLATE/*",
+]
 
 # A change to CI itself runs every test job on its pull request (not the
 # release build, which has its own inputs above).

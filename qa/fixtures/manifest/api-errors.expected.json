@@ -1,0 +1,6 @@
+{
+  "valid": true,
+  "normalized": {
+    "errors.net_down.level": "warn"
+  }
+}

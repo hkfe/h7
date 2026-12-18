@@ -5,7 +5,7 @@ Everything here works on an H7 home (``$H7_HOME``, else ``~/.h7``).
 Plugins live in the user's plugin folder, ``<home>/scripts/<name>/``,
 next to loose scripts; the lockfile is ``<home>/scripts/lock.json``,
 shared with h7-server, which seeds the default plugins
-(``crates/h7-server/src/seed.rs``). The defaults are registry plugins
+(``server/h7-server/src/seed.rs``). The defaults are registry plugins
 too: the index marks them ``"default": true``.
 """
 

@@ -1,0 +1,67 @@
+# What is core and what is a plugin
+
+H7 keeps its core small and trusted. Features are plugins built on narrow
+core primitives, even when they ship by default.
+
+## The rule
+
+Core is what must be trusted, shared or fast. Something stays in core when
+one of these holds:
+
+- **Authority**: the approval gate, the safety floor, consent, trust,
+  bypass.
+- **Ownership** of a process or a file format: `claude`'s stdin,
+  `threads.json`, `chats.json`, `config.toml`, the server lock file.
+- **Native capability** a Luau sandbox cannot have, offered as a narrow,
+  permissioned verb: OS notifications, a full-text index, reading every
+  Claude Code chat, Discord IPC.
+- **Hot-path cost**: parsing `claude`'s JSON lines, full-text search.
+- **Protocol semantics** every client relies on.
+
+Everything else is a plugin.
+
+## Where each piece lives
+
+| Piece | Where |
+|---|---|
+| The `claude` process, stream-json parsing, the hub, thread ids, `threads.json` | core |
+| Approval verbs, the pending map, plan-mode exit, typed rule derivation and matching (`rules.rs`) | core: the upper bound |
+| Rule storage: session rules (`threads.json`), folder and global rules, home-config allow lists | core |
+| Approval **policy**: deny lists, ask lists, offer shaping, secret guards, folder policies | plugins (`approvals` by default) |
+| Plugin runtime, budgets, consent, permissions, trust, seeding | core |
+| `h7.complete`, `h7.run`, `h7.agents.start` | core |
+| Reading Claude Code's chats (`h7-history`), scans and token usage | core |
+| Chat extras and per-plugin chat meta | core |
+| OS notifications, the full-text index | core capability; plugins decide when |
+| Forking a thread (the `--fork-session` launch and identity handling) | core verb; the `/fork` command is a plugin |
+| Notifications, usage, timeline, groups, search, worktrees, fan-out | plugins |
+| Discord IPC | core capability behind a default-on cargo feature |
+
+## The approval gate guarantee
+
+A request is auto-allowed only if core's typed match (`Rule::allows`) finds
+a rule the **user** made: a click on "don't ask again", or an entry in
+their home `config.toml` `[approvals] allow`.
+
+It must also hold that:
+
+- every approvals hook that ran returned pass;
+- every hook answered in time;
+- no approvals hook is lost to faults.
+
+**A plugin can turn any request into Ask or Deny. It can never turn
+anything into Allow.**
+
+Claude Code's own permission logic (`settings.json`, modes, hooks) runs
+before H7 and is never lowered by H7.
+
+What follows from this:
+
+- A hook that errors, overruns its budget or misses the deadline counts as
+  Ask.
+- While a plugin that registered an approvals hook is turned off because of
+  faults, nothing is auto-allowed. Disabling or removing that plugin
+  explicitly clears this.
+- A plugin may remove the "don't ask again" offer, or limit the scopes it
+  offers. It cannot add a scope core did not offer.
+- A folder's `.h7/` never adds allows. Folder plugins may only narrow.
