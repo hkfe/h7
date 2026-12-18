@@ -243,10 +243,8 @@ fn gap(x: Rect, y: Rect) -> (u16, u16) {
         let (a1, b1) = (a0 + an, b0 + bn);
         if a1 <= b0 {
             b0 - a1
-        } else if b1 <= a0 {
-            a0 - b1
         } else {
-            0
+            a0.saturating_sub(b1)
         }
     };
     (

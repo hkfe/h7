@@ -309,8 +309,11 @@ fn box_lines(c: char) -> Option<[u8; 4]> {
 }
 
 /// Block elements: `(x, y, w, h)` in eighths of a cell, and coverage.
-fn block(c: char) -> Option<(&'static [(i64, i64, i64, i64)], f32)> {
-    const FULL: &[(i64, i64, i64, i64)] = &[(0, 0, 8, 8)];
+/// Rectangles `(x, y, w, h)` in eighths of a cell.
+type Eighths = &'static [(i64, i64, i64, i64)];
+
+fn block(c: char) -> Option<(Eighths, f32)> {
+    const FULL: Eighths = &[(0, 0, 8, 8)];
     Some(match c {
         '█' => (FULL, 1.0),
         '░' => (FULL, 0.25),
@@ -563,7 +566,7 @@ fn tag(img: &mut Image, glyphs: &mut Glyphs<'_>, n: u8, x: i64, y: i64, c: Rgb) 
 
 /// The picture as a PNG: RGB, 8 bits, no metadata chunks.
 pub fn encode_png(image: &Image) -> Result<Vec<u8>, String> {
-    let rgb: Vec<u8> = (image.rgba.chunks_exact(4))
+    let rgb: Vec<u8> = (image.rgba.as_chunks::<4>().0.iter())
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     let mut out = Vec::new();
