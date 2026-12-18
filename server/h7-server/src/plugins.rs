@@ -918,19 +918,24 @@ impl Host {
                 let hub = self.hub.upgrade();
                 let session = (hub.as_ref()).and_then(|hub| hub.session(&request.session_id));
                 let mut verdicts = Verdicts::default();
-                let mut runtimes = vec![RuntimeKey::Global];
-                runtimes.extend(self.folder_runtime(&request.cwd, true));
                 let mut shown = Vec::new();
-                for runtime in runtimes {
+                for folder in [false, true] {
+                    // A deny is final: the folder's hooks are not asked, and
+                    // its runtime is not even made (that takes time).
+                    let denied = (verdicts.answers.iter())
+                        .any(|(_, narrow, _)| matches!(narrow, Narrow::Deny { .. }));
+                    let runtime = match folder {
+                        false => RuntimeKey::Global,
+                        true if denied => break,
+                        true => match self.folder_runtime(&request.cwd, true) {
+                            Some(key) => key,
+                            None => break,
+                        },
+                    };
                     let Some(scripts) = self.runtime(&runtime) else {
                         continue;
                     };
-                    // A deny is final: the folder's hooks are not asked.
-                    let denied = (verdicts.answers.iter())
-                        .any(|(_, narrow, _)| matches!(narrow, Narrow::Deny { .. }));
-                    if !denied {
-                        scripts.approvals(&request, session.as_ref(), until, &mut verdicts);
-                    }
+                    scripts.approvals(&request, session.as_ref(), until, &mut verdicts);
                     verdicts.lost.extend(scripts.guards().1);
                     shown.push((runtime, scripts.take_output()));
                 }
@@ -1763,12 +1768,13 @@ impl Host {
             return;
         };
         let idle = folder_idle();
-        // Never one with a lost approvals hook: it would be forgotten.
+        // Never one with an approvals hook, or a lost one: a new runtime
+        // whose guard then failed to load would not know it had one.
         let gone: Vec<PathBuf> = (self.folders.iter())
             .filter(|(folder, runtime)| {
                 runtime.used.elapsed() >= idle
                     && hub.sessions_in_folder(folder).is_empty()
-                    && runtime.scripts.guards().1.is_empty()
+                    && runtime.scripts.guard_owners().is_empty()
             })
             .map(|(folder, _)| folder.clone())
             .collect();

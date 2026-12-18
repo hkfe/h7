@@ -527,8 +527,8 @@ enum Source {
     Disabled,
     /// A plugin turned off after repeated errors or overruns.
     Off,
-    /// A file that could not be read: the error.
-    Unreadable(String),
+    /// A file that could not be read: the error, and where it is from.
+    Unreadable(String, Origin),
 }
 
 /// `motion.luau` -> `motion`.
@@ -568,7 +568,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
                 "was turned off after repeated errors (it loads again when its files change)",
             ));
         }
-        Some(Source::Unreadable(error)) => {
+        Some(Source::Unreadable(error, _)) => {
             return Err(needs(name, &format!("could not be read: {error}")));
         }
         None => {
@@ -1044,7 +1044,7 @@ impl Scripts {
             } else {
                 match fs::read_to_string(&f.path) {
                     Ok(code) => Source::Code(f.file.clone(), code, f.origin.clone()),
-                    Err(e) => Source::Unreadable(e.to_string()),
+                    Err(e) => Source::Unreadable(e.to_string(), f.origin.clone()),
                 }
             };
             let disabled = matches!(source, Source::Disabled);
@@ -1081,10 +1081,15 @@ impl Scripts {
         order.retain(|name| !off.iter().any(|id| id.name == *name));
         // Libraries load only when a plugin here requires them.
         if self.setup.folder_only {
+            // An unreadable one of the folder's is kept: it fails here, so
+            // an approvals hook it had is lost, not gone.
             order.retain(|name| {
                 matches!(
                     sources.get(name),
-                    Some(Source::Code(_, _, Origin::Folder(_)))
+                    Some(
+                        Source::Code(_, _, Origin::Folder(_))
+                            | Source::Unreadable(_, Origin::Folder(_))
+                    )
                 )
             });
         }
@@ -1196,7 +1201,6 @@ impl Scripts {
                 continue;
             }
             let mut answer = None;
-            let started = Instant::now();
             let ran = self.with_ctx(
                 &owner,
                 &script,
@@ -1211,7 +1215,7 @@ impl Scripts {
             );
             // An answer after the deadline counts as none, however it
             // got past the budget.
-            let late = started.elapsed() > left;
+            let late = Instant::now() > until;
             match answer.filter(|_| ran && !late) {
                 Some((narrow, choice, asked_allow)) => {
                     if asked_allow && let Some(log) = &self.setup.log {
