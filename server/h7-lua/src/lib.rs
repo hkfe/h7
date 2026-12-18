@@ -11,7 +11,8 @@
 //!
 //! `h7` also has `theme(name, colors)`, `key(key, description, fn(ctx),
 //! opts?)`, `motion(spec)`, `working_words(words, {every_ms?, style?}?)`,
-//! `config(key)`, `sessions()`, `fs` (`read`, `parent`, `join`) and
+//! `config(key)`, `sessions()`, `fs` (`read`, `parent`, `join`),
+//! `store` (`get`, `set`, `delete`, `keys`, `usage`, `flush`) and
 //! `require(name)`. `ctx` has `session` (nil
 //! without one), `size` (`{columns, rows}` when a key sent it),
 //! `notify(text, level?)`, `status(text_or_spans, style?, {slot?}?)`,
@@ -51,12 +52,14 @@ mod consent;
 mod env;
 pub mod error;
 pub mod json;
+mod store;
 mod task;
 mod ui;
 
 pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
+pub use store::{StoreBook, StoreWrite};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};
 
 use std::cell::RefCell;
@@ -212,6 +215,9 @@ pub struct Setup {
     /// across reloads (and shared by every runtime H7 has). Without one,
     /// the runtime keeps its own.
     pub consent: Option<Consent>,
+    /// Plugin data shared across runtimes and reloads. Without a book,
+    /// this runtime keeps its own data in memory and flushes immediately.
+    pub store: Option<StoreBook>,
     /// Where overruns are logged, with the plugin, so budgets can be tuned.
     pub log: Option<Log>,
 }
@@ -498,6 +504,9 @@ struct Registry {
     route: Option<String>,
     /// Futures not done yet, by the plugin that made them.
     pending: Vec<(Rc<PluginId>, std::rc::Weak<RefCell<task::FutureState>>)>,
+    /// Store writes whose futures this runtime resolves.
+    flushes: Vec<store::Flush>,
+    store: StoreBook,
     /// What runs once the entry point under way returns.
     ready: std::collections::VecDeque<task::Ready>,
     /// Whether [`Scripts::settle`] runs.
@@ -878,6 +887,7 @@ pub struct Scripts {
     gate: Rc<Gate>,
     faults: FaultBook,
     consent: Consent,
+    store: StoreBook,
 }
 
 /// Which kind of entry point runs, for its budget.
@@ -933,6 +943,7 @@ impl Scripts {
     }
 
     pub fn load_with(setup: Setup) -> Scripts {
+        let store = setup.store.clone().unwrap_or_default();
         let faults = setup.faults.clone().unwrap_or_default();
         let consent = setup.consent.clone().unwrap_or_default();
         let mut scripts = Scripts {
@@ -944,6 +955,7 @@ impl Scripts {
             gate: Rc::default(),
             faults,
             consent,
+            store,
         };
         scripts.reload();
         scripts
@@ -988,6 +1000,7 @@ impl Scripts {
             setup: Rc::clone(&self.setup),
             bypass: self.setup.bypass.clone(),
             consent: self.consent.clone(),
+            store: self.store.clone(),
             ..Registry::default()
         }));
         let found = scan(&self.dirs());
@@ -1607,8 +1620,8 @@ impl Scripts {
         std::mem::take(&mut self.registry.borrow_mut().output)
     }
 
-    /// When the next timer is due, or a waiting task runs out of time
-    /// ([`WALL`]), if one waits.
+    /// When the next timer is due, a store flush needs checking or a
+    /// waiting task runs out of time ([`WALL`]).
     pub fn next_timer(&self) -> Option<Instant> {
         let r = self.registry.borrow();
         if !r.ready.is_empty() {
@@ -1616,21 +1629,26 @@ impl Scripts {
             return Some(Instant::now());
         }
         let timers = r.timers.values().map(|t| t.due);
-        timers.chain(r.tasks.values().map(|t| t.wall)).min()
+        timers
+            .chain(r.tasks.values().map(|t| t.wall))
+            .chain(r.flushes.iter().map(|f| f.due))
+            .min()
     }
 
-    /// Runs the timers that are due, oldest due first, each with a `ctx`
-    /// about no session. An `h7.every` timer is due again a period after
-    /// it was (or after now, when it fell behind). False if none was due.
+    /// Resolves completed flushes and runs due timers, oldest due first,
+    /// each with a `ctx` about no session. An `h7.every` timer is due again
+    /// a period after it was (or after now, when it fell behind). True
+    /// for a completed flush or a due timer.
     pub fn run_timers(&mut self) -> bool {
         let now = Instant::now();
+        let flushed = store::poll(&self.lua, &mut self.registry.borrow_mut(), now);
         self.expire_tasks(now);
         let mut due: Vec<(Instant, u64)> = (self.registry.borrow().timers.iter())
             .filter(|(_, t)| t.due <= now)
             .map(|(id, t)| (t.due, *id))
             .collect();
         due.sort();
-        let ran = !due.is_empty();
+        let ran = flushed || !due.is_empty();
         for (_, id) in due {
             // One that ran before may have cancelled it.
             let found = {

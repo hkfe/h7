@@ -25,8 +25,8 @@ use h7_protocol::PickOption;
 /// `h7.on(event_kind, fn)`, `h7.theme(name, colors)`, `h7.motion(spec)`,
 /// `h7.key(key, description, fn(ctx), opts?)`, `h7.config(key)`,
 /// `h7.sessions()`, `h7.require(name)` (another script's module), and with a core `h7.rename_chat(id, name)` and
-/// `h7.pin_chat(id, pinned)`. Every function in it acts as `id`, whoever
-/// calls it.
+/// `h7.pin_chat(id, pinned)`. Permissions belong to `id`. The store uses
+/// the plugin acting at the time of each call, even inside a library.
 pub fn plugin_h7(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -178,6 +178,7 @@ pub fn plugin_h7(
         })?,
     )?;
     h7.set("fs", fs_table(lua)?)?;
+    h7.set("store", crate::store::table(lua, registry)?)?;
     h7.set("null", crate::json::null(lua))?;
     h7.set(
         "array",

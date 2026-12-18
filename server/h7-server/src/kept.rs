@@ -280,12 +280,24 @@ pub fn start(home: &Path) -> io::Result<Held> {
 /// so a crash or a power loss midway leaves one list or the other.
 pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     let text = serde_json::to_string_pretty(&File { epoch, threads }).map_err(io::Error::other)?;
-    let path = home.join(FILE);
+    write_synced(home, FILE, text.as_bytes())?;
+    // The rename itself, on disk.
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(home) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+/// Replaces a file with a new private one, synced before renaming it.
+/// The caller syncs the directory after the rename on Unix.
+pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let path = dir.join(name);
     let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temp = home.join(format!("{FILE}.{}-{n}.tmp", std::process::id()));
+    let temp = dir.join(format!("{name}.{}-{n}.tmp", std::process::id()));
+    let mut file = private(&temp)?;
     let written = (|| {
-        let mut file = private(&temp)?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         replace(&temp, &path)
@@ -293,13 +305,7 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     if written.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    written?;
-    // The rename itself, on disk.
-    #[cfg(unix)]
-    if let Ok(dir) = fs::File::open(home) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
+    written
 }
 
 /// A new file only its owner reads (first messages and rules are in it).

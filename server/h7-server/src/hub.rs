@@ -22,7 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
-use h7_lua::{Ui, UiPiece};
+use h7_lua::{StoreBook, Ui, UiPiece};
 use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
 
 use crate::conn::{self, Attach, Conn};
@@ -227,7 +227,7 @@ impl Hub {
 
     /// A hub for epoch `held.epoch`, whose file holds `held.threads`
     /// (see [`kept::start`]); they are held again by [`Hub::reopen`].
-    pub fn new(core: Core, held: &kept::Held) -> Arc<Hub> {
+    pub fn new(core: Core, held: &kept::Held, stores: StoreBook) -> Arc<Hub> {
         let core = Arc::new(core);
         let (wake, woken) = sync_channel(1);
         let memory = Memory {
@@ -241,7 +241,12 @@ impl Hub {
             thread::spawn(move || tell(teller, woken));
             let presence = crate::presence::start(&core);
             Hub {
-                plugins: Plugins::start(hub.clone(), Arc::clone(&core), Arc::clone(&presence)),
+                plugins: Plugins::start(
+                    hub.clone(),
+                    Arc::clone(&core),
+                    Arc::clone(&presence),
+                    stores,
+                ),
                 presence,
                 core,
                 state: Mutex::default(),
@@ -1445,6 +1450,8 @@ impl Hub {
         for closed in closing {
             let _ = closed.join();
         }
+        // Finish queued plugin jobs before the server drains their stores.
+        self.plugins.stop();
         // What shows on Discord goes with H7.
         self.presence.stop(Duration::from_secs(2));
     }
