@@ -257,7 +257,14 @@ export type Row = {
 
 export type Cell =
   | { ago_ms: number }
+  | BarCell
   | Array<Span>
+
+export type BarCell = {
+  start: number,
+  len: number,
+  style?: Style,
+};
 
 export type Hint = {
   key: string,
