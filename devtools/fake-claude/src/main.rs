@@ -17,11 +17,12 @@
 //!
 //! - `line_delay_ms` sleeps that many milliseconds before each replayed line.
 //! - `truncate_line` writes just the first half of that line's bytes, without
-//!   a newline, then exits with `code` (default 1).
+//!   a newline, then exits with `code` (0 to 255, default 1).
 //! - `garbage_after_lines` adds one line of invalid UTF-8 and a lone `{`
 //!   after that many lines.
 //! - `pause_after_lines` creates `fake-claude.reached` after that many lines
-//!   and checks every 10 ms for `fake-claude.go` before going on.
+//!   and checks every 10 ms for `fake-claude.go` before going on; then it
+//!   removes both.
 //! - `abort_after_lines` crashes without cleanup after that many lines.
 //! - `exit_after_lines` flushes stdout and exits with `code` (default 1)
 //!   after that many lines.
@@ -66,7 +67,8 @@ struct Chaos {
     pause_after_lines: usize,
     abort_after_lines: usize,
     exit_after_lines: usize,
-    code: i32,
+    /// 0 to 255: what every system reports as it is.
+    code: u8,
 }
 
 impl Default for Chaos {
@@ -102,7 +104,7 @@ impl Chaos {
         }
         if n == self.truncate_line {
             emit_bytes(&line.as_bytes()[..line.len() / 2]);
-            std::process::exit(self.code);
+            std::process::exit(i32::from(self.code));
         }
         emit(line);
         if n == self.garbage_after_lines {
@@ -114,12 +116,16 @@ impl Chaos {
             while !std::path::Path::new("fake-claude.go").exists() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
+            // Gone again: the next launch here pauses too, and a harness
+            // never takes this pause's marker for the next one's.
+            let _ = std::fs::remove_file("fake-claude.go");
+            let _ = std::fs::remove_file("fake-claude.reached");
         }
         if n == self.abort_after_lines {
             std::process::abort();
         }
         if n == self.exit_after_lines {
-            std::process::exit(self.code);
+            std::process::exit(i32::from(self.code));
         }
     }
 }

@@ -63,8 +63,13 @@ impl<'a> Fake<'a> {
     }
 
     fn poll(&mut self) -> Option<ExitStatus> {
-        assert!(Instant::now() < self.deadline, "fake-claude timed out");
-        self.child.try_wait().unwrap()
+        // An exit is taken even when the machine was too slow to look.
+        let status = self.child.try_wait().unwrap();
+        assert!(
+            status.is_some() || Instant::now() < self.deadline,
+            "fake-claude timed out"
+        );
+        status
     }
 
     fn wait(mut self) -> Output {
@@ -100,6 +105,12 @@ fn abort_after_lines_crashes() {
     assert!(!out.status.success());
     assert_ne!(out.status.code(), Some(137));
     assert_eq!(out.stdout, lines(2).as_bytes());
+    // A crash, not an exit: a signal on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert!(out.status.signal().is_some(), "{:?}", out.status);
+    }
 }
 
 #[test]
@@ -132,6 +143,16 @@ fn pause_after_lines_waits_for_go() {
     let out = fake.wait();
     assert!(out.status.success());
     assert_eq!(out.stdout, lines(3).as_bytes());
+    // Both markers go: the next launch here pauses again.
+    assert!(!reached.exists());
+    assert!(!dir.join("fake-claude.go").exists());
+    let mut again = Fake::start(dir, &[]);
+    while !reached.exists() {
+        assert!(again.poll().is_none(), "the second launch did not pause");
+        thread::sleep(Duration::from_millis(10));
+    }
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
+    assert!(again.wait().status.success());
 }
 
 #[test]
@@ -205,10 +226,14 @@ fn invalid_chaos_is_a_test_error() {
         r#"{"code":"1"}"#,
         r#"{"truncate_line":null}"#,
         r#"{"line_delay_ms":-1}"#,
+        // An exit code Unix would report as another.
+        r#"{"code":256}"#,
+        r#"{"code":-1}"#,
     ] {
         let out = run(chaos);
         assert_eq!(out.status.code(), Some(2), "{chaos}");
-        assert!(!out.stderr.is_empty(), "{chaos}");
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("fake-claude.chaos.json"), "{chaos}: {said}");
         assert!(out.stdout.is_empty(), "{chaos}");
     }
 }
