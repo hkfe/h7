@@ -171,6 +171,11 @@ pub struct Setup {
     /// H7's bundled scripts: file name and code, loaded after the built-in
     /// one and before the user's.
     pub bundled: Vec<(&'static str, &'static str)>,
+    /// The manifests of `bundled` plugins, by plugin name (`motion`), as
+    /// `h7_manifest::parse_dir` reads them: a bundled plugin with one gets
+    /// its settings as a plugin folder's does. Tests use it; H7 itself
+    /// loads its defaults from the plugin folder.
+    pub manifests: Vec<(String, h7_manifest::Manifest)>,
     /// Plugins not to load, bundled or the user's, by name with or without
     /// `.luau`.
     pub disabled: Vec<String>,
@@ -968,13 +973,20 @@ impl Scripts {
         let mut refused = Vec::new();
         let mut notices = Vec::new();
         for (name, source) in sources {
-            let Source::Code(file, _, _) = source else {
+            let Source::Code(file, _, origin) = source else {
                 continue;
             };
-            let Some(f) = found.iter().find(|f| f.entry && f.file == *file) else {
-                continue;
+            // The file that won the name: the last of its origin.
+            let winner =
+                (found.iter().rev()).find(|f| f.entry && f.file == *file && f.origin == *origin);
+            let read = match winner {
+                Some(f) => settings::manifest_for(&f.path, name),
+                None => match self.setup.manifests.iter().find(|(n, _)| n == name) {
+                    Some((_, m)) => settings::given(m, name),
+                    None => continue,
+                },
             };
-            match settings::manifest_for(&f.path, name) {
+            match read {
                 settings::Read::Nothing => {}
                 settings::Read::Invalid { schema_2, problems } => {
                     let then = if schema_2 {
@@ -1110,7 +1122,8 @@ impl Scripts {
     /// Whether a script file changed since the scripts loaded (what
     /// [`Scripts::reload_if_changed`] would reload for).
     pub fn changed(&self) -> bool {
-        stamps(&scan(&self.dirs())) != self.stamps
+        let found = scan(&self.dirs());
+        stamps(&found) != self.stamps || manifest_stamps(&found) != self.manifest_stamps
     }
 
     pub fn reload_if_changed(&mut self) -> bool {
@@ -1280,11 +1293,16 @@ impl Scripts {
             });
         }
         let (book, refused) = self.read_settings(&found, &sources);
-        for name in &refused {
-            if let Some(Source::Code(_, _, origin)) = sources.get(name) {
-                let origin = origin.clone();
+        // A refused plugin does not load, nor do its other files (for a
+        // plugin that requires them). It counts as failed: a guard it had
+        // is lost, not gone.
+        for (module, source) in sources.iter_mut() {
+            let plugin = module.split('/').next().unwrap_or_default();
+            if refused.iter().any(|r| r == plugin)
+                && let Source::Code(_, _, origin) = source
+            {
                 let why = "its plugin.toml is not valid".to_string();
-                sources.insert(name.clone(), Source::Unreadable(why, origin));
+                *source = Source::Unreadable(why, origin.clone());
             }
         }
         order.retain(|name| !refused.contains(name));
@@ -1293,6 +1311,7 @@ impl Scripts {
             r.sources = sources;
             r.off = off;
             r.settings = book;
+            r.failed.extend(refused);
         }
         // A script that needs another loads it first, from `h7.require`;
         // each loads once, and one that failed is not tried again.

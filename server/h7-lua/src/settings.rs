@@ -45,10 +45,11 @@ pub fn manifest_for(entry: &Path, name: &str) -> Read {
         return Read::Nothing;
     };
     let schema = match toml::from_str::<toml::Table>(&text) {
-        Ok(table) => table
-            .get("schema")
-            .and_then(toml::Value::as_integer)
-            .unwrap_or(1),
+        // A schema that is not a number is a new manifest gone wrong.
+        Ok(table) => match table.get("schema") {
+            None => 1,
+            Some(v) => v.as_integer().unwrap_or(2),
+        },
         Err(e) => {
             return Read::Invalid {
                 schema_2: false,
@@ -73,6 +74,25 @@ pub fn manifest_for(entry: &Path, name: &str) -> Read {
         },
         // An old manifest H7 never checked: it loads as before.
         Err(_) => Read::Nothing,
+    }
+}
+
+/// A manifest read already (a bundled plugin's), as [`manifest_for`]
+/// would take it.
+pub fn given(m: &Manifest, name: &str) -> Read {
+    if m.name != name {
+        return Read::Invalid {
+            schema_2: m.schema >= 2,
+            problems: vec![format!(
+                "h7/manifest_invalid: plugin.toml names it {}, but it loads as {name}",
+                m.name
+            )],
+        };
+    }
+    if m.schema >= 2 || !m.settings.is_empty() {
+        Read::Valid(Box::new(m.clone()))
+    } else {
+        Read::Nothing
     }
 }
 

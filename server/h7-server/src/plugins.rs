@@ -1606,6 +1606,7 @@ impl Host {
             disabled,
             core: Some(Arc::clone(core)),
             bundled: Vec::new(),
+            manifests: Vec::new(),
             sessions: Some(Arc::new({
                 let hub = hub.clone();
                 move || hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
