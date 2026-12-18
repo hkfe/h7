@@ -1966,16 +1966,32 @@ fn history_table(
     let (r, owner) = (Rc::clone(registry), Rc::clone(id));
     history.set(
         "usage",
-        lua.create_function(move |lua, (opts, function): (Option<Table>, Function)| {
+        lua.create_function(move |lua, (first, second): (Value, Option<Function>)| {
+            // `usage(fn)` or `usage(opts, fn)`.
+            let (opts, function) = match (first, second) {
+                (Value::Function(function), None) => (None, function),
+                (Value::Nil, Some(function)) => (None, function),
+                (Value::Table(opts), Some(function)) => (Some(opts), function),
+                _ => {
+                    return Err(mlua::Error::runtime(
+                        "h7.history.usage takes ({since_ms}?, fn(rows, ctx))",
+                    ));
+                }
+            };
             let since = match &opts {
                 Some(opts) => opts.get::<Option<f64>>("since_ms")?,
                 None => None,
             };
-            // Whole, non-negative milliseconds; anything else is from the start.
-            let since = since
-                .filter(|ms| ms.is_finite() && *ms >= 0.0)
-                .map(|ms| ms.min(u64::MAX as f64) as u64);
-            let job = HistoryJob::Usage(since);
+            // Whole milliseconds since 1970, as `h7.now_ms()` gives.
+            const MAX_MS: f64 = 9_007_199_254_740_991.0;
+            if let Some(ms) = since
+                && !(ms.is_finite() && ms >= 0.0 && ms.fract() == 0.0 && ms <= MAX_MS)
+            {
+                return Err(mlua::Error::runtime(format!(
+                    "h7.history.usage: since_ms is whole milliseconds since 1970, not {ms}"
+                )));
+            }
+            let job = HistoryJob::Usage(since.map(|ms| ms as u64));
             scan_history(lua, &r, &owner, access.as_ref(), job, function)
         })?,
     )?;

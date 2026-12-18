@@ -29,6 +29,10 @@ impl FakeHistory {
 }
 
 const READER: &str = r#"--! permissions: history
+h7.command("badusage", "Bad usage", function(args, ctx)
+  local ok, err = pcall(h7.history.usage, { since_ms = -1 }, function() end)
+  ctx.notify(tostring(err))
+end)
 h7.command("usage", "Usage", function(args, ctx)
   h7.history.usage({ since_ms = 5 }, function(rows, ctx)
     if rows.error then ctx.notify(rows.error) return end
@@ -193,4 +197,12 @@ fn usage_comes_back_as_rows() {
         pieces(&mut scripts),
         [notice("1:2026-12-18:opus:1:2:3:4:5")]
     );
+    // A bad time is the plugin's error; it starts nothing.
+    assert!(scripts.run_command("badusage", "", None));
+    let shown = pieces(&mut scripts);
+    assert!(
+        matches!(&shown[..], [UiPiece::Notice { text, .. }] if text.contains("since_ms")),
+        "{shown:?}"
+    );
+    assert_eq!(history.started.lock().unwrap().len(), 1);
 }

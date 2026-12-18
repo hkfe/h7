@@ -1,10 +1,9 @@
 //! Tokens Claude Code used, from its stored chats: per day (UTC) and model.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
-use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -26,46 +25,85 @@ pub struct UsageRow {
     pub messages: u64,
 }
 
+/// One reply, from however many lines repeat it.
+#[derive(Debug, Default)]
+struct Reply {
+    /// The earliest time a line of it has.
+    at: u64,
+    model: String,
+    input: u64,
+    output: u64,
+    cache_creation: u64,
+    cache_read: u64,
+}
+
 /// The tokens of every reply Claude stored since `since_ms` (Unix ms; all
-/// with `None`), by day and model, oldest first. A reply is counted once,
-/// however many lines (one per content block) or chats (a resumed or
-/// forked chat copies earlier ones) repeat it. Lines with no time, no
-/// model or no usage, and H7's own `<synthetic>` replies, are skipped.
+/// with `None`), by day and model, oldest first. Chats and their
+/// subagents' transcripts (`<chat>/subagents/*.jsonl`) are read.
+///
+/// A reply is counted once, however many lines (one per content block)
+/// or chats (a resumed or forked chat copies earlier ones) repeat it: by
+/// its message id, else its request id, else the line's uuid. Its tokens
+/// are the most any of its lines reports (a block written early may
+/// report fewer) and its time the earliest. Lines with no time, model or
+/// usage, and `<synthetic>` replies, are skipped; a file that cannot be
+/// read counts as empty.
 pub fn usage(claude_dir: &Path, since_ms: Option<u64>) -> io::Result<Vec<UsageRow>> {
-    let mut rows: BTreeMap<(String, String), UsageRow> = BTreeMap::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let since = since_ms.unwrap_or(0);
+    let mut replies: HashMap<String, Reply> = HashMap::new();
+    let mut anonymous: Vec<Reply> = Vec::new();
     for project in subdirs(&claude_dir.join("projects")) {
-        for path in jsonl_files(&project) {
-            // A file last written before `since` has nothing newer.
-            let modified = (path.metadata().and_then(|m| m.modified()).ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(u64::MAX, |d| {
-                    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-                });
-            if modified < since {
-                continue;
-            }
+        let mut files: Vec<PathBuf> = jsonl_files(&project).collect();
+        for chat in subdirs(&project).collect::<Vec<_>>() {
+            let subagents = chat.join("subagents");
+            files.extend(jsonl_files(&subagents).collect::<Vec<_>>());
+        }
+        for path in files {
             let Ok(file) = File::open(&path) else {
                 continue;
             };
+            let mut first = true;
             for line in BufReader::new(file).split(b'\n') {
                 let Ok(line) = line else {
                     break;
                 };
+                let line = if first {
+                    line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&line)
+                } else {
+                    &line[..]
+                };
+                first = false;
                 // Cheap check before parsing: only replies carry usage.
-                if !contains(&line, b"\"usage\"") {
+                if !contains(line, b"\"usage\"") {
                     continue;
                 }
-                let Ok(text) = std::str::from_utf8(&line) else {
+                let Ok(text) = std::str::from_utf8(line) else {
                     continue;
                 };
-                let Some(value) = parse_line(text) else {
-                    continue;
-                };
-                count(&value, since, &mut seen, &mut rows);
+                if let Some(value) = parse_line(text) {
+                    read_reply(&value, &mut replies, &mut anonymous);
+                }
             }
         }
+    }
+    let since = since_ms.unwrap_or(0);
+    let mut rows: BTreeMap<(String, String), UsageRow> = BTreeMap::new();
+    for reply in replies.into_values().chain(anonymous) {
+        if reply.at < since {
+            continue;
+        }
+        let day = day_of(reply.at);
+        let row = (rows.entry((day.clone(), reply.model.clone()))).or_insert_with(|| UsageRow {
+            day,
+            model: reply.model.clone(),
+            ..UsageRow::default()
+        });
+        row.input_tokens = row.input_tokens.saturating_add(reply.input);
+        row.output_tokens = row.output_tokens.saturating_add(reply.output);
+        row.cache_creation_tokens = row
+            .cache_creation_tokens
+            .saturating_add(reply.cache_creation);
+        row.cache_read_tokens = row.cache_read_tokens.saturating_add(reply.cache_read);
+        row.messages += 1;
     }
     Ok(rows.into_values().collect())
 }
@@ -74,12 +112,8 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-fn count(
-    value: &Value,
-    since: u64,
-    seen: &mut HashSet<String>,
-    rows: &mut BTreeMap<(String, String), UsageRow>,
-) {
+/// Folds one line into the reply it belongs to.
+fn read_reply(value: &Value, replies: &mut HashMap<String, Reply>, anonymous: &mut Vec<Reply>) {
     if value["type"] != "assistant" {
         return;
     }
@@ -88,41 +122,44 @@ fn count(
     else {
         return;
     };
-    if model == "<synthetic>" {
+    if model.is_empty() || model == "<synthetic>" {
         return;
     }
     let Some(at) = value["timestamp"].as_str().and_then(rfc3339_ms) else {
         return;
     };
-    if at < since {
-        return;
-    }
-    // The reply's id, with the request's when given: the same reply
-    // written again counts once.
-    let id = match (message["id"].as_str(), value["requestId"].as_str()) {
-        (Some(id), Some(request)) => format!("{id}:{request}"),
-        (Some(id), None) => id.to_string(),
-        // No id: each line on its own.
-        (None, _) => match value["uuid"].as_str() {
-            Some(uuid) => format!("uuid:{uuid}"),
-            None => String::new(),
-        },
-    };
-    if !id.is_empty() && !seen.insert(id) {
-        return;
-    }
     let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-    let day = day_of(at);
-    let row = (rows.entry((day.clone(), model.to_string()))).or_insert_with(|| UsageRow {
-        day,
+    let line = Reply {
+        at,
         model: model.to_string(),
-        ..UsageRow::default()
-    });
-    row.input_tokens += tokens("input_tokens");
-    row.output_tokens += tokens("output_tokens");
-    row.cache_creation_tokens += tokens("cache_creation_input_tokens");
-    row.cache_read_tokens += tokens("cache_read_input_tokens");
-    row.messages += 1;
+        input: tokens("input_tokens"),
+        output: tokens("output_tokens"),
+        cache_creation: tokens("cache_creation_input_tokens"),
+        cache_read: tokens("cache_read_input_tokens"),
+    };
+    let id = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let key = (id(&message["id"]).map(|id| format!("message:{id}")))
+        .or_else(|| id(&value["requestId"]).map(|id| format!("request:{id}")))
+        .or_else(|| id(&value["uuid"]).map(|id| format!("line:{id}")));
+    let Some(key) = key else {
+        // Nothing says which reply it is: on its own.
+        anonymous.push(line);
+        return;
+    };
+    match replies.get_mut(&key) {
+        Some(reply) => {
+            if line.at < reply.at {
+                reply.at = line.at;
+            }
+            reply.input = reply.input.max(line.input);
+            reply.output = reply.output.max(line.output);
+            reply.cache_creation = reply.cache_creation.max(line.cache_creation);
+            reply.cache_read = reply.cache_read.max(line.cache_read);
+        }
+        None => {
+            replies.insert(key, line);
+        }
+    }
 }
 
 /// `YYYY-MM-DD` (UTC) of Unix time `ms`.
@@ -220,6 +257,75 @@ mod tests {
         let rows = usage(dir.path(), Some(since)).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].messages, 2);
+    }
+
+    #[test]
+    fn a_reply_takes_its_largest_count_its_earliest_time_and_subagents_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects").join("p");
+        let sub = project.join("chat").join("subagents");
+        fs::create_dir_all(&sub).unwrap();
+        // The thinking block written first reports 1 output token; the
+        // text block, a moment later and past midnight, the reply's 337.
+        let a = [
+            reply("m1", "r1", "2026-12-17T23:59:59.900Z", "opus", 5, 1),
+            reply("m1", "r1", "2026-12-18T00:00:00.100Z", "opus", 5, 337),
+        ]
+        .join("\n");
+        fs::write(project.join("chat.jsonl"), format!("\u{feff}{a}\n")).unwrap();
+        fs::write(
+            sub.join("agent-1.jsonl"),
+            reply("m2", "r2", "2026-12-18T10:00:00.000Z", "haiku", 2, 3),
+        )
+        .unwrap();
+        let rows = usage(dir.path(), None).unwrap();
+        let summary: Vec<(&str, &str, u64, u64)> = (rows.iter())
+            .map(|r| {
+                (
+                    r.day.as_str(),
+                    r.model.as_str(),
+                    r.output_tokens,
+                    r.messages,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("2026-12-17", "opus", 337, 1),
+                ("2026-12-18", "haiku", 3, 1)
+            ]
+        );
+        // Since midnight the reply is still the 17th's: not counted.
+        let since = rfc3339_ms("2026-12-18T00:00:00.000Z").unwrap();
+        let rows = usage(dir.path(), Some(since)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].model, "haiku");
+    }
+
+    #[test]
+    fn a_reply_with_only_a_request_id_or_none_still_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects").join("p");
+        fs::create_dir_all(&project).unwrap();
+        let at = "2026-12-18T10:00:00.000Z";
+        let bare = |request: &str| {
+            json!({
+                "type": "assistant", "timestamp": at, "requestId": request,
+                "message": {"id": "", "model": "opus", "usage": {"output_tokens": 4}}
+            })
+            .to_string()
+        };
+        let none = json!({
+            "type": "assistant", "timestamp": at,
+            "message": {"model": "opus", "usage": {"output_tokens": 1}}
+        })
+        .to_string();
+        let lines = [bare("r1"), bare("r1"), bare("r2"), none].join("\n");
+        fs::write(project.join("a.jsonl"), lines).unwrap();
+        let rows = usage(dir.path(), None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].output_tokens, rows[0].messages), (9, 3));
     }
 
     #[test]
