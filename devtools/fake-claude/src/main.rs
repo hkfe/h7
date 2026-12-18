@@ -21,6 +21,10 @@
 //! `control_response` is read for each. Control requests
 //! H7 sends (interrupt, set_model, ...) are answered with success.
 //!
+//! With `--fork-session` its `init` line reports the `--resume` id plus
+//! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
+//! option unless `FAKE_CLAUDE_FORK_AT=1`.
+//!
 //! With `--output-format json` (a one-off headless call, as `h7.complete`
 //! makes) it reads the prompt from stdin, logs it as
 //! `{"prompt": ...}`, and prints one result: `fake-claude.control.json`'s
@@ -146,16 +150,25 @@ fn finish(fake: &mut Fake, code: i32) -> ! {
 /// `line`, but an `init` line reports the `--permission-mode` it was
 /// launched with, as the real CLI's does; the recorded one otherwise.
 fn launched_as(line: &str, args: &[String]) -> String {
-    let mode = args
-        .windows(2)
-        .find(|w| w[0] == "--permission-mode")
-        .map(|w| w[1].clone());
-    let Some(mode) = mode else {
+    let flag = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
+    let mode = flag("--permission-mode");
+    // A fork is the resumed chat under a new id.
+    let fork = args
+        .iter()
+        .any(|a| a == "--fork-session")
+        .then(|| flag("--resume").map(|id| format!("{id}-fork")))
+        .flatten();
+    if mode.is_none() && fork.is_none() {
         return line.to_string();
-    };
+    }
     match serde_json::from_str::<Value>(line) {
         Ok(mut value) if value["type"] == "system" && value["subtype"] == "init" => {
-            value["permissionMode"] = json!(mode);
+            if let Some(mode) = mode {
+                value["permissionMode"] = json!(mode);
+            }
+            if let Some(fork) = fork {
+                value["session_id"] = json!(fork);
+            }
             value.to_string()
         }
         _ => line.to_string(),
@@ -177,6 +190,16 @@ fn emit(line: &str) {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Asked what it can do: it answers, and writes nothing.
+    if args == ["--help"] {
+        let at = std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1");
+        println!("Usage: claude [options]\n  --resume <id>\n  --fork-session");
+        if at {
+            println!("  --resume-session-at <message id>");
+        }
+        return;
+    }
     let log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -196,6 +219,13 @@ fn main() {
         .any(|w| w[0] == "--output-format" && w[1] == "json")
     {
         return headless(&mut fake, &args);
+    }
+    // Only a CLI that knows it takes `--resume-session-at`.
+    if args.iter().any(|a| a == "--resume-session-at")
+        && std::env::var_os("FAKE_CLAUDE_FORK_AT").is_none_or(|v| v != "1")
+    {
+        eprintln!("error: unknown option '--resume-session-at'");
+        std::process::exit(1);
     }
     if std::path::Path::new("fake-claude.stall").exists() {
         std::thread::sleep(std::time::Duration::from_secs(30));

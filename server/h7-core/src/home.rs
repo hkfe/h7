@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::rules::Rule;
 
 /// `config.toml`. Keys H7 does not know are ignored: the folder may be
 /// shared with other H7 versions.
@@ -82,84 +85,38 @@ pub fn allowed(home: &Path, plugin: &str, permission: &str) -> bool {
 /// UTF-8, say UTF-16 from Windows PowerShell) or is not valid TOML is an
 /// error, and stays as it is.
 pub fn allow(home: &Path, plugin: &str, permission: &str) -> io::Result<()> {
-    let path = home.join("config.toml");
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(unchanged(&path, e)),
-    };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let table: toml::Table = toml::from_str(text).map_err(|e| {
-        unchanged(
-            &path,
-            io::Error::new(io::ErrorKind::InvalidData, e.to_string()),
-        )
-    })?;
-    // From the table: a name with a dot is one key, not two.
-    let mut list: Vec<String> = (table.get("plugins"))
-        .and_then(|p| p.get("allowed"))
-        .and_then(|a| a.get(plugin))
-        .and_then(|v| v.as_array())
-        .map(|list| {
-            list.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    if list.iter().any(|p| p == permission) {
-        return Ok(());
-    }
-    list.push(permission.into());
-    let key = if plugin
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    crate::config::edit(home, None, |doc| {
+        let table = crate::config::table_at(doc, &["plugins", "allowed"])?;
+        let item = table
+            .entry(plugin)
+            .or_insert(toml_edit::Item::Value(toml_edit::Array::new().into()));
+        let Some(list) = item.as_array_mut() else {
+            return Err(crate::config::ConfigError::NotATable(format!(
+                "plugins.allowed.{plugin}"
+            )));
+        };
+        if !list.iter().any(|v| v.as_str() == Some(permission)) {
+            list.push(permission);
+        }
+        Ok(())
+    })
+    .map(|_| ())
+    .map_err(io::Error::from)
+}
+
+/// Writes a new file only its owner can read (on Unix; elsewhere a plain
+/// write).
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        plugin.to_string()
-    } else {
-        toml::Value::String(plugin.into()).to_string()
-    };
-    let line = format!(
-        "{key} = {}",
-        toml::Value::Array(list.into_iter().map(toml::Value::String).collect())
-    );
-    let mut lines: Vec<String> = text.lines().map(String::from).collect();
-    let header = lines.iter().position(|l| l.trim() == "[plugins.allowed]");
-    match header {
-        Some(at) => {
-            // Its own line, replaced, or a new one at the end of the table.
-            let end = (at + 1..lines.len())
-                .find(|&i| lines[i].trim_start().starts_with('['))
-                .unwrap_or(lines.len());
-            let own = (at + 1..end).find(|&i| {
-                let l = lines[i].trim_start();
-                l.strip_prefix(key.as_str())
-                    .is_some_and(|rest| rest.trim_start().starts_with('='))
-            });
-            match own {
-                Some(i) => lines[i] = line,
-                None => {
-                    let last = (at + 1..end)
-                        .rev()
-                        .find(|&i| !lines[i].trim().is_empty())
-                        .unwrap_or(at);
-                    lines.insert(last + 1, line);
-                }
-            }
-        }
-        None => {
-            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
-                lines.push(String::new());
-            }
-            lines.push("[plugins.allowed]".into());
-            lines.push(line);
-        }
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    let mut out = lines.join("\n");
-    out.push('\n');
-    // Never write a file H7 cannot read back.
-    toml::from_str::<toml::Table>(&out)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-    write_replacing(&path, out.as_bytes())
+    let mut file = options.open(path)?;
+    file.write_all(bytes)
 }
 
 /// `error` about `path`, saying that nothing was changed.
@@ -180,7 +137,13 @@ pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
-    fs::write(&temp, bytes)?;
+    crate::testkit::fault("home.write")?;
+    write_private(&temp, bytes)?;
+    // The new file is as private as the one it replaces.
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(path) {
+        let _ = fs::set_permissions(&temp, meta.permissions());
+    }
     let mut tries = 0;
     loop {
         match fs::rename(&temp, path) {
@@ -337,6 +300,149 @@ pub fn folder_allow(home: &Path, dir: &Path, plugin: &str, permission: &str) -> 
     write_trusted(home, &value)
 }
 
+/// "Don't ask again" rules kept beyond one thread: `rules.json`, per
+/// folder (by [`folder_key`]) and everywhere. Session rules stay in
+/// `threads.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RulesFile {
+    pub format: u32,
+    #[serde(default)]
+    pub folders: BTreeMap<String, Vec<Rule>>,
+    #[serde(default)]
+    pub global: Vec<Rule>,
+}
+
+fn rules_path(home: &Path) -> PathBuf {
+    home.join("rules.json")
+}
+
+/// Held while `rules.json` is read, changed and written.
+static RULES: Mutex<()> = Mutex::new(());
+
+/// The kept rules. A missing file is none. One that does not parse is
+/// copied aside once (`rules.json.bad-<unix time>`) and is an error: its
+/// rules allow nothing, and nothing is written over it.
+pub fn read_rules(home: &Path) -> io::Result<RulesFile> {
+    let path = rules_path(home);
+    let raw = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RulesFile::default()),
+        Err(e) => return Err(e),
+    };
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    let parsed = serde_json::from_str::<RulesFile>(text).map_err(|e| e.to_string());
+    parsed.and_then(|file| rules_problem(&file).map_or(Ok(file), Err)).map_err(|e| {
+        let kept = match copy_aside_as(home, &path, &raw, "rules.json.bad-") {
+            Ok(backup) => format!("a copy is at {}", backup.display()),
+            Err(copy) => format!("it could not be copied aside: {copy}"),
+        };
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} could not be read ({e}); {kept}. Its rules allow nothing, and H7 will not change it until it is fixed or removed",
+                path.display()
+            ),
+        )
+    })
+}
+
+/// Why a parsed `rules.json` cannot be used: a newer format, a rule "don't
+/// ask again" could not have made, or a file rule everywhere that is not
+/// about one absolute folder.
+fn rules_problem(file: &RulesFile) -> Option<String> {
+    if file.format > 1 {
+        return Some(format!("format {} is newer than this H7's", file.format));
+    }
+    let folders = file.folders.values().flatten();
+    if let Some(rule) = folders.chain(&file.global).find(|r| !r.is_valid()) {
+        return Some(format!("{rule:?} is not a rule H7 keeps"));
+    }
+    (file.global.iter().find(|r| !everywhere_ok(r)))
+        .map(|rule| format!("{} cannot apply everywhere", rule.label()))
+}
+
+/// A file rule everywhere must name one absolute folder (`C:\src`, not
+/// `src` or `\src`).
+pub(crate) fn everywhere_ok(rule: &Rule) -> bool {
+    !matches!(rule, Rule::Files { dir, .. } if !dir.is_absolute())
+}
+
+/// The kept rules that apply in folder `cwd`: its own, then those for
+/// everywhere. None while the file cannot be read.
+pub fn scoped_rules(home: &Path, cwd: &Path) -> (Vec<Rule>, Vec<Rule>) {
+    let Ok(mut file) = read_rules(home) else {
+        return (Vec::new(), Vec::new());
+    };
+    let folder = file.folders.remove(&folder_key(cwd)).unwrap_or_default();
+    (folder, file.global)
+}
+
+/// Where a kept rule applies.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RuleHome<'a> {
+    /// Threads in this folder.
+    Folder(&'a Path),
+    /// Every thread.
+    Everywhere,
+}
+
+/// Keeps `rule` in `rules.json`. Refused, changing nothing, when the file
+/// cannot be read, and for a file rule of a relative folder everywhere
+/// (`Edit in src` would be every project's `src`).
+pub fn add_rule(home: &Path, at: RuleHome, rule: &Rule) -> io::Result<()> {
+    if !rule.is_valid() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{rule:?} is not a rule H7 keeps"),
+        ));
+    }
+    if at == RuleHome::Everywhere && !everywhere_ok(rule) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} is about a folder of each project; keep it for this folder",
+                rule.label()
+            ),
+        ));
+    }
+    let _held = RULES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut file = read_rules(home)?;
+    file.format = 1;
+    let rules = match at {
+        RuleHome::Folder(dir) => file.folders.entry(folder_key(dir)).or_default(),
+        RuleHome::Everywhere => &mut file.global,
+    };
+    if !rules.contains(rule) {
+        rules.push(rule.clone());
+    }
+    fs::create_dir_all(home)?;
+    let text = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
+    write_replacing(&rules_path(home), text.as_bytes())
+}
+
+/// `[approvals] allow` in the home's config.toml: the rules it names, and
+/// why each entry that names none was refused ([`Rule::parse_spec`]).
+pub fn config_allow(home: &Path) -> (Vec<Rule>, Vec<String>) {
+    let Some(value) = setting(home, "approvals.allow") else {
+        return (Vec::new(), Vec::new());
+    };
+    let Some(list) = value.as_array() else {
+        return (
+            Vec::new(),
+            vec!["[approvals] allow is a list of rules".into()],
+        );
+    };
+    let (mut rules, mut errors) = (Vec::new(), Vec::new());
+    for entry in list {
+        match entry.as_str().map(Rule::parse_spec) {
+            Some(Ok(rule)) => rules.push(rule),
+            Some(Err(why)) => errors.push(why),
+            None => errors.push(format!("{entry} is not a rule")),
+        }
+    }
+    (rules, errors)
+}
+
 /// What H7 keeps about a chat, keyed by Claude's session id in `chats.json`.
 /// Fields this version does not know are kept as they are: the folder may
 /// be shared with a newer H7.
@@ -403,19 +509,24 @@ fn read_extras_keeping(home: &Path, keep_bad: bool) -> io::Result<AllExtras> {
 /// Copies the bad `path` (holding `text`) aside, unless a copy of the same
 /// text is there already: then that copy.
 fn copy_aside(home: &Path, path: &Path, text: &str) -> io::Result<PathBuf> {
+    copy_aside_as(home, path, text, "chats.json.bad-")
+}
+
+/// [`copy_aside`], the copy named `<prefix><unix time>`.
+fn copy_aside_as(home: &Path, path: &Path, text: &str, prefix: &str) -> io::Result<PathBuf> {
     for entry in fs::read_dir(home)?.flatten() {
         let name = entry.file_name();
-        if name.to_string_lossy().starts_with("chats.json.bad-")
+        if name.to_string_lossy().starts_with(prefix)
             && fs::read(entry.path()).is_ok_and(|kept| kept == text.as_bytes())
         {
             return Ok(entry.path());
         }
     }
-    let stamp = std::time::SystemTime::now()
+    let stamp = crate::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let backup = home.join(format!("chats.json.bad-{stamp}"));
+    let backup = home.join(format!("{prefix}{stamp}"));
     fs::copy(path, &backup)?;
     Ok(backup)
 }
@@ -459,7 +570,234 @@ pub fn move_extras(home: &Path, from: &str, to: &str) -> io::Result<()> {
     }
     new.pinned |= old.pinned;
     for (key, value) in old.other {
+        // Each plugin's meta follows on its own: what `to` has wins.
+        if key == PLUGINS
+            && let Some(Value::Object(mine)) = new.other.get_mut(PLUGINS)
+        {
+            if let Value::Object(theirs) = value {
+                for (plugin, meta) in theirs {
+                    merge_meta(mine, plugin, meta);
+                }
+            }
+            continue;
+        }
         new.other.entry(key).or_insert(value);
+    }
+    save_extras(home, &extras)
+}
+
+/// Where plugins keep what they know of a chat: `plugins.<name>` of its
+/// extras.
+const PLUGINS: &str = "plugins";
+
+/// The keys of a plugin's meta that a fork of the chat gets too.
+const INHERIT: &str = "__inherit";
+
+/// The most one plugin keeps about one chat, as JSON.
+pub const PLUGIN_META_MAX: usize = 4096;
+
+/// The deepest a meta value nests: well under what chats.json can be
+/// read back with.
+pub const PLUGIN_META_DEPTH: usize = 32;
+
+fn depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn meta_size(meta: &Map<String, Value>) -> usize {
+    serde_json::to_string(meta).map_or(usize::MAX, |text| text.len())
+}
+
+/// Adds plugin `plugin`'s `meta` to `all`, keeping what is there: a key
+/// `all` has keeps its value and whether a fork gets it. A key that would
+/// take the plugin's meta past [`PLUGIN_META_MAX`] is left out.
+fn merge_meta(all: &mut Map<String, Value>, plugin: String, meta: Value) {
+    let Value::Object(mut meta) = meta else {
+        return;
+    };
+    let inherited: Vec<Value> = (meta.remove(INHERIT))
+        .and_then(|k| k.as_array().cloned())
+        .unwrap_or_default();
+    match all.get(&plugin) {
+        Some(Value::Object(_)) => {}
+        // Not a plugin's meta: left as it is.
+        Some(_) => return,
+        None => {
+            all.insert(plugin.clone(), Value::Object(Map::new()));
+        }
+    }
+    let Some(Value::Object(mine)) = all.get_mut(&plugin) else {
+        return;
+    };
+    for (key, value) in meta {
+        if mine.contains_key(&key) {
+            continue;
+        }
+        let mut next = mine.clone();
+        next.insert(key.clone(), value);
+        let inherits = inherited.iter().any(|k| k.as_str() == Some(key.as_str()));
+        if inherits {
+            let keys = next
+                .entry(INHERIT.to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Value::Array(keys) = keys {
+                keys.push(Value::from(key.as_str()));
+            }
+        }
+        if meta_size(&next) <= PLUGIN_META_MAX {
+            *mine = next;
+        }
+    }
+    if mine.is_empty() {
+        all.remove(&plugin);
+    }
+}
+
+/// What plugin `plugin` keeps about a chat (from its extras), without the
+/// list of inherited keys.
+pub fn plugin_meta(extras: &ChatExtras, plugin: &str) -> Map<String, Value> {
+    let mut meta = (extras.other.get(PLUGINS))
+        .and_then(|all| all.get(plugin))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    meta.remove(INHERIT);
+    meta
+}
+
+/// Sets (or, with `None`, removes) `key` of plugin `plugin`'s meta of chat
+/// `chat`; with `inherit`, a fork of the chat gets it too. Refused, changing
+/// nothing, when the plugin's meta would pass [`PLUGIN_META_MAX`].
+pub fn update_plugin_meta(
+    home: &Path,
+    chat: &str,
+    plugin: &str,
+    key: &str,
+    value: Option<Value>,
+    inherit: bool,
+) -> io::Result<()> {
+    if key == INHERIT || key.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{key:?} is not a meta key"),
+        ));
+    }
+    if value.as_ref().is_some_and(|v| depth(v) > PLUGIN_META_DEPTH) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("a meta value nests at most {PLUGIN_META_DEPTH} tables deep"),
+        ));
+    }
+    let _held = extras_held();
+    let mut extras = read_extras(home)?;
+    let entry = extras.entry(chat.to_string()).or_default();
+    let all = (entry.other.entry(PLUGINS.to_string())).or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(all) = all else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "chats.json: `plugins` of this chat is not an object; it is left as it is",
+        ));
+    };
+    let mut meta = match all.get(plugin) {
+        Some(Value::Object(meta)) => meta.clone(),
+        None => Map::new(),
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "chats.json: `plugins.{plugin}` of this chat is not an object; it is left as it is"
+                ),
+            ));
+        }
+    };
+    let mut keys: Vec<Value> = (meta.remove(INHERIT))
+        .and_then(|k| k.as_array().cloned())
+        .unwrap_or_default();
+    keys.retain(|k| k.as_str() != Some(key));
+    match value {
+        Some(value) => {
+            meta.insert(key.to_string(), value);
+            if inherit {
+                keys.push(Value::from(key));
+            }
+        }
+        None => {
+            meta.remove(key);
+        }
+    }
+    if !keys.is_empty() {
+        meta.insert(INHERIT.to_string(), Value::Array(keys));
+    }
+    let size = meta_size(&meta);
+    if size > PLUGIN_META_MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("a plugin keeps at most {PLUGIN_META_MAX} bytes about a chat; this is {size}"),
+        ));
+    }
+    if meta.is_empty() {
+        all.remove(plugin);
+    } else {
+        all.insert(plugin.to_string(), Value::Object(meta));
+    }
+    if all.is_empty() {
+        entry.other.remove(PLUGINS);
+    }
+    save_extras(home, &extras)
+}
+
+/// Gives chat `to` (a fork of `from`) the meta keys plugins marked to be
+/// inherited; what `to` has already wins.
+pub fn copy_inheritable(home: &Path, from: &str, to: &str) -> io::Result<()> {
+    let _held = extras_held();
+    let mut extras = read_extras(home)?;
+    let Some(all) = (extras.get(from))
+        .and_then(|e| e.other.get(PLUGINS))
+        .and_then(Value::as_object)
+    else {
+        return Ok(());
+    };
+    let mut copied = Map::new();
+    for (plugin, meta) in all {
+        let Some(meta) = meta.as_object() else {
+            continue;
+        };
+        let keys = meta
+            .get(INHERIT)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut kept = Map::new();
+        for key in keys.iter().filter_map(Value::as_str) {
+            if let Some(value) = meta.get(key) {
+                kept.insert(key.to_string(), value.clone());
+            }
+        }
+        if !kept.is_empty() {
+            kept.insert(INHERIT.to_string(), Value::Array(keys));
+            copied.insert(plugin.clone(), Value::Object(kept));
+        }
+    }
+    if copied.is_empty() {
+        return Ok(());
+    }
+    let entry = extras.entry(to.to_string()).or_default();
+    match entry.other.get_mut(PLUGINS) {
+        Some(Value::Object(mine)) => {
+            for (plugin, meta) in copied {
+                merge_meta(mine, plugin, meta);
+            }
+        }
+        Some(_) => {}
+        None => {
+            entry
+                .other
+                .insert(PLUGINS.to_string(), Value::Object(copied));
+        }
     }
     save_extras(home, &extras)
 }
@@ -473,6 +811,211 @@ pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn meta_of(home: &Path, chat: &str, plugin: &str) -> Map<String, Value> {
+        let extras = read_extras(home).unwrap().remove(chat).unwrap_or_default();
+        plugin_meta(&extras, plugin)
+    }
+
+    #[test]
+    fn plugin_meta_is_kept_per_plugin_and_capped() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        update_plugin_meta(home, "c1", "a", "k", Some(json!(1)), false).unwrap();
+        update_plugin_meta(home, "c1", "b", "k", Some(json!("b's")), true).unwrap();
+        assert_eq!(
+            meta_of(home, "c1", "a"),
+            json!({"k": 1}).as_object().unwrap().clone()
+        );
+        assert_eq!(meta_of(home, "c1", "b")["k"], "b's");
+        // Over the cap: refused, nothing changes.
+        let big = Value::from("x".repeat(PLUGIN_META_MAX));
+        let e = update_plugin_meta(home, "c1", "a", "big", Some(big), false).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(meta_of(home, "c1", "a").len(), 1);
+        assert!(update_plugin_meta(home, "c1", "a", INHERIT, Some(json!(1)), false).is_err());
+        // Removing the last key removes the plugin, then `plugins`.
+        update_plugin_meta(home, "c1", "a", "k", None, false).unwrap();
+        update_plugin_meta(home, "c1", "b", "k", None, false).unwrap();
+        let extras = read_extras(home).unwrap().remove("c1").unwrap();
+        assert!(!extras.other.contains_key(PLUGINS), "{extras:?}");
+    }
+
+    #[test]
+    fn an_older_h7_keeps_plugin_meta_it_does_not_know() {
+        let text = r#"{"name":"x","pinned":false,"plugins":{"a":{"k":1}}}"#;
+        let extras: ChatExtras = serde_json::from_str(text).unwrap();
+        let back: Value = serde_json::to_value(&extras).unwrap();
+        assert_eq!(back["plugins"], json!({"a": {"k": 1}}));
+    }
+
+    #[test]
+    fn a_moved_chat_keeps_every_plugins_meta() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        update_plugin_meta(home, "old", "a", "k", Some(json!("old a")), true).unwrap();
+        update_plugin_meta(home, "old", "b", "k", Some(json!("old b")), false).unwrap();
+        update_plugin_meta(home, "new", "a", "k", Some(json!("new a")), false).unwrap();
+        update_plugin_meta(home, "new", "a", "n", Some(json!(2)), true).unwrap();
+        move_extras(home, "old", "new").unwrap();
+        // What `new` had wins, key by key; `b` comes along whole.
+        assert_eq!(meta_of(home, "new", "a")["k"], "new a");
+        assert_eq!(meta_of(home, "new", "a")["n"], 2);
+        assert_eq!(meta_of(home, "new", "b")["k"], "old b");
+        // `k` keeps `new`'s choice: not inherited.
+        let extras = read_extras(home).unwrap().remove("new").unwrap();
+        assert_eq!(extras.other[PLUGINS]["a"][INHERIT], json!(["n"]));
+    }
+
+    #[test]
+    fn a_merge_never_takes_a_plugins_meta_past_the_cap() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let half = Value::from("x".repeat(PLUGIN_META_MAX / 2 + 10));
+        update_plugin_meta(home, "old", "a", "o", Some(half.clone()), true).unwrap();
+        update_plugin_meta(home, "new", "a", "n", Some(half), false).unwrap();
+        move_extras(home, "old", "new").unwrap();
+        let meta = meta_of(home, "new", "a");
+        assert!(meta.contains_key("n"));
+        assert!(!meta.contains_key("o"));
+        // It can still be written.
+        update_plugin_meta(home, "new", "a", "m", Some(json!(1)), false).unwrap();
+    }
+
+    #[test]
+    fn a_deep_value_is_refused_and_chats_json_stays_readable() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let mut deep = json!(1);
+        for _ in 0..(PLUGIN_META_DEPTH + 1) {
+            deep = json!([deep]);
+        }
+        assert!(update_plugin_meta(home, "c", "a", "k", Some(deep), false).is_err());
+        let mut ok = json!(1);
+        for _ in 0..PLUGIN_META_DEPTH {
+            ok = json!([ok]);
+        }
+        update_plugin_meta(home, "c", "a", "k", Some(ok), false).unwrap();
+        assert!(read_extras(home).is_ok());
+        assert!(meta_of(home, "c", "a").contains_key("k"));
+    }
+
+    #[test]
+    fn a_fork_gets_only_the_inheritable_meta() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        update_plugin_meta(home, "c1", "groups", "group", Some(json!("work")), true).unwrap();
+        update_plugin_meta(home, "c1", "groups", "seen", Some(json!(3)), false).unwrap();
+        update_plugin_meta(home, "c1", "other", "x", Some(json!(1)), false).unwrap();
+        copy_inheritable(home, "c1", "fork").unwrap();
+        assert_eq!(
+            meta_of(home, "fork", "groups"),
+            json!({"group": "work"}).as_object().unwrap().clone()
+        );
+        assert!(meta_of(home, "fork", "other").is_empty());
+        // The parent is unchanged.
+        assert_eq!(meta_of(home, "c1", "groups").len(), 2);
+    }
+
+    fn cargo_test() -> Rule {
+        Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["cargo".into(), "test".into()],
+        }
+    }
+
+    #[test]
+    fn rules_are_kept_per_folder_and_everywhere() {
+        let home = tempfile::tempdir().unwrap();
+        let (home, a, b) = (home.path(), home.path().join("a"), home.path().join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        add_rule(home, RuleHome::Folder(&a), &cargo_test()).unwrap();
+        add_rule(home, RuleHome::Folder(&a), &cargo_test()).unwrap();
+        let web = Rule::Host {
+            tool: "WebFetch".into(),
+            host: "docs.rs".into(),
+        };
+        add_rule(home, RuleHome::Everywhere, &web).unwrap();
+        assert_eq!(
+            scoped_rules(home, &a),
+            (vec![cargo_test()], vec![web.clone()])
+        );
+        assert_eq!(scoped_rules(home, &b), (vec![], vec![web]));
+        let file = read_rules(home).unwrap();
+        assert_eq!(file.format, 1);
+        // A relative folder everywhere would be every project's: refused.
+        let src = Rule::Files {
+            tool: "Edit".into(),
+            dir: PathBuf::from("src"),
+        };
+        assert!(add_rule(home, RuleHome::Everywhere, &src).is_err());
+        add_rule(home, RuleHome::Folder(&a), &src).unwrap();
+    }
+
+    #[test]
+    fn a_bad_rules_file_allows_nothing_and_is_never_written_over() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let bad = r#"{"format":1,"global":[{"tool":"#;
+        fs::write(home.join("rules.json"), bad).unwrap();
+        assert_eq!(scoped_rules(home, home), (vec![], vec![]));
+        assert!(read_rules(home).is_err());
+        assert!(add_rule(home, RuleHome::Everywhere, &cargo_test()).is_err());
+        assert_eq!(fs::read_to_string(home.join("rules.json")).unwrap(), bad);
+        let copies = (fs::read_dir(home).unwrap().flatten())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("rules.json.bad-")
+            })
+            .count();
+        assert_eq!(copies, 1);
+    }
+
+    #[test]
+    fn a_rules_file_with_a_rule_h7_would_not_keep_allows_nothing() {
+        for bad in [
+            // A whole shell.
+            r#"{"format":1,"global":[{"tool":"Bash"}]}"#,
+            // A program that decides what runs.
+            r#"{"format":1,"folders":{"x":[{"command":{"tool":"Bash","words":["git"]}}]}}"#,
+            // A relative folder everywhere.
+            r#"{"format":1,"global":[{"files":{"tool":"Edit","dir":"src"}}]}"#,
+            // A newer format.
+            r#"{"format":2,"global":[]}"#,
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            fs::write(home.join("rules.json"), bad).unwrap();
+            assert!(read_rules(home).is_err(), "{bad}");
+            assert_eq!(scoped_rules(home, home), (vec![], vec![]), "{bad}");
+            assert!(add_rule(home, RuleHome::Everywhere, &cargo_test()).is_err());
+            assert_eq!(fs::read_to_string(home.join("rules.json")).unwrap(), bad);
+        }
+        // Nor is such a rule written.
+        let home = tempfile::tempdir().unwrap();
+        let shell = Rule::Tool("Bash".into());
+        assert!(add_rule(home.path(), RuleHome::Folder(home.path()), &shell).is_err());
+        assert!(!home.path().join("rules.json").exists());
+    }
+
+    #[test]
+    fn config_allow_keeps_only_rules_dont_ask_again_could_make() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [\"Bash(cargo test)\", \"Bash(bash -c x)\", \"WebFetch(docs.rs)\"]\n",
+        )
+        .unwrap();
+        let (rules, errors) = config_allow(home);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0], cargo_test());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("bash -c x"), "{errors:?}");
+    }
 
     #[test]
     fn a_config_that_does_not_parse_keeps_the_last_values_that_did() {
@@ -603,8 +1146,12 @@ mod tests {
             setting(dir.path(), "model"),
             Some(toml::Value::String("opus".into()))
         );
-        let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
-        assert_eq!(left.len(), 1, "no temporary file is left");
+        // The writers' lock file stays; no temporary file does.
+        let left: Vec<_> = (fs::read_dir(dir.path()).unwrap())
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "config.toml.lock")
+            .collect();
+        assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");
     }
 
     #[test]

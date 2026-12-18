@@ -12,3 +12,6 @@ __pycache__/
 /site/install.ps1
 # Built by scripts/site-build.sh (devtools/docs/build.py)
 /site/docs/
+
+# Raw QA captures (h7-qa record): private until reviewed
+/qa/private/

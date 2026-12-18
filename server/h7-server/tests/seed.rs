@@ -28,6 +28,8 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         "working",
         "saver",
         "autotitle",
+        "approvals",
+        "fork",
     ] {
         assert!(plugins.join(name).join("init.luau").is_file(), "{name}");
         assert!(plugins.join(name).join("plugin.toml").is_file(), "{name}");
@@ -94,4 +96,44 @@ fn seed_reset_brings_a_removed_default_back() {
     assert!(!home.join("scripts/saver").exists());
     assert_eq!(seed(&["--reset", "saver"]).trim(), "restored saver");
     assert!(home.join("scripts/saver/init.luau").is_file());
+}
+
+/// `h7-server plugin allow` grants a permission from a shell, written to
+/// config.toml like an answer to the plugin's question.
+#[test]
+fn plugin_allow_from_a_shell_writes_the_config() {
+    let temp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_h7-server"))
+            .args(args)
+            .env("H7_HOME", temp.path())
+            .output()
+            .unwrap()
+    };
+    let out = run(&["plugin", "allow", "discord", "manage"]);
+    assert!(out.status.success(), "{out:?}");
+    let config = fs::read_to_string(temp.path().join("config.toml")).unwrap();
+    assert!(
+        config.contains("[plugins.allowed]\ndiscord = [\"manage\"]"),
+        "{config}"
+    );
+    assert_eq!(run(&["plugin", "allow", "discord"]).status.code(), Some(2));
+    assert_eq!(run(&["plugin", "grant", "a", "b"]).status.code(), Some(2));
+    assert_eq!(
+        run(&["plugin", "allow", "a b", "model"]).status.code(),
+        Some(2)
+    );
+    // A typo is refused, and the file stays as it was.
+    assert_eq!(
+        run(&["plugin", "allow", "discord", "modle"]).status.code(),
+        Some(2)
+    );
+    assert!(
+        run(&["plugin", "allow", "runner", "run:gh"])
+            .status
+            .success()
+    );
+    let after = fs::read_to_string(temp.path().join("config.toml")).unwrap();
+    assert!(after.contains("discord = [\"manage\"]"), "{after}");
+    assert!(after.contains("runner = [\"run:gh\"]"), "{after}");
 }
