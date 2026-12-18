@@ -240,7 +240,7 @@ pub struct Setup {
     /// across reloads (and shared by every runtime H7 has). Without one,
     /// the runtime keeps its own.
     pub consent: Option<Consent>,
-    /// Where overruns are logged, with the plugin, so budgets can be tuned.
+    /// Where the runtime logs overruns and dropped events.
     pub log: Option<Log>,
 }
 
@@ -644,6 +644,8 @@ struct Registry {
     route: Option<String>,
     /// Bus events emitted, not delivered yet.
     bus: bus::Queue,
+    /// The event being delivered keeps its slot while its handlers run.
+    bus_in_flight: bool,
     /// Locally emitted events ready for the host to forward, in order.
     outgoing: Vec<BusEvent>,
     /// When each plugin emitted lately, by [`PluginId::key`].
@@ -1175,13 +1177,15 @@ pub(crate) enum Entry {
     Approval(Duration),
 }
 
-/// Where an entry point comes from: a window's key (its size), or none.
+/// What an entry point inherits from its caller.
 #[derive(Clone, Default)]
 struct Caller {
     size: Option<Size>,
     window: Option<u64>,
     /// A list's selected row, with its key.
     row: Option<String>,
+    /// The bus depth of a deferred reply, otherwise zero.
+    depth: u32,
 }
 
 /// The most slices one [`Scripts::settle`] runs: a plugin that spawns
@@ -1200,6 +1204,8 @@ struct Timer {
     due: Instant,
     /// The period of an `h7.every` timer.
     every: Option<Duration>,
+    /// An `h7.after` callback continues the bus event that scheduled it.
+    depth: u32,
     script: String,
     owner: Rc<PluginId>,
     function: Function,
@@ -2113,7 +2119,7 @@ impl Scripts {
             Caller {
                 size: Some(size),
                 window,
-                row: None,
+                ..Caller::default()
             },
             Entry::Key,
             &function,
@@ -2185,6 +2191,7 @@ impl Scripts {
                 size: Some(size),
                 window,
                 row,
+                ..Caller::default()
             },
             entry,
             &function,
@@ -2376,8 +2383,25 @@ impl Scripts {
 
     /// What scripts showed since the last call, errors as `error` notices.
     pub fn take_output(&mut self) -> Vec<Ui> {
+        self.take_output_for(|| true)
+    }
+
+    /// With no sessions in a folder, keep its unaddressed output for the
+    /// next session. Pieces for a specific thread or window can go now.
+    pub fn take_output_for(&mut self, has_sessions: impl FnOnce() -> bool) -> Vec<Ui> {
         self.settle();
-        std::mem::take(&mut self.registry.borrow_mut().output)
+        let r = &mut *self.registry.borrow_mut();
+        if r.output.is_empty() || has_sessions() {
+            return std::mem::take(&mut r.output);
+        }
+        if r.routes.is_empty() && r.windows.is_empty() {
+            return Vec::new();
+        }
+        r.output
+            .extract_if(.., |ui| {
+                r.routes.contains_key(&ui.ui_id) || r.windows.contains_key(&ui.ui_id)
+            })
+            .collect()
     }
 
     /// Events emitted here since the last call, in delivery order. Drain
@@ -2394,9 +2418,21 @@ impl Scripts {
 
     /// Queues an event from another runtime for the same delivery as a
     /// local emit. Only new emits by its handlers can travel on.
+    /// At [`bus::MAX_QUEUED`] the incoming event is dropped and logged.
+    /// The host does not retry it.
     pub fn deliver_from_elsewhere(&mut self, event: BusEvent) {
         // A folder's event already reached its own folder locally.
         if self.setup.folder.is_some() && matches!(event.from.origin, Origin::Folder(_)) {
+            return;
+        }
+        if bus::full(&self.registry.borrow()) {
+            if let Some(log) = &self.setup.log {
+                log(format!(
+                    "plugins: dropped incoming bus event {} (queue full at {})",
+                    event.kind,
+                    bus::MAX_QUEUED
+                ));
+            }
             return;
         }
         self.registry.borrow_mut().bus.push_back(bus::Emitted {
@@ -2407,11 +2443,11 @@ impl Scripts {
     }
 
     /// When the next timer is due, or a waiting task runs out of time
-    /// ([`WALL`]), if one waits.
+    /// ([`WALL`]), if one waits. Work left by a bounded scheduler or
+    /// fan-out pass is due now.
     pub fn next_timer(&self) -> Option<Instant> {
         let r = self.registry.borrow();
-        if !r.ready.is_empty() || !r.bus.is_empty() {
-            // Left over from a settle that ran its fill.
+        if !r.ready.is_empty() || !r.bus.is_empty() || !r.outgoing.is_empty() {
             return Some(r.now());
         }
         let timers = r.timers.values().map(|t| t.due);
@@ -2448,6 +2484,7 @@ impl Scripts {
                             timer.script.clone(),
                             Rc::clone(&timer.owner),
                             timer.function.clone(),
+                            timer.depth,
                         );
                         match timer.every {
                             Some(every) => timer.due = (timer.due + every).max(now),
@@ -2460,14 +2497,17 @@ impl Scripts {
                     None => None,
                 }
             };
-            let Some((script, owner, function)) = found else {
+            let Some((script, owner, function, depth)) = found else {
                 continue;
             };
             let parked = self.with_ctx(
                 &owner,
                 &script,
                 None,
-                Caller::default(),
+                Caller {
+                    depth,
+                    ..Caller::default()
+                },
                 Entry::Timer,
                 &function,
                 (),
@@ -2534,15 +2574,13 @@ impl Scripts {
         if !self.registry.borrow().test_step() {
             return None;
         }
-        let Caller { size, window, row } = from;
         let ctx = task::EntryCtx {
             session: session.cloned(),
             own: session.cloned(),
-            window,
-            row,
+            window: from.window,
+            row: from.row,
             within: None,
-            // An entry point from outside is no bus event.
-            depth: 0,
+            depth: from.depth,
         };
         let parked = match self.lua.create_thread(function.clone()) {
             Ok(thread) => {
@@ -2557,7 +2595,7 @@ impl Scripts {
                     future: None,
                 };
                 let lua = &self.lua;
-                self.slice(id, task, Some(size), |ctx| {
+                self.slice(id, task, Some(from.size), |ctx| {
                     let mut args = arg.into_lua_multi(lua)?;
                     args.extend(ctx.map(Value::Table));
                     Ok(args)
@@ -2831,15 +2869,20 @@ impl Scripts {
                     break;
                 }
                 match (bus_turn || r.ready.is_empty()).then(|| r.bus.pop_front()) {
-                    Some(Some(emitted)) => (None, Some(emitted)),
+                    Some(Some(emitted)) => {
+                        r.bus_in_flight = true;
+                        (None, Some(emitted))
+                    }
                     _ => (r.ready.pop_front(), None),
                 }
             };
             if let Some(bus::Emitted { event, script }) = emitted {
                 // Each handler counts as a slice.
                 slices += self.deliver(&event).saturating_sub(1);
+                let mut r = self.registry.borrow_mut();
+                r.bus_in_flight = false;
                 if script.is_some() && !self.setup.testkit {
-                    self.registry.borrow_mut().outgoing.push(event);
+                    r.outgoing.push(event);
                 }
                 continue;
             }

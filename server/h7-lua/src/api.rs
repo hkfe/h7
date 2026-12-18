@@ -1106,11 +1106,13 @@ fn timer(
     r.next_timer += 1;
     let id = r.next_timer;
     let due = r.now() + wait;
+    let depth = if repeat { 0 } else { r.bus_depth };
     r.timers.insert(
         id,
         crate::Timer {
             due,
             every: repeat.then_some(wait),
+            depth,
             script,
             owner,
             function,

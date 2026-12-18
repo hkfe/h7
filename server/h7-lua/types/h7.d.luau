@@ -1588,6 +1588,22 @@ export type RunResult = {
 --- @since 1.0
 export type Handler<T> = (event: T, ctx: Context) -> ()
 
+--- H7 supplies the sender and depth for events published with h7.emit.
+--- @since 1.0
+export type BusContext = Context & {
+  from: {
+    plugin: string,
+    origin: "builtin" | "home" | "folder",
+    folder: string?,
+  },
+  --- The first emit has depth 1. Each reply adds one.
+  depth: number,
+}
+
+--- A handler for "<plugin>.<name>" receives the sender's JSON payload.
+--- @since 1.0
+export type BusHandler = (payload: any, ctx: BusContext) -> ()
+
 --- A tool approval H7 is about to ask the user. The table is read-only.
 --- @since 1.0
 export type ApprovalRequest = {
@@ -1679,7 +1695,7 @@ export type On =
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
   & ((kind: "*", callback: Handler<WildcardEvent>) -> Subscription)
-  & ((kind: string, callback: Handler<H7Event>, opts: {from_folders: boolean?}?) -> Subscription)
+  & ((kind: string, callback: BusHandler, opts: {from_folders: boolean?}?) -> Subscription)
 
 --- H7's plugin API. Each plugin gets its own table.
 --- @since 1.0
@@ -1850,7 +1866,9 @@ declare h7: {
   --- Folder plugins reach their own folder and global handlers that opt in.
   --- Handlers registered with h7.on("<plugin>.<name>", fn(payload, ctx)) run
   --- after the emitter returns, with ctx.from and ctx.depth set by H7. The payload
-  --- must be JSON (at most 64 KiB). Returns true, or false and an error
+  --- must be JSON (at most 64 KiB). A receiving runtime with a full queue
+  --- logs and drops the event without retrying. Returns true on local
+  --- acceptance, or false and an error
   --- (h7/bus_too_large, h7/bus_too_deep, h7/bus_rate).
   --- @since 1.0
   emit: (name: string, payload: any?) -> (boolean, H7Error?),

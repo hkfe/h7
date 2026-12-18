@@ -3,8 +3,9 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::fs;
+use std::time::Instant;
 
-use h7_lua::{Scripts, Setup, UiPiece};
+use h7_lua::{Scripts, Setup, UiPiece, bus};
 
 fn notices(scripts: &mut Scripts) -> Vec<String> {
     (scripts.take_output().into_iter())
@@ -180,6 +181,28 @@ h7.command("deep", "deep", function(args, ctx) h7.emit("ping") end)"#,
 }
 
 #[test]
+fn a_one_shot_timer_keeps_the_depth_of_the_handler_that_scheduled_it() {
+    let (_dir, mut scripts) = load(&[(
+        "a",
+        r#"h7.on("a.ping", function()
+  h7.after(0, function(ctx)
+    local ok, err = h7.emit("ping")
+    if not ok then ctx.notify(err.code) end
+  end)
+end)
+h7.emit("ping")"#,
+    )]);
+    for depth in 1..=bus::MAX_DEPTH {
+        let sent = scripts.take_outgoing();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].depth, depth);
+        assert!(scripts.run_timers());
+    }
+    assert_eq!(notices(&mut scripts), ["h7/bus_too_deep"]);
+    assert_eq!(scripts.next_timer(), None);
+}
+
+#[test]
 fn folder_events_need_opt_in_only_in_the_global_runtime() {
     let (dir, mut folder) = load_folder(
         r#"h7.command("go", "go", function() h7.emit("ready", {n = 7}) end)
@@ -237,13 +260,34 @@ end)"#,
         folder.deliver_from_elsewhere(event);
     }
     assert_eq!(notices(&mut folder), ["home hub 1", "home hub 2"]);
+    // Even if the folder's turn has passed, its replies wake the host.
+    assert!(folder.next_timer().is_some_and(|due| due <= Instant::now()));
     let replies = folder.take_outgoing();
+    assert_eq!(folder.next_timer(), None);
     assert_eq!(replies.len(), 2);
     for reply in replies {
         global.deliver_from_elsewhere(reply);
     }
     assert_eq!(notices(&mut global), ["pong 1 at 2", "pong 2 at 2"]);
     assert!(global.take_outgoing().is_empty());
+}
+
+#[test]
+fn a_folder_without_sessions_keeps_unaddressed_output_during_remote_delivery() {
+    let (_home, mut global) = load(&[("hub", r#"h7.emit("ping")"#)]);
+    let (_dir, mut folder) = load_folder(
+        r#"h7.command("show", "show", function(args, ctx) ctx.notify(args) end)
+h7.on("hub.ping", function(_, ctx) ctx.notify("remote") end)"#,
+    );
+    assert!(folder.run_command("show", "pending", None));
+    assert!(folder.run_command_from(Some(1), "show", "window", None));
+    for event in global.take_outgoing() {
+        folder.deliver_from_elsewhere(event);
+    }
+    let ui = folder.take_output_for(|| false);
+    assert_eq!(ui.len(), 1);
+    assert_eq!(folder.take_windows().get(&ui[0].ui_id), Some(&1));
+    assert_eq!(notices(&mut folder), ["pending", "remote"]);
 }
 
 #[test]

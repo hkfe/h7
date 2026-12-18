@@ -162,6 +162,21 @@ h7.command("heard", "Folder", function(_, ctx) ctx.notify(table.concat(heard, ",
     let in_a = open(&mut one, &a).await;
     let in_b = open(&mut two, &b).await;
 
+    // The server may have scanned the home scripts before we wrote relay.luau.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = one
+            .request(json!({"type":"commands.list","session_id":in_a,"cwd":a}))
+            .await
+            .unwrap();
+        let commands = listed["commands"].as_array().unwrap();
+        if commands.iter().any(|c| c["name"] == "homeheard") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "relay.luau was not loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
     run(&mut one, &in_a, &a, "ping").await;
     assert_eq!(
         run(&mut one, &in_a, &a, "homeheard").await,

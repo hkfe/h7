@@ -1484,15 +1484,7 @@ impl Host {
         // What its scripts showed as they loaded goes to the folder's
         // threads, its questions noted so they can be answered. With no
         // thread there it waits in the runtime for the next one.
-        let threads =
-            (self.hub.upgrade()).is_some_and(|hub| !hub.sessions_in_folder(&folder).is_empty());
-        if threads {
-            let ui = (self.runtime(&key))
-                .map(Scripts::take_output)
-                .unwrap_or_default();
-            let ui = self.shown(&key, None, ui).ui;
-            self.to_folder(&folder, ui);
-        }
+        self.flush(&key);
         Some(key)
     }
 
@@ -1562,18 +1554,15 @@ impl Host {
         }
     }
 
-    /// Sends `ui` to every thread in `folder`.
-    fn to_folder(&self, folder: &Path, ui: Vec<Ui>) {
+    /// Sends `ui` to each of a folder's threads.
+    fn to_threads(hub: &Hub, threads: Vec<String>, ui: &[Ui]) {
         if ui.is_empty() {
             return;
         }
-        let Some(hub) = self.hub.upgrade() else {
-            return;
-        };
-        for session_id in hub.sessions_in_folder(folder) {
+        for session_id in threads {
             let shown = Shown {
                 session_id: Some(session_id),
-                ui: ui.clone(),
+                ui: ui.to_vec(),
                 ..Shown::default()
             };
             hub.deliver(None, shown);
@@ -1727,7 +1716,9 @@ impl Host {
                 scripts.adopt_presence(owner);
             }
             let lasting = self.lasting(cwd);
-            self.to_folder(&folder_of(cwd), lasting.clone());
+            if let Some(hub) = self.hub.upgrade() {
+                Self::to_threads(&hub, hub.sessions_in_folder(&folder_of(cwd)), &lasting);
+            }
             ui.extend(lasting);
         } else if owner.is_some() {
             self.presence.clear();
@@ -1938,18 +1929,7 @@ impl Host {
             return;
         };
         run(scripts);
-        let ui = scripts.take_output();
-        if ui.is_empty() {
-            return;
-        }
-        match key {
-            RuntimeKey::Global => self.deliver(key, None, ui),
-            RuntimeKey::Folder(folder) => {
-                let shown = self.shown(key, None, ui);
-                let ui = self.windowed(shown);
-                self.to_folder(folder, ui);
-            }
-        }
+        self.flush(key);
     }
 
     /// Drains the runtimes' outgoing queues in order. A handler's emits
@@ -2011,22 +1991,32 @@ impl Host {
 
     /// Sends what runtime `key`'s scripts showed about no thread to its
     /// threads (every window, for the global one); what they showed inside
-    /// `h7.with`, to that thread.
+    /// `h7.with`, to that thread. With no threads in the folder, only
+    /// pieces addressed to a thread or window go out now.
     fn flush(&mut self, key: &RuntimeKey) {
+        let hub = self.hub.upgrade();
         let Some(scripts) = self.runtime(key) else {
             return;
         };
-        let ui = scripts.take_output();
+        let RuntimeKey::Folder(folder) = key else {
+            let ui = scripts.take_output();
+            self.deliver(key, None, ui);
+            return;
+        };
+        let mut threads = Vec::new();
+        let ui = scripts.take_output_for(|| {
+            if let Some(hub) = &hub {
+                threads = hub.sessions_in_folder(folder);
+            }
+            !threads.is_empty()
+        });
         if ui.is_empty() {
             return;
         }
-        match key {
-            RuntimeKey::Global => self.deliver(key, None, ui),
-            RuntimeKey::Folder(folder) => {
-                let shown = self.shown(key, None, ui);
-                let ui = self.windowed(shown);
-                self.to_folder(&folder.clone(), ui);
-            }
+        let shown = self.shown(key, None, ui);
+        let ui = self.windowed(shown);
+        if let Some(hub) = hub {
+            Self::to_threads(&hub, threads, &ui);
         }
     }
 
@@ -2105,7 +2095,7 @@ impl Host {
         if changed {
             self.defaults.clear();
         }
-        let mut reloaded = false;
+        let mut ran_scripts = false;
         for key in self.keys() {
             if rebuild {
                 let mut scripts = Scripts::load_with(self.setup(&key));
@@ -2150,13 +2140,14 @@ impl Host {
                 match scripts.settings_if_changed() {
                     h7_lua::SettingsPoll::Reloaded => {}
                     h7_lua::SettingsPoll::Raised => {
+                        ran_scripts = true;
                         self.flush(&key);
                         continue;
                     }
                     h7_lua::SettingsPoll::Same => continue,
                 }
             }
-            reloaded = true;
+            ran_scripts = true;
             // An edited default plugin is no longer H7's own (cleared above,
             // before it loaded, and again for what it did as it loaded).
             self.defaults.clear();
@@ -2200,7 +2191,7 @@ impl Host {
             }
         }
         drop(whole);
-        if reloaded {
+        if ran_scripts {
             self.fan_out();
             self.forget_dropped();
             self.listen();
