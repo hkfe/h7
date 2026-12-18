@@ -45,3 +45,8 @@ path = "junit.xml"
 store-success-output = false
 store-failure-output = true
 
+
+# Coverage (cargo llvm-cov nextest, on pushes to staging): both tiers at once.
+[profile.ci-coverage]
+retries = 1
+fail-fast = false

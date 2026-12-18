@@ -119,7 +119,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      # One cache per OS, shared with e2e and luau (same key), saved only
+      # from staging: pull request caches would evict it and no other
+      # branch could use them.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@v2
@@ -148,7 +154,7 @@ jobs:
         run: |
           read -ra args <<< "$NEXTEST_PACKAGES"
           cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}"
-      - name: Flaky tests
+      - name: Flaky tests and timing
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -162,6 +168,7 @@ jobs:
             cp "$xml" "junit/rust-$tier.xml"
             "$py" .github/scripts/junit_report.py nextest-flaky "$xml" \
               --job "rust ($OS) $tier" --out "junit/flaky-rust-$tier.json"
+            "$py" .github/scripts/junit_report.py timing "$xml" --title "rust ($OS): $tier tests"
           done
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -407,11 +414,62 @@ jobs:
           python3 .github/scripts/junit_report.py post junit --repo "$REPO" \
             --run-url "$RUN_URL" --sha "$SHA" --pr "$PR"
 
+  # Coverage (cargo-llvm-cov) of the Rust tests, on pushes to staging only:
+  # an artifact (lcov.info and the HTML report) and a summary. Test failures
+  # are the rust job's to report; here they only lower the numbers.
+  coverage:
+    needs: changes
+    if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # For the toolchain rust-toolchain.toml pins.
+      - run: rustup component add llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: coverage
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
+      - name: Tests with coverage
+        run: |
+          set -euo pipefail
+          cargo llvm-cov nextest --locked --workspace --profile ci-coverage --ignore-run-fail --no-report
+          cargo llvm-cov report --lcov --output-path lcov.info
+          cargo llvm-cov report --html
+          cargo llvm-cov report --summary-only | tee coverage.txt
+      - name: Summary
+        run: |
+          {
+            echo "### Rust coverage"
+            echo
+            echo '```'
+            # The TOTAL line first, then every file.
+            grep '^TOTAL' coverage.txt || true
+            echo
+            cat coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            lcov.info
+            coverage.txt
+            target/llvm-cov/html/
+          retention-days: 30
+
   # The one required check. Passes when every job that had to run passed;
   # a job skipped as irrelevant counts as passed, a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, python, actionlint, index, luau, build, report]
+    needs: [changes, rust, tui, e2e, python, actionlint, index, luau, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

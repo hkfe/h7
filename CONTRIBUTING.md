@@ -187,6 +187,19 @@ Pushes to `staging` and `master`, the merge queue, a manual run
 the build also runs nightly. Labels are read when the run starts: after
 adding one, push or use *Re-run all jobs*.
 
+Reports:
+
+- Each test job's summary lists its tests' time and the slowest ones.
+- Pushes to `staging` also run `coverage` (cargo-llvm-cov over every Rust
+  test): a summary, and the artifact `coverage` (`lcov.info`, the HTML
+  report).
+- Every Monday, *CI stats* (`.github/workflows/ci-stats.yml`) adds a
+  comment to the issue labelled `ci-stats`: the week's job minutes per
+  runner OS and per workflow, and the flaky tests.
+- The Rust caches are saved only from `staging` (pull requests restore
+  them but never save, so they cannot evict them); a pull request's older
+  runs are cancelled when it is pushed again.
+
 ## Pull requests
 
 - Keep them small: one change each.
