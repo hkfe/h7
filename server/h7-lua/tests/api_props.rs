@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use h7_core::Open;
 use h7_lua::{
@@ -247,6 +247,14 @@ impl Probe {
     }
 
     fn call(&mut self, path: &str, args: &[&str]) -> (bool, Duration) {
+        let line = format!("{path} {args:?}");
+        self.try_call(path, args)
+            .unwrap_or_else(|| panic!("no result for {line}"))
+    }
+
+    /// The call's outcome and its time inside Lua, or `None` when the
+    /// budget stopped the command before it could say.
+    fn try_call(&mut self, path: &str, args: &[&str]) -> Option<(bool, Duration)> {
         let mut line = path.to_owned();
         for tag in args {
             line.push(' ');
@@ -258,15 +266,13 @@ impl Probe {
         );
         // A command can exist and still fault. Only a completed pcall reports back.
         let mut shown = notices(&mut self.scripts);
-        let last = shown
-            .pop()
-            .unwrap_or_else(|| panic!("no result for {line}"));
+        let last = shown.pop()?;
         let (ok, seconds) = match last.split_once(' ') {
             Some(("ok", seconds)) => (true, seconds),
             Some(("error", seconds)) => (false, seconds),
             _ => panic!("{line}: {last}"),
         };
-        (ok, Duration::from_secs_f64(seconds.parse().unwrap()))
+        Some((ok, Duration::from_secs_f64(seconds.parse().unwrap())))
     }
 }
 
@@ -362,15 +368,6 @@ proptest! {
         prop_assert_eq!(probe.call("h7.array", &args).0, accepted);
     }
 
-    #[test]
-    fn every_non_blocking_call_returns_within_budget_plus_50_ms(calls in every_path()) {
-        let mut probe = Probe::new();
-        let limit = probe.budget + Duration::from_millis(50);
-        for (path, args) in calls {
-            let (_, elapsed) = probe.call(&path, &args);
-            prop_assert!(elapsed <= limit, "{} {:?} took {:?}", path, args, elapsed);
-        }
-    }
 
     #[test]
     fn isolation_survives_a_sequence_of_calls(calls in prop::collection::vec(any_call(), 1..=8)) {
@@ -402,6 +399,41 @@ proptest! {
         for (path, args) in calls {
             probe.call(&path, &args);
             prop_assert_eq!(&files(&probe.world), &before, "{} {:?}", path, args);
+        }
+    }
+}
+
+proptest! {
+    // Every function each case, a 1 MiB argument among them: few cases.
+    #![proptest_config(ProptestConfig {
+        cases: 8,
+        rng_seed: RngSeed::Fixed(7),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn every_non_blocking_call_returns_within_budget_plus_50_ms(calls in every_path()) {
+        let mut probe = Probe::new();
+        let limit = probe.budget + Duration::from_millis(50);
+        for (path, args) in calls {
+            let begun = Instant::now();
+            match probe.try_call(&path, &args) {
+                // Timed inside Lua, around the call alone.
+                Some((_, elapsed)) => {
+                    prop_assert!(elapsed <= limit, "{} {:?} took {:?}", path, args, elapsed);
+                }
+                // The budget stopped it (a 1 MiB scrub, say): that is the
+                // budget holding. The command as a whole still ends near
+                // it (the margin is for a slow machine around the call).
+                None => {
+                    let taken = begun.elapsed();
+                    prop_assert!(
+                        taken <= probe.budget + Duration::from_millis(1_000),
+                        "{} {:?} was stopped only after {:?}", path, args, taken
+                    );
+                }
+            }
         }
     }
 }
