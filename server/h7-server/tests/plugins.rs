@@ -531,7 +531,7 @@ async fn scripts_do_not_reload_while_a_plugin_command_runs() {
     let dir = server.temp.path().to_path_buf();
     let mut client = server.client().await;
     assert!(!lists_hello(&mut client, &dir).await);
-    let held = h7_core::plugins_lock::exclusive(&server.home, Duration::ZERO).unwrap();
+    let held = h7_core::plugins_lock::exclusive(&server.home, Duration::from_secs(10)).unwrap();
     script(
         &server,
         "hello.luau",

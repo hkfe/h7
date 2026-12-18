@@ -39,9 +39,6 @@ const BUILTIN: &str = include_str!("builtin.luau");
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
 
-/// How long making a folder's runtime waits for a plugin command.
-const FOLDER_LOCK_WAIT: Duration = Duration::from_secs(2);
-
 /// Commands only the global runtime runs (the plugin manager and the
 /// install handler): a folder's plugins cannot register them.
 const RESERVED_COMMANDS: &[&str] = &["plugins", "plugin"];
@@ -957,7 +954,12 @@ impl Host {
             here: Here::default(),
             wanted,
         };
+        // No plugin command starts while the plugins are read. One that
+        // runs already (it held up seeding) does not hold H7 up: what it
+        // changes reloads once it is done.
+        let whole = h7_core::plugins_lock::try_hold(host.core.h7_home());
         host.global = Scripts::load_with(host.setup(&RuntimeKey::Global));
+        drop(whole);
         host.listen();
         host
     }
@@ -1216,16 +1218,11 @@ impl Host {
             return None;
         }
         self.bare.remove(&folder);
-        // Its runtime reads the home's plugins too (as libraries): not
-        // while a plugin command changes them. Tried again next time.
-        let Ok(_whole) = h7_core::plugins_lock::exclusive(self.core.h7_home(), FOLDER_LOCK_WAIT)
-        else {
-            log::write(format!(
-                "plugins: the runtime for {} waits for a plugin command",
-                folder.display()
-            ));
-            return None;
-        };
+        // Its runtime reads the home's plugins too (as libraries). The
+        // lock keeps a plugin command from starting meanwhile; one already
+        // running does not hold the runtime up (nothing here waits): what
+        // it changes reloads once it is done.
+        let _whole = h7_core::plugins_lock::try_hold(self.core.h7_home());
         let key = RuntimeKey::Folder(folder.clone());
         let scripts = Scripts::load_with(self.setup(&key));
         self.folders.insert(

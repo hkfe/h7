@@ -7,6 +7,7 @@ mod support;
 
 use std::fs;
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use support::Server;
@@ -218,4 +219,32 @@ fn an_install_that_restores_a_removed_default_does_not_wait_for_itself() {
     assert_eq!(lock["plugins"]["motion"]["source"], "default", "{lock}");
     assert_eq!(lock["plugins"]["celebrate"]["source"], "registry", "{lock}");
     assert!(temp.path().join("scripts/motion/init.luau").is_file());
+}
+
+/// A plugin command holding the plugin folder when the server starts does
+/// not hold the server up: it answers at once, and seeds the defaults
+/// once the command is done.
+#[tokio::test]
+async fn a_plugin_command_at_start_does_not_hold_the_server_up() {
+    let mut server = Server::start();
+    server.client().await;
+    server.kill();
+    // A fresh plugin folder: everything is to seed.
+    fs::remove_dir_all(server.home.join("scripts")).unwrap();
+    let motion = server.home.join("scripts").join("motion");
+    let held = h7_core::plugins_lock::exclusive(&server.home, Duration::from_secs(10)).unwrap();
+    let started = std::time::Instant::now();
+    server.restart();
+    server.client().await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the server waited for the lock"
+    );
+    assert!(!motion.exists(), "seeded while the lock was held");
+    drop(held);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !motion.join("init.luau").is_file() {
+        assert!(std::time::Instant::now() < deadline, "never seeded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }

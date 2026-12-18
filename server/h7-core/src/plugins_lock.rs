@@ -23,7 +23,12 @@ pub const HELD_ENV: &str = "H7_PLUGINS_LOCKED";
 
 /// Whether a parent holds `home`'s lock for this process.
 fn held_by_parent(home: &Path) -> bool {
-    let Some(held) = std::env::var_os(HELD_ENV) else {
+    marks(std::env::var_os(HELD_ENV).as_deref(), home)
+}
+
+/// Whether marker `held` (the value of [`HELD_ENV`]) names `home`.
+fn marks(held: Option<&std::ffi::OsStr>, home: &Path) -> bool {
+    let Some(held) = held else {
         return false;
     };
     let same = |a: &Path, b: &Path| {
@@ -38,41 +43,63 @@ pub fn path(home: &Path) -> PathBuf {
     home.join("scripts").join(".lock")
 }
 
-/// The lock, held until dropped. `None` inside: a parent holds it
-/// ([`HELD_ENV`]), or this thread already does (taking it again inside is
-/// fine).
+/// The lock, held until dropped. Without a file inside: a parent holds
+/// it ([`HELD_ENV`]), or an outer guard of this thread does (taking it
+/// again inside is fine; the inner guard must not outlive the outer one,
+/// and a guard stays on its thread).
 #[derive(Debug)]
-pub struct Guard(Option<File>);
+pub struct Guard {
+    file: Option<File>,
+    home: PathBuf,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
 
 impl Guard {
     /// Whether this guard holds the lock itself (not through a parent or
     /// an outer guard).
     pub fn own(&self) -> bool {
-        self.0.is_some()
+        self.file.is_some()
     }
 
-    fn held(file: File) -> Guard {
-        DEPTH.with(|d| d.set(d.get() + 1));
-        Guard(Some(file))
+    fn inner(home: &Path) -> Guard {
+        Guard {
+            file: None,
+            home: home.to_path_buf(),
+            _thread: std::marker::PhantomData,
+        }
+    }
+
+    fn held(home: &Path, file: File) -> Guard {
+        HELD.with(|held| held.borrow_mut().push(home.to_path_buf()));
+        Guard {
+            file: Some(file),
+            home: home.to_path_buf(),
+            _thread: std::marker::PhantomData,
+        }
     }
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        if self.0.is_some() {
-            DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        if self.file.is_some() {
+            HELD.with(|held| {
+                let mut held = held.borrow_mut();
+                if let Some(at) = held.iter().rposition(|h| *h == self.home) {
+                    held.remove(at);
+                }
+            });
         }
     }
 }
 
 thread_local! {
-    /// Guards this thread holds itself.
-    static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// The homes whose lock this thread holds itself.
+    static HELD: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// This thread holds the lock already.
-fn inside() -> bool {
-    DEPTH.with(|d| d.get() > 0)
+/// This thread holds `home`'s lock already.
+fn inside(home: &Path) -> bool {
+    HELD.with(|held| held.borrow().iter().any(|h| h == home))
 }
 
 fn open(home: &Path) -> io::Result<File> {
@@ -91,14 +118,14 @@ fn open(home: &Path) -> io::Result<File> {
 /// Takes the lock, waiting up to `wait` for whoever has it. A
 /// `TimedOut` error when they still do.
 pub fn exclusive(home: &Path, wait: Duration) -> io::Result<Guard> {
-    if held_by_parent(home) || inside() {
-        return Ok(Guard(None));
+    if held_by_parent(home) || inside(home) {
+        return Ok(Guard::inner(home));
     }
     let file = open(home)?;
     let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(Guard::held(file)),
+            Ok(()) => return Ok(Guard::held(home, file)),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -118,12 +145,12 @@ pub fn exclusive(home: &Path, wait: Duration) -> io::Result<Guard> {
 /// command runs, or when the lock cannot be taken at all (then nothing
 /// is known about the folder either).
 pub fn try_hold(home: &Path) -> Option<Guard> {
-    if held_by_parent(home) || inside() {
-        return Some(Guard(None));
+    if held_by_parent(home) || inside(home) {
+        return Some(Guard::inner(home));
     }
     let file = open(home).ok()?;
     match file.try_lock() {
-        Ok(()) => Some(Guard::held(file)),
+        Ok(()) => Some(Guard::held(home, file)),
         Err(_) => None,
     }
 }
@@ -157,5 +184,33 @@ mod tests {
         assert!(held.own());
         drop(held);
         assert!(exclusive(home.path(), Duration::ZERO).unwrap().own());
+    }
+
+    #[test]
+    fn holding_one_home_does_not_hold_another() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let held = exclusive(a.path(), Duration::ZERO).unwrap();
+        let other = exclusive(b.path(), Duration::ZERO).unwrap();
+        assert!(other.own(), "b was not locked");
+        let dir = b.path().to_path_buf();
+        let elsewhere = std::thread::spawn(move || try_hold(&dir).is_none());
+        assert!(elsewhere.join().unwrap());
+        drop(other);
+        drop(held);
+    }
+
+    #[test]
+    fn a_marker_counts_for_its_own_home_only() {
+        let home = tempfile::tempdir().unwrap();
+        let other = home.path().join("other");
+        assert!(!marks(None, home.path()));
+        assert!(!marks(Some(other.as_os_str()), home.path()));
+        assert!(marks(Some(home.path().as_os_str()), home.path()));
+        // The same folder spelled another way.
+        let spelled = home.path().join("scripts").join("..");
+        std::fs::create_dir_all(home.path().join("scripts")).unwrap();
+        assert!(marks(Some(spelled.as_os_str()), home.path()));
+        // The old marker, "1", names no home.
+        assert!(!marks(Some(std::ffi::OsStr::new("1")), home.path()));
     }
 }

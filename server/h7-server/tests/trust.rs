@@ -221,7 +221,8 @@ async fn trust_taken_back_applies_while_a_plugin_command_runs() {
     fs::write(server.home.join("trusted.json"), trusted.to_string()).unwrap();
     let mut client = server.client().await;
     assert!(has_hello(&mut client, &dir).await);
-    let held = h7_core::plugins_lock::exclusive(&server.home, std::time::Duration::ZERO).unwrap();
+    let held =
+        h7_core::plugins_lock::exclusive(&server.home, std::time::Duration::from_secs(10)).unwrap();
     fs::write(
         server.home.join("trusted.json"),
         json!({"version": 1, "folders": []}).to_string(),
