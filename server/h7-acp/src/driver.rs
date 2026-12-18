@@ -48,6 +48,9 @@ struct Shared {
     /// An interrupt came while a prompt was being sent: the pump cancels
     /// the turn it starts.
     cancel: bool,
+    /// Prompts an interrupt dropped: the pump ends their turns once the
+    /// running one ended, so turns end in order.
+    dropped: usize,
     /// The agent is gone or never started: nothing more is sent.
     closed: bool,
 }
@@ -216,31 +219,26 @@ impl Driver for AcpDriver {
     /// turn: every open permission request is answered `cancelled`, as the
     /// protocol asks.
     fn interrupt(&mut self) -> io::Result<()> {
-        let (session_id, open, dropped) = {
+        let (session_id, open) = {
             let mut shared = self.shared();
             let open: Vec<(String, Id)> = (shared.permissions.drain())
                 .map(|(request, (id, _))| (request, id))
                 .collect();
-            let dropped = shared.queued.len();
+            shared.dropped += shared.queued.len();
             shared.queued.clear();
             shared.cancel = true;
-            (shared.session_id.clone(), open, dropped)
+            (shared.session_id.clone(), open)
         };
-        for _ in 0..dropped {
-            let _ = self.events.send(Event::Notice {
-                text: "Interrupted before it was sent.".into(),
-            });
-            let _ = self.events.send(turn_ended(false));
-        }
-        let Some(session_id) = session_id else {
-            return Ok(());
-        };
+        // Every open request is answered, even before the session exists.
         for (request_id, id) in open {
             let _ = self
                 .peer
                 .respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
             let _ = self.events.send(Event::ApprovalCancelled { request_id });
         }
+        let Some(session_id) = session_id else {
+            return Ok(());
+        };
         self.peer
             .notify("session/cancel", json!({"sessionId": session_id}))
     }
@@ -375,6 +373,13 @@ impl Pump {
         let mut active: Option<Receiver<Reply>> = None;
         loop {
             if active.is_none() {
+                let dropped = std::mem::take(&mut lock(&self.shared).dropped);
+                for _ in 0..dropped {
+                    self.emit(Event::Notice {
+                        text: "Interrupted before it was sent.".into(),
+                    });
+                    self.emit(turn_ended(false));
+                }
                 match self.next_prompt() {
                     Ok(next) => active = next,
                     Err(why) => {
@@ -625,7 +630,12 @@ impl Pump {
                 }
             }
             Incoming::Request { id, method, params } => {
-                if method == "session/request_permission" && !self.foreign(&params) {
+                // Before the session is known, no request is one of its own.
+                if method == "session/request_permission" && self.session_id.is_empty() {
+                    let _ = self
+                        .peer
+                        .respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
+                } else if method == "session/request_permission" && !self.foreign(&params) {
                     self.permission(id, &params);
                 } else {
                     // H7 offered no client file system or terminal.
@@ -698,7 +708,7 @@ impl Pump {
             let mut shared = lock(&self.shared);
             shared.closed = true;
             shared.permissions.clear();
-            let dropped = shared.queued.len();
+            let dropped = shared.queued.len() + std::mem::take(&mut shared.dropped);
             shared.queued.clear();
             dropped
         };
