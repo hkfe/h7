@@ -221,6 +221,18 @@
       ],
       "version": "0.2.1"
     },
+    "timeline": {
+      "author": "h7",
+      "description": "/timeline: this thread's turns, tool calls, approval waits and subagents on a time line",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "d6fefde6cb295ef401e8220eb0cb4f6f70e341278a43a21f4345c9679a899076",
+      "min_h7": "0.2.1",
+      "requires": [],
+      "version": "0.1.0"
+    },
     "working": {
       "author": "h7",
       "default": true,
