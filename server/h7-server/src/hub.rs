@@ -348,6 +348,8 @@ impl Hub {
         let reopened = !log.is_empty();
         let snapshot = session.snapshot();
         let snapshot_cost = snapshot.status.cost_usd;
+        let snapshot_model = snapshot.status.model.clone();
+        let snapshot_chat = snapshot.status.session_id.clone();
         let naming = naming.unwrap_or_else(|| self.naming(snapshot.status.session_id.clone()));
         let status = Status {
             model: snapshot.status.model.clone(),
@@ -418,7 +420,7 @@ impl Hub {
             }
         }
         let (hub, session_id) = (Arc::clone(self), id.clone());
-        let facts = TurnFacts::new(snapshot_cost);
+        let facts = TurnFacts::new(snapshot_cost, snapshot_model, snapshot_chat, self.epoch);
         thread::spawn(move || hub.forward(&session_id, events, status, facts));
         id
     }
@@ -1672,7 +1674,7 @@ impl Hub {
                 .collect();
             if let Some(session) = session {
                 for event in out {
-                    let more = facts.follow(session_id, &session, &event);
+                    let more = facts.follow(session_id, &event);
                     self.plugins
                         .event_with(session_id, session.clone(), event, more);
                 }
