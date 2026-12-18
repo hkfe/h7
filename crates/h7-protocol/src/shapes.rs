@@ -68,6 +68,11 @@ pub struct SessionInfo {
     /// test`, `Edit src/lib.rs`); none between turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// What it waits on, one line of at most 80 characters, while an
+    /// approval or question is open (its own or a subagent's): the oldest
+    /// one's `Tool arg` (`Bash gh pr create`), or a question's first text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<String>,
     pub attached_clients: u32,
     /// Set for a session a plugin started in the background
     /// (`h7.agents.start`): the agents dashboard lists it.
@@ -162,6 +167,10 @@ pub struct Agent {
     /// The first line of its result, once it ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
+    /// The `content` of the main todo that was in progress when it started
+    /// (the first, if several were); none if none was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todo: Option<String>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

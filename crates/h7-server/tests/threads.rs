@@ -206,3 +206,87 @@ async fn a_reply_carries_the_seq_live_events_follow() {
     assert_eq!(seqs[0], seq + 1, "{seqs:?}");
     assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
 }
+
+/// Sends `text` in a new thread of `dir` from `a`; the thread's id.
+async fn started(a: &mut support::Client, dir: &Path) -> Value {
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"go"}))
+        .await
+        .unwrap();
+    id
+}
+
+async fn approve(a: &mut support::Client, id: &Value, request_id: &str) {
+    a.request(json!({"type":"session.approve","session_id":id,
+                     "request_id":request_id,"decision":"allow"}))
+        .await
+        .unwrap();
+}
+
+// The threads list says what a waiting thread asks before you go there.
+#[tokio::test]
+async fn a_waiting_thread_says_what_it_asks_and_clears_when_answered() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let id = started(&mut a, &dir).await;
+    let (asking, _) = b
+        .news_until(|s| s["session_id"] == id && s["waiting"] == true)
+        .await;
+    // As its action says it (the fixture's path is redacted).
+    assert_eq!(asking["asks"], asking["action"], "{asking}");
+    assert!(asking["asks"].as_str().unwrap().starts_with("Write "));
+    let asked = a.events_until("approval_needed").await;
+    let request_id = asked.last().unwrap()["event"]["request_id"].clone();
+    approve(&mut a, &id, request_id.as_str().unwrap()).await;
+    let (answered, _) = b
+        .news_until(|s| s["session_id"] == id && s["waiting"] == false)
+        .await;
+    assert!(answered.get("asks").is_none(), "{answered}");
+}
+
+#[tokio::test]
+async fn a_subagents_ask_shows_on_its_thread() {
+    let server = Server::start();
+    let dir = server.folder("chat", "subagents.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let id = started(&mut a, &dir).await;
+    let (asking, _) = b
+        .news_until(|s| s["session_id"] == id && s["waiting"] == true)
+        .await;
+    assert_eq!(asking["asks"], "Bash cargo test auth", "{asking}");
+}
+
+#[tokio::test]
+async fn two_asks_show_the_oldest_until_it_is_answered() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_parallel.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    let id = started(&mut a, &dir).await;
+    let (first, _) = b
+        .news_until(|s| s["session_id"] == id && s["asks"].is_string())
+        .await;
+    assert_eq!(first["asks"], "Bash cargo test a");
+    // Both are open once the second has come.
+    loop {
+        let events = a.events_until("approval_needed").await;
+        if events.last().unwrap()["event"]["request_id"] == "req-par-1" {
+            break;
+        }
+    }
+    approve(&mut a, &id, "req-par-0").await;
+    let (second, _) = b
+        .news_until(|s| s["session_id"] == id && s["asks"] == "Bash cargo test b")
+        .await;
+    assert_eq!(second["waiting"], true);
+    approve(&mut a, &id, "req-par-1").await;
+    b.news_until(|s| s["session_id"] == id && s.get("asks").is_none())
+        .await;
+}

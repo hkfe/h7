@@ -265,6 +265,7 @@ pub fn agent(a: &h7_core::Agent) -> Agent {
         tokens: a.tokens,
         todos: todos(&a.todos),
         result: a.result.clone(),
+        todo: a.todo.clone(),
     }
 }
 

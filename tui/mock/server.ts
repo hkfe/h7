@@ -514,9 +514,11 @@ export class MockServer {
         this.emit(s, event)
         if (event.kind === "approval_needed" || event.kind === "question") {
           const asked = new Promise<ClientMessage>((resolve) => s.waiting.set(event.request_id, resolve))
-          this.update(s, { waiting: true })
+          // What it asks, as the server says it: `Tool arg`, or the first question.
+          const asks = event.kind === "question" ? event.questions[0]?.question : `${event.tool} ${mockArg(event.input)}`.trim()
+          this.update(s, { waiting: true, asks: asks?.slice(0, 80) })
           const reply = await asked
-          this.update(s, { waiting: s.waiting.size > 0 })
+          this.update(s, { waiting: s.waiting.size > 0, asks: s.waiting.size > 0 ? s.info.asks : undefined })
           if (s.turn !== turn) return false
           if (reply.type === "session.approve" && reply.decision === "deny") {
             await play(step.denied ?? [{ event: { kind: "text", text: "OK, I won't." } }])
@@ -547,4 +549,12 @@ export class MockServer {
     const next = s.queued.shift()
     if (next !== undefined) void this.runTurn(s, next)
   }
+}
+
+/** A tool input's main argument, roughly as the server's `action` gives it. */
+function mockArg(input: unknown): string {
+  if (typeof input !== "object" || input === null) return ""
+  const fields = input as Record<string, unknown>
+  const arg = fields.command ?? fields.file_path ?? fields.pattern ?? fields.path ?? ""
+  return typeof arg === "string" ? arg.split("\n")[0]! : ""
 }

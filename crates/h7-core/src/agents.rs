@@ -60,6 +60,8 @@ pub struct Agent {
     pub todos: Vec<Todo>,
     /// The first line of its result, once it ended.
     pub result: Option<String>,
+    /// The main todo in progress when it started (the first, if several).
+    pub todo: Option<String>,
 }
 
 /// What changed, for the session's listeners.
@@ -224,6 +226,9 @@ impl Agents {
             tokens: 0,
             todos: Vec::new(),
             result: None,
+            todo: (self.todos.iter())
+                .find(|t| t.status == "in_progress")
+                .map(|t| t.content.clone()),
         };
         self.owners.insert(id.into(), id.into());
         self.entries.push(Entry {

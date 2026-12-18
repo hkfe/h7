@@ -3,7 +3,7 @@
 // Generated from the h7-protocol crate; do not edit. To regenerate:
 // H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts
 
-export const PROTOCOL = 5
+export const PROTOCOL = 6
 
 export type ClientMessage =
   | { "type": "hello", id: number, protocol: number, client: string, version: string, nonce?: string }
@@ -102,6 +102,7 @@ export type SessionInfo = {
   waiting: boolean,
   since_ms?: number,
   action?: string,
+  asks?: string,
   attached_clients: number,
   background?: Background,
   dormant?: boolean,
@@ -139,6 +140,7 @@ export type Agent = {
   tokens: number,
   todos: Array<Todo>,
   result?: string,
+  todo?: string,
 };
 
 export type AgentState = "running" | "waiting" | "done" | "failed";
