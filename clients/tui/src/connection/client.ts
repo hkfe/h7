@@ -7,13 +7,13 @@ import { connect, type Socket } from "node:net"
 import {
   type AgentResult,
   type ChatsListResult,
+  type ClientKind,
   type ClientMessage,
   type CommandRunResult,
   type CommandsListResult,
   type Event,
-  // Protocol 6 until this client declares itself (protocol 7): h7-server
-  // serves a protocol-6 hello as before.
   MIN_PROTOCOL,
+  PROTOCOL,
   type ServerMessage,
   type SessionResult,
   type SessionsListResult,
@@ -21,6 +21,7 @@ import {
   type UiLoadResult,
 } from "../protocol"
 import { serverProof } from "./address"
+import { declaration } from "./declare"
 import { encode, LineReader } from "./lines"
 
 /**
@@ -101,6 +102,10 @@ export class Client {
   /** The server process: a new one (a restart) has another. Empty from an older server. */
   /** The server's epoch, as `hello_ok` says: each new server has a higher one. */
   serverEpoch = 0
+  /** The protocol the connection speaks, as `hello_ok` says. */
+  protocol = 0
+  /** Protocol 7: the connection's number in the server's log. */
+  conn: number | undefined
   /** The server said it stops on purpose (`h7 stop`), not because it failed. */
   stopping = false
 
@@ -126,18 +131,40 @@ export class Client {
    * Connects and says hello. With the home's server `key`, the server must
    * prove it knows it: a program that took the pipe's name is refused.
    */
-  static async connect(address: string, protocol = MIN_PROTOCOL, key?: string): Promise<Client> {
-    const client = await Client.open(address)
+  static async connect(address: string, protocol = PROTOCOL, key?: string, kind: ClientKind = "tui"): Promise<Client> {
     try {
-      await client.hello(protocol, key)
+      return await Client.once(address, protocol, key, kind)
     } catch (error) {
-      client.close()
+      // A server that speaks only an older protocol this client also
+      // speaks (protocol 6: an h7-server 0.2) is served in it.
+      const older = Client.spoken(error)
+      if (older !== undefined && older < protocol && older >= MIN_PROTOCOL) {
+        return Client.connect(address, older, key, kind)
+      }
       if (error instanceof ServerError && error.code === "protocol_mismatch") {
         throw new Error(`h7-server is another version (${error.message}); stop it with \`h7 stop\` and start h7 again`)
       }
       throw error
     }
+  }
+
+  /** Connects and says hello with `protocol`, once. */
+  private static async once(address: string, protocol: number, key: string | undefined, kind: ClientKind): Promise<Client> {
+    const client = await Client.open(address)
+    try {
+      await client.hello(protocol, key, kind)
+    } catch (error) {
+      client.close()
+      throw error
+    }
     return client
+  }
+
+  /** The protocol a server that refused the hello says it speaks: the lowest, "speaks protocol 6 to 7". */
+  private static spoken(error: unknown): number | undefined {
+    if (!(error instanceof ServerError) || error.code !== "protocol_mismatch") return undefined
+    const theirs = /speaks protocol (\d+)/.exec(error.message)
+    return theirs ? Number(theirs[1]) : undefined
   }
 
   /**
@@ -147,32 +174,42 @@ export class Client {
    */
   static async connectAny(address: string): Promise<Client> {
     try {
-      return await Client.connect(address)
+      return await Client.once(address, PROTOCOL, undefined, "cli")
     } catch (error) {
       const theirs = /speaks protocol (\d+)/.exec((error as Error).message)
       if (!theirs) throw error
-      return Client.connect(address, Number(theirs[1]))
+      return Client.once(address, Number(theirs[1]), undefined, "cli")
     }
   }
 
-  async hello(protocol = MIN_PROTOCOL, key?: string): Promise<void> {
+  /** Says hello: from protocol 7 on with the protocols this client speaks and who it is. */
+  async hello(protocol = PROTOCOL, key?: string, kind: ClientKind = "tui"): Promise<void> {
     const nonce = key === undefined ? undefined : randomBytes(16).toString("hex")
+    const lowest = protocol >= 7 ? Math.min(MIN_PROTOCOL, protocol) : protocol
+    const declared = protocol >= 7 ? { min_protocol: lowest, declaration: declaration(kind, CLIENT_VERSION) } : {}
     const reply = (await this.send({
       type: "hello",
       id: this.nextId++,
       protocol,
-      client: "h7-tui",
+      client: kind === "cli" ? "h7-stop" : "h7-tui",
       version: CLIENT_VERSION,
       ...(nonce === undefined ? {} : { nonce }),
-    })) as { server_version: string; epoch: number; proof?: string }
+      ...declared,
+    })) as { protocol?: number; server_version: string; epoch: number; proof?: string; conn?: number }
     if (key !== undefined && nonce !== undefined && reply.proof !== serverProof(key, nonce)) {
       throw new Error(
         "the program listening on the H7 pipe is not your h7-server (it does not know your H7 home's server-key); " +
           "another user may have taken the pipe's name. If you just updated H7, stop the old server with `h7 stop`",
       )
     }
+    const spoken = reply.protocol ?? protocol
+    if (!Number.isInteger(spoken) || spoken < lowest || spoken > protocol) {
+      throw new Error(`the server chose protocol ${spoken}, outside the ${lowest} to ${protocol} this client asked for`)
+    }
     this.serverVersion = reply.server_version
     this.serverEpoch = reply.epoch
+    this.protocol = spoken
+    this.conn = reply.conn
   }
 
   /** Sends a request; `attached` takes a session reply in wire order (see `Attached`). */
