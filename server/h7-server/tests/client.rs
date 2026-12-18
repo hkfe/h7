@@ -71,14 +71,15 @@ async fn two_clients_see_the_same_thread() {
     let seen_a = since_send(events_until(&mut a, "turn_ended").await);
     let seen_b = since_send(events_until(&mut b, "turn_ended").await);
     assert_eq!(seen_a, seen_b);
-    // Every event decodes as a protocol message, numbered in order.
+    // Every event decodes as a protocol message, numbered in order (a
+    // record's update shares the seq of the event that changed it).
     let seqs: Vec<u64> = (seen_a.into_iter())
         .map(|e| match serde_json::from_value(e).unwrap() {
             ServerMessage::Event { seq, .. } => seq,
             other => panic!("not an event: {other:?}"),
         })
         .collect();
-    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
+    assert!(seqs.windows(2).all(|w| w[0] <= w[1]), "{seqs:?}");
 }
 
 #[tokio::test]
