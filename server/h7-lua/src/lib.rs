@@ -11,9 +11,9 @@
 //!
 //! `h7` also has `theme(name, colors)`, `key(key, description, fn(ctx),
 //! opts?)`, `motion(spec)`, `working_words(words, {every_ms?, style?}?)`,
-//! `config(key)`, `sessions()`, `fs` (`read`, `parent`, `join`) and
-//! `require(name)`. `ctx` has `session` (nil
-//! without one), `size` (`{columns, rows}` when a key sent it),
+//! `config(key)`, `sessions()`, `clients()`, `fs` (`read`, `parent`, `join`) and
+//! `require(name)`. `ctx` has `session` (nil without one), `client` (the
+//! caller, if known), `size` (`{columns, rows}` when a key sent it),
 //! `notify(text, level?)`, `status(text_or_spans, style?, {slot?}?)`,
 //! `pick(title, options, fn(index))`, `panel(key, title, lines)`,
 //! `screen(key, lines, opts?)`, `popup(key, box, on_key?)`, `close(key)`,
@@ -47,6 +47,7 @@
 mod api;
 pub mod api_version;
 mod budget;
+pub mod bus;
 mod consent;
 mod env;
 pub mod error;
@@ -199,6 +200,10 @@ pub struct Setup {
     pub core: Option<Arc<Core>>,
     /// Gives scripts `h7.sessions()`.
     pub sessions: Option<SessionList>,
+    /// The connected clients for `h7.clients()`.
+    pub clients: Option<Rc<dyn Fn() -> Vec<ClientView>>>,
+    /// One connected client by its connection id, for `ctx.client`.
+    pub client: Option<Rc<dyn Fn(u64) -> Option<ClientView>>>,
     /// Gives scripts `h7.session(id)`: a thread by its hub id (`s1-2`) or
     /// its chat's id.
     pub session_by_id: Option<SessionById>,
@@ -297,6 +302,36 @@ pub use h7_core::{ScanBatch, ScanItem, UsageRow};
 /// the new thread's name; the new thread's id, or why there is none.
 pub type ForkThread =
     Arc<dyn Fn(&Session, Option<String>, Option<String>) -> Result<String, String> + Send + Sync>;
+
+/// One connection as scripts see it in `h7.clients()`, `ctx.client` and
+/// the `client_joined` and `client_left` events.
+#[derive(Debug, Clone, Serialize)]
+pub struct ClientView {
+    /// This connection's id, the same number as `ctx.window`.
+    pub conn: u64,
+    /// The kind of client it declared.
+    pub kind: h7_protocol::ClientKind,
+    /// The client program's name.
+    pub name: String,
+    /// The client program's version.
+    pub version: String,
+    /// An optional name for this instance.
+    pub label: Option<String>,
+    /// Where the client runs.
+    pub platform: h7_protocol::Platform,
+    /// The capabilities the server granted.
+    pub caps: Vec<String>,
+    /// The id the client keeps across reconnects.
+    pub instance: String,
+    /// The protocol negotiated at hello.
+    pub protocol: u32,
+    /// The hub id of the thread the client shows, if any.
+    pub session: Option<String>,
+    /// Whether this client acts as a window for plugins.
+    pub window: bool,
+    /// When the client said hello, in Unix milliseconds.
+    pub since: u64,
+}
 
 /// What lets plugins start background sessions (`h7.agents.start`):
 /// whether the user let a plugin, letting it, and starting one, which
@@ -614,6 +649,12 @@ struct Registry {
     /// Where what a task shows goes when it runs in [`Scripts::settle`],
     /// after the entry point that started it: its thread's hub id.
     route: Option<String>,
+    /// Bus events emitted, not delivered yet.
+    bus: bus::Queue,
+    /// When each plugin emitted lately, by [`PluginId::key`].
+    bus_rate: BTreeMap<String, std::collections::VecDeque<Instant>>,
+    /// The depth of the bus event being handled (0: none).
+    bus_depth: u32,
     /// Futures not done yet, by the plugin that made them.
     pending: Vec<(Rc<PluginId>, std::rc::Weak<RefCell<task::FutureState>>)>,
     /// What runs once the entry point under way returns.
@@ -920,6 +961,8 @@ impl Registered {
         r.handlers.retain(|(_, script, ..)| script != file);
         // What it spawned before it failed never runs.
         r.tasks.retain(|_, task| task.script != file);
+        // What it emitted is not delivered: it never loaded.
+        r.bus.retain(|emitted| emitted.script != file);
         r.keys.retain(|(_, script, ..)| script != file);
         r.approvals.retain(|(script, ..)| script != file);
         for entry in self.approvals {
@@ -2168,6 +2211,7 @@ impl Scripts {
         let registry = self.registry.borrow();
         let mut kinds: BTreeSet<String> = (registry.handlers.iter())
             .map(|(kind, ..)| kind.clone())
+            .filter(|kind| !bus::is_bus_kind(kind))
             .collect();
         for (new, old) in LEGACY_KINDS {
             if kinds.contains(new) || kinds.contains(old) {
@@ -2553,7 +2597,7 @@ impl Scripts {
     /// ([`WALL`]), if one waits.
     pub fn next_timer(&self) -> Option<Instant> {
         let r = self.registry.borrow();
-        if !r.ready.is_empty() {
+        if !r.ready.is_empty() || !r.bus.is_empty() {
             // Left over from a settle that ran its fill.
             return Some(r.now());
         }
@@ -2684,6 +2728,8 @@ impl Scripts {
             window,
             row,
             within: None,
+            // An entry point from outside is no bus event.
+            depth: 0,
         };
         let parked = match self.lua.create_thread(function.clone()) {
             Ok(thread) => {
@@ -2826,6 +2872,7 @@ impl Scripts {
                 std::mem::replace(&mut r.within, task.ctx.within.clone()),
                 r.current_task
                     .replace((id, task.thread.clone(), Rc::clone(&task.owner))),
+                std::mem::replace(&mut r.bus_depth, task.ctx.depth),
             )
         };
         let budgets = &self.setup.budgets;
@@ -2860,8 +2907,20 @@ impl Scripts {
         }
         {
             let mut r = self.registry.borrow_mut();
-            let (route, resuming, running, session, acting, own, window, row, within, current) =
-                outer;
+            let (
+                route,
+                resuming,
+                running,
+                session,
+                acting,
+                own,
+                window,
+                row,
+                within,
+                current,
+                bus_depth,
+            ) = outer;
+            r.bus_depth = bus_depth;
             r.route = route;
             r.resuming = resuming;
             r.running = running;
@@ -2952,18 +3011,35 @@ impl Scripts {
             }
             r.settling = true;
         }
-        for _ in 0..SETTLE_SLICES {
-            let next = {
+        let mut slices = 0;
+        // Ready work and bus events take turns, so neither starves.
+        let mut bus_turn = false;
+        while slices < SETTLE_SLICES {
+            slices += 1;
+            bus_turn = !bus_turn;
+            let (next, emitted) = {
                 let mut r = self.registry.borrow_mut();
-                let Some(next) = r.ready.pop_front() else {
+                if r.ready.is_empty() && r.bus.is_empty() {
                     break;
-                };
+                }
                 if !r.test_step() {
                     // The case failed. Its queue must not run in the next case.
                     r.ready.clear();
+                    r.bus.clear();
                     break;
                 }
-                next
+                match (bus_turn || r.ready.is_empty()).then(|| r.bus.pop_front()) {
+                    Some(Some(emitted)) => (None, Some(emitted)),
+                    _ => (r.ready.pop_front(), None),
+                }
+            };
+            if let Some(emitted) = emitted {
+                // Each handler counts as a slice.
+                slices += self.deliver(emitted).saturating_sub(1);
+                continue;
+            }
+            let Some(next) = next else {
+                break;
             };
             let (id, args) = match next {
                 task::Ready::Start(id) => (id, MultiValue::new()),
@@ -2985,6 +3061,54 @@ impl Scripts {
             self.slice(id, task, None, |_| Ok(args));
         }
         self.registry.borrow_mut().settling = false;
+    }
+
+    /// Hands bus event `emitted` to every handler of its kind, each as a
+    /// task with its own read-only copy of the payload, and `ctx.from`
+    /// and `ctx.depth`.
+    /// How many handlers it ran: each counts as a slice.
+    fn deliver(&self, emitted: bus::Emitted) -> usize {
+        let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
+            .filter(|(wanted, ..)| *wanted == emitted.kind)
+            .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()))
+            .collect();
+        let count = handlers.len();
+        for (script, owner, function) in handlers {
+            let thread = match self.lua.create_thread(function) {
+                Ok(thread) => thread,
+                Err(e) => {
+                    self.error(&script, &e);
+                    continue;
+                }
+            };
+            let id = self.registry.borrow_mut().next_task_id();
+            let task = task::Task {
+                owner,
+                script,
+                thread,
+                ctx: task::EntryCtx {
+                    depth: emitted.depth,
+                    ..task::EntryCtx::default()
+                },
+                entry: Entry::Event,
+                wall: self.registry.borrow().now() + task::WALL,
+                future: None,
+            };
+            let (lua, from, payload, depth) =
+                (&self.lua, &emitted.from, &emitted.payload, emitted.depth);
+            self.slice(id, task, Some(None), |ctx| {
+                let payload = json::decode(lua, payload)?;
+                env::freeze_deep(&payload);
+                let mut args = MultiValue::from_vec(vec![payload]);
+                if let Some(ctx) = ctx {
+                    ctx.raw_set("from", bus::from_table(lua, from)?)?;
+                    ctx.raw_set("depth", depth)?;
+                    args.push_back(Value::Table(ctx));
+                }
+                Ok(args)
+            });
+        }
+        count
     }
 
     /// Runs a callback from [`Scripts::settle`] as a task of its own.
