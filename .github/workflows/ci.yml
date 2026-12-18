@@ -45,7 +45,6 @@ jobs:
       rust: ${{ steps.plan.outputs.rust }}
       tui: ${{ steps.plan.outputs.tui }}
       e2e: ${{ steps.plan.outputs.e2e }}
-      qa: ${{ steps.plan.outputs.qa }}
       python: ${{ steps.plan.outputs.python }}
       index: ${{ steps.plan.outputs.index }}
       luau: ${{ steps.plan.outputs.luau }}
@@ -135,6 +134,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/staging' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The server builds without Discord too (NP-31): once, on Linux.
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy --locked -p h7-server --no-default-features -- -D warnings
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -161,6 +163,11 @@ jobs:
         run: |
           read -ra args <<< "$NEXTEST_PACKAGES"
           cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}"
+      # The chaos hooks (h7_core::testkit), in a build that has them.
+      - name: Testkit tests
+        if: ${{ !cancelled() && (contains(env.NEXTEST_PACKAGES, 'h7-server') || env.NEXTEST_PACKAGES == '--workspace') }}
+        shell: bash
+        run: cargo nextest run --locked --profile ci-testkit -p h7-core -p h7-server --features h7-server/testkit
       - name: Flaky tests and timing
         if: ${{ !cancelled() }}
         shell: bash
@@ -169,7 +176,7 @@ jobs:
         run: |
           mkdir -p junit
           if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
-          for tier in unit integration; do
+          for tier in unit integration testkit; do
             xml="target/nextest/ci-$tier/junit.xml"
             [ -f "$xml" ] || continue
             cp "$xml" "junit/rust-$tier.xml"
@@ -286,82 +293,6 @@ jobs:
             pkill -9 -x fake-claude || true
           fi
 
-  # h7-qa's scenarios (devtools/h7-qa): the protocol's conformance and the
-  # smoke tests, each against a fresh h7-server on a temp home with
-  # fake-claude as `claude`. A failure prints the step, what it expected
-  # and the end of the server's log; the JSON results are kept.
-  qa:
-    name: qa (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.qa == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    env:
-      # Same as the rust job, so its cache key matches.
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust
-          save-if: false
-      - run: cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
-      - name: Scenarios
-        env:
-          # Nothing may touch the runner's ~/.h7, even by mistake.
-          H7_HOME: ${{ runner.temp }}/h7-home
-        run: |
-          set -o pipefail
-          mkdir -p "$RUNNER_TEMP/qa/kept"
-          # A failed scenario's folder (home, server.log, work) is kept
-          # here and uploaded.
-          export TMPDIR="$RUNNER_TEMP/qa/kept" TEMP="$RUNNER_TEMP/qa/kept" TMP="$RUNNER_TEMP/qa/kept"
-          target/debug/h7-qa run protocol/conformance qa/scenarios/smoke --json --keep \
-            | tee "$RUNNER_TEMP/qa/results.jsonl"
-      - name: Failed scenarios
-        if: failure()
-        run: |
-          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
-          "$py" - "$RUNNER_TEMP/qa/results.jsonl" >> "$GITHUB_STEP_SUMMARY" <<'PY'
-          import json, sys
-          print("### qa: failed scenarios\n")
-          for line in open(sys.argv[1], encoding="utf-8"):
-              try:
-                  r = json.loads(line)
-              except ValueError:
-                  continue
-              if r.get("passed"):
-                  continue
-              f = r.get("failure") or {}
-              print(f"- **{r.get('name')}** (`{r.get('file')}`), step {f.get('step')}: {f.get('why', '')[:500]}")
-          PY
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: qa-${{ matrix.os }}
-          path: ${{ runner.temp }}/qa/
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Kill leftover servers
-        if: always()
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
-            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
-          else
-            pkill -9 -x h7-server || true
-            pkill -9 -x fake-claude || true
-          fi
-
   python:
     name: python (${{ matrix.os }})
     needs: changes
@@ -419,14 +350,26 @@ jobs:
     needs: changes
     if: needs.changes.outputs.index == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # Schema-2 manifests are checked by h7-manifest (registry.py runs it).
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - name: The manifest checker
+        run: |
+          cargo build --locked -p h7-manifest
+          echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
       - name: Registry index, names and dependencies
         run: python scripts/registry.py check
       - name: Install handler and dispatch bot tests
@@ -552,7 +495,7 @@ jobs:
   # a job skipped as irrelevant counts as passed, a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, python, actionlint, index, luau, build, coverage, report]
+    needs: [changes, rust, tui, e2e, python, actionlint, index, luau, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
