@@ -281,6 +281,7 @@ h7 bug --list          the crashes on file
 h7 bug --crash <id>    that crash instead of the newest
 h7 bug --with-log      add the last 300 lines of server.log
 h7 bug --out <file>    write it there (default: bug-reports/ in the H7 home)
+h7 bug --issue         then, if you say yes, file it as a public issue with gh
 ```
 
 The report holds versions, the crash (message, place, backtrace), your
@@ -289,6 +290,8 @@ plugins' names and versions, and the names of the keys your
 arguments. Every section is scrubbed first (tokens, keys, emails, your
 user name and home folder); if that fails, nothing is written. Nothing is
 sent anywhere: read it, then attach it to an issue if you like.
+`--issue` asks first, in a terminal only, and files that exact file with
+`gh issue create`; without `gh` it gives you the address to paste it.
 
 A plugin that asks a model (`autotitle`, `thinking` with
 `summary = "model"`) runs your own `claude` headless: no tools, at most

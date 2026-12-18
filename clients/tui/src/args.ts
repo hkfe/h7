@@ -16,7 +16,7 @@ Usage: h7 [--resume [ID] | --continue]
        h7 stop
        h7 plugin <search|info|install|update|remove|list|reset-defaults> ...
        h7 update [--check | --rollback] [--pre] [--path]
-       h7 bug [--list] [--crash ID] [--with-log] [--out FILE]
+       h7 bug [--list] [--crash ID] [--with-log] [--out FILE] [--issue]
 
   --resume [ID]   Continue a chat by its id; without an id, pick one
   -c, --continue  Continue the newest chat in this folder
