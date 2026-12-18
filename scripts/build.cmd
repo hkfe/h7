@@ -25,7 +25,7 @@ if not defined HOST (
 )
 cargo build --locked --release -p h7-server --target %HOST% --target-dir "%TARGET%" || goto fail
 
-pushd tui || goto fail
+pushd clients\tui || goto fail
 rem Bun and TypeScript are dev dependencies, and Bun's install script puts
 rem its binary in place: whatever the user's npm config says.
 call npm ci --include=dev --ignore-scripts=false --no-audit --no-fund || goto fail_tui
@@ -38,7 +38,7 @@ if not exist "%DIST%" mkdir "%DIST%" || goto fail
 if exist "%DIST%\h7-server.exe" del /f /q "%DIST%\h7-server.exe" || goto fail
 if exist "%DIST%\h7.exe" del /f /q "%DIST%\h7.exe" || goto fail
 copy /y "%TARGET%\%HOST%\release\h7-server.exe" "%DIST%\h7-server.exe" >nul || goto fail
-copy /y tui\dist\h7.exe "%DIST%\h7.exe" >nul || goto fail
+copy /y clients\tui\dist\h7.exe "%DIST%\h7.exe" >nul || goto fail
 for %%T in (h7pkg h7up) do (
     if exist "%DIST%\%%T" rmdir /s /q "%DIST%\%%T"
     mkdir "%DIST%\%%T" || goto fail
@@ -49,7 +49,7 @@ popd
 exit /b 0
 
 :no_bun
-echo error: npm ci did not install a working Bun ^(tui\node_modules\.bin\bun^). 1>&2
+echo error: npm ci did not install a working Bun ^(clients\tui\node_modules\.bin\bun^). 1>&2
 echo Check your npm config for omit=dev or ignore-scripts=true, and NODE_ENV=production. 1>&2
 :fail_tui
 popd

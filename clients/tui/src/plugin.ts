@@ -89,7 +89,7 @@ export function findPython(path = process.env.PATH ?? process.env.Path): Python 
  */
 export function repoTool(name: string, dir = import.meta.dir): string | undefined {
   if (dir.startsWith("/$bunfs") || /^[A-Za-z]:[\\/]~BUN[\\/]/.test(dir)) return undefined
-  return join(dir, "..", "..", "tools", name)
+  return join(dir, "..", "..", "..", "tools", name)
 }
 
 /** `H7_PKG`, else `h7pkg` next to this executable, else (from the sources) the repo's `tools/h7pkg`. */

@@ -292,13 +292,13 @@ def embedding_problems(root: Path) -> list[str]:
     build script reads ``default = true`` from ``plugin-registry``, and
     nothing else may list or embed default plugins by hand."""
     problems = []
-    server = root / "crates/h7-server"
+    server = root / "server/h7-server"
     build = server / "build.rs"
     if not build.is_file() or f'"{REGISTRY}"' not in build.read_text(encoding="utf-8"):
-        problems.append(f"crates/h7-server/build.rs: does not embed the defaults from {REGISTRY}/")
+        problems.append(f"server/h7-server/build.rs: does not embed the defaults from {REGISTRY}/")
     seed = server / "src/seed.rs"
     if 'include!(concat!(env!("OUT_DIR"), "/defaults.rs"))' not in seed.read_text(encoding="utf-8"):
-        problems.append("crates/h7-server/src/seed.rs: does not seed the defaults build.rs embeds")
+        problems.append("server/h7-server/src/seed.rs: does not seed the defaults build.rs embeds")
     # builtin.luau is H7's own commands, not a plugin.
     for rs in sorted((server / "src").rglob("*.rs")):
         for path in EMBED.findall(rs.read_text(encoding="utf-8")):

@@ -6,7 +6,7 @@
   rustup uses the release `rust-toolchain.toml` pins, the one CI uses;
   bump it on purpose, in its own pull request.
 - Node.js with npm. The TUI's Bun and TypeScript come from npm:
-  `cd tui` then `npm ci`.
+  `cd clients/tui` then `npm ci`.
 - Python: 3.9 or newer runs the plugin install handler (`tools/h7pkg`)
   and the installer (`install.py`, `tools/h7up`); 3.11 or newer runs
   `scripts/registry.py`. All use the standard library only.
@@ -22,7 +22,7 @@ since) and refuses while the clone has uncommitted or unpushed work.
 
 `tools/h7up` does the work; `install.py` only finds (or clones) the
 clone and calls it, and `h7 update` runs it the way `h7 plugin` runs
-h7pkg (`tui/src/update.ts`). It is separate from h7pkg because it manages
+h7pkg (`clients/tui/src/update.ts`). It is separate from h7pkg because it manages
 H7 itself, not plugins, and must run before any H7 exists.
 
 - `core.py`: the home's `versions/`, `current`, `bin/` and `install.json`;
@@ -61,8 +61,10 @@ set CARGO_TARGET_DIR=C:\path\to\target
 ## Layout
 
 ```
-crates/
-  h7-protocol/   messages between the TUI and the server; generates tui/src/protocol.ts
+protocol/
+  rust/          crate h7-protocol: messages between clients and the server;
+                 generates clients/tui/src/protocol.ts
+server/
   h7-server/     the server: connections, sessions, plugins, builtin.luau
                  (H7's own commands), seed.rs and build.rs (the defaults,
                  embedded from plugin-registry/), pkg.rs
@@ -71,8 +73,10 @@ crates/
   h7-history/    reads Claude Code's files: chats, transcripts, commands
   h7-lua/        the Luau runtime for plugins
   h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
+clients/
+  tui/           the terminal UI (Bun, OpenTUI, Solid)
+devtools/
   fake-claude/   a stand-in for `claude` in tests
-tui/             the terminal UI (Bun, OpenTUI, Solid)
 plugin-registry/ every plugin, the defaults too: <name>/ and index.json
 tools/h7pkg/     the plugin install handler (Python)
 tools/h7up/      install.py and h7 update (Python)
@@ -81,7 +85,7 @@ scripts/         build, registry.py, pr-label.sh
 docs/            design specs, plans and the README's images
 ```
 
-`tui/src/protocol.ts` is generated from `h7-protocol`; don't edit it by
+`clients/tui/src/protocol.ts` is generated from `h7-protocol`; don't edit it by
 hand. The design is
 [`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
 
@@ -93,17 +97,17 @@ From the repo root:
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cd tui
+cd clients\tui
 npm ci
 node_modules\.bin\tsc --noEmit -p .
 node_modules\.bin\bun test
-cd ..
+cd ..\..
 python scripts\registry.py check
 python -m unittest discover -s tools
 ```
 
 Tests never run the real `claude`: they use `fake-claude`, which replays
-recorded output from `crates/h7-claude/tests/fixtures`. Run the Rust tests
+recorded output from `server/h7-claude/tests/fixtures`. Run the Rust tests
 with `--workspace` so that binary is built. The TUI's end-to-end test runs
 against the real server when `H7_SERVER` names a built `h7-server` with
 `fake-claude` next to it:
@@ -111,7 +115,7 @@ against the real server when `H7_SERVER` names a built `h7-server` with
 ```
 cargo build -p h7-server -p fake-claude
 set H7_SERVER=%CD%\target\debug\h7-server.exe
-cd tui
+cd clients\tui
 node_modules\.bin\bun test
 ```
 
@@ -122,9 +126,9 @@ yourself before you open a pull request.
 
 | Tier | What | Run it |
 | --- | --- | --- |
-| unit | Rust tests inside the crates (`src/`, `#[cfg(test)]`); every TUI test except `*.e2e.test.ts` | `cargo nextest run -P unit`; `cd tui`, `node_modules\.bin\bun test` |
+| unit | Rust tests inside the crates (`src/`, `#[cfg(test)]`); every TUI test except `*.e2e.test.ts` | `cargo nextest run -P unit`; `cd clients/tui`, `node_modules\.bin\bun test` |
 | integration | each crate's `tests/` folder: a real `h7-server`, Luau runtime or `claude` process (fake-claude), the registry plugins | `cargo build -p fake-claude`, then `cargo nextest run -P integration` |
-| e2e | the TUI against the real server (`tui/test/*.e2e.test.ts`) | as above, with `H7_SERVER` set: `node_modules\.bin\bun test e2e.test` |
+| e2e | the TUI against the real server (`clients/tui/test/*.e2e.test.ts`) | as above, with `H7_SERVER` set: `node_modules\.bin\bun test e2e.test` |
 
 The profiles are in `.config/nextest.toml`
 ([cargo-nextest](https://nexte.st): `cargo install cargo-nextest`).
@@ -148,7 +152,7 @@ session; no terminal or window opens. After a change to how the TUI looks,
 build as for the end-to-end test above, then:
 
 ```
-cd tui
+cd clients\tui
 node_modules\.bin\bun scripts\render-readme-images.tsx
 ```
 
@@ -164,14 +168,15 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
-| `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e |
-| `crates/h7-protocol/` | rust, e2e, tui |
-| `tui/` | tui, e2e (`tui/src/protocol.ts`: rust too) |
+| `protocol/`, `server/`, `devtools/fake-claude/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e |
+| `protocol/rust/` | rust, e2e, tui |
+| `clients/tui/` | tui, e2e (`clients/tui/src/protocol.ts`: rust too) |
 | `plugin-registry/` | rust, e2e, index, luau |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `qa/fixtures/` | python |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
+| `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
 | `.github/workflows/` | actionlint |
-| `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `tui/package.json`, `tui/package-lock.json`, `tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
+| `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
 | label `preview` | build, and its archives are uploaded (artifacts `h7-<target>`, 14 days) for `h7 update --pr N` |
 | `ci.yml` or CI's own scripts | every test job |
@@ -180,7 +185,7 @@ Rust tests run only for the crates a change touches and the crates that
 depend on them (`.github/scripts/affected.py`); a change to
 `h7-protocol`, `fake-claude`, the workspace `Cargo.toml` or `Cargo.lock`
 tests them all. The TUI always runs all its tests: they are fast.
-| docs, `*.md`, `site/` | none (`changes` and `ci` only) |
+| docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
 
 Pushes to `staging` and `master`, the merge queue, a manual run
 (*Run workflow*) and the `ci:full` label run everything, the build too;
@@ -396,7 +401,7 @@ Plugins reach the registry by pull request to this repo:
    ```
 
    H7's own plugins also say `default = true`: `h7-server` embeds them
-   at build time (`crates/h7-server/build.rs`) and seeds them on first
+   at build time (`server/h7-server/build.rs`) and seeds them on first
    start. A default may require only other defaults, and its `version`
    is H7's (the workspace version in `Cargo.toml`): after raising H7's
    version, `python scripts/registry.py bump` sets the defaults' `version`

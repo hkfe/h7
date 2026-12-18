@@ -57,7 +57,7 @@ class World:
         self.home = Path(self.temp.name) / "home"
         self.registry = self.root / "plugin-registry"
         self.registry.mkdir(parents=True)
-        server = self.root / "crates/h7-server"
+        server = self.root / "server/h7-server"
         (server / "src").mkdir(parents=True)
         (server / "build.rs").write_text('let registry = "plugin-registry";\n')
         (server / "src/seed.rs").write_text('include!(concat!(env!("OUT_DIR"), "/defaults.rs"));\n')
@@ -190,7 +190,7 @@ class PlaceTest(unittest.TestCase):
 
 class HashTest(unittest.TestCase):
     def test_the_hash_matches_seed_rs(self):
-        # The same vector is in crates/h7-server/src/seed.rs.
+        # The same vector is in server/h7-server/src/seed.rs.
         files = {"init.luau": b"return 1\n", "lib/a.luau": b"x\r\ny\n"}
         self.assertEqual(
             core.hash_files(files),
@@ -749,7 +749,7 @@ class RegistryScriptTest(Base):
     def test_check_wants_the_defaults_embedded_from_their_manifests(self):
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
-        src = self.w.root / "crates/h7-server/src"
+        src = self.w.root / "server/h7-server/src"
         (src / "extra.rs").write_text('const X: &str = include_str!("../../../plugin-registry/x/init.luau");\n')
         (src / "plugins.rs").write_text('const BUILTIN: &str = include_str!("builtin.luau");\n')
         code, err = self.check()
