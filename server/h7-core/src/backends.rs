@@ -221,14 +221,14 @@ fn on_path(name: &str) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn backends(text: &str) -> (Backends, Vec<String>) {
+    fn parse(text: &str) -> (Backends, Vec<String>) {
         let value: toml::Value = toml::from_str(text).unwrap();
         Backends::from_table(Path::new("claude"), value.get("backends"))
     }
 
     #[test]
     fn claude_is_always_there_and_the_others_wait_to_be_enabled() {
-        let (backends, errors) = backends("");
+        let (backends, errors) = parse("");
         assert!(errors.is_empty(), "{errors:?}");
         let list = backends.list();
         let ids: Vec<&str> = list.iter().map(|b| b.id.as_str()).collect();
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn a_built_in_backend_is_enabled_by_config() {
-        let (backends, errors) = backends(
+        let (backends, errors) = parse(
             "[backends.codex]\nenabled = true\nprogram = \"/opt/codex\"\n\
              [backends.gemini]\nenabled = false\n",
         );
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_custom_acp_agent_takes_three_lines() {
-        let (backends, errors) = backends(
+        let (backends, errors) = parse(
             "[backends.my-agent]\nkind = \"acp\"\ncommand = [\"my-agent\", \"--acp\"]\n\
              enabled = true\nname = \"My agent\"\n",
         );
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn unusable_tables_are_left_out_with_a_reason() {
-        let (backends, errors) = backends(
+        let (backends, errors) = parse(
             "[backends.a]\ncommand = [\"x\"]\n\
              [backends.b]\nkind = \"http\"\ncommand = [\"x\"]\n\
              [backends.c]\nkind = \"acp\"\n\
@@ -296,13 +296,13 @@ mod tests {
             assert!(!backends.list().iter().any(|b| b.id == id), "{id}");
         }
         assert!(errors.iter().any(|e| e.contains("built in")), "{errors:?}");
-        let (_, errors) = backends("backends = 3\n");
+        let (_, errors) = parse("backends = 3\n");
         assert_eq!(errors.len(), 1);
     }
 
     #[test]
     fn claude_can_be_pointed_at_another_program_but_not_disabled() {
-        let (backends, _) = backends("[backends.claude]\nenabled = false\n");
+        let (backends, _) = parse("[backends.claude]\nenabled = false\n");
         assert!(backends.get("claude").is_some());
     }
 }
