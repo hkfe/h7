@@ -212,6 +212,7 @@ pub fn plugin_h7(
         "presence",
         presence_table(lua, registry, &id, setup.presence.clone())?,
     )?;
+    h7.set("approvals", approvals_table(lua, registry, &id)?)?;
     h7.set(
         "agents",
         agents_table(lua, registry, &id, setup.agents.clone())?,
@@ -1533,6 +1534,35 @@ fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, w
 /// `clear()` takes it away, and `status()` is `{state, text}`. The first
 /// time, the user is asked whether the plugin may (H7's default plugins
 /// may); until then the latest activity waits.
+/// `h7.approvals.on_request(fn(req))`: the plugin's one approvals hook
+/// (a second call replaces it). It may only narrow: see
+/// [`crate::Scripts::approvals`]. No permission is needed, and a folder's
+/// plugins may have one too.
+fn approvals_table(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
+) -> Result<Table> {
+    let approvals = lua.create_table()?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
+    approvals.set(
+        "on_request",
+        lua.create_function(move |_, f: Function| {
+            let mut registry = r.borrow_mut();
+            if registry.library(&owner) {
+                return Ok(());
+            }
+            // Only the plugin itself, never one it handed this table to.
+            acting_owner(&registry, &owner, "h7.approvals.on_request")?;
+            let script = script_of(&registry, &owner);
+            registry.approvals.retain(|(_, o, _)| **o != *owner);
+            registry.approvals.push((script, Rc::clone(&owner), f));
+            Ok(())
+        })?,
+    )?;
+    Ok(approvals)
+}
+
 fn presence_table(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
