@@ -12,6 +12,10 @@ use serde_json::json;
 
 const NAME: &str = "Zorblax";
 const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+/// A config value the scrubber would not know as a secret.
+const VALUE: &str = "quokka-model-7";
+/// A line of a private key's body.
+const KEY_LINE: &str = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo";
 
 fn bug(home: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_h7-server"));
@@ -50,17 +54,25 @@ fn planted() -> tempfile::TempDir {
         crash.to_string(),
     )
     .unwrap();
-    // Its claude cannot be run: no real claude, ever.
+    // No claude key and an empty PATH: no claude is ever run.
     fs::write(
         home.join("config.toml"),
-        format!("claude = \"/nowhere/claude\"\nmodel = \"{TOKEN}\"\n[motion]\nreduced = true\n"),
+        format!(
+            "model = \"{VALUE}\"\n[motion]\nreduced = true\n[plugins.x]\ntoken = \"{TOKEN}\"\n"
+        ),
     )
     .unwrap();
-    fs::write(
-        home.join("server.log"),
-        format!("1 started by {NAME}\n2 token {TOKEN}\n3 C:\\Users\\{NAME}\\x\n"),
-    )
-    .unwrap();
+    // The name only in the crash's paths; a key that starts far above the
+    // last 300 lines; the config's value and the home repeated.
+    let mut log = vec![
+        format!("1 started by {NAME}"),
+        "-----BEGIN OPENSSH PRIVATE KEY-----".into(),
+    ];
+    log.extend((0..400).map(|_| KEY_LINE.to_string()));
+    log.push("-----END OPENSSH PRIVATE KEY-----".into());
+    log.push(format!("2 model {VALUE}"));
+    log.push(format!("3 listening in {}", home.display()));
+    fs::write(home.join("server.log"), log.join("\n")).unwrap();
     temp
 }
 
@@ -89,14 +101,18 @@ fn a_report_has_its_sections_and_nothing_that_identifies_the_user() {
     assert!(!report.contains(NAME), "{report}");
     assert!(!report.contains(TOKEN), "{report}");
     assert!(!report.contains("ghp_"), "{report}");
+    assert!(!report.contains(VALUE), "{report}");
+    assert!(!report.contains(KEY_LINE), "{report}");
+    assert!(
+        !report.contains(&temp.path().display().to_string()),
+        "{report}"
+    );
+    assert!(report.contains("3 listening in <home>"), "{report}");
     // Config keys by name only.
     assert!(report.contains("\nmodel\n"), "{report}");
     assert!(report.contains("motion.reduced"), "{report}");
     assert!(report.contains("kind Panic"), "{report}");
-    assert!(
-        report.contains("claude not found") || report.contains("claude did not answer"),
-        "{report}"
-    );
+    assert!(report.contains("claude not found"), "{report}");
     let said = String::from_utf8(out.stdout).unwrap();
     assert!(said.contains("Redacted: "), "{said}");
     assert!(said.contains("<user>"), "{said}");
@@ -112,6 +128,64 @@ fn without_the_log_the_log_stays_out() {
     let report = fs::read_to_string(&out_file).unwrap();
     assert!(!report.contains("## Server log"));
     assert!(!report.contains("started by"));
+}
+
+#[test]
+fn the_newest_crash_is_reported_unless_another_is_asked_for() {
+    let temp = planted();
+    let newer = "20270101T000000Z-000000001-0000000042-000000";
+    let crash = json!({
+        "v": 1, "id": newer, "at": "2027-01-01T00:00:00Z", "component": "server",
+        "kind": "unclean_exit", "recovered": false, "version": "0.2.1", "protocol": 6,
+        "os": "linux", "arch": "x86_64", "thread": null, "message": "the newer one",
+        "location": null, "backtrace": [],
+    });
+    fs::write(
+        temp.path().join(format!("crashes/server-{newer}.json")),
+        crash.to_string(),
+    )
+    .unwrap();
+    let newest = temp.path().join("newest.md");
+    assert!(
+        bug(temp.path(), &["--out", newest.to_str().unwrap()])
+            .status
+            .success()
+    );
+    assert!(
+        fs::read_to_string(&newest)
+            .unwrap()
+            .contains("the newer one")
+    );
+    let older = temp.path().join("older.md");
+    let id = "20260101T000000Z-000000001-0000000042-000000";
+    assert!(
+        bug(
+            temp.path(),
+            &["--crash", id, "--out", older.to_str().unwrap()]
+        )
+        .status
+        .success()
+    );
+    let text = fs::read_to_string(&older).unwrap();
+    assert!(
+        text.contains("kind Panic") && !text.contains("the newer one"),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_is_the_owner_s_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = planted();
+    let out_file = temp.path().join("report.md");
+    assert!(
+        bug(temp.path(), &["--out", out_file.to_str().unwrap()])
+            .status
+            .success()
+    );
+    let mode = fs::metadata(&out_file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 #[test]

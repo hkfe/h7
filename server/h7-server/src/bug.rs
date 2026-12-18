@@ -6,8 +6,10 @@
 //! `--crash <id>`), Plugins (names, versions, where from), Config keys
 //! (names only, never values), and with `--with-log` the last lines of
 //! `server.log`. Never chats, titles, asks, tool arguments or config
-//! values. Every section goes through the core scrubber first; if it
-//! fails, no report is written.
+//! values. Every section goes through the core scrubber first, after the
+//! H7 home's path and the values `config.toml` sets are taken out; if
+//! anything fails, no report is written. The log is scrubbed whole, then
+//! cut to its tail (a key's first line may be further up).
 //!
 //! ```text
 //! h7 bug                 write a report; print its path, sections, sizes, redactions
@@ -27,6 +29,9 @@ use h7_lua::Scrubber;
 
 use crate::crash::{self, Crash};
 
+/// The log's section.
+const LOG: &str = "Server log";
+
 /// Lines of `server.log` `--with-log` adds.
 pub const LOG_LINES: usize = 300;
 /// Backtrace lines kept from a crash.
@@ -34,6 +39,9 @@ const FRAMES: usize = 80;
 
 /// The markers the scrubber leaves, counted for the summary.
 const MARKERS: &[&str] = &[
+    "<home>",
+    "<config>",
+    "~",
     "<redacted>",
     "<token>",
     "<secret>",
@@ -110,9 +118,10 @@ pub fn collect(home: &Path, opts: &BugOptions) -> Result<Report, String> {
         body: config_keys(home),
     });
     if opts.with_log {
+        // All of it: cut to its tail once scrubbed.
         sections.push(Section {
-            title: "Server log",
-            body: log_tail(home, LOG_LINES),
+            title: LOG,
+            body: std::fs::read_to_string(home.join("server.log")).unwrap_or_default(),
         });
     }
     Ok(Report {
@@ -231,15 +240,77 @@ fn key_names(table: &toml::Table, prefix: &str, out: &mut Vec<String>) {
     }
 }
 
-fn log_tail(home: &Path, lines: usize) -> String {
-    let text = std::fs::read_to_string(home.join("server.log")).unwrap_or_default();
+fn tail(text: &str, lines: usize) -> String {
     let all: Vec<&str> = text.lines().collect();
     all[all.len().saturating_sub(lines)..].join("\n")
+}
+
+/// The string values `config.toml` sets (model names, paths, tokens a
+/// plugin keeps there): the log may repeat them.
+fn config_values(home: &Path) -> Vec<String> {
+    fn walk(value: &toml::Value, out: &mut Vec<String>) {
+        match value {
+            toml::Value::String(s) if s.chars().count() >= 3 => out.push(s.clone()),
+            toml::Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
+            toml::Value::Table(table) => table.values().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(home.join("config.toml"))
+        && let Ok(table) = text.parse::<toml::Table>()
+    {
+        table.values().for_each(|v| walk(v, &mut out));
+    }
+    out
+}
+
+/// `text` without the H7 home's path (as given and resolved, either
+/// slash) and the config's values; longest first.
+fn take_out(text: &str, home: &Path, values: &[String]) -> String {
+    let mut homes: Vec<String> = Vec::new();
+    for path in [
+        Some(home.to_path_buf()),
+        std::env::var_os("H7_HOME").map(PathBuf::from),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let shown = path.to_string_lossy().into_owned();
+        if shown.chars().count() >= 3 {
+            homes.push(shown.replace('\\', "/"));
+            homes.push(shown.replace('/', "\\"));
+            homes.push(shown);
+        }
+    }
+    homes.sort_by_key(|h| std::cmp::Reverse(h.len()));
+    let mut out = text.to_string();
+    for h in &homes {
+        out = out.replace(h.as_str(), "<home>");
+    }
+    let mut values = values.to_vec();
+    values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    for v in &values {
+        out = out.replace(v.as_str(), "<config>");
+    }
+    out
 }
 
 /// `report` with every section scrubbed: the user names in any of them
 /// (and the home's) go from all. An error: no report.
 pub fn scrub(report: Report, scrubber: &Scrubber, home: &Path) -> Result<Report, String> {
+    let values = config_values(home);
+    let report = Report {
+        sections: report
+            .sections
+            .into_iter()
+            .map(|s| Section {
+                title: s.title,
+                body: take_out(&s.body, home, &values),
+            })
+            .collect(),
+        redactions: report.redactions,
+    };
     let mut names: Vec<String> = Vec::new();
     let home_text = home.to_string_lossy();
     for text in report
@@ -262,9 +333,12 @@ pub fn scrub(report: Report, scrubber: &Scrubber, home: &Path) -> Result<Report,
     let mut redactions = BTreeMap::new();
     let mut sections = Vec::new();
     for section in report.sections {
-        let body = scrubber
+        let mut body = scrubber
             .scrub(&section.body, &names)
             .map_err(|e| e.to_string())?;
+        if section.title == LOG {
+            body = tail(&body, LOG_LINES);
+        }
         for marker in MARKERS {
             let added = body
                 .matches(marker)
@@ -297,7 +371,9 @@ pub fn render_markdown(report: &Report) -> String {
     out
 }
 
-/// Writes `text` as a new file only the user can read.
+/// Writes `text` as a new file only the user can read (on Unix; on
+/// Windows it has its folder's access, private in the H7 home). A file
+/// half written is removed.
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent()
         && !dir.as_os_str().is_empty()
@@ -308,7 +384,11 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(text.as_bytes())
+    let written = options.open(path)?.write_all(text.as_bytes());
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 fn default_out(home: &Path) -> PathBuf {
@@ -440,12 +520,21 @@ mod tests {
 
     #[test]
     fn the_log_tail_is_the_last_lines() {
-        let temp = tempfile::tempdir().unwrap();
         let lines: Vec<String> = (0..500).map(|i| format!("line {i}")).collect();
-        std::fs::write(temp.path().join("server.log"), lines.join("\n")).unwrap();
-        let tail = log_tail(temp.path(), LOG_LINES);
+        let tail = tail(&lines.join("\n"), LOG_LINES);
         assert_eq!(tail.lines().count(), LOG_LINES);
         assert!(tail.ends_with("line 499"));
         assert!(tail.starts_with("line 200"));
+    }
+
+    #[test]
+    fn the_home_and_config_values_are_taken_out() {
+        let home = Path::new("/srv/profiles/Zorblax/.h7");
+        let values = vec!["sonnet-x".to_string()];
+        let text = "listening on /srv/profiles/Zorblax/.h7/server.sock, model sonnet-x";
+        assert_eq!(
+            take_out(text, home, &values),
+            "listening on <home>/server.sock, model <config>"
+        );
     }
 }
