@@ -1259,7 +1259,7 @@ impl Host {
                     log::write(format!(
                         "plugins: a scan ended for a runtime that is gone ({runtime:?})"
                     ));
-                    return;
+                    return true;
                 };
                 scripts.scanned(id, result);
                 let ui = scripts.take_output();
