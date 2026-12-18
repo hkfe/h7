@@ -10,6 +10,11 @@
 //! `.claude` or `.ssh`), WebFetch's is the host, and MCP tools, plan
 //! approvals and questions get none. Any other tool's rule is the tool
 //! itself.
+//!
+//! Under every rule is a floor ([`floor_permits`]): requests no rule may
+//! ever allow, whatever a kept file or a plugin says. A rule that could
+//! not have come from [`Rule::for_request`] (see [`Rule::is_valid`]), such
+//! as a tool rule for a shell, allows nothing.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -132,8 +137,15 @@ impl Rule {
         if !SHELLS.contains(&tool) {
             return (!tool.is_empty()).then(|| Rule::Tool(tool.to_string()));
         }
-        let command = input["command"].as_str()?.trim();
-        if command.is_empty() || compound(command) {
+        // Checked as sent, not trimmed: `echo hi\n` runs a second line in
+        // a shell, and a rule made from the trimmed text would not cover
+        // its own request.
+        let sent = input["command"].as_str()?;
+        if compound(sent) {
+            return None;
+        }
+        let command = sent.trim();
+        if command.is_empty() {
             return None;
         }
         let mut words = command.split_whitespace();
@@ -168,20 +180,65 @@ impl Rule {
         }
     }
 
+    /// True if this rule could have come from [`Rule::for_request`]:
+    /// shells only by command, file tools only by folder, WebFetch only by
+    /// host, and no rule for MCP tools, plan approvals or questions. A
+    /// rule kept by an older build, or edited by hand, that is not valid
+    /// allows nothing and is dropped when read.
+    pub fn is_valid(&self) -> bool {
+        let scoped = |tool: &str| {
+            !tool.is_empty() && !CHECKPOINTS.contains(&tool) && !tool.starts_with("mcp__")
+        };
+        match self {
+            Rule::Tool(tool) => {
+                scoped(tool)
+                    && !SHELLS.contains(&tool.as_str())
+                    && !FILE_TOOLS.contains(&tool.as_str())
+                    && tool != "WebFetch"
+            }
+            Rule::Command { tool, words } => {
+                let Some(first) = words.first() else {
+                    return false;
+                };
+                SHELLS.contains(&tool.as_str())
+                    && words.len() <= 2
+                    && !compound(&words.concat())
+                    && words
+                        .iter()
+                        .all(|w| !w.is_empty() && !w.contains(char::is_whitespace))
+                    && whole_program(tool, first)
+                    && !runs_other_commands(first)
+                    && match words.get(1) {
+                        Some(second) => SUBCOMMANDS.contains(&first.as_str()) && plain_word(second),
+                        None => !SUBCOMMANDS.contains(&first.as_str()),
+                    }
+            }
+            Rule::Files { tool, dir } => {
+                FILE_TOOLS.contains(&tool.as_str())
+                    && dir.components().all(|c| match c {
+                        Component::ParentDir => false,
+                        Component::Normal(name) => !protected(name),
+                        _ => true,
+                    })
+                    && (!dir.has_root()
+                        || dir.components().any(|c| matches!(c, Component::Normal(_))))
+            }
+            Rule::Host { tool, host } => {
+                tool == "WebFetch"
+                    && !host.is_empty()
+                    && !host.contains(['/', '?', '#', '\\', '@'])
+                    && !host.chars().any(|c| c.is_ascii_uppercase())
+            }
+        }
+    }
+
     /// True if this rule allows the request.
     pub fn allows(&self, tool: &str, input: &Value) -> bool {
-        if CHECKPOINTS.contains(&tool) {
+        if !self.is_valid() || !floor_permits(tool, input) {
             return false;
         }
         match self {
-            // A rule kept from before file tools, WebFetch and MCP tools
-            // had scopes covers none of them.
-            Rule::Tool(t) => {
-                t == tool
-                    && !FILE_TOOLS.contains(&tool)
-                    && tool != "WebFetch"
-                    && !tool.starts_with("mcp__")
-            }
+            Rule::Tool(t) => t == tool,
             Rule::Files { tool: t, dir } => {
                 t == tool
                     && file_path(input).is_some_and(|path| {
@@ -204,6 +261,38 @@ impl Rule {
             }
         }
     }
+}
+
+/// The safety floor: false means no rule and no plugin may allow this
+/// request; it is always asked. False for plan approvals and questions;
+/// for a shell command that is compound, empty, or whose program is not a
+/// whole word or runs other commands; for a file tool without a path, or
+/// with `..` or a protected folder (`.git`, `.h7`, `.claude`, `.ssh`, in
+/// any case) in it; for WebFetch without an http(s) host; and for every
+/// MCP tool.
+pub fn floor_permits(tool: &str, input: &Value) -> bool {
+    if tool.is_empty() || CHECKPOINTS.contains(&tool) || tool.starts_with("mcp__") {
+        return false;
+    }
+    if SHELLS.contains(&tool) {
+        let Some(command) = input["command"].as_str() else {
+            return false;
+        };
+        if compound(command) {
+            return false;
+        }
+        return command
+            .split_whitespace()
+            .next()
+            .is_some_and(|first| whole_program(tool, first) && !runs_other_commands(first));
+    }
+    if FILE_TOOLS.contains(&tool) {
+        return file_path(input).is_some();
+    }
+    if tool == "WebFetch" {
+        return host(input).is_some();
+    }
+    true
 }
 
 /// A command that runs more than one thing, or redirects: never covered by a rule.
@@ -255,12 +344,18 @@ fn file_path(input: &Value) -> Option<PathBuf> {
     let path = Path::new(path);
     let safe = path.components().all(|c| match c {
         Component::ParentDir => false,
-        Component::Normal(name) => !PROTECTED
-            .iter()
-            .any(|p| name.to_str().is_none_or(|n| n.eq_ignore_ascii_case(p))),
+        Component::Normal(name) => !protected(name),
         _ => true,
     });
     (safe && !path.as_os_str().is_empty()).then(|| path.to_path_buf())
+}
+
+/// True for a folder name a file rule never covers (or one that is not
+/// valid Unicode, which cannot be checked).
+fn protected(name: &std::ffi::OsStr) -> bool {
+    PROTECTED
+        .iter()
+        .any(|p| name.to_str().is_none_or(|n| n.eq_ignore_ascii_case(p)))
 }
 
 /// The host of a WebFetch URL, lower-cased, with its port if it has one.
@@ -533,6 +628,161 @@ mod tests {
             assert!(Rule::for_request(tool, &json!({"plan": "do it"})).is_none());
             let kept = Rule::Tool(tool.to_string());
             assert!(!kept.allows(tool, &json!({"plan": "do it"})));
+        }
+    }
+
+    // `echo hi\n` got the rule `echo`, checked trimmed, while `allows`
+    // checked the command as sent: the rule did not cover its own request.
+    // A trailing newline runs a second (empty) line: no rule at all now.
+    #[test]
+    fn a_command_is_checked_as_sent() {
+        for command in ["echo hi\n", "echo hi\r", "\necho hi", "echo hi\u{0}"] {
+            assert!(
+                Rule::for_request("Bash", &json!({ "command": command })).is_none(),
+                "{command:?}"
+            );
+        }
+        let spaced = json!({"command": "  cargo test  "});
+        let rule = Rule::for_request("Bash", &spaced).unwrap();
+        assert!(rule.allows("Bash", &spaced));
+    }
+
+    // A kept `Rule::Tool("Bash")` (an older build, a hand edit) allowed
+    // every shell command, compound ones included.
+    #[test]
+    fn a_tool_rule_for_a_shell_allows_nothing() {
+        for shell in ["Bash", "PowerShell"] {
+            let kept = Rule::Tool(shell.to_string());
+            assert!(!kept.is_valid());
+            for command in ["ls", "rm -rf / && ls", "git status"] {
+                assert!(
+                    !kept.allows(shell, &json!({ "command": command })),
+                    "{shell}: {command}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_rules_that_for_request_could_make_are_valid() {
+        let cmd = |tool: &str, words: &[&str]| Rule::Command {
+            tool: tool.into(),
+            words: words.iter().map(|w| w.to_string()).collect(),
+        };
+        let files = |tool: &str, dir: &str| Rule::Files {
+            tool: tool.into(),
+            dir: PathBuf::from(dir),
+        };
+        let web = |host: &str| Rule::Host {
+            tool: "WebFetch".into(),
+            host: host.into(),
+        };
+        let table: &[(Rule, bool)] = &[
+            (Rule::Tool("Glob".into()), true),
+            (Rule::Tool("Bash".into()), false),
+            (Rule::Tool("PowerShell".into()), false),
+            (Rule::Tool("Edit".into()), false),
+            (Rule::Tool("WebFetch".into()), false),
+            (Rule::Tool("mcp__x__y".into()), false),
+            (Rule::Tool("ExitPlanMode".into()), false),
+            (Rule::Tool(String::new()), false),
+            (cmd("Bash", &["cargo", "test"]), true),
+            (cmd("Bash", &["psql"]), true),
+            (cmd("Bash", &["git"]), false),
+            (cmd("Bash", &["git", "-C"]), false),
+            (cmd("Bash", &["ls", "-la"]), false),
+            (cmd("Bash", &[]), false),
+            (cmd("Bash", &["bash"]), false),
+            (cmd("Bash", &["X=1"]), false),
+            (cmd("Bash", &["ls;rm"]), false),
+            (cmd("Bash", &["\"C:/Program"]), false),
+            (cmd("Bash", &["a b"]), false),
+            (cmd("Glob", &["ls"]), false),
+            (cmd("PowerShell", &["C:\\tools\\a.exe"]), true),
+            (files("Edit", "src"), true),
+            (files("Edit", ""), true),
+            (files("Edit", "src/../.."), false),
+            (files("Edit", ".git"), false),
+            (files("Write", "a/.SSH/b"), false),
+            (files("Glob", "src"), false),
+            (files("Edit", "/"), false),
+            (web("docs.rs"), true),
+            (web("docs.rs:8080"), true),
+            (web("Docs.rs"), false),
+            (web(""), false),
+            (web("a@evil.example"), false),
+            (
+                Rule::Host {
+                    tool: "Glob".into(),
+                    host: "docs.rs".into(),
+                },
+                false,
+            ),
+        ];
+        for (rule, valid) in table {
+            assert_eq!(rule.is_valid(), *valid, "{rule:?}");
+        }
+    }
+
+    #[test]
+    fn the_floor() {
+        let table: &[(&str, Value, bool)] = &[
+            ("Glob", json!({"pattern": "*"}), true),
+            ("", json!({}), false),
+            ("ExitPlanMode", json!({"plan": "x"}), false),
+            ("AskUserQuestion", json!({}), false),
+            ("mcp__github__create_issue", json!({}), false),
+            ("Bash", json!({"command": "cargo test"}), true),
+            ("Bash", json!({"command": "cargo test\n"}), false),
+            ("Bash", json!({"command": "ls && rm x"}), false),
+            ("Bash", json!({"command": "bash -c ls"}), false),
+            ("Bash", json!({"command": "X=1 ls"}), false),
+            (
+                "Bash",
+                json!({"command": "\"C:/Program Files/a.exe\" x"}),
+                false,
+            ),
+            ("Bash", json!({"command": "   "}), false),
+            ("Bash", json!({}), false),
+            ("PowerShell", json!({"command": "C:\\tools\\a.exe x"}), true),
+            ("Edit", json!({"file_path": "src/a.rs"}), true),
+            ("Edit", json!({"file_path": "../a.rs"}), false),
+            ("Edit", json!({"file_path": ".Git/config"}), false),
+            ("Read", json!({"file_path": "x/.ssh/id"}), false),
+            ("Write", json!({}), false),
+            ("NotebookEdit", json!({"notebook_path": "a.ipynb"}), true),
+            ("WebFetch", json!({"url": "https://docs.rs/"}), true),
+            ("WebFetch", json!({"url": "file:///etc/passwd"}), false),
+        ];
+        for (tool, input, permits) in table {
+            assert_eq!(floor_permits(tool, input), *permits, "{tool} {input}");
+        }
+    }
+
+    // Whatever a kept file holds, a rule never allows past the floor.
+    #[test]
+    fn no_rule_allows_below_the_floor() {
+        let rules = [
+            Rule::Tool("Bash".into()),
+            Rule::Tool("mcp__x__y".into()),
+            Rule::Command {
+                tool: "Bash".into(),
+                words: vec!["bash".into()],
+            },
+            Rule::Files {
+                tool: "Edit".into(),
+                dir: PathBuf::new(),
+            },
+        ];
+        let requests = [
+            ("Bash", json!({"command": "bash -c 'rm -rf /'"})),
+            ("mcp__x__y", json!({})),
+            ("Edit", json!({"file_path": ".git/hooks/pre-commit"})),
+        ];
+        for rule in &rules {
+            for (tool, input) in &requests {
+                assert!(!rule.allows(tool, input), "{rule:?} {tool} {input}");
+            }
         }
     }
 }

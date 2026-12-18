@@ -136,7 +136,20 @@ pub fn read(home: &Path) -> Held {
     };
     let threads = (stored.threads.into_iter())
         .filter_map(|thread| match serde_json::from_value::<Kept>(thread) {
-            Ok(kept) => Some(kept),
+            Ok(mut kept) => {
+                // A rule no approval could make now (a shell allowed whole,
+                // by an older build or a hand edit) is asked again instead.
+                let before = kept.rules.len();
+                kept.rules.retain(Rule::is_valid);
+                if kept.rules.len() < before {
+                    log::write(format!(
+                        "{FILE}: {} rule(s) of chat {} dropped: they would allow more than an approval can",
+                        before - kept.rules.len(),
+                        kept.chat_id
+                    ));
+                }
+                Some(kept)
+            }
             Err(e) => {
                 log::write(format!("{FILE}: a thread is skipped: {e}"));
                 None
@@ -288,7 +301,7 @@ mod tests {
                 plugin_bypass: false,
                 interrupted: false,
                 rules: vec![
-                    Rule::Tool("Edit".into()),
+                    Rule::Tool("Glob".into()),
                     Rule::Command {
                         tool: "Bash".into(),
                         words: vec!["cargo".into(), "test".into()],
@@ -374,6 +387,29 @@ mod tests {
         let read = read(home.path()).threads;
         let ids: Vec<&str> = read.iter().map(|k| k.chat_id.as_str()).collect();
         assert_eq!(ids, ["c1", "c3"]);
+    }
+
+    #[test]
+    fn rules_no_approval_could_make_are_dropped_when_read() {
+        let home = tempfile::tempdir().unwrap();
+        let text = r#"{"threads":[{"chat_id":"c1","cwd":"/a","rules":[
+            {"tool":"Bash"},
+            {"tool":"Glob"},
+            {"command":{"tool":"Bash","words":["cargo","test"]}},
+            {"command":{"tool":"Bash","words":["bash"]}}
+        ]}]}"#;
+        fs::write(home.path().join(FILE), text).unwrap();
+        let held = read(home.path());
+        assert_eq!(
+            held.threads[0].rules,
+            [
+                Rule::Tool("Glob".into()),
+                Rule::Command {
+                    tool: "Bash".into(),
+                    words: vec!["cargo".into(), "test".into()],
+                },
+            ]
+        );
     }
 
     #[test]
