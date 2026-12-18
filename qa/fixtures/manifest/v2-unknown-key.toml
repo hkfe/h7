@@ -1,0 +1,8 @@
+schema = 2
+name = "unknown-key"
+version = "0.1.0"
+description = "Fixture"
+colour = "red"
+
+[h7]
+api = "^1.0"
