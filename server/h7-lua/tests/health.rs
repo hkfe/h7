@@ -78,6 +78,8 @@ fn a_health_that_fails_or_overruns_is_a_failed_check() {
     .unwrap();
     let mut scripts = load(dir.path());
     let bad = scripts.health("bad").unwrap();
+    // What it raised is in its answer, not in the output.
+    assert!(scripts.take_output().is_empty());
     let n = bad.len();
     assert_eq!(bad[n - 2].line(), "info  before");
     assert_eq!(bad[n - 1].level, Some(Level::Error));

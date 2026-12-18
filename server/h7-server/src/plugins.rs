@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
 use h7_lua::{
-    AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, HistoryAccess,
+    AgentStart, AgentsAccess, Budgets, BypassAccess, Check, Consent, FaultBook, HistoryAccess,
     HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess, RunOutput,
     ScriptCommand, Scripts, SessionsAccess, Setup, Size, StatsBook, Ui, UiPiece, next_ui_id,
 };
@@ -739,7 +739,9 @@ enum Job {
     /// A home plugin's health (`/plugin info`), one line per check.
     Health {
         name: String,
-        reply: Sender<Option<Vec<String>>>,
+        reply: Sender<Option<Vec<Check>>>,
+        /// Set when the caller stopped waiting: not run if not started.
+        given_up: Arc<AtomicBool>,
     },
     Run {
         cwd: PathBuf,
@@ -897,12 +899,18 @@ impl Plugins {
         wait(&answer, "commands").unwrap_or_default()
     }
 
-    /// The health of plugin `name` in the user's plugin folder, one line
-    /// per check; `None` when it is not there (or no answer came in time).
-    pub fn health(&self, name: String) -> Option<Vec<String>> {
+    /// The health of plugin `name` in the user's plugin folder:
+    /// [`Call::NotFound`] when it is not there.
+    pub fn health(&self, name: String) -> Call<Vec<Check>> {
         let (reply, answer) = mpsc::channel();
-        let _ = self.jobs.send(Job::Health { name, reply });
-        wait(&answer, "health").flatten()
+        let given_up = Arc::new(AtomicBool::new(false));
+        let job = Job::Health {
+            name,
+            reply,
+            given_up: Arc::clone(&given_up),
+        };
+        let _ = self.jobs.send(job);
+        wait_call(&answer, &given_up, "health")
     }
 
     /// Runs a command: [`Call::NotFound`] if no script has it.
@@ -1193,11 +1201,16 @@ impl Host {
                 self.at(Some(&cwd));
                 let _ = reply.send(self.commands(&cwd));
             }
-            Job::Health { name, reply } => {
+            Job::Health {
+                name,
+                reply,
+                given_up,
+            } => {
+                if given_up.load(Ordering::SeqCst) {
+                    return;
+                }
                 self.at(None);
-                let checks = self.global.health(&name);
-                let lines = checks.map(|c| c.iter().map(|c| c.line()).collect());
-                let _ = reply.send(lines);
+                let _ = reply.send(self.global.health(&name));
             }
             Job::Run {
                 cwd,

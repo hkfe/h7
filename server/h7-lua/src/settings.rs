@@ -134,6 +134,10 @@ pub struct Book {
     pub problems: BTreeMap<String, Vec<String>>,
     /// The plugins each schema-2 plugin needs, loaded before it.
     pub needs: BTreeMap<String, Vec<String>>,
+    /// Each manifest read, loaded or not: its schema and version.
+    pub read: BTreeMap<String, (u32, String)>,
+    /// Why each refused plugin did not load, one line.
+    pub why_not: BTreeMap<String, String>,
 }
 
 /// An old plugin's manifest as the check of the plugins together sees it:

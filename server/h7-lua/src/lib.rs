@@ -1263,21 +1263,30 @@ impl Scripts {
             };
             match read {
                 settings::Read::Nothing => {}
-                settings::Read::Old(m) => set.push((Rc::new(*m), set_origin, file.clone())),
+                settings::Read::Old(m) => {
+                    book.read
+                        .insert(name.clone(), (m.schema, m.version.to_string()));
+                    set.push((Rc::new(*m), set_origin, file.clone()))
+                }
                 settings::Read::Invalid { schema_2, problems } => {
                     let then = if schema_2 {
                         "not loaded"
                     } else {
                         "loaded anyway"
                     };
-                    for p in problems {
+                    for p in &problems {
                         notices.push(format!("script {file}: {p} ({then})"));
                     }
                     if schema_2 {
                         refused.push(name.clone());
+                        let first = problems.first().map(ToString::to_string);
+                        let why = first.unwrap_or_else(|| "its plugin.toml is not valid".into());
+                        book.why_not.insert(name.clone(), why);
                     }
                 }
                 settings::Read::Valid(m) => {
+                    book.read
+                        .insert(name.clone(), (m.schema, m.version.to_string()));
                     let (values, problems) = settings::effective(&m, core.as_deref());
                     notices.extend(problems.iter().map(|p| format!("script {file}: {p}")));
                     book.problems.insert(name.clone(), problems);
@@ -1338,6 +1347,10 @@ impl Scripts {
                             "script {file}: h7/conflict: {} conflicts with {other}{why} (not loaded)",
                             m.name
                         ));
+                        book.why_not.insert(
+                            m.name.clone(),
+                            format!("h7/conflict: it conflicts with {other}{why}"),
+                        );
                         against_old.push((m.name.clone(), file.clone()));
                     }
                 }
@@ -1358,6 +1371,9 @@ impl Scripts {
                 };
                 for p in problems {
                     notices.push(format!("script {file}: {p} (not loaded)"));
+                }
+                if let Some(p) = problems.first() {
+                    book.why_not.insert(name.clone(), p.to_string());
                 }
                 refused.push(name.clone());
             }
@@ -1424,12 +1440,11 @@ impl Scripts {
         {
             let r = self.registry.borrow();
             // The manifest.
-            match r.settings.plugins.get(name) {
-                Some((m, _)) => checks.push(Check::ok(format!(
-                    "plugin.toml: schema {}, version {}",
-                    m.schema, m.version
+            match r.settings.read.get(name) {
+                Some((schema, version)) => checks.push(Check::ok(format!(
+                    "plugin.toml: schema {schema}, version {version}"
                 ))),
-                None => checks.push(Check::at(Level::Info, "no schema-2 plugin.toml")),
+                None => checks.push(Check::at(Level::Info, "no plugin.toml")),
             }
             // Whether it loaded.
             match &source {
@@ -1471,8 +1486,9 @@ impl Scripts {
             }
         }
         // Its costs and its last problems.
+        let loaded = self.registry.borrow().modules.contains_key(name);
         if let Some(stats) = self.stats.get(&id) {
-            if let Some(load) = stats.load {
+            if let Some(load) = stats.load.filter(|_| loaded) {
                 let ms = load.as_millis();
                 let text = format!("loads in {ms} ms");
                 checks.push(if ms > SLOW_LOAD_MS {
@@ -1546,9 +1562,12 @@ impl Scripts {
             Ok(check) => check,
             Err(e) => return vec![Check::at(Level::Error, format!("health(): {}", clean(&e)))],
         };
+        // What it shows meanwhile is dropped: health answers in checks only.
+        let shown = self.registry.borrow().output.len();
         let armed = self.gate.arm(self.setup.budgets.call);
         let result = hook.call::<()>(check);
         let trip = armed.and_then(|a| a.end());
+        self.registry.borrow_mut().output.truncate(shown);
         let mut checks = std::mem::take(&mut *said.borrow_mut());
         match (trip, result) {
             (Some(trip), _) => {
@@ -1559,7 +1578,8 @@ impl Scripts {
                 self.stats.overran(id);
             }
             (None, Err(e)) => {
-                checks.push(Check::at(Level::Error, format!("health(): {}", clean(&e))))
+                checks.push(Check::at(Level::Error, format!("health(): {}", clean(&e))));
+                self.stats.failed(id);
             }
             (None, Ok(())) => {}
         }
@@ -1876,7 +1896,8 @@ impl Scripts {
             if refused.iter().any(|r| r == plugin)
                 && let Source::Code(_, _, origin) = source
             {
-                let why = "its plugin.toml is not valid".to_string();
+                let why = (book.why_not.get(plugin).cloned())
+                    .unwrap_or_else(|| "its plugin.toml is not valid".to_string());
                 *source = Source::Unreadable(why, origin.clone());
             }
         }
