@@ -9,10 +9,11 @@
 -- subagent's transcript (esc there comes back here). It opens on the
 -- first thread that needs you, so ctrl+b, enter is the jump.
 --
--- ctrl+t: the todo list in a box: the main agent's plan, then each agent
--- with its own todos under it (→ opens, ← closes).
+-- ctrl+t: the plan in a box: the main agent's todos, each subagent under
+-- the todo it took (the one in progress when it started), the others
+-- under "other agents". Enter opens an agent; esc there comes back.
 --
--- The list is a `list` piece: the window lays it out, cuts the text to
+-- Both are `list` pieces: the window lays it out, cuts the text to
 -- its width and counts the times up itself.
 
 local motion = h7.require("motion")
@@ -29,119 +30,7 @@ local function s(text, fg, more)
   return span
 end
 
-local function width(text: string): number
-  return utf8.len(text) or #text
-end
-
-local function cut(text: string, n: number): string
-  if n <= 0 then
-    return ""
-  end
-  if width(text) <= n then
-    return text
-  end
-  local out = {}
-  local i = 0
-  for _, code in utf8.codes(text) do
-    i += 1
-    if i >= n then
-      break
-    end
-    table.insert(out, utf8.char(code))
-  end
-  return table.concat(out) .. "…"
-end
-
-local function spans_width(spans): number
-  local n = 0
-  for _, span in spans do
-    n += width(span.text)
-  end
-  return n
-end
-
--- Puts `spans` at column `at` of `line` (a list of spans `used` wide).
-local function at(line, used: number, col: number, spans, fill)
-  if col > used then
-    table.insert(line, s(string.rep(" ", col - used), nil, fill))
-    used = col
-  end
-  for _, span in spans do
-    if fill then
-      span.bg = span.bg or fill.bg
-    end
-    table.insert(line, span)
-    used += width(span.text)
-  end
-  return used
-end
-
--- A line of `left` and `right` spans, `w` wide, on background `bg`.
-local function row(w: number, left, right, bg)
-  local fill = if bg then { bg = bg } else nil
-  local line = {}
-  local used = at(line, 0, 0, left, fill)
-  local rw = if right then spans_width(right) else 0
-  if right then
-    used = at(line, used, math.max(used + 1, w - rw), right, fill)
-  end
-  if bg and used < w then
-    table.insert(line, s(string.rep(" ", w - used), nil, fill))
-  end
-  return line
-end
-
-local function now_ms(): number
-  return os.time() * 1000
-end
-
-local function clock(ms: number): string
-  local secs = math.max(0, math.floor(ms / 1000))
-  return string.format("%d:%02d", secs // 60, secs % 60)
-end
-
-local function elapsed(agent): number
-  return (agent.ended_at or now_ms()) - agent.started_at
-end
-
-local function glyph(agent)
-  if agent.state == "running" then
-    return motion.span("⠋", "agent", "spinner")
-  elseif agent.state == "waiting" then
-    return s("◆", "accent", { bold = true })
-  elseif agent.state == "done" then
-    return s("✓", "ok")
-  end
-  return s("×", "err")
-end
-
-local function clip(spans, n: number)
-  local out = {}
-  for _, span in spans do
-    local w = width(span.text)
-    if n <= 0 then
-      break
-    end
-    if w > n then
-      span.text = cut(span.text, n)
-      table.insert(out, span)
-      break
-    end
-    table.insert(out, span)
-    n -= w
-  end
-  return out
-end
-
-local function size(ctx)
-  local columns = if ctx.size and ctx.size.columns > 0 then ctx.size.columns else 120
-  local rows = if ctx.size and ctx.size.rows > 0 then ctx.size.rows else 40
-  return columns, rows
-end
-
 -- ---------------------------------------------------------------- the threads list
-
-local tasks_key -- set below; the popup calls it for keys
 
 -- Redraws of open lists wait this long, so a burst of events draws once.
 local REDRAW_MS = 250
@@ -265,6 +154,17 @@ local function ordered_threads(here_key)
   return all, #here > 0, #need
 end
 
+local function agent_glyph(agent)
+  if agent.state == "running" then
+    return motion.span("⠋", "agent", "spinner")
+  elseif agent.state == "waiting" then
+    return s("◆", "accent", { bold = true })
+  elseif agent.state == "done" then
+    return s("✓", "ok")
+  end
+  return s("×", "err")
+end
+
 local function agent_row(sid: string, agent, depth: number)
   local live = agent.state == "running" or agent.state == "waiting"
   local now
@@ -277,14 +177,10 @@ local function agent_row(sid: string, agent, depth: number)
   else
     now = { s(agent.result or "done", "t3") }
   end
-  local g = if agent.state == "running" then motion.span("⠋", "agent", "spinner")
-    elseif agent.state == "waiting" then s("◆", "accent", { bold = true })
-    elseif agent.state == "done" then s("✓", "ok")
-    else s("×", "err")
   return {
     id = "a:" .. sid .. ":" .. agent.id,
     depth = depth,
-    glyph = g,
+    glyph = agent_glyph(agent),
     cells = {
       name = { s(agent.name, if live then "t1" else "t2") },
       now = now,
@@ -476,192 +372,150 @@ h7.key("ctrl+b", "threads", draw_threads)
 -- windows, at work, asking, its agents.
 h7.on("*", redraw_soon)
 
--- ---------------------------------------------------------------- the todo list
+-- ---------------------------------------------------------------- the plan
 
-local tasks = { selected = 1, open = {}, top = 1 }
-local POPUP_W = 76
-
+-- The windows whose plan is open (window id -> true).
+local plans = {}
+local plan_pending = nil
+local PLAN_COLUMNS = {
+  { key = "name", min = 12, flex = true },
+  { key = "state", min = 5, max = 6, align = "right", drop = 1 },
+  { key = "time", kind = "ago", align = "right", min = 3 },
+}
 local TODO_GLYPH = {
   completed = { "✓", "ok", "t3" },
   in_progress = { "◆", "accent", "t0" },
   pending = { "○", "t3", "t2" },
 }
 
-local function mini_bar(done: number, total: number)
-  local on = if total > 0 then math.floor(6 * done / total + 0.5) else 0
-  return { s(string.rep("─", on), "meter_on"), s(string.rep("─", 6 - on), "meter_off") }
+local function plan_agent(agent)
+  local live = agent.state == "running" or agent.state == "waiting"
+  local state = if agent.state == "waiting" then s("asks", "accent")
+    elseif agent.state == "done" then s("done", "t3")
+    elseif agent.state == "failed" then s("failed", "err")
+    else nil
+  return {
+    id = "a:" .. agent.id,
+    depth = 1,
+    glyph = agent_glyph(agent),
+    cells = {
+      name = { s(agent.name, if live then "t1" else "t2") },
+      state = if state then { state } else {},
+      time = { ago_ms = if live then agent.started_at else 0 },
+    },
+  }
 end
 
-local function todo_rows(rows, todos, indent: string)
-  for k, todo in todos do
-    local g = TODO_GLYPH[todo.status] or TODO_GLYPH.pending
-    local text = if todo.status == "in_progress" and todo.active_form then todo.active_form else todo.content
-    table.insert(rows, {
-      left = {
-        s(indent, "t4"), s(if k == #todos then "└ " else "├ ", "t4"),
-        s(g[1], g[2]), s(" ", "t1"), s(text, g[3]),
-      },
-    })
-  end
-end
-
-local function draw_tasks(ctx)
-  local session = ctx.session
-  local todos = if session then session:todos() else {}
-  local agents = if session then session:agents() else {}
-  -- an event has no window size: the one the popup was opened at
-  if ctx.size and ctx.size.rows > 0 then
-    tasks.size = ctx.size
-  end
-  local _, h = size({ size = tasks.size })
-  local rows = {}
-  local done = 0
-  for _, todo in todos do
+local function plan_rows(session)
+  local todos = session:todos()
+  local agents = session:agents()
+  table.sort(agents, function(a, b)
+    return a.n < b.n
+  end)
+  local rows, done, placed = {}, 0, {}
+  for i, todo in todos do
     local g = TODO_GLYPH[todo.status] or TODO_GLYPH.pending
     if todo.status == "completed" then
       done += 1
     end
-    table.insert(rows, {
-      left = { s("  ", "t1"), s(g[1], g[2]), s(" ", "t1"), s(todo.content, g[3]) },
-      pick = true,
-    })
+    local text = if todo.status == "in_progress" and todo.active_form then todo.active_form else todo.content
+    -- Only agents can be picked: a todo is a heading with its glyph.
+    table.insert(rows, { id = "todo:" .. i, heading = true, glyph = s(g[1], g[2]), cells = { name = { s(text, g[3]) } } })
+    for _, agent in agents do
+      if agent.todo == todo.content and not placed[agent.id] then
+        placed[agent.id] = true
+        table.insert(rows, plan_agent(agent))
+      end
+    end
   end
+  local others = {}
   for _, agent in agents do
-    local adone = 0
-    for _, todo in agent.todos do
-      if todo.status == "completed" then
-        adone += 1
-      end
-    end
-    local open = tasks.open[agent.id] and #agent.todos > 0
-    local mark = if #agent.todos == 0 then " " elseif open then "−" else "▸"
-    local right = { s("agent " .. agent.n, "agent"), s("  ", "t1") }
-    if #agent.todos > 0 then
-      for _, span in mini_bar(adone, #agent.todos) do
-        table.insert(right, span)
-      end
-      table.insert(right, s(" " .. adone .. "/" .. #agent.todos, "t3"))
-    else
-      table.insert(right, s(clock(elapsed(agent)), "t3"))
-    end
-    if agent.state == "waiting" then
-      table.insert(right, 1, s("waiting on you  ", "accent"))
-    end
-    local fg = if agent.state == "done" then "t3" elseif agent.state == "failed" then "err" else "t1"
-    table.insert(rows, {
-      left = { s(mark, "t3"), s(" ", "t1"), glyph(agent), s(" ", "t1"), s(agent.name, fg) },
-      right = right,
-      pick = true,
-      agent = agent.id,
-    })
-    if open then
-      todo_rows(rows, agent.todos, "  ")
+    if not placed[agent.id] then
+      table.insert(others, agent)
     end
   end
-  -- only items are picked, not their agents' todos
-  local picks = {}
-  for i, r in rows do
-    if r.pick then
-      table.insert(picks, i)
+  if #others > 0 then
+    table.insert(rows, { id = "others", heading = true, cells = { name = { s("other agents", "t3") } } })
+    for _, agent in others do
+      table.insert(rows, plan_agent(agent))
     end
   end
-  tasks.selected = math.clamp(tasks.selected, 1, math.max(1, #picks))
-  local chosen = picks[tasks.selected]
-  local inner = POPUP_W - 2
-  local k = math.max(1, math.min(#rows, h - 8))
-  if chosen then
-    if chosen < tasks.top then
-      tasks.top = chosen
-    elseif chosen >= tasks.top + k then
-      tasks.top = chosen - k + 1
-    end
+  return rows, done .. "/" .. #todos
+end
+
+local plan_key
+
+local function draw_plan(ctx)
+  if not ctx.session then
+    return
   end
-  tasks.top = math.clamp(tasks.top, 1, math.max(1, #rows - k + 1))
-  local lines = {}
-  for i = tasks.top, math.min(#rows, tasks.top + k - 1) do
-    local r = rows[i]
-    local sel = i == chosen
-    local left = { s(if sel then "▌" else " ", "accent") }
-    for _, span in r.left do
-      table.insert(left, span)
-    end
-    if sel then
-      left[#left].fg = "t0b"
-      left[#left].bold = true
-    end
-    local rw = if r.right then spans_width(r.right) + 1 else 0
-    left = clip(left, inner - rw - 1)
-    local right = if r.right then table.clone(r.right) else nil
-    if right then
-      table.insert(right, s(" ", "t1"))
-    end
-    table.insert(lines, row(inner, left, right, if sel then "sel_bg" else nil))
-  end
-  if #rows == 0 then
-    table.insert(lines, { s("   no tasks yet", "t3") })
-  end
-  local right = done .. "/" .. #todos
-  if #agents > 0 then
-    right ..= " · " .. #agents .. (if #agents == 1 then " agent" else " agents")
-  end
-  ctx.popup("tasks", {
-    title = "tasks",
+  plans[ctx.window or 0] = true
+  local rows, right = plan_rows(ctx.session)
+  ctx.list("plan", {
+    title = "plan",
+    placement = "popup",
+    width = 60,
     right = right,
-    footer = "↑↓ move · →← open/close · ctrl+t close",
-    lines = lines,
-    width = POPUP_W,
+    columns = PLAN_COLUMNS,
+    rows = rows,
+    keys = { { "↑↓", "move" }, { "enter", "open" }, { "esc", "close" } },
+    empty = "no plan yet",
     transition = motion.transition("fade", "fast", { first_only = true }),
-  }, tasks_key)
-  tasks.rows = rows
-  tasks.picks = picks
+  }, plan_key)
 end
 
-tasks_key = function(key, ctx)
-  -- "close": the window closed it itself (ctrl+c); it stays closed, and
-  -- every other window drops it too (the view is gone for them as well)
+plan_key = function(key, ctx)
+  local window = ctx.window or 0
   if key == "close" then
-    tasks.shown = false
-    tasks.chat = nil
-    ctx.close("tasks")
+    plans[window] = nil
     return
   end
-  if key == "esc" or key == "ctrl+t" then
-    tasks.shown = false
-    tasks.chat = nil
-    ctx.close("tasks")
+  if key == "esc" or key == "ctrl+t" or key == "q" then
+    plans[window] = nil
+    ctx.close("plan")
     return
   end
-  local picks = tasks.picks or {}
-  local chosen = tasks.rows and tasks.rows[picks[tasks.selected] or 0]
-  if key == "down" then
-    tasks.selected = math.min(#picks, tasks.selected + 1)
-  elseif key == "up" then
-    tasks.selected = math.max(1, tasks.selected - 1)
-  elseif (key == "right" or key == "enter") and chosen and chosen.agent then
-    tasks.open[chosen.agent] = true
-  elseif key == "left" and chosen and chosen.agent then
-    tasks.open[chosen.agent] = nil
-  elseif key ~= "tick" then
+  if key ~= "enter" or not ctx.row or not ctx.session then
     return
   end
-  draw_tasks(ctx)
+  local id = string.match(ctx.row, "^a:(.+)$")
+  if not id then
+    return
+  end
+  for _, agent in ctx.session:agents() do
+    if agent.id == id then
+      plans[window] = nil
+      ctx.close("plan")
+      ctx.action("open_agent", id, { back = "ctrl+t" })
+      return
+    end
+  end
+  ctx.notify("that agent is gone")
+  draw_plan(ctx)
 end
 
-h7.key("ctrl+t", "tasks", function(ctx)
+h7.key("ctrl+t", "plan", function(ctx)
   if not ctx.session then
     ctx.notify("open a chat first", "warn")
     return
   end
-  tasks.shown = true
-  tasks.chat = ctx.session:status().session_id
-  draw_tasks(ctx)
+  draw_plan(ctx)
 end)
 
--- the open popup follows the todos and the agents as they change
-local function follow_tasks(_, ctx)
-  if tasks.shown and ctx.session and ctx.session:status().session_id == tasks.chat then
-    draw_tasks(ctx)
+-- Open plans follow the todos and the agents, once a moment after a burst.
+local function follow_plans()
+  if plan_pending or next(plans) == nil then
+    return
   end
+  plan_pending = h7.after(REDRAW_MS, function()
+    plan_pending = nil
+    for window in plans do
+      if not h7.window(window, draw_plan) then
+        plans[window] = nil
+      end
+    end
+  end)
 end
-h7.on("todos", follow_tasks)
-h7.on("agent", follow_tasks)
+h7.on("todos", follow_plans)
+h7.on("agent", follow_plans)
+h7.on("attached", follow_plans)

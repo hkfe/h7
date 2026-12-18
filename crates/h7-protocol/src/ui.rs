@@ -266,7 +266,8 @@ pub struct Row {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(as = "Option<bool>"))]
     pub dim: bool,
-    /// A heading, such as `other agents`: the selection skips it.
+    /// A heading, such as `other agents` or a plan's todo: the selection
+    /// skips it. It has a glyph column only when it has a glyph.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(as = "Option<bool>"))]
     pub heading: bool,

@@ -427,33 +427,113 @@ fn the_status_line_counts_tasks_and_agents_and_the_keys_open_their_views() {
     };
     assert!(scripts.key("ctrl+t", Some(&session), tall));
     let output = scripts.take_output();
-    let UiPiece::Popup {
+    let UiPiece::List {
+        key,
+        placement,
         right,
-        lines,
         transition,
         ..
     } = &output[0].piece
     else {
-        panic!("no tasks: {output:?}");
+        panic!("no plan: {output:?}");
     };
+    assert_eq!(key, "plan");
+    assert_eq!(*placement, Some(h7_protocol::Placement::Popup));
     assert_eq!(*transition, fade_in);
-    assert_eq!(right.as_deref(), Some("0/2 · 1 agent"));
-    assert_eq!(lines.len(), 3);
-    assert!(plain(&lines[2]).contains("audit the auth module"));
-    scripts.view_key("tasks", "down", Some(&session), tall);
-    scripts.view_key("tasks", "down", Some(&session), tall);
-    scripts.view_key("tasks", "right", Some(&session), tall);
-    let output = scripts.take_output();
-    let UiPiece::Popup { lines, .. } = &output.last().unwrap().piece else {
-        panic!("no tasks: {output:?}");
-    };
-    let rows: Vec<String> = lines.iter().map(|l| plain(l)).collect();
-    assert_eq!(rows.len(), 6, "{rows:#?}");
-    assert!(
-        rows[3].contains("├ ") && rows[5].contains("└ ○ write the report"),
-        "{rows:#?}"
+    assert_eq!(right.as_deref(), Some("0/2"));
+    plan_rows_dump(&output);
+}
+
+/// A plan's rows as `id glyph name state`, one a line.
+fn plan_rows_dump(output: &[h7_lua::Ui]) -> Vec<String> {
+    let rows = output.iter().rev().find_map(|u| match &u.piece {
+        UiPiece::List { key, rows, .. } if key == "plan" => Some(rows),
+        _ => None,
+    });
+    let rows = rows.unwrap_or_else(|| panic!("no plan: {output:?}"));
+    (rows.iter())
+        .map(|row| {
+            let text = |key: &str| match row.cells.get(key) {
+                Some(h7_protocol::Cell::Spans(spans)) => plain(spans),
+                _ => String::new(),
+            };
+            let glyph = row
+                .glyph
+                .as_ref()
+                .map(|g| g.text.clone())
+                .unwrap_or_default();
+            let state = text("state");
+            format!(
+                "{} {}{glyph} {}{}",
+                row.id,
+                "  ".repeat(row.depth as usize),
+                text("name"),
+                if state.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {state}")
+                }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_plan_nests_each_agent_under_the_todo_it_took_and_enter_opens_it() {
+    let world = World::new("");
+    let session = world.session("subagents.jsonl");
+    let mut scripts = world.threads(
+        vec![(info("s", false, false, 1, 0), Some(session.clone()))],
+        &[(1, "s")],
     );
-    assert!(rows.iter().all(|r| r.chars().count() <= 74), "{rows:#?}");
+    assert!(scripts.key_from(Some(1), "ctrl+t", Some(&session), size()));
+    let output = scripts.take_output();
+    assert_eq!(errors(&output), Vec::<String>::new());
+    let rows = plan_rows_dump(&output);
+    assert_eq!(
+        rows,
+        [
+            "todo:1 ◆ Auditing the auth module",
+            "a:toolu_task1   ✓ audit the auth module · done",
+            "todo:2 ○ write the release notes",
+        ]
+    );
+    let row = Some("a:toolu_task1".to_string());
+    assert!(scripts.view_key_from(Some(1), "plan", "enter", Some(&session), size(), row));
+    let pieces: Vec<UiPiece> = scripts.take_output().into_iter().map(|u| u.piece).collect();
+    assert_eq!(
+        pieces,
+        [
+            UiPiece::Close { key: "plan".into() },
+            UiPiece::Action {
+                name: h7_protocol::Action::OpenAgent,
+                arg: Some("toolu_task1".into()),
+                session_id: None,
+                back: Some("ctrl+t".into()),
+            }
+        ]
+    );
+}
+
+#[test]
+fn agents_with_no_todo_go_under_other_agents() {
+    let world = World::new("");
+    let session = world.session_of(&agents_turn(2, false));
+    let mut scripts = world.threads(
+        vec![(info("s", true, false, 1, 0), Some(session.clone()))],
+        &[(1, "s")],
+    );
+    assert!(scripts.key_from(Some(1), "ctrl+t", Some(&session), size()));
+    let output = scripts.take_output();
+    assert_eq!(errors(&output), Vec::<String>::new());
+    assert_eq!(
+        plan_rows_dump(&output),
+        [
+            "others  other agents",
+            "a:toolu_t1   ⠋ say hello in language 1",
+            "a:toolu_t2   ⠋ say hello in language 2",
+        ]
+    );
 }
 
 #[test]
@@ -970,79 +1050,82 @@ fn a_closed_window_drops_its_list_and_one_closed_with_ctrl_c_stays_closed() {
 }
 
 // The tasks popup drew once, when opened: while Claude ticked todos off
-// it kept showing the old list.
+// it kept showing the old list. The plan follows them, in the window that
+// opened it, once a moment after a burst of events.
 #[test]
-fn the_open_tasks_popup_redraws_when_todos_or_agents_change() {
+fn the_open_plan_follows_todos_and_agents_in_this_window_only() {
     let world = World::new("");
     let session = world.session("subagents.jsonl");
-    let mut scripts = world.scripts();
-    let tall = Size {
-        columns: 100,
-        rows: 30,
-    };
-    assert!(scripts.key("ctrl+t", Some(&session), tall));
+    let mut scripts = world.threads(
+        vec![(info("s", false, false, 2, 0), Some(session.clone()))],
+        &[(1, "s"), (2, "s")],
+    );
+    assert!(scripts.key_from(Some(1), "ctrl+t", Some(&session), size()));
     scripts.take_output();
-    let popups = |scripts: &mut Scripts| {
+    let plans = |scripts: &mut Scripts| {
+        std::thread::sleep(Duration::from_millis(300));
+        scripts.run_timers();
         let output = scripts.take_output();
+        let windows = scripts.take_windows();
         assert!(errors(&output).is_empty(), "{:?}", errors(&output));
         (output.iter())
-            .filter(|u| matches!(u.piece, UiPiece::Popup { .. }))
-            .count()
+            .filter(|u| matches!(u.piece, UiPiece::List { .. }))
+            .map(|u| windows.get(&u.ui_id).copied())
+            .collect::<Vec<_>>()
     };
     let todos = serde_json::json!({"kind": "todos", "todos": []});
-    scripts.dispatch(&todos, Some(&session));
-    assert_eq!(popups(&mut scripts), 1);
     let agent = serde_json::json!({"kind": "agent", "agent": {"id": "toolu_task1"}});
+    scripts.dispatch(&todos, Some(&session));
     scripts.dispatch(&agent, Some(&session));
-    assert_eq!(popups(&mut scripts), 1);
+    assert_eq!(plans(&mut scripts), [Some(1)]);
     // Closed, it stays closed.
-    scripts.view_key("tasks", "esc", Some(&session), tall);
+    scripts.view_key_from(Some(1), "plan", "esc", Some(&session), size(), None);
     scripts.take_output();
     scripts.dispatch(&todos, Some(&session));
-    assert_eq!(popups(&mut scripts), 0);
+    assert_eq!(plans(&mut scripts), []);
 }
 
 // R2-1: the TUI closed the popup on Ctrl+C without telling the script,
 // which drew it again on the next todo and kept taking keys.
 #[test]
-fn a_tasks_popup_the_window_closed_stays_closed_and_takes_no_keys() {
+fn a_plan_the_window_closed_stays_closed_and_takes_no_keys() {
     let world = World::new("");
     let session = world.session("subagents.jsonl");
-    let mut scripts = world.scripts();
-    let tall = Size {
-        columns: 100,
-        rows: 30,
-    };
-    assert!(scripts.key("ctrl+t", Some(&session), tall));
-    scripts.take_output();
-    assert!(scripts.view_key("tasks", h7_lua::CLOSED_KEY, Some(&session), tall));
-    let output = scripts.take_output();
-    assert!(errors(&output).is_empty(), "{:?}", errors(&output));
-    // A close goes out, for the other windows that show it (P3).
-    assert!(
-        output
-            .iter()
-            .any(|u| matches!(&u.piece, UiPiece::Close { key } if key == "tasks")),
-        "{output:?}"
+    let mut scripts = world.threads(
+        vec![(info("s", false, false, 1, 0), Some(session.clone()))],
+        &[(1, "s")],
     );
+    assert!(scripts.key_from(Some(1), "ctrl+t", Some(&session), size()));
+    scripts.take_output();
+    assert!(scripts.view_key_from(
+        Some(1),
+        "plan",
+        h7_lua::CLOSED_KEY,
+        Some(&session),
+        size(),
+        None
+    ));
+    assert!(errors(&scripts.take_output()).is_empty());
     // The view is gone: keys no longer reach it.
-    assert!(!scripts.view_key("tasks", "down", Some(&session), tall));
+    assert!(!scripts.view_key_from(Some(1), "plan", "down", Some(&session), size(), None));
     let todos = serde_json::json!({"kind": "todos", "todos": []});
     scripts.dispatch(&todos, Some(&session));
+    std::thread::sleep(Duration::from_millis(300));
+    scripts.run_timers();
     let output = scripts.take_output();
     assert!(
         !output
             .iter()
-            .any(|u| matches!(u.piece, UiPiece::Popup { .. })),
+            .any(|u| matches!(u.piece, UiPiece::List { .. })),
         "{output:?}"
     );
     // Ctrl+T opens it again.
-    assert!(scripts.key("ctrl+t", Some(&session), tall));
-    let output = scripts.take_output();
+    assert!(scripts.key_from(Some(1), "ctrl+t", Some(&session), size()));
     assert!(
-        output
+        scripts
+            .take_output()
             .iter()
-            .any(|u| matches!(u.piece, UiPiece::Popup { .. }))
+            .any(|u| matches!(u.piece, UiPiece::List { .. }))
     );
 }
 
