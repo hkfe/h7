@@ -370,6 +370,18 @@ class InstallTest(Base):
         self.assertIn("undone (sparkle)", core.recover(self.w.home)[0])
         self.assertEqual((plugins / "sparkle" / "init.luau").read_text(), "-- mine\n")
 
+    def test_the_same_files_made_after_an_install_was_killed_are_undone(self):
+        plugins = core.plugins_dir(self.w.home)
+        # Killed after the journal, before the swap made its folder.
+        with self.failing_swap(1), mock.patch.object(core.Txn, "undo"):
+            self.fails("install", "sparkle")
+        # Then the very files it would have installed appear (a seed, a copy).
+        shutil.copytree(self.w.registry / "sparkle", plugins / "sparkle")
+        self.assertIn("undone (sparkle)", core.recover(self.w.home)[0])
+        self.assertFalse(core.journal_path(self.w.home).exists())
+        self.assertFalse((plugins / "sparkle").exists())
+        self.assertEqual(self.ok("install", "sparkle"), ["installed sparkle 0.1.0"])
+
     def test_a_folder_put_where_a_kept_one_must_come_back_stops_the_undo(self):
         self.ok("install", "celebrate")
         plugins = core.plugins_dir(self.w.home)
