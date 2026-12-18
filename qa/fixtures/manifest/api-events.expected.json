@@ -1,0 +1,7 @@
+{
+  "valid": true,
+  "normalized": {
+    "events.pushed.doc": "A branch was pushed.",
+    "events.pushed.payload": "Pushed"
+  }
+}
