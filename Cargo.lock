@@ -331,6 +331,7 @@ dependencies = [
  "h7-protocol",
  "mlua",
  "proptest",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
