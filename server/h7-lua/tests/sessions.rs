@@ -262,6 +262,67 @@ end)"#,
     );
 }
 
+#[test]
+fn each_plugin_keeps_its_own_meta_about_a_chat() {
+    let world = World::new();
+    world.core.rename_chat("chat-9", "a chat").unwrap();
+    world.script(
+        "a.luau",
+        r#"h7.command("a", "", function(_, ctx)
+  local chat = h7.chat("chat-9")
+  chat:set_meta("group", "work", { inherit = true })
+  chat:set_meta("seen", 3)
+  ctx.notify(chat:meta().group .. " " .. tostring(chat:meta().seen))
+end)
+return { chat = function() return h7.chat("chat-9") end }"#,
+    );
+    world.script(
+        "b.luau",
+        r#"h7.command("b", "", function(_, ctx)
+  local chat = h7.chat("chat-9")
+  ctx.notify(tostring(chat:meta().group))
+  -- A's handle, used by B: refused.
+  local ok, err = pcall(function() return h7.require("a").chat():meta() end)
+  ctx.notify(tostring(ok) .. " " .. tostring(err):match("b called the a plugin's meta") )
+  local big = string.rep("x", 5000)
+  ok, err = pcall(function() chat:set_meta("big", big) end)
+  ctx.notify(tostring(ok) .. " " .. tostring(tostring(err):find("at most 4096", 1, true) ~= nil))
+end)"#,
+    );
+    let mut scripts = world.scripts();
+    assert_eq!(notices(&run(&mut scripts, &world, "a", "")), ["work 3"]);
+    assert_eq!(
+        notices(&run(&mut scripts, &world, "b", "")),
+        ["nil", "false b called the a plugin's meta", "false true"]
+    );
+    // Kept beside the chat's other extras, the inherited keys listed.
+    let extras = world.core.chat_extras().remove("chat-9").unwrap();
+    assert_eq!(extras.name.as_deref(), Some("a chat"));
+    assert_eq!(
+        extras.other["plugins"]["a"],
+        serde_json::json!({"group": "work", "seen": 3, "__inherit": ["group"]})
+    );
+    assert!(extras.other["plugins"].get("b").is_none());
+}
+
+#[test]
+fn a_thread_reads_and_writes_meta_through_its_chat() {
+    let world = World::new();
+    world.script(
+        "t.luau",
+        r#"h7.command("t", "", function(_, ctx)
+  local ok, err = pcall(function() ctx.session:set_meta("k", 1) end)
+  ctx.notify(tostring(ok) .. " " .. tostring(tostring(err):find("no chat yet", 1, true) ~= nil))
+  ctx.notify(tostring(next(ctx.session:meta())))
+end)"#,
+    );
+    let mut scripts = world.scripts();
+    assert_eq!(
+        notices(&run(&mut scripts, &world, "t", "")),
+        ["false true", "nil"]
+    );
+}
+
 const DRIVER: &str = r#"--! permissions: sessions
 h7.command("own", "Own thread", function(_, ctx)
   ctx.session:set_model("own-model")

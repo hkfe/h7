@@ -12,5 +12,5 @@ mod wire;
 pub use complete::Completion;
 pub use event::{Event, Question, QuestionOption};
 pub use parse::{Parser, QUESTION_TOOL, content_text};
-pub use process::{Claude, Launch, STALL, STDIN_QUEUE};
+pub use process::{Claude, Launch, STALL, STDIN_QUEUE, help_has};
 pub use wire::{Approval, Image};

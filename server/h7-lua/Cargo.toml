@@ -19,7 +19,9 @@ serde_json.workspace = true
 testkit = ["h7-core/testkit"]
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true
