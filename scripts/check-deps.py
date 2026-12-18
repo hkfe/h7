@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""The layout and dependency rules of the source tree. Python 3.11 or newer,
+standard library only; reads files (and `git ls-files`), never runs cargo or
+node and never touches the network.
+
+    python scripts/check-deps.py [ROOT]
+
+Prints one `check-deps: ...` line per problem, each saying what to do, and
+exits 1; prints `check-deps: ok ...` and exits 0 when there is none. CI runs
+it in the `changes` job, so every pull request is checked.
+
+Zones, by path prefix (ZONES):
+
+    protocol/rust/     wire       the wire types (crate h7-protocol)
+    protocol/<other>/  protocol   client libraries built on the wire types
+    server/            server
+    clients/<name>/    client:<name>
+    devtools/          devtools   test stand-ins, generators, QA tools
+
+Rust rules. An edge is any dependency on a workspace member: normal, dev and
+build dependencies, the same tables under [target.'cfg(..)'], renamed
+dependencies (`foo = { package = "h7-x", path = .. }`) and `foo.workspace =
+true` (through the root [workspace.dependencies]).
+
+    R1  a wire crate depends on no internal crate
+    R2  a protocol crate depends only on wire and protocol crates
+    R3  a server crate depends only on wire and server crates
+    R4  a client crate depends only on wire and protocol crates
+    R5  a devtools crate depends on anything except client crates
+    R6  nothing but a devtools crate depends on h7-server
+    R7  every dependency on an h7-* name is a path dependency into a member
+    R8  the root `members` is exactly the folders under protocol/, server/,
+        clients/ and devtools/ that hold a tracked Cargo.toml; no other
+        Cargo.toml is tracked except the root's
+
+TypeScript rule.
+
+    T1  in clients/<name>/, a relative import resolves inside
+        clients/<name>/ or protocol/ts/
+
+Layout rules.
+
+    L1  nothing is tracked under crates/ or tui/ (moved in v0.3)
+    L2  the public paths (PUBLIC_PATHS) exist: shipped tools and old
+        updaters read them
+
+An exception is an ALLOW entry, (from_dir, to_dir) -> a reviewed reason.
+"""
+
+from __future__ import annotations
+
+import posixpath
+import re
+import subprocess
+import sys
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+ZONES: tuple[tuple[str, str], ...] = (
+    ("protocol/rust/", "wire"),
+    ("protocol/", "protocol"),
+    ("server/", "server"),
+    ("devtools/", "devtools"),
+)
+FORBIDDEN_TOP = ("crates", "tui")
+PUBLIC_PATHS: tuple[str, ...] = (
+    "plugin-registry/index.json",
+    "scripts/build",
+    "scripts/build.cmd",
+    "install.py",
+    "tools/h7up/__main__.py",
+    "tools/h7pkg/__main__.py",
+    "packaging/install/install.sh",
+    "packaging/install/install.ps1",
+)
+#: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
+ALLOW: dict[tuple[str, str], str] = {}
+
+CRATE_ROOTS = ("protocol/", "server/", "clients/", "devtools/")
+DEP_KINDS = ("dependencies", "dev-dependencies", "build-dependencies")
+TS_EXTENSIONS = (".ts", ".tsx", ".js", ".mjs")
+
+#: What each zone may depend on (R1-R5). None: anything but client zones.
+MAY_USE = {
+    "wire": (),
+    "protocol": ("wire", "protocol"),
+    "server": ("wire", "server"),
+    "client": ("wire", "protocol"),
+    "devtools": None,
+}
+RULE = {"wire": "R1", "protocol": "R2", "server": "R3", "client": "R4", "devtools": "R5"}
+SAYS = {
+    "wire": "protocol/rust is the wire format and depends on no internal crate",
+    "protocol": "protocol crates may depend only on protocol/rust and protocol/",
+    "server": "server crates may depend only on protocol/rust and server/",
+    "client": "clients may depend only on protocol/rust and protocol/",
+    "devtools": "devtools may depend on anything except clients",
+}
+FIX = {
+    "wire": "Move the code the wire types need into protocol/rust",
+    "protocol": "Move the shared code to protocol/",
+    "server": "Move the shared code to protocol/",
+    "client": "Move the shared code to protocol/",
+    "devtools": "Test the client through its own tests, or move the shared code to protocol/",
+}
+
+
+@dataclass(frozen=True)
+class Dep:
+    name: str  # package name after `package =` resolution
+    kind: str  # "dependencies" | "dev-dependencies" | "build-dependencies"
+    path: str | None  # repo-relative posix dir, None if not a path dep
+    source: str  # "path" | "git" | "registry" | "workspace"
+
+
+@dataclass(frozen=True)
+class Crate:
+    name: str
+    dir: str
+    zone: str
+    deps: tuple[Dep, ...]
+
+
+def tracked(root: Path) -> list[str]:
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, check=True).stdout
+    return [p for p in out.decode("utf-8").split("\0") if p]
+
+
+def zone_of(rel: str) -> str | None:
+    """The zone of a repo-relative posix path, or None."""
+    if rel.startswith("clients/"):
+        name = rel[len("clients/") :].split("/", 1)[0]
+        return f"client:{name}" if name else None
+    for prefix, zone in ZONES:
+        if rel.startswith(prefix):
+            return zone
+    return None
+
+
+def _base(zone: str | None) -> str | None:
+    return zone.split(":", 1)[0] if zone else None
+
+
+def _load(path: Path) -> dict:
+    return tomllib.loads(path.read_text(encoding="utf-8"))
+
+
+def _norm(crate_dir: str, rel: str) -> str:
+    joined = posixpath.normpath(posixpath.join(crate_dir, rel.replace("\\", "/")))
+    return "" if joined == "." else joined
+
+
+def _deps(crate_dir: str, data: dict, workspace_deps: dict) -> list[Dep]:
+    tables = [data] + [t for t in (data.get("target") or {}).values() if isinstance(t, dict)]
+    deps = []
+    for table in tables:
+        for kind in DEP_KINDS:
+            for key, spec in (table.get(kind) or {}).items():
+                base_dir = crate_dir
+                source = "registry"
+                if isinstance(spec, dict) and spec.get("workspace") is True:
+                    # Resolved through the root, whose paths are root-relative.
+                    root_spec = workspace_deps.get(key, {})
+                    merged = dict(root_spec) if isinstance(root_spec, dict) else {"version": root_spec}
+                    if "package" in spec:
+                        merged["package"] = spec["package"]
+                    spec, base_dir, source = merged, "", "workspace"
+                name = key
+                path = None
+                if isinstance(spec, dict):
+                    name = spec.get("package", key)
+                    if "path" in spec:
+                        path = _norm(base_dir, spec["path"])
+                        source = "path"
+                    elif "git" in spec:
+                        source = "git"
+                deps.append(Dep(name=name, kind=kind, path=path, source=source))
+    return deps
+
+
+def crates(root: Path, files: list[str]) -> list[Crate]:
+    """Every tracked Cargo.toml with a [package], except the root's."""
+    root_data = _load(root / "Cargo.toml") if (root / "Cargo.toml").is_file() else {}
+    workspace_deps = (root_data.get("workspace") or {}).get("dependencies") or {}
+    found = []
+    for rel in sorted(files):
+        if not rel.endswith("Cargo.toml") or rel == "Cargo.toml" or posixpath.basename(rel) != "Cargo.toml":
+            continue
+        data = _load(root / rel)
+        package = data.get("package")
+        if not package:
+            continue
+        crate_dir = posixpath.dirname(rel)
+        found.append(
+            Crate(
+                name=package.get("name", crate_dir),
+                dir=crate_dir,
+                zone=zone_of(crate_dir + "/") or "",
+                deps=tuple(_deps(crate_dir, data, workspace_deps)),
+            )
+        )
+    return found
+
+
+def members(root: Path) -> list[str]:
+    data = _load(root / "Cargo.toml")
+    return [m.rstrip("/") for m in (data.get("workspace") or {}).get("members") or []]
+
+
+def rust_problems(crates: list[Crate], members: list[str], files: list[str]) -> list[str]:
+    problems = []
+    member_set = set(members)
+    by_dir = {c.dir: c for c in crates if c.dir in member_set}
+    for crate in crates:
+        if crate.dir not in member_set:
+            continue
+        zone = _base(crate.zone)
+        for dep in crate.deps:
+            target = by_dir.get(dep.path) if dep.path is not None else None
+            if dep.name.startswith("h7-") and target is None:
+                problems.append(
+                    f"check-deps: {crate.dir} -> {dep.name} ({dep.kind}): R7: an h7-* dependency must be a "
+                    "path dependency into a workspace member. Point it at the member's folder with `path = ...`."
+                )
+                continue
+            if target is None:
+                continue
+            if (crate.dir, target.dir) in ALLOW:
+                continue
+            to_zone = _base(target.zone)
+            allowed = MAY_USE.get(zone or "", ())
+            ok = (to_zone != "client") if allowed is None else (to_zone in allowed)
+            if not ok:
+                problems.append(
+                    f"check-deps: {crate.dir} -> {target.dir} ({dep.kind}): {RULE.get(zone or '', 'R8')}: "
+                    f"{SAYS.get(zone or '', 'this crate is in no zone')}. {FIX.get(zone or '', 'Move it')}, "
+                    "or add an ALLOW entry with a reason."
+                )
+            elif target.name == "h7-server" and zone != "devtools":
+                problems.append(
+                    f"check-deps: {crate.dir} -> {target.dir} ({dep.kind}): R6: only devtools may depend on "
+                    "h7-server. Move the shared code out of h7-server into another server crate, "
+                    "or add an ALLOW entry with a reason."
+                )
+    # R8: members against the tracked manifests.
+    manifests = {posixpath.dirname(f) for f in files if posixpath.basename(f) == "Cargo.toml" and f != "Cargo.toml"}
+    expected = {d for d in manifests if d.startswith(tuple(r.rstrip("/") + "/" for r in CRATE_ROOTS))}
+    for d in sorted(manifests - expected):
+        problems.append(
+            f"check-deps: {d}/Cargo.toml: R8: a crate must live under protocol/, server/, clients/ or devtools/. "
+            "Move it there and list it in the root members."
+        )
+    for d in sorted(expected - member_set):
+        problems.append(
+            f"check-deps: {d}: R8: has a Cargo.toml but is not in the root Cargo.toml's members. Add it to members."
+        )
+    for d in sorted(member_set - expected):
+        problems.append(
+            f"check-deps: {d}: R8: is in the root Cargo.toml's members but holds no tracked Cargo.toml "
+            "under protocol/, server/, clients/ or devtools/. Fix the members entry."
+        )
+    return problems
+
+
+def _strip_comments(text: str) -> str:
+    """The text with // and /* */ comments and the insides of template
+    literals blanked (an import specifier is never a template literal, and
+    a template can hold code as text); other strings are kept."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c in "\"'`":
+            j = i + 1
+            while j < n and text[j] != c:
+                if text[j] == "\\":
+                    j += 1
+                elif c != "`" and text[j] == "\n":
+                    break
+                j += 1
+            if c == "`":
+                out.append("``" + "\n" * text.count("\n", i, j))
+            else:
+                out.append(text[i : j + 1])
+            i = j + 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j == -1 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            end = n if j == -1 else j + 2
+            out.append("\n" * text.count("\n", i, end))
+            i = end
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+_IMPORT = re.compile(
+    r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*|\bexport\s*\*\s*from\s*)(["'])([^"'\n]+)\1"""
+)
+
+
+def ts_imports(text: str) -> list[str]:
+    """Every module specifier imported, re-exported or required."""
+    return [m.group(2) for m in _IMPORT.finditer(_strip_comments(text))]
+
+
+def ts_problems(root: Path, files: list[str]) -> list[str]:
+    problems = []
+    for rel in files:
+        if not rel.startswith("clients/") or not rel.endswith(TS_EXTENSIONS) or "/node_modules/" in rel:
+            continue
+        client = "clients/" + rel.split("/")[1] + "/"
+        try:
+            text = (root / rel).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for spec in ts_imports(text):
+            if not spec.startswith("."):
+                continue
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(rel), spec))
+            if (target + "/").startswith(client) or (target + "/").startswith("protocol/ts/"):
+                continue
+            if (posixpath.dirname(rel), posixpath.dirname(target)) in ALLOW:
+                continue
+            problems.append(
+                f"check-deps: {rel} imports {spec!r} ({target}): T1: a client imports only its own files "
+                f"({client}) and protocol/ts/. Move the shared code to protocol/, "
+                "or add an ALLOW entry with a reason."
+            )
+    return problems
+
+
+def layout_problems(root: Path, files: list[str]) -> list[str]:
+    problems = []
+    for top in FORBIDDEN_TOP:
+        stale = [f for f in files if f.startswith(top + "/")]
+        if stale:
+            where = {"crates": "protocol/, server/ or devtools/", "tui": "clients/tui/"}[top]
+            problems.append(
+                f"check-deps: {top}/ holds {len(stale)} tracked file(s), e.g. {stale[0]}: L1: {top}/ moved in v0.3. "
+                f"Move them to {where} (git -c merge.directoryRenames=true merge origin/staging does most of it)."
+            )
+    tracked_set = set(files)
+    for path in PUBLIC_PATHS:
+        if path not in tracked_set:
+            problems.append(
+                f"check-deps: {path} is missing: L2: it is a public path that shipped tools, installers or old "
+                "updaters read. Restore it."
+            )
+    return problems
+
+
+def main(argv: list[str]) -> int:
+    root = Path(argv[0]) if argv else Path(__file__).resolve().parent.parent
+    files = tracked(root)
+    found = crates(root, files)
+    problems = (
+        rust_problems(found, members(root), files) + ts_problems(root, files) + layout_problems(root, files)
+    )
+    for line in problems:
+        print(line)
+    if problems:
+        return 1
+    print(f"check-deps: ok ({len(found)} crates, {len(files)} tracked files)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -70,6 +70,10 @@ jobs:
           # Read now, not from the event: a re-run sees labels added since.
           gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' > "$RUNNER_TEMP/labels"
           echo "$(wc -l < "$RUNNER_TEMP/files") changed path(s); labels: $(tr '\n' ' ' < "$RUNNER_TEMP/labels")"
+      # The layout and dependency rules (scripts/check-deps.py): here, so
+      # every pull request is checked, whatever it changes.
+      - name: Dependency rules
+        run: python3 scripts/check-deps.py
       - name: Plan
         id: plan
         env:
