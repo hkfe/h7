@@ -186,6 +186,10 @@ pub fn plugin_h7(
         })?,
     )?;
     h7.set("fs", fs_table(lua)?)?;
+    // The scrubber (lua/scrub.luau): pure, so no permission.
+    let scrub = crate::scrub::load(lua)?;
+    h7.set("scrub", scrub.get::<Function>("scrub")?)?;
+    h7.set("scrub_names", scrub.get::<Function>("names")?)?;
     h7.set("null", crate::json::null(lua))?;
     h7.set(
         "array",

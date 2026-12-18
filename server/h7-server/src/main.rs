@@ -40,6 +40,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("seed") => return seed_command(&args[1..]),
+        // Hidden: stdin scrubbed to stdout, for tools (drift reports).
+        Some("scrub") => return scrub_command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
         Some("--version" | "-V") => {
             println!("h7-server {}", env!("CARGO_PKG_VERSION"));
@@ -222,9 +224,57 @@ impl Failing {
     }
 }
 
-/// `h7-server seed [--reset] [--force] [name...]`: installs the default
-/// plugins (as at every start), or with `--reset` brings them back as
-/// shipped. Prints what it did.
+/// `h7-server scrub [--json] [--name NAME]...`: stdin, scrubbed, to stdout.
+/// With `--json`, stdin is one JSON value and only its strings change.
+/// Nothing is written unless all of it was scrubbed.
+fn scrub_command(args: &[String]) -> ExitCode {
+    use std::io::{Read, Write};
+    let mut json = false;
+    let mut names = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match (arg.as_str(), args.as_slice().first()) {
+            ("--json", _) => json = true,
+            ("--name", Some(name)) => {
+                names.push(name.clone());
+                args.next();
+            }
+            _ => {
+                eprintln!("usage: h7-server scrub [--json] [--name NAME]...");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let mut input = String::new();
+    if let Err(e) = std::io::stdin().read_to_string(&mut input) {
+        eprintln!("h7-server scrub: cannot read stdin: {e}");
+        return ExitCode::FAILURE;
+    }
+    let out = h7_lua::Scrubber::new()
+        .map_err(|e| e.to_string())
+        .and_then(|s| {
+            if json {
+                let mut value: serde_json::Value =
+                    serde_json::from_str(&input).map_err(|e| format!("not JSON: {e}"))?;
+                s.scrub_json(&mut value, &names)
+                    .map_err(|e| e.to_string())?;
+                Ok(format!("{value}\n"))
+            } else {
+                s.scrub(&input, &names).map_err(|e| e.to_string())
+            }
+        });
+    match out {
+        Ok(text) => match std::io::stdout().write_all(text.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        },
+        Err(e) => {
+            eprintln!("h7-server scrub: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 const CONFIG_USAGE: &str = "usage: h7-server config get <key> | set <key> <value> | unset <key>";
 
 /// `h7-server config`: reads and writes `config.toml` by dotted key, keeping
@@ -287,6 +337,9 @@ fn config_command(args: &[String]) -> ExitCode {
     }
 }
 
+/// `h7-server seed [--reset] [--force] [name...]`: installs the default
+/// plugins (as at every start), or with `--reset` brings them back as
+/// shipped. Prints what it did.
 fn seed_command(args: &[String]) -> ExitCode {
     let mut reset = false;
     let mut force = false;
