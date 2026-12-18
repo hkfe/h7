@@ -51,7 +51,8 @@ export function acme(temp: string, fakeClaude: string): World {
   writeFileSync(join(cwd, ".git", "HEAD"), "ref: refs/heads/fix/token-expiry\n")
   writeFileSync(
     join(home, "config.toml"),
-    `claude = '${fakeClaude}'\npermission_mode = "acceptEdits"\n\n[motion]\nreduced = true\n`,
+    // A basic string (JSON's escapes are TOML's): any path, quotes too.
+    `claude = ${JSON.stringify(fakeClaude)}\npermission_mode = "acceptEdits"\n\n[motion]\nreduced = true\n`,
   )
   for (const [path, text] of [
     [at("src", "auth", "token.ts"), TOKEN_TS],

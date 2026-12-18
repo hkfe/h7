@@ -3,14 +3,15 @@
 // fake-claude, in a fresh world (snap/world.ts) on a clock that only the
 // scene moves. Returns the frame as `.snap` text.
 
-import { mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 
 import type { TestRendererSetup } from "@opentui/core/testing"
 import { testRender } from "@opentui/solid"
 
 import { serverAddress } from "../src/connection/address"
+import type { Client } from "../src/connection/client"
 import { connectOrStart } from "../src/connection/start"
 import { char, key } from "../src/input/key"
 import { App } from "../src/state/app"
@@ -54,39 +55,57 @@ async function settle(setup: TestRendererSetup, app: App): Promise<SnapFrame> {
   throw new Error("the frame never settled")
 }
 
-/** Plays `scene` with `server` (fake-claude next to it) and returns its `.snap` text. */
-export async function play(server: string, scene: Scene): Promise<string> {
-  const exe = process.platform === "win32" ? ".exe" : ""
-  const temp = mkdtempSync(join(tmpdir(), "h7-snap-"))
-  const world = acme(temp, join(dirname(server), `fake-claude${exe}`))
-  let child: ReturnType<typeof Bun.spawn> | undefined
-  const client = await connectOrStart({
-    address: serverAddress(world.home),
-    server,
-    timeoutMs: 15_000,
-    start: (path) => {
-      child = Bun.spawn([path], {
-        // Nothing of the machine's own: its home, Claude folder, zone.
-        env: {
-          ...process.env,
-          HOME: world.user,
-          USERPROFILE: world.user,
-          H7_HOME: world.home,
-          CLAUDE_CONFIG_DIR: world.claudeDir,
-          TZ: "UTC",
-          LANG: "C.UTF-8",
-        },
-        stdio: ["ignore", "ignore", "ignore"],
-        windowsHide: true,
-      })
-    },
-  })
-  let clock = BASE
-  let turns = 0
-  client.onEvent((m) => {
-    if (m.event.kind === "turn_ended") turns++
+/** `promise`, or an error after `ms`. */
+async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer in ${ms} ms`)), ms)
   })
   try {
+    return await Promise.race([promise, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Plays `scene` with `server` (fake-claude next to it) and returns its `.snap` text. */
+export async function play(serverPath: string, scene: Scene): Promise<string> {
+  const exe = process.platform === "win32" ? ".exe" : ""
+  // Absolute: the server works in its home, not here.
+  const server = resolve(serverPath)
+  const fake = join(dirname(server), `fake-claude${exe}`)
+  if (!existsSync(fake)) throw new Error(`fake-claude is not built next to h7-server: ${fake}`)
+  const temp = mkdtempSync(join(tmpdir(), "h7-snap-"))
+  let child: ReturnType<typeof Bun.spawn> | undefined
+  let client: Client | undefined
+  try {
+    const world = acme(temp, fake)
+    client = await connectOrStart({
+      address: serverAddress(world.home),
+      server,
+      timeoutMs: 15_000,
+      start: (path) => {
+        child = Bun.spawn([path], {
+          // Nothing of the machine's own: its home, Claude folder, zone.
+          env: {
+            ...process.env,
+            HOME: world.user,
+            USERPROFILE: world.user,
+            H7_HOME: world.home,
+            CLAUDE_CONFIG_DIR: world.claudeDir,
+            TZ: "UTC",
+            LANG: "C.UTF-8",
+          },
+          stdio: ["ignore", "ignore", "ignore"],
+          windowsHide: true,
+        })
+      },
+    })
+    let clock = BASE
+    let turns = 0
+    client.onEvent((m) => {
+      if (m.event.kind === "turn_ended") turns++
+    })
     const app = new App(client, { cwd: world.cwd, version: "0.0.0", home: world.user, now: () => clock })
     await app.open()
     const [cols, rows] = scene.size
@@ -127,10 +146,21 @@ export async function play(server: string, scene: Scene): Promise<string> {
       setup.renderer.destroy()
     }
   } finally {
-    await client.request({ type: "server.stop" }).catch(() => {})
-    client.close()
-    if (child && child.exitCode === null) child.kill()
-    await child?.exited
-    rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    // Each step bounded, and the folder goes whatever happened before.
+    try {
+      if (client) {
+        await within(client.request({ type: "server.stop" }), 3_000).catch(() => {})
+        client.close()
+      }
+      if (child) {
+        await within(child.exited, 5_000).catch(() => {})
+        if (child.exitCode === null) {
+          child.kill()
+          await within(child.exited, 5_000).catch(() => {})
+        }
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
   }
 }

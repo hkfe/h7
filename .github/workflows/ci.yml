@@ -70,6 +70,10 @@ jobs:
           # Read now, not from the event: a re-run sees labels added since.
           gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' > "$RUNNER_TEMP/labels"
           echo "$(wc -l < "$RUNNER_TEMP/files") changed path(s); labels: $(tr '\n' ' ' < "$RUNNER_TEMP/labels")"
+      # The layout and dependency rules (scripts/check-deps.py): here, so
+      # every pull request is checked, whatever it changes.
+      - name: Dependency rules
+        run: python3 scripts/check-deps.py
       - name: Plan
         id: plan
         env:
@@ -131,6 +135,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/staging' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The server builds without Discord too (NP-31): once, on Linux.
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy --locked -p h7-server --no-default-features -- -D warnings
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -157,6 +164,11 @@ jobs:
         run: |
           read -ra args <<< "$NEXTEST_PACKAGES"
           cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}"
+      # The chaos hooks (h7_core::testkit), in a build that has them.
+      - name: Testkit tests
+        if: ${{ !cancelled() && (contains(env.NEXTEST_PACKAGES, 'h7-server') || env.NEXTEST_PACKAGES == '--workspace') }}
+        shell: bash
+        run: cargo nextest run --locked --profile ci-testkit -p h7-core -p h7-server --features h7-server/testkit
       - name: Flaky tests and timing
         if: ${{ !cancelled() }}
         shell: bash
@@ -165,7 +177,7 @@ jobs:
         run: |
           mkdir -p junit
           if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
-          for tier in unit integration; do
+          for tier in unit integration testkit; do
             xml="target/nextest/ci-$tier/junit.xml"
             [ -f "$xml" ] || continue
             cp "$xml" "junit/rust-$tier.xml"
@@ -478,14 +490,26 @@ jobs:
     needs: changes
     if: needs.changes.outputs.index == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # Schema-2 manifests are checked by h7-manifest (registry.py runs it).
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - name: The manifest checker
+        run: |
+          cargo build --locked -p h7-manifest
+          echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
       - name: Registry index, names and dependencies
         run: python scripts/registry.py check
       - name: Install handler and dispatch bot tests

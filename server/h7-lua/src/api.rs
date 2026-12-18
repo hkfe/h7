@@ -11,10 +11,12 @@ use h7_core::Session;
 use h7_protocol::{Anim, KeyBinding, Level, ScreenView, Slot, Transition, UiPiece};
 use mlua::{Function, Lua, LuaSerdeExt, Result, Table, UserData, UserDataMethods, Value};
 
+use crate::error::{Code, H7Error};
+use crate::task::{DoneCall, FutureState, LuaFuture, Ready, Task};
 use crate::{
-    AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, ModelAccess,
-    Origin, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScriptCommand,
-    Setup, Size, Source, View, plugin_of, require, to_lua, ui,
+    AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, HistoryAccess,
+    ModelAccess, Origin, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess, SESSION_MODES,
+    ScanBatch, ScriptCommand, Setup, Size, Source, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -73,14 +75,22 @@ pub fn plugin_h7(
         "on",
         lua.create_function(move |_, (event, f): (String, Function)| {
             let mut registry = r.borrow_mut();
+            let subscription = Subscription {
+                registry: Rc::clone(&r),
+                event: event.clone(),
+                owner: Rc::clone(&owner),
+                function: f.clone(),
+                off: std::cell::Cell::new(true),
+            };
             if registry.library(&owner) {
-                return Ok(());
+                return Ok(subscription);
             }
             let script = script_of(&registry, &owner);
             registry
                 .handlers
                 .push((event, script, Rc::clone(&owner), f));
-            Ok(())
+            subscription.off.set(false);
+            Ok(subscription)
         })?,
     )?;
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
@@ -176,6 +186,60 @@ pub fn plugin_h7(
         })?,
     )?;
     h7.set("fs", fs_table(lua)?)?;
+    h7.set(
+        "now_ms",
+        lua.create_function(|_, ()| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            Ok(now.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)))
+        })?,
+    )?;
+    // The scrubber (lua/scrub.luau): pure, so no permission.
+    let scrub = crate::scrub::load(lua)?;
+    h7.set("scrub", scrub.get::<Function>("scrub")?)?;
+    h7.set("scrub_names", scrub.get::<Function>("names")?)?;
+    h7.set("null", crate::json::null(lua))?;
+    h7.set(
+        "array",
+        lua.create_function(|lua, t: Value| {
+            let t = match t {
+                Value::Nil => lua.create_table()?,
+                Value::Table(t) if t.is_readonly() => {
+                    return Err(crate::error::bad_argument(
+                        "h7.array cannot mark a read-only table; copy it first",
+                    ));
+                }
+                Value::Table(t) => t,
+                other => {
+                    return Err(crate::error::bad_argument(format!(
+                        "h7.array takes a table, not a {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            crate::json::mark_array(lua, &t)?;
+            Ok(t)
+        })?,
+    )?;
+    let name = id.name.clone();
+    h7.set(
+        "error",
+        lua.create_function(move |lua, (code, vars): (Value, Option<Table>)| {
+            let Value::String(code) = code else {
+                return Err(crate::error::bad_argument(
+                    "h7.error takes a code such as \"not_found\"",
+                ));
+            };
+            crate::error::plugin_error(lua, &name, &code.to_str()?, vars)
+        })?,
+    )?;
+    let api = lua.create_table()?;
+    api.set("version", crate::api_version::API_VERSION)?;
+    api.set(
+        "has",
+        lua.create_function(|_, name: String| Ok(crate::api_version::has(&name)))?,
+    )?;
+    api.set_readonly(true);
+    h7.set("api", api)?;
     let about = setup.about.clone().unwrap_or_else(|| crate::About {
         version: env!("CARGO_PKG_VERSION").into(),
         ..crate::About::default()
@@ -196,25 +260,39 @@ pub fn plugin_h7(
     let model = setup.model.clone();
     h7.set(
         "complete",
-        lua.create_function(move |lua, (spec, function): (Table, Function)| {
-            complete(lua, &r, &owner, model.as_ref(), spec, function)
+        lua.create_function(move |lua, (spec, function): (Table, Option<Function>)| {
+            let (function, future) = callback_or_future(lua, &r, function)?;
+            complete(lua, &r, &owner, model.as_ref(), spec, function)?;
+            Ok(future)
         })?,
     )?;
     h7.set(
         "presence",
         presence_table(lua, registry, &id, setup.presence.clone())?,
     )?;
+    h7.set("approvals", approvals_table(lua, registry, &id)?)?;
     h7.set(
         "agents",
         agents_table(lua, registry, &id, setup.agents.clone())?,
+    )?;
+    h7.set(
+        "history",
+        history_table(lua, registry, &id, setup.history.clone())?,
     )?;
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     let runner = setup.run.clone();
     h7.set(
         "run",
-        lua.create_function(move |lua, (spec, function): (Table, Function)| {
-            run(lua, &r, &owner, runner.as_ref(), spec, function)
+        lua.create_function(move |lua, (spec, function): (Table, Option<Function>)| {
+            let (function, future) = callback_or_future(lua, &r, function)?;
+            run(lua, &r, &owner, runner.as_ref(), spec, function)?;
+            Ok(future)
         })?,
+    )?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
+    h7.set(
+        "spawn",
+        lua.create_function(move |lua, function: Function| spawn(lua, &r, &owner, function))?,
     )?;
     let r = Rc::clone(registry);
     h7.set(
@@ -288,7 +366,7 @@ pub fn plugin_h7(
                 Ok(kept)
             })?,
         )?;
-        let c = Arc::clone(&core);
+        let (c, r, owner) = (Arc::clone(&core), Rc::clone(registry), Rc::clone(&id));
         h7.set(
             "chat",
             lua.create_function(move |lua, id: String| {
@@ -301,6 +379,7 @@ pub fn plugin_h7(
                 table.set("name", extras.name)?;
                 table.set("pinned", extras.pinned)?;
                 table.set("named_by", extras.named_by)?;
+                meta_methods(lua, &table, &c, &r, &owner, Some(id))?;
                 Ok(Value::Table(table))
             })?,
         )?;
@@ -312,8 +391,209 @@ pub fn plugin_h7(
                 Ok(())
             })?,
         )?;
+        // The same, grouped: `h7.chats.rename`, `.pin` and `.get`.
+        let chats = lua.create_table()?;
+        for (new, old) in [
+            ("rename", "rename_chat"),
+            ("pin", "pin_chat"),
+            ("get", "chat"),
+        ] {
+            chats.set(new, h7.get::<Function>(old)?)?;
+        }
+        h7.set("chats", chats)?;
     }
     Ok(h7)
+}
+
+/// `h7.spawn(fn)`: runs `fn` as a task of its own, once the entry point
+/// under way returns. Its future gets what `fn` returns, or its error.
+fn spawn(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    owner: &Rc<PluginId>,
+    function: Function,
+) -> Result<LuaFuture> {
+    let state = FutureState::new();
+    let future = LuaFuture {
+        state: Rc::clone(&state),
+        registry: Rc::clone(registry),
+    };
+    let mut r = registry.borrow_mut();
+    let script = script_of(&r, owner);
+    let (owner, script) = registrant(&r, owner, &script);
+    // The task that runs now (out of `tasks` meanwhile) counts too.
+    let running = (r.current_task.as_ref()).is_some_and(|(_, _, by)| **by == *owner);
+    if r.tasks_of(&owner) + usize::from(running) >= crate::task::MAX_TASKS {
+        drop(r);
+        let error = H7Error::new(
+            Code::TooMany,
+            format!(
+                "the {} plugin already has {} tasks",
+                owner.label(),
+                crate::task::MAX_TASKS
+            ),
+        );
+        crate::task::cancel_with(lua, registry, &state, &error)?;
+        return Ok(future);
+    }
+    let thread = lua.create_thread(function)?;
+    let id = r.next_task_id();
+    state.borrow_mut().task = Some(id);
+    r.track(&owner, &state);
+    let task = Task {
+        owner,
+        script,
+        thread,
+        ctx: r.entry_ctx(),
+        entry: crate::Entry::Call,
+        wall: Instant::now() + crate::task::WALL,
+        future: Some(state),
+    };
+    r.tasks.insert(id, task);
+    r.ready.push_back(Ready::Start(id));
+    Ok(future)
+}
+
+/// The callback a plugin gave, or, without one, a callback that resolves
+/// a fresh future with the answer: `(answer, nil)`, or `(nil, error)` for
+/// an answer `{error = why}`.
+fn callback_or_future(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    function: Option<Function>,
+) -> Result<(Function, Option<LuaFuture>)> {
+    if let Some(function) = function {
+        return Ok((function, None));
+    }
+    let state = FutureState::new();
+    let future = LuaFuture {
+        state: Rc::clone(&state),
+        registry: Rc::clone(registry),
+    };
+    {
+        let mut r = registry.borrow_mut();
+        if let Some(acting) = r.acting.clone() {
+            r.track(&acting, &state);
+        }
+    }
+    let r = Rc::clone(registry);
+    let resolver = lua.create_function(move |lua, (answer, _ctx): (Value, Value)| {
+        let why = match &answer {
+            Value::Table(t) => t.raw_get::<Option<String>>("error")?,
+            _ => None,
+        };
+        let (value, error) = match why {
+            Some(why) => {
+                let code = if why.starts_with("not allowed") {
+                    Code::PermDenied
+                } else {
+                    Code::Unavailable
+                };
+                crate::task::failure(lua, &H7Error::new(code, why))?
+            }
+            None => (answer, Value::Nil),
+        };
+        crate::task::resolve(&mut r.borrow_mut(), &state, value, error);
+        Ok(())
+    })?;
+    Ok((resolver, Some(future)))
+}
+
+/// `:meta()` and `:set_meta(key, value, {inherit = true}?)` on `table`,
+/// for chat `chat` (none: a thread with no chat yet): what the acting
+/// plugin keeps about the chat, its own only (see
+/// [`h7_core::Core::set_plugin_meta`]). Folder plugins keep none.
+fn meta_methods(
+    lua: &Lua,
+    table: &Table,
+    core: &Arc<h7_core::Core>,
+    registry: &Rc<RefCell<Registry>>,
+    owner: &Rc<PluginId>,
+    chat: Option<String>,
+) -> Result<()> {
+    let (c, r, o, id) = (
+        Arc::clone(core),
+        Rc::clone(registry),
+        Rc::clone(owner),
+        chat.clone(),
+    );
+    table.set(
+        "meta",
+        lua.create_function(move |lua, _this: Value| {
+            let plugin = meta_plugin(&r, &o, "meta")?;
+            match &id {
+                Some(id) => to_lua(lua, &c.plugin_meta(id, &plugin)),
+                None => Ok(Value::Table(lua.create_table()?)),
+            }
+        })?,
+    )?;
+    let (c, r, o) = (Arc::clone(core), Rc::clone(registry), Rc::clone(owner));
+    table.set(
+        "set_meta",
+        lua.create_function(
+            move |lua, (_this, key, value, options): (Value, String, Value, Option<Table>)| {
+                let plugin = meta_plugin(&r, &o, "set_meta")?;
+                let Some(id) = &chat else {
+                    return Err(mlua::Error::runtime(
+                        "set_meta: the thread has no chat yet (it gets one with its first message)",
+                    ));
+                };
+                let inherit = match &options {
+                    Some(options) => options.get::<Option<bool>>("inherit")?.unwrap_or(false),
+                    None => false,
+                };
+                let value: Option<serde_json::Value> = match value {
+                    Value::Nil => None,
+                    value => Some(lua.from_value(value)?),
+                };
+                (c.set_plugin_meta(id, &plugin, &key, value, inherit))
+                    .map_err(|e| mlua::Error::runtime(format!("set_meta: {e}")))
+            },
+        )?,
+    )?;
+    Ok(())
+}
+
+/// The plugin whose meta a `:meta` call reads: the one acting, which must
+/// be the handle's own, and never a folder's (`E_META_FOLDER`).
+fn meta_plugin(registry: &Rc<RefCell<Registry>>, owner: &PluginId, call: &str) -> Result<String> {
+    acting_owner(&registry.borrow(), owner, call)?;
+    if matches!(owner.origin, Origin::Folder(_)) {
+        return Err(mlua::Error::runtime(format!(
+            "{call}: folder plugins keep no chat meta (E_META_FOLDER)"
+        )));
+    }
+    Ok(owner.name.clone())
+}
+
+/// What `h7.on` returns: `:off()` stops that handler. Calling it again
+/// does nothing.
+struct Subscription {
+    registry: Rc<RefCell<Registry>>,
+    event: String,
+    owner: Rc<PluginId>,
+    function: Function,
+    off: std::cell::Cell<bool>,
+}
+
+impl UserData for Subscription {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("off", |_, this, ()| {
+            if this.off.replace(true) {
+                return Ok(());
+            }
+            let mut r = this.registry.borrow_mut();
+            let found = r.handlers.iter().position(|(event, _, owner, f)| {
+                *event == this.event
+                    && Rc::ptr_eq(owner, &this.owner)
+                    && f.to_pointer() == this.function.to_pointer()
+            });
+            if let Some(at) = found {
+                r.handlers.remove(at);
+            }
+            Ok(())
+        });
+    }
 }
 
 /// The file of plugin `id` that runs or loads now (`dispatch/sanitize.luau`
@@ -358,35 +638,28 @@ fn registrant(registry: &Registry, owner: &Rc<PluginId>, script: &str) -> (Rc<Pl
     }
 }
 
-/// Calls `waiting` back with `(arg, ctx)` as its plugin.
+/// Calls `waiting` back with `(arg, ctx)` as its plugin: as a task of its
+/// own, once the entry point under way returns, so it may wait too.
 fn call_back(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
     waiting: Pick,
     arg: impl mlua::IntoLua,
 ) -> Result<()> {
-    let ctx = context(
-        lua,
-        registry,
-        &waiting.owner,
-        &waiting.script,
-        waiting.session.as_ref(),
-        None,
-    )?;
-    let (outer, outer_acting, outer_own) = {
-        let mut r = registry.borrow_mut();
-        (
-            std::mem::replace(&mut r.running, waiting.script.clone()),
-            r.acting.replace(Rc::clone(&waiting.owner)),
-            std::mem::replace(&mut r.own, waiting.session.clone()),
-        )
-    };
-    let called = waiting.function.call::<()>((arg, ctx));
+    let arg = mlua::IntoLua::into_lua(arg, lua)?;
     let mut r = registry.borrow_mut();
-    r.running = outer;
-    r.acting = outer_acting;
-    r.own = outer_own;
-    called
+    // Its `ctx` is about the session it was asked in, as before.
+    let mut ctx = r.entry_ctx();
+    ctx.session = waiting.session.clone();
+    ctx.own = waiting.session.clone();
+    let call = DoneCall {
+        function: waiting.function,
+        owner: waiting.owner,
+        script: waiting.script,
+        ctx,
+    };
+    r.ready.push_back(Ready::Call(call, vec![arg], true));
+    Ok(())
 }
 
 /// The `ctx` a callback gets: `ctx.session` (nil without one), `ctx.size`
@@ -715,6 +988,7 @@ fn timer(
             script,
             owner,
             function,
+            task: None,
         },
     );
     Ok(LuaTimer {
@@ -777,6 +1051,7 @@ impl UserData for LuaSession {
             }
             drive(lua, this, Drive::Mode(mode))
         });
+        methods.add_method("fork", fork_thread);
         methods.add_method("set_effort", |lua, this, effort: String| {
             drive(lua, this, Drive::Effort(effort))
         });
@@ -818,9 +1093,31 @@ impl UserData for LuaSession {
             table.set("busy", status.busy)?;
             Ok(table)
         });
+        // Each row also has `at_ms`, when its line was written (nil for
+        // a line that said no time).
         methods.add_method("history", |lua, this, ()| {
-            to_lua(lua, &this.session.history())
+            let rows = lua.create_table()?;
+            for (at, event) in this.session.history_timed() {
+                let row = to_lua(lua, &event)?;
+                if let (Value::Table(t), Some(at)) = (&row, at) {
+                    t.set("at_ms", at)?;
+                }
+                rows.push(row)?;
+            }
+            Ok(rows)
         });
+        methods.add_method("meta", |lua, this, ()| {
+            this.meta_table(lua)?
+                .get::<Function>("meta")?
+                .call::<Value>(Value::Nil)
+        });
+        methods.add_method(
+            "set_meta",
+            |lua, this, (key, value, options): (String, Value, Option<Table>)| {
+                let set = this.meta_table(lua)?.get::<Function>("set_meta")?;
+                set.call::<()>((Value::Nil, key, value, options))
+            },
+        );
         methods.add_method("key", |_, this, ()| Ok(this.session.key()));
         methods.add_method("agents", |lua, this, ()| {
             to_lua(lua, &this.session.agents())
@@ -830,10 +1127,58 @@ impl UserData for LuaSession {
 }
 
 impl LuaSession {
+    /// `meta` and `set_meta` for the thread's chat, as `h7.chat` has them.
+    fn meta_table(&self, lua: &Lua) -> Result<Table> {
+        let core = self.registry.borrow().setup.core.clone();
+        let Some(core) = core else {
+            return Err(mlua::Error::runtime("meta: no chats here"));
+        };
+        let table = lua.create_table()?;
+        let chat = self.session.status().session_id;
+        meta_methods(lua, &table, &core, &self.registry, &self.owner, chat)?;
+        Ok(table)
+    }
+
     /// The thread the entry point that runs is about.
     fn own(&self) -> bool {
         (self.registry.borrow().own.as_ref()).is_some_and(|own| own.same(&self.session))
     }
+}
+
+/// `session:fork({at_entry, name})`: a new thread from this thread's chat
+/// (see the hub's `fork`), as `{session_id}` or `{error}`. Another
+/// plugin's thread only with what driving it needs.
+fn fork_thread(lua: &Lua, this: &LuaSession, opts: Option<Table>) -> Result<Table> {
+    let (at_entry, name) = match &opts {
+        Some(opts) => (
+            opts.get::<Option<String>>("at_entry")?,
+            opts.get::<Option<String>>("name")?,
+        ),
+        None => (None, None),
+    };
+    let access = {
+        let r = this.registry.borrow();
+        acting_owner(&r, &this.owner, "session:fork")?;
+        let declares = (r.declared.get(&this.owner.name)).is_some_and(|d| d.contains("sessions"));
+        if !this.own() && !(declares && sessions_allowed(&r, &this.owner)) {
+            return Err(mlua::Error::runtime(format!(
+                "session:fork: the {} plugin may fork only the thread its event or command is about, until you let it drive other threads",
+                this.owner.label()
+            )));
+        }
+        r.setup.fork.clone()
+    };
+    let Some(access) = access else {
+        return Err(mlua::Error::runtime(
+            "session:fork: threads cannot be forked here",
+        ));
+    };
+    let answer = lua.create_table()?;
+    match access(&this.session, at_entry, name) {
+        Ok(id) => answer.set("session_id", id)?,
+        Err(why) => answer.set("error", why)?,
+    }
+    Ok(answer)
 }
 
 /// What a plugin does to a thread: drives it.
@@ -1234,7 +1579,41 @@ fn fs_table(lua: &Lua) -> Result<Table> {
                 .into_owned())
         })?,
     )?;
+    fs.set(
+        "exists",
+        lua.create_function(|_, path: String| Ok(exists(std::path::Path::new(&path))))?,
+    )?;
+    fs.set(
+        "find_up",
+        lua.create_function(|_, (dir, name): (String, String)| {
+            let found = find_up(std::path::Path::new(&dir), &name);
+            Ok(found.map(|p| p.to_string_lossy().into_owned()))
+        })?,
+    )?;
     Ok(fs)
+}
+
+/// `h7.fs.exists(path)`: a file or folder is there. Never asks a network
+/// share or a device (see [`readable`]): false for those.
+fn exists(path: &std::path::Path) -> bool {
+    readable(path) && std::fs::symlink_metadata(path).is_ok()
+}
+
+/// `h7.fs.find_up(dir, name)`: `dir/name`, else the same in each folder
+/// above `dir`, the nearest first, up to the root: what a plugin looks for
+/// to know the repository or project a folder is in (`.git`). `name` is
+/// one plain name, never a path.
+fn find_up(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let mut parts = std::path::Path::new(name).components();
+    let plain = matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();
+    if !plain || !readable(dir) {
+        return None;
+    }
+    (dir.ancestors())
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.join(name))
+        .find(|candidate| exists(candidate))
 }
 
 /// Whether `model` is a plain model name or alias (`haiku`,
@@ -1399,6 +1778,35 @@ fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, w
 /// `clear()` takes it away, and `status()` is `{state, text}`. The first
 /// time, the user is asked whether the plugin may (H7's default plugins
 /// may); until then the latest activity waits.
+/// `h7.approvals.on_request(fn(req))`: the plugin's one approvals hook
+/// (a second call replaces it). It may only narrow: see
+/// [`crate::Scripts::approvals`]. No permission is needed, and a folder's
+/// plugins may have one too.
+fn approvals_table(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
+) -> Result<Table> {
+    let approvals = lua.create_table()?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
+    approvals.set(
+        "on_request",
+        lua.create_function(move |_, f: Function| {
+            let mut registry = r.borrow_mut();
+            if registry.library(&owner) {
+                return Ok(());
+            }
+            // Only the plugin itself, never one it handed this table to.
+            acting_owner(&registry, &owner, "h7.approvals.on_request")?;
+            let script = script_of(&registry, &owner);
+            registry.approvals.retain(|(_, o, _)| **o != *owner);
+            registry.approvals.push((script, Rc::clone(&owner), f));
+            Ok(())
+        })?,
+    )?;
+    Ok(approvals)
+}
+
 fn presence_table(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -1782,6 +2190,191 @@ fn refuse_run(lua: &Lua, registry: &Rc<RefCell<Registry>>, waiting: Pick, cmd: &
 /// message; the agents dashboard lists it under `name`. `result` is
 /// `{session_id}` or `{error}`. The first time, the user is asked whether
 /// the plugin may.
+/// `h7.history`, for a home plugin that declares `--! permissions:
+/// history`: `scan(cursor, fn(batch, ctx))` reads what was added to
+/// Claude's stored chats since `cursor` (nil: from the start), at most
+/// [`crate::SCAN_BYTES`] of it, off the plugin thread. `batch` is
+/// `{cursor, done, restarted, reset, gone, items}` or `{error}`; call
+/// again with `batch.cursor` until `done`. The user is always asked first.
+fn history_table(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
+    access: Option<HistoryAccess>,
+) -> Result<Table> {
+    let history = lua.create_table()?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
+    history.set(
+        "scan",
+        lua.create_function(move |lua, (cursor, function): (Option<String>, Function)| {
+            scan_history(lua, &r, &owner, access.as_ref(), cursor, function)
+        })?,
+    )?;
+    Ok(history)
+}
+
+/// One scan at a time per plugin: the next starts from its batch's cursor.
+const MAX_SCANS: usize = 1;
+
+fn scan_history(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
+    access: Option<&HistoryAccess>,
+    cursor: Option<String>,
+    function: Function,
+) -> Result<()> {
+    let (script, plugin, session) = {
+        let r = registry.borrow();
+        (script_of(&r, id), id.name.clone(), r.session.clone())
+    };
+    let declares = (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("history"));
+    if !declares {
+        return Err(mlua::Error::runtime(format!(
+            "h7.history is only for plugins that ask for it: add `--! permissions: history` to {script}"
+        )));
+    }
+    if matches!(id.origin, Origin::Folder(_)) {
+        return Err(mlua::Error::runtime(
+            "h7.history: a folder's plugins may not read every chat; install it in H7's home",
+        ));
+    }
+    acting_owner(&registry.borrow(), id, "h7.history.scan")?;
+    let Some(access) = access.cloned() else {
+        return Err(mlua::Error::runtime("h7.history: no chats here"));
+    };
+    let waiting = Pick {
+        script,
+        owner: Rc::clone(id),
+        function,
+        session,
+    };
+    let mut r = registry.borrow_mut();
+    if in_flight(&r.scans, &r.history_asking, id) >= MAX_SCANS {
+        drop(r);
+        return refuse_scan(
+            lua,
+            registry,
+            waiting,
+            "busy: a scan of this plugin is still going",
+        );
+    }
+    if (access.allowed)(id) {
+        start_scan(&mut r, &access, cursor, waiting);
+        return Ok(());
+    }
+    if r.consent.denied(id, "history") {
+        drop(r);
+        return refuse_scan(lua, registry, waiting, "not allowed to read your chats");
+    }
+    if let Some(queue) = r.history_asking.get_mut(&plugin) {
+        queue.push((cursor, waiting));
+        ask_again(&mut r, id, "history");
+        return Ok(());
+    }
+    let title = format!(
+        "Let the {} plugin read every Claude chat on this computer? It could read what you and Claude wrote in all your projects.",
+        id.label()
+    );
+    let options = vec![
+        PickOption {
+            label: "Allow".into(),
+            description: Some("it may from now on (saved in config.toml)".into()),
+            current: None,
+        },
+        PickOption {
+            label: "Don't allow".into(),
+            description: Some("until H7 restarts".into()),
+            current: None,
+        },
+    ];
+    r.history_asking
+        .insert(plugin.clone(), vec![(cursor, waiting)]);
+    let ui_id = ask(
+        &mut r,
+        id,
+        "history",
+        vec!["history".into()],
+        title,
+        options,
+    );
+    let (reg, owner, asked) = (Rc::clone(registry), Rc::clone(id), ui_id.clone());
+    let answered = lua.create_function(move |lua, (index, _ctx): (Option<u64>, Table)| {
+        reg.borrow().consent.settle(&asked);
+        let queue = (reg.borrow_mut().history_asking.remove(&plugin)).unwrap_or_default();
+        if index == Some(1) {
+            (access.allow)(&owner);
+            let mut r = reg.borrow_mut();
+            for (cursor, waiting) in queue {
+                start_scan(&mut r, &access, cursor, waiting);
+            }
+            return Ok(());
+        }
+        reg.borrow().consent.deny(&owner, "history");
+        each(queue, |(_, waiting)| {
+            refuse_scan(lua, &reg, waiting, "not allowed to read your chats")
+        })
+    })?;
+    let script = script_of(&r, id);
+    r.picks.insert(
+        ui_id,
+        Pick {
+            script,
+            owner: Rc::clone(id),
+            function: answered,
+            session: None,
+        },
+    );
+    Ok(())
+}
+
+fn start_scan(
+    registry: &mut Registry,
+    access: &HistoryAccess,
+    cursor: Option<String>,
+    waiting: Pick,
+) {
+    let id = crate::next_call_id();
+    let session = waiting.session.clone();
+    registry.scans.insert(id, waiting);
+    (access.scan)(id, cursor, session.as_ref());
+}
+
+/// Calls back a scan that cannot run with `{error}`.
+fn refuse_scan(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    waiting: Pick,
+    why: &str,
+) -> Result<()> {
+    let answer = lua.create_table()?;
+    answer.set("error", why)?;
+    call_back(lua, registry, waiting, answer)
+}
+
+/// A scan's batch as the table `h7.history.scan` hands back.
+pub(crate) fn batch_table(lua: &Lua, batch: ScanBatch) -> Result<Table> {
+    let t = lua.create_table()?;
+    t.set("cursor", batch.cursor)?;
+    t.set("done", batch.done)?;
+    t.set("restarted", batch.restarted)?;
+    t.set("reset", batch.reset)?;
+    t.set("gone", batch.gone)?;
+    let items = lua.create_table_with_capacity(batch.items.len(), 0)?;
+    for (i, item) in batch.items.into_iter().enumerate() {
+        let row = lua.create_table()?;
+        row.set("chat_id", item.chat_id)?;
+        row.set("cwd", item.cwd)?;
+        row.set("entry_id", item.entry_id)?;
+        row.set("at_ms", item.at_ms)?;
+        row.set("role", item.role)?;
+        row.set("text", item.text)?;
+        items.set(i + 1, row)?;
+    }
+    t.set("items", items)?;
+    Ok(t)
+}
+
 fn agents_table(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -1792,8 +2385,10 @@ fn agents_table(
     let (r, owner) = (Rc::clone(registry), Rc::clone(id));
     agents.set(
         "start",
-        lua.create_function(move |lua, (spec, function): (Table, Function)| {
-            start_agent(lua, &r, &owner, access.as_ref(), spec, function)
+        lua.create_function(move |lua, (spec, function): (Table, Option<Function>)| {
+            let (function, future) = callback_or_future(lua, &r, function)?;
+            start_agent(lua, &r, &owner, access.as_ref(), spec, function)?;
+            Ok(future)
         })?,
     )?;
     Ok(agents)
@@ -2012,8 +2607,61 @@ fn readable(path: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::readable;
+    use super::{exists, find_up, readable};
     use std::path::Path;
+
+    #[test]
+    fn find_up_finds_the_nearest_and_stops_at_the_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let deep = repo.join("src").join("deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        assert_eq!(find_up(&deep, ".git"), Some(repo.join(".git")));
+        assert_eq!(find_up(&repo, ".git"), Some(repo.join(".git")));
+        // A nearer one wins.
+        std::fs::write(deep.join(".git"), "gitdir: elsewhere").unwrap();
+        assert_eq!(find_up(&deep, ".git"), Some(deep.join(".git")));
+        // Not found anywhere up to the root.
+        assert_eq!(find_up(&deep, "no-such-file-h7-test"), None);
+        // From a root itself.
+        let root = deep.ancestors().last().unwrap();
+        assert_eq!(find_up(root, "no-such-file-h7-test"), None);
+        // Only a plain name.
+        assert_eq!(find_up(&deep, "../repo"), None);
+        assert_eq!(find_up(&deep, "src/deep"), None);
+        assert_eq!(find_up(&deep, ""), None);
+    }
+
+    #[test]
+    fn find_up_follows_a_symlinked_folder_as_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        std::fs::create_dir_all(real.join("inner")).unwrap();
+        std::fs::write(temp.path().join("marker"), "").unwrap();
+        let link = temp.path().join("link");
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&real, &link).is_ok();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(&real, &link).is_ok();
+        // Windows without developer mode may not let a test make one.
+        if !made {
+            return;
+        }
+        let from = link.join("inner");
+        assert_eq!(find_up(&from, "marker"), Some(temp.path().join("marker")));
+        assert!(exists(&link));
+    }
+
+    #[test]
+    fn network_shares_and_devices_are_never_looked_at() {
+        if !cfg!(windows) {
+            return;
+        }
+        assert!(!exists(Path::new(r"\\host\share\x")));
+        assert_eq!(find_up(Path::new(r"\\host\share\repo"), ".git"), None);
+        assert_eq!(find_up(Path::new(r"\\?\C:\repo"), ".git"), None);
+    }
 
     #[test]
     fn local_files_are_readable() {

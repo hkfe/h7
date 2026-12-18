@@ -6,7 +6,7 @@ import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft } from "../input/composer"
 import type { Key } from "../input/key"
-import type { Agent, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
+import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
 import { FALLBACK, type Palette, themeColors } from "../ui/theme"
@@ -18,7 +18,7 @@ import { running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
 import { Picker, chatPicker } from "./picker"
-import { approvalOptions } from "../ui/cards"
+import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
 import { exactAt, grouped } from "../ui/menu"
 import { Questions, type Step } from "./questions"
 
@@ -79,7 +79,7 @@ export interface Server {
 
 /** `at` is when the card came. */
 export type Card =
-  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; agentId?: string; toolUseId?: string; cut?: boolean; at?: number }
+  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; scopes?: ApproveScope[]; agentId?: string; toolUseId?: string; cut?: boolean; at?: number }
   | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string; at?: number }
 
 /** Pinned chats first, then the newest. */
@@ -1052,6 +1052,7 @@ export class App {
           tool: event.tool,
           input: event.input,
           always: event.always,
+          scopes: event.always_scopes,
           agentId: event.agent_id,
           toolUseId: event.tool_use_id,
           cut: event.cut,
@@ -1306,6 +1307,9 @@ export class App {
         return
       case "open_session":
         if (arg) void this.openSession(arg).catch((error) => this.fail("could not open that session", error))
+        return
+      case "open_chat":
+        if (arg) void this.open(arg, this.cwd).catch((error) => this.fail("could not open the chat", error))
         return
       case "resume":
         return void this.openChatPicker()
@@ -1786,12 +1790,13 @@ export class App {
   private approvalKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
     const options = approvalOptions(card)
     const last = options.length - 1
-    let answer: "yes" | "always" | "no" | "edit"
+    let answer: ApprovalAnswer | "edit"
+    let scope: ApproveScope | undefined
     const n = key.name === "char" && !key.ctrl && /^[1-9]$/.test(key.char ?? "") ? Number(key.char) - 1 : undefined
     if (key.name === "up") return void (this.cardChoice = Math.max(0, this.cardChoice - 1))
     if (key.name === "down") return void (this.cardChoice = Math.min(last, this.cardChoice + 1))
-    if (key.name === "enter") answer = options[Math.min(last, this.cardChoice)]!.answer
-    else if (n !== undefined && n <= last) answer = options[n]!.answer
+    if (key.name === "enter") ({ answer, scope } = options[Math.min(last, this.cardChoice)]!)
+    else if (n !== undefined && n <= last) ({ answer, scope } = options[n]!)
     else if (key.name === "char" && !key.ctrl && key.char === "y") answer = "yes"
     else if (key.name === "char" && !key.ctrl && key.char === "n") answer = "no"
     else if (key.name === "char" && !key.ctrl && key.char === "e") {
@@ -1807,11 +1812,12 @@ export class App {
     if (agent && answer !== "edit") {
       const { target } = toolVerb(card.tool, card.input, this.transcript.cwd)
       const verb = answer === "no" ? "declined" : "approved"
-      const number = options.findIndex((o) => o.answer === answer) + 1
+      const number = options.findIndex((o) => o.answer === answer && o.scope === scope) + 1
       this.transcript.record({ n: agent.n, name: agent.name, verb, what: target || card.tool, answer: String(number), question: false })
     }
     if (answer === "yes") this.approve(card.requestId, { decision: "allow" })
-    else if (answer === "always") this.approve(card.requestId, { decision: "always" })
+    // The session is the default: a server without scopes takes it so.
+    else if (answer === "always") this.approve(card.requestId, { decision: "always", ...(scope && scope !== "session" ? { scope } : {}) })
     else if (answer === "no") {
       this.approve(card.requestId, { decision: "deny", reason: "The user said no and will say what to do instead." })
       if (this.session?.busy && card.agentId === undefined) this.interrupt()
@@ -1831,7 +1837,7 @@ export class App {
     this.editDraft = undefined
   }
 
-  private approve(requestId: string, answer: { decision: Decision; input?: unknown; reason?: string }) {
+  private approve(requestId: string, answer: { decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope }) {
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
     this.cards = this.cards.filter((c) => cardId(c) !== requestId)
     const session = this.session

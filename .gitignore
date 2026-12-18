@@ -12,3 +12,5 @@ __pycache__/
 # Copied in by the site build (vercel.json)
 /site/install.sh
 /site/install.ps1
+# Raw QA captures (h7-qa record): private until reviewed
+/qa/private/

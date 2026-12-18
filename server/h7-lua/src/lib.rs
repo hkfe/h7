@@ -45,13 +45,21 @@
 //! handlers, commands, keys and callbacks (see [`PluginId`]).
 
 mod api;
+pub mod api_version;
 mod budget;
 mod consent;
 mod env;
+pub mod error;
+pub mod json;
+pub mod scrub;
+mod task;
 mod ui;
 
+pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
+pub use scrub::{ScrubError, Scrubber};
+pub use task::{MAX_PARKED, MAX_TASKS, WALL};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -63,10 +71,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use budget::{Gate, Stamps, Trip, Verdict};
+use h7_core::gate::{GateRequest, Narrow, OfferChoice, RuleScope, Verdicts};
 use h7_core::{Completion, Core, Session};
 pub use h7_protocol::{KeyBinding, Level, SessionInfo, UiPiece};
-use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
+use mlua::thread::ThreadStatus;
+use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Table, Value};
 use serde::Serialize;
+
+/// Luau definitions for the plugin API, installed in `<home>/types` at server start.
+pub const TYPES: &str = include_str!("../types/h7.d.luau");
 
 /// Where a plugin comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -180,6 +193,8 @@ pub struct Setup {
     /// Lets scripts that declare the `sessions` permission drive threads
     /// other than the one their event or command is about.
     pub drive: Option<SessionsAccess>,
+    /// Gives scripts `session:fork`: a new thread from a thread's chat.
+    pub fork: Option<ForkThread>,
     /// Told the chat id after a script renames or pins a chat, so every
     /// window shows it.
     pub chat_changed: Option<ChatChanged>,
@@ -191,6 +206,8 @@ pub struct Setup {
     pub run: Option<RunAccess>,
     /// Gives scripts that declare the `agents` permission `h7.agents`.
     pub agents: Option<AgentsAccess>,
+    /// Gives scripts that declare the `history` permission `h7.history`.
+    pub history: Option<HistoryAccess>,
     /// Lets scripts that declare the `bypass` permission turn Claude's
     /// approvals off (`bypassPermissions`).
     pub bypass: Option<BypassAccess>,
@@ -221,6 +238,30 @@ pub struct About {
     /// The H7 home.
     pub home: PathBuf,
 }
+
+/// What lets plugins read every Claude chat on the computer
+/// (`h7.history.scan`): whether the user let a plugin, letting it, and
+/// starting scan `id` off the plugin thread, whose batch comes back
+/// through [`Scripts::scanned`] with the same id.
+#[derive(Clone)]
+pub struct HistoryAccess {
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
+    pub scan: StartScan,
+}
+
+/// Starts scan `id` from `cursor` for a script, in the session it runs in.
+pub type StartScan = Arc<dyn Fn(u64, Option<String>, Option<&Session>) + Send + Sync>;
+
+/// The most chat lines, in bytes, one `h7.history.scan` reads.
+pub const SCAN_BYTES: u64 = 4 << 20;
+
+pub use h7_core::{ScanBatch, ScanItem};
+
+/// Forks a thread (`session:fork`): the thread, the message to end at and
+/// the new thread's name; the new thread's id, or why there is none.
+pub type ForkThread =
+    Arc<dyn Fn(&Session, Option<String>, Option<String>) -> Result<String, String> + Send + Sync>;
 
 /// What lets plugins start background sessions (`h7.agents.start`):
 /// whether the user let a plugin, letting it, and starting one, which
@@ -321,7 +362,31 @@ pub struct PresenceAccess {
     pub status: Arc<dyn Fn() -> (String, String) + Send + Sync>,
 }
 
+#[cfg(feature = "discord")]
 pub use h7_discord::{Activity, Button};
+
+/// What a plugin shows on Discord (`h7.presence.set`); built without
+/// Discord, the same fields, shown nowhere.
+#[cfg(not(feature = "discord"))]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Activity {
+    pub details: Option<String>,
+    pub state: Option<String>,
+    pub start: Option<u64>,
+    pub large_image: Option<String>,
+    pub large_text: Option<String>,
+    pub small_image: Option<String>,
+    pub small_text: Option<String>,
+    pub buttons: Vec<Button>,
+}
+
+/// A link under an [`Activity`].
+#[cfg(not(feature = "discord"))]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Button {
+    pub label: String,
+    pub url: String,
+}
 
 /// What lets plugins run programs (`h7.run`): whether the user let a
 /// plugin run a program, letting it run its declared ones, and starting a
@@ -348,7 +413,14 @@ pub use h7_core::run::{Output as RunOutput, Run};
 
 /// What a plugin may declare it needs, in a `--! permissions: model` line.
 /// `run` also needs the programs, in a `--! run: gh, git` line.
-pub const PERMISSIONS: [&str; 6] = ["model", "presence", "run", "agents", "bypass", "sessions"];
+///
+/// `notify` (OS notifications), `history` (read every Claude Code chat on
+/// the computer) and `index` (a full-text index of the plugin's own) are
+/// never given to a plugin a folder's `.h7/scripts` brings, and `history`
+/// is always asked for, H7's own defaults included.
+pub const PERMISSIONS: [&str; 9] = [
+    "model", "presence", "run", "agents", "bypass", "sessions", "notify", "history", "index",
+];
 
 /// Every session the server has.
 pub type SessionList = Arc<dyn Fn() -> Vec<SessionInfo> + Send + Sync>;
@@ -460,6 +532,11 @@ struct Registry {
     /// Plugins the user is being asked about for `agents`, and the starts
     /// that wait.
     agents_asking: BTreeMap<String, Vec<(AgentStart, Pick)>>,
+    /// Scans of the chats under way: id to the callback.
+    scans: BTreeMap<u64, Pick>,
+    /// Plugins the user is being asked about for `history`, and the scans
+    /// that wait (their cursors).
+    history_asking: BTreeMap<String, Vec<(Option<String>, Pick)>>,
     /// Who may turn approvals off.
     bypass: Option<BypassAccess>,
     /// Plugins the user is being asked about for `bypass`, and the
@@ -469,8 +546,32 @@ struct Registry {
     consent: Consent,
     /// Plugins turned off after repeated faults.
     off: BTreeSet<PluginId>,
+    /// Each plugin's approvals hook (`h7.approvals.on_request`), one per
+    /// plugin, in load order: its script, the plugin, the function.
+    approvals: Vec<(String, Rc<PluginId>, Function)>,
+    /// Plugins whose approvals hook was lost when faults turned them off:
+    /// nothing is auto-allowed until each loads again, is disabled or is
+    /// removed. Kept across reloads.
+    lost: BTreeSet<PluginId>,
     /// Plugins turned off since [`Scripts::take_dropped`] last ran.
     dropped: Vec<PluginId>,
+    /// Parked tasks, by id (see `task.rs`).
+    tasks: BTreeMap<u64, task::Task>,
+    /// The id of the last task.
+    next_task: u64,
+    /// The task that runs, its thread and its plugin.
+    current_task: Option<(u64, mlua::Thread, Rc<PluginId>)>,
+    /// Whether H7 resumes a task now (see `task.rs`).
+    resuming: bool,
+    /// Where what a task shows goes when it runs in [`Scripts::settle`],
+    /// after the entry point that started it: its thread's hub id.
+    route: Option<String>,
+    /// Futures not done yet, by the plugin that made them.
+    pending: Vec<(Rc<PluginId>, std::rc::Weak<RefCell<task::FutureState>>)>,
+    /// What runs once the entry point under way returns.
+    ready: std::collections::VecDeque<task::Ready>,
+    /// Whether [`Scripts::settle`] runs.
+    settling: bool,
 }
 
 /// The plugin a script file belongs to: `autotitle/init.luau` and
@@ -512,8 +613,8 @@ enum Source {
     Disabled,
     /// A plugin turned off after repeated errors or overruns.
     Off,
-    /// A file that could not be read: the error.
-    Unreadable(String),
+    /// A file that could not be read: the error, and where it is from.
+    Unreadable(String, Origin),
 }
 
 /// `motion.luau` -> `motion`.
@@ -553,7 +654,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
                 "was turned off after repeated errors (it loads again when its files change)",
             ));
         }
-        Some(Source::Unreadable(error)) => {
+        Some(Source::Unreadable(error, _)) => {
             return Err(needs(name, &format!("could not be read: {error}")));
         }
         None => {
@@ -627,6 +728,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
 /// one registered if it fails part-way.
 struct Registered {
     commands: Vec<(ScriptCommand, Rc<PluginId>, Function)>,
+    approvals: Vec<(String, Rc<PluginId>, Function)>,
     keys: Vec<(KeyBinding, String, Rc<PluginId>, Function)>,
     theme: Option<UiPiece>,
     motion: Option<UiPiece>,
@@ -637,6 +739,7 @@ impl Registered {
     fn of(r: &Registry) -> Registered {
         Registered {
             commands: r.commands.clone(),
+            approvals: r.approvals.clone(),
             keys: r.keys.clone(),
             theme: r.theme.clone(),
             motion: r.motion.clone(),
@@ -649,7 +752,15 @@ impl Registered {
     fn restore(self, r: &mut Registry, file: &str) {
         r.commands.retain(|(c, ..)| c.script != file);
         r.handlers.retain(|(_, script, ..)| script != file);
+        // What it spawned before it failed never runs.
+        r.tasks.retain(|_, task| task.script != file);
         r.keys.retain(|(_, script, ..)| script != file);
+        r.approvals.retain(|(script, ..)| script != file);
+        for entry in self.approvals {
+            if !(r.approvals.iter()).any(|(_, owner, _)| *owner == entry.1) {
+                r.approvals.push(entry);
+            }
+        }
         for entry in self.commands {
             let (c, ..) = &entry;
             if !(r.commands.iter()).any(|(n, ..)| n.name == c.name && n.builtin == c.builtin) {
@@ -756,7 +867,11 @@ impl Registry {
             (_, Some((_, to))) => {
                 self.routes.insert(ui_id.clone(), to.clone());
             }
-            _ => {}
+            _ => {
+                if let Some(to) = &self.route {
+                    self.routes.insert(ui_id.clone(), to.clone());
+                }
+            }
         }
         let script = if self.running.is_empty() {
             self.loading.clone()
@@ -845,12 +960,15 @@ pub struct Scripts {
 
 /// Which kind of entry point runs, for its budget.
 #[derive(Clone, Copy)]
-enum Entry {
+pub(crate) enum Entry {
     Event,
     Key,
     Call,
     /// A timer: a call's budget, an event's quiet errors.
     Timer,
+    /// An approvals hook: an event's budget, cut to the time left before
+    /// the gate's deadline.
+    Approval(Duration),
 }
 
 /// Where an entry point comes from: a window's key (its size), or none.
@@ -861,6 +979,10 @@ struct Caller {
     /// A list's selected row, with its key.
     row: Option<String>,
 }
+
+/// The most slices one [`Scripts::settle`] runs: a plugin that spawns
+/// forever never holds up the others.
+const SETTLE_SLICES: usize = 1000;
 
 /// The shortest `h7.every` period.
 pub const MIN_EVERY: Duration = Duration::from_millis(250);
@@ -877,6 +999,9 @@ struct Timer {
     script: String,
     owner: Rc<PluginId>,
     function: Function,
+    /// The task of its last run, while that waits: an `h7.every` timer
+    /// does not run again meanwhile.
+    task: Option<u64>,
 }
 
 impl Scripts {
@@ -906,6 +1031,12 @@ impl Scripts {
     }
 
     /// Reloads all scripts when a file was added, changed or removed.
+    /// Whether a script file changed since the scripts loaded (what
+    /// [`Scripts::reload_if_changed`] would reload for).
+    pub fn changed(&self) -> bool {
+        stamps(&scan(&self.dirs())) != self.stamps
+    }
+
     pub fn reload_if_changed(&mut self) -> bool {
         if stamps(&scan(&self.dirs())) == self.stamps {
             return false;
@@ -915,13 +1046,18 @@ impl Scripts {
     }
 
     fn reload(&mut self) {
-        let (mut output, views, presence_owner, mut windows) = {
+        let (mut output, views, presence_owner, mut windows, lost) = {
             let mut old = self.registry.borrow_mut();
+            // Every guard counts as lost until its plugin loads again: one
+            // that now fails to load stays a guard nobody can pass.
+            let mut lost = std::mem::take(&mut old.lost);
+            lost.extend(old.approvals.iter().map(|(_, owner, _)| (**owner).clone()));
             (
                 std::mem::take(&mut old.output),
                 std::mem::take(&mut old.views),
                 old.presence_owner.clone(),
                 std::mem::take(&mut old.windows),
+                lost,
             )
         };
         // Open screens and popups belonged to the old scripts: they close,
@@ -944,11 +1080,15 @@ impl Scripts {
             setup: Rc::clone(&self.setup),
             bypass: self.setup.bypass.clone(),
             consent: self.consent.clone(),
+            lost,
             ..Registry::default()
         }));
         let found = scan(&self.dirs());
         self.stamps = stamps(&found);
         self.plugin_stamps = plugin_stamps(&found);
+        if let Err(e) = env::test_clock_and_seed(&self.lua) {
+            self.error("h7", &e);
+        }
         match env::sandbox(&self.lua) {
             Ok(globals) => self.registry.borrow_mut().globals = Some(globals),
             Err(e) => {
@@ -1012,7 +1152,7 @@ impl Scripts {
             } else {
                 match fs::read_to_string(&f.path) {
                     Ok(code) => Source::Code(f.file.clone(), code, f.origin.clone()),
-                    Err(e) => Source::Unreadable(e.to_string()),
+                    Err(e) => Source::Unreadable(e.to_string(), f.origin.clone()),
                 }
             };
             let disabled = matches!(source, Source::Disabled);
@@ -1049,10 +1189,15 @@ impl Scripts {
         order.retain(|name| !off.iter().any(|id| id.name == *name));
         // Libraries load only when a plugin here requires them.
         if self.setup.folder_only {
+            // An unreadable one of the folder's is kept: it fails here, so
+            // an approvals hook it had is lost, not gone.
             order.retain(|name| {
                 matches!(
                     sources.get(name),
-                    Some(Source::Code(_, _, Origin::Folder(_)))
+                    Some(
+                        Source::Code(_, _, Origin::Folder(_))
+                            | Source::Unreadable(_, Origin::Folder(_))
+                    )
                 )
             });
         }
@@ -1087,6 +1232,112 @@ impl Scripts {
             }
         }
         self.adopt_presence(presence_owner);
+        // What files spawned while loading runs now.
+        self.settle();
+        self.settle_lost();
+    }
+
+    /// How many approvals hooks are registered, and the plugins whose hook
+    /// was lost to faults (see [`Scripts::approvals`]).
+    pub fn guards(&self) -> (usize, Vec<String>) {
+        let r = self.registry.borrow();
+        let lost = r.lost.iter().map(PluginId::label).collect();
+        (r.approvals.len(), lost)
+    }
+
+    /// Takes on the lost approvals hooks of the runtime this one replaces
+    /// (rebuilt with a new `plugins.disabled`): those still off or failing
+    /// stay lost.
+    pub fn adopt_lost(&mut self, lost: Vec<PluginId>) {
+        self.registry.borrow_mut().lost.extend(lost);
+        self.settle_lost();
+    }
+
+    /// The plugins whose approvals hook was lost, as they are kept.
+    pub fn lost_guards(&self) -> Vec<PluginId> {
+        self.registry.borrow().lost.iter().cloned().collect()
+    }
+
+    /// The plugins with an approvals hook, or one lost: for a runtime
+    /// that replaces this one to [`Scripts::adopt_lost`], so a guard
+    /// that no longer loads there is lost, not gone.
+    pub fn guard_owners(&self) -> Vec<PluginId> {
+        let r = self.registry.borrow();
+        let hooked = r.approvals.iter().map(|(_, owner, _)| (**owner).clone());
+        r.lost.iter().cloned().chain(hooked).collect()
+    }
+
+    /// A lost hook stays lost while its plugin is off or fails to load; one
+    /// that loaded again, was disabled or was removed is no longer.
+    fn settle_lost(&mut self) {
+        let mut r = self.registry.borrow_mut();
+        let (off, failed) = (r.off.clone(), r.failed.clone());
+        r.lost
+            .retain(|id| off.contains(id) || failed.contains(&id.name));
+    }
+
+    /// Asks every approvals hook about request `req`, in load order, each
+    /// within the time left before `until`, and adds what each answered to
+    /// `verdicts`. A hook that errors, overruns or answers something it may
+    /// not counts as missing; `{verdict = "allow"}` counts as a pass: a
+    /// hook can only narrow (see [`h7_core::gate`]).
+    pub fn approvals(
+        &mut self,
+        req: &GateRequest,
+        session: Option<&Session>,
+        until: Instant,
+        verdicts: &mut Verdicts,
+    ) {
+        let hooks = self.registry.borrow().approvals.clone();
+        if hooks.is_empty() {
+            return;
+        }
+        let table = match to_lua(&self.lua, &request_json(req)) {
+            Ok(table) => table,
+            Err(e) => {
+                self.error("h7", &e);
+                verdicts
+                    .missing
+                    .extend(hooks.iter().map(|(_, owner, _)| owner.label()));
+                return;
+            }
+        };
+        env::freeze_deep(&table);
+        for (script, owner, function) in hooks {
+            let label = owner.label();
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.registry.borrow().off.contains(&*owner) {
+                verdicts.missing.push(label);
+                continue;
+            }
+            let mut answer = None;
+            let ran = self.run_sync(&owner, &script, session, Entry::Approval(left), |ctx| {
+                let value: Value = function.call((table.clone(), ctx))?;
+                answer = Some(narrowing(value)?);
+                Ok(())
+            });
+            // An answer after the deadline counts as none, however it
+            // got past the budget.
+            let late = Instant::now() > until;
+            match answer.filter(|_| ran && !late) {
+                Some((narrow, choice, asked_allow)) => {
+                    if asked_allow && let Some(log) = &self.setup.log {
+                        log(format!(
+                            "plugins: the {label} plugin answered allow to an approval; \
+                             hooks can only narrow, so it counts as pass"
+                        ));
+                    }
+                    let denied = matches!(narrow, Narrow::Deny { .. });
+                    verdicts.answers.push((label, narrow, choice));
+                    // A deny wins whatever the others say: they are not
+                    // asked, so a slow one cannot make it late.
+                    if denied {
+                        return;
+                    }
+                }
+                None => verdicts.missing.push(label),
+            }
+        }
     }
 
     /// The plugin whose activity shows on Discord, if one of these
@@ -1165,7 +1416,8 @@ impl Scripts {
                 ..Caller::default()
             },
             Entry::Call,
-            |ctx| function.call((args, ctx)),
+            &function,
+            args,
         );
         true
     }
@@ -1326,7 +1578,8 @@ impl Scripts {
                 row: None,
             },
             Entry::Key,
-            |ctx| function.call(ctx),
+            &function,
+            (),
         );
         true
     }
@@ -1396,7 +1649,8 @@ impl Scripts {
                 row,
             },
             entry,
-            |ctx| function.call((key, ctx)),
+            &function,
+            key,
         );
         true
     }
@@ -1519,6 +1773,35 @@ impl Scripts {
         true
     }
 
+    /// Calls back the script that started scan `id` with its batch
+    /// (`{cursor, done, restarted, reset, gone, items}`) or `{error}`.
+    /// False if no script waits for it.
+    pub fn scanned(&mut self, id: u64, result: Result<ScanBatch, String>) -> bool {
+        let Some(waiting) = self.registry.borrow_mut().scans.remove(&id) else {
+            return false;
+        };
+        let answer = match result {
+            Ok(batch) => api::batch_table(&self.lua, batch),
+            Err(why) => (|| {
+                let t = self.lua.create_table()?;
+                t.set("error", why)?;
+                Ok(t)
+            })(),
+        };
+        match answer {
+            Ok(answer) => self.call(
+                &waiting.owner,
+                &waiting.script,
+                &waiting.function,
+                waiting.session.as_ref(),
+                Entry::Call,
+                answer,
+            ),
+            Err(e) => self.error(&waiting.script, &e),
+        }
+        true
+    }
+
     /// Hands a run's result (or why there is none) to the script that
     /// asked, as `{code, stdout, stderr}` or `{error}`. False if no run
     /// waits under `id` (its script was reloaded).
@@ -1554,14 +1837,20 @@ impl Scripts {
 
     /// What scripts showed since the last call, errors as `error` notices.
     pub fn take_output(&mut self) -> Vec<Ui> {
+        self.settle();
         std::mem::take(&mut self.registry.borrow_mut().output)
     }
 
-    /// When the next timer is due, if one waits.
+    /// When the next timer is due, or a waiting task runs out of time
+    /// ([`WALL`]), if one waits.
     pub fn next_timer(&self) -> Option<Instant> {
-        (self.registry.borrow().timers.values())
-            .map(|t| t.due)
-            .min()
+        let r = self.registry.borrow();
+        if !r.ready.is_empty() {
+            // Left over from a settle that ran its fill.
+            return Some(Instant::now());
+        }
+        let timers = r.timers.values().map(|t| t.due);
+        timers.chain(r.tasks.values().map(|t| t.wall)).min()
     }
 
     /// Runs the timers that are due, oldest due first, each with a `ctx`
@@ -1569,6 +1858,7 @@ impl Scripts {
     /// it was (or after now, when it fell behind). False if none was due.
     pub fn run_timers(&mut self) -> bool {
         let now = Instant::now();
+        self.expire_tasks(now);
         let mut due: Vec<(Instant, u64)> = (self.registry.borrow().timers.iter())
             .filter(|(_, t)| t.due <= now)
             .map(|(id, t)| (t.due, *id))
@@ -1579,7 +1869,15 @@ impl Scripts {
             // One that ran before may have cancelled it.
             let found = {
                 let mut r = self.registry.borrow_mut();
+                let r = &mut *r;
                 match r.timers.get_mut(&id) {
+                    // Its last run still waits: this one is skipped.
+                    Some(timer) if timer.task.is_some_and(|t| r.tasks.contains_key(&t)) => {
+                        if let Some(every) = timer.every {
+                            timer.due = (timer.due + every).max(now);
+                        }
+                        None
+                    }
                     Some(timer) => {
                         let found = (
                             timer.script.clone(),
@@ -1600,14 +1898,18 @@ impl Scripts {
             let Some((script, owner, function)) = found else {
                 continue;
             };
-            self.with_ctx(
+            let parked = self.with_ctx(
                 &owner,
                 &script,
                 None,
                 Caller::default(),
                 Entry::Timer,
-                |ctx| function.call(ctx),
+                &function,
+                (),
             );
+            if let Some(timer) = self.registry.borrow_mut().timers.get_mut(&id) {
+                timer.task = parked;
+            }
         }
         ran
     }
@@ -1639,14 +1941,21 @@ impl Scripts {
         if self.registry.borrow().off.contains(&**owner) {
             return;
         }
-        self.with_ctx(owner, script, session, Caller::default(), entry, |ctx| {
-            function.call((arg, ctx))
-        });
+        self.with_ctx(
+            owner,
+            script,
+            session,
+            Caller::default(),
+            entry,
+            function,
+            arg,
+        );
     }
 
-    /// Runs `f`, an entry point of plugin `owner`, with a fresh `ctx` and
-    /// its budget, reporting an error. `owner` is the acting plugin
-    /// meanwhile.
+    /// Runs `function(arg, ctx)`, an entry point of plugin `owner`, as a
+    /// task with a fresh `ctx` and its budget, reporting an error. `owner`
+    /// is the acting plugin meanwhile. The task's id if it waits (parked).
+    #[allow(clippy::too_many_arguments)]
     fn with_ctx(
         &self,
         owner: &Rc<PluginId>,
@@ -1654,18 +1963,66 @@ impl Scripts {
         session: Option<&Session>,
         from: Caller,
         entry: Entry,
-        f: impl FnOnce(mlua::Table) -> mlua::Result<()>,
-    ) {
+        function: &Function,
+        arg: impl mlua::IntoLuaMulti,
+    ) -> Option<u64> {
         let Caller { size, window, row } = from;
-        let (outer, outer_session, outer_acting, outer_own, outer_window, outer_row) = {
+        let ctx = task::EntryCtx {
+            session: session.cloned(),
+            own: session.cloned(),
+            window,
+            row,
+            within: None,
+        };
+        let parked = match self.lua.create_thread(function.clone()) {
+            Ok(thread) => {
+                let id = self.registry.borrow_mut().next_task_id();
+                let task = task::Task {
+                    owner: Rc::clone(owner),
+                    script: script.to_string(),
+                    thread,
+                    ctx,
+                    entry,
+                    wall: Instant::now() + task::WALL,
+                    future: None,
+                };
+                let lua = &self.lua;
+                self.slice(id, task, Some(size), |ctx| {
+                    let mut args = arg.into_lua_multi(lua)?;
+                    args.extend(ctx.map(Value::Table));
+                    Ok(args)
+                })
+            }
+            Err(e) => {
+                self.error(script, &e);
+                None
+            }
+        };
+        self.settle();
+        parked
+    }
+
+    /// Runs `f`, an approvals hook of plugin `owner`, at once and to its
+    /// end (it answers now, so it cannot wait: `:await()` there throws
+    /// `h7/not_async`), with a fresh `ctx` and its budget, reporting an
+    /// error. True if it ran to the end in time.
+    fn run_sync(
+        &self,
+        owner: &Rc<PluginId>,
+        script: &str,
+        session: Option<&Session>,
+        entry: Entry,
+        f: impl FnOnce(mlua::Table) -> mlua::Result<()>,
+    ) -> bool {
+        let outer = {
             let mut r = self.registry.borrow_mut();
             (
                 std::mem::replace(&mut r.running, script.into()),
                 std::mem::replace(&mut r.session, session.cloned()),
                 r.acting.replace(Rc::clone(owner)),
                 std::mem::replace(&mut r.own, session.cloned()),
-                std::mem::replace(&mut r.window, window),
-                std::mem::replace(&mut r.row, row),
+                r.window.take(),
+                r.row.take(),
             )
         };
         let budgets = &self.setup.budgets;
@@ -1673,30 +2030,296 @@ impl Scripts {
             Entry::Event => budgets.event,
             Entry::Key => budgets.key,
             Entry::Call | Entry::Timer => budgets.call,
+            Entry::Approval(left) => budgets.event.min(left),
         };
         let armed = self.gate.arm(budget);
         let result =
-            api::context(&self.lua, &self.registry, owner, script, session, size).and_then(f);
+            api::context(&self.lua, &self.registry, owner, script, session, None).and_then(f);
         let trip = armed.and_then(|a| a.end());
-        let mut r = self.registry.borrow_mut();
-        r.running = outer;
-        r.session = outer_session;
-        r.acting = outer_acting;
-        r.own = outer_own;
-        r.window = outer_window;
-        r.row = outer_row;
-        drop(r);
+        {
+            let mut r = self.registry.borrow_mut();
+            let (running, session, acting, own, window, row) = outer;
+            r.running = running;
+            r.session = session;
+            r.acting = acting;
+            r.own = own;
+            r.window = window;
+            r.row = row;
+        }
+        let ran = match (trip, result) {
+            (Some(trip), _) => {
+                self.tripped(owner, trip, Some(budgets.quiet));
+                false
+            }
+            (None, Err(e)) => {
+                self.faulted(owner, script, &clean(&e), budgets.quiet);
+                false
+            }
+            (None, Ok(())) => true,
+        };
+        // What it spawned or woke runs now.
+        self.settle();
+        ran
+    }
+
+    /// Runs one slice of task `id`: its registry state restored, its
+    /// budget armed, its thread resumed with `args`. With `ctx` (an entry
+    /// point's first slice, with its window's size), `args` also gets a
+    /// fresh `ctx` table, made with the entry's state set. Parks it again
+    /// if it waits; else it is done, and its future (if any) resolved. The
+    /// task's id if it parked.
+    fn slice(
+        &self,
+        id: u64,
+        task: task::Task,
+        ctx: Option<Option<Size>>,
+        args: impl FnOnce(Option<Table>) -> mlua::Result<MultiValue>,
+    ) -> Option<u64> {
+        let gone = if self.registry.borrow().off.contains(&*task.owner) {
+            Some("the plugin is turned off")
+        } else if task.thread.status() != ThreadStatus::Resumable {
+            // Resumed by other code than H7 meanwhile, and ended.
+            Some("the task was resumed by something other than H7")
+        } else {
+            None
+        };
+        if let Some(why) = gone {
+            if let Some(future) = &task.future {
+                let off = error::H7Error::new(error::Code::Cancelled, why);
+                let _ = task::cancel_with(&self.lua, &self.registry, future, &off);
+            }
+            return None;
+        }
+        // Run from `settle`, after the entry point that started it: what it
+        // shows goes to its own thread, not the one of the job under way.
+        let route = match (&task.ctx.session, &self.setup.id_of) {
+            (Some(session), Some(id_of)) if self.registry.borrow().settling => id_of(session),
+            _ => None,
+        };
+        let outer = {
+            let mut r = self.registry.borrow_mut();
+            (
+                std::mem::replace(&mut r.route, route),
+                std::mem::replace(&mut r.resuming, true),
+                std::mem::replace(&mut r.running, task.script.clone()),
+                std::mem::replace(&mut r.session, task.ctx.session.clone()),
+                r.acting.replace(Rc::clone(&task.owner)),
+                std::mem::replace(&mut r.own, task.ctx.own.clone()),
+                std::mem::replace(&mut r.window, task.ctx.window),
+                std::mem::replace(&mut r.row, task.ctx.row.clone()),
+                std::mem::replace(&mut r.within, task.ctx.within.clone()),
+                r.current_task
+                    .replace((id, task.thread.clone(), Rc::clone(&task.owner))),
+            )
+        };
+        let budgets = &self.setup.budgets;
+        let budget = match task.entry {
+            Entry::Event => budgets.event,
+            Entry::Key => budgets.key,
+            Entry::Call | Entry::Timer => budgets.call,
+            Entry::Approval(left) => budgets.event.min(left),
+        };
+        let armed = self.gate.arm(budget);
+        let ctx = match ctx {
+            Some(size) => api::context(
+                &self.lua,
+                &self.registry,
+                &task.owner,
+                &task.script,
+                task.ctx.session.as_ref(),
+                size,
+            )
+            .map(Some),
+            None => Ok(None),
+        };
+        let result = ctx
+            .and_then(args)
+            .and_then(|args| task.thread.resume::<MultiValue>(args));
+        let trip = armed.and_then(|a| a.end());
+        {
+            let mut r = self.registry.borrow_mut();
+            let (route, resuming, running, session, acting, own, window, row, within, current) =
+                outer;
+            r.route = route;
+            r.resuming = resuming;
+            r.running = running;
+            r.session = session;
+            r.acting = acting;
+            r.own = own;
+            r.window = window;
+            r.row = row;
+            r.within = within;
+            r.current_task = current;
+        }
         // Errors from handlers are told at most every `quiet`; one the
         // user caused (a command, a key) always is.
-        let quiet = match entry {
-            Entry::Event | Entry::Timer => budgets.quiet,
+        let quiet = match task.entry {
+            Entry::Event | Entry::Timer | Entry::Approval(_) => budgets.quiet,
             Entry::Key | Entry::Call => Duration::ZERO,
         };
+        let failed = |code: error::Code, why: &str| {
+            if let Some(future) = &task.future {
+                let _ = task::cancel_with(
+                    &self.lua,
+                    &self.registry,
+                    future,
+                    &error::H7Error::new(code, why),
+                );
+            }
+        };
         match (trip, result) {
-            (Some(trip), _) => self.tripped(owner, trip, Some(quiet)),
-            (None, Err(e)) => self.faulted(owner, script, &clean(&e), quiet),
-            (None, Ok(())) => {}
+            (Some(trip), _) => {
+                let why = format!("took longer than {} ms", trip.budget.as_millis());
+                self.tripped(&task.owner, trip, Some(quiet));
+                failed(error::Code::DeadlineExceeded, &why);
+                None
+            }
+            (None, Err(e)) => {
+                let why = clean(&e);
+                self.faulted(&task.owner, &task.script, &why, quiet);
+                failed(error::Code::Internal, &why);
+                None
+            }
+            (None, Ok(values)) if task.thread.status() == ThreadStatus::Resumable => {
+                if !task::is_await(&self.lua, &values) {
+                    let why = "yielded outside a future's :await(); a task waits only on futures";
+                    self.faulted(&task.owner, &task.script, why, quiet);
+                    failed(error::Code::NotAsync, why);
+                    return None;
+                }
+                // Cancelled meanwhile (its own future): it never resumes.
+                if (task.future.as_ref()).is_some_and(|f| f.borrow().result.is_some()) {
+                    return None;
+                }
+                let mut r = self.registry.borrow_mut();
+                if r.tasks_of(&task.owner) >= task::MAX_PARKED {
+                    drop(r);
+                    let why = format!(
+                        "has more than {} tasks waiting; this one was stopped",
+                        task::MAX_PARKED
+                    );
+                    self.faulted(&task.owner, &task.script, &why, quiet);
+                    failed(error::Code::TooMany, &why);
+                    return None;
+                }
+                r.tasks.insert(id, task);
+                Some(id)
+            }
+            (None, Ok(values)) => {
+                if let Some(future) = &task.future {
+                    // `(value, error)`, as the function returned them.
+                    let mut values = values.into_iter();
+                    let value = values.next().unwrap_or(Value::Nil);
+                    let error = values.next().unwrap_or(Value::Nil);
+                    task::resolve(&mut self.registry.borrow_mut(), future, value, error);
+                }
+                None
+            }
         }
+    }
+
+    /// Runs what became ready (tasks resumed, tasks spawned, callbacks),
+    /// until nothing is, or [`SETTLE_SLICES`] ran: what is left runs on
+    /// the next call (`next_timer` says it is due now). Only from the top:
+    /// never inside another entry point.
+    fn settle(&self) {
+        {
+            let mut r = self.registry.borrow_mut();
+            if r.settling || r.current_task.is_some() {
+                return;
+            }
+            r.settling = true;
+        }
+        for _ in 0..SETTLE_SLICES {
+            let next = self.registry.borrow_mut().ready.pop_front();
+            let Some(next) = next else { break };
+            let (id, args) = match next {
+                task::Ready::Start(id) => (id, MultiValue::new()),
+                task::Ready::Resume(id, value, error) => {
+                    (id, MultiValue::from_vec(vec![value, error]))
+                }
+                task::Ready::Call(call, args, with_ctx) => {
+                    self.call_ready(call, args, with_ctx);
+                    continue;
+                }
+            };
+            let Some(task) = self.registry.borrow_mut().tasks.remove(&id) else {
+                continue;
+            };
+            if task.wall <= Instant::now() {
+                self.expire(task);
+                continue;
+            }
+            self.slice(id, task, None, |_| Ok(args));
+        }
+        self.registry.borrow_mut().settling = false;
+    }
+
+    /// Runs a callback from [`Scripts::settle`] as a task of its own.
+    fn call_ready(&self, call: task::DoneCall, args: Vec<Value>, with_ctx: bool) {
+        let task::DoneCall {
+            function,
+            owner,
+            script,
+            ctx,
+        } = call;
+        let thread = match self.lua.create_thread(function) {
+            Ok(thread) => thread,
+            Err(e) => return self.error(&script, &e),
+        };
+        let id = self.registry.borrow_mut().next_task_id();
+        let task = task::Task {
+            owner,
+            script,
+            thread,
+            ctx,
+            entry: Entry::Call,
+            wall: Instant::now() + task::WALL,
+            future: None,
+        };
+        let ctx = with_ctx.then_some(None);
+        self.slice(id, task, ctx, |ctx| {
+            let mut args = MultiValue::from_vec(args);
+            args.extend(ctx.map(Value::Table));
+            Ok(args)
+        });
+    }
+
+    /// Drops `task`, past its wall-clock cap; its future gets
+    /// `h7/deadline_exceeded`.
+    fn expire(&self, task: task::Task) {
+        let why = format!(
+            "waited longer than {} s and was stopped",
+            task::WALL.as_secs()
+        );
+        self.faulted(&task.owner, &task.script, &why, self.setup.budgets.quiet);
+        if let Some(future) = &task.future {
+            let _ = task::cancel_with(
+                &self.lua,
+                &self.registry,
+                future,
+                &error::H7Error::new(error::Code::DeadlineExceeded, why),
+            );
+        }
+    }
+
+    /// Drops the tasks past their wall-clock cap; their futures get
+    /// `h7/deadline_exceeded`.
+    fn expire_tasks(&self, now: Instant) {
+        let late: Vec<(u64, task::Task)> = {
+            let mut r = self.registry.borrow_mut();
+            let ids: Vec<u64> = (r.tasks.iter())
+                .filter(|(_, t)| t.wall <= now)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| r.tasks.remove(&id).map(|t| (id, t)))
+                .collect()
+        };
+        for (_, task) in late {
+            self.expire(task);
+        }
+        self.settle();
     }
 
     /// The plugin named `name` (a module name or file), as loaded; else
@@ -1783,6 +2406,25 @@ impl Scripts {
         r.completions.retain(|_, pick| !mine(&pick.owner));
         r.runs.retain(|_, pick| !mine(&pick.owner));
         r.timers.retain(|_, timer| !mine(&timer.owner));
+        r.tasks.retain(|_, task| !mine(&task.owner));
+        let pending = r.take_pending(id);
+        let guarded = (r.approvals.iter()).any(|(_, owner, _)| mine(owner));
+        r.approvals.retain(|(_, owner, _)| !mine(owner));
+        if guarded {
+            r.lost.insert(id.clone());
+            r.output.push(Ui {
+                ui_id: next_ui_id(),
+                piece: UiPiece::Notice {
+                    text: format!(
+                        "approvals guard {} stopped: nothing is auto-allowed until it is fixed, \
+                         disabled or removed ({LOST_GUARD})",
+                        id.label()
+                    ),
+                    level: Level::Warn,
+                },
+                script: String::new(),
+            });
+        }
         let views: Vec<(Option<u64>, String)> = (r.views.iter())
             .filter(|(_, view)| mine(&view.owner))
             .map(|(slot, _)| slot.clone())
@@ -1806,6 +2448,7 @@ impl Scripts {
         r.presence_asking.remove(&name);
         r.run_asking.remove(&name);
         r.agents_asking.remove(&name);
+        r.history_asking.remove(&name);
         r.bypass_asking.remove(&name);
         r.sessions_asking.remove(&name);
         let gone: Vec<String> = (r.sources.keys())
@@ -1818,6 +2461,7 @@ impl Scripts {
         }
         r.off.insert(id.clone());
         r.dropped.push(id.clone());
+        let label = id.label();
         r.output.push(Ui {
             ui_id: next_ui_id(),
             piece: UiPiece::Notice {
@@ -1829,6 +2473,15 @@ impl Scripts {
             },
             script: entry,
         });
+        drop(r);
+        // Its futures that others may wait on end now.
+        let off = error::H7Error::new(
+            error::Code::Cancelled,
+            format!("the {label} plugin was turned off"),
+        );
+        for future in pending {
+            let _ = task::cancel_with(&self.lua, &self.registry, &future, &off);
+        }
     }
 
     /// The plugins turned off after repeated faults, in this runtime.
@@ -1865,6 +2518,102 @@ impl Scripts {
 }
 
 const BUILTIN: &str = "builtin.luau";
+
+/// The health code of a plugin whose approvals hook was lost to faults.
+pub const LOST_GUARD: &str = "E_APPROVALS_GUARD_LOST";
+
+/// What an approvals hook is given: `{session_id, request_id, tool, input,
+/// cwd, mode, agent_id, eligible = {{label, scope}}, offer = {label,
+/// scopes} | nil}`.
+fn request_json(req: &GateRequest) -> serde_json::Value {
+    let eligible: Vec<_> = (req.eligible.iter())
+        .map(|e| serde_json::json!({"label": e.label, "scope": e.scope.name()}))
+        .collect();
+    let offer = req.offer.as_ref().map(|o| {
+        let scopes: Vec<&str> = o.scopes.iter().map(|s| s.name()).collect();
+        serde_json::json!({"label": o.label, "scopes": scopes})
+    });
+    serde_json::json!({
+        "session_id": req.session_id,
+        "request_id": req.request_id,
+        "tool": req.tool,
+        "input": req.input,
+        "cwd": req.cwd.to_string_lossy(),
+        "mode": req.mode,
+        "agent_id": req.agent_id,
+        "eligible": eligible,
+        "offer": offer,
+    })
+}
+
+/// A hook's answer: `nil` passes; a table says `verdict` (`pass`, `ask`,
+/// `deny` with a `reason`; `allow` passes) and may say `offer = false`
+/// (no "don't ask again") or `offer = {scopes = {...}}` (only these). True
+/// as the third value if it answered allow.
+fn narrowing(value: Value) -> mlua::Result<(Narrow, OfferChoice, bool)> {
+    let table = match value {
+        Value::Nil => return Ok((Narrow::Pass, OfferChoice::default(), false)),
+        Value::Table(table) => table,
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "an approvals hook returns nil or a table, not a {}",
+                other.type_name()
+            )));
+        }
+    };
+    let verdict: Option<String> = table.get("verdict")?;
+    let (narrow, allow) = match verdict.as_deref() {
+        None | Some("pass") => (Narrow::Pass, false),
+        Some("allow") => (Narrow::Pass, true),
+        Some("ask") => (Narrow::Ask, false),
+        Some("deny") => {
+            let reason: Option<String> = table.get("reason")?;
+            let reason = reason
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| "no reason given".into());
+            (Narrow::Deny { reason }, false)
+        }
+        Some(other) => {
+            return Err(mlua::Error::runtime(format!(
+                "unknown verdict {other:?}: pass, ask or deny"
+            )));
+        }
+    };
+    let choice = match table.get::<Value>("offer")? {
+        Value::Nil | Value::Boolean(true) => OfferChoice::default(),
+        Value::Boolean(false) => OfferChoice {
+            suppress: true,
+            scopes: None,
+        },
+        Value::Table(offer) => {
+            let names: Option<Vec<String>> = offer.get("scopes")?;
+            let scopes = match names {
+                None => None,
+                Some(names) => Some(
+                    (names.iter())
+                        .map(|n| {
+                            RuleScope::parse(n).ok_or_else(|| {
+                                mlua::Error::runtime(format!("unknown offer scope {n:?}"))
+                            })
+                        })
+                        .collect::<mlua::Result<Vec<_>>>()?,
+                ),
+            };
+            OfferChoice {
+                suppress: false,
+                scopes,
+            }
+        }
+        other => {
+            return Err(mlua::Error::runtime(format!(
+                "offer is false or a table, not a {}",
+                other.type_name()
+            )));
+        }
+    };
+    Ok((narrow, choice, allow))
+}
 
 /// Event kinds a `*` handler does not hear: only a handler for the kind
 /// itself does. Text as it streams and a subagent's own events

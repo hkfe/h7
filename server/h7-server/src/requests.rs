@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
 use h7_lua::{Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
-    Attachment, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
+    ApproveScope, Attachment, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
     CommandsListResult, Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope,
     SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
 };
@@ -31,6 +31,8 @@ pub enum Flow {
 }
 
 pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) -> Flow {
+    // Chaos tests: a request that panics (`H7_CHAOS=request.panic=1`).
+    let _ = h7_core::testkit::fault("request.panic");
     let id = message.id();
     let result = match message {
         // The connection answers `hello` itself; nothing gets here.
@@ -75,14 +77,23 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             decision,
             input,
             reason,
+            scope,
             ..
         } => {
             let approval = match (decision, input) {
                 (Decision::Always, _) => {
+                    use h7_core::gate::RuleScope;
+                    let scope = match scope {
+                        None | Some(ApproveScope::Session) => RuleScope::Session,
+                        Some(ApproveScope::Folder) => RuleScope::Folder,
+                        Some(ApproveScope::Global) => RuleScope::Global,
+                    };
                     return reply(
                         conn,
                         id,
-                        with_session(hub, &session_id, |s| s.approve_always(&request_id)),
+                        with_session(hub, &session_id, |s| {
+                            s.approve_always_in(&request_id, scope)
+                        }),
                     );
                 }
                 (Decision::Allow, None) => Approval::Allow,
@@ -362,13 +373,36 @@ fn run_command(
         plugin_command(hub, conn, session.map(|(id, _)| id), args);
         return Ok(json!(CommandRunResult { handled: true }));
     }
-    let shown = hub.plugins.run(cwd, name, args, session, conn.id);
+    let call = hub.plugins.run(cwd, name.clone(), args, session, conn.id);
     hub.settle();
-    let handled = shown.is_some();
-    if let Some(shown) = shown {
-        hub.deliver(Some(conn), shown);
-    }
+    let handled = answered(hub, conn, call, || format!("/{name}"))?;
     Ok(json!(CommandRunResult { handled }))
+}
+
+/// Whether a script took a command or key, after what it showed went to
+/// the client. One the plugins did not answer in time is `busy`, never
+/// "not handled": a client would send a command it does not handle to
+/// Claude as typed.
+fn answered(
+    hub: &Hub,
+    conn: &Conn,
+    call: plugins::Call<plugins::Shown>,
+    what: impl FnOnce() -> String,
+) -> Result<bool, Failure> {
+    match call {
+        plugins::Call::Done(shown) => {
+            hub.deliver(Some(conn), shown);
+            Ok(true)
+        }
+        plugins::Call::NotFound => Ok(false),
+        plugins::Call::TimedOut => Err((
+            ErrorCode::Busy,
+            format!(
+                "{} got no answer from the plugins in time; it may still finish",
+                what()
+            ),
+        )),
+    }
 }
 
 /// The built-in `/plugin` command.
@@ -382,9 +416,10 @@ fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args:
     let hub = Arc::clone(hub);
     let conn = conn.clone();
     std::thread::spawn(move || {
+        let words = pkg::split(&args).unwrap_or_default();
         let mut out = pkg::run(hub.core.h7_home(), &args);
         // A plugin that shows a Discord activity: how the connection is.
-        if let [info, name] = args.split_whitespace().collect::<Vec<_>>()[..]
+        if let [info, name] = &words[..]
             && info == "info"
             && let Some(line) =
                 crate::presence::info_line(hub.core.h7_home(), name, || hub.presence.describe())
@@ -433,12 +468,10 @@ fn ui_key(
         key.cwd = session.status().cwd;
     }
     key.session = session;
-    let shown = hub.plugins.key(key);
+    let name = key.key.clone();
+    let call = hub.plugins.key(key);
     hub.settle();
-    let handled = shown.is_some();
-    if let Some(shown) = shown {
-        hub.deliver(Some(conn), shown);
-    }
+    let handled = answered(hub, conn, call, || format!("key {name}"))?;
     Ok(json!(UiKeyResult { handled }))
 }
 

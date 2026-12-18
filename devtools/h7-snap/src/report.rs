@@ -8,8 +8,31 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::diff::{Region, SceneDiff, diff};
-use crate::grid::{Grid, parse, valid_scene};
+use crate::grid::{Grid, MAX_FILE, parse, valid_scene};
 use crate::render::{Fonts, RenderOpts, encode_png, highlight, render};
+
+/// The most scenes a folder may hold.
+pub const MAX_SCENES: usize = 200;
+
+/// A `.snap` file's text: a regular file (not a link) of at most
+/// [`MAX_FILE`] bytes.
+pub fn read_snap(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let at = |e: std::io::Error| format!("{}: {e}", path.display());
+    let meta = fs::symlink_metadata(path).map_err(at)?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    let mut text = String::new();
+    let file = fs::File::open(path).map_err(at)?;
+    file.take(MAX_FILE + 1)
+        .read_to_string(&mut text)
+        .map_err(at)?;
+    if text.len() as u64 > MAX_FILE {
+        return Err(format!("{}: larger than {MAX_FILE} bytes", path.display()));
+    }
+    Ok(text)
+}
 
 /// Every `<scene>.snap` in `dir` (none if it does not exist).
 pub fn load_dir(dir: &Path) -> Result<BTreeMap<String, Grid>, String> {
@@ -29,7 +52,10 @@ pub fn load_dir(dir: &Path) -> Result<BTreeMap<String, Grid>, String> {
         if !valid_scene(name) {
             return Err(format!("{}: not a scene name", path.display()));
         }
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if out.len() == MAX_SCENES {
+            return Err(format!("{}: more than {MAX_SCENES} scenes", dir.display()));
+        }
+        let text = read_snap(&path)?;
         let grid = parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         if grid.scene != name {
             return Err(format!(
