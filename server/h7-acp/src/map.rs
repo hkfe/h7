@@ -1,0 +1,475 @@
+//! ACP `session/update`s and permission requests to H7 [`Event`]s. Pure:
+//! no I/O, so every mapping is tested without an agent.
+//!
+//! Text and thinking stream as deltas; the finished block (`Text`,
+//! `Thinking`) is emitted at every boundary (a tool call, a permission
+//! request, the turn's end), so text, tools and text keep their order.
+
+use std::collections::HashSet;
+
+use h7_backend::Event;
+use serde_json::{Map, Value, json};
+
+/// The H7 tool name for an ACP tool kind: the names Claude Code uses, so
+/// rendering and rules treat them alike. Anything else keeps the agent's
+/// title.
+pub fn canonical(kind: &str, title: &str) -> String {
+    match kind {
+        "execute" => "Bash",
+        "read" => "Read",
+        "edit" => "Edit",
+        "search" => "Grep",
+        "fetch" => "WebFetch",
+        _ if title.is_empty() => "Tool",
+        _ => title,
+    }
+    .to_string()
+}
+
+/// One permission option the agent offered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionOption {
+    pub id: String,
+    /// `allow_once`, `allow_always`, `reject_once` or `reject_always`.
+    pub kind: String,
+}
+
+/// The option to answer with: H7's own rules do "always", so only the
+/// `_once` kinds are picked; an agent that offers no `_once` option of
+/// that side gets its `_always` one only if nothing else fits.
+pub fn pick_option(options: &[PermissionOption], allow: bool) -> Option<String> {
+    let (once, always) = if allow {
+        ("allow_once", "allow_always")
+    } else {
+        ("reject_once", "reject_always")
+    };
+    (options.iter().find(|o| o.kind == once))
+        .or_else(|| {
+            (!allow)
+                .then(|| options.iter().find(|o| o.kind == always))
+                .flatten()
+        })
+        .map(|o| o.id.clone())
+}
+
+/// What one ACP session has streamed so far in the current turn.
+#[derive(Debug, Default)]
+pub struct Mapper {
+    text: String,
+    thinking: String,
+    thinking_started: bool,
+    /// Tool calls that have not finished.
+    open_tools: HashSet<String>,
+    plans: u64,
+}
+
+impl Mapper {
+    pub fn new() -> Mapper {
+        Mapper::default()
+    }
+
+    /// The finished text and thinking blocks, if any streamed.
+    pub fn flush(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        if self.thinking_started {
+            events.push(Event::Thinking {
+                text: std::mem::take(&mut self.thinking),
+            });
+            self.thinking_started = false;
+        }
+        if !self.text.is_empty() {
+            events.push(Event::Text {
+                text: std::mem::take(&mut self.text),
+            });
+        }
+        events
+    }
+
+    /// The events of one `session/update` notification's `update`.
+    pub fn update(&mut self, update: &Value) -> Vec<Event> {
+        let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+        match kind {
+            "agent_message_chunk" => {
+                let text = content_text(&update["content"]);
+                if text.is_empty() {
+                    return Vec::new();
+                }
+                self.text.push_str(&text);
+                vec![Event::TextDelta { text }]
+            }
+            "agent_thought_chunk" => {
+                let text = content_text(&update["content"]);
+                let mut events = Vec::new();
+                if !self.thinking_started {
+                    self.thinking_started = true;
+                    events.push(Event::ThinkingStarted);
+                }
+                if !text.is_empty() {
+                    self.thinking.push_str(&text);
+                    events.push(Event::ThinkingDelta { text });
+                }
+                events
+            }
+            "tool_call" => {
+                let mut events = self.flush();
+                events.extend(self.tool_call(update));
+                events
+            }
+            "tool_call_update" => self.tool_call_update(update),
+            "plan" => {
+                let mut events = self.flush();
+                events.extend(self.plan(update));
+                events
+            }
+            "current_mode_update" => match update["currentModeId"].as_str() {
+                Some(mode) => vec![Event::ModeChanged { mode: mode.into() }],
+                None => Vec::new(),
+            },
+            // The user's own message (on load), commands and the rest.
+            _ => Vec::new(),
+        }
+    }
+
+    fn tool_call(&mut self, update: &Value) -> Vec<Event> {
+        let Some(id) = update["toolCallId"].as_str() else {
+            return Vec::new();
+        };
+        let title = update["title"].as_str().unwrap_or_default();
+        let name = canonical(update["kind"].as_str().unwrap_or_default(), title);
+        let mut input = match &update["rawInput"] {
+            Value::Object(map) => map.clone(),
+            Value::Null => Map::new(),
+            other => Map::from_iter([("input".to_string(), other.clone())]),
+        };
+        if !title.is_empty() {
+            input
+                .entry("title")
+                .or_insert_with(|| Value::String(title.into()));
+        }
+        self.open_tools.insert(id.into());
+        let mut events = vec![Event::ToolCall {
+            id: id.into(),
+            name,
+            input: Value::Object(input),
+        }];
+        events.extend(self.tool_call_update(update));
+        events
+    }
+
+    fn tool_call_update(&mut self, update: &Value) -> Vec<Event> {
+        let Some(id) = update["toolCallId"].as_str() else {
+            return Vec::new();
+        };
+        let output = tool_content(&update["content"]);
+        match update["status"].as_str() {
+            Some(status @ ("completed" | "failed")) => {
+                if !self.open_tools.remove(id) {
+                    return Vec::new();
+                }
+                vec![Event::ToolResult {
+                    id: id.into(),
+                    output,
+                    is_error: status == "failed",
+                }]
+            }
+            _ if !output.is_empty() && self.open_tools.contains(id) => vec![Event::ToolOutput {
+                id: id.into(),
+                text: output,
+            }],
+            _ => Vec::new(),
+        }
+    }
+
+    /// A plan is the todo list: shown as Claude Code's `TodoWrite`, which
+    /// H7's agents view already folds into todos.
+    fn plan(&mut self, update: &Value) -> Vec<Event> {
+        let todos: Vec<Value> = (update["entries"].as_array().into_iter().flatten())
+            .map(|entry| {
+                let content = entry["content"].as_str().unwrap_or_default();
+                let status = match entry["status"].as_str() {
+                    Some("in_progress") => "in_progress",
+                    Some("completed") => "completed",
+                    _ => "pending",
+                };
+                json!({"content": content, "status": status, "activeForm": content})
+            })
+            .collect();
+        self.plans += 1;
+        let id = format!("acp-plan-{}", self.plans);
+        vec![
+            Event::ToolCall {
+                id: id.clone(),
+                name: "TodoWrite".into(),
+                input: json!({ "todos": todos }),
+            },
+            Event::ToolResult {
+                id,
+                output: String::new(),
+                is_error: false,
+            },
+        ]
+    }
+
+    /// Tool calls still open when the turn ends never finish: they end as
+    /// errors, so nothing spins forever.
+    pub fn end_turn(&mut self, stop_reason: &str) -> Vec<Event> {
+        let mut events = self.flush();
+        let mut open: Vec<String> = self.open_tools.drain().collect();
+        open.sort();
+        for id in open {
+            events.push(Event::ToolResult {
+                id,
+                output: format!("not finished ({stop_reason})"),
+                is_error: true,
+            });
+        }
+        events
+    }
+}
+
+/// The text of one content block (`{type: "text", text}`); other blocks
+/// are named, not shown.
+pub fn content_text(content: &Value) -> String {
+    match content["type"].as_str() {
+        Some("text") => content["text"].as_str().unwrap_or_default().to_string(),
+        Some("resource_link") => content["uri"].as_str().unwrap_or_default().to_string(),
+        Some(other) => format!("[{other}]"),
+        None => String::new(),
+    }
+}
+
+/// The text of a tool call's `content` list: text blocks as is, diffs as
+/// the file they change.
+fn tool_content(content: &Value) -> String {
+    let parts: Vec<String> = (content.as_array().into_iter().flatten())
+        .filter_map(|item| match item["type"].as_str() {
+            Some("content") => Some(content_text(&item["content"])),
+            Some("diff") => Some(format!(
+                "changed {}",
+                item["path"].as_str().unwrap_or("a file")
+            )),
+            _ => None,
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    parts.join("\n")
+}
+
+/// The permission request's tool call as an approval's tool and input.
+pub fn permission_tool(tool_call: &Value) -> (String, Value) {
+    let title = tool_call["title"].as_str().unwrap_or_default();
+    let name = canonical(tool_call["kind"].as_str().unwrap_or_default(), title);
+    let mut input = match &tool_call["rawInput"] {
+        Value::Object(map) => map.clone(),
+        _ => Map::new(),
+    };
+    if !title.is_empty() {
+        input
+            .entry("title")
+            .or_insert_with(|| Value::String(title.into()));
+    }
+    (name, Value::Object(input))
+}
+
+/// The options of a permission request.
+pub fn permission_options(params: &Value) -> Vec<PermissionOption> {
+    (params["options"].as_array().into_iter().flatten())
+        .filter_map(|o| {
+            Some(PermissionOption {
+                id: o["optionId"].as_str()?.into(),
+                kind: o["kind"].as_str().unwrap_or_default().into(),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(kind: &str, text: &str) -> Value {
+        json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}})
+    }
+
+    #[test]
+    fn text_tools_and_text_keep_their_order() {
+        let mut map = Mapper::new();
+        let mut seen = Vec::new();
+        seen.extend(map.update(&chunk("agent_message_chunk", "Let me ")));
+        seen.extend(map.update(&chunk("agent_message_chunk", "look.")));
+        seen.extend(map.update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "ls -la",
+            "kind": "execute", "status": "pending", "rawInput": {"command": "ls -la"}
+        })));
+        seen.extend(map.update(&json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "a\nb"}}]
+        })));
+        seen.extend(map.update(&chunk("agent_message_chunk", "Done.")));
+        seen.extend(map.end_turn("end_turn"));
+        assert_eq!(
+            seen,
+            [
+                Event::TextDelta {
+                    text: "Let me ".into()
+                },
+                Event::TextDelta {
+                    text: "look.".into()
+                },
+                Event::Text {
+                    text: "Let me look.".into()
+                },
+                Event::ToolCall {
+                    id: "t1".into(),
+                    name: "Bash".into(),
+                    input: json!({"command": "ls -la", "title": "ls -la"}),
+                },
+                Event::ToolResult {
+                    id: "t1".into(),
+                    output: "a\nb".into(),
+                    is_error: false,
+                },
+                Event::TextDelta {
+                    text: "Done.".into()
+                },
+                Event::Text {
+                    text: "Done.".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn thinking_starts_once_and_ends_as_a_block() {
+        let mut map = Mapper::new();
+        let mut seen = map.update(&chunk("agent_thought_chunk", "Hmm"));
+        seen.extend(map.update(&chunk("agent_thought_chunk", ", ok")));
+        seen.extend(map.flush());
+        assert_eq!(
+            seen,
+            [
+                Event::ThinkingStarted,
+                Event::ThinkingDelta { text: "Hmm".into() },
+                Event::ThinkingDelta {
+                    text: ", ok".into()
+                },
+                Event::Thinking {
+                    text: "Hmm, ok".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_kinds_get_claude_code_names() {
+        assert_eq!(canonical("execute", "x"), "Bash");
+        assert_eq!(canonical("read", "x"), "Read");
+        assert_eq!(canonical("edit", "x"), "Edit");
+        assert_eq!(canonical("search", "x"), "Grep");
+        assert_eq!(canonical("fetch", "x"), "WebFetch");
+        assert_eq!(canonical("think", "Thinking hard"), "Thinking hard");
+        assert_eq!(canonical("other", ""), "Tool");
+    }
+
+    #[test]
+    fn progress_is_tool_output_and_failure_is_an_error_result() {
+        let mut map = Mapper::new();
+        map.update(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "t2", "kind": "edit",
+                           "title": "Edit a.rs", "status": "in_progress"}),
+        );
+        let progress = map.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t2",
+            "content": [{"type": "content", "content": {"type": "text", "text": "working"}}]}),
+        );
+        assert_eq!(
+            progress,
+            [Event::ToolOutput {
+                id: "t2".into(),
+                text: "working".into()
+            }]
+        );
+        let failed = map.update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t2",
+            "status": "failed", "content": [{"type": "diff", "path": "a.rs", "oldText": "x", "newText": "y"}]}));
+        assert_eq!(
+            failed,
+            [Event::ToolResult {
+                id: "t2".into(),
+                output: "changed a.rs".into(),
+                is_error: true
+            }]
+        );
+        // Finished once only.
+        let again = map.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t2",
+                                       "status": "completed"}),
+        );
+        assert!(again.is_empty());
+    }
+
+    #[test]
+    fn a_plan_is_a_todo_list() {
+        let mut map = Mapper::new();
+        let seen = map.update(&json!({"sessionUpdate": "plan", "entries": [
+            {"content": "Read the code", "priority": "high", "status": "completed"},
+            {"content": "Fix it", "priority": "medium", "status": "in_progress"},
+            {"content": "Test it", "priority": "low", "status": "pending"}
+        ]}));
+        let Event::ToolCall { name, input, .. } = &seen[0] else {
+            panic!("{seen:?}");
+        };
+        assert_eq!(name, "TodoWrite");
+        assert_eq!(input["todos"][1]["status"], "in_progress");
+        assert_eq!(input["todos"][2]["content"], "Test it");
+        assert!(matches!(seen[1], Event::ToolResult { .. }));
+    }
+
+    #[test]
+    fn open_tools_end_as_errors_with_the_turn() {
+        let mut map = Mapper::new();
+        map.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "t3", "kind": "execute"}));
+        let seen = map.end_turn("cancelled");
+        assert_eq!(
+            seen,
+            [Event::ToolResult {
+                id: "t3".into(),
+                output: "not finished (cancelled)".into(),
+                is_error: true
+            }]
+        );
+    }
+
+    #[test]
+    fn options_pick_once_and_never_allow_always() {
+        let options = permission_options(&json!({"options": [
+            {"optionId": "a1", "name": "Allow always", "kind": "allow_always"},
+            {"optionId": "a0", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "r0", "name": "Reject", "kind": "reject_once"}
+        ]}));
+        assert_eq!(pick_option(&options, true).as_deref(), Some("a0"));
+        assert_eq!(pick_option(&options, false).as_deref(), Some("r0"));
+        let only_always = permission_options(&json!({"options": [
+            {"optionId": "a1", "kind": "allow_always"},
+            {"optionId": "r1", "kind": "reject_always"}
+        ]}));
+        assert_eq!(pick_option(&only_always, true), None);
+        assert_eq!(pick_option(&only_always, false).as_deref(), Some("r1"));
+    }
+
+    #[test]
+    fn a_mode_update_is_a_mode_change() {
+        let mut map = Mapper::new();
+        assert_eq!(
+            map.update(&json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"})),
+            [Event::ModeChanged {
+                mode: "yolo".into()
+            }]
+        );
+        assert!(
+            map.update(
+                &json!({"sessionUpdate": "available_commands_update", "availableCommands": []})
+            )
+            .is_empty()
+        );
+    }
+}
