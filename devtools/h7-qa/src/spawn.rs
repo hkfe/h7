@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use h7_protocol::transport;
+use serde_json::Value;
 
 /// The programs a run uses.
 #[derive(Debug, Clone)]
@@ -290,6 +291,22 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+/// Refuses a request whose `cwd` is outside `work` (`$WORK`): the server
+/// would open a thread there, and fake-claude writes its log in it. An
+/// empty one (attaching by id) names no folder.
+pub fn inside_work(work: &Path, request: &Value) -> Result<(), String> {
+    if let Some(cwd) = request["cwd"].as_str()
+        && !cwd.is_empty()
+        && (!Path::new(cwd).starts_with(work)
+            || Path::new(cwd)
+                .components()
+                .any(|c| c == std::path::Component::ParentDir))
+    {
+        return Err(format!("cwd {cwd} is outside $WORK"));
+    }
+    Ok(())
 }
 
 /// Claude's project folder name for a chat folder: every UTF-16 unit that

@@ -400,7 +400,7 @@ const client = await connectOrStart({
   timeoutMs: 15_000,
   start: (path) => {
     child = Bun.spawn([path], {
-      env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir },
+      env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, H7_LOCK_DIR: join(temp, "locks") },
       stdio: ["ignore", "ignore", "ignore"],
       windowsHide: true,
     })
