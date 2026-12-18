@@ -113,8 +113,7 @@ async fn a_hello_before_anything_else_and_a_wrong_protocol_is_refused() {
     let mut old = Client::connect_within(&server.endpoint, Duration::from_secs(10))
         .await
         .unwrap();
-    let mut opts = HelloOpts::new("h7-client-test", "0");
-    opts.protocol = 99;
+    let opts = HelloOpts::new("h7-client-test", "0").only(99);
     let mismatch = old.hello(opts).await.unwrap_err();
     assert_eq!(mismatch.code(), Some(ErrorCode::ProtocolMismatch));
     assert!(matches!(

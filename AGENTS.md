@@ -20,3 +20,5 @@ Rules for coding agents working in this repository.
 - **No attribution.** Commit messages and pull request titles and bodies
   carry no `Co-Authored-By` lines, no "Generated with" lines, and no
   mention of AI tools or assistants.
+- Skills for this repository's tools (QA, protocol changes) are in
+  `.claude/skills/`; follow the one that fits the task.

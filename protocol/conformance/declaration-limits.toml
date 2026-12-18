@@ -1,0 +1,37 @@
+# A protocol-7 hello needs a declaration within its limits; one without,
+# or out of them, is refused and the connection closes.
+name = "declaration-limits"
+clients = ["none", "long", "caps", "instance"]
+
+[client.none]
+no_hello = true
+[client.long]
+no_hello = true
+[client.caps]
+no_hello = true
+[client.instance]
+no_hello = true
+
+[[step]]
+client = "none"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.3.0" }
+expect = { type = "error", code = "bad_request", message = "~needs a declaration" }
+expect_closed = true
+
+[[step]]
+client = "long"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "qa", name = "a-name-that-is-far-too-long-for-any-client-to-have-in-its-declaration", version = "0.3.0", instance = "0123456789abcdef" } }
+expect = { type = "error", code = "bad_request", message = "~declaration.name" }
+expect_closed = true
+
+[[step]]
+client = "caps"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "qa", name = "h7-qa", version = "0.3.0", caps = ["UI Screen"], instance = "0123456789abcdef" } }
+expect = { type = "error", code = "bad_request", message = "~declaration.caps" }
+expect_closed = true
+
+[[step]]
+client = "instance"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "qa", name = "h7-qa", version = "0.3.0", instance = "not hex" } }
+expect = { type = "error", code = "bad_request", message = "~declaration.instance" }
+expect_closed = true

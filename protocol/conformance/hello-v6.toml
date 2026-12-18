@@ -20,7 +20,8 @@ expect = { type = "error", code = "bad_request" }
 client = "a"
 send = { type = "hello", protocol = 6, client = "h7-tui", version = "0.2.1" }
 expect = { type = "hello_ok", protocol = 6, epoch = 1, server_version = "*" }
-expect_absent = ["proof"]
+# Nothing protocol 7 added.
+expect_absent = ["proof", "conn", "caps", "limits"]
 
 # Then every thread there is, once.
 [[step]]

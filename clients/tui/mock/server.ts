@@ -213,7 +213,7 @@ export class MockServer {
       // As h7-server negotiates: the highest both speak, from 6 to 7.
       const spoken = Math.min(m.protocol, PROTOCOL)
       if (spoken < MIN_PROTOCOL || spoken < Math.min(m.min_protocol ?? m.protocol, m.protocol))
-        return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${PROTOCOL}, not ${m.protocol}`)
+        return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${MIN_PROTOCOL} to ${PROTOCOL}, not ${m.protocol}`)
       if (c.helloDone) return this.error(c, m.id, "bad_request", "already said hello")
       if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", "a protocol-7 hello needs a declaration")
       c.helloDone = true

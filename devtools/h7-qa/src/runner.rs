@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use h7_client::{Client, HelloOpts, ServerError};
-use h7_protocol::transport;
+use h7_protocol::{ClientKind, transport};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -54,7 +54,8 @@ pub struct Options {
 struct Window {
     name: String,
     no_hello: bool,
-    protocol: u32,
+    /// The only protocol its hello speaks; `None`: this build's range.
+    protocol: Option<u32>,
     client: Option<Client>,
     seen: Vec<Value>,
     cursor: usize,
@@ -146,7 +147,7 @@ impl<'a> Run<'a> {
                 Window {
                     name: name.clone(),
                     no_hello: spec.no_hello,
-                    protocol: spec.protocol.unwrap_or(h7_protocol::PROTOCOL),
+                    protocol: spec.protocol,
                     client: None,
                     seen: Vec::new(),
                     cursor: 0,
@@ -180,12 +181,13 @@ impl<'a> Run<'a> {
             .map_err(|e| format!("client {} cannot connect: {e}", window.name))?;
         client.set_wait(WITHIN);
         if !window.no_hello {
-            let opts = HelloOpts {
-                protocol: window.protocol,
-                client: "h7-qa".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
-                key: Some(key),
-            };
+            let mut opts = HelloOpts::new("h7-qa", env!("CARGO_PKG_VERSION"))
+                .kind(ClientKind::Qa)
+                .label(&window.name);
+            if let Some(protocol) = window.protocol {
+                opts = opts.only(protocol);
+            }
+            opts.key = Some(key);
             client
                 .hello(opts)
                 .await
@@ -396,7 +398,7 @@ impl<'a> Run<'a> {
         let mut stopper = Client::connect_within(&self.sandbox.endpoint, WITHIN)
             .await
             .map_err(|e| format!("cannot reach the server to stop it: {e}"))?;
-        let mut opts = HelloOpts::new("h7-qa", env!("CARGO_PKG_VERSION"));
+        let mut opts = HelloOpts::new("h7-qa", env!("CARGO_PKG_VERSION")).kind(ClientKind::Qa);
         opts.key = Some(key);
         stopper.hello(opts).await.map_err(|e| e.to_string())?;
         let _ = stopper.request_value(json!({"type":"server.stop"})).await;

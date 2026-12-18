@@ -71,7 +71,8 @@ pub struct ClientSpec {
     /// Say no hello: the scenario sends its own.
     #[serde(default)]
     pub no_hello: bool,
-    /// The protocol of its hello (default: this build's).
+    /// The only protocol its hello speaks, as an older or newer client
+    /// would (default: this build's range, with a declaration).
     #[serde(default)]
     pub protocol: Option<u32>,
 }
