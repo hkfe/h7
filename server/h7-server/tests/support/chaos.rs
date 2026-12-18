@@ -3,10 +3,8 @@
 use std::fs;
 use std::path::Path;
 
-/// The H7 home is sound after a fault: `threads.json` parses (or is
-/// absent), and no temporary file of a write is left once a server has
-/// started again.
-pub fn home_is_sound(home: &Path) {
+/// `threads.json` parses, or is absent: never torn.
+pub fn file_is_whole(home: &Path) {
     match fs::read_to_string(home.join("threads.json")) {
         Ok(text) => {
             let value: serde_json::Value = serde_json::from_str(&text)
@@ -15,11 +13,22 @@ pub fn home_is_sound(home: &Path) {
         }
         Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound, "{e}"),
     }
-    let temps: Vec<String> = fs::read_dir(home)
+}
+
+/// The temporary files in the home.
+pub fn temps(home: &Path) -> Vec<String> {
+    fs::read_dir(home)
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.ends_with(".tmp"))
-        .collect();
-    assert!(temps.is_empty(), "temporary files left: {temps:?}");
+        .collect()
+}
+
+/// The home is sound once no write is under way (a server freshly
+/// started, or stopped): the file is whole and no temporary file is left.
+pub fn home_is_sound(home: &Path) {
+    file_is_whole(home);
+    let left = temps(home);
+    assert!(left.is_empty(), "temporary files left: {left:?}");
 }

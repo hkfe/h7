@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use support::chaos::home_is_sound;
+use support::chaos::{file_is_whole, home_is_sound, temps};
 use support::{Client, Server, project_key};
 
 /// The chat id `resume.jsonl` reports.
@@ -50,12 +50,13 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-// Case 2: killed inside the write of threads.json. The file is the old
-// one, never half of the new; a temporary file a dead server left is
-// removed at the next start.
+// Case 2: killed inside the write of threads.json, its new text whole
+// in a temporary file but not yet renamed. The file is the old one,
+// never half of the new; the temporary file is removed at the next
+// start, and files that only look like one are not.
 #[tokio::test]
 async fn a_server_killed_inside_a_write_leaves_the_old_file() {
-    let mut server = Server::start_with(&[("H7_CHAOS", "kept.write=pause:2-2")]);
+    let mut server = Server::start_with(&[("H7_CHAOS", "kept.rename=pause:2-2")]);
     let mut client = server.client().await;
     let before = threads(&server.home);
     let id = kept_thread(&server, &mut client).await;
@@ -63,17 +64,20 @@ async fn a_server_killed_inside_a_write_leaves_the_old_file() {
         .request(json!({"type":"session.set_mode","session_id":id,"mode":"plan"}))
         .await
         .unwrap();
-    let reached = server.home.join("chaos.kept.write.reached");
+    let reached = server.home.join("chaos.kept.rename.reached");
     wait_for("the write never paused", || reached.exists());
     server.kill();
     assert_eq!(threads(&server.home), before);
-    home_is_sound(&server.home);
-    // As a server killed between its write and its rename leaves it.
-    fs::write(server.home.join("threads.json.99999-0.tmp"), "{\"epo").unwrap();
+    file_is_whole(&server.home);
+    assert_eq!(temps(&server.home).len(), 1, "{:?}", temps(&server.home));
+    let mine = server.home.join("threads.json.backup.tmp");
+    fs::write(&mine, "mine").unwrap();
     server.clear_env();
     server.restart();
     let hello = Client::connect(&server.endpoint).await.hello().await;
     assert_eq!(hello["epoch"], 2);
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "mine");
+    fs::remove_file(&mine).unwrap();
     home_is_sound(&server.home);
 }
 
@@ -82,8 +86,9 @@ async fn a_server_killed_inside_a_write_leaves_the_old_file() {
 // the fault keeps everything.
 #[tokio::test]
 async fn a_full_disk_for_the_threads_loses_nothing_once_it_clears() {
-    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-2")]);
+    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-2,kept.rename=pause:2-2")]);
     let mut client = server.client().await;
+    let before = threads(&server.home);
     // The first change to keep (the open or the mode): that write fails.
     let id = kept_thread(&server, &mut client).await;
     client
@@ -96,11 +101,18 @@ async fn a_full_disk_for_the_threads_loses_nothing_once_it_clears() {
             .unwrap_or_default()
             .contains("cannot keep the threads")
     });
-    home_is_sound(&server.home);
+    assert_eq!(threads(&server.home), before, "the last good file stays");
+    file_is_whole(&server.home);
+    // The next write that gets as far as its rename (the start's was the
+    // first) is held there, then keeps everything.
     client
         .request(json!({"type":"session.set_model","session_id":id,"model":"haiku"}))
         .await
         .unwrap();
+    wait_for("the next write never came", || {
+        server.home.join("chaos.kept.rename.reached").exists()
+    });
+    fs::write(server.home.join("chaos.kept.rename.go"), "").unwrap();
     wait_for("the next write did not keep the thread", || {
         let text = threads(&server.home);
         text.contains("\"plan\"") && text.contains("\"haiku\"")
@@ -111,7 +123,7 @@ async fn a_full_disk_for_the_threads_loses_nothing_once_it_clears() {
         1,
         "{lines}"
     );
-    home_is_sound(&server.home);
+    file_is_whole(&server.home);
 }
 
 // Case 10: a full disk for the log. Nothing else fails.
@@ -127,7 +139,10 @@ async fn a_full_disk_for_the_log_fails_nothing_else() {
     wait_for("the thread was not kept", || {
         threads(&server.home).contains("\"plan\"")
     });
-    home_is_sound(&server.home);
+    // The fault was there: not a line reached the log.
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
+    assert!(log.is_empty(), "{log}");
+    file_is_whole(&server.home);
 }
 
 // Case 11: a full disk for the epoch at start. The server refuses to
