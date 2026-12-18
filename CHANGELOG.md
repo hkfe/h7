@@ -78,7 +78,8 @@ released; its code stays in the git history only.
 ### Security and fixes
 
 Before this release, an adversarial review of the whole code base confirmed
-343 problems; all are fixed or tracked. The main ones:
+343 problems. Almost all are fixed; about a dozen larger ones are left as
+follow-ups. The main fixes:
 
 - "Don't ask again" no longer approves chained or hidden commands (`a & b`,
   `(...)`, `$(...)`, line breaks), wrapper programs (`env`, `timeout`,
