@@ -39,6 +39,17 @@ export async function loadScenes(): Promise<Scene[]> {
   return out
 }
 
+/**
+ * On Windows the folder shows with `\` (`~\work\acme-api`); the baselines
+ * are drawn with `/`, so every system compares against the same ones.
+ */
+// ponytail: every `\` on screen, not only the folder's; give Windows its own baselines if a scene ever draws a real `\`.
+function posixSeparators(frame: SnapFrame): SnapFrame {
+  if (process.platform !== "win32") return frame
+  for (const row of frame.cells) for (const cell of row) if (cell.text === "\\") cell.text = "/"
+  return frame
+}
+
 /** Frames until two in a row are the same (events may still be landing). */
 async function settle(setup: TestRendererSetup, app: App): Promise<SnapFrame> {
   app.changed()
@@ -141,7 +152,7 @@ export async function play(serverPath: string, scene: Scene): Promise<string> {
         },
       }
       await scene.play(stage)
-      return writeSnap(scene.name, await settle(setup, app), scene.mask ?? [])
+      return writeSnap(scene.name, posixSeparators(await settle(setup, app)), scene.mask ?? [])
     } finally {
       setup.renderer.destroy()
     }
