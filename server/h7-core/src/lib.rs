@@ -2,6 +2,8 @@
 //! they never run `claude` or read Claude's files themselves.
 
 pub mod agents;
+#[cfg(test)]
+mod backend_tests;
 pub mod config;
 pub mod gate;
 mod home;

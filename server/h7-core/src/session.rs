@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_claude::{Approval, Claude, Event, Image, Launch};
+use h7_backend::{Approval, Backend, Driver, Event, Image, Launch};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
@@ -125,7 +125,8 @@ pub struct Session {
 struct Inner {
     /// Unique in the process: see [`Session::key`].
     key: u64,
-    program: PathBuf,
+    /// The agent CLI the chat runs on.
+    backend: Arc<dyn Backend>,
     /// Held across every change of [`Phase`] that starts or stops
     /// `claude` (a message, a wake, a sleep; see [`Session::transition`]),
     /// so a relaunch that waits for the old process to exit never races
@@ -144,7 +145,8 @@ struct State {
     /// When each event of `history` was written, if its line said.
     stamps: Vec<Option<u64>>,
     slash_commands: Vec<String>,
-    claude: Option<Claude>,
+    /// The running CLI, if it runs.
+    claude: Option<Box<dyn Driver>>,
     /// Open approvals and questions: request id to the tool and the input
     /// Claude asked about.
     pending: HashMap<String, (String, Value)>,
@@ -206,8 +208,31 @@ struct State {
 }
 
 impl Session {
+    /// A session on Claude Code, the `claude` at `program`.
     pub(crate) fn new(
         program: PathBuf,
+        cwd: PathBuf,
+        session_id: Option<String>,
+        model: Option<String>,
+        mode: Option<String>,
+        history: Vec<(Option<u64>, Event)>,
+        context_tokens: u64,
+    ) -> Session {
+        let backend = Arc::new(h7_claude::ClaudeBackend::new(program));
+        Session::on(
+            backend,
+            cwd,
+            session_id,
+            model,
+            mode,
+            history,
+            context_tokens,
+        )
+    }
+
+    /// A session on `backend`.
+    pub(crate) fn on(
+        backend: Arc<dyn Backend>,
         cwd: PathBuf,
         session_id: Option<String>,
         model: Option<String>,
@@ -262,7 +287,7 @@ impl Session {
         Session {
             inner: Arc::new(Inner {
                 key: NEXT_KEY.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                program,
+                backend,
                 launch: Mutex::new(()),
                 state: Mutex::new(state),
             }),
@@ -586,7 +611,7 @@ impl Session {
         }
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
-        state.claude_mut()?.send_with(text, images)?;
+        state.claude_mut()?.send(text, images)?;
         state.broadcast(Event::UserMessage { text: text.into() });
         state.status.busy = true;
         Ok(())
@@ -799,14 +824,13 @@ impl Session {
 
     fn start(&self, state: &mut State) -> io::Result<()> {
         let launch = Launch {
-            program: self.inner.program.clone(),
             cwd: state.status.cwd.clone(),
             resume: (state.fork.as_ref().map(|(chat, _)| chat.clone()))
                 .or_else(|| state.status.session_id.clone()),
             model: state.status.model.clone(),
             // Always once known, `default` too: without the flag Claude
             // starts in its settings' `defaultMode`, not the chat's.
-            permission_mode: state.mode_known.then(|| state.status.mode.clone()),
+            mode: state.mode_known.then(|| state.status.mode.clone()),
             effort: state.status.effort.clone(),
             context_tokens: state.status.context_tokens,
             project_settings: state.trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
@@ -814,10 +838,10 @@ impl Session {
                 crate::home::trusted(h7_home, cwd)
                     || !crate::home::brings_claude_config(claude_dir, cwd)
             }),
-            fork_session: state.fork.is_some(),
-            resume_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
+            fork: state.fork.is_some(),
+            fork_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
         };
-        let (claude, events) = Claude::spawn(&launch)?;
+        let (claude, events) = self.inner.backend.spawn(&launch)?;
         state.claude = Some(claude);
         // Requests of an earlier process are not answered any more.
         state.forget_gating();
@@ -1311,9 +1335,9 @@ impl State {
             && !matches!(approval, Approval::Deny(_));
         let claude = self.claude_mut()?;
         if !leaves_plan {
-            return claude.approve(request_id, input, approval);
+            return claude.approve(request_id, input, approval, None);
         }
-        claude.approve_setting_mode(request_id, input, approval, "default")?;
+        claude.approve(request_id, input, approval, Some("default"))?;
         self.status.mode = "default".into();
         self.mode_known = true;
         self.broadcast(Event::ModeChanged {
@@ -1419,7 +1443,7 @@ impl State {
             return;
         };
         let sent = match self.claude.as_mut() {
-            Some(claude) => claude.send_with(&text, &images),
+            Some(claude) => claude.send(&text, &images),
             None => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "claude is not running",
@@ -1474,7 +1498,7 @@ impl State {
         Ok(asked)
     }
 
-    fn claude_mut(&mut self) -> io::Result<&mut Claude> {
+    fn claude_mut(&mut self) -> io::Result<&mut Box<dyn Driver>> {
         self.claude
             .as_mut()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "claude is not running"))
