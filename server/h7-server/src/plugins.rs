@@ -23,7 +23,6 @@ use std::time::{Duration, Instant};
 
 use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
-use h7_discord::Presence;
 use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, ModelAccess, Origin,
     PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, Ui,
@@ -33,6 +32,7 @@ use h7_protocol::{Event, Level};
 
 use crate::hub::Hub;
 use crate::log;
+use crate::presence::Presence;
 
 const BUILTIN: &str = include_str!("builtin.luau");
 
