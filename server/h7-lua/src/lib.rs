@@ -247,16 +247,32 @@ pub struct About {
 pub struct HistoryAccess {
     pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
     pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
-    pub scan: StartScan,
+    pub start: StartHistory,
 }
 
 /// Starts scan `id` from `cursor` for a script, in the session it runs in.
-pub type StartScan = Arc<dyn Fn(u64, Option<String>, Option<&Session>) + Send + Sync>;
+pub type StartHistory = Arc<dyn Fn(u64, HistoryJob, Option<&Session>) + Send + Sync>;
+
+/// What a plugin asked of Claude's chats.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HistoryJob {
+    /// `h7.history.scan` from this cursor.
+    Scan(Option<String>),
+    /// `h7.history.usage` since this time (Unix ms).
+    Usage(Option<u64>),
+}
+
+/// What came back.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HistoryAnswer {
+    Scan(ScanBatch),
+    Usage(Vec<UsageRow>),
+}
 
 /// The most chat lines, in bytes, one `h7.history.scan` reads.
 pub const SCAN_BYTES: u64 = 4 << 20;
 
-pub use h7_core::{ScanBatch, ScanItem};
+pub use h7_core::{ScanBatch, ScanItem, UsageRow};
 
 /// Forks a thread (`session:fork`): the thread, the message to end at and
 /// the new thread's name; the new thread's id, or why there is none.
@@ -536,7 +552,7 @@ struct Registry {
     scans: BTreeMap<u64, Pick>,
     /// Plugins the user is being asked about for `history`, and the scans
     /// that wait (their cursors).
-    history_asking: BTreeMap<String, Vec<(Option<String>, Pick)>>,
+    history_asking: BTreeMap<String, Vec<(HistoryJob, Pick)>>,
     /// Who may turn approvals off.
     bypass: Option<BypassAccess>,
     /// Plugins the user is being asked about for `bypass`, and the
@@ -1773,15 +1789,16 @@ impl Scripts {
         true
     }
 
-    /// Calls back the script that started scan `id` with its batch
-    /// (`{cursor, done, restarted, reset, gone, items}`) or `{error}`.
-    /// False if no script waits for it.
-    pub fn scanned(&mut self, id: u64, result: Result<ScanBatch, String>) -> bool {
+    /// Calls back the script that started history job `id` with its
+    /// answer: a scan's batch (`{cursor, done, restarted, reset, gone,
+    /// items}`), usage rows, or `{error}`. False if no script waits for it.
+    pub fn scanned(&mut self, id: u64, result: Result<HistoryAnswer, String>) -> bool {
         let Some(waiting) = self.registry.borrow_mut().scans.remove(&id) else {
             return false;
         };
         let answer = match result {
-            Ok(batch) => api::batch_table(&self.lua, batch),
+            Ok(HistoryAnswer::Scan(batch)) => api::batch_table(&self.lua, batch),
+            Ok(HistoryAnswer::Usage(rows)) => api::usage_table(&self.lua, rows),
             Err(why) => (|| {
                 let t = self.lua.create_table()?;
                 t.set("error", why)?;
