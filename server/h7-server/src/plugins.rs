@@ -1275,7 +1275,7 @@ impl Host {
                 given_up,
             } => {
                 if given_up.load(Ordering::SeqCst) {
-                    return;
+                    return true;
                 }
                 self.at(None);
                 let _ = reply.send(self.global.health(&name));
