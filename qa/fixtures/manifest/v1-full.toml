@@ -1,0 +1,9 @@
+name = "discord"
+version = "0.2.3"
+description = "Discord Rich Presence"
+author = "h7"
+requires = ["motion"]
+min_h7 = "0.2.0"
+permissions = ["presence", "run"]
+run = ["git"]
+default = true

@@ -1,0 +1,1 @@
+{"valid": true, "normalized": {"schema": 1, "version": "0.2.3", "authors": ["h7"], "h7.min": "0.2.0", "default": true, "dependencies.motion.version": "*", "dependencies.motion.optional": false, "permissions.presence": true, "permissions.run.programs": ["git"]}}
