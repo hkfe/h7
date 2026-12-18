@@ -286,39 +286,38 @@ fn a_folder_plugin_may_narrow() {
     assert!(matches!(v.answers[0].1, Narrow::Deny { .. }));
 }
 
+/// Writes `code` to `file` with a change time `n` seconds ahead, so a
+/// reload sees it changed even on a file system with coarse times.
+fn rewrite(file: &Path, code: &str, n: u64) {
+    fs::write(file, code).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(n);
+    (fs::File::options().write(true).open(file).unwrap())
+        .set_modified(later)
+        .unwrap();
+}
+
 #[test]
 fn a_guard_that_breaks_on_reload_stays_lost_until_it_loads_again() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("guard.luau");
-    fs::write(
-        &file,
-        r#"h7.approvals.on_request(function() return nil end)"#,
-    )
-    .unwrap();
+    let guard = "h7.approvals.on_request(function() return nil end)";
+    fs::write(&file, guard).unwrap();
     let mut scripts = Scripts::load_with(setup(dir.path(), &FaultBook::new()));
     assert_eq!(scripts.guards(), (1, vec![]));
-    // A typo: the guard is gone, but not silently. (Each change waits a
-    // moment, so its file time differs.)
-    std::thread::sleep(Duration::from_millis(50));
-    fs::write(&file, "h7.approvals.on_request(function() return nil end").unwrap();
+    // A typo: the guard is gone, but not silently.
+    rewrite(
+        &file,
+        "h7.approvals.on_request(function() return nil end",
+        1,
+    );
     assert!(scripts.reload_if_changed());
     assert_eq!(scripts.guards(), (0, vec!["guard".to_string()]));
     // One that registers, then fails: its hook is rolled back, still lost.
-    std::thread::sleep(Duration::from_millis(50));
-    fs::write(
-        &file,
-        "h7.approvals.on_request(function() return nil end)\nerror('later')",
-    )
-    .unwrap();
+    rewrite(&file, &format!("{guard}\nerror('later')"), 2);
     assert!(scripts.reload_if_changed());
     assert_eq!(scripts.guards(), (0, vec!["guard".to_string()]));
     // Fixed: a guard again.
-    std::thread::sleep(Duration::from_millis(50));
-    fs::write(
-        &file,
-        r#"h7.approvals.on_request(function() return nil end) "#,
-    )
-    .unwrap();
+    rewrite(&file, guard, 3);
     assert!(scripts.reload_if_changed());
     assert_eq!(scripts.guards(), (1, vec![]));
 }
