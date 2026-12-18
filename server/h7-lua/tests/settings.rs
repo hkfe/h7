@@ -283,3 +283,87 @@ fn a_value_made_wrong_is_said_though_nothing_changed() {
     assert_eq!(scripts.settings_if_changed(), SettingsPoll::Raised);
     assert_eq!(texts(&mut scripts), ["changed greeting"]);
 }
+
+/// A refused plugin's other files do not load either, for a plugin that
+/// requires them.
+#[test]
+fn a_refused_plugins_other_files_do_not_load() {
+    let world = World::new("");
+    let plugin = world.home.join("scripts").join("greeter");
+    fs::write(
+        plugin.join("helper.luau"),
+        "return { hi = function() return 'hi' end }",
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        MANIFEST.replace("type = \"int\"", "type = \"nope\""),
+    )
+    .unwrap();
+    fs::write(
+        world.home.join("scripts").join("user.luau"),
+        r#"local ok, err = pcall(h7.require, "greeter/helper")
+h7.command("try", "x", function(args, ctx) ctx.notify(tostring(ok) .. " " .. tostring(err)) end)"#,
+    )
+    .unwrap();
+    let mut scripts = world.scripts();
+    texts(&mut scripts);
+    let said = run(&mut scripts, "try");
+    assert!(said[0].starts_with("false "), "{said:?}");
+    assert!(said[0].contains("plugin.toml is not valid"), "{said:?}");
+}
+
+/// A project folder's copy of a plugin uses its own manifest, not the
+/// home's one of the same name.
+#[test]
+fn a_folders_plugin_uses_its_own_manifest() {
+    let world = World::new("");
+    let project = world.home.parent().unwrap().join("project");
+    let theirs = project.join(".h7").join("scripts").join("greeter");
+    fs::create_dir_all(&theirs).unwrap();
+    fs::write(
+        theirs.join("plugin.toml"),
+        MANIFEST.replace("default = \"hi\"", "default = \"howdy\""),
+    )
+    .unwrap();
+    fs::write(theirs.join("init.luau"), CODE).unwrap();
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.home.join("scripts")],
+        folder: Some(project.clone()),
+        core: Some(Arc::clone(&world.core)),
+        ..Setup::default()
+    });
+    texts(&mut scripts);
+    assert_eq!(run(&mut scripts, "show")[0], "howdy x2 nick=nil every=1");
+    // Its manifest gone wrong refuses it, though the home's is fine.
+    fs::write(
+        theirs.join("plugin.toml"),
+        MANIFEST.replace("type = \"int\"", "type = \"nope\""),
+    )
+    .unwrap();
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![world.home.join("scripts")],
+        folder: Some(project),
+        core: Some(Arc::clone(&world.core)),
+        ..Setup::default()
+    });
+    let said = texts(&mut scripts);
+    assert!(said.iter().any(|t| t.contains("not loaded")), "{said:?}");
+}
+
+/// A schema that is not a number is a new manifest gone wrong, not an
+/// old one.
+#[test]
+fn a_schema_that_is_not_a_number_refuses_the_plugin() {
+    let world = World::new("");
+    let plugin = world.home.join("scripts").join("greeter");
+    fs::write(
+        plugin.join("plugin.toml"),
+        MANIFEST.replace("schema = 2", "schema = \"2\""),
+    )
+    .unwrap();
+    let mut scripts = world.scripts();
+    let said = texts(&mut scripts);
+    assert!(said.iter().any(|t| t.contains("not loaded")), "{said:?}");
+    assert!(!scripts.run_command("show", "", None));
+}
