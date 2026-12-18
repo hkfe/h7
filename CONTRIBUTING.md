@@ -349,7 +349,10 @@ end)
   `waiting`, `since_ms` when that last changed, `action` from the latest
   tool call, `attached_clients`, ...);
   `h7.fs.read(path)`, `h7.fs.parent(path)` and `h7.fs.join(dir, path)`
-  read small text files;
+  read small text files; `h7.fs.exists(path)` says whether a file or
+  folder is there, and `h7.fs.find_up(dir, name)` returns `dir/name` or
+  the nearest one in a folder above it (`nil` if none), as for `.git`
+  (never on a network share);
   `h7.working_words(words, {every_ms, style})` sets the words the working
   line shows while Claude thinks.
 - `h7.complete({model, prompt, max_tokens}, fn(answer, ctx))` asks a
