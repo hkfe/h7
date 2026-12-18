@@ -77,6 +77,23 @@ const WRAPPERS: &[&str] = &[
     "script",
     "flock",
     "parallel",
+    // Shell words that run what follows them, or a script.
+    "!",
+    ".",
+    "source",
+    "if",
+    "then",
+    "else",
+    "elif",
+    "while",
+    "until",
+    "do",
+    "for",
+    "case",
+    "function",
+    "select",
+    "coproc",
+    "[[",
 ];
 
 /// Shell tools: their rule is about the command they run.
@@ -114,7 +131,7 @@ impl Rule {
             return None;
         }
         if FILE_TOOLS.contains(&tool) {
-            let path = file_path(input)?;
+            let path = file_path(tool, input)?;
             let dir = path.parent()?;
             // A file at the root of a drive would make a rule for all of it.
             if path.has_root() && !dir.components().any(|c| matches!(c, Component::Normal(_))) {
@@ -137,33 +154,18 @@ impl Rule {
         if !SHELLS.contains(&tool) {
             return (!tool.is_empty()).then(|| Rule::Tool(tool.to_string()));
         }
-        // Checked as sent, not trimmed: `echo hi\n` runs a second line in
-        // a shell, and a rule made from the trimmed text would not cover
-        // its own request.
-        let sent = input["command"].as_str()?;
-        if compound(sent) {
-            return None;
-        }
-        let command = sent.trim();
-        if command.is_empty() {
-            return None;
-        }
-        let mut words = command.split_whitespace();
-        let first = words.next()?.to_string();
-        if !whole_program(tool, &first) || runs_other_commands(&first) {
-            return None;
-        }
-        let mut kept = vec![first.clone()];
-        if SUBCOMMANDS.contains(&first.as_str()) {
-            // `git -C dir`, `cargo +nightly`, `python -c`, `python x.py` or a
-            // bare `git`: the program decides what runs, so no rule.
-            let second = words.next().filter(|w| plain_word(w))?;
-            kept.push(second.to_string());
-        }
         Some(Rule::Command {
             tool: tool.to_string(),
-            words: kept,
+            words: command_words(tool, input["command"].as_str()?)?,
         })
+    }
+
+    /// The tool the rule is for.
+    pub fn tool(&self) -> &str {
+        match self {
+            Rule::Tool(tool) => tool,
+            Rule::Command { tool, .. } | Rule::Files { tool, .. } | Rule::Host { tool, .. } => tool,
+        }
     }
 
     /// How the approval box names it: `cargo test`, `psql`,
@@ -196,25 +198,15 @@ impl Rule {
                     && !FILE_TOOLS.contains(&tool.as_str())
                     && tool != "WebFetch"
             }
+            // Its words are those its own command would get.
             Rule::Command { tool, words } => {
-                let Some(first) = words.first() else {
-                    return false;
-                };
                 SHELLS.contains(&tool.as_str())
-                    && words.len() <= 2
-                    && !compound(&words.concat())
-                    && words
-                        .iter()
-                        .all(|w| !w.is_empty() && !w.contains(char::is_whitespace))
-                    && whole_program(tool, first)
-                    && !runs_other_commands(first)
-                    && match words.get(1) {
-                        Some(second) => SUBCOMMANDS.contains(&first.as_str()) && plain_word(second),
-                        None => !SUBCOMMANDS.contains(&first.as_str()),
-                    }
+                    && command_words(tool, &words.join(" ")).as_ref() == Some(words)
             }
             Rule::Files { tool, dir } => {
                 FILE_TOOLS.contains(&tool.as_str())
+                    && dir.to_str().is_some()
+                    && !drive_relative(dir)
                     && dir.components().all(|c| match c {
                         Component::ParentDir => false,
                         Component::Normal(name) => !protected(name),
@@ -225,7 +217,7 @@ impl Rule {
             }
             Rule::Host { tool, host } => {
                 tool == "WebFetch"
-                    && !host.is_empty()
+                    && has_name(host)
                     && !host.contains(['/', '?', '#', '\\', '@'])
                     && !host.chars().any(|c| c.is_ascii_uppercase())
             }
@@ -234,30 +226,20 @@ impl Rule {
 
     /// True if this rule allows the request.
     pub fn allows(&self, tool: &str, input: &Value) -> bool {
-        if !self.is_valid() || !floor_permits(tool, input) {
+        if self.tool() != tool || !self.is_valid() || !floor_permits(tool, input) {
             return false;
         }
         match self {
-            Rule::Tool(t) => t == tool,
-            Rule::Files { tool: t, dir } => {
-                t == tool
-                    && file_path(input).is_some_and(|path| {
-                        path.has_root() == dir.has_root() && path.starts_with(dir)
-                    })
-            }
-            Rule::Host { tool: t, host: h } => t == tool && host(input).as_ref() == Some(h),
-            Rule::Command { tool: t, words } => {
-                if t != tool {
-                    return false;
-                }
-                let Some(command) = input["command"].as_str() else {
-                    return false;
-                };
-                if compound(command) || !words.first().is_some_and(|w| whole_program(tool, w)) {
-                    return false;
-                }
-                let mut given = command.split_whitespace();
-                words.iter().all(|w| given.next() == Some(w.as_str()))
+            Rule::Tool(_) => true,
+            Rule::Files { dir, .. } => file_path(tool, input)
+                .is_some_and(|path| path.has_root() == dir.has_root() && path.starts_with(dir)),
+            Rule::Host { host: h, .. } => host(input).as_ref() == Some(h),
+            Rule::Command { words, .. } => {
+                input["command"]
+                    .as_str()
+                    .and_then(|command| command_words(tool, command))
+                    .as_ref()
+                    == Some(words)
             }
         }
     }
@@ -275,19 +257,10 @@ pub fn floor_permits(tool: &str, input: &Value) -> bool {
         return false;
     }
     if SHELLS.contains(&tool) {
-        let Some(command) = input["command"].as_str() else {
-            return false;
-        };
-        if compound(command) {
-            return false;
-        }
-        return command
-            .split_whitespace()
-            .next()
-            .is_some_and(|first| whole_program(tool, first) && !runs_other_commands(first));
+        return (input["command"].as_str()).is_some_and(|c| command_words(tool, c).is_some());
     }
     if FILE_TOOLS.contains(&tool) {
-        return file_path(input).is_some();
+        return file_path(tool, input).is_some();
     }
     if tool == "WebFetch" {
         return host(input).is_some();
@@ -295,18 +268,62 @@ pub fn floor_permits(tool: &str, input: &Value) -> bool {
     true
 }
 
+/// The words a rule for this shell command keeps: its program, and the
+/// subcommand for programs that have them (`cargo test`). None if no rule
+/// may cover it: compound, empty, a program cut at a space or quoted, one
+/// that runs other commands, or a subcommand program without a plain
+/// subcommand (`git -C dir`, `cargo +nightly`, `python -c`, `python x.py`,
+/// a bare `git`). The command is checked as sent, not trimmed: `echo hi\n`
+/// runs a second line.
+fn command_words(tool: &str, command: &str) -> Option<Vec<String>> {
+    if compound(command) {
+        return None;
+    }
+    let mut words = command.split_whitespace();
+    let first = words.next()?;
+    if !whole_program(tool, first)
+        || runs_other_commands(first)
+        || !first.chars().any(|c| c.is_alphanumeric())
+    {
+        return None;
+    }
+    let mut kept = vec![first.to_string()];
+    if SUBCOMMANDS.contains(&program_name(first).as_str()) {
+        let second = words.next().filter(|w| plain_word(w))?;
+        kept.push(second.to_string());
+    }
+    Some(kept)
+}
+
+/// A program as the lists know it: no folder, lower case, no `.exe`,
+/// `.cmd` or `.bat`, no version (`python3.12` is `python`).
+fn program_name(program: &str) -> String {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name.to_ascii_lowercase();
+    let name = name
+        .strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".cmd"))
+        .or_else(|| name.strip_suffix(".bat"))
+        .unwrap_or(&name);
+    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if bare.is_empty() { name } else { bare }.to_string()
+}
+
 /// A command that runs more than one thing, or redirects: never covered by a rule.
 ///
 /// Any shell metacharacter counts, not just the usual separators: a single
 /// `&` backgrounds one command and runs the next in Bash, PowerShell runs
 /// `( )`, `@( )`, `{ }` and `&` inside arguments, and it treats a lone CR as
-/// a line break. Tabs are plain spaces; every other control character counts.
+/// a line break. Tabs are plain spaces; every other control character
+/// counts, and so does any space other than a plain one: Bash takes a
+/// no-break space as part of a word, where a split on spaces would not.
 fn compound(command: &str) -> bool {
     command.chars().any(|c| {
         matches!(
             c,
             '&' | '|' | ';' | '<' | '>' | '(' | ')' | '{' | '}' | '`' | '\u{2028}' | '\u{2029}'
         ) || (c.is_control() && c != '\t')
+            || (c.is_whitespace() && c != ' ' && c != '\t')
     })
 }
 
@@ -322,32 +339,32 @@ fn whole_program(tool: &str, word: &str) -> bool {
 /// True for a program that runs whatever its arguments say, and for a
 /// leading `NAME=value` environment assignment.
 fn runs_other_commands(program: &str) -> bool {
-    if program.contains('=') {
-        return true;
-    }
-    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let name = name.to_ascii_lowercase();
-    let name = name
-        .strip_suffix(".exe")
-        .or_else(|| name.strip_suffix(".cmd"))
-        .or_else(|| name.strip_suffix(".bat"))
-        .unwrap_or(&name);
-    WRAPPERS.contains(&name)
+    program.contains('=') || WRAPPERS.contains(&program_name(program).as_str())
 }
 
-/// The file a file tool writes, if a rule may cover it: no `..`, nothing
-/// in a protected folder.
-fn file_path(input: &Value) -> Option<PathBuf> {
-    let path = input["file_path"]
-        .as_str()
-        .or_else(|| input["notebook_path"].as_str())?;
-    let path = Path::new(path);
-    let safe = path.components().all(|c| match c {
-        Component::ParentDir => false,
-        Component::Normal(name) => !protected(name),
-        _ => true,
-    });
+/// The file a file tool writes, if a rule may cover it: NotebookEdit's
+/// `notebook_path`, every other tool's `file_path`; no `..`, nothing in a
+/// protected folder, and no drive without its root (`D:x.txt` is in
+/// whatever folder drive D: was last in).
+fn file_path(tool: &str, input: &Value) -> Option<PathBuf> {
+    let key = if tool == "NotebookEdit" {
+        "notebook_path"
+    } else {
+        "file_path"
+    };
+    let path = Path::new(input[key].as_str()?);
+    let safe = !drive_relative(path)
+        && path.components().all(|c| match c {
+            Component::ParentDir => false,
+            Component::Normal(name) => !protected(name),
+            _ => true,
+        });
     (safe && !path.as_os_str().is_empty()).then(|| path.to_path_buf())
+}
+
+/// A path on a drive but not from its root (Windows: `D:x`).
+fn drive_relative(path: &Path) -> bool {
+    !path.has_root() && path.components().any(|c| matches!(c, Component::Prefix(_)))
 }
 
 /// True for a folder name a file rule never covers (or one that is not
@@ -367,7 +384,16 @@ fn host(input: &Value) -> Option<String> {
     }
     let authority = rest.split(['/', '?', '#', '\\']).next()?;
     let host = authority.rsplit('@').next()?.to_ascii_lowercase();
-    (!host.is_empty()).then_some(host)
+    has_name(&host).then_some(host)
+}
+
+/// True if a host (with or without a port) has a name before the port.
+fn has_name(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    !name.is_empty()
 }
 
 fn plain_word(word: &str) -> bool {
@@ -783,6 +809,108 @@ mod tests {
             for (tool, input) in &requests {
                 assert!(!rule.allows(tool, input), "{rule:?} {tool} {input}");
             }
+        }
+    }
+
+    // Each found by review: a rule that allowed more than the approval.
+    #[test]
+    fn programs_are_known_by_any_name() {
+        for (approved, other) in [
+            ("python.exe --version", "python.exe -c pass"),
+            ("git.exe status", "git.exe push"),
+            ("/usr/bin/git status", "/usr/bin/git push"),
+            ("python3.12 --version", "python3.12 -c pass"),
+        ] {
+            let rule = Rule::for_request("Bash", &json!({ "command": approved }));
+            assert!(
+                rule.as_ref()
+                    .is_none_or(|r| !r.allows("Bash", &json!({ "command": other }))),
+                "{approved} -> {rule:?} allows {other}"
+            );
+        }
+        let git = Rule::for_request("Bash", &json!({"command": "git.exe status -s"})).unwrap();
+        assert_eq!(git.label(), "git.exe status");
+        assert!(git.allows("Bash", &json!({"command": "git.exe status"})));
+    }
+
+    #[test]
+    fn shell_words_that_run_what_follows_get_no_rule() {
+        for command in [
+            "! test -d missing",
+            ". ./env.sh",
+            "source ./env.sh",
+            "if true",
+            "for x in a",
+            "while true",
+        ] {
+            assert!(
+                Rule::for_request("Bash", &json!({ "command": command })).is_none(),
+                "{command}"
+            );
+            assert!(
+                !floor_permits("Bash", &json!({ "command": command })),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_no_break_space_is_not_a_word_break() {
+        let rule = Rule::for_request("Bash", &json!({"command": "./check"})).unwrap();
+        assert!(!rule.allows("Bash", &json!({"command": "./check\u{a0}other"})));
+        assert!(Rule::for_request("Bash", &json!({"command": "./check\u{a0}x"})).is_none());
+    }
+
+    #[test]
+    fn a_drive_without_its_root_is_never_covered() {
+        let rule = Rule::for_request("Write", &file("notes.txt")).unwrap();
+        if cfg!(windows) {
+            assert!(!rule.allows("Write", &file("D:other.txt")));
+            assert!(Rule::for_request("Write", &file("D:other.txt")).is_none());
+            assert!(!floor_permits("Write", &file("D:other.txt")));
+        }
+        assert!(rule.allows("Write", &file("other.txt")));
+    }
+
+    #[test]
+    fn a_notebook_is_its_notebook_path() {
+        let rule =
+            Rule::for_request("NotebookEdit", &json!({"notebook_path": "src/a.ipynb"})).unwrap();
+        let sneaky = json!({"file_path": "src/a", "notebook_path": ".git/book.ipynb"});
+        assert!(!floor_permits("NotebookEdit", &sneaky));
+        assert!(!rule.allows("NotebookEdit", &sneaky));
+        assert!(Rule::for_request("NotebookEdit", &sneaky).is_none());
+    }
+
+    #[test]
+    fn a_url_without_a_host_gets_no_rule() {
+        for url in ["https://:443/", "https://user@:80/x", "https://[]/"] {
+            assert!(
+                Rule::for_request("WebFetch", &json!({ "url": url })).is_none(),
+                "{url}"
+            );
+            assert!(!floor_permits("WebFetch", &json!({ "url": url })), "{url}");
+        }
+        let v6 = Rule::for_request("WebFetch", &json!({"url": "http://[::1]:8080/x"})).unwrap();
+        assert_eq!(v6.label(), "WebFetch of [::1]:8080");
+        assert!(
+            !Rule::Host {
+                tool: "WebFetch".into(),
+                host: ":443".into()
+            }
+            .is_valid()
+        );
+    }
+
+    // The floor agrees with the rules: a subcommand program needs its
+    // subcommand, as for a rule.
+    #[test]
+    fn the_floor_refuses_what_no_rule_could_cover() {
+        for command in ["python -c pass", "git -C dir status", "git"] {
+            assert!(
+                !floor_permits("Bash", &json!({ "command": command })),
+                "{command}"
+            );
         }
     }
 }
