@@ -1,0 +1,6 @@
+schema = 2
+name = "Upper"
+version = "0.1.0"
+description = "Fixture"
+[h7]
+api = "^1"

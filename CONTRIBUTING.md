@@ -85,6 +85,25 @@ scripts/         build, registry.py, pr-label.sh
 docs/            design specs, plans and the README's images
 ```
 
+### Dependency rules
+
+`scripts/check-deps.py` checks them on every pull request (CI's `changes`
+job), from the files alone: `python scripts/check-deps.py`.
+
+- `protocol/rust` (`h7-protocol`, the wire types) depends on no other H7
+  crate; other crates under `protocol/` depend only on `protocol/`.
+- `server/` crates depend only on `protocol/rust` and `server/`; only
+  `devtools/` may depend on `h7-server`.
+- A client under `clients/<name>/` uses only `protocol/` (Rust crates)
+  and imports only its own files and `protocol/ts/` (TypeScript).
+- `devtools/` may use anything except clients.
+- Every crate is listed by name in the root `members`; nothing is tracked
+  under the old `crates/` or `tui/`; the public paths that shipped tools
+  and old updaters read (`plugin-registry/index.json`, `scripts/build`,
+  `install.py`, ...) stay where they are.
+
+An exception goes in the script's `ALLOW`, with the reason.
+
 `clients/tui/src/protocol.ts` is generated from `h7-protocol`; don't edit it by
 hand. The design is
 [`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
@@ -173,7 +192,8 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `clients/tui/` | tui, e2e (`clients/tui/src/protocol.ts`: rust too) |
 | `plugin-registry/` | rust, e2e, index, luau |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `qa/fixtures/` | python |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
+| `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
@@ -292,6 +312,7 @@ end)
   (an option is a string or `{label, description, current}`);
   `ctx.action(name, arg?, {session_id?, back?}?)` runs `resume`, `help`,
   `quit`, `clear_screen`, `open_agent`, `open_session` (a session id),
+  `open_chat` (a stored chat id, opened in the window's folder),
   `compose` (puts `arg` in the input for the user to edit and send) or
   `toast` (shows `arg` for a moment, outside the transcript). For
   `open_agent`, `session_id` names the agent's thread when it is not the
@@ -325,7 +346,10 @@ end)
   `waiting`, `since_ms` when that last changed, `action` from the latest
   tool call, `attached_clients`, ...);
   `h7.fs.read(path)`, `h7.fs.parent(path)` and `h7.fs.join(dir, path)`
-  read small text files;
+  read small text files; `h7.fs.exists(path)` says whether a file or
+  folder is there, and `h7.fs.find_up(dir, name)` returns `dir/name` or
+  the nearest one in a folder above it (`nil` if none), as for `.git`
+  (never on a network share);
   `h7.working_words(words, {every_ms, style})` sets the words the working
   line shows while Claude thinks.
 - `h7.complete({model, prompt, max_tokens}, fn(answer, ctx))` asks a
