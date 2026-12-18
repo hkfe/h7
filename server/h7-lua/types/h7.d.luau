@@ -415,6 +415,9 @@ export type ApprovalNeededEvent = {
   --- Rule the user can allow for the rest of the session, if offered.
   --- @since 1.0
   always: string?,
+  --- Where that rule may be kept: "session", "folder", "global".
+  --- @since 1.0
+  always_scopes: {string}?,
   --- Id of the subagent asking for approval, if any.
   --- @since 1.0
   agent_id: string?,
@@ -508,6 +511,9 @@ export type TurnEndedEvent = {
   --- Context window in tokens, zero if unknown.
   --- @since 1.0
   context_window: number,
+  --- True if the turn failed (a notice says why).
+  --- @since 1.0
+  is_error: boolean?,
 }
 
 --- The session's status changed or H7 reopened its chat.
@@ -885,6 +891,40 @@ export type Session = {
   --- Read the main agent's latest todo list.
   --- @since 1.0
   todos: (self: Session) -> {Todo},
+  --- What this plugin keeps about the thread's chat ({} before it has one).
+  --- @since 1.0
+  meta: (self: Session) -> {[string]: any},
+  --- Set or remove (nil) one key of it; with inherit, a fork gets it too.
+  --- An error before the thread has a chat.
+  --- @since 1.0
+  set_meta: (self: Session, key: string, value: any, opts: MetaOptions?) -> (),
+  --- Open a new thread with this thread's transcript; its first message
+  --- starts a chat of its own. Another plugin's thread needs sessions.
+  --- @since 1.0
+  fork: (self: Session, opts: ForkOptions?) -> ForkResult,
+}
+
+--- How set_meta keeps a key.
+--- @since 1.0
+export type MetaOptions = {
+  --- A fork of the chat gets the key too.
+  inherit: boolean?,
+}
+
+--- What session:fork makes.
+--- @since 1.0
+export type ForkOptions = {
+  --- The new thread's name; "fork: <the thread's name>" if nil.
+  name: string?,
+  --- The message the fork ends at (needs a claude that can).
+  at_entry: string?,
+}
+
+--- The new thread's id, or why there is none.
+--- @since 1.0
+export type ForkResult = {
+  session_id: string?,
+  error: string?,
 }
 
 --- Metadata H7 keeps for a chat.
@@ -899,6 +939,12 @@ export type Chat = {
   --- Plugin that supplied the name, if any.
   --- @since 1.0
   named_by: string?,
+  --- What this plugin keeps about the chat (its own only, at most 4 KiB).
+  --- @since 1.0
+  meta: (self: Chat) -> {[string]: any},
+  --- Set or remove (nil) one key of it; with inherit, a fork gets it too.
+  --- @since 1.0
+  set_meta: (self: Chat, key: string, value: any, opts: MetaOptions?) -> (),
 }
 
 --- Build and system information returned by h7.about().
@@ -1466,6 +1512,18 @@ export type ApprovalVerdict = {
   offer: (boolean | {scopes: {string}})?,
 }
 
+--- Work under way: h7.spawn, and h7.complete, h7.run and h7.agents.start
+--- called without a callback, return one. Inside a task (any entry point,
+--- or a spawned function), :await() waits for it and returns
+--- (value, nil) or (nil, error). It is userdata, not a table.
+--- @since 1.0
+export type Future<T> = {
+  await: (self: Future<T>) -> (T?, H7Error?),
+  done: (self: Future<T>) -> boolean,
+  cancel: (self: Future<T>) -> (),
+  on_done: (self: Future<T>, callback: (value: T?, err: H7Error?) -> ()) -> (),
+}
+
 --- What h7.on returns: off() stops that handler; calling it again does nothing.
 --- @since 1.0
 export type Subscription = {
@@ -1522,6 +1580,31 @@ export type On =
 
 --- H7's plugin API. Each plugin gets its own table.
 --- @since 1.0
+--- One line of a Claude chat, from h7.history.scan.
+--- @since 1.0
+export type HistoryItem = {
+  chat_id: string,
+  cwd: string?,
+  entry_id: string?,
+  at_ms: number?,
+  --- "user" or "assistant".
+  role: string,
+  text: string,
+}
+
+--- A batch of h7.history.scan: pass cursor to the next call. reset lists
+--- chats to read again from the start, gone the chats deleted.
+--- @since 1.0
+export type HistoryBatch = {
+  cursor: string?,
+  done: boolean?,
+  restarted: boolean?,
+  reset: {string}?,
+  gone: {string}?,
+  items: {HistoryItem}?,
+  error: string?,
+}
+
 declare h7: {
   --- Plugin API version and feature checks.
   --- This table is read-only.
@@ -1585,7 +1668,7 @@ declare h7: {
   about: () -> About,
   --- Ask a model outside the chat. Requires the model permission.
   --- @since 1.0
-  complete: (spec: Completion, callback: (answer: Answer, ctx: Context) -> ()) -> (),
+  complete: ((spec: Completion, callback: (answer: Answer, ctx: Context) -> ()) -> ()) & ((spec: Completion) -> Future<Answer>),
   --- Manage Discord Rich Presence with the presence permission.
   --- @since 1.0
   presence: {
@@ -1604,11 +1687,11 @@ declare h7: {
   agents: {
     --- Start a session and receive its id or an error. Listen for background_ended for results.
     --- @since 1.0
-    start: (spec: AgentStart, callback: (result: AgentResult, ctx: Context) -> ()) -> (),
+    start: ((spec: AgentStart, callback: (result: AgentResult, ctx: Context) -> ()) -> ()) & ((spec: AgentStart) -> Future<AgentResult>),
   },
   --- Run a declared program with the run permission.
   --- @since 1.0
-  run: (spec: Run, callback: (result: RunResult, ctx: Context) -> ()) -> (),
+  run: ((spec: Run, callback: (result: RunResult, ctx: Context) -> ()) -> ()) & ((spec: Run) -> Future<RunResult>),
   --- Load a plugin or module by name and return its value.
   --- @since 1.0
   require: (name: string) -> any,
@@ -1633,6 +1716,19 @@ declare h7: {
   --- Pin or unpin a chat by Claude chat id.
   --- @since 1.0
   pin_chat: (id: string, pinned: boolean) -> (),
+  --- Read every Claude chat on this computer with the history permission
+  --- (asked once; never for folder plugins), a batch at a time.
+  --- @since 1.0
+  history: {
+    --- Read the batch after cursor (nil: from the start), off the plugin thread.
+    --- @since 1.0
+    scan: (cursor: string?, callback: (batch: HistoryBatch, ctx: Context) -> ()) -> (),
+  },
+  --- Run a function as a task of its own, once the entry point under way
+  --- returns. Its future gets what the function returns, or its error.
+  --- At most 32 tasks per plugin.
+  --- @since 1.0
+  spawn: <T>(fn: () -> T) -> Future<T>,
   --- Approval hooks: one per plugin, which may only narrow what H7 does.
   approvals: {
     --- Set this plugin's hook (a second call replaces it). It answers at
@@ -1657,6 +1753,9 @@ declare h7: {
     --- Same as chat.
     get: (id: string) -> Chat?,
   },
+  --- The server's clock: Unix time in milliseconds.
+  --- @since 1.0
+  now_ms: () -> number,
   --- The JSON null: a value that stands for null in stored and sent data.
   --- @since 1.0
   null: any,
