@@ -5,7 +5,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 static LOG: OnceLock<Mutex<File>> = OnceLock::new();
 
@@ -44,7 +44,10 @@ fn rotate(path: &Path, max: u64) {
 /// Writes one line, prefixed with the Unix time in seconds.
 pub fn write(text: impl Display) {
     let Some(log) = LOG.get() else { return };
-    let secs = SystemTime::now()
+    if h7_core::testkit::fault("log.write").is_err() {
+        return;
+    }
+    let secs = h7_core::testkit::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);

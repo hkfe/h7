@@ -2,3 +2,5 @@
 scripts/build text eol=lf
 packaging/install/install.sh text eol=lf
 devtools/fuzz/regressions/** -text
+# Snapshot grids are compared byte for byte.
+*.snap text eol=lf

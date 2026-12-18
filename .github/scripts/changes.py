@@ -34,6 +34,7 @@ RUST_INPUTS = [
     "protocol/*",
     "server/*",
     "devtools/fake-claude/*",
+    "devtools/h7-snap/*",
     "devtools/h7-qa/*",
     # Workspace tests run the fuzz targets on seeds and saved regressions.
     "devtools/h7-fuzz-targets/*",
