@@ -1931,8 +1931,19 @@ fn run(
     if !programs.contains(&cmd) {
         let list: Vec<&str> = programs.iter().map(String::as_str).collect();
         return Err(mlua::Error::runtime(format!(
-            "h7.run: {plugin} may run only {} (what it declares it runs), not {cmd}",
-            list.join(", ")
+            "h7.run: {plugin} may run only {} ({}), not {cmd}",
+            list.join(", "),
+            if registry
+                .borrow()
+                .settings
+                .plugins
+                .get(&plugin)
+                .is_some_and(|(m, _)| m.schema >= 2)
+            {
+                "its [permissions] run"
+            } else {
+                "its --! run line"
+            }
         )));
     }
     let Some(access) = access.cloned() else {
