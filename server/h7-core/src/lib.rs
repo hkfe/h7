@@ -5,6 +5,7 @@ pub mod agents;
 pub mod config;
 pub mod gate;
 mod home;
+pub mod plugins_lock;
 pub mod rules;
 pub mod run;
 mod session;
