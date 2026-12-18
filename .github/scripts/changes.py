@@ -61,7 +61,8 @@ GROUPS = {
     # generated protocol.ts.
     "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts", "qa/fixtures/*"],
     # The TUI, and the protocol it is generated from (ts-rs).
-    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*"],
+    # The snapshot corpus: the TUI's `.snap` writer must read and write it.
+    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.

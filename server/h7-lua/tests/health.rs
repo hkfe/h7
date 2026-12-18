@@ -117,3 +117,25 @@ fn a_plugin_that_did_not_load_says_why() {
         "{broken:?}"
     );
 }
+
+/// What `health()` leaves to run later never runs: health only answers.
+#[test]
+fn a_health_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("late.luau"),
+        r#"h7.after(10000, function() end)
+return { health = function(check)
+  h7.after(0, function(ctx) ctx.notify("late") end)
+  check.ok("fine")
+end }"#,
+    )
+    .unwrap();
+    let mut scripts = load(dir.path());
+    let due = scripts.next_timer();
+    assert!(scripts.health("late").is_some());
+    assert_eq!(scripts.next_timer(), due);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    scripts.run_timers();
+    assert!(scripts.take_output().is_empty());
+}

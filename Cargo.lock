@@ -307,8 +307,10 @@ dependencies = [
 name = "h7-core"
 version = "0.2.1"
 dependencies = [
+ "h7-acp",
  "h7-backend",
  "h7-claude",
+ "h7-codex",
  "h7-history",
  "proptest",
  "serde",
