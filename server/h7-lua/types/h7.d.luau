@@ -91,6 +91,7 @@ export type Question = {
 }
 
 --- H7 opened a session before its first message.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type OpenedEvent = {
   --- Event name received by opened and wildcard handlers.
@@ -105,6 +106,7 @@ export type OpenedEvent = {
 }
 
 --- The opened event under its new name.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type SessionOpenedEvent = {
   --- Event name received by session_opened handlers.
@@ -119,6 +121,7 @@ export type SessionOpenedEvent = {
 }
 
 --- A window started showing this session.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type AttachedEvent = {
   --- Event name for h7.on.
@@ -133,6 +136,7 @@ export type AttachedEvent = {
 }
 
 --- A window closed or switched away from this session.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type DetachedEvent = {
   --- Event name for h7.on.
@@ -147,6 +151,7 @@ export type DetachedEvent = {
 }
 
 --- An idle session stopped its CLI process and stays in h7.sessions().
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type DormantEvent = {
   --- Event name for h7.on.
@@ -161,6 +166,7 @@ export type DormantEvent = {
 }
 
 --- A dormant session read its chat again.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type WokeEvent = {
   --- Event name for h7.on.
@@ -175,6 +181,7 @@ export type WokeEvent = {
 }
 
 --- H7 closed the session and removed it from h7.sessions().
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type ClosedEvent = {
   --- Event name received by closed and wildcard handlers.
@@ -189,6 +196,7 @@ export type ClosedEvent = {
 }
 
 --- The closed event under its new name.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type SessionClosedEvent = {
   --- Event name received by session_closed handlers.
@@ -203,6 +211,7 @@ export type SessionClosedEvent = {
 }
 
 --- The CLI started or switched to a chat.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type StartedEvent = {
   --- Event name for h7.on.
@@ -229,6 +238,7 @@ export type StartedEvent = {
 }
 
 --- The user sent a message.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type UserEvent = {
   --- Event name for h7.on.
@@ -243,6 +253,7 @@ export type UserEvent = {
 }
 
 --- A fragment of streaming assistant text. Subscribe explicitly to receive it.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type TextDeltaEvent = {
   --- Event name for h7.on.
@@ -257,6 +268,7 @@ export type TextDeltaEvent = {
 }
 
 --- A fragment of streaming thought. Subscribe explicitly to receive it.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type ThinkingDeltaEvent = {
   --- Event name for h7.on.
@@ -271,6 +283,7 @@ export type ThinkingDeltaEvent = {
 }
 
 --- The assistant finished a text block.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type TextEvent = {
   --- Event name for h7.on.
@@ -285,6 +298,7 @@ export type TextEvent = {
 }
 
 --- The assistant finished a thinking block.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type ThinkingEvent = {
   --- Event name for h7.on.
@@ -305,6 +319,7 @@ export type ThinkingEvent = {
 }
 
 --- Running total of output tokens during a turn.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type UsageEvent = {
   --- Event name for h7.on.
@@ -319,6 +334,7 @@ export type UsageEvent = {
 }
 
 --- A tool started.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type ToolCallEvent = {
   --- Event name for h7.on.
@@ -339,6 +355,7 @@ export type ToolCallEvent = {
 }
 
 --- A running tool reported progress.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type ToolOutputEvent = {
   --- Event name for h7.on.
@@ -356,6 +373,7 @@ export type ToolOutputEvent = {
 }
 
 --- A tool returned a result.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type ToolResultEvent = {
   --- Event name for h7.on.
@@ -376,6 +394,7 @@ export type ToolResultEvent = {
 }
 
 --- Claude needs permission to use a tool.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type ApprovalNeededEvent = {
   --- Event name for h7.on.
@@ -408,6 +427,7 @@ export type ApprovalNeededEvent = {
 }
 
 --- Claude asked the user one or more questions.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type QuestionEvent = {
   --- Event name for h7.on.
@@ -434,6 +454,7 @@ export type QuestionEvent = {
 }
 
 --- Claude withdrew an approval request or question.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type ApprovalCancelledEvent = {
   --- Event name for h7.on.
@@ -448,6 +469,7 @@ export type ApprovalCancelledEvent = {
 }
 
 --- A window answered an approval request or question.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type ApprovalResolvedEvent = {
   --- Event name for h7.on.
@@ -462,6 +484,7 @@ export type ApprovalResolvedEvent = {
 }
 
 --- A turn finished, including a turn that ended early.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type TurnEndedEvent = {
   --- Event name for h7.on.
@@ -488,6 +511,7 @@ export type TurnEndedEvent = {
 }
 
 --- The session's status changed or H7 reopened its chat.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type StatusEvent = {
   --- Event name for h7.on.
@@ -511,6 +535,7 @@ export type StatusEvent = {
 }
 
 --- The CLI exited. The next message can restart it.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type EndedEvent = {
   --- Event name for h7.on.
@@ -525,6 +550,7 @@ export type EndedEvent = {
 }
 
 --- A notice about the session.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type NoticeEvent = {
   --- Event name for h7.on.
@@ -542,6 +568,7 @@ export type NoticeEvent = {
 }
 
 --- A subagent's state changed.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type AgentEvent = {
   --- Event name for h7.on.
@@ -556,6 +583,7 @@ export type AgentEvent = {
 }
 
 --- A subagent's own event. The outer event carries the session id.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type NestedEvent =
   { kind: "text", text: string }
@@ -566,6 +594,7 @@ export type NestedEvent =
   | { kind: "notice", text: string, level: Level }
 
 --- One event from a subagent's stream. Subscribe explicitly to receive it.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type AgentStreamEvent = {
   --- Event name for h7.on.
@@ -586,6 +615,7 @@ export type AgentStreamEvent = {
 }
 
 --- The main agent updated its todo list.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type TodosEvent = {
   --- Event name for h7.on.
@@ -600,6 +630,7 @@ export type TodosEvent = {
 }
 
 --- A background turn or process ended. The launching runtime receives this event.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type BackgroundEndedEvent = {
   --- Event name for h7.on.
@@ -641,6 +672,7 @@ export type BackgroundEndedEvent = {
 }
 
 --- Events sent to "*" handlers. Check kind to narrow the fields.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type WildcardEvent =
   OpenedEvent | AttachedEvent | DetachedEvent | DormantEvent | WokeEvent | ClosedEvent
@@ -651,17 +683,18 @@ export type WildcardEvent =
   | AgentEvent | TodosEvent | BackgroundEndedEvent
 
 --- All payloads, including explicit subscriptions and the two lifecycle aliases.
+--- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type H7Event = WildcardEvent | TextDeltaEvent | ThinkingDeltaEvent | AgentStreamEvent
   | SessionOpenedEvent | SessionClosedEvent
 
 --- A timer belongs to the plugin until it fires, is cancelled or the plugin unloads.
 --- @since 1.0
-declare class Timer
+export type Timer = {
   --- Stop future calls. Safe to call again after the timer stops.
   --- @since 1.0
-  function cancel(self): ()
-end
+  cancel: (self: Timer) -> (),
+}
 
 --- Permission modes accepted by session:set_mode and h7.agents.start.
 --- @since 1.0
@@ -726,15 +759,12 @@ export type Background = {
   ended: boolean,
 }
 
---- Snapshot returned by h7.sessions() and session:info().
+--- Fields shared by h7.sessions() and session:info().
 --- @since 1.0
-export type SessionInfo = {
+export type SessionSnapshot = {
   --- H7's thread id.
   --- @since 1.0
   session_id: string,
-  --- Local numeric key when the session can be looked up.
-  --- @since 1.0
-  key: number?,
   --- Revision of this snapshot, increasing with each change.
   --- @since 1.0
   rev: number,
@@ -791,6 +821,22 @@ export type SessionInfo = {
   dormant: boolean?,
 }
 
+--- An entry in h7.sessions().
+--- @since 1.0
+export type SessionInfo = SessionSnapshot & {
+  --- Local numeric key when the session can be looked up.
+  --- @since 1.0
+  key: number?,
+}
+
+--- The snapshot returned by a successful session:info() call.
+--- @since 1.0
+export type SessionInfoWithKey = SessionSnapshot & {
+  --- The same numeric key returned by session:key().
+  --- @since 1.0
+  key: number,
+}
+
 --- A stored transcript entry. History uses the core's "type" tag.
 --- @since 1.0
 export type HistoryEntry =
@@ -802,44 +848,44 @@ export type HistoryEntry =
 
 --- A handle to a thread. Driving another thread requires the sessions permission.
 --- @since 1.0
-declare class Session
+export type Session = {
   --- Send a message to the thread.
   --- @since 1.0
-  function send(self, text: string): ()
+  send: (self: Session, text: string) -> (),
   --- Stop the running turn.
   --- @since 1.0
-  function interrupt(self): ()
+  interrupt: (self: Session) -> (),
   --- Request a model switch now or on the next launch.
   --- @since 1.0
-  function set_model(self, model: string): ()
+  set_model: (self: Session, model: string) -> (),
   --- Change permission mode. Turning approvals off requires the bypass permission.
   --- @since 1.0
-  function set_mode(self, mode: PermissionMode): ()
+  set_mode: (self: Session, mode: PermissionMode) -> (),
   --- Set the effort for the next message and following turns.
   --- @since 1.0
-  function set_effort(self, effort: Effort): ()
+  set_effort: (self: Session, effort: Effort) -> (),
   --- H7's thread id, or nil once closed.
   --- @since 1.0
-  function id(self): string?
+  id: (self: Session) -> string?,
   --- The thread's entry in h7.sessions(), or nil once closed.
   --- @since 1.0
-  function info(self): SessionInfo?
+  info: (self: Session) -> SessionInfoWithKey?,
   --- Read the current state of the session.
   --- @since 1.0
-  function status(self): SessionStatus
+  status: (self: Session) -> SessionStatus,
   --- Read the stored transcript loaded when the chat was reopened.
   --- @since 1.0
-  function history(self): {HistoryEntry}
+  history: (self: Session) -> {HistoryEntry},
   --- The numeric session key, available before Claude assigns a chat id.
   --- @since 1.0
-  function key(self): number
+  key: (self: Session) -> number,
   --- List this session's subagents.
   --- @since 1.0
-  function agents(self): {Agent}
+  agents: (self: Session) -> {Agent},
   --- Read the main agent's latest todo list.
   --- @since 1.0
-  function todos(self): {Todo}
-end
+  todos: (self: Session) -> {Todo},
+}
 
 --- Metadata H7 keeps for a chat.
 --- @since 1.0
@@ -982,9 +1028,9 @@ export type Style = {
   anim: Anim?,
 }
 
---- Plain text or a table with style fields beside the text or inside style.
+--- Plain text, a number, a boolean or a table with style fields beside the text or inside style.
 --- @since 1.0
-export type Span = string | (Style & {
+export type Span = string | number | boolean | (Style & {
   --- Text to draw, empty by default.
   --- @since 1.0
   text: string?,
@@ -997,9 +1043,9 @@ export type Span = string | (Style & {
   style: Style,
 }
 
---- A string or a sequence of plain and styled spans.
+--- A string, a number, a boolean or a sequence of spans.
 --- @since 1.0
-export type Line = string | {Span}
+export type Line = string | number | boolean | {Span}
 
 --- A choice in ctx.pick, given as a label or a table.
 --- @since 1.0
@@ -1435,7 +1481,8 @@ export type On =
 --- H7's plugin API. Each plugin gets its own table.
 --- @since 1.0
 declare h7: {
-  --- Read-only plugin API version and feature checks.
+  --- Plugin API version and feature checks.
+  --- This table is read-only.
   --- @since 1.0
   api: {
     --- Semantic version of the plugin API.

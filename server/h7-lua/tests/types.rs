@@ -44,6 +44,41 @@ fn fields(header: &str) -> BTreeMap<String, &'static str> {
     panic!("unclosed {header}");
 }
 
+#[test]
+fn definitions_are_well_formed() {
+    // The script compiler understands type aliases. Turn the sole global
+    // declaration into one so it checks delimiters and nested fields too.
+    assert!(!fields("declare h7: {").is_empty());
+    let source = TYPES.replacen("declare h7: {", "type H7 = {", 1);
+    let mut exports = BTreeSet::new();
+    for line in source.lines().map(str::trim) {
+        assert!(
+            !line.starts_with("declare "),
+            "unexpected declaration: {line}"
+        );
+        if let Some(alias) = line.strip_prefix("export type ") {
+            let name = alias.split([' ', '<']).next().unwrap();
+            assert!(exports.insert(name), "duplicate type {name}");
+        }
+    }
+    mlua::chunk::Compiler::new()
+        .compile(&source)
+        .expect("invalid syntax in h7.d.luau");
+
+    // Compilation doesn't resolve types. Outside comments and string literals,
+    // capitalized names are exports, apart from Handler's type parameter T.
+    for line in TYPES.lines() {
+        let code = line.split("--").next().unwrap();
+        for part in code.split('"').step_by(2) {
+            for name in part.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                if name.starts_with(char::is_uppercase) && name != "T" {
+                    assert!(exports.contains(name), "unknown type {name} in {line}");
+                }
+            }
+        }
+    }
+}
+
 /// Report just the differences, including the table or event each key belongs to.
 fn check_names(scripts: &mut Scripts, declared: BTreeSet<String>) {
     let mut live = BTreeSet::new();
