@@ -81,6 +81,21 @@ fn responses(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// Waits until fake-claude got `n` control responses (it logs each as it
+/// reads it, a moment after it was sent), then returns them.
+fn responses_soon(dir: &Path, n: usize) -> Vec<Value> {
+    let begun = Instant::now();
+    loop {
+        let got = fs::read_to_string(dir.join("fake-claude.log"))
+            .map(|_| responses(dir))
+            .unwrap_or_default();
+        if got.len() >= n || begun.elapsed() > Duration::from_secs(10) {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 type Decide = dyn Fn(&GateRequest) -> Option<Verdicts> + Send + Sync;
 
 /// Hooks that answer as `decide` says (never, for `None`), `delay` after
@@ -276,7 +291,9 @@ fn dont_ask_again_never_allows_a_call_a_hook_asked_about() {
         }
     }
     session.approve_always("req-par-0").unwrap();
+    assert_eq!(responses_soon(&dir, 1).len(), 1);
     // Not asked about again: it waits for the user.
+    std::thread::sleep(GATE_DEADLINE * 2);
     assert_eq!(hooks.asked.lock().unwrap().len(), 2);
     assert!(session.waiting());
     assert_eq!(responses(&dir).len(), 1);
