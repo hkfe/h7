@@ -121,6 +121,13 @@ impl Backend for ClaudeBackend {
     fn isolates_untrusted(&self) -> bool {
         true
     }
+
+    /// Claude refuses `bypassPermissions` unless it was launched in it
+    /// (with `--dangerously-skip-permissions`).
+    fn mode_at_launch(&self, launched: Option<&str>, mode: &str) -> bool {
+        let bypass = H7Mode::BypassPermissions.id();
+        mode == bypass && launched != Some(bypass)
+    }
 }
 
 /// Claude Code's models (its aliases), modes and efforts: the lists the

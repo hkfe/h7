@@ -557,6 +557,51 @@ fn a_new_effort_restarts_claude_at_the_next_message_resuming_the_chat() {
     assert!(wrong.to_string().contains("low, medium, high, xhigh, max"));
 }
 
+// Claude refuses `bypassPermissions` unless launched in it: chosen while
+// `claude` runs, it applies from the next message, which restarts it with
+// `--dangerously-skip-permissions`, resuming the chat.
+#[test]
+fn bypass_chosen_while_claude_runs_restarts_it_at_the_next_message() {
+    let world = World::new();
+    let dir = world.folder("bypass", "text.jsonl");
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let id = session.status().session_id.unwrap();
+
+    session.set_mode("bypassPermissions").unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::ModeChanged { mode } if mode == "bypassPermissions"),
+    );
+    assert_eq!(session.status().mode, "bypassPermissions");
+    // Not asked of the running `claude`, which would refuse it.
+    let asked = log_lines(&dir);
+    assert!(
+        !asked
+            .iter()
+            .any(|l| l["request"]["subtype"] == "set_permission_mode"),
+        "{asked:?}"
+    );
+    assert_eq!(log_args(&dir).len(), 1);
+
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 2, "{args:?}");
+    assert_eq!(
+        flag(&args[1], "--permission-mode"),
+        Some("bypassPermissions")
+    );
+    assert!(
+        args[1]
+            .iter()
+            .any(|a| a == "--dangerously-skip-permissions")
+    );
+    assert_eq!(flag(&args[1], "--resume"), Some(id.as_str()));
+}
+
 // `default` drops `--effort` again: the CLI picks, from the next message.
 #[test]
 fn the_default_effort_launches_without_the_flag() {

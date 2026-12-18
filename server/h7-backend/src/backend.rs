@@ -65,6 +65,11 @@ pub trait Backend: Send + Sync {
     fn isolates_untrusted(&self) -> bool {
         false
     }
+    /// Whether a CLI launched in mode `launched` takes mode `mode` only at
+    /// launch: a running one restarts with it at the next message.
+    fn mode_at_launch(&self, _launched: Option<&str>, _mode: &str) -> bool {
+        false
+    }
 }
 
 /// One running CLI. Nothing here waits for the CLI: writes are queued.
