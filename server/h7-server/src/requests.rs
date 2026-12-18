@@ -190,6 +190,8 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 .plugins
                 .load(PathBuf::from(cwd))
                 .into_iter()
+                // What the client did not ask for is left out.
+                .filter(|ui| conn.wants(&ui.piece))
                 .map(|ui| UiItem {
                     ui_id: ui.ui_id,
                     piece: ui.piece,

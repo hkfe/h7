@@ -8,8 +8,9 @@
 //!   Kinds: `enospc` (the disk is full: the OS's own error), `epipe` (the
 //!   other end is gone), `pause` (writes `<H7_HOME>/chaos.<point>.reached`,
 //!   then waits until `chaos.<point>.go` exists there), `panic`. `times`
-//!   is how many calls fail before it stops (default: all of them); a
-//!   bare number is `panic` that many times.
+//!   is how many calls fail before it stops (default: all of them), or
+//!   `a-b`, calls `a` to `b` (from 1); a bare number is `panic` that many
+//!   times.
 //! - `H7_TEST_CLOCK`: the time, in milliseconds since the Unix epoch.
 //! - `H7_TEST_SEED`: a number; [`seed_for`] mixes it with a name.
 //!
@@ -78,10 +79,10 @@ fn due(spec: &str, point: &str, call: u64) -> Option<Kind> {
         if name != point {
             return None;
         }
-        let (kind, times) = match rule.split_once(':') {
-            Some((kind, times)) => (kind, Some(times.parse::<u64>().ok()?)),
+        let (kind, calls) = match rule.split_once(':') {
+            Some((kind, times)) => (kind, Some(calls(times)?)),
             None => match rule.parse::<u64>() {
-                Ok(n) => ("panic", Some(n)),
+                Ok(n) => ("panic", Some((1, n))),
                 Err(_) => (rule, None),
             },
         };
@@ -92,8 +93,18 @@ fn due(spec: &str, point: &str, call: u64) -> Option<Kind> {
             "panic" => Kind::Panic,
             _ => return None,
         };
-        times.is_none_or(|t| call <= t).then_some(kind)
+        calls
+            .is_none_or(|(from, to)| (from..=to).contains(&call))
+            .then_some(kind)
     })
+}
+
+/// The calls `n` (1 to n) or `a-b` (a to b) name.
+fn calls(text: &str) -> Option<(u64, u64)> {
+    match text.split_once('-') {
+        Some((from, to)) => Some((from.parse().ok()?, to.parse().ok()?)),
+        None => Some((1, text.parse().ok()?)),
+    }
 }
 
 /// The OS's own "disk full" error.
@@ -171,6 +182,16 @@ mod tests {
         assert_eq!(due(spec, "home.write", 1), None);
         assert_eq!(due("kept.write=melt", "kept.write", 1), None);
         assert_eq!(due("kept.write=enospc:x", "kept.write", 1), None);
+    }
+
+    #[test]
+    fn a_range_fires_on_those_calls_only() {
+        let spec = "kept.write=enospc:2-3";
+        assert_eq!(due(spec, "kept.write", 1), None);
+        assert_eq!(due(spec, "kept.write", 2), Some(Kind::Enospc));
+        assert_eq!(due(spec, "kept.write", 3), Some(Kind::Enospc));
+        assert_eq!(due(spec, "kept.write", 4), None);
+        assert_eq!(due("kept.write=enospc:2-x", "kept.write", 2), None);
     }
 
     #[test]
