@@ -103,7 +103,11 @@ bash scripts/site-build.sh
 python -m unittest discover -s devtools/docs -t devtools/docs
 ```
 
-The output, `site/docs/`, is not committed.
+The plugin pages (`/docs/plugins`) come from `plugin-registry/index.json`
+and each `plugin.toml`. `site/docs.js` adds search (`/`, over
+`/docs/search.json`) and keys (`[` `]` previous and next page, `g` the
+index, `?` the keys). The link check also checks `#anchors` under
+`/docs`. The output, `site/docs/`, is not committed.
 
 ## Tests
 

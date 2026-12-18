@@ -138,6 +138,29 @@ class SiteTest(unittest.TestCase):
                 if ref.startswith(("http://", "https://")):
                     self.assertNotRegex(text, r'<(?:script|link)[^>]+' + re.escape(ref), path)
 
+    def test_the_search_index(self):
+        import json
+
+        entries = json.loads((self.out / "search.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(entries), len(self.sections[0].pages))
+        for entry in entries:
+            self.assertEqual(set(entry), {"t", "u", "s", "h", "x"})
+            self.assertTrue(entry["u"].startswith("/docs/"))
+            for pair in entry["h"]:
+                self.assertEqual(len(pair), 2)
+            self.assertNotIn("<", entry["x"])
+        keys = next(e for e in entries if e["u"] == "/docs/guide/keys")
+        self.assertIn(["the-input", "The input"], keys["h"])
+        self.assertIn("Shift+Enter", keys["x"])
+
+    def test_prev_and_next_follow_the_nav(self):
+        text = (self.out / "guide" / "first-thread.html").read_text(encoding="utf-8")
+        self.assertIn('<link rel="prev" href="/docs/guide/install">', text)
+        self.assertIn('<link rel="next" href="/docs/guide/keys">', text)
+        first = (self.out / "guide" / "install.html").read_text(encoding="utf-8")
+        self.assertNotIn('rel="prev"', first)
+        self.assertIn('<script src="/docs.js" defer></script>', first)
+
     def test_no_box_drawing_glyphs(self):
         for path in self.written:
             text = path.read_text(encoding="utf-8")
