@@ -190,6 +190,12 @@ def search_index(sections: List[Section]) -> List[dict]:
     return entries
 
 
+def _write(path: Path, text: str) -> None:
+    # Path.write_text has no `newline` before Python 3.10.
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
 def write_site(out: Path, sections: List[Section], version: str) -> List[Path]:
     """Writes every page under `out` (`out/index.html`,
     `out/<section>/<slug>.html`) and returns the files written."""
@@ -200,16 +206,16 @@ def write_site(out: Path, sections: List[Section], version: str) -> List[Path]:
     written = []
     out.mkdir(parents=True, exist_ok=True)
     index = out / "index.html"
-    index.write_text(render_index(sections, version), encoding="utf-8", newline="\n")
+    _write(index, render_index(sections, version))
     written.append(index)
     for section in sections:
         folder = out / section.key
         folder.mkdir(parents=True, exist_ok=True)
         for page in section.pages:
             path = folder / f"{page.slug}.html"
-            path.write_text(render_page(page, section, sections, by_slug, version), encoding="utf-8", newline="\n")
+            _write(path, render_page(page, section, sections, by_slug, version))
             written.append(path)
     search = out / "search.json"
-    search.write_text(json.dumps(search_index(sections), ensure_ascii=False, separators=(",", ":")), encoding="utf-8", newline="\n")
+    _write(search, json.dumps(search_index(sections), ensure_ascii=False, separators=(",", ":")))
     written.append(search)
     return written
