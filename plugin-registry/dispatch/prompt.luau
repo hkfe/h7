@@ -147,6 +147,19 @@ function prompt.branch(number: number): string
   return "dispatch/" .. tostring(number)
 end
 
+-- Branches of a repo that are never a fix's base: frozen ones, and the
+-- branch releases are cut on. A checkout on one is fixed against the
+-- repo's default branch (for hkfe/h7, staging).
+local NOT_A_BASE = {
+  ["hkfe/h7"] = { master = true, ["preview-iteration02"] = true },
+}
+
+-- Whether `branch` of `repo` ("owner/name", case ignored) may be a fix's base.
+function prompt.can_base(repo: string, branch: string): boolean
+  local skip = NOT_A_BASE[string.lower(repo)]
+  return not (skip and skip[branch])
+end
+
 -- Whether the remote `url` (https, ssh or `git@host:` form) is the repo
 -- `repo` ("owner/name"): its last two path parts, without `.git`, are
 -- exactly the owner and the name, case ignored. `hkfe/h7-site` is not

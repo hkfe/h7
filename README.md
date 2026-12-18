@@ -85,7 +85,7 @@ and installs it. You need:
 Windows, from `cmd.exe`:
 
 ```
-git clone -b preview-iteration02 https://github.com/hkfe/h7.git
+git clone -b staging https://github.com/hkfe/h7.git
 cd h7
 python install.py
 ```
@@ -332,8 +332,10 @@ own Discord app.
 
 ## Status
 
-A preview: iteration 02, on the `preview-iteration02` branch. Expect
-changes, including to the plugin API.
+Early. Work happens on `staging`, the default branch; releases are
+tagged on `master`. The latest is
+[v0.2.0](https://github.com/hkfe/h7/releases/tag/v0.2.0), with downloads
+for Windows, Linux and macOS. Expect changes, including to the plugin API.
 
 Works: chats through Claude Code with streaming, tools, diffs, approvals
 and questions; resuming any Claude Code chat; the server, with several

@@ -15,7 +15,7 @@ name: Build
 # master, and on pushes to the long lived branches.
 on:
   push:
-    branches: [staging, master, preview-iteration02]
+    branches: [staging, master]
   pull_request:
   workflow_dispatch:
   workflow_call:

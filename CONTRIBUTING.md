@@ -137,8 +137,8 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
 ## Pull requests
 
 - Keep them small: one change each.
-- Iteration 02 work targets `preview-iteration02`. Releases go from
-  `staging` to `master`.
+- Branch from `staging` and open the pull request into `staging`.
+  Releases go from `staging` to `master`.
 - Labels: one `type:` (`type:feature`, `type:fix`, `type:docs`,
   `type:chore`, `type:release`), the `area:` labels it touches
   (`area:tui`, `area:server`, `area:plugins`, `area:protocol`,
@@ -146,9 +146,10 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
   TUI shows, with an image of it in the description.
   `scripts/pr-label.sh <number>` adds them from the title and the changed
   paths; the `PR hygiene` workflow runs it on pull requests into
-  `preview-iteration02`, `staging` and `master`.
-- Merge with a rebase (`gh pr merge --rebase`), not a merge commit or a
-  squash.
+  `staging` and `master`.
+- Merge with **Create a merge commit** (`gh pr merge --merge`): the
+  `staging` and `master` rulesets allow merge commits only, so a rebase
+  or a squash is refused.
 - Releases, the branches and the version: see [RELEASING.md](RELEASING.md).
   Security reports: see [SECURITY.md](SECURITY.md).
 - No `Co-Authored-By` lines and no AI attribution in commits or pull

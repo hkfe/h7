@@ -12,7 +12,7 @@ on:
       - "scripts/check-site-links.sh"
       - ".github/workflows/site.yml"
   push:
-    branches: [staging, master, preview-iteration02]
+    branches: [staging, master]
     paths:
       - "site/**"
       - "vercel.json"

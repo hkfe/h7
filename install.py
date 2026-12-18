@@ -19,8 +19,10 @@ from pathlib import Path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 REPO_URL = "https://github.com/hkfe/h7.git"
-# Iteration 02 lives on preview-iteration02 until it reaches the default branch.
-BRANCH = "preview-iteration02"
+# Development happens on staging; releases are tagged on master.
+BRANCH = "staging"
+#: Branches H7 no longer moves on, and the branch that took over from each.
+RETIRED = {"preview-iteration02": "staging"}
 
 
 def program(name: str) -> str:
@@ -71,6 +73,18 @@ def refresh(clone: Path, branch: str, branch_given: bool) -> None:
     ahead = git("rev-list", "--count", "@{u}..HEAD").stdout.strip()
     if ahead not in ("", "0"):
         sys.exit(f"error: {clone} has {ahead} commit(s) its upstream does not have; it only fast-forwards")
+    to = RETIRED.get(current)
+    if to and not branch_given and git("rev-parse", "-q", "--verify", f"refs/remotes/origin/{to}").returncode == 0:
+        if git("rev-parse", "-q", "--verify", f"refs/heads/{to}").returncode == 0:
+            moved = git("switch", "--quiet", to)
+        else:
+            moved = git("switch", "--quiet", "--track", f"origin/{to}")
+        if moved.returncode != 0:
+            sys.exit(
+                f"error: {current} is frozen and H7 now moves on {to}, and {clone} cannot switch to it: "
+                f"{(moved.stderr or moved.stdout).strip()}. Run `git -C {clone} switch {to}` yourself"
+            )
+        print(f"{current} is frozen and H7 now moves on {to}: switched {clone} to {to}")
     done = git("merge", "--ff-only", "--quiet", "@{u}")
     if done.returncode != 0:
         sys.exit(f"error: cannot fast-forward {clone}: {(done.stderr or done.stdout).strip()}")

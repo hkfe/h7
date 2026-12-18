@@ -103,8 +103,10 @@ order:
    exactly `<owner>/<name>`, with or without `.git`), the
    current branch's upstream on `origin`
    (`git rev-parse --abbrev-ref --symbolic-full-name @{u}`, e.g.
-   `origin/preview-iteration02`), if GitHub has that branch
-   (`gh api repos/<repo>/branches/<b>`). H7 compares your HEAD with
+   `origin/staging`), if GitHub has that branch
+   (`gh api repos/<repo>/branches/<b>`) and it may be a base: for
+   `hkfe/h7`, `master` (releases only) and the frozen `preview-iteration02`
+   never are. H7 compares your HEAD with
    `origin/<b>` (`git rev-list --left-right --count`) and checks for
    uncommitted changes; the issue's `- Base:` line, the agent's
    instructions and the pull request's Debug section say so, for example
@@ -112,9 +114,9 @@ order:
    uncommitted changes; the fix starts from origin/b". The work is always
    based on `origin/<b>`, never on unpushed commits. A detached HEAD, a
    branch without an upstream (or one on another remote) or a branch
-   GitHub does not have falls through to 3.
-3. The repo's default branch (`gh api repos/<repo> --jq .default_branch`),
-   or `master` if that call fails.
+   GitHub does not have, or one that may not be a base, falls through to 3.
+3. The repo's default branch (`gh api repos/<repo> --jq .default_branch`;
+   `staging` for `hkfe/h7`), or `master` if that call fails.
 
 ## Cleanup
 
@@ -187,8 +189,8 @@ rather than as repository secrets (see Setup, step 4). `tools/test_dispatch_bot.
 `gh` (`python -m unittest discover -s tools`).
 
 Why not `pull_request_target` or `workflow_run`: GitHub runs those only
-from the default branch (`staging`), so the bot never ran while it lived on
-`preview-iteration02`. A `pull_request` workflow runs from the pull
+from the default branch (`staging`), so a bot that runs that way never runs
+from a branch under test. A `pull_request` workflow runs from the pull
 request's branch and gets the repo's secrets when that branch is in this
 repo, which is where /dispatch pushes; the CI wait is a job of the same
 workflow instead of a `workflow_run` follow-up.

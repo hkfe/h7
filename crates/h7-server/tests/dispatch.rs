@@ -766,6 +766,25 @@ async fn a_branch_without_upstream_gets_the_default_branch() {
         && c["args"][1].as_str().unwrap().contains("/branches/")));
 }
 
+// (b) falls through to (c): a checkout of the frozen preview-iteration02
+// (or master) is fixed against the repo's default branch, staging.
+#[tokio::test]
+async fn a_frozen_branch_gets_the_default_branch() {
+    let (body, git, _, calls) = dispatch_without_base(json!({
+        "git remote get-url origin": { "stdout": "https://github.com/hkfe/h7.git\n" },
+        "git rev-parse --abbrev-ref": { "stdout": "origin/preview-iteration02\n" },
+        "gh api repos/hkfe/h7": { "stdout": "staging\n" }
+    }))
+    .await;
+    based_on(&git, "staging");
+    assert!(
+        body.contains("- Base: `staging`, the repo's default branch\n"),
+        "{body}"
+    );
+    assert!(!calls.iter().any(|c| c["args"][0] == "api"
+        && c["args"][1].as_str().unwrap().contains("/branches/")));
+}
+
 // (b) falls through to (c), which fails: a branch GitHub does not have,
 // and no default branch to read, gives master.
 #[tokio::test]

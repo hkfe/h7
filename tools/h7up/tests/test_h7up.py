@@ -19,7 +19,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from h7up import cli, core
+from h7up import cli, core, source
 from h7up.core import EXE, WINDOWS
 from h7up.source import workspace_version
 
@@ -487,6 +487,38 @@ class UpdateTest(Case):
         self.assertIn("switch main", w.text())
         self.assertNotIn("up to date", w.text())
 
+    def test_a_clone_on_a_retired_branch_moves_to_the_one_that_took_over(self):
+        w = self.w
+        git("push", "-q", "origin", "main:frozen", cwd=w.work, env=w.env)
+        git("fetch", "-q", cwd=w.clone, env=w.env)
+        git("checkout", "-q", "-b", "frozen", "--track", "origin/frozen", cwd=w.clone, env=w.env)
+        self.assertEqual(w.install("--no-path"), 0, w.text())
+        new = w.push("two")
+        with unittest.mock.patch.dict(source.RETIRED, {"frozen": "main"}, clear=True):
+            self.assertEqual(w.run("update", "--check"), 0, w.text())
+            self.assertIn("would switch the clone to main", w.text())
+            self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=w.clone, env=w.env), "frozen")
+            self.assertEqual(w.run("update"), 0, w.text())
+        self.assertIn("frozen is frozen and H7 now moves on main: switched the clone", w.text())
+        self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=w.clone, env=w.env), "main")
+        self.assertEqual(w.head(), new)
+        self.assertEqual(w.state()["branch"], "main")
+        self.assertEqual(w.state()["commit"], new)
+
+    def test_a_clone_with_changes_stays_on_a_retired_branch(self):
+        w = self.w
+        git("push", "-q", "origin", "main:frozen", cwd=w.work, env=w.env)
+        git("fetch", "-q", cwd=w.clone, env=w.env)
+        git("checkout", "-q", "-b", "frozen", "--track", "origin/frozen", cwd=w.clone, env=w.env)
+        self.assertEqual(w.install("--no-path"), 0, w.text())
+        (w.clone / "marker.txt").write_text("mine\n")
+        with unittest.mock.patch.dict(source.RETIRED, {"frozen": "main"}, clear=True):
+            w.run("update")
+        self.assertIn("so it stays on frozen", w.text())
+        self.assertIn("switch main", w.text())
+        self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=w.clone, env=w.env), "frozen")
+        self.assertEqual(w.state()["branch"], "frozen")
+
     def test_a_server_that_will_not_stop(self):
         w = self.w
         w.server.write_text("stuck")
@@ -818,6 +850,27 @@ class InstallScriptTest(unittest.TestCase):
                     with self.assertRaises(SystemExit) as dirty:
                         script.clone_standalone(w.home, "main", True)
                 self.assertIn("uncommitted changes", str(dirty.exception))
+                self.assertEqual(git("rev-parse", "HEAD", cwd=src, env=w.env), new)
+
+    def test_standalone_install_py_leaves_a_retired_branch(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("h7_install_script_retired", REPO / "install.py")
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        with tempfile.TemporaryDirectory() as tmp:
+            w = World(Path(tmp))
+            git("push", "-q", "origin", "main:frozen", cwd=w.work, env=w.env)
+            src = w.home / "src"
+            git("clone", "-q", "-b", "frozen", str(w.remote), str(src), cwd=w.root, env=w.env)
+            with unittest.mock.patch.dict(os.environ, w.env, clear=True), \
+                    unittest.mock.patch.dict(script.RETIRED, {"frozen": "main"}, clear=True):
+                new = w.push("two")
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(script.clone_standalone(w.home, "main"), src)
+                self.assertIn("switched", out.getvalue())
+                self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=src, env=w.env), "main")
                 self.assertEqual(git("rev-parse", "HEAD", cwd=src, env=w.env), new)
 
     def test_install_py_help(self):

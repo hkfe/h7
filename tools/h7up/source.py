@@ -33,6 +33,10 @@ from .core import Build, Failure, Say, System
 #: The folders scripts/build reads: a new file in one goes into the build.
 BUILT_FROM = ("Cargo.toml", "Cargo.lock", "crates", "plugin-registry", "tools", "tui", "scripts")
 
+#: Branches H7 no longer moves on, and the branch that took over from each.
+#: A clean clone on one of them is switched over by ``h7 update``.
+RETIRED = {"preview-iteration02": "staging"}
+
 
 def short(commit: Optional[str]) -> str:
     return (commit or "?")[:7]
@@ -190,6 +194,38 @@ class Source:
         ahead = int(self.git("rev-list", "--count", "@{u}..HEAD") or 0)
         rewritten = ahead > 0 and local == 0
         return Check(branch, upstream_name, head, upstream, behind, ahead, self.dirty(), installed, rewritten)
+
+    def leave_retired(self, say: Say, dry_run: bool = False) -> Optional[str]:
+        """Moves a clone on a retired branch (``RETIRED``) to the branch that
+        took over from it, and returns that branch. Only a clean clone with
+        no commits of its own moves; otherwise it says how to switch and
+        returns None."""
+        branch = self.branch()
+        to = RETIRED.get(branch or "")
+        if not branch or not to:
+            return None
+        remote = self.git("config", "--get", f"branch.{branch}.remote", check=False) or "origin"
+        local = int(self.git("rev-list", "--count", "HEAD", "--not", "--remotes") or 0)
+        self.git("fetch", "--prune", "--quiet", remote)
+        if not self.git("rev-parse", "-q", "--verify", f"refs/remotes/{remote}/{to}", check=False):
+            return None
+        how = f'`git -C "{self.clone}" switch {to}`'
+        if dry_run:
+            say(f"{branch} is frozen and H7 now moves on {to}: h7 update would switch the clone to {to}")
+            return None
+        if local or self.dirty():
+            say(
+                f"note: {branch} is frozen and H7 now moves on {to}, but the clone at {self.clone} has "
+                f"changes or commits of its own, so it stays on {branch}. Commit or move them, run "
+                f"{how}, then `h7 update` again."
+            )
+            return None
+        if self.git("rev-parse", "-q", "--verify", f"refs/heads/{to}", check=False):
+            self.git("switch", "--quiet", to)
+        else:
+            self.git("switch", "--quiet", "--track", f"{remote}/{to}")
+        say(f"{branch} is frozen and H7 now moves on {to}: switched the clone at {self.clone} to {to}")
+        return to
 
     def _default_hint(self, remote: str) -> str:
         """`` (git -C <clone> switch <default>)`` for the remote's default

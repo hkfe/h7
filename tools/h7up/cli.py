@@ -204,6 +204,11 @@ def update(argv: list[str], system: System, say: Say) -> int:
             f"Check out {state.branch} to update it, or run python install.py from the clone "
             f"to follow {on} instead."
         )
+    moved = source.leave_retired(say, dry_run=args.check)
+    if moved:
+        # The clone now follows the branch that took over: so does H7.
+        state.branch = moved
+        home.save(state)
     check = source.check(state.commit)
     check.installed_dirty = state.dirty
     if check.up_to_date:

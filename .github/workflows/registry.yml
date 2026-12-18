@@ -13,7 +13,7 @@ on:
   pull_request:
   workflow_dispatch:
   push:
-    branches: [preview-iteration02, staging, master]
+    branches: [staging, master]
     paths:
       - "plugin-registry/**"
       - "tools/h7pkg/**"
