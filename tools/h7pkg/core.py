@@ -710,6 +710,7 @@ class Txn:
                 "entry": copy.deepcopy(self.home.lock["plugins"].get(name)),
                 "removed": name in self.home.lock["removed"],
                 "hash": hash_files(files),
+                "files": sorted(files),
                 "done": False,
             }
         )
@@ -768,36 +769,45 @@ def _tidy(home: Path) -> None:
 def undo(home: Path, data: dict) -> list[str]:
     """Puts back what a journal says was swapped, the last first: each
     folder, then every step's lock entry. Safe to run again if it stops
-    part-way: the journal goes last. Returns the plugins put back."""
+    part-way: a folder goes by a rename into the transaction's own folder,
+    and the journal goes last. Anything it cannot be sure of (a journal
+    it does not understand, a folder that is not the one installed where an
+    old one must come back) stops it, with nothing thrown away. Returns the
+    plugins put back."""
     kept_dir = txn_dir(home, data.get("id", ""))
-    steps = data.get("steps", [])
-    if not isinstance(steps, list):
-        raise Failure(f"the install journal {journal_path(home)} is not one h7 wrote")
+    steps = data.get("steps")
+    if not isinstance(steps, list) or not all(_valid_step(step) for step in steps):
+        raise Failure(f"the install journal {journal_path(home)} is not one h7 wrote; look at it, then delete it")
     lock = read_lock(home)
     names = []
-    for step in reversed(steps):
-        name = step.get("name") if isinstance(step, dict) else None
-        if not isinstance(name, str):
-            continue
+    for n, step in reversed(list(enumerate(steps))):
+        name = step["name"]
         safe_name(name)
         final = plugin_folder(home, name)
         kept = kept_dir / name
+        gone = kept_dir / f".gone-{n}"
+        ours = os.path.lexists(final) and _is_installed(final, step)
         if os.path.lexists(kept):
             # The swap started: what is there now is the new one (or nothing).
-            _remove(final)
+            if os.path.lexists(final):
+                if not ours:
+                    raise Failure(
+                        f"{final} is not what the stopped install put there, and the old"
+                        f" {name} is kept in {kept}: put back what you need, then delete"
+                        f" {journal_path(home)}"
+                    )
+                rename(final, gone)
             rename(kept, final)
-        elif not step.get("had") and os.path.lexists(final):
-            # A new plugin: removed only if it is the one installed (a
-            # folder made since, or edited, stays).
-            if final.is_dir() and hash_dir(final) == step.get("hash"):
-                _remove(final)
-        entry = step.get("entry")
+        elif not step["had"] and ours:
+            # A new plugin goes (a folder made since, or edited, stays).
+            rename(final, gone)
+        entry = step["entry"]
         if entry is None:
             lock["plugins"].pop(name, None)
         else:
             lock["plugins"][name] = entry
         removed = [r for r in lock["removed"] if r != name]
-        if step.get("removed"):
+        if step["removed"]:
             removed.append(name)
         lock["removed"] = removed
         names.append(name)
@@ -806,6 +816,27 @@ def undo(home: Path, data: dict) -> list[str]:
     shutil.rmtree(kept_dir, ignore_errors=True)
     _tidy(home)
     return list(reversed(names))
+
+
+def _valid_step(step) -> bool:
+    return (
+        isinstance(step, dict)
+        and isinstance(step.get("name"), str)
+        and isinstance(step.get("had"), bool)
+        and isinstance(step.get("removed"), bool)
+        and isinstance(step.get("hash"), str)
+        and isinstance(step.get("files"), list)
+        and (step.get("entry") is None or isinstance(step.get("entry"), dict))
+    )
+
+
+def _is_installed(folder: Path, step: dict) -> bool:
+    """The folder holds exactly the files a step installed: none more (not
+    even clutter such as ``.git``), none changed."""
+    if folder.is_symlink() or not folder.is_dir():
+        return False
+    found = read_dir(folder, everything=True)
+    return sorted(found) == sorted(step["files"]) and hash_files(found) == step["hash"]
 
 
 def _remove(path: Path) -> None:

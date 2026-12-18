@@ -370,6 +370,39 @@ class InstallTest(Base):
         self.assertIn("undone (sparkle)", core.recover(self.w.home)[0])
         self.assertEqual((plugins / "sparkle" / "init.luau").read_text(), "-- mine\n")
 
+    def test_a_folder_put_where_a_kept_one_must_come_back_stops_the_undo(self):
+        self.ok("install", "celebrate")
+        plugins = core.plugins_dir(self.w.home)
+        self.w.plugin("sparkle", version="0.2.0", requires=["motion"], code="-- two\n")
+        self.w.build()
+        with mock.patch.object(core.Txn, "commit"):
+            self.ok("update", "sparkle")
+        (plugins / "sparkle" / "mine.txt").write_text("mine\n")
+        with self.assertRaises(core.Failure):
+            core.recover(self.w.home)
+        self.assertEqual((plugins / "sparkle" / "mine.txt").read_text(), "mine\n")
+        self.assertTrue(core.journal_path(self.w.home).exists())
+
+    def test_a_new_folder_with_more_files_than_installed_is_kept(self):
+        plugins = core.plugins_dir(self.w.home)
+        with mock.patch.object(core.Txn, "commit"):
+            self.ok("install", "sparkle")
+        (plugins / "sparkle" / ".git").mkdir()
+        (plugins / "sparkle" / ".git" / "HEAD").write_text("ref\n")
+        core.recover(self.w.home)
+        self.assertTrue((plugins / "sparkle" / ".git" / "HEAD").exists())
+        self.assertNotIn("sparkle", self.w.lock()["plugins"])
+
+    def test_a_journal_with_a_bad_step_stops_the_command(self):
+        with self.failing_swap(2), mock.patch.object(core.Txn, "undo"):
+            self.fails("install", "celebrate")
+        path = core.journal_path(self.w.home)
+        data = json.loads(path.read_text())
+        data["steps"][0]["name"] = 7
+        path.write_text(json.dumps(data))
+        self.assertIn("not one h7 wrote", self.fails("remove", "motion", "--force"))
+        self.assertTrue((core.plugins_dir(self.w.home) / "sparkle").exists())
+
     def test_installing_a_dependency_by_name_makes_it_explicit(self):
         self.ok("install", "celebrate")
         self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], False)
