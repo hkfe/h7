@@ -249,8 +249,8 @@ fn plugin_command(args: &[String]) -> ExitCode {
         "model", "presence", "agents", "bypass", "sessions", "manage", "guard", "context",
         "prompt", "alter", "steer", "network",
     ];
-    let known = KNOWN.contains(&permission.as_str())
-        || permission.strip_prefix("run:").is_some_and(|p| word(p));
+    let known =
+        KNOWN.contains(&permission.as_str()) || permission.strip_prefix("run:").is_some_and(word);
     if !known {
         eprintln!(
             "h7-server: {permission} is not a permission (they are {}, and run:<program>)",
