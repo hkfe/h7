@@ -24,7 +24,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 toml.workspace = true
 
 [dev-dependencies]
-h7-client = { path = "../../protocol/client" }
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

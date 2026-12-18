@@ -242,7 +242,6 @@ dependencies = [
 name = "h7-server"
 version = "0.2.1"
 dependencies = [
- "h7-client",
  "h7-core",
  "h7-discord",
  "h7-lua",
