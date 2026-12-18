@@ -294,13 +294,23 @@ pub fn start(home: &Path) -> io::Result<Held> {
 /// so a crash or a power loss midway leaves one list or the other.
 pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     let text = serde_json::to_string_pretty(&File { epoch, threads }).map_err(io::Error::other)?;
-    let path = home.join(FILE);
-    let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temp = home.join(format!("{FILE}.{}-{n}.tmp", std::process::id()));
+    h7_core::testkit::fault("kept.write")?;
+    write_synced(home, FILE, text.as_bytes())?;
+    // The rename itself, on disk.
+    #[cfg(unix)]
+    if let Ok(dir) = fs::File::open(home) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+/// Replaces a file with a new private one, synced before renaming it.
+/// The caller syncs the directory after the rename on Unix.
+pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let path = dir.join(name);
+    let (temp, mut file) = new_temp(dir, name, &NEXT_TEMP)?;
     let written = (|| {
-        h7_core::testkit::fault("kept.write")?;
-        let mut file = private(&temp)?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         h7_core::testkit::fault("kept.rename")?;
@@ -309,13 +319,21 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     if written.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    written?;
-    // The rename itself, on disk.
-    #[cfg(unix)]
-    if let Ok(dir) = fs::File::open(home) {
-        let _ = dir.sync_all();
+    written
+}
+
+/// A crashed server with the same pid may have left its temporary file behind.
+fn new_temp(dir: &Path, name: &str, next: &AtomicU64) -> io::Result<(PathBuf, fs::File)> {
+    let mut retries = 0;
+    loop {
+        let n = next.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!("{name}.{}-{n}.tmp", std::process::id()));
+        match private(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if retries < 3 && e.kind() == io::ErrorKind::AlreadyExists => retries += 1,
+            Err(e) => return Err(e),
+        }
     }
-    Ok(())
 }
 
 /// Removes the temporary files of servers that died writing (killed
@@ -913,6 +931,18 @@ mod tests {
                 host("docs.rs"),
             ]
         );
+    }
+
+    #[test]
+    fn a_stale_temporary_file_is_skipped_and_left_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let stale = home
+            .path()
+            .join(format!("{FILE}.{}-0.tmp", std::process::id()));
+        fs::write(&stale, "old").unwrap();
+        let (temp, _file) = new_temp(home.path(), FILE, &AtomicU64::new(0)).unwrap();
+        assert_ne!(temp, stale);
+        assert_eq!(fs::read_to_string(stale).unwrap(), "old");
     }
 
     #[test]

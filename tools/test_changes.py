@@ -26,19 +26,19 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs([]), set())
 
     def test_a_crate_runs_rust_and_e2e(self):
-        self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e"})
+        self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e", "snap"})
 
     def test_the_protocol_runs_the_tui_too(self):
-        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "tui"})
+        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "snap", "tui"})
 
     def test_tui_source(self):
-        self.assertEqual(runs(["clients/tui/src/view/app.tsx"]), {"tui", "e2e"})
+        self.assertEqual(runs(["clients/tui/src/view/app.tsx"]), {"tui", "e2e", "snap"})
 
     def test_generated_protocol_is_checked_from_rust(self):
-        self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "rust"})
+        self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "snap", "rust"})
 
     def test_plugin_registry(self):
-        self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "index", "luau"})
+        self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "snap", "index", "luau"})
 
     def test_python_tools(self):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
@@ -48,12 +48,12 @@ class PlanTest(unittest.TestCase):
 
     def test_drift_and_its_fixtures(self):
         self.assertEqual(runs(["devtools/drift/drift.py"]), {"python"})
-        self.assertEqual(runs(["devtools/drift/reads.toml"]), {"rust", "e2e", "python"})
+        self.assertEqual(runs(["devtools/drift/reads.toml"]), {"rust", "e2e", "snap", "python"})
         for name in ["text.jsonl", "shape.json"]:
-            self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "python"})
+            self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "snap", "python"})
 
     def test_the_manifest_checker_runs_the_index_job(self):
-        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "index"})
+        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "snap", "index"})
 
     def test_workflows_run_actionlint(self):
         self.assertEqual(runs([".github/workflows/site.yml"]), {"actionlint"})
@@ -62,7 +62,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "e2e", "python", "index", "luau", "actionlint"},
+            {"rust", "tui", "e2e", "snap", "python", "index", "luau", "actionlint"},
         )
 
     def test_build_inputs(self):
@@ -87,11 +87,11 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["Cargo.lock"]) & {"build", "upload"}, {"build"})
 
     def test_fake_claude_runs_rust_and_e2e(self):
-        self.assertEqual(runs(["devtools/fake-claude/src/main.rs"]), {"rust", "e2e"})
+        self.assertEqual(runs(["devtools/fake-claude/src/main.rs"]), {"rust", "e2e", "snap"})
 
     def test_fuzz_targets_and_regressions_run_in_the_workspace(self):
         for path in ["devtools/h7-fuzz-targets/src/lib.rs", "devtools/fuzz/regressions/rules/case"]:
-            self.assertEqual(runs([path]), {"rust", "e2e"}, path)
+            self.assertEqual(runs([path]), {"rust", "e2e", "snap"}, path)
         for path in ["devtools/fuzz/Cargo.toml", "devtools/fuzz/fuzz_targets/rules.rs"]:
             self.assertEqual(runs([path]), set(), path)
             self.assertTrue(changes.matches(path, changes.NO_JOB), path)
@@ -103,12 +103,25 @@ class PlanTest(unittest.TestCase):
     def test_snapshot_publisher_runs_python(self):
         self.assertIn("python", runs(["devtools/h7-snap/publish.py"]))
 
+    def test_snapshot_scenes_run_on_what_can_change_a_frame(self):
+        for path in [
+            "clients/tui/snap/scenes/home.scene.ts",
+            "clients/tui/src/ui/home.ts",
+            "server/h7-server/src/hub.rs",
+            "plugin-registry/chats/init.luau",
+            "devtools/fake-claude/src/main.rs",
+            "devtools/h7-snap/src/render.rs",
+        ]:
+            self.assertIn("snap", runs([path]), path)
+        self.assertNotIn("snap", runs(["docs/dispatch.md"]))
+        self.assertNotIn("snap", runs(["tools/h7pkg/semver.py"]))
+
     def test_the_snapshot_corpus_runs_the_tui_writer_test(self):
         self.assertIn("tui", runs(["devtools/h7-snap/tests/corpus/wide.snap"]))
 
     def test_legacy_paths_still_plan(self):
         # Branches from before the move to layout C (check-deps fails them).
-        self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e"})
+        self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e", "snap"})
         self.assertEqual(runs(["tui/src/main.tsx"]), {"tui", "e2e"})
 
     def test_every_tracked_path_is_planned(self):
@@ -139,6 +152,12 @@ class PlanTest(unittest.TestCase):
         for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
             self.assertEqual(runs([], event=event), every, event)
         self.assertEqual(runs(["README.md"], labels=["ci:full"]), every - {"upload"})
+
+    def test_a_staging_push_builds_only_for_build_inputs(self):
+        self.assertNotIn("build", runs(["server/h7-core/src/lib.rs"], event="push", ref="refs/heads/staging"))
+        self.assertIn("build", runs(["Cargo.lock"], event="push", ref="refs/heads/staging"))
+        self.assertIn("build", runs([], event="push", ref="refs/heads/master"))
+        self.assertIn("rust", runs([], event="push", ref="refs/heads/staging"))
 
     def test_coverage_only_on_staging_pushes(self):
         self.assertIn("coverage", runs([], event="push", ref="refs/heads/staging"))

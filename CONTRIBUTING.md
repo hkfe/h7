@@ -115,6 +115,26 @@ An exception goes in the script's `ALLOW`, with the reason.
 hand. The design is
 [`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
 
+## The docs site
+
+[h7.dev/docs](https://h7.dev/docs) is built from `docs/guide/*.md` by
+`devtools/docs/build.py` (Python 3.9, standard library only) in the
+landing page's look (`site/docs.css`). Each page starts with front
+matter (`title`, optional `order` and `description`); links to another
+guide page are written as `keys.md` and come out as `/docs/guide/keys`.
+Build and check it as Vercel does:
+
+```
+bash scripts/site-build.sh
+python -m unittest discover -s devtools/docs -t devtools/docs
+```
+
+The plugin pages (`/docs/plugins`) come from `plugin-registry/index.json`
+and each `plugin.toml`. `site/docs.js` adds search (`/`, over
+`/docs/search.json`) and keys (`[` `]` previous and next page, `g` the
+index, `?` the keys). The link check also checks `#anchors` under
+`/docs`. The output, `site/docs/`, is not committed.
+
 ## Tests
 
 From the repo root:
@@ -192,6 +212,25 @@ with it. The installer's tests
 stand-ins for `h7` and `h7-server`; they never build, touch your `PATH`
 or use `~/.h7`.
 
+### Snapshot scenes
+
+`clients/tui/snap/scenes/*.scene.ts` are screens of the real TUI (home,
+a chat, the `/` menu, ...) in a made-up world on a fixed clock, drawn as
+cell grids (`.snap`) and compared with `clients/tui/snap/baselines/`. The
+`snap` CI job draws them on three systems (advisory for now: the ubuntu
+leg is the reference) and, on a pull request, the pictures of what
+changed, which a comment on the pull request shows. When a change to how
+the TUI looks is meant, build as for the end-to-end test above, then:
+
+```
+cd clients\tui
+npm run snap -- --update
+```
+
+and commit the baselines. `devtools/h7-snap` compares grids
+(`h7-snap check --baseline <dir> --current <dir>`) and draws them
+(`h7-snap render x.snap -o x.png`, `h7-snap report`).
+
 ### Fuzzing
 
 `cargo test -p h7-fuzz-targets` writes seeds to `devtools/fuzz/seeds/`,
@@ -224,11 +263,11 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
-| `protocol/`, `server/`, `devtools/fake-claude/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e |
-| `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e |
-| `protocol/rust/` | rust, e2e, tui |
-| `clients/tui/` | tui, e2e (`clients/tui/src/protocol.ts`: rust too) |
-| `plugin-registry/` | rust, e2e, index, luau |
+| `protocol/`, `server/`, `devtools/fake-claude/`, `devtools/h7-snap/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, snap |
+| `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, snap |
+| `protocol/rust/` | rust, e2e, snap, tui |
+| `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
+| `plugin-registry/` | rust, e2e, snap, index, luau |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |

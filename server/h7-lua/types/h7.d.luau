@@ -1968,6 +1968,29 @@ declare h7: {
   --- Pin or unpin a chat by Claude chat id.
   --- @since 1.0
   pin_chat: (id: string, pinned: boolean) -> (),
+  --- This plugin's key-value store, kept in the H7 home across restarts.
+  --- Values are JSON (h7.null and h7.array round-trip); 1 MiB per store.
+  store: {
+    --- The value of key, a fresh copy, or nil.
+    --- @since 1.0
+    get: (key: string) -> any,
+    --- Set key to value: true, or false and h7/store_quota or
+    --- h7/store_unserializable (the old value stays).
+    --- @since 1.0
+    set: (key: string, value: any) -> (boolean, H7Error?),
+    --- Remove key.
+    --- @since 1.0
+    delete: (key: string) -> (),
+    --- The keys, sorted, starting with prefix if given.
+    --- @since 1.0
+    keys: (prefix: string?) -> {string},
+    --- Bytes used and the quota.
+    --- @since 1.0
+    usage: () -> {bytes: number, quota: number},
+    --- A future resolved once what was set is on disk.
+    --- @since 1.0
+    flush: () -> Future<boolean>,
+  },
   --- Publish "<plugin>.<name>". Built-in and home plugins reach every runtime.
   --- Folder plugins reach their own folder and global handlers that opt in.
   --- Handlers registered with h7.on("<plugin>.<name>", fn(payload, ctx)) run

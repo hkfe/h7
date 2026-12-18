@@ -70,6 +70,10 @@ GROUPS = {
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.
     "e2e": RUST_INPUTS + ["plugin-registry/*", "clients/tui/*", "tui/*"],
+    # The snapshot scenes (clients/tui/snap): whatever can change a frame
+    # (the TUI, the server and its plugins, fake-claude) or how frames are
+    # compared and drawn (h7-snap, which RUST_INPUTS has).
+    "snap": RUST_INPUTS + ["plugin-registry/*", "clients/tui/*"],
     # install.py, tools/ (h7up, h7pkg, the tests of .github/scripts) and what
     # those tests read.
     "python": [
@@ -87,6 +91,8 @@ GROUPS = {
         "qa/fixtures/*",
         # The snapshot comment's checks (snap-comment.yml runs them).
         "devtools/h7-snap/*.py",
+        # The docs generator (h7.dev/docs) and its tests.
+        "devtools/docs/*",
     ],
     # registry.py checks schema-2 manifests with the h7-manifest binary.
     "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*", "server/h7-manifest/*"],
@@ -128,6 +134,7 @@ NO_JOB = [
     ".gitignore",
     ".gitattributes",
     "scripts/check-site-links.sh",
+    "scripts/site-build.sh",
     "scripts/pr-label.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",
@@ -153,7 +160,7 @@ FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 # The pulls/N/files API lists at most 3000 files: more may be missing.
 MAX_FILES = 3000
 
-KEYS = ["rust", "tui", "e2e", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
+KEYS = ["rust", "tui", "e2e", "snap", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
 
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
@@ -179,9 +186,13 @@ def plan(event, files, labels, ref=""):
     labels = set(labels)
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
     result = {}
-    for key in ["rust", "tui", "e2e", "python", "index", "luau", "actionlint"]:
+    for key in ["rust", "tui", "e2e", "snap", "python", "index", "luau", "actionlint"]:
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, GROUPS[key]) for f in files)
-    result["build"] = full or bool(labels & {"build", "preview"}) or any(matches(f, GROUPS["build"]) for f in files)
+    # A staging push builds only when a build input changed: the pull request
+    # already ran the tests, the nightly builds staging anyway, and four
+    # release builds per merge starved the pull requests' runners.
+    staging_push = event == "push" and ref == "refs/heads/staging"
+    result["build"] = (full and not staging_push) or bool(labels & {"build", "preview"}) or any(matches(f, GROUPS["build"]) for f in files)
     # Archives are uploaded except on pull requests, where `preview` asks
     # for them (h7 update --pr N fetches them).
     result["upload"] = result["build"] and (event != "pull_request" or "preview" in labels)

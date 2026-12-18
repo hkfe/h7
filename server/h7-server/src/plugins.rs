@@ -30,8 +30,8 @@ use h7_core::{Completion, Core, Session};
 use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Check, ClientView, Consent, FaultBook,
     HistoryAccess, HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess,
-    RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, StatsBook, Ui, UiPiece, bus,
-    next_ui_id,
+    RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, StatsBook, StoreBook, Ui,
+    UiPiece, bus, next_ui_id,
 };
 use h7_protocol::{ClientKind, Event, Level};
 
@@ -754,6 +754,8 @@ pub struct Shown {
 }
 
 enum Job {
+    /// Finish the jobs ahead of this one and stop running plugins.
+    Stop(Sender<()>),
     /// An approval for the approvals hooks: `done` gets their answers.
     Gate {
         request: Box<GateRequest>,
@@ -867,7 +869,12 @@ pub struct Plugins {
 }
 
 impl Plugins {
-    pub fn start(hub: Weak<Hub>, core: Arc<Core>, presence: Arc<Presence>) -> Plugins {
+    pub fn start(
+        hub: Weak<Hub>,
+        core: Arc<Core>,
+        presence: Arc<Presence>,
+        store: StoreBook,
+    ) -> Plugins {
         let (jobs, queue) = mpsc::channel();
         let later = jobs.clone();
         let wanted = Arc::new(Wanted::default());
@@ -875,7 +882,7 @@ impl Plugins {
         let guards = Arc::new(Guards::default());
         let guarded = Arc::clone(&guards);
         thread::spawn(move || {
-            let mut host = Host::new(hub, core, presence, later, heard);
+            let mut host = Host::new(hub, core, presence, later, heard, store);
             host.note_guards(&guarded);
             let mut checked = Instant::now();
             loop {
@@ -885,7 +892,9 @@ impl Plugins {
                     .map_or(RELOAD_CHECK, |due| due.min(RELOAD_CHECK));
                 match queue.recv_timeout(wait) {
                     Ok(job) => {
-                        host.run(job);
+                        if !host.run(job) {
+                            return;
+                        }
                         host.fan_out();
                         host.forget_dropped();
                     }
@@ -909,6 +918,17 @@ impl Plugins {
             guards,
             loaded: Mutex::default(),
             wanted,
+        }
+    }
+
+    /// Let the plugin thread finish its last changes. If a plugin stalls,
+    /// still drain what made it into the book.
+    pub fn stop(&self) {
+        let (reply, stopped) = mpsc::channel();
+        if self.jobs.send(Job::Stop(reply)).is_ok()
+            && stopped.recv_timeout(Duration::from_secs(2)).is_err()
+        {
+            log::write("plugins: could not finish the last jobs before shutdown");
         }
     }
 
@@ -1152,6 +1172,8 @@ struct Host {
     stats: StatsBook,
     /// The user's answers about permissions, across reloads and runtimes.
     consent: Consent,
+    /// Each plugin's store, also kept across reloads and runtimes.
+    store: StoreBook,
     defaults: DefaultCache,
     /// The folder of the job that runs.
     here: Here,
@@ -1170,6 +1192,7 @@ impl Host {
         presence: Arc<Presence>,
         jobs: Sender<Job>,
         wanted: Arc<Wanted>,
+        store: StoreBook,
     ) -> Host {
         let disabled = disabled_plugins(&core).unwrap_or_default();
         let mut host = Host {
@@ -1188,6 +1211,7 @@ impl Host {
             faults: FaultBook::new(),
             stats: StatsBook::new(),
             consent: Consent::new(),
+            store,
             defaults: DefaultCache::default(),
             here: Here::default(),
             wanted,
@@ -1204,8 +1228,13 @@ impl Host {
         host
     }
 
-    fn run(&mut self, job: Job) {
+    /// Run one job. False ends the plugin thread.
+    fn run(&mut self, job: Job) -> bool {
         match job {
+            Job::Stop(reply) => {
+                let _ = reply.send(());
+                return false;
+            }
             Job::Gate {
                 request,
                 until,
@@ -1252,7 +1281,7 @@ impl Host {
                 given_up,
             } => {
                 if given_up.load(Ordering::SeqCst) {
-                    return;
+                    return true;
                 }
                 self.at(None);
                 let _ = reply.send(self.global.health(&name));
@@ -1268,7 +1297,7 @@ impl Host {
             } => {
                 if given_up.load(Ordering::SeqCst) {
                     log::write(format!("plugins: /{name} was given up before it ran"));
-                    return;
+                    return true;
                 }
                 let (session_id, session) = session.unzip();
                 self.at(Some(&cwd));
@@ -1292,7 +1321,7 @@ impl Host {
                     log::write(format!(
                         "plugins: a run ended for a runtime that is gone ({runtime:?})"
                     ));
-                    return;
+                    return true;
                 };
                 scripts.ran(id, result);
                 let ui = scripts.take_output();
@@ -1310,7 +1339,7 @@ impl Host {
                     log::write(format!(
                         "plugins: a scan ended for a runtime that is gone ({runtime:?})"
                     ));
-                    return;
+                    return true;
                 };
                 scripts.scanned(id, result);
                 let ui = scripts.take_output();
@@ -1328,7 +1357,7 @@ impl Host {
                     log::write(format!(
                         "plugins: a model call ended for a runtime that is gone ({runtime:?})"
                     ));
-                    return;
+                    return true;
                 };
                 scripts.completed(id, result);
                 let ui = scripts.take_output();
@@ -1367,7 +1396,7 @@ impl Host {
                 let (session_id, session) = session.unzip();
                 self.at(cwd.as_deref());
                 let Some(scripts) = self.runtime(&runtime) else {
-                    return;
+                    return true;
                 };
                 scripts.dispatch(&event, session.as_ref());
                 let ui = scripts.take_output();
@@ -1452,6 +1481,7 @@ impl Host {
                 let _ = reply.send(shown);
             }
         }
+        true
     }
 
     /// Notes the folder of the job that runs, for plugin calls with no
@@ -1935,6 +1965,7 @@ impl Host {
             faults: Some(self.faults.clone()),
             stats: Some(self.stats.clone()),
             consent: Some(self.consent.clone()),
+            store: Some(self.store.clone()),
             log: Some(Arc::new(|line: String| log::write(line))),
         }
     }

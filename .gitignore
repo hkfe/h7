@@ -12,6 +12,9 @@ __pycache__/
 # Copied in by the site build (vercel.json)
 /site/install.sh
 /site/install.ps1
+# Built by scripts/site-build.sh (devtools/docs/build.py)
+/site/docs/
+
 # Raw QA captures (h7-qa record): private until reviewed
 /qa/private/
 /devtools/drift/out/
