@@ -97,8 +97,8 @@ impl Backend for ClaudeBackend {
     }
 
     fn probe(&self) -> Probe {
-        let available = crate::process::help_has(&self.program, "--print")
-            || crate::process::help_has(&self.program, "-p");
+        // One `--help`: Claude Code's lists `-p, --print`.
+        let available = crate::process::help_has(&self.program, "--print");
         Probe {
             available,
             version: None,
