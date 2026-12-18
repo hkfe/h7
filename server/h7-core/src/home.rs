@@ -363,7 +363,7 @@ fn rules_problem(file: &RulesFile) -> Option<String> {
 
 /// A file rule everywhere must name one absolute folder (`C:\src`, not
 /// `src` or `\src`).
-fn everywhere_ok(rule: &Rule) -> bool {
+pub(crate) fn everywhere_ok(rule: &Rule) -> bool {
     !matches!(rule, Rule::Files { dir, .. } if !dir.is_absolute())
 }
 

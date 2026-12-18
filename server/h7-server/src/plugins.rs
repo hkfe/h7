@@ -23,7 +23,6 @@ use std::time::{Duration, Instant};
 
 use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
-use h7_discord::Presence;
 use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, HistoryAccess,
     HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess, RunOutput,
@@ -33,6 +32,7 @@ use h7_protocol::{Event, Level};
 
 use crate::hub::Hub;
 use crate::log;
+use crate::presence::Presence;
 
 const BUILTIN: &str = include_str!("builtin.luau");
 
@@ -1759,13 +1759,13 @@ impl Host {
     /// goes to the runtime's threads (every window, for the global one);
     /// what they show inside `h7.with`, to that thread.
     fn run_timers(&mut self) {
-        let now = Instant::now();
         let mut ran = false;
         for key in self.keys() {
             let Some(scripts) = self.runtime(&key) else {
                 continue;
             };
-            if scripts.next_timer().is_none_or(|due| due > now) {
+            // Now after asking: work that is ready says it is due now.
+            if scripts.next_timer().is_none_or(|due| due > Instant::now()) {
                 continue;
             }
             ran = true;
