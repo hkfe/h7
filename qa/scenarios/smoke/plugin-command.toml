@@ -1,0 +1,19 @@
+# A plugin's command runs and shows a notice; a command nobody has is not
+# handled (a window then sends it to Claude as typed).
+name = "plugin-command"
+
+[scripts]
+"hi.luau" = '''
+h7.command("hi", "Say hi", function(args, ctx) ctx.notify("hi " .. args) end)
+'''
+
+[[step]]
+send = { type = "command.run", cwd = "$WORK", name = "hi", args = "there" }
+expect = { type = "ok", result = { handled = true } }
+
+[[step]]
+expect = { type = "ui", piece = { kind = "notice", text = "hi there" } }
+
+[[step]]
+send = { type = "command.run", cwd = "$WORK", name = "nobody-has-this", args = "" }
+expect = { type = "ok", result = { handled = false } }

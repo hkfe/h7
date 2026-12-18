@@ -49,6 +49,8 @@ pub mod api_version;
 mod budget;
 mod consent;
 mod env;
+pub mod error;
+pub mod json;
 mod ui;
 
 pub use api_version::API_VERSION;
