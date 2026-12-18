@@ -50,7 +50,8 @@ EXTRA = {
     "plugin-registry/*": ["h7-lua", "h7-server"],
     "tools/h7pkg/*": ["h7-server"],
     # h7-qa's tests parse every scenario.
-    "qa/*": ["h7-qa"],
+    "qa/scenarios/*": ["h7-qa"],
+    "qa/fixtures/*.jsonl": ["h7-qa"],
     "protocol/conformance/*": ["h7-qa"],
 }
 
