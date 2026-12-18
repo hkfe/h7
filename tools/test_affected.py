@@ -78,6 +78,11 @@ class AffectedTest(unittest.TestCase):
     def test_fuzz_regressions_run_the_replay(self):
         self.assertEqual(self.check(["devtools/fuzz/regressions/scrub/case"]), ["h7-fuzz-targets"])
 
+    def test_the_drift_manifest_tests_the_parser(self):
+        found = self.check(["devtools/drift/reads.toml", "server/h7-server/src/main.rs"])
+        self.assertIn("h7-claude", found)
+        self.assertIn("h7-server", found)
+
     def test_everything(self):
         for path in [
             "Cargo.toml",
