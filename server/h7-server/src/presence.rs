@@ -2,7 +2,8 @@
 //! server ([`h7_discord::Presence`]), shown through plugins that declare
 //! `--! permissions: presence` once the user lets them.
 //!
-//! The app id is `[discord] client_id` in config.toml, else
+//! The app id is `[plugins.discord] client_id` in config.toml (or the
+//! old `[discord] client_id`), else
 //! `h7_discord::DEFAULT_CLIENT_ID`; it is read again before each
 //! connection, so setting it needs no restart.
 //!
@@ -65,7 +66,8 @@ pub const IPC_ENV: &str = "H7_DISCORD_IPC";
 /// The app id config.toml sets, else H7's.
 #[cfg(feature = "discord")]
 fn client_id(core: &Core) -> String {
-    let configured = core.setting("discord.client_id");
+    let configured =
+        (core.setting("plugins.discord.client_id")).or_else(|| core.setting("discord.client_id"));
     let text = configured.as_ref().and_then(|v| {
         (v.as_str().map(String::from)).or_else(|| v.as_integer().map(|n| n.to_string()))
     });
@@ -184,5 +186,12 @@ mod tests {
         assert_eq!(client_id(&core), "1234");
         std::fs::write(home.join("config.toml"), "[discord]\nclient_id = 5678\n").unwrap();
         assert_eq!(client_id(&core), "5678");
+        // [plugins.discord] wins over the old [discord].
+        std::fs::write(
+            home.join("config.toml"),
+            "[plugins.discord]\nclient_id = 42\n\n[discord]\nclient_id = \"5678\"\n",
+        )
+        .unwrap();
+        assert_eq!(client_id(&core), "42");
     }
 }

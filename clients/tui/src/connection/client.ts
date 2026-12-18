@@ -11,7 +11,9 @@ import {
   type CommandRunResult,
   type CommandsListResult,
   type Event,
-  PROTOCOL,
+  // Protocol 6 until this client declares itself (protocol 7): h7-server
+  // serves a protocol-6 hello as before.
+  MIN_PROTOCOL,
   type ServerMessage,
   type SessionResult,
   type SessionsListResult,
@@ -124,7 +126,7 @@ export class Client {
    * Connects and says hello. With the home's server `key`, the server must
    * prove it knows it: a program that took the pipe's name is refused.
    */
-  static async connect(address: string, protocol = PROTOCOL, key?: string): Promise<Client> {
+  static async connect(address: string, protocol = MIN_PROTOCOL, key?: string): Promise<Client> {
     const client = await Client.open(address)
     try {
       await client.hello(protocol, key)
@@ -153,7 +155,7 @@ export class Client {
     }
   }
 
-  async hello(protocol = PROTOCOL, key?: string): Promise<void> {
+  async hello(protocol = MIN_PROTOCOL, key?: string): Promise<void> {
     const nonce = key === undefined ? undefined : randomBytes(16).toString("hex")
     const reply = (await this.send({
       type: "hello",

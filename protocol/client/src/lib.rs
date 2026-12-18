@@ -21,10 +21,13 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use h7_protocol::framing::{MAX_LINE, encode};
-use h7_protocol::{ErrorCode, ServerMessage, transport};
+use h7_protocol::{
+    ClientDeclaration, ClientKind, ErrorCode, Platform, ServerMessage, caps, transport,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
@@ -94,24 +97,60 @@ impl From<io::Error> for ServerError {
 /// What a client says in its `hello`.
 #[derive(Clone)]
 pub struct HelloOpts {
+    /// The newest protocol the client speaks.
     pub protocol: u32,
+    /// The oldest it speaks (protocol 7 on): the server picks the newest
+    /// both speak.
+    pub min_protocol: Option<u32>,
     /// The program: `h7-qa`, `h7-debug`.
     pub client: String,
     pub version: String,
     /// The home's server key: with it the server must prove it knows the
     /// key (see `transport::proof`).
     pub key: Option<String>,
+    /// Who the client is, sent from protocol 7 on.
+    pub declaration: Option<ClientDeclaration>,
 }
 
 impl HelloOpts {
-    /// This build's protocol, no key.
+    /// This build's protocols (`MIN_PROTOCOL` to `PROTOCOL`), no key, and
+    /// a declaration of a `cli` client with every capability.
     pub fn new(client: &str, version: &str) -> HelloOpts {
         HelloOpts {
             protocol: h7_protocol::PROTOCOL,
+            min_protocol: Some(h7_protocol::MIN_PROTOCOL),
             client: client.into(),
             version: version.into(),
             key: None,
+            declaration: Some(declaration(ClientKind::Cli, client, version)),
         }
+    }
+
+    /// The same, as a client of `kind`.
+    pub fn kind(mut self, kind: ClientKind) -> HelloOpts {
+        if let Some(declaration) = &mut self.declaration {
+            declaration.kind = kind;
+        }
+        self
+    }
+
+    /// The same, with a label (a QA client's name in its scenario).
+    pub fn label(mut self, label: &str) -> HelloOpts {
+        if let Some(declaration) = &mut self.declaration {
+            declaration.label = Some(label.into());
+        }
+        self
+    }
+
+    /// The same, speaking only protocol `protocol`, as an older client
+    /// would (no declaration before protocol 7).
+    pub fn only(mut self, protocol: u32) -> HelloOpts {
+        self.protocol = protocol;
+        self.min_protocol = (protocol >= 7).then_some(protocol);
+        if protocol < 7 {
+            self.declaration = None;
+        }
+        self
     }
 
     /// The same, checking the server knows `home`'s key (made if missing,
@@ -127,19 +166,50 @@ impl fmt::Debug for HelloOpts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HelloOpts")
             .field("protocol", &self.protocol)
+            .field("min_protocol", &self.min_protocol)
             .field("client", &self.client)
             .field("version", &self.version)
             .field("key", &self.key.as_ref().map(|_| "<hidden>"))
+            .field("declaration", &self.declaration)
             .finish()
+    }
+}
+
+/// A declaration of this process: its platform, `rust`, every capability
+/// this build knows, and one instance id for the whole process.
+pub fn declaration(kind: ClientKind, name: &str, version: &str) -> ClientDeclaration {
+    static INSTANCE: OnceLock<String> = OnceLock::new();
+    let instance = INSTANCE.get_or_init(|| {
+        transport::nonce().unwrap_or_else(|_| format!("{:08x}", std::process::id()))
+    });
+    ClientDeclaration {
+        kind,
+        name: name.into(),
+        version: version.into(),
+        platform: Platform {
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            runtime: Some("rust".into()),
+            terminal: None,
+        },
+        caps: caps::ALL.iter().map(|c| c.to_string()).collect(),
+        instance: instance.clone(),
+        pid: Some(std::process::id()),
+        label: None,
     }
 }
 
 /// The server's `hello_ok`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelloOk {
+    /// The protocol the connection speaks.
     pub protocol: u32,
     pub server_version: String,
     pub epoch: u64,
+    /// Protocol 7: the connection's number in the server's log.
+    pub conn: Option<u64>,
+    /// Protocol 7: the capabilities granted.
+    pub caps: Vec<String>,
 }
 
 /// One connection to a server.
@@ -218,6 +288,14 @@ impl Client {
         if !nonce.is_empty() {
             hello["nonce"] = json!(nonce);
         }
+        if let Some(min) = opts.min_protocol {
+            hello["min_protocol"] = json!(min);
+        }
+        if let Some(declaration) = &opts.declaration
+            && opts.protocol >= 7
+        {
+            hello["declaration"] = json!(declaration);
+        }
         // Nothing but the answer may come before `hello_ok`.
         let reply = self.exchange(hello, true).await?;
         let proof = reply["proof"].as_str().unwrap_or_default();
@@ -231,11 +309,15 @@ impl Client {
                 protocol,
                 server_version,
                 epoch,
+                conn,
+                caps,
                 ..
             }) => Ok(HelloOk {
                 protocol,
                 server_version,
                 epoch,
+                conn,
+                caps,
             }),
             Ok(other) => Err(ServerError::Bad(format!("not a hello_ok: {other:?}"))),
             Err(e) => Err(ServerError::Bad(format!("not a hello_ok: {e}"))),
