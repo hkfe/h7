@@ -1,0 +1,11 @@
+schema = 2
+name = "enum-default"
+version = "0.1.0"
+description = "Fixture"
+
+[h7]
+api = "^1.0"
+[settings.mode]
+type = "enum"
+values = ["a", "b"]
+default = "c"

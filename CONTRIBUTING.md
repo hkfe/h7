@@ -209,7 +209,8 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `clients/tui/` | tui, e2e (`clients/tui/src/protocol.ts`: rust too) |
 | `plugin-registry/` | rust, e2e, index, luau |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `qa/fixtures/` | python |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
+| `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
@@ -316,6 +317,7 @@ end)
   (an option is a string or `{label, description, current}`);
   `ctx.action(name, arg?, {session_id?, back?}?)` runs `resume`, `help`,
   `quit`, `clear_screen`, `open_agent`, `open_session` (a session id),
+  `open_chat` (a stored chat id, opened in the window's folder),
   `compose` (puts `arg` in the input for the user to edit and send) or
   `toast` (shows `arg` for a moment, outside the transcript). For
   `open_agent`, `session_id` names the agent's thread when it is not the
@@ -406,6 +408,11 @@ end)
   default plugins may). Without the line it is an error. The first time,
   `session:set_mode` asks the user and changes the mode once they allow
   it; after "Don't allow" it is an error until H7 restarts.
+- Three permissions reach past a thread, so a plugin a folder's
+  `.h7/scripts` brings never gets them: `notify` (OS notifications;
+  H7's defaults have it), `history` (read every Claude Code chat on the
+  computer; always asked, H7's defaults too) and `index` (a full-text
+  index of the plugin's own, in H7's home; every home plugin has it).
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
@@ -432,7 +439,8 @@ Plugins reach the registry by pull request to this repo:
    author = "you"
    requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
-   permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions); must match init.luau's
+   permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions,
+                               # notify, history, index); must match init.luau's
                                # `--! permissions:` line
    run = ["gh"]                # with the run permission: the programs, as in
                                # init.luau's `--! run:` line
