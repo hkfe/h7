@@ -148,7 +148,8 @@ class SiteTest(unittest.TestCase):
             self.assertTrue(entry["u"].startswith("/docs/"))
             for pair in entry["h"]:
                 self.assertEqual(len(pair), 2)
-            self.assertNotIn("<", entry["x"])
+            self.assertNotRegex(entry["x"], r"</?[a-z]+[ >]")
+            self.assertNotIn("# ", entry["x"])
         keys = next(e for e in entries if e["u"] == "/docs/guide/keys")
         self.assertIn(["the-input", "The input"], keys["h"])
         self.assertIn("Shift+Enter", keys["x"])

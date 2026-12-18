@@ -176,6 +176,7 @@ def search_index(sections: List[Section]) -> List[dict]:
     for section in sections:
         for page in section.pages:
             text = page.body if page.html else markdown.render(page.body)[0]
+            text = re.sub(r'<a class="anchor"[^>]*>#</a>', "", text)
             text = html.unescape(re.sub(r"<[^>]+>", " ", text))
             entries.append(
                 {
