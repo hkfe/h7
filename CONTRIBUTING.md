@@ -85,6 +85,25 @@ scripts/         build, registry.py, pr-label.sh
 docs/            design specs, plans and the README's images
 ```
 
+### Dependency rules
+
+`scripts/check-deps.py` checks them on every pull request (CI's `changes`
+job), from the files alone: `python scripts/check-deps.py`.
+
+- `protocol/rust` (`h7-protocol`, the wire types) depends on no other H7
+  crate; other crates under `protocol/` depend only on `protocol/`.
+- `server/` crates depend only on `protocol/rust` and `server/`; only
+  `devtools/` may depend on `h7-server`.
+- A client under `clients/<name>/` uses only `protocol/` (Rust crates)
+  and imports only its own files and `protocol/ts/` (TypeScript).
+- `devtools/` may use anything except clients.
+- Every crate is listed by name in the root `members`; nothing is tracked
+  under the old `crates/` or `tui/`; the public paths that shipped tools
+  and old updaters read (`plugin-registry/index.json`, `scripts/build`,
+  `install.py`, ...) stay where they are.
+
+An exception goes in the script's `ALLOW`, with the reason.
+
 `clients/tui/src/protocol.ts` is generated from `h7-protocol`; don't edit it by
 hand. The design is
 [`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
