@@ -1,16 +1,19 @@
 //! Reads Claude Code's own files under `~/.claude`: the chats it keeps, a
 //! chat's transcript, and the user's slash commands and skills.
+//! [`scan()`] reads new messages across all chats in batches.
 //!
 //! Read only: nothing here writes to Claude's folder.
 
 mod chats;
 mod commands;
+mod scan;
 mod transcript;
 
 use std::path::Path;
 
 pub use chats::{ChatSummary, chat_ids, find_chat, list_chats, list_folder_chats, one_line};
 pub use commands::{Kind, SlashCommand, Source, find_commands, with_cli_commands};
+pub use scan::{ScanBatch, ScanItem, scan};
 pub use transcript::{Entry, last_context, load_timed_transcript, load_transcript, rfc3339_ms};
 
 /// The folder name Claude Code uses for a project: the folder's path with
