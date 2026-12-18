@@ -115,9 +115,8 @@ cd tui
 node_modules\.bin\bun test
 ```
 
-CI runs the registry checks (`.github/workflows/registry.yml`) and the
-Python tests on Windows and Linux (`.github/workflows/ci.yml`); run the
-rest yourself before you open a pull request. The installer's tests
+CI runs what a change needs (see [CI](#ci) below); run the rest
+yourself before you open a pull request. The installer's tests
 (`tools/h7up/tests`) use local git repos, a stub `scripts/build` and
 stand-ins for `h7` and `h7-server`; they never build, touch your `PATH`
 or use `~/.h7`.
@@ -133,6 +132,31 @@ build as for the end-to-end test above, then:
 cd tui
 node_modules\.bin\bun scripts\render-readme-images.tsx
 ```
+
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request, in the merge
+queue, and on pushes to `staging` and `master`. Its first job,
+`changes`, reads the pull request's changed paths
+(`.github/scripts/changes.py`) and the other jobs run only when the
+change needs them. Its last job, **`ci`**, is the one required check: it
+passes when every job that had to run passed. A job skipped as
+irrelevant counts as passed; a failed or cancelled one fails it.
+
+| Change | Jobs that run |
+| --- | --- |
+| `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e |
+| `crates/h7-protocol/` | rust, e2e, tui |
+| `tui/` | tui, e2e (`tui/src/protocol.ts`: rust too) |
+| `plugin-registry/` | rust, e2e, index, luau |
+| `tools/h7pkg/` | python, index, rust |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
+| `.github/workflows/` | actionlint |
+| `ci.yml` or CI's own scripts | every test job |
+| docs, `*.md`, `site/` | none (`changes` and `ci` only) |
+
+Pushes to `staging` and `master`, the merge queue, a manual run
+(*Run workflow*) and the `ci:full` label run everything.
 
 ## Pull requests
 
