@@ -2,7 +2,7 @@
 # Every crate, by name: devtools/ and clients/ hold non-crate folders too.
 members = [
     "protocol/rust", "protocol/client",
-    "server/h7-claude", "server/h7-core", "server/h7-discord",
+    "server/h7-backend", "server/h7-claude", "server/h7-core", "server/h7-discord",
     "server/h7-history", "server/h7-lua", "server/h7-manifest", "server/h7-server",
     "devtools/fake-claude", "devtools/h7-qa", "devtools/h7-snap",
 ]

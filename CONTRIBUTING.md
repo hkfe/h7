@@ -69,6 +69,8 @@ server/
                  (H7's own commands), seed.rs and build.rs (the defaults,
                  embedded from plugin-registry/), pkg.rs
   h7-core/       sessions and the core API
+  h7-backend/    what every agent CLI driver shares: events, answers,
+                 process trees (depends on no other H7 crate)
   h7-claude/     drives the `claude` CLI in stream-json mode
   h7-history/    reads Claude Code's files: chats, transcripts, commands
   h7-lua/        the Luau runtime for plugins

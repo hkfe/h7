@@ -1,9 +1,9 @@
-//! What H7 sees of a running `claude`: the only output type of this crate.
+//! What H7 sees of a running agent CLI: what every driver emits.
 
 use serde::Serialize;
 use serde_json::Value;
 
-/// One thing that happened in a Claude session.
+/// One thing that happened in an agent session (Claude Code today).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {

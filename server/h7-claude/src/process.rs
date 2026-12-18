@@ -16,10 +16,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::event::Event;
+use h7_backend::Event;
+use h7_backend::tree::{self, Tree};
 use crate::parse::Parser;
-use crate::tree::{self, Tree};
-use crate::wire::{self, Approval};
+use crate::wire;
+use h7_backend::Approval;
 
 /// How to start `claude`.
 #[derive(Debug, Clone, PartialEq)]
@@ -204,7 +205,7 @@ impl Claude {
     }
 
     /// Sends a user message with images, as content blocks.
-    pub fn send_with(&mut self, text: &str, images: &[wire::Image]) -> io::Result<()> {
+    pub fn send_with(&mut self, text: &str, images: &[h7_backend::Image]) -> io::Result<()> {
         self.write(&wire::user_message_with(text, images))
     }
 
@@ -490,15 +491,7 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
         .any(|word| word == flag)
 }
 
-#[cfg(windows)]
-pub(crate) fn hide_console(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-pub(crate) fn hide_console(_command: &mut Command) {}
+pub(crate) use h7_backend::proc::hide_console;
 
 #[cfg(test)]
 mod tests {
