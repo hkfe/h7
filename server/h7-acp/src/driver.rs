@@ -1,9 +1,10 @@
 //! One running ACP agent: the handshake, its session, its turns and its
 //! permission requests, over [`Peer`].
 //!
-//! A thread of its own (the pump) owns the [`Mapper`]: it starts the
-//! session, turns every notification into events, and ends each turn when
-//! its `session/prompt` answer comes, after the updates sent before it.
+//! A thread of its own (the pump) owns the [`Mapper`] and the turns: it
+//! starts the session, sends one prompt at a time, turns every update into
+//! events, and ends each turn when its `session/prompt` answer comes,
+//! after the updates the agent sent before it.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, Read, Write};
@@ -26,7 +27,8 @@ const START: Duration = Duration::from_secs(60);
 /// How long a stopped agent gets to exit before it is killed.
 const GRACE: Duration = Duration::from_secs(1);
 
-/// How often the pump checks for a turn's end while no update comes.
+/// How often the pump looks for a turn's end or a prompt to send while
+/// no update comes.
 const TICK: Duration = Duration::from_millis(20);
 
 type Reply = Result<Value, RpcError>;
@@ -34,14 +36,18 @@ type Reply = Result<Value, RpcError>;
 #[derive(Default)]
 struct Shared {
     session_id: Option<String>,
-    /// Prompts sent before the session existed, in order.
-    queued: Vec<Value>,
+    /// Prompts not sent yet, in order: the pump sends one when the turn
+    /// before it ended.
+    queued: VecDeque<Value>,
     /// Open permission requests: H7's request id to the agent's request id
     /// and the options it offered.
     permissions: HashMap<String, (Id, Vec<PermissionOption>)>,
     /// A model and mode chosen before the session existed.
     model: Option<String>,
     mode: Option<String>,
+    /// An interrupt came while a prompt was being sent: the pump cancels
+    /// the turn it starts.
+    cancel: bool,
     /// The agent is gone or never started: nothing more is sent.
     closed: bool,
 }
@@ -51,8 +57,6 @@ pub struct AcpDriver {
     peer: Peer,
     shared: Arc<Mutex<Shared>>,
     events: Sender<Event>,
-    /// Each prompt's answer, for the pump to end its turn.
-    turns: Sender<Receiver<Reply>>,
     child: Option<(Child, Tree)>,
 }
 
@@ -78,7 +82,6 @@ impl AcpDriver {
     ) -> (AcpDriver, Receiver<Event>) {
         let (peer, incoming) = Peer::start(reader, writer, Options::default());
         let (events, receiver) = mpsc::channel();
-        let (turns, turn_replies) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let start = Start {
             launch: launch.clone(),
@@ -90,14 +93,14 @@ impl AcpDriver {
             shared: Arc::clone(&shared),
             events: events.clone(),
             mapper: Mapper::new(),
+            session_id: String::new(),
         };
-        thread::spawn(move || pump.run(start, incoming, turn_replies));
+        thread::spawn(move || pump.run(start, incoming));
         (
             AcpDriver {
                 peer,
                 shared,
                 events,
-                turns,
                 child,
             },
             receiver,
@@ -106,10 +109,6 @@ impl AcpDriver {
 
     fn shared(&self) -> MutexGuard<'_, Shared> {
         lock(&self.shared)
-    }
-
-    fn emit(&self, event: Event) {
-        let _ = self.events.send(event);
     }
 }
 
@@ -121,11 +120,12 @@ fn gone() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "the agent has exited")
 }
 
-/// The id as H7 names the request: `acp-<id>`.
+/// The id as H7 names the request: `acp-n<number>` or `acp-s<string>`,
+/// so a number and a string never share a name.
 fn request_id(id: &Id) -> String {
     match id {
-        Id::Num(n) => format!("acp-{n}"),
-        Id::Str(s) => format!("acp-{s}"),
+        Id::Num(n) => format!("acp-n{n}"),
+        Id::Str(s) => format!("acp-s{s}"),
     }
 }
 
@@ -139,23 +139,15 @@ fn prompt(text: &str, images: &[Image]) -> Value {
 }
 
 impl Driver for AcpDriver {
+    /// Queued for the pump, which sends it once the session exists and the
+    /// turn before it ended.
     fn send(&mut self, text: &str, images: &[Image]) -> io::Result<()> {
-        let content = prompt(text, images);
         let mut shared = self.shared();
         if shared.closed {
             return Err(gone());
         }
-        let Some(session_id) = shared.session_id.clone() else {
-            // Sent by the pump once the session exists.
-            shared.queued.push(content);
-            return Ok(());
-        };
-        let reply = self.peer.request(
-            "session/prompt",
-            json!({"sessionId": session_id, "prompt": content}),
-        )?;
-        drop(shared);
-        self.turns.send(reply).map_err(|_| gone())
+        shared.queued.push_back(prompt(text, images));
+        Ok(())
     }
 
     fn approve(
@@ -165,7 +157,18 @@ impl Driver for AcpDriver {
         approval: Approval,
         then_mode: Option<&str>,
     ) -> io::Result<()> {
-        let allow = !matches!(approval, Approval::Deny(_));
+        let allow = match approval {
+            Approval::Allow => true,
+            Approval::Deny(_) => false,
+            // ACP runs the tool as the agent asked: an edited input would
+            // be ignored, so it is refused, not allowed.
+            Approval::AllowEdited(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "this agent cannot run a tool with changed input",
+                ));
+            }
+        };
         {
             let mut shared = self.shared();
             let (id, options) = shared.permissions.get(request_id).ok_or_else(|| {
@@ -177,7 +180,11 @@ impl Driver for AcpDriver {
             let option = map::pick_option(options, allow).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "the agent offers no one-time answer of that kind",
+                    if allow {
+                        "the agent offers no one-time allow: deny it, or interrupt"
+                    } else {
+                        "the agent offers no one-time reject: interrupt to cancel it"
+                    },
                 )
             })?;
             self.peer.respond(
@@ -205,32 +212,44 @@ impl Driver for AcpDriver {
         ))
     }
 
-    /// `session/cancel`; every open permission request is answered
-    /// `cancelled`, as the protocol asks.
+    /// Drops the prompts not sent yet, and `session/cancel`s the running
+    /// turn: every open permission request is answered `cancelled`, as the
+    /// protocol asks.
     fn interrupt(&mut self) -> io::Result<()> {
-        let (session_id, open) = {
+        let (session_id, open, dropped) = {
             let mut shared = self.shared();
             let open: Vec<(String, Id)> = (shared.permissions.drain())
                 .map(|(request, (id, _))| (request, id))
                 .collect();
-            (shared.session_id.clone(), open)
+            let dropped = shared.queued.len();
+            shared.queued.clear();
+            shared.cancel = true;
+            (shared.session_id.clone(), open, dropped)
         };
+        for _ in 0..dropped {
+            let _ = self.events.send(Event::Notice {
+                text: "Interrupted before it was sent.".into(),
+            });
+            let _ = self.events.send(turn_ended(false));
+        }
         let Some(session_id) = session_id else {
             return Ok(());
         };
-        self.peer
-            .notify("session/cancel", json!({"sessionId": session_id}))?;
         for (request_id, id) in open {
             let _ = self
                 .peer
                 .respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
-            self.emit(Event::ApprovalCancelled { request_id });
+            let _ = self.events.send(Event::ApprovalCancelled { request_id });
         }
-        Ok(())
+        self.peer
+            .notify("session/cancel", json!({"sessionId": session_id}))
     }
 
     fn set_model(&mut self, model: &str) -> io::Result<()> {
         let mut shared = self.shared();
+        if shared.closed {
+            return Err(gone());
+        }
         match shared.session_id.clone() {
             Some(session_id) => {
                 // Unstable in ACP: an agent without it answers an error,
@@ -243,7 +262,7 @@ impl Driver for AcpDriver {
             None => shared.model = Some(model.into()),
         }
         drop(shared);
-        self.emit(Event::ModelChanged {
+        let _ = self.events.send(Event::ModelChanged {
             model: model.into(),
         });
         Ok(())
@@ -251,6 +270,9 @@ impl Driver for AcpDriver {
 
     fn set_mode(&mut self, mode: &str) -> io::Result<()> {
         let mut shared = self.shared();
+        if shared.closed {
+            return Err(gone());
+        }
         match shared.session_id.clone() {
             // The agent confirms with `current_mode_update`.
             Some(session_id) => {
@@ -259,11 +281,7 @@ impl Driver for AcpDriver {
                     json!({"sessionId": session_id, "modeId": mode}),
                 )?;
             }
-            None => {
-                shared.mode = Some(mode.into());
-                drop(shared);
-                self.emit(Event::ModeChanged { mode: mode.into() });
-            }
+            None => shared.mode = Some(mode.into()),
         }
         Ok(())
     }
@@ -318,11 +336,23 @@ fn reap(mut child: Child, tree: &Tree, grace: Duration) -> bool {
     }
 }
 
+fn turn_ended(is_error: bool) -> Event {
+    Event::TurnEnded {
+        usage: json!({}),
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: 0.0,
+        duration_ms: 0,
+        is_error,
+    }
+}
+
 struct Pump {
     peer: Peer,
     shared: Arc<Mutex<Shared>>,
     events: Sender<Event>,
     mapper: Mapper,
+    session_id: String,
 }
 
 impl Pump {
@@ -336,40 +366,45 @@ impl Pump {
         }
     }
 
-    fn run(mut self, start: Start, incoming: Receiver<Incoming>, turns: Receiver<Receiver<Reply>>) {
-        let mut active: VecDeque<Receiver<Reply>> = VecDeque::new();
-        if let Err(why) = self.start(&start, &incoming, &mut active) {
+    fn run(mut self, start: Start, incoming: Receiver<Incoming>) {
+        if let Err(why) = self.start(&start, &incoming) {
             self.end(&start, Some(why));
             return;
         }
+        // The prompt whose turn runs.
+        let mut active: Option<Receiver<Reply>> = None;
         loop {
-            while let Ok(turn) = turns.try_recv() {
-                active.push_back(turn);
+            if active.is_none() {
+                match self.next_prompt() {
+                    Ok(next) => active = next,
+                    Err(why) => {
+                        self.emit(Event::Notice {
+                            text: format!("The message was not sent: {why}"),
+                        });
+                        self.emit(turn_ended(true));
+                    }
+                }
             }
             match incoming.recv_timeout(TICK) {
                 Ok(message) => self.handle(message),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
-                    for _ in active.drain(..) {
-                        let ended = self.mapper.end_turn("the agent exited");
-                        self.emit_all(ended);
-                        self.turn_ended(true);
+                    if let Some(reply) = active.take() {
+                        // An answer that came before the end still counts.
+                        let reply = reply.try_recv().unwrap_or_else(|_| Err(closed()));
+                        self.finish_turn(reply);
                     }
                     self.end(&start, None);
                     return;
                 }
             }
-            let answered = match active.front().map(Receiver::try_recv) {
+            let answered = match active.as_ref().map(Receiver::try_recv) {
                 Some(Ok(reply)) => Some(reply),
-                Some(Err(TryRecvError::Disconnected)) => Some(Err(RpcError {
-                    code: -32000,
-                    message: "connection closed".into(),
-                    data: None,
-                })),
+                Some(Err(TryRecvError::Disconnected)) => Some(Err(closed())),
                 Some(Err(TryRecvError::Empty)) | None => None,
             };
             if let Some(reply) = answered {
-                active.pop_front();
+                active = None;
                 // The updates the agent sent before its answer come first.
                 while let Ok(message) = incoming.try_recv() {
                     self.handle(message);
@@ -379,46 +414,60 @@ impl Pump {
         }
     }
 
-    /// `initialize`, then `session/load` or `session/new`; then the
-    /// prompts sent meanwhile.
-    fn start(
-        &mut self,
-        start: &Start,
-        incoming: &Receiver<Incoming>,
-        active: &mut VecDeque<Receiver<Reply>>,
-    ) -> Result<(), String> {
+    /// Sends the first queued prompt, if any.
+    fn next_prompt(&mut self) -> io::Result<Option<Receiver<Reply>>> {
+        let mut shared = lock(&self.shared);
+        let Some(content) = shared.queued.pop_front() else {
+            return Ok(None);
+        };
+        shared.cancel = false;
+        let reply = self.peer.request(
+            "session/prompt",
+            json!({"sessionId": self.session_id, "prompt": content}),
+        )?;
+        Ok(Some(reply))
+    }
+
+    /// `initialize`, then `session/load` or `session/new`.
+    fn start(&mut self, start: &Start, incoming: &Receiver<Incoming>) -> Result<(), String> {
         let launch = &start.launch;
-        let init = wait(self.peer.request(
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                // H7 is not an editor: the agent uses its own file and
-                // shell tools in the thread's folder.
-                "clientCapabilities": {
-                    "fs": {"readTextFile": false, "writeTextFile": false},
-                    "terminal": false
-                },
-                "clientInfo": {"name": "h7", "title": "H7", "version": env!("CARGO_PKG_VERSION")}
-            }),
-        ))
-        .map_err(|e| format!("{} did not start: {e}", start.name))?;
+        let init = self
+            .wait(
+                incoming,
+                "initialize",
+                json!({
+                    "protocolVersion": 1,
+                    // H7 is not an editor: the agent uses its own file and
+                    // shell tools in the thread's folder.
+                    "clientCapabilities": {
+                        "fs": {"readTextFile": false, "writeTextFile": false},
+                        "terminal": false
+                    },
+                    "clientInfo": {"name": "h7", "title": "H7", "version": env!("CARGO_PKG_VERSION")}
+                }),
+            )
+            .map_err(|e| format!("{} did not start: {}", start.name, e.message))?;
+        if init["protocolVersion"].as_u64() != Some(1) {
+            return Err(format!(
+                "{} speaks ACP version {}; H7 speaks 1",
+                start.name, init["protocolVersion"]
+            ));
+        }
         let can_load = init["agentCapabilities"]["loadSession"].as_bool() == Some(true);
-        let needs_login = (init["authMethods"].as_array()).is_some_and(|m| !m.is_empty());
         let cwd = launch.cwd.display().to_string();
         let (session_id, result) = match &launch.resume {
             Some(id) if can_load && !launch.fork => {
-                let result = wait(self.peer.request(
-                    "session/load",
-                    json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
-                ))
-                .map_err(|e| format!("{} could not resume the chat: {e}", start.name))?;
-                // The replayed chat: H7 holds it already.
-                while let Ok(message) = incoming.try_recv() {
-                    match message {
-                        Incoming::Notification { method, .. } if method == "session/update" => {}
-                        other => self.handle(other),
-                    }
-                }
+                // The replayed chat is not shown: H7 holds it already.
+                self.session_id = id.clone();
+                let result = self
+                    .wait_replaying(
+                        incoming,
+                        "session/load",
+                        json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+                    )
+                    .map_err(|e| {
+                        format!("{} could not resume the chat: {}", start.name, e.message)
+                    })?;
                 (id.clone(), result)
             }
             resume => {
@@ -427,26 +476,34 @@ impl Pump {
                         text: format!("{} cannot resume a chat: this is a new one.", start.name),
                     });
                 }
-                let result = wait(
-                    self.peer
-                        .request("session/new", json!({"cwd": cwd, "mcpServers": []})),
-                )
-                .map_err(|e| {
-                    if needs_login {
-                        format!(
-                            "{} needs a login: run it once in a terminal ({e})",
-                            start.name
-                        )
-                    } else {
-                        format!("{} could not start a session: {e}", start.name)
-                    }
-                })?;
+                let result = self
+                    .wait(
+                        incoming,
+                        "session/new",
+                        json!({"cwd": cwd, "mcpServers": []}),
+                    )
+                    .map_err(|e| {
+                        // ACP's error for a missing login (-32000 is also
+                        // what a closed connection or a timeout gives).
+                        let lost =
+                            e.message == "connection closed" || e.message.starts_with("no answer");
+                        if !lost && (e.code == -32000 || e.message.to_lowercase().contains("auth"))
+                        {
+                            format!(
+                                "{} needs a login: run it once in a terminal ({})",
+                                start.name, e.message
+                            )
+                        } else {
+                            format!("{} could not start a session: {}", start.name, e.message)
+                        }
+                    })?;
                 let id = result["sessionId"]
                     .as_str()
                     .ok_or_else(|| format!("{} gave no session id", start.name))?;
                 (id.to_string(), result)
             }
         };
+        self.session_id = session_id.clone();
         let mode = (result["modes"]["currentModeId"].as_str()).unwrap_or("default");
         self.emit(Event::Started {
             session_id: session_id.clone(),
@@ -459,59 +516,117 @@ impl Pump {
             mcp_servers: Vec::new(),
             slash_commands: Vec::new(),
         });
-        let mut shared = lock(&self.shared);
-        shared.session_id = Some(session_id.clone());
-        let wanted_mode = shared.mode.take().or_else(|| launch.mode.clone());
+        let (wanted_mode, wanted_model) = {
+            let mut shared = lock(&self.shared);
+            shared.session_id = Some(session_id.clone());
+            (
+                shared.mode.take().or_else(|| launch.mode.clone()),
+                shared.model.take().or_else(|| launch.model.clone()),
+            )
+        };
+        // Before any prompt: a turn must not start in another mode.
         if let Some(wanted) = wanted_mode.filter(|m| m != mode) {
-            let _ = self.peer.request(
+            self.wait(
+                incoming,
                 "session/set_mode",
                 json!({"sessionId": session_id, "modeId": wanted}),
-            );
+            )
+            .map_err(|e| format!("{} refused mode {wanted}: {}", start.name, e.message))?;
+            self.emit(Event::ModeChanged { mode: wanted });
         }
-        if let Some(model) = shared.model.take().or_else(|| launch.model.clone()) {
+        if let Some(model) = wanted_model {
             let _ = self.peer.request(
                 "session/set_model",
                 json!({"sessionId": session_id, "modelId": model}),
             );
         }
-        // Under the lock: a message sent now waits until these are out.
-        for content in std::mem::take(&mut shared.queued) {
-            let reply = self
-                .peer
-                .request(
-                    "session/prompt",
-                    json!({"sessionId": session_id, "prompt": content}),
-                )
-                .map_err(|e| e.to_string())?;
-            active.push_back(reply);
-        }
         Ok(())
+    }
+
+    /// The answer to request `method`, within [`START`], handling what the
+    /// agent sends meanwhile.
+    fn wait(&mut self, incoming: &Receiver<Incoming>, method: &str, params: Value) -> Reply {
+        self.wait_with(incoming, method, params, false)
+    }
+
+    /// As [`Pump::wait`], dropping the session updates meanwhile (a replay).
+    fn wait_replaying(
+        &mut self,
+        incoming: &Receiver<Incoming>,
+        method: &str,
+        params: Value,
+    ) -> Reply {
+        self.wait_with(incoming, method, params, true)
+    }
+
+    fn wait_with(
+        &mut self,
+        incoming: &Receiver<Incoming>,
+        method: &str,
+        params: Value,
+        replaying: bool,
+    ) -> Reply {
+        let reply = self.peer.request(method, params).map_err(|e| RpcError {
+            code: -32000,
+            message: e.to_string(),
+            data: None,
+        })?;
+        let deadline = Instant::now() + START;
+        loop {
+            match reply.try_recv() {
+                Ok(answer) => {
+                    // What the agent sent before its answer.
+                    while let Ok(message) = incoming.try_recv() {
+                        self.handle_starting(message, replaying);
+                    }
+                    return answer;
+                }
+                Err(TryRecvError::Disconnected) => return Err(closed()),
+                Err(TryRecvError::Empty) => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(RpcError {
+                    code: -32000,
+                    message: "no answer in 60 seconds".into(),
+                    data: None,
+                });
+            }
+            match incoming.recv_timeout(TICK) {
+                Ok(message) => self.handle_starting(message, replaying),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    // The answer may have come just before the end.
+                    return reply.try_recv().unwrap_or_else(|_| Err(closed()));
+                }
+            }
+        }
+    }
+
+    fn handle_starting(&mut self, message: Incoming, replaying: bool) {
+        match message {
+            Incoming::Notification { method, .. } if replaying && method == "session/update" => {}
+            other => self.handle(other),
+        }
+    }
+
+    /// Whether `params` are about another session than this one.
+    fn foreign(&self, params: &Value) -> bool {
+        params["sessionId"]
+            .as_str()
+            .is_some_and(|id| !self.session_id.is_empty() && id != self.session_id)
     }
 
     fn handle(&mut self, message: Incoming) {
         match message {
             Incoming::Notification { method, params } => {
-                if method == "session/update" {
+                if method == "session/update" && !self.foreign(&params) {
                     let events = self.mapper.update(&params["update"]);
                     self.emit_all(events);
                 }
             }
             Incoming::Request { id, method, params } => {
-                if method == "session/request_permission" {
-                    let flushed = self.mapper.flush();
-                    self.emit_all(flushed);
-                    let (tool, input) = map::permission_tool(&params["toolCall"]);
-                    let request = request_id(&id);
-                    let options = map::permission_options(&params);
-                    lock(&self.shared)
-                        .permissions
-                        .insert(request.clone(), (id, options));
-                    self.emit(Event::ApprovalNeeded {
-                        request_id: request,
-                        tool,
-                        input,
-                        tool_use_id: params["toolCall"]["toolCallId"].as_str().map(String::from),
-                    });
+                if method == "session/request_permission" && !self.foreign(&params) {
+                    self.permission(id, &params);
                 } else {
                     // H7 offered no client file system or terminal.
                     let _ = self.peer.respond_error(&id, -32601, "not supported by H7");
@@ -520,17 +635,50 @@ impl Pump {
         }
     }
 
+    fn permission(&mut self, id: Id, params: &Value) {
+        let request = request_id(&id);
+        let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+        let mut shared = lock(&self.shared);
+        // A request id already open, or one during a cancel, is answered
+        // `cancelled` instead of shown.
+        if shared.permissions.contains_key(&request) || shared.cancel {
+            drop(shared);
+            let _ = self.peer.respond(&id, cancelled);
+            return;
+        }
+        let flushed = self.mapper.flush();
+        let (tool, input) = self.mapper.permission_tool(&params["toolCall"]);
+        let options = map::permission_options(params);
+        // Published under the lock: an interrupt sees it, and cancels it
+        // after it was shown.
+        shared.permissions.insert(request.clone(), (id, options));
+        self.emit_all(flushed);
+        self.emit(Event::ApprovalNeeded {
+            request_id: request,
+            tool,
+            input,
+            tool_use_id: params["toolCall"]["toolCallId"].as_str().map(String::from),
+        });
+    }
+
     fn finish_turn(&mut self, reply: Reply) {
         let (reason, failed) = match &reply {
-            Ok(result) => (
-                result["stopReason"]
-                    .as_str()
-                    .unwrap_or("end_turn")
-                    .to_string(),
-                false,
-            ),
+            Ok(result) => match result["stopReason"].as_str() {
+                Some(reason) => (reason.to_string(), false),
+                None => ("no stop reason".to_string(), true),
+            },
             Err(error) => (error.message.clone(), true),
         };
+        // Requests of the turn the agent did not withdraw.
+        let open: Vec<(String, Id)> = (lock(&self.shared).permissions.drain())
+            .map(|(request, (id, _))| (request, id))
+            .collect();
+        for (request_id, id) in open {
+            let _ = self
+                .peer
+                .respond(&id, json!({"outcome": {"outcome": "cancelled"}}));
+            self.emit(Event::ApprovalCancelled { request_id });
+        }
         let ended = self.mapper.end_turn(&reason);
         self.emit_all(ended);
         if failed {
@@ -542,25 +690,20 @@ impl Pump {
                 text: format!("The turn stopped: {reason}"),
             });
         }
-        self.turn_ended(failed);
-    }
-
-    fn turn_ended(&self, is_error: bool) {
-        self.emit(Event::TurnEnded {
-            usage: json!({}),
-            context_tokens: 0,
-            context_window: 0,
-            cost_usd: 0.0,
-            duration_ms: 0,
-            is_error,
-        });
+        self.emit(turn_ended(failed));
     }
 
     fn end(&self, start: &Start, why: Option<String>) {
-        {
+        let dropped = {
             let mut shared = lock(&self.shared);
             shared.closed = true;
             shared.permissions.clear();
+            let dropped = shared.queued.len();
+            shared.queued.clear();
+            dropped
+        };
+        for _ in 0..dropped {
+            self.emit(turn_ended(true));
         }
         self.peer.close();
         let tail = start.stderr.lock().map(|s| s.clone()).unwrap_or_default();
@@ -572,13 +715,10 @@ impl Pump {
     }
 }
 
-/// The answer to a request, within [`START`].
-fn wait(request: io::Result<Receiver<Reply>>) -> Result<Value, String> {
-    let reply = request.map_err(|e| e.to_string())?;
-    match reply.recv_timeout(START) {
-        Ok(Ok(result)) => Ok(result),
-        Ok(Err(error)) => Err(error.message),
-        Err(RecvTimeoutError::Timeout) => Err("no answer in 60 seconds".into()),
-        Err(RecvTimeoutError::Disconnected) => Err("connection closed".into()),
+fn closed() -> RpcError {
+    RpcError {
+        code: -32000,
+        message: "connection closed".into(),
+        data: None,
     }
 }

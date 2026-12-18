@@ -88,6 +88,23 @@ fn nonzero_exit_fails_even_a_completed_command() {
 }
 
 #[test]
+fn a_declined_command_is_an_error_even_without_an_exit_code() {
+    let mut mapper = Mapper::new();
+    let command = json!({
+        "type":"commandExecution", "id":"c", "command":"ls", "cwd":"/work",
+        "commandActions":[], "status":"declined", "exitCode":null
+    });
+    assert_eq!(
+        mapper.completed(&command),
+        Some(Event::ToolResult {
+            id: "c".into(),
+            output: String::new(),
+            is_error: true,
+        })
+    );
+}
+
+#[test]
 fn a_patch_approval_shows_the_requested_item_even_when_another_started_later() {
     let events = replay(TURN);
     let input = json!({"changes":[{"path":"notes","kind":{"type":"add"},"diff":"hello\n"}]});
@@ -103,7 +120,7 @@ fn a_patch_approval_shows_the_requested_item_even_when_another_started_later() {
     assert_eq!(
         events[9],
         Event::ApprovalNeeded {
-            request_id: "codex-7".into(),
+            request_id: "codex-n7".into(),
             tool: "Patch".into(),
             tool_use_id: Some("p1".into()),
             input,
@@ -114,7 +131,36 @@ fn a_patch_approval_shows_the_requested_item_even_when_another_started_later() {
 }
 
 #[test]
-fn the_latest_usage_is_preserved_but_context_is_not_cumulative() {
+fn a_patch_approval_shows_the_latest_changes_and_the_reason() {
+    let mut mapper = Mapper::new();
+    let patch = json!({
+        "type":"fileChange", "id":"p", "status":"inProgress",
+        "changes":[{"path":"notes", "kind":{"type":"add"}, "diff":"first\n"}]
+    });
+    assert!(mapper.started(&patch).is_some());
+    let changes = json!([{"path":"notes", "kind":{"type":"add"}, "diff":"revised\n"}]);
+    let update = json!({"threadId":"t", "turnId":"a", "itemId":"p", "changes":changes});
+    assert!(
+        mapper
+            .notification("item/fileChange/patchUpdated", &update)
+            .is_empty()
+    );
+    let params = json!({
+        "threadId":"t", "turnId":"a", "itemId":"p", "startedAtMs":1, "reason":"Add notes"
+    });
+    assert_eq!(
+        mapper.request(&Id::Num(2), "item/fileChange/requestApproval", &params),
+        Event::ApprovalNeeded {
+            request_id: "codex-n2".into(),
+            tool: "Patch".into(),
+            tool_use_id: Some("p".into()),
+            input: json!({"changes":changes, "reason":"Add notes"}),
+        }
+    );
+}
+
+#[test]
+fn the_turn_has_its_duration_and_latest_usage_but_context_is_not_cumulative() {
     let events = replay(TURN);
     assert_eq!(events.len(), 16);
     assert_eq!(
@@ -130,7 +176,7 @@ fn the_latest_usage_is_preserved_but_context_is_not_cumulative() {
             context_tokens: 92,
             context_window: 8192,
             cost_usd: 0.0,
-            duration_ms: 0,
+            duration_ms: 900,
             is_error: false,
         }
     );
@@ -151,7 +197,7 @@ fn only_an_open_question_is_cancelled_and_only_once() {
     else {
         panic!("expected a question then a cancellation, got {events:?}");
     };
-    assert_eq!(request_id, "codex-q");
+    assert_eq!(request_id, "codex-sq");
     assert_eq!(tool_use_id.as_deref(), Some("ask"));
     assert_eq!(
         questions,
@@ -182,7 +228,7 @@ fn only_an_open_question_is_cancelled_and_only_once() {
     assert_eq!(
         cancelled,
         &Event::ApprovalCancelled {
-            request_id: "codex-q".into()
+            request_id: "codex-sq".into()
         }
     );
 }
@@ -210,7 +256,7 @@ fn resolution_distinguishes_numeric_ids_from_strings() {
     assert_eq!(
         mapper.request(&Id::Num(7), method, &params),
         Event::ApprovalNeeded {
-            request_id: "codex-7".into(),
+            request_id: "codex-n7".into(),
             tool: "Bash".into(),
             input: json!({"command":"ls", "cwd":"/work", "reason":"List files"}),
             tool_use_id: Some("c".into()),
@@ -227,12 +273,17 @@ fn resolution_distinguishes_numeric_ids_from_strings() {
     else {
         panic!("missing approval");
     };
-    assert_ne!(request_id, "codex-7");
+    assert_eq!(request_id, "codex-s7");
     assert_eq!(
         mapper.notification("serverRequest/resolved", &resolved),
         [Event::ApprovalCancelled { request_id }]
     );
-    assert!(mapper.pending("codex-7").is_some());
+    assert!(mapper.pending("codex-n7").is_some());
+    mapper.answered("codex-n7");
+    assert!(matches!(
+        mapper.request(&Id::Str("7".into()), method, &params),
+        Event::ApprovalNeeded { request_id, .. } if request_id == "codex-s7"
+    ));
 }
 
 #[test]
@@ -280,7 +331,7 @@ fn compaction_and_a_failed_turn_without_usage() {
     };
     assert_eq!(
         mapper.notification("thread/compacted", &json!({"threadId":"t","turnId":"a"})),
-        [compacted.clone()]
+        std::slice::from_ref(&compacted)
     );
     assert_eq!(
         mapper.completed(&json!({"type":"contextCompaction","id":"cc"})),
