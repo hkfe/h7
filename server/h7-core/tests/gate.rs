@@ -98,9 +98,9 @@ fn responses_soon(dir: &Path, n: usize) -> Vec<Value> {
 
 type Decide = dyn Fn(&GateRequest) -> Option<Verdicts> + Send + Sync;
 
-/// Hooks that answer as `decide` says (never, for `None`), `delay` after
-/// they are asked, on a thread of their own; when each was asked is
-/// recorded.
+/// Hooks that answer as `decide` says (never, for `None`): at once, or
+/// `delay` after they are asked, on a thread of their own; when each was
+/// asked is recorded.
 struct Hooks {
     decide: Arc<Decide>,
     delay: Duration,
@@ -130,6 +130,13 @@ impl Policy for Hooks {
             .unwrap()
             .push((Instant::now(), req.clone()));
         let (decide, delay) = (Arc::clone(&self.decide), self.delay);
+        // At once: no race with the deadline on a slow machine.
+        if delay.is_zero() {
+            if let Some(v) = decide(&req) {
+                done(v);
+            }
+            return;
+        }
         std::thread::spawn(move || {
             std::thread::sleep(delay);
             if let Some(v) = decide(&req) {
