@@ -1543,6 +1543,7 @@ export type H7Error = {
 
 
 --- Subscribe by kind. Literal names select the corresponding payload type.
+--- Global handlers hear a folder plugin's bus events only with {from_folders = true}.
 --- @since 1.0
 export type On =
   ((kind: "opened", callback: Handler<OpenedEvent>) -> Subscription)
@@ -1576,7 +1577,7 @@ export type On =
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
   & ((kind: "*", callback: Handler<WildcardEvent>) -> Subscription)
-  & ((kind: string, callback: Handler<H7Event>) -> Subscription)
+  & ((kind: string, callback: Handler<H7Event>, opts: {from_folders: boolean?}?) -> Subscription)
 
 --- H7's plugin API. Each plugin gets its own table.
 --- @since 1.0
@@ -1737,9 +1738,10 @@ declare h7: {
   --- Pin or unpin a chat by Claude chat id.
   --- @since 1.0
   pin_chat: (id: string, pinned: boolean) -> (),
-  --- Publish "<plugin>.<name>" to the plugins of this runtime; they hear it
-  --- with h7.on("<plugin>.<name>", fn(payload, ctx)) once the entry point
-  --- under way returns, with ctx.from and ctx.depth set by H7. The payload
+  --- Publish "<plugin>.<name>". Built-in and home plugins reach every runtime.
+  --- Folder plugins reach their own folder and global handlers that opt in.
+  --- Handlers registered with h7.on("<plugin>.<name>", fn(payload, ctx)) run
+  --- after the emitter returns, with ctx.from and ctx.depth set by H7. The payload
   --- must be JSON (at most 64 KiB). Returns true, or false and an error
   --- (h7/bus_too_large, h7/bus_too_deep, h7/bus_rate).
   --- @since 1.0
