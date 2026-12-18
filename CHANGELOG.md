@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
 Iteration 02: a new start. H7 is now a full-screen terminal app for Claude
 Code, with a Rust server, a TypeScript window and Luau plugins. Iteration 01
 (version 0.1.0, a Rust window for Claude Code and Codex) was never
@@ -50,6 +52,12 @@ released; its code stays in the git history only.
   background agents, show Discord presence or turn approvals off must say
   so, and H7 asks you once. A folder's own plugins load only after you
   trust the folder.
+- **Plugin API.** Plugins can reach threads by id (`h7.session`, `h7.with`,
+  `h7.chat`), set timers (`h7.after`, `h7.every`) and follow subagent
+  events. Driving a thread other than the one a plugin was called for needs
+  the `sessions` permission. Permissions are kept per plugin and per folder:
+  a folder plugin with the same name as one you allowed is asked again, and
+  an edited default plugin is asked once.
 - **Eleven default plugins** make up H7's own look: `motion`, `themes`,
   `status`, `agents`, `thinking`, `git`, `chats`, `models`, `working`,
   `saver` and `autotitle`. You can edit, turn off or remove each one.
@@ -67,10 +75,34 @@ released; its code stays in the git history only.
   macOS (Apple Silicon and Intel).
 - MIT licence.
 
+### Security and fixes
+
+Before this release, an adversarial review of the whole code base confirmed
+343 problems. Almost all are fixed; about a dozen larger ones are left as
+follow-ups. The main fixes:
+
+- "Don't ask again" no longer approves chained or hidden commands (`a & b`,
+  `(...)`, `$(...)`, line breaks), wrapper programs (`env`, `timeout`,
+  shells, `git -C`), any file outside the approved folder, or any web host
+  other than the approved one. Plan approvals never get a rule.
+- On Windows, only you can open the server's pipe, and the window checks
+  that the server it talks to is yours.
+- The plugin installer rejects unsafe plugin names, so a registry entry can
+  never delete folders outside your plugins.
+- A folder's `.claude` hooks and MCP servers do not run until you trust the
+  folder.
+- `/dispatch` never reads public issue comments, publishes no chat content,
+  and scrubs more kinds of secrets from what it files.
+- Plugin permission questions no longer preselect Allow, show their full
+  text, and name every program they allow.
+- Large pastes and many images are refused with a reason instead of
+  dropping the window's connection; messages starting with `<` stay in the
+  transcript; long code lines no longer slow the window down.
+
 ### Known limits
 
 - Claude Code is the only backend.
-- "Don't ask again" lasts while the chat is live; it is not saved to Claude
-  Code's settings.
+- "Don't ask again" rules belong to the chat in H7 (kept across restarts);
+  they are not saved to Claude Code's settings.
 - A `claude` still running outside H7 is not shown as live, and resuming its
   chat in H7 at the same time splits it.

@@ -51,6 +51,10 @@ class ReleaseTest(unittest.TestCase):
     def test_the_first_release_lists_no_pull_requests(self):
         prs = self.dir / "prs.json"
         prs.write_text(json.dumps([{"number": 1, "title": "Old", "mergeCommit": {"oid": "HEAD"}}]), encoding="utf-8")
+        # Its own notes: the repo's [Unreleased] is empty right after a release.
+        (self.dir / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- A thing.\n", encoding="utf-8"
+        )
         release.write_changelog("9.9.9", "2026-01-01", prs, None)
         section = release.changelog_section("9.9.9")
         self.assertIn("### Added", section)
