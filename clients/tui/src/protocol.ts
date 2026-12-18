@@ -3,16 +3,17 @@
 // Generated from the h7-protocol crate; do not edit. To regenerate:
 // H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts
 
-export const PROTOCOL = 6
+export const PROTOCOL = 7
+export const MIN_PROTOCOL = 6
 
 export type ClientMessage =
-  | { "type": "hello", id: number, protocol: number, client: string, version: string, nonce?: string }
+  | { "type": "hello", id: number, protocol: number, client: string, version: string, nonce?: string, min_protocol?: number, declaration?: ClientDeclaration }
   | { "type": "chats.list", id: number, cwd: string, scope: Scope }
   | { "type": "session.open", id: number, session_id?: string, chat_id?: string, cwd: string }
   | { "type": "session.detach", id: number, session_id: string }
   | { "type": "session.close", id: number, session_id: string }
   | { "type": "session.send", id: number, session_id: string, text: string, attachments?: Array<Attachment> }
-  | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string }
+  | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string, scope?: ApproveScope }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
   | { "type": "session.interrupt", id: number, session_id: string }
   | { "type": "session.set_model", id: number, session_id: string, model: string }
@@ -27,7 +28,7 @@ export type ClientMessage =
   | { "type": "server.stop", id: number }
 
 export type ServerMessage =
-  | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string }
+  | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }
   | { "type": "ok", id: number, result: unknown }
   | { "type": "error", id?: number, code: ErrorCode, message: string }
   | { "type": "event", session_id: string, seq: number, event: Event }
@@ -48,12 +49,12 @@ export type Event =
   | { "kind": "tool_output", id: string, text: string }
   | { "kind": "tool_call", id: string, name: string, input: unknown }
   | { "kind": "tool_result", id: string, output: string, is_error: boolean }
-  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, agent_id?: string, tool_use_id?: string, cut?: boolean }
+  | { "kind": "approval_needed", request_id: string, tool: string, input: unknown, always?: string, always_scopes?: Array<ApproveScope>, agent_id?: string, tool_use_id?: string, cut?: boolean }
   | { "kind": "question", request_id: string, questions: Array<Question>, agent_id?: string, tool_use_id?: string, cut?: boolean }
   | { "kind": "approval_cancelled", request_id: string }
   | { "kind": "approval_resolved", request_id: string }
   | { "kind": "session_updated", session: SessionInfo }
-  | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number }
+  | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number, is_error?: boolean }
   | { "kind": "status", model?: string, mode: string, effort?: string, busy: boolean }
   | { "kind": "ended", reason: string }
   | { "kind": "notice", text: string, level: Level }
@@ -256,7 +257,14 @@ export type Row = {
 
 export type Cell =
   | { ago_ms: number }
+  | BarCell
   | Array<Span>
+
+export type BarCell = {
+  start: number,
+  len: number,
+  style?: Style,
+};
 
 export type Hint = {
   key: string,
@@ -274,6 +282,8 @@ export type Attachment = {
 };
 
 export type Decision = "allow" | "always" | "deny";
+
+export type ApproveScope = "session" | "folder" | "global";
 
 export type ChatsListResult = {
   chats: Array<Chat>,
@@ -316,4 +326,30 @@ export type UiLoadResult = {
 
 export type UiKeyResult = {
   handled: boolean,
+};
+
+export type ClientDeclaration = {
+  kind: ClientKind,
+  name: string,
+  version: string,
+  platform: Platform,
+  caps: Array<string>,
+  instance: string,
+  pid?: number,
+  label?: string,
+};
+
+export type ClientKind = "tui" | "web" | "desktop" | "mobile" | "qa" | "debug" | "cli" | "other";
+
+export type Platform = {
+  os: string,
+  arch: string,
+  runtime?: string,
+  terminal?: string,
+};
+
+export type Limits = {
+  max_line: number,
+  backlog: number,
+  max_backlog: number,
 };

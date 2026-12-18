@@ -13,7 +13,7 @@
 //! The sessions that have a chat are kept in the H7 home (see [`kept`]):
 //! the next server holds them again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -25,11 +25,11 @@ use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
 use h7_lua::{Ui, UiPiece};
 use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
 
-use crate::conn::{self, Attach, Conn};
+use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::kept::{self, Kept};
 use crate::log;
-use crate::plugins::{Plugins, RuntimeKey, Shown};
+use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts};
 
 /// How long a session stays with no client attached, no turn running and
 /// no approval or question open. Then it goes dormant: its `claude` stops,
@@ -152,7 +152,13 @@ struct State {
     /// Kept threads that could not be held again: the first window to
     /// say hello is told.
     unopened: Vec<String>,
+    /// Each client instance's last connection (protocol 7), oldest
+    /// first: a reconnect names the connection it had.
+    instances: VecDeque<(String, u64)>,
 }
+
+/// The most client instances [`Hub::note_instance`] remembers.
+const INSTANCES: usize = 256;
 
 struct Live {
     session: Session,
@@ -393,6 +399,9 @@ impl Hub {
         let log = stored_log(&session);
         let reopened = !log.is_empty();
         let snapshot = session.snapshot();
+        let snapshot_cost = snapshot.status.cost_usd;
+        let snapshot_model = snapshot.status.model.clone();
+        let snapshot_chat = snapshot.status.session_id.clone();
         let naming = naming.unwrap_or_else(|| self.naming(snapshot.status.session_id.clone()));
         let status = Status {
             model: snapshot.status.model.clone(),
@@ -470,7 +479,8 @@ impl Hub {
             }
         }
         let (hub, session_id) = (Arc::clone(self), id.clone());
-        thread::spawn(move || hub.forward(&session_id, events, status));
+        let facts = TurnFacts::new(snapshot_cost, snapshot_model, snapshot_chat, self.epoch);
+        thread::spawn(move || hub.forward(&session_id, events, status, facts));
         id
     }
 
@@ -1026,6 +1036,13 @@ impl Hub {
     /// has not said hello, or speaks another protocol, hears nothing).
     pub fn greet(&self, conn: &Conn) {
         let mut state = self.state();
+        let warnings = if conn.is_window() {
+            std::mem::take(&mut state.unopened)
+        } else {
+            // A QA, debug or command-line client is no window: the
+            // warnings wait for one.
+            Vec::new()
+        };
         state.conns.insert(conn.id, conn.clone());
         let sessions = (state.sessions.iter_mut())
             .map(|(id, live)| update(id, live, None))
@@ -1036,7 +1053,7 @@ impl Hub {
             removed: Vec::new(),
             full: true,
         });
-        for text in std::mem::take(&mut state.unopened) {
+        for text in warnings {
             conn.send(ServerMessage::Ui {
                 ui_id: h7_lua::next_ui_id(),
                 session_id: None,
@@ -1046,6 +1063,27 @@ impl Hub {
                 },
             });
         }
+    }
+
+    /// Notes client `info`'s instance on its connection; the connection
+    /// the instance had before, if it had one. Protocol-6 clients have no
+    /// instance.
+    pub fn note_instance(&self, info: &ClientInfo) -> Option<u64> {
+        if info.legacy() {
+            return None;
+        }
+        let instance = &info.declaration.instance;
+        let mut state = self.state();
+        let instances = &mut state.instances;
+        let before = (instances.iter())
+            .position(|(known, _)| known == instance)
+            .and_then(|at| instances.remove(at))
+            .map(|(_, conn)| conn);
+        instances.push_back((instance.clone(), info.conn));
+        while instances.len() > INSTANCES {
+            instances.pop_front();
+        }
+        before
     }
 
     /// Tells every client of the sessions changed or removed since it
@@ -1558,7 +1596,9 @@ impl Hub {
                 // A question from a session no window shows (a background
                 // one, or one left open): every window gets it, as about no
                 // session, or nobody could answer.
-                None if live.clients.is_empty() && matches!(ui.piece, UiPiece::Pick { .. }) => {
+                None if !live.clients.values().any(Conn::is_window)
+                    && matches!(ui.piece, UiPiece::Pick { .. }) =>
+                {
                     for client in &conns {
                         client.send(ServerMessage::Ui {
                             ui_id: ui.ui_id.clone(),
@@ -1755,7 +1795,13 @@ impl Hub {
     }
 
     /// Passes one session's core events on until the session is gone.
-    fn forward(&self, session_id: &str, updates: Receiver<Update>, mut status: Status) {
+    fn forward(
+        &self,
+        session_id: &str,
+        updates: Receiver<Update>,
+        mut status: Status,
+        mut facts: TurnFacts,
+    ) {
         let mut blocks = Blocks::default();
         for update in updates {
             let session = self.session(session_id);
@@ -1820,11 +1866,22 @@ impl Hub {
                     // The "don't ask again" offer as the approvals hooks
                     // left it.
                     if let Event::ApprovalNeeded {
-                        request_id, always, ..
+                        request_id,
+                        always,
+                        always_scopes,
+                        ..
                     } = event
-                        && let Some(offer) = session.offer(request_id)
                     {
-                        *always = offer;
+                        if let Some(offer) = session.offer(request_id) {
+                            *always = offer;
+                        }
+                        // None: the session only, as before scopes.
+                        *always_scopes = always.as_ref().and_then(|_| {
+                            let scopes: Vec<_> = (session.offer_scopes(request_id).into_iter())
+                                .filter_map(approve_scope)
+                                .collect();
+                            (!scopes.is_empty()).then_some(scopes)
+                        });
                     }
                 }
             }
@@ -1855,7 +1912,9 @@ impl Hub {
                 .collect();
             if let Some(session) = session {
                 for event in out {
-                    self.plugins.event(session_id, session.clone(), event);
+                    let more = facts.follow(session_id, &event);
+                    self.plugins
+                        .event_with(session_id, session.clone(), event, more);
                 }
             }
             if !ends.is_empty() {
@@ -1952,6 +2011,18 @@ fn stored_log(session: &Session) -> Vec<Event> {
     log
 }
 
+/// A "don't ask again" scope as the protocol names it; none for those a
+/// click never makes.
+fn approve_scope(scope: h7_core::gate::RuleScope) -> Option<h7_protocol::ApproveScope> {
+    use h7_core::gate::RuleScope;
+    match scope {
+        RuleScope::Session => Some(h7_protocol::ApproveScope::Session),
+        RuleScope::Folder => Some(h7_protocol::ApproveScope::Folder),
+        RuleScope::Global => Some(h7_protocol::ApproveScope::Global),
+        RuleScope::Config => None,
+    }
+}
+
 /// What is kept of a session for the next server, with its status as
 /// `snapshot` says: nothing before it has a chat.
 fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
@@ -2022,7 +2093,8 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         since_ms,
         action: live.action.clone(),
         asks: (live.asks.first()).map(|(_, what)| what.clone()),
-        attached_clients: live.clients.len() as u32,
+        // Windows only: a qa or debug client watching is nobody looking.
+        attached_clients: live.clients.values().filter(|c| c.is_window()).count() as u32,
         background: live.background.clone(),
         dormant: live.snapshot.asleep(),
     };

@@ -8,9 +8,12 @@
 //! `h7-server seed [--reset] [--force] [name...]` installs the default
 //! plugins into the H7 home and exits (see [`seed`]); the server seeds by
 //! itself at every start.
+//! `h7-server plugin-test <dir> [--json]` runs one plugin's specs in
+//! temporary homes (see [`plugin_test`]).
 
 mod commands;
 mod conn;
+mod crash;
 mod events;
 mod hub;
 mod job;
@@ -19,6 +22,7 @@ mod listener;
 mod lock;
 mod log;
 mod pkg;
+mod plugin_test;
 mod plugins;
 mod presence;
 mod requests;
@@ -39,12 +43,18 @@ use crate::hub::Hub;
 use crate::listener::Listener;
 
 fn main() -> ExitCode {
+    // A plugin path need not be Unicode. Dispatch before converting arguments.
+    let mut args = std::env::args_os();
+    if args.nth(1).is_some_and(|arg| arg == "plugin-test") {
+        return plugin_test::command(args);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("seed") => return seed_command(&args[1..]),
         // Hidden: stdin scrubbed to stdout, for tools (drift reports).
         Some("scrub") => return scrub_command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
+        Some("plugin") => return plugin_command(&args[1..]),
         Some("--version" | "-V") => {
             // A testkit build says so: a release must never be one.
             let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
@@ -67,6 +77,8 @@ fn main() -> ExitCode {
     private_home(&home);
     log::init(&home);
     h7_core::testkit::set_home(&home);
+    // A panic from here on leaves a record in <home>/crashes.
+    crash::install_hook(home.clone());
     // The home is this server's before anything in it changes.
     let endpoint = transport::endpoint(&home);
     let _lock = match lock::take(&home, &endpoint, lock::WAIT) {
@@ -91,7 +103,7 @@ fn main() -> ExitCode {
         Err(e) => return fail(format!("cannot read the server key: {e}")),
     };
     job::contain_children();
-    match seed::seed(&home) {
+    match seed::seed_at_start(&home) {
         Ok(report) => report
             .into_iter()
             .for_each(|line| log::write(format!("default plugins: {line}"))),
@@ -154,6 +166,13 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
         }
         Err(e) => return fail(format!("cannot listen on {}: {e}", endpoint.display())),
     };
+    // A last server that ended without a clean stop is recorded.
+    if let Some(path) = crash::started(home) {
+        log::write(format!(
+            "the last server ended without a clean stop: {}",
+            path.display()
+        ));
+    }
     log::write(format!(
         "h7-server {} listening on {} (pid {})",
         env!("CARGO_PKG_VERSION"),
@@ -200,6 +219,7 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     let bound = listener.close();
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
     bound.cleanup();
+    crash::stopped(home);
     ExitCode::SUCCESS
 }
 
@@ -244,6 +264,65 @@ impl Failing {
 
     fn succeeded(&mut self) {
         self.wait = None;
+    }
+}
+
+/// `h7-server plugin allow <name> <permission>`: lets a plugin of the
+/// user's plugin folder use a permission without asking, as answering its
+/// question "yes, always" does. Only from a shell: `/plugin` in the app
+/// refuses it, so a plugin cannot grant itself (or another) a permission.
+fn plugin_command(args: &[String]) -> ExitCode {
+    let usage = "usage: h7-server plugin allow <name> <permission>";
+    let [verb, name, permission] = args else {
+        eprintln!("{usage}");
+        return ExitCode::from(2);
+    };
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.len() <= 64
+            && (w.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if verb != "allow" || !word(name) {
+        eprintln!("{usage}");
+        return ExitCode::from(2);
+    }
+    // What plugins ask for: a known permission, or `run:<program>`.
+    const KNOWN: &[&str] = &[
+        "model", "presence", "agents", "bypass", "sessions", "manage", "guard", "context",
+        "prompt", "alter", "steer", "network",
+    ];
+    let known =
+        KNOWN.contains(&permission.as_str()) || permission.strip_prefix("run:").is_some_and(word);
+    if !known {
+        eprintln!(
+            "h7-server: {permission} is not a permission (they are {}, and run:<program>)",
+            KNOWN.join(", ")
+        );
+        return ExitCode::from(2);
+    }
+    let home = match transport::canonical_home(&transport::resolve_home()) {
+        Ok(home) => home,
+        Err(e) => {
+            eprintln!("h7-server: cannot use the H7 home: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let core = match Core::with_home(home) {
+        Ok(core) => core,
+        Err(e) => {
+            eprintln!("h7-server: cannot read the config: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match core.allow_plugin(name, permission) {
+        Ok(()) => {
+            println!("{name} may use {permission} (config.toml, [plugins.allowed])");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("h7-server: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 
