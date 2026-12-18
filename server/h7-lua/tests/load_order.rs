@@ -12,6 +12,32 @@ use h7_lua::{About, Scripts, Setup, UiPiece};
 /// A schema-2 plugin `name` with `extra` manifest lines, whose code
 /// registers command `name` at load.
 fn plugin(dir: &Path, name: &str, extra: &str) {
+    plugin_with(
+        dir,
+        name,
+        extra,
+        &format!("h7.command(\"{name}\", \"x\", function() end)"),
+    );
+}
+
+/// An old plugin `name` (a schema-1 `plugin.toml` with `extra`), whose
+/// code registers command `name` at load.
+fn old(dir: &Path, name: &str, extra: &str) {
+    let plugin = dir.join(name);
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        format!("name = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"x\"\n{extra}\n"),
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("init.luau"),
+        format!("h7.command(\"{name}\", \"x\", function() end)"),
+    )
+    .unwrap();
+}
+
+fn plugin_with(dir: &Path, name: &str, extra: &str, code: &str) {
     let plugin = dir.join(name);
     fs::create_dir_all(&plugin).unwrap();
     fs::write(
@@ -21,11 +47,7 @@ fn plugin(dir: &Path, name: &str, extra: &str) {
         ),
     )
     .unwrap();
-    fs::write(
-        plugin.join("init.luau"),
-        format!("h7.command(\"{name}\", \"x\", function() end)"),
-    )
-    .unwrap();
+    fs::write(plugin.join("init.luau"), code).unwrap();
 }
 
 fn load(dir: &Path) -> (Scripts, Vec<String>) {
@@ -105,7 +127,8 @@ fn of_two_conflicting_plugins_one_loads() {
     plugin(dir.path(), "two", "");
     let (scripts, said) = load(dir.path());
     assert!(said.iter().any(|t| t.contains("h7/conflict")), "{said:?}");
-    assert_eq!(commands(&scripts).len(), 1);
+    // The one whose name sorts later gives way.
+    assert_eq!(commands(&scripts), ["one"]);
 }
 
 #[test]
@@ -143,4 +166,99 @@ fn about_gives_the_plugin_api() {
         matches!(&out[0].piece, UiPiece::Notice { text, .. } if text == h7_lua::API_VERSION),
         "{out:?}"
     );
+}
+
+#[test]
+fn what_a_plugin_requires_at_load_gets_what_it_needs_first() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin_with(
+        dir.path(),
+        "a",
+        "",
+        "h7.require(\"b\")\nh7.command(\"a\", \"x\", function() end)",
+    );
+    plugin(dir.path(), "b", "[dependencies]\nc = \"^1\"");
+    plugin(dir.path(), "c", "");
+    let (scripts, said) = load(dir.path());
+    assert_eq!(said, Vec::<String>::new());
+    assert_eq!(commands(&scripts), ["c", "b", "a"]);
+}
+
+#[test]
+fn a_plugin_whose_dependency_fails_does_not_load() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(dir.path(), "alpha", "[dependencies]\nzulu = \"^1\"");
+    plugin_with(dir.path(), "zulu", "", "error(\"broken\")");
+    let (scripts, said) = load(dir.path());
+    assert!(said.iter().any(|t| t.contains("broken")), "{said:?}");
+    assert!(
+        said.iter()
+            .any(|t| t.contains("alpha") && t.contains("needs the zulu plugin")),
+        "{said:?}"
+    );
+    assert!(commands(&scripts).is_empty());
+}
+
+#[test]
+fn a_conflict_with_an_old_plugin_blocks_the_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(
+        dir.path(),
+        "alpha",
+        "[conflicts]\nzulu = { version = \"*\", reason = \"both draw the bar\" }",
+    );
+    old(dir.path(), "zulu", "");
+    let (scripts, said) = load(dir.path());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("h7/conflict") && said[0].contains("both draw the bar"),
+        "{said:?}"
+    );
+    assert_eq!(commands(&scripts), ["zulu"]);
+}
+
+#[test]
+fn a_plugin_can_need_one_without_a_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(dir.path(), "alpha", "[dependencies]\nzulu = \"*\"");
+    let zulu = dir.path().join("zulu");
+    fs::create_dir_all(&zulu).unwrap();
+    fs::write(
+        zulu.join("init.luau"),
+        "h7.command(\"zulu\", \"x\", function() end)",
+    )
+    .unwrap();
+    let (scripts, said) = load(dir.path());
+    assert_eq!(said, Vec::<String>::new());
+    assert_eq!(commands(&scripts), ["zulu", "alpha"]);
+}
+
+#[test]
+fn old_plugins_keep_their_order() {
+    let dir = tempfile::tempdir().unwrap();
+    // An old manifest's requires does not reorder anything.
+    old(dir.path(), "aaa", "requires = [\"zzz\"]");
+    old(dir.path(), "zzz", "");
+    let (scripts, said) = load(dir.path());
+    assert_eq!(said, Vec::<String>::new());
+    assert_eq!(commands(&scripts), ["aaa", "zzz"]);
+}
+
+#[test]
+fn a_folders_copy_keeps_the_order_of_what_it_needs() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    plugin(home.path(), "alpha", "");
+    let theirs = project.path().join(".h7").join("scripts");
+    plugin(&theirs, "alpha", "[dependencies]\nzulu = \"^1\"");
+    plugin(&theirs, "zulu", "");
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![home.path().to_path_buf()],
+        folder: Some(project.path().to_path_buf()),
+        folder_only: true,
+        ..Setup::default()
+    });
+    let said: Vec<_> = scripts.take_output();
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(commands(&scripts), ["zulu", "alpha"]);
 }

@@ -132,6 +132,29 @@ pub struct Book {
     pub plugins: BTreeMap<String, (Rc<Manifest>, Values)>,
     /// What was wrong with each plugin's values when last read.
     pub problems: BTreeMap<String, Vec<String>>,
+    /// The plugins each schema-2 plugin needs, loaded before it.
+    pub needs: BTreeMap<String, Vec<String>>,
+}
+
+/// An old plugin's manifest as the check of the plugins together sees it:
+/// its name and version only, so it is never blocked.
+pub fn passive(m: &Manifest) -> Manifest {
+    let mut m = m.clone();
+    m.dependencies.clear();
+    m.conflicts.clear();
+    m.h7.api = semver::VersionReq::STAR;
+    m.h7.min = None;
+    m
+}
+
+/// A plugin without a manifest, for the same check: its name, version
+/// 0.0.0. `None` for a name a manifest could not have.
+pub fn stub(name: &str) -> Option<Manifest> {
+    let text = format!(
+        "schema = 2\nname = \"{name}\"\nversion = \"0.0.0\"\ndescription = \"-\"\n\n[h7]\napi = \"*\"\n"
+    );
+    let m = h7_manifest::parse(&text, "plugin.toml").ok()?;
+    Some(passive(&Manifest { schema: 1, ..m }))
 }
 
 /// What changed for one plugin since its values were last read.
