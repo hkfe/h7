@@ -134,6 +134,13 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
         }
         Err(e) => return fail(format!("cannot listen on {}: {e}", endpoint.display())),
     };
+    // A last server that ended without a clean stop is recorded.
+    if let Some(path) = crash::started(home) {
+        log::write(format!(
+            "the last server ended without a clean stop: {}",
+            path.display()
+        ));
+    }
     log::write(format!(
         "h7-server {} listening on {} (pid {})",
         env!("CARGO_PKG_VERSION"),
@@ -180,6 +187,7 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     let bound = listener.close();
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
     bound.cleanup();
+    crash::stopped(home);
     ExitCode::SUCCESS
 }
 

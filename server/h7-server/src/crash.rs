@@ -226,12 +226,67 @@ fn prune(dir: &Path, keep: usize) {
 }
 
 /// Every record in `home`, oldest first; unreadable ones are skipped.
-#[allow(dead_code)] // `h7 bug` reads them (next).
 pub fn all(home: &Path) -> Vec<Crash> {
     records(&home.join(DIR))
         .into_iter()
         .filter_map(|(_, path)| serde_json::from_slice(&std::fs::read(path).ok()?).ok())
         .collect()
+}
+
+/// `<home>/run.state`: `running <pid> <unix-secs>` while a server serves,
+/// `stopped` once it stopped cleanly.
+pub const RUN_STATE: &str = "run.state";
+
+/// Called once the server serves, holding the home's lock. A `running`
+/// left by the last server means it ended without a clean stop (killed,
+/// crashed, the machine went down): that is recorded, linked to the last
+/// panic recorded since it started, if any. Then this server is `running`.
+pub fn started(home: &Path) -> Option<PathBuf> {
+    let path = home.join(RUN_STATE);
+    let last = std::fs::read_to_string(&path).unwrap_or_default();
+    let recorded = unclean(&last).and_then(|(pid, since)| {
+        let panic = all(home).into_iter().rev().find(|c| {
+            c.kind == Kind::Panic
+                && c.component == Component::Server
+                && c.at.as_str() >= since.as_str()
+        });
+        let mut message =
+            format!("h7-server (pid {pid}, started {since}) ended without a clean stop");
+        if let Some(panic) = panic {
+            message.push_str(&format!(" after panic {}", panic.id));
+        }
+        record(home, &new(Kind::UncleanExit, message)).ok()
+    });
+    let since = h7_core::testkit::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let _ = write_state(&path, &format!("running {} {since}\n", std::process::id()));
+    recorded
+}
+
+/// Called on a clean stop.
+pub fn stopped(home: &Path) {
+    let _ = write_state(&home.join(RUN_STATE), "stopped\n");
+}
+
+/// The pid and start (RFC 3339) of a server `state` says was running.
+fn unclean(state: &str) -> Option<(u32, String)> {
+    let mut words = state.split_whitespace();
+    if words.next()? != "running" {
+        return None;
+    }
+    let pid = words.next()?.parse().ok()?;
+    let secs: u64 = words.next()?.parse().ok()?;
+    let (date, time) = civil(secs);
+    Some((pid, format!("{date}T{time}Z")))
+}
+
+fn write_state(path: &Path, text: &str) -> io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(text.as_bytes())
 }
 
 /// Runs `f`; a panic in it is caught, its record marked `recovered`, and
@@ -367,6 +422,43 @@ mod tests {
         assert_eq!(text["kind"], "unclean_exit");
         assert_eq!(text["component"], "server");
         assert_eq!(text["v"], 1);
+    }
+
+    #[test]
+    fn a_server_that_did_not_stop_cleanly_is_recorded_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        // The first start: nothing before it.
+        assert!(started(home).is_none());
+        // It ends without `stopped`: the next start records it.
+        let panic = new(Kind::Panic, "boom".into());
+        record(home, &panic).unwrap();
+        let path = started(home).unwrap();
+        let crash: Crash = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(crash.kind, Kind::UncleanExit);
+        assert!(
+            crash
+                .message
+                .ends_with(&format!("after panic {}", panic.id)),
+            "{}",
+            crash.message
+        );
+        // This one stops cleanly: the next start records nothing.
+        stopped(home);
+        assert!(started(home).is_none());
+        assert_eq!(all(home).len(), 2);
+    }
+
+    #[test]
+    fn run_states_are_read_strictly() {
+        assert_eq!(
+            unclean("running 42 0\n"),
+            Some((42, "1970-01-01T00:00:00Z".into()))
+        );
+        assert_eq!(unclean("stopped\n"), None);
+        assert_eq!(unclean(""), None);
+        assert_eq!(unclean("running x 0"), None);
+        assert_eq!(unclean("running 42"), None);
     }
 
     #[cfg(unix)]
