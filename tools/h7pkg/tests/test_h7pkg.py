@@ -332,13 +332,43 @@ class InstallTest(Base):
         self.assertFalse(core.journal_path(self.w.home).exists())
         self.assertNotEqual(self.w.lock()["plugins"], before["plugins"])
 
-    def test_a_journal_that_cannot_be_read_is_dropped(self):
+    def test_a_journal_that_cannot_be_read_stops_the_command(self):
         path = core.journal_path(self.w.home)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{ not json", encoding="utf-8")
-        lines = self.ok("remove", "motion", "--force")
-        self.assertIn("undone (nothing to put back)", lines[0])
-        self.assertFalse(path.exists())
+        self.assertIn("cannot be read", self.fails("remove", "motion", "--force"))
+        self.assertTrue(path.exists())
+        self.assertTrue((core.plugins_dir(self.w.home) / "motion").exists())
+
+    def test_an_undo_that_stops_part_way_can_run_again(self):
+        self.ok("install", "celebrate")
+        plugins = core.plugins_dir(self.w.home)
+        before = self.w.lock()
+        old = core.read_dir(plugins / "sparkle")
+        self.w.plugin("sparkle", version="0.2.0", requires=["motion"], code="-- two\n")
+        self.w.build()
+        # Killed after the swap, then killed again while undoing, before the
+        # lockfile was put back.
+        with mock.patch.object(core.Txn, "commit"):
+            self.ok("update", "sparkle")
+        self.assertEqual(self.w.lock()["plugins"]["sparkle"]["version"], "0.2.0")
+        with mock.patch.object(core, "write_lock", side_effect=OSError("killed")):
+            self.assertRaises(OSError, core.recover, self.w.home)
+        self.assertEqual(core.read_dir(plugins / "sparkle"), old)
+        lines = core.recover(self.w.home)
+        self.assertIn("undone (sparkle)", lines[0])
+        self.assertEqual(self.w.lock()["plugins"]["sparkle"], before["plugins"]["sparkle"])
+        self.assertEqual(core.read_dir(plugins / "sparkle"), old)
+
+    def test_a_folder_made_after_an_install_was_killed_is_kept(self):
+        plugins = core.plugins_dir(self.w.home)
+        # Killed after the journal, before the swap.
+        with self.failing_swap(1), mock.patch.object(core.Txn, "undo"):
+            self.fails("install", "sparkle")
+        (plugins / "sparkle").mkdir()
+        (plugins / "sparkle" / "init.luau").write_text("-- mine\n")
+        self.assertIn("undone (sparkle)", core.recover(self.w.home)[0])
+        self.assertEqual((plugins / "sparkle" / "init.luau").read_text(), "-- mine\n")
 
     def test_installing_a_dependency_by_name_makes_it_explicit(self):
         self.ok("install", "celebrate")
