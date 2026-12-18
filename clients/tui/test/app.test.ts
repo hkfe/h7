@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { char, ctrl, key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
 import { App, GUARD_MS } from "../src/state/app"
+import { approvalOptions } from "../src/ui/cards"
 import type { ClientMessage } from "../src/protocol"
 import { demo, hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
 
@@ -220,6 +221,41 @@ test("2 allows and stops asking for the rest of the session, when Claude offers 
   await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
   expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "r1", decision: "always" })
   expect(sent(w, "session.interrupt")).toEqual([])
+})
+
+test("don't ask again is offered where the server may keep it: 3 keeps it for the folder", async () => {
+  w = await world()
+  await approval(w)
+  const card = w.app.cards[0]!
+  if (card.kind !== "approval") throw new Error("not an approval")
+  card.always = "Write"
+  card.scopes = ["global", "session", "folder"]
+  expect(approvalOptions(card).map((o) => o.label)).toEqual([
+    "Yes",
+    "Yes, and don't ask again for Write this session",
+    "Yes, and don't ask again for Write in this folder",
+    "Yes, and don't ask again for Write everywhere",
+    "No, and tell it what to do differently (esc)",
+  ])
+  press(w.app, { name: "char", char: "3" })
+  await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "r1", decision: "always", scope: "folder" })
+})
+
+test("without scopes, or with only some, don't ask again offers just those", async () => {
+  w = await world()
+  await approval(w)
+  const card = w.app.cards[0]!
+  if (card.kind !== "approval") throw new Error("not an approval")
+  card.always = "Write"
+  expect(approvalOptions(card).map((o) => o.scope)).toEqual([undefined, "session", undefined])
+  card.scopes = ["session", "global"]
+  expect(approvalOptions(card).map((o) => o.scope)).toEqual([undefined, "session", "global", undefined])
+  // The session's needs no scope on the wire.
+  press(w.app, { name: "char", char: "2" })
+  await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
+  expect(Object.keys(sent(w, "session.approve")[0]!)).not.toContain("scope")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ decision: "always" })
 })
 
 test("Esc on an approval says no", async () => {

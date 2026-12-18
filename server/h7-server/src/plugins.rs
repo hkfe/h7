@@ -23,7 +23,6 @@ use std::time::{Duration, Instant};
 
 use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
-use h7_discord::Presence;
 use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, ModelAccess, Origin,
     PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size,
@@ -33,6 +32,7 @@ use h7_protocol::{Event, Level};
 
 use crate::hub::Hub;
 use crate::log;
+use crate::presence::Presence;
 
 const BUILTIN: &str = include_str!("builtin.luau");
 
@@ -568,7 +568,7 @@ impl At {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
+    h7_core::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or_default()
@@ -1653,6 +1653,15 @@ impl Host {
                 move |window: u64| hub.upgrade().and_then(|hub| hub.window_thread(window))
             })),
             drive: Some(sessions_access(&grants)),
+            fork: Some(Arc::new({
+                let hub = hub.clone();
+                move |session: &Session, at_entry: Option<String>, name: Option<String>| {
+                    let hub = hub.upgrade().ok_or("H7 is stopping")?;
+                    let id = hub.id_of(session).ok_or("the thread is closed")?;
+                    (hub.fork(&id, crate::hub::ForkSpec { at_entry, name }))
+                        .map_err(|e| e.to_string())
+                }
+            })),
             chat_changed: Some(Arc::new({
                 let hub = hub.clone();
                 move |id: &str| {
@@ -1698,13 +1707,13 @@ impl Host {
     /// goes to the runtime's threads (every window, for the global one);
     /// what they show inside `h7.with`, to that thread.
     fn run_timers(&mut self) {
-        let now = Instant::now();
         let mut ran = false;
         for key in self.keys() {
             let Some(scripts) = self.runtime(&key) else {
                 continue;
             };
-            if scripts.next_timer().is_none_or(|due| due > now) {
+            // Now after asking: work that is ready says it is due now.
+            if scripts.next_timer().is_none_or(|due| due > Instant::now()) {
                 continue;
             }
             ran = true;

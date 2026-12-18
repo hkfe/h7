@@ -52,6 +52,7 @@ mod consent;
 mod env;
 pub mod error;
 pub mod json;
+pub mod scrub;
 mod store;
 mod task;
 mod ui;
@@ -59,6 +60,7 @@ mod ui;
 pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
+pub use scrub::{ScrubError, Scrubber};
 pub use store::{StoreBook, StoreWrite};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};
 
@@ -78,6 +80,9 @@ pub use h7_protocol::{KeyBinding, Level, SessionInfo, UiPiece};
 use mlua::thread::ThreadStatus;
 use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Table, Value};
 use serde::Serialize;
+
+/// Luau definitions for the plugin API, installed in `<home>/types` at server start.
+pub const TYPES: &str = include_str!("../types/h7.d.luau");
 
 /// Where a plugin comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -191,6 +196,8 @@ pub struct Setup {
     /// Lets scripts that declare the `sessions` permission drive threads
     /// other than the one their event or command is about.
     pub drive: Option<SessionsAccess>,
+    /// Gives scripts `session:fork`: a new thread from a thread's chat.
+    pub fork: Option<ForkThread>,
     /// Told the chat id after a script renames or pins a chat, so every
     /// window shows it.
     pub chat_changed: Option<ChatChanged>,
@@ -235,6 +242,11 @@ pub struct About {
     /// The H7 home.
     pub home: PathBuf,
 }
+
+/// Forks a thread (`session:fork`): the thread, the message to end at and
+/// the new thread's name; the new thread's id, or why there is none.
+pub type ForkThread =
+    Arc<dyn Fn(&Session, Option<String>, Option<String>) -> Result<String, String> + Send + Sync>;
 
 /// What lets plugins start background sessions (`h7.agents.start`):
 /// whether the user let a plugin, letting it, and starting one, which
@@ -335,7 +347,31 @@ pub struct PresenceAccess {
     pub status: Arc<dyn Fn() -> (String, String) + Send + Sync>,
 }
 
+#[cfg(feature = "discord")]
 pub use h7_discord::{Activity, Button};
+
+/// What a plugin shows on Discord (`h7.presence.set`); built without
+/// Discord, the same fields, shown nowhere.
+#[cfg(not(feature = "discord"))]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Activity {
+    pub details: Option<String>,
+    pub state: Option<String>,
+    pub start: Option<u64>,
+    pub large_image: Option<String>,
+    pub large_text: Option<String>,
+    pub small_image: Option<String>,
+    pub small_text: Option<String>,
+    pub buttons: Vec<Button>,
+}
+
+/// A link under an [`Activity`].
+#[cfg(not(feature = "discord"))]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Button {
+    pub label: String,
+    pub url: String,
+}
 
 /// What lets plugins run programs (`h7.run`): whether the user let a
 /// plugin run a program, letting it run its declared ones, and starting a
@@ -1037,6 +1073,9 @@ impl Scripts {
         let found = scan(&self.dirs());
         self.stamps = stamps(&found);
         self.plugin_stamps = plugin_stamps(&found);
+        if let Err(e) = env::test_clock_and_seed(&self.lua) {
+            self.error("h7", &e);
+        }
         match env::sandbox(&self.lua) {
             Ok(globals) => self.registry.borrow_mut().globals = Some(globals),
             Err(e) => {

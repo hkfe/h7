@@ -8,16 +8,18 @@ mod home;
 pub mod rules;
 pub mod run;
 mod session;
+pub mod testkit;
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 pub use agents::{Agent, AgentState, Change, Todo};
 pub use h7_claude::complete;
+pub use h7_claude::help_has as claude_help_has;
 pub use h7_claude::json::lenient as lenient_json;
 pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
 pub use h7_history::{ChatSummary, Kind, SlashCommand, Source, one_line, with_cli_commands};
-pub use home::{AllExtras, ChatExtras, Config, folder_key, write_replacing};
+pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
 pub use rules::Rule;
 pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
 
@@ -214,6 +216,18 @@ impl Core {
         }
     }
 
+    /// A new thread that forks stored chat `chat_id`, ending at message
+    /// `at` if given: its transcript is the chat's, and its first `claude`
+    /// starts a new chat from it (`--fork-session`), leaving the chat as it
+    /// was. Plan mode is kept; approvals turned off are not.
+    pub fn fork(&self, chat_id: &str, at: Option<String>) -> io::Result<Session> {
+        let session = self.open(Open::Chat(chat_id.into()))?;
+        if session.status().mode == "bypassPermissions" {
+            session.set_mode("default")?;
+        }
+        Ok(session.with_fork(at))
+    }
+
     /// A session for stored chat `chat_id` in folder `cwd`, dormant: its
     /// transcript is read, and its `claude` started with `--resume`, only
     /// once something needs them (see [`Session::transition`]).
@@ -272,6 +286,55 @@ impl Core {
     /// Pins a chat to the top of the list, or unpins it.
     pub fn pin_chat(&self, id: &str, pinned: bool) -> io::Result<()> {
         self.update_extras(id, |e| e.pinned = pinned)
+    }
+
+    /// What plugin `plugin` keeps about chat `chat` (see
+    /// [`Core::set_plugin_meta`]).
+    pub fn plugin_meta(
+        &self,
+        chat: &str,
+        plugin: &str,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let extras = home::load_extras(&self.h7_home)
+            .remove(chat)
+            .unwrap_or_default();
+        home::plugin_meta(&extras, plugin)
+    }
+
+    /// Sets or removes one key of what plugin `plugin` keeps about chat
+    /// `chat`; with `inherit`, a fork of the chat gets it too.
+    pub fn set_plugin_meta(
+        &self,
+        chat: &str,
+        plugin: &str,
+        key: &str,
+        value: Option<serde_json::Value>,
+        inherit: bool,
+    ) -> io::Result<()> {
+        home::update_plugin_meta(&self.h7_home, chat, plugin, key, value, inherit)
+    }
+
+    /// A fork `to` of chat `from` gets the plugin meta marked to inherit.
+    pub fn copy_inheritable(&self, from: &str, to: &str) -> io::Result<()> {
+        home::copy_inheritable(&self.h7_home, from, to)
+    }
+
+    /// Keeps a "don't ask again" rule for every thread in a folder, or
+    /// everywhere (`rules.json`).
+    pub fn keep_rule(&self, at: RuleHome, rule: &Rule) -> io::Result<()> {
+        home::add_rule(&self.h7_home, at, rule)
+    }
+
+    /// The rules kept for folders and everywhere; an error while
+    /// `rules.json` cannot be read (then they allow nothing).
+    pub fn kept_rules(&self) -> io::Result<RulesFile> {
+        home::read_rules(&self.h7_home)
+    }
+
+    /// Why entries of `[approvals] allow` in config.toml were refused, if
+    /// any were: each allows nothing.
+    pub fn config_allow_errors(&self) -> Vec<String> {
+        home::config_allow(&self.h7_home).1
     }
 
     /// H7's extras of every chat that has some, by Claude's session id.
