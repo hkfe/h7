@@ -4,6 +4,7 @@
 pub mod agents;
 #[cfg(test)]
 mod backend_tests;
+pub mod backends;
 pub mod config;
 pub mod gate;
 mod home;
