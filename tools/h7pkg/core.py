@@ -578,6 +578,9 @@ def reset_defaults(names: list[str], server: str | None, *, force: bool = False)
         capture_output=True,
         text=True,
         creationflags=flags,
+        # This command holds the plugin folder's lock (WRITES): h7-server
+        # must not wait for it.
+        env={**os.environ, "H7_PLUGINS_LOCKED": "1"},
     )
     if done.returncode != 0:
         raise Failure((done.stderr or done.stdout).strip().removeprefix("h7-server: "))

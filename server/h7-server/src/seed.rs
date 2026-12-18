@@ -48,6 +48,10 @@ pub struct Default {
 // `default = true`, embedded by `build.rs`.
 include!(concat!(env!("OUT_DIR"), "/defaults.rs"));
 
+/// How long seeding and resets wait for a plugin command (`h7pkg`) that
+/// holds the plugin folder.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Where a lockfile entry came from.
 pub const FROM_DEFAULTS: &str = "default";
 
@@ -344,6 +348,7 @@ pub type Report = Vec<String>;
 /// Installs the defaults the user has not removed, and updates unedited
 /// ones. Never overwrites an edit.
 pub fn seed(home: &Path) -> io::Result<Report> {
+    let _one = h7_core::plugins_lock::exclusive(home, LOCK_WAIT)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
     let mut changed = !lock_path(home).exists();
@@ -458,6 +463,7 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
             )));
         }
     }
+    let _one = h7_core::plugins_lock::exclusive(home, LOCK_WAIT)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
     // The named ones (all with none), then the defaults the ones brought

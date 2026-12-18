@@ -95,3 +95,79 @@ fn seed_reset_brings_a_removed_default_back() {
     assert_eq!(seed(&["--reset", "saver"]).trim(), "restored saver");
     assert!(home.join("scripts/saver/init.luau").is_file());
 }
+
+/// A Python able to run the install handler, if this machine has one.
+fn python() -> Option<Command> {
+    for (program, args) in [
+        ("python3", &[][..]),
+        ("python", &[][..]),
+        ("py", &["-3"][..]),
+    ] {
+        let mut probe = Command::new(program);
+        probe.args(args).args([
+            "-c",
+            "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)",
+        ]);
+        if probe.output().is_ok_and(|o| o.status.success()) {
+            let mut command = Command::new(program);
+            command.args(args);
+            return Some(command);
+        }
+    }
+    None
+}
+
+/// The install handler and H7 share one lock on the plugin folder: seeding
+/// waits while a plugin command runs, and goes on once it ends.
+#[test]
+fn seeding_waits_for_a_plugin_command_holding_the_folder() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let Some(mut python) = python() else {
+        eprintln!("skipped: no Python here");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let tools = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools");
+    let hold = "import sys; from pathlib import Path; from h7pkg import core\n\
+                with core.exclusive(Path(sys.argv[1])):\n    print('held', flush=True)\n    sys.stdin.read()\n";
+    let mut holder = python
+        .args(["-c", hold])
+        .arg(temp.path())
+        .env("PYTHONPATH", &tools)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(holder.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "held");
+
+    let mut seed = Command::new(env!("CARGO_BIN_EXE_h7-server"))
+        .arg("seed")
+        .env("H7_HOME", temp.path())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert!(seed.try_wait().unwrap().is_none(), "seeding did not wait");
+    assert!(!temp.path().join("scripts/lock.json").exists());
+
+    // Inside the holder's own command (`h7pkg` runs `seed --reset`), it
+    // does not wait for its parent.
+    let reset = Command::new(env!("CARGO_BIN_EXE_h7-server"))
+        .args(["seed", "--reset"])
+        .env("H7_HOME", temp.path())
+        .env("H7_PLUGINS_LOCKED", "1")
+        .output()
+        .unwrap();
+    assert!(reset.status.success(), "{reset:?}");
+
+    holder.stdin.take().unwrap().write_all(b"").unwrap();
+    holder.wait().unwrap();
+    let status = seed.wait().unwrap();
+    assert!(status.success());
+    assert!(temp.path().join("scripts/lock.json").exists());
+}

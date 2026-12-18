@@ -1588,6 +1588,11 @@ impl Host {
         let Some(hub) = self.hub.upgrade() else {
             return;
         };
+        // A plugin command is changing the plugin folder: what is there
+        // may be half of it. Its change loads once it is done.
+        if h7_core::plugins_lock::busy(self.core.h7_home()) {
+            return;
+        }
         let rebuild = match disabled_plugins(&self.core) {
             Some(disabled) if disabled != self.disabled => {
                 self.disabled = disabled;
