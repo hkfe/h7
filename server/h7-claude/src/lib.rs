@@ -3,19 +3,19 @@
 
 use std::sync::OnceLock;
 
+mod backend;
 pub mod complete;
-mod event;
 pub mod json;
 mod parse;
 mod process;
-mod tree;
 mod wire;
 
+pub use backend::{ClaudeBackend, catalog};
 pub use complete::Completion;
-pub use event::{Event, Question, QuestionOption};
+pub use h7_backend::{Approval, Event, Image, Question, QuestionOption};
 pub use parse::{Parser, QUESTION_TOOL, content_text};
 pub use process::{Claude, Launch, STALL, STDIN_QUEUE, help_has};
-pub use wire::{Approval, HookEvent, Image, initialize};
+pub use wire::{HookEvent, initialize};
 
 static LOG: OnceLock<fn(&str)> = OnceLock::new();
 

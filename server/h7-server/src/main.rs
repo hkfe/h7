@@ -11,6 +11,7 @@
 //! `h7-server plugin-test <dir> [--json]` runs one plugin's specs in
 //! temporary homes (see [`plugin_test`]).
 
+mod bug;
 mod commands;
 mod conn;
 mod crash;
@@ -51,6 +52,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("seed") => return seed_command(&args[1..]),
+        Some("bug") => return bug_command(&args[1..]),
         // Hidden: stdin scrubbed to stdout, for tools (drift reports).
         Some("scrub") => return scrub_command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
@@ -330,6 +332,17 @@ fn plugin_command(args: &[String]) -> ExitCode {
 /// `h7-server scrub [--json] [--name NAME]...`: stdin, scrubbed, to stdout.
 /// With `--json`, stdin is one JSON value and only its strings change.
 /// Nothing is written unless all of it was scrubbed.
+/// `h7-server bug ...` (`h7 bug`): see [`bug`].
+fn bug_command(args: &[String]) -> ExitCode {
+    match transport::canonical_home(&transport::resolve_home()) {
+        Ok(home) => bug::run(&home, args),
+        Err(e) => {
+            eprintln!("h7 bug: cannot use the H7 home: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn scrub_command(args: &[String]) -> ExitCode {
     use std::io::{Read, Write};
     let mut json = false;

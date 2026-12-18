@@ -69,7 +69,10 @@ server/
                  (H7's own commands), seed.rs and build.rs (the defaults,
                  embedded from plugin-registry/), pkg.rs
   h7-core/       sessions and the core API
+  h7-backend/    what every agent CLI driver shares: events, answers,
+                 process trees (depends on no other H7 crate)
   h7-claude/     drives the `claude` CLI in stream-json mode
+  h7-codex/      drives the Codex CLI's app-server (experimental)
   h7-history/    reads Claude Code's files: chats, transcripts, commands
   h7-lua/        the Luau runtime for plugins
   h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
@@ -378,7 +381,23 @@ end)
   restart. `at_entry` (a message's id) needs a `claude` with
   `--resume-session-at`, else it is an error. Another plugin's thread
   only with what driving it needs (`sessions`).
-- `ctx.window` is the id of the window a key came from (nil for an
+- `h7.clients()` lists every connected client that has said hello. Each
+  entry has `conn` (the connection id), `kind`, `name`, `version`, `label`
+  (optional), `platform` (`os`, `arch`, optional `runtime` and `terminal`),
+  `caps` (the capabilities H7 granted), `instance` (kept across reconnects
+  on protocol 7), `protocol`, `session` (the thread id, or nil), `window`
+  and `since` (Unix time in milliseconds at hello). Plugins count `tui`,
+  `web`, `desktop`, `mobile`, `qa` and every protocol-6 client as windows.
+  A `debug` or `cli` client has `window = false`.
+  Like `h7.sessions()`, every plugin sees every client, a folder's
+  plugins too: nothing in an entry is a secret, and the server grants
+  nothing on it.
+- In a command or key handler, `ctx.client` is the caller's entry, if
+  known. Only global plugins hear `client_joined` and `client_left` through
+  `h7.on`, and only for windows (a `debug` or `cli` client is no event). Both carry the entry in `event.client`. When a client leaves,
+  `event.client.session` names the thread it was showing at disconnect,
+  if any. By then `h7.clients()` no longer lists the client.
+- `ctx.window` is the id of the window a command or key came from (nil for an
   event); `h7.window(id, fn(ctx))` runs `fn` as in that window, its thread
   as `ctx.session`, so a timer can redraw one window's list. It returns
   false, and forgets that window's views, once the window is gone.
