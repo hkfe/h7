@@ -38,6 +38,10 @@ const BUILTIN: &str = include_str!("builtin.luau");
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
 
+/// Commands only the global runtime runs (the plugin manager and the
+/// install handler): a folder's plugins cannot register them.
+const RESERVED_COMMANDS: &[&str] = &["plugins", "plugin"];
+
 /// How long a folder's runtime stays with no thread in the folder.
 const FOLDER_IDLE: Duration = Duration::from_secs(600);
 
@@ -1093,6 +1097,16 @@ impl Host {
             folder.display(),
             self.folders.len()
         ));
+        if let Some(runtime) = self.folders.get(&folder) {
+            for c in runtime.scripts.commands() {
+                if RESERVED_COMMANDS.contains(&c.name.as_str()) {
+                    log::write(format!(
+                        "plugins: {}'s /{} is ignored: that command is H7's own",
+                        c.script, c.name
+                    ));
+                }
+            }
+        }
         self.listen();
         // What its scripts showed as they loaded goes to the folder's
         // threads, its questions noted so they can be answered. With no
@@ -1121,6 +1135,7 @@ impl Host {
             .map(|s| s.commands())
             .unwrap_or_default()
             .into_iter()
+            .filter(|c| !RESERVED_COMMANDS.contains(&c.name.as_str()))
             .map(|c| ScriptCommand {
                 script: format!(".h7/scripts/{}", c.script),
                 ..c
@@ -1133,8 +1148,13 @@ impl Host {
     }
 
     /// The runtime that runs command `name` in `cwd`: a built-in's, else
-    /// the folder's if it has it, else the global one.
+    /// the folder's if it has it, else the global one. `/plugins` and
+    /// `/plugin` are always the global runtime's: a folder cannot shadow
+    /// the plugin manager.
     fn command_runtime(&mut self, cwd: &Path, name: &str) -> RuntimeKey {
+        if RESERVED_COMMANDS.contains(&name) {
+            return RuntimeKey::Global;
+        }
         let builtin = (self.global.commands().iter()).any(|c| c.builtin && c.name == name);
         let folder = self.folder_runtime(cwd, true);
         match folder {
@@ -1593,6 +1613,15 @@ impl Host {
                 folder.display()
             ));
         }
+        // Whether a default is still H7's own is worked out again before
+        // any changed code loads: the new code never runs on old trust.
+        let mut changed = rebuild;
+        for key in self.keys() {
+            changed = changed || self.runtime(&key).is_some_and(|s| s.changed());
+        }
+        if changed {
+            self.defaults.clear();
+        }
         let mut reloaded = false;
         for key in self.keys() {
             if rebuild {
@@ -1617,7 +1646,8 @@ impl Host {
                 continue;
             }
             reloaded = true;
-            // An edited default plugin is no longer H7's own.
+            // An edited default plugin is no longer H7's own (cleared above,
+            // before it loaded, and again for what it did as it loaded).
             self.defaults.clear();
             log::write(format!("scripts reloaded ({key:?})"));
             let threads = Host::threads_of(&hub, &key);
