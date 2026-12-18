@@ -1,9 +1,12 @@
 name: Release
 
-# Builds `h7` for every supported target from tag vX.Y.Z and publishes the
+# Builds H7 for every supported target from tag vX.Y.Z and publishes the
 # GitHub Release. Tag release calls this after it creates the tag. Run it by
 # hand (Actions > Release > Run workflow) only to retry a release whose tag
 # exists but whose GitHub Release does not. See RELEASING.md.
+#
+# The build itself is build.yml (workflow_call): h7 and h7-server for each
+# target, smoke tested, one archive per target with its SHA-256.
 
 on:
   workflow_call:
@@ -74,86 +77,11 @@ jobs:
 
   build:
     needs: verify
+    uses: ./.github/workflows/build.yml
+    with:
+      tag: ${{ inputs.tag }}
     permissions:
       contents: read
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - target: x86_64-pc-windows-msvc
-            os: windows-latest
-            native: true
-          # The oldest supported Ubuntu runner, so the binary needs only an old glibc.
-          - target: x86_64-unknown-linux-gnu
-            os: ubuntu-22.04
-            native: true
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            native: true
-          # Cross-compiled on the Apple Silicon runner.
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            native: false
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/tags/${{ inputs.tag }}
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
-
-      - name: Build
-        run: cargo build --release --locked -p h7 --target ${{ matrix.target }}
-
-      - name: Smoke test
-        if: matrix.native
-        env:
-          VERSION: ${{ needs.verify.outputs.version }}
-        run: |
-          set -euo pipefail
-          out="$("target/${{ matrix.target }}/release/h7" --version | tr -d '\r')"
-          if [ "$out" != "h7 $VERSION" ]; then
-            echo "::error::h7 --version printed '$out', expected 'h7 $VERSION'."
-            exit 1
-          fi
-
-      - name: Package
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -euo pipefail
-          name="h7-$TAG-$TARGET"
-          exe=""
-          if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
-          mkdir -p "dist/$name"
-          cp "target/$TARGET/release/h7$exe" "dist/$name/"
-          for file in README.md LICENSE LICENSE.md LICENSE.txt LICENSE-MIT LICENSE-APACHE CHANGELOG.md; do
-            if [ -f "$file" ]; then cp "$file" "dist/$name/"; fi
-          done
-          cd dist
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            7z a -tzip "$name.zip" "$name" > /dev/null
-          else
-            tar -czf "$name.tar.gz" "$name"
-          fi
-          rm -rf "$name"
-          ls -l
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: h7-${{ matrix.target }}
-          path: dist/*
-          if-no-files-found: error
 
   publish:
     needs: [verify, build]
@@ -171,7 +99,7 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.tag }}
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: h7-*
           path: dist
@@ -181,8 +109,11 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          sha256sum h7-* > SHA256SUMS
-          cat SHA256SUMS
+          # build.yml wrote one <archive>.sha256 per target; publish one file.
+          cat ./*.sha256 > SHA256SUMS
+          rm ./*.sha256
+          sha256sum -c SHA256SUMS
+          ls -l
 
       - name: Create the GitHub Release
         run: |
@@ -202,7 +133,6 @@ jobs:
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
           gh release create "$TAG" dist/* \
             --verify-tag \
-            --title "$TAG" \
+            --title "h7 $VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md" \
-            --generate-notes \
             "${flags[@]}"

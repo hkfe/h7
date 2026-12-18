@@ -1,0 +1,181 @@
+import { expect, test } from "bun:test"
+
+import type { Chat, PickOption } from "../src/protocol"
+import { Picker, ago, chatPicker } from "../src/state/picker"
+import { Questions } from "../src/state/questions"
+import { box } from "../src/ui/box"
+import { questionBox } from "../src/ui/cards"
+import { pickerBox } from "../src/ui/picker"
+import { plain, span, width } from "../src/view/text"
+
+const chat = (id: string, title: string): Chat => ({ id, title, cwd: "/work/demo", updated_at: Date.now(), pinned: false })
+
+test("typing filters and resets the selection", () => {
+  const picker = chatPicker([chat("a1", "Fix login"), chat("b2", "Plan release"), chat("c3", "Login page")])
+  picker.moveBy(2)
+  expect(picker.chosen()?.id).toBe("c3")
+  picker.moveBy(5)
+  expect(picker.chosen()?.id).toBe("c3")
+  for (const c of "login") picker.typeChar(c)
+  expect(picker.visible().map((c) => c.id)).toEqual(["a1", "c3"])
+  expect(picker.chosen()?.id).toBe("a1")
+  expect(picker.chosenIndex()).toBe(0)
+  picker.backspace()
+  expect(picker.filter).toBe("logi")
+})
+
+test("a chat's H7 name replaces its title in the filter", () => {
+  const picker = chatPicker([{ ...chat("a1", "Fix login"), name: "Mine" }])
+  picker.typeChar("m")
+  expect(picker.visible().length).toBe(1)
+})
+
+test("ages are short words", () => {
+  const now = Date.now()
+  expect(ago(now - 20_000, now)).toBe("now")
+  expect(ago(now - 300_000, now)).toBe("5m")
+  expect(ago(now - 7_200_000, now)).toBe("2h")
+  expect(ago(now - 100_000_000, now)).toBe("yesterday")
+  expect(ago(now - 200_000_000, now)).toBe("2d")
+  expect(ago(now - 30 * 86_400_000, now)).toBe("4w")
+})
+
+test("single and multi-select answers, then the review", () => {
+  const options = ["A", "B", "C"].map((label) => ({ label, description: "" }))
+  const q = new Questions("r", [
+    { question: "One?", header: "H", multi_select: false, options },
+    { question: "Many?", header: "H", multi_select: true, options },
+  ])
+  q.moveBy(1)
+  expect(q.choose()).toBe("stay")
+  q.toggle()
+  q.moveBy(2)
+  q.toggle()
+  expect(q.choose()).toBe("stay")
+  expect(q.reviewing()).toBe(true)
+  expect(q.answers).toEqual({ "One?": "B", "Many?": "A, C" })
+  // Back to change one, then on to the review again.
+  q.go(-1)
+  expect(q.index).toBe(1)
+  q.go(1)
+  q.moveBy(1)
+  expect(q.choose()).toBe("cancel")
+  q.moveBy(-1)
+  expect(q.choose()).toBe("submit")
+})
+
+test("Other takes a typed answer; one question goes at once", () => {
+  const q = new Questions("r", [{ question: "Where?", header: "Location", multi_select: false, options: [{ label: "here", description: "" }] }])
+  q.moveBy(5)
+  expect(q.cursor).toBe(1)
+  expect(q.choose()).toBe("stay")
+  expect(q.typing).toBe("")
+  for (const c of "only $X") q.type(c)
+  q.type("backspace")
+  expect(q.type("escape")).toBe("stay")
+  expect(q.typing).toBeUndefined()
+  q.choose()
+  expect(q.typing).toBe("")
+  for (const c of "there") q.type(c)
+  expect(q.type("enter")).toBe("submit")
+  expect(q.answers).toEqual({ "Where?": "there" })
+})
+
+// T4a-8: what is typed into a cut question's `Other` would answer the cut
+// text; cut questions offer their options and Esc only.
+test("a cut question has no Other", () => {
+  const q = new Questions("r", [{ question: "Where?", header: "Location", multi_select: false, options: [{ label: "here", description: "" }] }], true)
+  expect(q.choices()).toBe(1)
+  q.moveBy(5)
+  expect(q.cursor).toBe(0)
+  expect(q.choose()).toBe("submit")
+  expect(q.typing).toBeUndefined()
+  expect(q.answers).toEqual({ "Where?": "here" })
+})
+
+test("a consent question too wide for the border is shown in full at 80 columns", () => {
+  const title =
+    "Let the evil plugin start Claude sessions in the background with your Claude account? They may run any tool without asking you."
+  const options: PickOption[] = [{ label: "Allow", description: "it may start them from now on" }, { label: "Don't allow" }]
+  const state = { kind: "pick" as const, uiId: "u1", title, picker: new Picker(options, () => true) }
+  const rows = pickerBox(state, "/work", 80).map((row) => plain(row))
+  expect(rows.every((row) => width(row) === 80)).toBe(true)
+  const body = rows
+    .slice(1, -1)
+    .map((row) => row.slice(2, -2).trim())
+    .join(" ")
+  expect(body).toContain(title)
+  expect(body.indexOf(title)).toBeLessThan(body.indexOf("1. Allow"))
+})
+
+test("a box title wider than the border is cut, not dropped", () => {
+  const top = plain(box([], 30, { title: [span("Let the evil plugin turn approvals off?")] })[0]!)
+  expect(width(top)).toBe(30)
+  expect(top).toContain("Let the evil")
+  expect(top).toContain("…")
+})
+
+test("ticks survive Tab, count as the answer, and the review needs every answer", () => {
+  const options = ["A", "B", "C"].map((label) => ({ label, description: "" }))
+  const q = new Questions("r", [
+    { question: "Many?", header: "H", multi_select: true, options },
+    { question: "One?", header: "H", multi_select: false, options },
+  ])
+  q.moveBy(1)
+  q.toggle()
+  // Shift+Tab on the first step does not move, so it keeps the ticks.
+  q.go(-1)
+  expect([...q.ticked]).toEqual([1])
+  // Tab away keeps the ticks as the answer; back again shows them.
+  q.go(1)
+  expect(q.answers).toEqual({ "Many?": "B" })
+  q.go(-1)
+  expect([...q.ticked]).toEqual([1])
+  // Skip the second question to the review: Submit goes to it instead.
+  q.go(1)
+  q.go(1)
+  expect(q.reviewing()).toBe(true)
+  expect(q.choose()).toBe("stay")
+  expect(q.index).toBe(1)
+  q.moveBy(2)
+  expect(q.choose()).toBe("stay")
+  expect(q.choose()).toBe("submit")
+  expect(q.answers).toEqual({ "Many?": "B", "One?": "C" })
+})
+
+test("a single multi-select question keeps its ticks on Tab", () => {
+  const options = ["A", "B"].map((label) => ({ label, description: "" }))
+  const q = new Questions("r", [{ question: "Many?", header: "H", multi_select: true, options }])
+  q.moveBy(1)
+  q.toggle()
+  q.moveBy(-1)
+  q.go(1)
+  expect(q.choose()).toBe("submit")
+  expect(q.answers).toEqual({ "Many?": "B" })
+})
+
+// With another ask queued under it, a cut box put the cursor two rows low.
+test("the Other cursor is on the typed row when the box is cut and another ask waits", () => {
+  const options = ["A", "B", "C", "D"].map((label) => ({ label, description: "what it means" }))
+  const q = new Questions("r", [{ question: "Which?", header: "H", multi_select: false, options }])
+  q.moveBy(4)
+  q.choose()
+  for (const c of "mine") q.type(c)
+  for (const queue of [undefined, { next: [span("next: agent 1 asks")] }]) {
+    const drawn = questionBox(q, 60, 10, undefined, queue)!
+    expect(plain(drawn.lines[drawn.cursor![1]]!)).toContain("5. mine")
+  }
+})
+
+test("a multi-select answer typed into Other keeps the ticked options", () => {
+  const options = ["A", "B", "C"].map((label) => ({ label, description: "" }))
+  const q = new Questions("r", [{ question: "Which?", header: "Pick", multi_select: true, options }])
+  q.toggle()
+  q.moveBy(2)
+  q.toggle()
+  q.moveBy(1)
+  expect(q.choose()).toBe("stay")
+  for (const c of "D") q.type(c)
+  expect(q.type("enter")).toBe("submit")
+  expect(q.answers).toEqual({ "Which?": "A, C, D" })
+})

@@ -3,7 +3,7 @@ name: Prepare release
 # One click cuts a release: pick the bump, and this opens the pull request
 # `Release vX.Y.Z` into master with the version bump and the CHANGELOG entry.
 # Merging that pull request is the release (Tag release takes over from there).
-# See RELEASING.md.
+# Run it from staging, the default branch. See RELEASING.md.
 
 on:
   workflow_dispatch:
@@ -79,7 +79,7 @@ jobs:
             echo "last_tag=$last_tag"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Bump the version
+      - name: Bump the version (Cargo.toml, Cargo.lock and the TUI's package files)
         env:
           NEXT: ${{ steps.version.outputs.next }}
         run: |
@@ -120,7 +120,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
-          git add Cargo.toml Cargo.lock CHANGELOG.md
+          git add Cargo.toml Cargo.lock CHANGELOG.md tui/package.json tui/package-lock.json
           git commit -m "Release v$NEXT"
           git push origin "$branch"
           {
@@ -136,5 +136,9 @@ jobs:
           } > "$RUNNER_TEMP/body.md"
           gh pr create --base master --head "$branch" \
             --title "Release v$NEXT" --body-file "$RUNNER_TEMP/body.md"
-          # The push above was made with GITHUB_TOKEN, so it started no CI: start it.
-          gh workflow run ci.yml --ref "$branch"
+          # The push above was made with GITHUB_TOKEN, so it started no
+          # workflows: start every workflow whose checks staging and master
+          # require, so they report on this branch's head commit.
+          for workflow in ci.yml registry.yml build.yml; do
+            gh workflow run "$workflow" --ref "$branch"
+          done

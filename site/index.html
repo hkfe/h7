@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>H7: one server, many windows, for the coding agents you already use</title>
-<meta name="description" content="H7 is a Rust CLI that runs Claude Code and Codex behind one background server. Sessions outlive windows, approvals stay in your hands, and sandboxed Luau plugins extend it.">
+<title>H7: a full-screen terminal app for Claude Code</title>
+<meta name="description" content="H7 is a full-screen terminal app for Claude Code. It runs the real claude CLI behind one background server, so chats outlive windows, subagents can be watched, and sandboxed Luau plugins extend it.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f1117" media="(prefers-color-scheme: dark)">
@@ -22,7 +22,7 @@
       <ul>
         <li><a href="#features">Features</a></li>
         <li><a href="#install">Install</a></li>
-        <li><a href="/docs/">Docs</a></li>
+        <li><a href="https://github.com/hkfe/h7#readme">Docs</a></li>
       </ul>
     </nav>
   </div>
@@ -30,13 +30,13 @@
 
 <main id="main">
   <section class="hero wrap" aria-labelledby="hero-title">
-    <p class="eyebrow">Pre-release &middot; Rust &middot; Windows, Linux, macOS</p>
-    <h1 id="hero-title">One server, many windows, for the coding agents you already use.</h1>
-    <p class="lede">H7 is a terminal coding-agent CLI. It runs Claude Code and Codex behind
-      one background server on your machine, so every window, script and session
-      shares the same state, and nothing is lost when a window closes.</p>
+    <p class="eyebrow">Preview &middot; Rust and TypeScript &middot; Windows, Linux, macOS</p>
+    <h1 id="hero-title">A full-screen terminal app for Claude Code.</h1>
+    <p class="lede">H7 runs the real <code>claude</code> CLI underneath, so your Claude Code
+      setup, chats, commands and skills work as they are. One background server on
+      your machine keeps every chat alive, so nothing is lost when a window closes.</p>
     <p class="actions">
-      <a class="button primary" href="/docs/">Read the docs</a>
+      <a class="button primary" href="https://github.com/hkfe/h7#readme">Read the docs</a>
       <a class="button" href="#install">Install</a>
     </p>
   </section>
@@ -45,7 +45,7 @@
     <figure>
       <div class="term" role="img" aria-label="An H7 terminal window. The user asks Claude Code to fix a failing invoice test. The transcript shows two files read, a failed test run, an edit to src/tax.rs with a two-line diff, and an approval card asking to allow the shell command cargo test --workspace, with keys y to allow, n to deny and v for details.">
 <pre aria-hidden="true"><span class="l"> ╭──────────────────────────────────────────────────────────╮</span>
-<span class="l"> │</span> <b class="hh">H</b><b class="a">7</b>  <span class="d">0.1.0</span>                                                <span class="l">│</span>
+<span class="l"> │</span> <b class="hh">H</b><b class="a">7</b>  <span class="d">0.2.0</span>                                                <span class="l">│</span>
 <span class="l"> │</span> <span class="m">claude · opus · default</span>                 <span class="m">~/src/billing</span>    <span class="l">│</span>
 <span class="l"> │</span> <span class="m">/</span><span class="d"> commands · </span><span class="m">ctrl+s</span><span class="d"> sessions · </span><span class="m">f1</span><span class="d"> keys</span>                   <span class="l">│</span>
 <span class="l"> ╰──────────────────────────────────────────────────────────╯</span>
@@ -77,7 +77,7 @@
  <span class="d">2</span> <b class="a g">›</b> <i class="d">ask, or / for commands</i>
  <span class="ok g">●</span> <span class="m">a1b2c3  claude · opus · default  $0.21</span>     <b class="m">y</b><span class="d"> allow · </span><b class="m">n</b><span class="d"> deny · </span><b class="m">v</b><span class="d"> details</span></pre>
       </div>
-      <figcaption>The window as designed for the first release: one row per tool call,
+      <figcaption>An illustration of the window: one row per tool call,
         inline diffs, and an approval card that typing cannot answer by accident.
         The accent colour follows the time of day.</figcaption>
     </figure>
@@ -87,46 +87,46 @@
     <h2 id="features-title">What it does</h2>
     <ul class="grid">
       <li>
-        <h3>One server, many windows</h3>
-        <p>One H7 server runs per machine and owns every session and agent process.
-          The full-screen window and the plain commands are thin clients over a
-          local socket. Open as many as you like, on the same session or on different ones.</p>
-        <p class="detail"><code>h7</code> &middot; <code>h7 run</code> &middot; <code>h7 send</code> &middot; <code>h7 attach</code></p>
+        <h3>Chats outlive the window</h3>
+        <p>One H7 server runs per machine and owns every chat. Close the terminal
+          and the turn keeps going; open the chat again, from any number of windows
+          at once, and you see it live. A chat nobody has open sleeps, and resumes
+          when you use it.</p>
+        <p class="detail"><code>h7</code> &middot; <code>h7 --continue</code> &middot; <code>h7 --resume</code></p>
       </li>
       <li>
-        <h3>Claude Code and Codex in one interface</h3>
-        <p>H7 drives the agent CLIs you already use and translates both into one
-          shared language: the same transcript, the same tool kinds, the same
-          approvals. Pick the backend per session.</p>
-        <p class="detail"><code>h7 --backend codex</code></p>
+        <h3>Nothing to migrate</h3>
+        <p>H7 keeps no copy of your chats. It lists Claude Code&rsquo;s own sessions, so
+          any Claude Code chat opens in H7 and the other way round. Your settings,
+          <code>CLAUDE.md</code>, MCP servers, slash commands and skills apply.</p>
+        <p class="detail"><kbd>Ctrl</kbd>+<kbd>R</kbd> chat list</p>
       </li>
       <li>
         <h3>Approvals you control</h3>
-        <p>When an agent asks before it acts, every attached window sees the request
-          and the first answer wins. Enter never approves, and a one-second guard after
-          typing means a stray <kbd>y</kbd> mid-word cannot either.</p>
-        <p class="detail"><code>h7 approve &lt;session&gt; &lt;id&gt; [--deny]</code></p>
+        <p>When Claude asks before it acts, a card takes the input&rsquo;s place in every
+          window, and the first answer wins. Answer keys do nothing for a second after
+          the card appears, so a stray keystroke cannot answer it.</p>
+        <p class="detail">allow &middot; allow for the session &middot; deny &middot; edit first</p>
       </li>
       <li>
-        <h3>Sessions that outlive windows</h3>
-        <p>Close the window mid-turn and the agent keeps working. Open another
-          terminal and pick the session up where it is. Messages queue on the
-          server, so you never wait for the agent to finish before typing.</p>
-        <p class="detail"><code>h7 ls</code> &middot; <kbd>Ctrl</kbd>+<kbd>S</kbd> session switcher</p>
+        <h3>Subagents you can watch</h3>
+        <p>The status line counts agents by state. A dashboard shows every agent with
+          its tool calls, tokens and transcript, and you can switch into one. Their
+          approvals and questions show in the main chat.</p>
+        <p class="detail"><kbd>Ctrl</kbd>+<kbd>B</kbd> agents &middot; <kbd>Ctrl</kbd>+<kbd>T</kbd> todos</p>
       </li>
       <li>
         <h3>Luau plugins with permissions</h3>
-        <p>Extend H7 with hooks, slash commands, agent tools and status segments
-          written in Luau. Each plugin runs in its own sandbox with memory and time
-          limits. A plugin that reads files, runs programs or drives sessions
-          declares it in <code>plugin.toml</code> and runs only after you approve.
-          H7 ships no plugins.</p>
-        <p class="detail"><code>~/.h7/plugins/&lt;name&gt;/init.luau</code></p>
+        <p>H7&rsquo;s own palette, status line, dashboard and screensaver are plugins you
+          can edit, turn off or replace. Each plugin runs in its own sandbox with time
+          budgets, and one that asks a model, runs programs or starts agents says so
+          and runs only after you allow it.</p>
+        <p class="detail"><code>h7 plugin search</code> &middot; <code>h7 plugin install discord</code></p>
       </li>
       <li>
-        <h3>One binary, every platform</h3>
-        <p>A single <code>h7</code> binary for Windows, Linux and macOS, written in
-          Rust. No runtime to install beyond the agent CLIs it drives.</p>
+        <h3>Every platform</h3>
+        <p>A Rust server and a TypeScript window, built into two executables for
+          Windows, Linux and macOS. It needs Claude Code installed and signed in.</p>
         <p class="detail">x86_64 Windows and Linux &middot; Apple Silicon and Intel macOS</p>
       </li>
     </ul>
@@ -134,47 +134,48 @@
 
   <section id="install" class="install wrap" aria-labelledby="install-title">
     <h2 id="install-title">Install</h2>
-    <p class="note"><strong>No release has been published yet.</strong> Each release will
-      ship these archives and a checksum file. Download links appear here once the first
-      release is out.</p>
+    <p>Download the archive for your platform from the
+      <a href="https://github.com/hkfe/h7/releases/latest">latest release</a>, check it against
+      <code>SHA256SUMS</code>, and put the folder on your <code>PATH</code>.</p>
     <div class="table-wrap">
       <table>
-        <caption class="sr-only">Planned release assets</caption>
+        <caption class="sr-only">Release assets</caption>
         <thead><tr><th scope="col">Platform</th><th scope="col">Asset</th></tr></thead>
         <tbody>
-          <tr><td>Windows x86_64</td><td><code>h7-vX.Y.Z-x86_64-pc-windows-msvc.zip</code></td></tr>
-          <tr><td>Linux x86_64</td><td><code>h7-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz</code></td></tr>
-          <tr><td>macOS Apple Silicon</td><td><code>h7-vX.Y.Z-aarch64-apple-darwin.tar.gz</code></td></tr>
-          <tr><td>macOS Intel</td><td><code>h7-vX.Y.Z-x86_64-apple-darwin.tar.gz</code></td></tr>
+          <tr><td>Windows x86_64</td><td><code>h7-X.Y.Z-x86_64-pc-windows-msvc.zip</code></td></tr>
+          <tr><td>Linux x86_64</td><td><code>h7-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz</code></td></tr>
+          <tr><td>macOS Apple Silicon</td><td><code>h7-X.Y.Z-aarch64-apple-darwin.tar.gz</code></td></tr>
+          <tr><td>macOS Intel</td><td><code>h7-X.Y.Z-x86_64-apple-darwin.tar.gz</code></td></tr>
           <tr><td>Checksums</td><td><code>SHA256SUMS</code></td></tr>
         </tbody>
       </table>
     </div>
-    <p>Then, with Claude Code (<code>claude</code>) or Codex (<code>codex</code> 0.162.0 or newer) installed and signed in:</p>
+    <p>Each archive holds <code>h7</code>, <code>h7-server</code> and the plugin installer.
+      Then, with Claude Code (<code>claude</code>) installed and signed in:</p>
 <pre class="code"><code><span class="d">$</span> sha256sum -c SHA256SUMS --ignore-missing
-<span class="d">$</span> tar -xzf h7-vX.Y.Z-x86_64-unknown-linux-gnu.tar.gz
-<span class="d">$</span> install -m 0755 h7 ~/.local/bin/h7
+<span class="d">$</span> tar -xzf h7-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz
+<span class="d">$</span> export PATH="$PWD/h7-X.Y.Z-x86_64-unknown-linux-gnu:$PATH"
 <span class="d">$</span> h7</code></pre>
-    <p><a href="/docs/install.html">Full install guide</a>, including Windows and building from source.</p>
+    <p><a href="https://github.com/hkfe/h7#install">Install from source</a> with <code>install.py</code>, and keep it current with <code>h7 update</code>.</p>
   </section>
 
   <section class="docs wrap" aria-labelledby="docs-title">
     <h2 id="docs-title">Documentation</h2>
     <ul class="links">
-      <li><a href="/docs/quick-start.html">Quick start</a><span>Your first session.</span></li>
-      <li><a href="/docs/window.html">Using the window</a><span>Keys, approvals, the session switcher.</span></li>
-      <li><a href="/docs/cli.html">CLI reference</a><span>Every command and flag.</span></li>
-      <li><a href="/docs/backends.html">Backends</a><span>What Claude Code and Codex each support.</span></li>
-      <li><a href="/docs/plugins/index.html">Plugins</a><span>Writing a plugin, API reference, examples.</span></li>
-      <li><a href="/docs/security.html">Security model</a><span>What H7 protects, and what it does not.</span></li>
+      <li><a href="https://github.com/hkfe/h7#run">Run</a><span>Starting, resuming and stopping.</span></li>
+      <li><a href="https://github.com/hkfe/h7#keys">Keys</a><span>The input, approvals and the command menu.</span></li>
+      <li><a href="https://github.com/hkfe/h7#plugins">Plugins</a><span>The defaults, the registry and permissions.</span></li>
+      <li><a href="https://github.com/hkfe/h7/blob/staging/CONTRIBUTING.md#writing-a-plugin">Writing a plugin</a><span>The plugin API, with examples.</span></li>
+      <li><a href="https://github.com/hkfe/h7/blob/staging/SECURITY.md">Security</a><span>What H7 protects, and how to report a problem.</span></li>
+      <li><a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a><span>What changed in each release.</span></li>
     </ul>
   </section>
 </main>
 
 <footer class="bottom">
   <div class="wrap bottom-row">
-    <p><span class="mark small" aria-hidden="true">H<span>7</span></span> Pre-release software. Features marked &ldquo;coming in v0&rdquo; in the docs are not available yet.</p>
-    <p><a href="/docs/">Docs</a> &middot; <a href="/docs/changelog.html">Changelog</a></p>
+    <p><span class="mark small" aria-hidden="true">H<span>7</span></span> Preview software. Expect changes, including to the plugin API.</p>
+    <p><a href="https://github.com/hkfe/h7">GitHub</a> &middot; <a href="https://github.com/hkfe/h7/blob/staging/CHANGELOG.md">Changelog</a></p>
   </div>
 </footer>
 </body>

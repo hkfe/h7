@@ -1,8 +1,0 @@
-[plugin]
-description = "Project notes and decisions, kept by H7 and given to every session, Claude or Codex"
-api = 2
-version = "0.1.0"
-
-[permissions]
-# Notes live in the project's memory; the session scope remembers which notes a session has seen.
-memory = ["project", "session"]

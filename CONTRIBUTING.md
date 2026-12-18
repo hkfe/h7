@@ -1,198 +1,321 @@
-# Contributing
+# Contributing to H7
 
 ## Setup
 
-- **Rust stable**, edition 2024 (developed with 1.95), with the `rustfmt` and
-  `clippy` components: `rustup component add rustfmt clippy`.
-- **A C++17 compiler**, for Luau (built by the `mlua` dependency): MSVC
-  Build Tools on Windows, `clang` or `gcc` on Linux, the Xcode command line
-  tools on macOS.
-- **Platforms**: Windows, Linux and macOS are all first-class. CI runs on
-  all three, and a change that works on one only is not done.
-- `gh`, signed in, if you want to run `scripts/pr-label-and-preview.sh`.
+- Rust 1.95 or newer (`rust-version` in `Cargo.toml`). In the repo,
+  rustup uses the release `rust-toolchain.toml` pins, the one CI uses;
+  bump it on purpose, in its own pull request.
+- Node.js with npm. The TUI's Bun and TypeScript come from npm:
+  `cd tui` then `npm ci`.
+- Python: 3.9 or newer runs the plugin install handler (`tools/h7pkg`)
+  and the installer (`install.py`, `tools/h7up`); 3.11 or newer runs
+  `scripts/registry.py`. All use the standard library only.
 
-You do not need `claude` or `codex` installed to build or test. You need one
-of them only to try H7 by hand.
+`scripts/build` (or `scripts\build.cmd`) builds everything into `dist/`
+(or `H7_DIST`); see the [README](README.md#install). To run your
+branch as your everyday H7, `python install.py` from your clone installs
+it into `~/.h7/versions/`; set `H7_HOME` to try it in another home first.
+`h7 update` follows the branch you installed from (not one checked out
+since) and refuses while the clone has uncommitted or unpushed work.
 
-## Build, test, lint
+### How install and update work
 
-CI (`.github/workflows/ci.yml`) runs exactly these, on `ubuntu-latest`,
-`windows-latest` and `macos-latest`, whenever a change touches Rust (see
-[CI](#ci)):
+`tools/h7up` does the work; `install.py` only finds (or clones) the
+clone and calls it, and `h7 update` runs it the way `h7 plugin` runs
+h7pkg (`tui/src/update.ts`). It is separate from h7pkg because it manages
+H7 itself, not plugins, and must run before any H7 exists.
 
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+- `core.py`: the home's `versions/`, `current`, `bin/` and `install.json`;
+  stopping the server and waiting for it to exit (`h7 stop`, then its
+  pipe or socket closing and `<home>/server.lock` coming free);
+  switching; keeping the current and previous versions; the user `PATH`
+  (HKCU\Environment, written whole, not with `setx`).
+- `source.py`: source mode. `check` fetches and compares HEAD with its
+  upstream, `take` fast-forwards (or refuses), `stage` runs scripts/build
+  with `H7_DIST` set to a folder under `versions/`.
+
+On Windows, `bin\h7.cmd` reads `current` and runs
+`versions\<name>\h7.exe`, so `h7` still finds `h7-server` and `h7pkg`
+next to itself and no file in `bin` is locked while H7 runs. Elsewhere
+`bin/` holds symlinks into the version folder.
+
+A release mode (prebuilt archives from GitHub Releases, checked against
+their SHA-256) would be a second origin next to `source.py` with the same
+`check`, `take` and `stage`, and `mode = "release"` in `install.json`;
+everything after `stage` is shared.
+
+## Keep builds light
+
+A full Rust build is heavy. On a machine you are also using, limit it, and
+keep each worktree's build in its own target folder:
+
+```
+set CARGO_BUILD_JOBS=3
+set CARGO_INCREMENTAL=0
+set CARGO_TARGET_DIR=C:\path\to\target
 ```
 
-Run all three before you push. `cargo build` gives a debug binary at
-`target/debug/h7`; use that while developing.
+(`export ...` in bash.) Run one build at a time, and don't run `bun` while
+`cargo` is busy.
 
-## CI
+## Layout
 
-`.github/workflows/ci.yml` runs on every pull request, on pushes to `master`
-and `staging`, and when started by hand or by the release workflows. Its first
-job, `changes`, lists the files the change touches (a PR: against its base; a
-push: against the commit before it) and only the jobs those files need run:
-
-| Files changed | Jobs that run |
-| --- | --- |
-| `crates/**`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rustfmt.toml`, `rust-toolchain*`, `build.rs`, `.cargo/**`, `.github/workflows/ci.yml` | `fmt and clippy` (Linux), then `test` on Linux, Windows and macOS (with clippy on Windows and macOS) |
-| `.github/**` | `actionlint` |
-| `*.md`, `docs/**` | `docs`: relative links in Markdown must resolve (`.github/scripts/check-md-links.sh`) |
-| `h7-plugins/plugins-source/**` | the full Rust jobs: `crates/h7-plugin/tests/first_party*.rs` load the first-party plugins and `crates/h7/tests/first_party_plugins.rs` runs every plugin's `tests/*.luau` through `h7 plugin test` |
-| other `h7-plugins/**` (the index, `h7-plugins/plugins/*.toml`) | nothing yet |
-| `scripts/**` | `actionlint` (tooling the workflows run; no Rust jobs) |
-| anything else | treated as Rust: the full Rust jobs run |
-
-A file can match several rows (a change to `ci.yml` runs the Rust jobs and
-`actionlint`). A docs-only PR therefore runs `changes`, `docs` and `ci-result`
-and finishes in a minute or two.
-
-The book and the landing page have a workflow of their own,
-`.github/workflows/docs.yml`: on a change under `docs/book/`, `site/`,
-`CHANGELOG.md`, `vercel.json`, its scripts or the workflow itself, it builds the book with the
-pinned mdBook, runs `mdbook test docs/book` on its code samples and checks the
-site's relative links.
-
-Everything runs when:
-
-- the run was started from **Actions → CI → Run workflow** (or by
-  `gh workflow run ci.yml --ref <branch>`, which the release workflows use);
-- the PR has the **`ci:full`** label (adding or removing the label re-runs
-  CI);
-- a push has no usable previous commit (a new branch, a force-push).
-
-The last job, **`ci-result`**, always runs: it fails if any other job failed
-or was cancelled and passes if they passed or were skipped. It is the one
-check branch rules require, so a skipped job never leaves a PR waiting.
-
-## Repository layout
-
-| Path | Owns |
-| --- | --- |
-| `crates/h7-protocol` | Wire types and framing: JSON-RPC messages, methods, events, commands, `PROTOCOL_VERSION`, the pipe/socket transport and paths. No I/O policy. |
-| `crates/h7-server` | The server: connections, sessions and their numbered logs, the event bus, approvals, the turn queue, plugin wiring, and the backends in `src/backend/` (`claude`, `codex`, `fake`, process-tree handling). |
-| `crates/h7-client` | Client library: connect (auto-starting the server), handshake, typed requests, the notification stream. |
-| `crates/h7-plugin` | The Luau plugin host: sandbox, limits, per-plugin threads, the `h7.*` API. The only crate that depends on `mlua`. Its test-only example plugins live in `tests/plugins/`. |
-| `crates/h7` | The `h7` binary: subcommands (`src/cmd/`), the terminal UI (`src/tui/`), rendering, the screensaver. |
-| `docs/superpowers/specs/` | Design specs. |
-| `docs/superpowers/plans/` | Milestone implementation plans. |
-| `scripts/` | Repository tooling (bash). |
-| `.github/` | CI, PR hygiene and release workflows, the PR template. |
-
-`README.md` is the user guide, `RELEASING.md` the branch model and release
-process, `SECURITY.md` the security policy and threat model, `AGENTS.md` the
-instructions for AI coding agents.
-
-## Branches
-
-Branch from `staging` and open the PR into `staging`. Only release and
-hotfix PRs go into `master` (see `RELEASING.md`). Feature PRs into `staging` are
-**rebase-merged** so every commit lands on `staging` as written; never
-squash. Release PRs (`staging` into `master`) and back-merges (`master` into
-`staging`) use a **merge commit**, because rebasing them would rewrite
-commits and make the two branches diverge. Never force-push `master` or
-`staging`.
-
-## Pull requests
-
-- **Keep them small.** One change per PR, so it can be reviewed in one
-  sitting. Split refactors from behaviour changes. Fill in the template.
-- **Write the title for the changelog.** The PR title becomes the CHANGELOG
-  line.
-- **Green before review.** `cargo fmt --all --check`,
-  `cargo clippy --workspace --all-targets -- -D warnings` and
-  `cargo test --workspace` must pass; CI runs them on Linux, Windows and macOS.
-- **Labels are automatic.** The `PR hygiene` workflow labels every PR:
-  - an area per part touched (`area:tui`, `area:server`, `area:protocol`,
-    `area:plugins`, `area:backend-claude`, `area:backend-codex`, `area:ci`,
-    `area:core`);
-  - a milestone from a title starting `M5:` .. `M9:`;
-  - one type: `type:release` for a title starting `Release`, `type:fix` when
-    the title says fix, `type:docs` when only docs change, `type:feature`
-    otherwise. Set a different type (for example `type:chore`) by hand and it
-    is kept.
-- **UI changes show previews.** When a PR changes `crates/h7/src/tui/` or
-  `crates/h7/src/render.rs`, the workflow renders the main screens at the PR
-  head (the real view and theme on a 100x30 test terminal, no real terminal
-  needed), commits the SVGs to the `pr-assets` branch and fills in the
-  "UI preview" section of the PR body, adding the `ui-preview` label. If a
-  change adds a screen, add a scene to `crates/h7/src/tui/snapshot.rs`.
-- **Rebase and merge** for feature PRs (`gh pr merge --rebase`); never
-  squash. Release and back-merge PRs use *Create a merge commit*.
-
-To render the previews yourself:
-
-```sh
-H7_SNAPSHOT_DIR=out cargo test -p h7 --bin h7 tui::snapshot::tests::write_snapshots -- --ignored --exact
+```
+crates/
+  h7-protocol/   messages between the TUI and the server; generates tui/src/protocol.ts
+  h7-server/     the server: connections, sessions, plugins, builtin.luau
+                 (H7's own commands), seed.rs and build.rs (the defaults,
+                 embedded from plugin-registry/), pkg.rs
+  h7-core/       sessions and the core API
+  h7-claude/     drives the `claude` CLI in stream-json mode
+  h7-history/    reads Claude Code's files: chats, transcripts, commands
+  h7-lua/        the Luau runtime for plugins
+  h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
+  fake-claude/   a stand-in for `claude` in tests
+tui/             the terminal UI (Bun, OpenTUI, Solid)
+plugin-registry/ every plugin, the defaults too: <name>/ and index.json
+tools/h7pkg/     the plugin install handler (Python)
+tools/h7up/      install.py and h7 update (Python)
+install.py       builds and installs H7 from a clone (tools/h7up)
+scripts/         build, registry.py, pr-label.sh
+docs/            design specs, plans and the README's images
 ```
 
-To label (and preview) a PR by hand, with `gh` signed in:
-
-```sh
-scripts/pr-label-and-preview.sh 42          # labels, and previews if the UI changed
-scripts/pr-label-and-preview.sh --labels-only 42
-```
-
-## Commit messages
-
-Plain imperative sentences, with an optional area prefix as in the history:
-`TUI: typing restarts the approval guard`, `Tests: give the plugin hook
-budget test slack for loaded runners`. Say what changes and, in the body if
-needed, why. No attribution trailers: no `Co-Authored-By`, no "generated
-with" lines, in commits or PR descriptions.
+`tui/src/protocol.ts` is generated from `h7-protocol`; don't edit it by
+hand. The design is
+[`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
 
 ## Tests
 
-- **Never run the real `claude` or `codex` CLI in automated tests.** Use the
-  in-process `fake` backend (registered only when the server runs with
-  `H7_ENABLE_FAKE_BACKEND=1`) or a scripted stand-in process such as
-  `crates/h7-server/examples/fake_codex.rs`.
-- **No network in tests.** Tests talk only to their own server over its local
-  pipe or socket.
-- **Isolate state.** Each test uses its own temporary `H7_HOME`; never touch
-  `~/.h7` or a running server.
-- **Sanitize fixtures.** Recorded transcripts and other fixtures carry no
-  user names, home directory paths, email addresses, API keys, tokens or
-  account ids. Replace them with neutral placeholders before committing.
-- New behaviour comes with a test; a fixed bug with a test that failed before
-  the fix.
+From the repo root:
 
-## H7 ships no plugins
+```
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cd tui
+npm ci
+node_modules\.bin\tsc --noEmit -p .
+node_modules\.bin\bun test
+cd ..
+python scripts\registry.py check
+python -m unittest discover -s tools
+```
 
-H7 installs no plugins and embeds none in the binary. The example plugins
-(`redact`, `notes`, `auto-read`, ...) are test fixtures in
-`crates/h7-plugin/tests/plugins/` that prove the plugin API; they are never
-installed. A feature users need out of the box goes into the core; a
-behaviour or policy belongs in a plugin.
+Tests never run the real `claude`: they use `fake-claude`, which replays
+recorded output from `crates/h7-claude/tests/fixtures`. Run the Rust tests
+with `--workspace` so that binary is built. The TUI's end-to-end test runs
+against the real server when `H7_SERVER` names a built `h7-server` with
+`fake-claude` next to it:
 
-First-party plugins live in `h7-plugins/plugins-source/<name>/` with an index
-entry in `h7-plugins/plugins/<name>.toml`. They are optional installs
-(`h7 plugin install <name>`): the binary never embeds them and H7 never
-installs them by default. `crates/h7-plugin/tests/not_shipped.rs` checks that
-no crate embeds or names them. Their tests run with the plugin crate's
-(`crates/h7-plugin/tests/first_party*.rs`), and
-`crates/h7/tests/first_party_plugins.rs` runs each plugin's own
-`tests/*.luau` through `h7 plugin test`, so a change under
-`h7-plugins/plugins-source/` runs the Rust CI jobs.
+```
+cargo build -p h7-server -p fake-claude
+set H7_SERVER=%CD%\target\debug\h7-server.exe
+cd tui
+node_modules\.bin\bun test
+```
 
-## Tooling
+CI runs the registry checks (`.github/workflows/registry.yml`) and the
+Python tests on Windows and Linux (`.github/workflows/ci.yml`); run the
+rest yourself before you open a pull request. The installer's tests
+(`tools/h7up/tests`) use local git repos, a stub `scripts/build` and
+stand-ins for `h7` and `h7-server`; they never build, touch your `PATH`
+or use `~/.h7`.
 
-Repository tooling may be Rust (a test, an example or a small binary), bash
-that runs in Git Bash and on Linux, or Python 3 using only the standard
-library (for example `.github/scripts/release.py`). No Node. The shipped `h7`
-binary and plugins stay Rust and Luau only.
+### The README's images
 
-## Docs
+`docs/images/*.svg` are frames of the real TUI, drawn by OpenTUI's test
+renderer against the real server and `fake-claude` playing a made-up
+session; no terminal or window opens. After a change to how the TUI looks,
+build as for the end-to-end test above, then:
 
-A user-visible change (a command, flag, key, output format, config, file in
-the H7 home, protocol method or plugin API) updates the docs in the same PR:
-`README.md` for users, the spec when it changes a design decision, and
-`CHANGELOG.md` under `## [Unreleased]` when the PR title alone does not say
-enough.
+```
+cd tui
+node_modules\.bin\bun scripts\render-readme-images.tsx
+```
 
-## Security
+## Pull requests
 
-Report vulnerabilities privately; see `SECURITY.md`.
+- Keep them small: one change each.
+- Iteration 02 work targets `preview-iteration02`. Releases go from
+  `staging` to `master`.
+- Labels: one `type:` (`type:feature`, `type:fix`, `type:docs`,
+  `type:chore`, `type:release`), the `area:` labels it touches
+  (`area:tui`, `area:server`, `area:plugins`, `area:protocol`,
+  `area:core`, `area:ci`, ...), and `ui-preview` when it changes what the
+  TUI shows, with an image of it in the description.
+  `scripts/pr-label.sh <number>` adds them from the title and the changed
+  paths; the `PR hygiene` workflow runs it on pull requests into
+  `preview-iteration02`, `staging` and `master`.
+- Merge with a rebase (`gh pr merge --rebase`), not a merge commit or a
+  squash.
+- Releases, the branches and the version: see [RELEASING.md](RELEASING.md).
+  Security reports: see [SECURITY.md](SECURITY.md).
+- No `Co-Authored-By` lines and no AI attribution in commits or pull
+  requests ([AGENTS.md](AGENTS.md)).
+
+## Writing a plugin
+
+A plugin is a Luau file, `<name>.luau`, or a folder, `<name>/init.luau`
+plus any other files. The server loads them from `~/.h7/scripts` (or
+`$H7_HOME/scripts`) and from `.h7/scripts` in a chat's folder, and reloads
+them when a file changes. In one folder a loose script replaces a plugin
+folder of the same name, and a chat folder's replaces yours. A chat
+folder's scripts load only once the user trusts that folder: H7 asks the
+first time (`<h7-home>/trusted.json` keeps the answer). An error shows in
+the chat; it never stops H7.
+
+```lua
+-- ~/.h7/scripts/standup.luau
+h7.command("standup", "Summarize what changed today", function(args, ctx)
+  ctx.session:send("Summarize today's commits in this repo. " .. args)
+end)
+
+h7.on("turn_ended", function(event, ctx)
+  ctx.status(string.format("turn %.1fs", event.duration_ms / 1000))
+end)
+```
+
+- `h7.command(name, description, fn(args, ctx))` adds a `/` command.
+- `h7.on(kind, fn(event, ctx))` hears events by their `kind` (`user`,
+  `text`, `tool_call`, `tool_result`, `approval_needed`, `question`,
+  `turn_ended`, `status`, `ended`, ...; `opened` when a chat opens,
+  before its first message; `attached` and `detached` when a window
+  starts or stops showing it (a switch is both); `closed` when it ends,
+  once: a window or plugin closed it (`session.close`), or nobody used
+  it and its last window left, or it sat idle with no chat yet; then
+  `h7.sessions()` no longer lists it;
+  `dormant` when an idle one with a chat stops its `claude` but stays
+  listed, and `woke` when it reads its chat again; `*` for all).
+- `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
+  `:set_mode(m)` (`bypassPermissions` needs the `bypass` permission, see
+  below), `:set_effort(e)` (from the next message), `:status()`,
+  `:history()` (the stored transcript of a reopened chat), `:key()` (a
+  number for the session, known before Claude's id), `:agents()`,
+  `:todos()`.
+- `ctx.notify(text, level?)` shows a line in the chat;
+  `ctx.status(text_or_spans, style?, {slot})` sets this plugin's segment
+  of the status line (`slot = "top"`: the top line's right end); `ctx.panel(key, title, lines)` shows a block above the
+  input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick
+  (an option is a string or `{label, description, current}`);
+  `ctx.action(name, arg?)` runs `resume`, `help`, `quit`, `clear_screen`,
+  `open_agent`, `open_session` (a session id), `compose` (puts `arg` in
+  the input for the user to edit and send) or `toast` (shows `arg` for a
+  moment, outside the transcript).
+- `h7.about()` is `{version, ref, os, arch, home}`: H7's version, the
+  branch it was built from, the system, and the H7 home.
+- `h7.theme(name, colors)` sets the palette; `h7.key(key, description,
+  fn(ctx), {after_ms})` binds a key (`idle` fires after a quiet spell);
+  `ctx.screen(...)` and `ctx.popup(...)` show a full-window view or a box
+  that takes keys (`close` when the window closed it with Ctrl+C: forget
+  it, do not draw it again); `ctx.label(id, text)` names a transcript item;
+  `h7.config(key)` reads `config.toml`; `h7.sessions()` lists every session H7 holds (`busy`,
+  `waiting`, `since_ms` when that last changed, `action` from the latest
+  tool call, `attached_clients`, ...);
+  `h7.fs.read(path)`, `h7.fs.parent(path)` and `h7.fs.join(dir, path)`
+  read small text files;
+  `h7.working_words(words, {every_ms, style})` sets the words the working
+  line shows while Claude thinks.
+- `h7.complete({model, prompt, max_tokens}, fn(answer, ctx))` asks a
+  model through the user's own `claude` (headless, no tools, no MCP
+  servers, nothing saved, at most $0.05 and 60 s a call); `answer` is
+  `{text}` or `{error}`. Only a plugin whose file has a
+  `--! permissions: model` line may, and the first time H7 asks the user
+  whether it can; the answer is kept under `[plugins.allowed]` in
+  `config.toml` (`name = ["model"]`). H7's default plugins may without
+  asking: only H7's own copy in `<h7-home>/scripts`, never a same-named
+  plugin a folder's `.h7/scripts` brings, which asks like any other.
+- `h7.presence.set{details, state, start, large_image, large_text,
+  small_image, small_text, buttons}` shows an activity on the user's
+  Discord profile (`start` is Unix time in seconds; `buttons` is at most
+  two `{label, url}`), `h7.presence.clear()` takes it away, and
+  `h7.presence.status()` is `{state, text}` (`connected`, `waiting`,
+  ...). Only a plugin with a `--! permissions: presence` line may, once
+  the user allows it, as for `model`. H7 keeps one connection to the
+  local Discord: it sends at most one update every 5 s (the latest),
+  retries quietly every 30 s when Discord is not running, and clears the
+  activity when H7 exits. The app id is `[discord] client_id` in
+  `config.toml`, else H7's own.
+- `h7.run({cmd, args, cwd, timeout, input}, fn(result, ctx))` runs a
+  program: `cmd` is a bare name (`gh`, `git`) found on `PATH` (on Windows
+  only an `.exe`), started with `args` as they are, never through a
+  shell; `cwd` defaults to the chat's folder (a relative one is from
+  there); `timeout` is in seconds (60 by default, at most 600); `input`
+  goes to its stdin. `result` is `{code, stdout, stderr}` (each at most
+  1 MiB) or `{error}`. Only a plugin with `--! permissions: run` and the
+  program in a `--! run: gh, git` line may, once the user allows it; the
+  answer is kept as `name = ["run:gh", "run:git"]` under
+  `[plugins.allowed]`. Programs get no terminal and are told not to
+  prompt (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`,
+  `GH_PROMPT_DISABLED=1`).
+- `h7.agents.start({cwd, prompt, name, model, mode}, fn(result, ctx))`
+  starts a Claude session in the background in `cwd` (from the chat's
+  folder) with `prompt` as its first message; `result` is `{session_id}`
+  or `{error}`. It runs with no window attached and the agents dashboard
+  lists it under `name`. When its turn ends (or its `claude` does), the
+  plugins of the folder that started it hear `background_ended`, as about
+  the chat that started it: `{session_id, name, by, started_at, tools,
+  reason}`, with `cost_usd`, `duration_ms` and `usage` for `reason =
+  "turn_ended"` and `text` for `"ended"`. `mode` is `default`, `acceptEdits`, `plan` or,
+  with the `bypass` permission, `bypassPermissions`. Only a plugin with
+  `--! permissions: agents` may, once the user allows it (`agents` under
+  `[plugins.allowed]`).
+- `bypassPermissions` turns every approval off: Claude runs any tool
+  without asking. A plugin may set it (`session:set_mode` or
+  `h7.agents.start`'s `mode`) only with a `--! permissions: bypass` line,
+  and once the user allows it (`bypass` under `[plugins.allowed]`; H7's
+  default plugins may). Without the line it is an error. The first time,
+  `session:set_mode` asks the user and changes the mode once they allow
+  it; after "Don't allow" it is an error until H7 restarts.
+- `h7.require(name)` returns another plugin's module (what its file
+  returns), loading it first: `local motion = h7.require("motion")`.
+  Inside a plugin folder, `h7.require("sparkle/palette")` loads
+  `sparkle/palette.luau`.
+- Things that move are declared, not drawn frame by frame: a span's `anim`
+  (`motion.span("⠋", "agent", "spinner")`, a pulse, a sweep, a fade) and a
+  screen's or popup's `transition` (`motion.transition("dissolve",
+  "generation")`). The TUI runs them on its own frame clock.
+
+The defaults (`default = true` in `plugin-registry/`) are full examples, and the
+spec's "Plugins" and "Plugin UI pieces" sections have the details.
+
+## Publishing a plugin
+
+Plugins reach the registry by pull request to this repo:
+
+1. Add `plugin-registry/<name>/` with `init.luau`, any other files, and a
+   `plugin.toml`:
+
+   ```toml
+   name = "celebrate"          # the folder's name: a-z, 0-9 and -
+   version = "0.1.0"           # raise it with every change
+   description = "/celebrate <what>: a small popup that sparkles"
+   author = "you"
+   requires = ["motion", "sparkle"]   # registry or default plugins
+   min_h7 = "0.2.0"            # the oldest H7 it works with
+   permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions); must match init.luau's
+                               # `--! permissions:` line
+   run = ["gh"]                # with the run permission: the programs, as in
+                               # init.luau's `--! run:` line
+   ```
+
+   H7's own plugins also say `default = true`: `h7-server` embeds them
+   at build time (`crates/h7-server/build.rs`) and seeds them on first
+   start. A default may require only other defaults, and its `version`
+   is H7's (the workspace version in `Cargo.toml`): after raising H7's
+   version, `python scripts/registry.py bump` sets the defaults' `version`
+   and `min_h7` to it and rebuilds the index.
+
+2. Run `python scripts/registry.py build` to update `plugin-registry/index.json`,
+   and commit it with the plugin.
+3. Check it: `python scripts/registry.py check` (the index is up to date,
+   names are unique, dependencies resolve without cycles) and
+   `cargo test -p h7-server --test registry` (every Luau file loads next
+   to the defaults, its commands run, and the server seeds exactly the
+   `default = true` plugins). CI runs both.
+
+To try it before it is merged, point H7 at your copy:
+`h7 plugin install <name> --registry path/to/h7/plugin-registry`.
+
+`plugin-registry/sparkle` (a module for other plugins) and `plugin-registry/celebrate`
+(a command that uses it) are small examples.

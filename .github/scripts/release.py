@@ -9,12 +9,17 @@
         version, or equal to it with --allow-current (first release of a
         version that was never tagged).
     release.py set-version V
-        Rewrite `[workspace.package] version` in the root Cargo.toml.
+        Rewrite `[workspace.package] version` in the root Cargo.toml, and the
+        version in tui/package.json and tui/package-lock.json. (The TUI's
+        build reads Cargo.toml; the package files are kept equal to it.)
     release.py changelog V DATE PRS_JSON [--last-tag TAG]
-        Prepend a `## [V] - DATE` section to CHANGELOG.md. PRS_JSON is the
-        output of `gh pr list --json number,title,mergeCommit`; a PR is listed
-        when its merge commit is in HEAD and not in TAG. Text under
-        `## [Unreleased]` moves into the new section.
+        Prepend a `## [V] - DATE` section to CHANGELOG.md. Text under
+        `## [Unreleased]` moves into the new section. With TAG, the PRs
+        merged since TAG are added under `### Changed`: PRS_JSON is the
+        output of `gh pr list --json number,title,mergeCommit`, and a PR is
+        listed when its merge commit is in HEAD and not in TAG. Without TAG
+        (the first release) no PRs are listed: the history before it
+        includes iteration 01's, and the hand-written notes cover it.
     release.py section V
         Print the body of the `## [V]` section of CHANGELOG.md.
 
@@ -39,6 +44,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CARGO_TOML = ROOT / "Cargo.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
+TUI_PACKAGE = ROOT / "tui" / "package.json"
+TUI_LOCK = ROOT / "tui" / "package-lock.json"
 
 _IDENT = r"(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
 SEMVER = re.compile(
@@ -109,6 +116,40 @@ def set_version(version: str) -> None:
     index = workspace_version_line(lines)
     lines[index] = re.sub(r'"[^"]*"', f'"{version}"', lines[index], count=1)
     CARGO_TOML.write_text("".join(lines), encoding="utf-8")
+    set_npm_version(TUI_PACKAGE, version, ["version"])
+    set_npm_version(TUI_LOCK, version, ["version"], ["packages", "", "version"])
+
+
+def set_npm_version(path: Path, version: str, *keys: list[str]) -> None:
+    """Sets the version at each key path of a JSON file, keeping its layout.
+
+    Only the root's own `"version"` lines change: the file is edited as text
+    (so npm's formatting stays), then parsed to check every key path.
+    """
+    if not path.exists():
+        return
+    text = path.read_text(encoding="utf-8")
+    data = json.loads(text)
+    root_name = data.get("name")
+    # In package.json the root version is the first one; in the lock file
+    # the first two (the lock's own and packages[""]'s) are the root's.
+    out, done = [], 0
+    for line in text.splitlines(keepends=True):
+        if done < len(keys) and re.match(r'^\s*"version":\s*"[^"]*"', line):
+            line = re.sub(r'("version":\s*)"[^"]*"', rf'\g<1>"{version}"', line, count=1)
+            done += 1
+        out.append(line)
+    new = "".join(out)
+    data = json.loads(new)
+    for key in keys:
+        node = data
+        for part in key:
+            node = node[part]
+        if node != version:
+            fail(f"could not set the version in {path.relative_to(ROOT)}")
+    if data.get("name") != root_name:
+        fail(f"{path.relative_to(ROOT)} changed shape")
+    path.write_text(new, encoding="utf-8")
 
 
 def next_version(bump: str, override: str | None, allow_current: bool) -> str:
@@ -182,7 +223,7 @@ def write_changelog(version: str, date: str, prs_json: Path, last_tag: str | Non
         fail(f"CHANGELOG.md already has a section for {version}")
     head, unreleased, rest = split_changelog(text)
     body = unreleased.strip()
-    entries = pr_entries(prs_json, last_tag)
+    entries = pr_entries(prs_json, last_tag) if last_tag else []
     if entries:
         bullets = "\n".join(entries)
         changed = re.search(r"^### Changed[^\n]*\n", body, re.MULTILINE)

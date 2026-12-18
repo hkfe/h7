@@ -1,4 +1,0 @@
-[plugin]
-description = "Test-only library: string helpers for uses-strutil"
-api = 2
-version = "1.2.0"

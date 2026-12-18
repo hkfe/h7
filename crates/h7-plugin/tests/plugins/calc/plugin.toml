@@ -1,7 +1,0 @@
-[plugin]
-description = "Test-only: exports arithmetic, and calls back into calc-user to test depth"
-api = 2
-version = "1.0.0"
-
-[permissions]
-plugins = ["calc-user"]

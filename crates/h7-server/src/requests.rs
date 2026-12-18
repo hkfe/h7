@@ -1,0 +1,513 @@
+//! What each request does. Every request gets exactly one reply, sent
+//! through the connection.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+
+use h7_core::{Approval, Image, Scope as CoreScope, Session};
+use h7_lua::{Level, Ui, UiPiece, next_ui_id};
+use h7_protocol::{
+    Attachment, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
+    CommandsListResult, Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope,
+    SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
+};
+use serde_json::json;
+
+use crate::commands;
+use crate::conn::Conn;
+use crate::events;
+use crate::hub::{Failure, Hub, Target};
+use crate::log;
+use crate::pkg;
+use crate::plugins;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    Continue,
+    /// The client asked the server to stop; the reply is queued.
+    Stop,
+}
+
+pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) -> Flow {
+    let id = message.id();
+    let result = match message {
+        // The connection answers `hello` itself; nothing gets here.
+        ClientMessage::Hello { .. } => Ok(json!({})),
+        ClientMessage::ChatsList { cwd, scope, .. } => Ok(json!(chats(hub, cwd, scope))),
+        ClientMessage::SessionOpen {
+            session_id,
+            chat_id,
+            cwd,
+            ..
+        } => {
+            let target = Target {
+                session_id,
+                chat_id,
+                cwd: PathBuf::from(cwd),
+            };
+            if let Err((code, message)) = hub.attach(conn, target, id) {
+                conn.error(Some(id), code, message);
+            }
+            return Flow::Continue;
+        }
+        ClientMessage::SessionDetach { session_id, .. } => hub
+            .detach(&session_id, conn.id)
+            .map(|_| json!({}))
+            .ok_or_else(|| no_session(&session_id)),
+        ClientMessage::SessionClose { session_id, .. } => hub
+            .close(&session_id)
+            .then(|| json!({}))
+            .ok_or_else(|| no_session(&session_id)),
+        ClientMessage::SessionSend {
+            session_id,
+            text,
+            attachments,
+            ..
+        } => match images(attachments.unwrap_or_default()) {
+            Ok(images) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+            Err(failure) => Err(failure),
+        },
+        ClientMessage::SessionApprove {
+            session_id,
+            request_id,
+            decision,
+            input,
+            reason,
+            ..
+        } => {
+            let approval = match (decision, input) {
+                (Decision::Always, _) => {
+                    return reply(
+                        conn,
+                        id,
+                        with_session(hub, &session_id, |s| s.approve_always(&request_id)),
+                    );
+                }
+                (Decision::Allow, None) => Approval::Allow,
+                // Its input was cut to send: editing would hand Claude the
+                // cut text. Allowed as it is, Claude gets the whole input.
+                (Decision::Allow, Some(_)) if hub.is_cut(&session_id, &request_id) => {
+                    return reply(
+                        conn,
+                        id,
+                        Err((
+                            ErrorCode::BadRequest,
+                            "this input was too large to show whole, so it cannot be edited: \
+                             allow it as it is or deny it"
+                                .into(),
+                        )),
+                    );
+                }
+                (Decision::Allow, Some(input)) => Approval::AllowEdited(input),
+                (Decision::Deny, _) => {
+                    Approval::Deny(reason.unwrap_or_else(|| "The user denied this.".into()))
+                }
+            };
+            with_session(hub, &session_id, |s| s.approve(&request_id, approval))
+        }
+        ClientMessage::SessionAnswer {
+            session_id,
+            request_id,
+            answers,
+            ..
+        } => {
+            // A question too large to show at all could only be skipped:
+            // Claude hears it was not answered, not an answer to a question
+            // it never asked. One cut to fit is answered with Claude's own
+            // question texts (see `Session::answer`).
+            if hub.is_cut(&session_id, &request_id) && answers.contains_key(events::TOO_LARGE) {
+                let why = "The question was too large to show, so the user could not answer it.";
+                with_session(hub, &session_id, |s| {
+                    s.approve(&request_id, Approval::Deny(why.into()))
+                })
+            } else {
+                with_session(hub, &session_id, |s| s.answer(&request_id, answers))
+            }
+        }
+        ClientMessage::SessionInterrupt { session_id, .. } => {
+            with_session(hub, &session_id, |s| s.interrupt())
+        }
+        ClientMessage::SessionSetModel {
+            session_id, model, ..
+        } => settled(hub, with_session(hub, &session_id, |s| s.set_model(&model))),
+        ClientMessage::SessionSetMode {
+            session_id, mode, ..
+        } => settled(hub, with_session(hub, &session_id, |s| s.set_mode(&mode))),
+        ClientMessage::SessionAgent {
+            session_id,
+            agent_id,
+            ..
+        } => {
+            return match agent(hub, id, &session_id, &agent_id) {
+                Ok(lines) => {
+                    for line in lines {
+                        conn.send_line(line.into());
+                    }
+                    Flow::Continue
+                }
+                Err(failure) => reply(conn, id, Err(failure)),
+            };
+        }
+        ClientMessage::SessionsList { .. } => Ok(json!(SessionsListResult {
+            sessions: hub.infos()
+        })),
+        ClientMessage::CommandsList {
+            session_id, cwd, ..
+        } => command_list(hub, session_id, cwd),
+        ClientMessage::CommandRun {
+            session_id,
+            cwd,
+            name,
+            args,
+            ..
+        } => run_command(hub, conn, session_id, cwd, name, args),
+        ClientMessage::UiReply { ui_id, value, .. } => {
+            match hub.plugins.reply(ui_id.clone(), value) {
+                Some(shown) => {
+                    hub.settle();
+                    hub.deliver(Some(conn), shown);
+                    Ok(json!({}))
+                }
+                None => Err((ErrorCode::NotFound, format!("no pick-list {ui_id}"))),
+            }
+        }
+        ClientMessage::UiLoad { cwd, .. } => {
+            hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
+            let pieces = hub
+                .plugins
+                .load(PathBuf::from(cwd))
+                .into_iter()
+                .map(|ui| UiItem {
+                    ui_id: ui.ui_id,
+                    piece: ui.piece,
+                })
+                .collect();
+            Ok(json!(UiLoadResult { pieces }))
+        }
+        ClientMessage::UiKey {
+            session_id,
+            cwd,
+            key,
+            view,
+            columns,
+            rows,
+            ..
+        } => {
+            let size = h7_lua::Size { columns, rows };
+            ui_key(hub, conn, session_id, cwd, key, view, size)
+        }
+        ClientMessage::ServerStop { .. } => {
+            // Every window hears it is on purpose: none starts a new server.
+            hub.stopping();
+            conn.ok(id, json!({}));
+            return Flow::Stop;
+        }
+    };
+    reply(conn, id, result)
+}
+
+fn reply(conn: &Conn, id: u64, result: Result<serde_json::Value, Failure>) -> Flow {
+    match result {
+        Ok(value) => conn.ok(id, value),
+        Err((code, message)) => conn.error(Some(id), code, message),
+    }
+    Flow::Continue
+}
+
+fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
+    let cwd = PathBuf::from(cwd);
+    let scope = match scope {
+        Scope::Here => CoreScope::Here(cwd),
+        Scope::All => CoreScope::All(cwd),
+    };
+    let chats = hub
+        .core
+        .chats(scope)
+        .into_iter()
+        .map(|(c, e)| chat(c, e))
+        .collect();
+    ChatsListResult { chats }
+}
+
+/// A chat for the protocol.
+pub(crate) fn chat(c: h7_core::ChatSummary, extra: h7_core::ChatExtras) -> Chat {
+    Chat {
+        updated_at: c
+            .modified
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        cwd: c
+            .cwd
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        id: c.id,
+        title: c.title,
+        pinned: extra.pinned,
+        name: extra.name,
+    }
+}
+
+/// `result`, once what it changed is in the thread list (see
+/// [`Hub::settle`]).
+fn settled(
+    hub: &Hub,
+    result: Result<serde_json::Value, Failure>,
+) -> Result<serde_json::Value, Failure> {
+    hub.settle();
+    result
+}
+
+fn with_session(
+    hub: &Hub,
+    session_id: &str,
+    run: impl FnOnce(&Session) -> io::Result<()>,
+) -> Result<serde_json::Value, Failure> {
+    let session = hub
+        .session(session_id)
+        .ok_or_else(|| no_session(session_id))?;
+    run(&session).map(|()| json!({})).map_err(|e| {
+        log::write(format!("session {session_id}: {e}"));
+        let code = match e.kind() {
+            io::ErrorKind::NotFound => ErrorCode::NotFound,
+            _ => ErrorCode::ClaudeFailed,
+        };
+        (code, e.to_string())
+    })
+}
+
+/// H7's and Claude's commands; with a session, those of its folder and its
+/// CLI.
+fn command_list(
+    hub: &Hub,
+    session_id: Option<String>,
+    cwd: String,
+) -> Result<serde_json::Value, Failure> {
+    let (cli, cwd) = match &session_id {
+        Some(id) => {
+            let session = hub.session(id).ok_or_else(|| no_session(id))?;
+            (session.slash_commands(), session.status().cwd)
+        }
+        None => (Vec::new(), PathBuf::from(cwd)),
+    };
+    let found = hub.core.commands(&cwd);
+    let mut h7: Vec<Command> = hub
+        .plugins
+        .commands(cwd)
+        .into_iter()
+        .map(|c| Command {
+            name: c.name,
+            description: c.description,
+            source: if c.builtin {
+                Source::H7
+            } else {
+                Source::Script
+            },
+            detail: (!c.builtin).then_some(c.script),
+            runs: true,
+        })
+        .collect();
+    // `/plugin` is H7's own, handled here rather than by a script.
+    let at = h7.iter().take_while(|c| c.source == Source::H7).count();
+    h7.insert(
+        at,
+        Command {
+            name: PLUGIN.into(),
+            description: "Plugins: /plugin search|info|install|update|remove|list|reset-defaults"
+                .into(),
+            source: Source::H7,
+            detail: None,
+            runs: true,
+        },
+    );
+    let commands = commands::list(h7, &found, &cli);
+    Ok(json!(CommandsListResult { commands }))
+}
+
+/// Runs a built-in or script command, in the session's folder if there is
+/// one; what it shows goes to the client before the reply.
+fn run_command(
+    hub: &Arc<Hub>,
+    conn: &Conn,
+    session_id: Option<String>,
+    cwd: String,
+    name: String,
+    args: String,
+) -> Result<serde_json::Value, Failure> {
+    let session = match session_id {
+        Some(id) => {
+            let session = hub.session(&id).ok_or_else(|| no_session(&id))?;
+            Some((id, session))
+        }
+        None => None,
+    };
+    let cwd = match &session {
+        Some((_, session)) => session.status().cwd,
+        None => PathBuf::from(cwd),
+    };
+    let args = args.trim().to_string();
+    if name == PLUGIN {
+        plugin_command(hub, conn, session.map(|(id, _)| id), args);
+        return Ok(json!(CommandRunResult { handled: true }));
+    }
+    let shown = hub.plugins.run(cwd, name, args, session);
+    hub.settle();
+    let handled = shown.is_some();
+    if let Some(shown) = shown {
+        hub.deliver(Some(conn), shown);
+    }
+    Ok(json!(CommandRunResult { handled }))
+}
+
+/// The built-in `/plugin` command.
+const PLUGIN: &str = "plugin";
+
+/// Runs `/plugin <args>` with the install handler, off the connection's
+/// thread (it may fetch from the network); its output comes back as
+/// notices. An install or remove changes `<home>/scripts`, and the scripts
+/// reload as for any change there.
+fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args: String) {
+    let hub = Arc::clone(hub);
+    let conn = conn.clone();
+    std::thread::spawn(move || {
+        let mut out = pkg::run(hub.core.h7_home(), &args);
+        // A plugin that shows a Discord activity: how the connection is.
+        if let [info, name] = args.split_whitespace().collect::<Vec<_>>()[..]
+            && info == "info"
+            && let Some(line) =
+                crate::presence::info_line(hub.core.h7_home(), name, || hub.presence.describe())
+        {
+            out.lines.push(line);
+        }
+        let marked = out.lines.iter().any(|l| l.starts_with("error"));
+        let ui = out
+            .lines
+            .into_iter()
+            .map(|text| {
+                let error = text.starts_with("error") || (out.failed && !marked);
+                let level = if error { Level::Error } else { Level::Info };
+                Ui {
+                    ui_id: next_ui_id(),
+                    piece: UiPiece::Notice { text, level },
+                    script: String::new(),
+                }
+            })
+            .collect();
+        hub.deliver(Some(&conn), plugins::Shown { session_id, ui });
+    });
+}
+
+/// Passes a key to the scripts: one they bound, or one for their open
+/// screen or popup `view`.
+fn ui_key(
+    hub: &Hub,
+    conn: &Conn,
+    session_id: Option<String>,
+    cwd: String,
+    key: String,
+    view: Option<String>,
+    size: h7_lua::Size,
+) -> Result<serde_json::Value, Failure> {
+    let session = match session_id {
+        Some(id) => {
+            let session = hub.session(&id).ok_or_else(|| no_session(&id))?;
+            Some((id, session))
+        }
+        None => None,
+    };
+    let cwd = match &session {
+        Some((_, session)) => session.status().cwd,
+        None => PathBuf::from(cwd),
+    };
+    let shown = hub.plugins.key(plugins::Key {
+        cwd,
+        key,
+        view,
+        size,
+        session,
+    });
+    hub.settle();
+    let handled = shown.is_some();
+    if let Some(shown) = shown {
+        hub.deliver(Some(conn), shown);
+    }
+    Ok(json!(UiKeyResult { handled }))
+}
+
+/// The reply's lines for request `id`: a subagent and its own events so
+/// far, in parts that fit a line (see [`crate::conn::agent_lines`]).
+fn agent(hub: &Hub, id: u64, session_id: &str, agent_id: &str) -> Result<Vec<String>, Failure> {
+    let session = hub
+        .session(session_id)
+        .ok_or_else(|| no_session(session_id))?;
+    let (agent, own) = session
+        .agent(agent_id)
+        .ok_or_else(|| (ErrorCode::NotFound, format!("no agent {agent_id}")))?;
+    let events = own
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| match events::nested(agent_id, i as u64, e)? {
+            h7_protocol::Event::AgentEvent { event, .. } => Some(*event),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    // Live events from this index on may reach the window before or
+    // after this reply: it drops those the reply has.
+    Ok(crate::conn::agent_lines(
+        id,
+        session_id,
+        &events::agent(&agent),
+        &events,
+        own.len() as u64,
+    ))
+}
+
+/// A message's attachments as images for the CLI, or why they cannot go:
+/// too many, too large, not an image type the model reads, or not base64.
+fn images(attachments: Vec<Attachment>) -> Result<Vec<Image>, Failure> {
+    const TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+    let bad = |why: String| (ErrorCode::BadRequest, why);
+    if attachments.len() > MAX_IMAGES {
+        let n = attachments.len();
+        return Err(bad(format!(
+            "{n} images: a message takes at most {MAX_IMAGES}"
+        )));
+    }
+    let mut images = Vec::new();
+    for (i, attachment) in attachments.into_iter().enumerate() {
+        let Attachment::Image { media_type, data } = attachment;
+        let n = i + 1;
+        if !TYPES.contains(&media_type.as_str()) {
+            return Err(bad(format!(
+                "image #{n} is {media_type}: send PNG, JPEG, GIF or WebP"
+            )));
+        }
+        // At most two `=` of padding, and none inside.
+        let body = data.trim_end_matches('=');
+        let padding = data.len() - body.len();
+        let base64 = !data.is_empty()
+            && data.len() % 4 == 0
+            && padding <= 2
+            && (body.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/');
+        if !base64 {
+            return Err(bad(format!("image #{n} is not base64")));
+        }
+        // The API's limit is on the base64, not on the image it decodes to.
+        if data.len() > MAX_IMAGE_BYTES {
+            let mb = |b: usize| b as f64 / (1024.0 * 1024.0);
+            return Err(bad(format!(
+                "image #{n} is {:.1} MB: images can be at most {} MB",
+                mb(data.len() / 4 * 3 - padding),
+                mb(MAX_IMAGE_BYTES / 4 * 3)
+            )));
+        }
+        images.push(Image { media_type, data });
+    }
+    Ok(images)
+}
+
+fn no_session(session_id: &str) -> Failure {
+    (ErrorCode::NotFound, format!("no session {session_id}"))
+}

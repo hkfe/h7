@@ -12,14 +12,15 @@ you report, if you can.
 Report privately through GitHub: on the repository, open **Security →
 Advisories → Report a vulnerability** (GitHub private vulnerability
 reporting). Do not open a public issue or pull request, and do not mention
-the problem in one.
+the problem in one. Do not use `/dispatch` for it either: it files a public
+issue.
 
 Include:
 
-- the H7 version (`h7 --version`), OS and backend (`claude` or `codex`, with
-  its version);
-- what an attacker can do, and from where (another local user, a plugin, the
-  agent, a repository the user opens);
+- the H7 version (`h7 --version`), your OS, and the Claude Code version
+  (`claude --version`);
+- what an attacker can do, and from where (another local user, a plugin, a
+  folder or repository the user opens, the agent);
 - steps to reproduce, or a proof of concept;
 - anything you know about a fix.
 
@@ -40,98 +41,84 @@ H7 is a small project. These are targets, not guarantees.
 
 ## Threat model
 
-H7 is a local program. One server runs per user and machine; `h7` commands
-and the UI are clients of it. It drives agent CLIs (Claude Code, Codex) and
-runs Luau plugins the user installs. What follows is what H7 defends, and how.
+H7 is a local program. One `h7-server` runs per user and H7 home, and the
+`h7` windows are its clients. The server runs the user's own `claude` CLI,
+reads Claude Code's chat files, and runs Luau plugins. What follows is what
+H7 defends, and how.
 
-### The server's pipe or socket is owner-only
+### The server is local
 
-- On Unix the H7 home is `0700` and the socket `0600`.
-- On Windows the named pipe is created owned by the server's user, with an
-  access list naming nobody else, and a client checks that the pipe it
-  reached is owned by its own user before it sends anything.
+- The server listens only on a local pipe: a named pipe on Windows, a Unix
+  socket in the H7 home elsewhere. It opens no network port.
+- Any program running as the same user can connect, like `h7` itself, and
+  can answer approvals and run plugin commands. H7 does not defend against
+  code already running as you.
 
-Another user on the machine cannot connect. Any program running as the same
-user can: it is a client like `h7` itself, and can answer approvals and run
-plugin commands. H7 does not defend against code already running as you.
+### H7 holds no credentials
+
+H7 does not talk to model APIs. Claude Code signs in and holds its own
+credentials; H7 never reads, stores or forwards them. A plugin that asks a
+model runs your own `claude` headless, with no tools and a cost and time
+cap per call.
+
+### Approvals
+
+- When Claude asks to run a tool, the answer comes from you, in a window.
+  Answer keys do nothing for one second after the card comes into sight, so
+  a keystroke meant for the input cannot answer it.
+- An approval is answered once: the first answer wins in every window, and
+  is matched to its tool call.
+- "Don't ask again" lasts for the live session only; H7 does not write it
+  to Claude Code's settings.
+- A plugin cannot turn approvals off unless you granted it the `bypass`
+  permission.
 
 ### Plugins run in a sandbox
 
-- One thread and one Luau state per plugin. Plugin code is Luau source only:
-  no native modules, and no precompiled bytecode (Luau does not verify
-  bytecode, so binary chunks are refused).
-- No plugin-made coroutines. `require` resolves inside the plugin's own
-  directory only.
-- No file, process or network access unless granted. The current API has
-  none of these at all; when the APIs that need them arrive, each plugin
-  declares what it needs in `plugin.toml` and gets only that.
-- A memory limit per plugin (64 MiB of Luau heap by default) and a time
-  budget per call (100 ms per hook, 10 s per command, 60 s per tool). The
-  server never waits for a plugin longer than its budget.
-- A hook that raises or overruns passes the event on unchanged and counts a
-  fault; after 5 faults the plugin is stopped until `h7 plugin reload`. A
-  host panic stops the plugin for good. A failing plugin cannot take the
-  server down.
-- `H7_DISABLE_PLUGINS=1` starts a server with no plugin loaded.
+- Plugins are Luau source run by the server. Each runs in its own
+  environment on a read-only shared world, without `load`, `loadstring`,
+  `getfenv`, `setfenv` or the standard `require`.
+- Plugins have no file, process or network access of their own. What
+  reaches outside the sandbox goes through the plugin API, and the parts
+  that matter are behind permissions: `model` (ask a model), `run` (run the
+  programs the plugin names, without a shell), `agents` (start background
+  Claude sessions), `presence` (Discord) and `bypass` (approvals off).
+- A plugin declares the permissions it needs in its first lines. H7 asks
+  you once per plugin and permission, and keeps your answer under
+  `[plugins.allowed]` in `config.toml`, keyed by the plugin's identity and
+  where it came from. Approvals are stored in the H7 home, never read from
+  a repository.
+- Every call into a plugin has a time budget. Code past it is stopped, and
+  a plugin that keeps failing or overrunning is turned off until its files
+  change. A failing plugin cannot take the server down.
 
-H7 ships no plugins and installs none. A plugin is code the user chose to
-run.
+### Folders you open
 
-### Plugin permissions are approved per machine
+A folder's own plugins (`.h7/scripts`) load only after you trust the folder;
+H7 asks the first time and keeps the answer in `trusted.json` in the H7
+home. Cloning or pulling a repository grants nothing by itself.
 
-Plugin grants (`plugin.toml`, planned for M5) are approved by the user on
-the machine where the plugin runs, at install or first load; a change to
-the list asks again. Approvals are stored in the H7 home, never read from a
-repository: cloning or pulling a repository that contains plugin files or
-approval records grants nothing.
+### The plugin registry
 
-### Approval rules
-
-- In the UI only `y` approves. Enter never approves, and `y`, `n`, Esc and
-  `v` do nothing until one second has passed without typing since the
-  request appeared, so a keystroke meant for the input cannot answer it.
-- The first answer wins; later answers are refused.
-- Plugins can deny, never allow over a deny: a hook on `approval_resolved`
-  may turn an allow into a deny, never a deny into an allow, and cannot drop
-  an approval request or an answer.
-- Interrupt always wins: interrupting a turn, closing a session or stopping
-  the server denies every pending approval. Interrupt, close and shutdown
-  never pass through plugins.
-- Every plugin tool call needs an approval. For Codex sessions H7 asks
-  itself, in every permission mode, because Codex runs MCP tools outside its
-  sandbox.
-- A plugin tool runs only for a session's own agent: a bridge that names no
-  session is refused.
-- Each session's bridge gets a per-session token (32 random bytes from the
-  OS, kept only in memory, never logged or written to disk, revoked when the
-  session ends). The server takes a tool call's session from that token
-  alone and refuses a call that claims a session without a live token.
-
-### H7 holds no API keys
-
-H7 does not talk to model APIs. The agent CLIs sign in and hold their own
-credentials; H7 never reads, stores or forwards them.
-
-### Plugin sources are pinned
-
-When H7 installs plugins from a registry (planned), each entry is pinned to
-a commit and checked against a recorded checksum before it is loaded; a
-mismatch refuses the install. Until then, plugins are files the user places
-in `<home>/plugins/` by hand.
-
-### Terminal output
-
-`run`, `attach` and `send` escape control characters in agent text when
-writing to a terminal, so an agent cannot send terminal escape sequences.
+`h7 plugin install` checks each plugin against the content hash in the
+registry's index before it installs it, and records what it installed. It
+will not replace or remove a plugin whose files you changed, or one it did
+not install, without `--force`. The registry is this repository's
+`plugin-registry/`, so a plugin reaches it only through a reviewed pull
+request.
 
 ## Out of scope
 
-- The agent CLIs' own behaviour: what Claude Code or Codex does, their
-  sandboxes, their MCP servers and their credential handling. Report those to
-  their vendors.
-- A user approving a harmful action. An approval is the user's decision.
-- `bypassPermissions`, `dontAsk` or `full-access` permission modes chosen by
-  the user: in those modes the agent CLI does not ask, by design.
-- Code already running as the same user (see the pipe and socket section).
-- Plugins the user installs: the sandbox limits what they can do, but what a
-  plugin does within its grants is the user's choice.
+- Claude Code's own behaviour: what it does, its sandbox, its MCP servers,
+  its hooks and its credential handling. Report those to Anthropic.
+- A user approving a harmful action, or choosing a permission mode in which
+  Claude Code does not ask (such as `bypassPermissions`). That is the
+  user's decision.
+- Code already running as the same user (see "The server is local").
+- What a plugin does within the API and the permissions you granted it.
+  The sandbox limits a plugin, but a plugin is code you chose to run: read
+  one before you install it.
+- Optional plugins that act on your behalf by design, such as `dispatch`,
+  which files issues with your own `gh` and runs an agent in bypass mode in
+  a separate worktree. Their scrubbing of secrets is best effort; report a
+  leak through the private channel above.

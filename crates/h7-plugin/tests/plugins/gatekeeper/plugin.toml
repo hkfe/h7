@@ -1,4 +1,0 @@
-# Test-only fixture: a pre-send hook. H7 ships no plugins.
-[plugin]
-description = "test-only: refuses passwords, shouts on !, spins on 'spin'"
-api = 2

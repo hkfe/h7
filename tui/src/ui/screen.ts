@@ -1,0 +1,268 @@
+// The whole window, as rows of styled text: the top line (`h7.dev`, the
+// chat's title, the git branch), the chat under it, then the composer
+// pinned at the bottom with the status line under it. While the chat is
+// empty, the chat area is the home screen. While a turn runs, the working
+// line sits just over the composer and a light runs along its top edge.
+// Nothing is painted but text.
+//
+//  h7.dev    make hello.py take a name                                   main
+//
+//  ...the chat...
+//
+//  ⠋ Thinking…  (0:04 · ↓ 120 tokens · esc to interrupt)
+// ┌──────────────────────────────────────────────────────────────────────────┐
+// │ ❯                                                                        │
+// └──────────────────────────────────────────────────────────────────────────┘
+//   default                                  opus 5.5 · ────── 8% · $0.02
+//
+// The `/` menu, the chat picker and the shortcuts are boxes just over the
+// composer, over the bottom of the chat: they never move it. An approval
+// or a question is a box just over the composer too. Nothing here knows
+// about OpenTUI: tests read the frame as text.
+
+import type { App } from "../state/app"
+import { type Line, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
+import { box } from "./box"
+import { agentScreen } from "./agent"
+import { pluginScreen, popupBox } from "./plugin"
+import { type Queue, approvalBox, questionBox } from "./cards"
+import { statusLine, topLine, workingLine } from "./chrome"
+import { inputBox, MAX_INPUT_ROWS } from "./composer"
+import { homeScreen } from "./home"
+import { MENU_ROWS, mentionRows, menuRows } from "./menu"
+import { pickerBox } from "./picker"
+import { toolVerb } from "../view/tools"
+
+export interface Screen {
+  columns: number
+  rows: number
+  /** The top bar's rows (one, or none in a tiny window). */
+  top: Line[]
+  /** The chat's rows that show, from the row after the top bar. */
+  chat: Line[]
+  /** The first row of the chat. */
+  chatTop: number
+  /** The transcript item each chat row shows, if any. */
+  owners: (number | undefined)[]
+  /** A box over the bottom of the chat: the menu, a picker, an approval, a question, the shortcuts. */
+  overlay: Line[]
+  /** The rows under the chat: panels, the spinner line, the input and its hint line. */
+  bottom: Line[]
+  /** [column, row] of the cursor; `undefined` hides it. */
+  cursor: [number, number] | undefined
+}
+
+const DIM: Style = { fg: "dim" }
+const ACCENT: Style = { fg: "accent" }
+
+/**
+ * The window at `now`: laid out, then every span that moves drawn for this
+ * moment. `app.animator.next` says when it next looks different.
+ */
+export function screen(app: App, columns: number, rows: number, now = app.now()): Screen {
+  app.animator.begin(now)
+  app.moves(now)
+  const s = layout(app, columns, rows, now)
+  const moved = (lines: Line[], slot: string) => app.animator.lines(lines, slot, app.motion, app.palette)
+  return { ...s, top: moved(s.top, "top"), chat: moved(s.chat, "chat"), overlay: moved(s.overlay, "overlay"), bottom: moved(s.bottom, "bottom") }
+}
+
+function layout(app: App, columns: number, rows: number, now: number): Screen {
+  columns = Math.max(10, columns)
+  rows = Math.max(3, rows)
+  app.size = { columns, rows }
+  const script = app.screenOnTop()
+  if (script) return pluginScreen(app, script, columns, rows, now)
+  const viewing = app.agentOf(app.viewing)
+  if (viewing && columns >= 20 && rows >= 8) return agentScreen(app, viewing, columns, rows, now)
+  // Boxes over the chat keep a column clear on each side, when there is room.
+  const margin = columns >= 24 ? 1 : 0
+  const bw = columns - 2 * margin
+  const indent = (lines: Line[]): Line[] => (margin ? lines.map((l) => [span(" ".repeat(margin)), ...l]) : lines)
+
+  const top = rows >= 8 ? [topLine(app, columns, now)] : []
+  const card = app.editing === undefined ? app.cards[0] : undefined
+  const entries = app.menu()
+  const files = entries ? undefined : app.mentions()
+  const waiting = card !== undefined && !app.picker
+
+  const status = statusLine(app, columns)
+
+  // In the composer's place while it waits on the user: the approval or the question.
+  const askRoom = Math.max(4, rows - top.length - 1 - 1 - 3)
+  let ask: { lines: Line[]; cursor?: [number, number] } | undefined
+  // More than one waiting: which this is, and what comes next.
+  const queue = waiting ? queueOf(app) : undefined
+  // Just shown, or the user typing: the options dim and take no keys until the guard ends.
+  const guard = waiting ? app.guardLeft(now) : 0
+  if (guard > 0) app.animator.need(guard)
+  if (waiting && card.kind === "approval") {
+    ask = { lines: approvalBox(card, app.cardChoice, columns, app.transcript.cwd, askRoom, app.agentOf(card.agentId), queue, guard > 0) }
+  } else if (waiting && card.kind === "questions") {
+    ask = questionBox(card.questions, columns, askRoom, app.agentOf(card.agentId), queue, guard > 0 && card.questions.typing === undefined)
+  }
+  const inputRows = Math.max(1, Math.min(MAX_INPUT_ROWS, rows - 8))
+  const input = ask ?? inputBox(app, columns, inputRows, now)
+
+  // Over it: the working line while a turn runs.
+  const working = app.picker ? undefined : workingLine(app, now, columns)
+  const over: Line[] = working ? [working] : []
+
+  // Plugin panels, over the rest, as many as fit leaving the chat some rows.
+  let panelRows = indent(panels(app, bw))
+  const fixed = top.length + input.lines.length + 1 + over.length
+  const keep = Math.max(0, rows - fixed - 6)
+  if (panelRows.length > keep) panelRows = panelRows.slice(panelRows.length - keep)
+
+  let bottom = [...panelRows, ...over, ...input.lines, status]
+  // A window too short for all of it keeps the composer and what is under it.
+  const cut = Math.max(0, bottom.length - (rows - top.length))
+  bottom = bottom.slice(cut)
+  const chatHeight = rows - top.length - bottom.length
+
+  // Over the bottom of the chat, without moving it: what the composer opened.
+  let overlay: Line[] = []
+  const room = Math.max(0, chatHeight - 1)
+  if (app.picker) overlay = indent(pickerBox(app.picker, app.cwd, bw, now, room - 2))
+  else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
+  else if (files) overlay = mentionRows(app, files, columns, Math.min(MENU_ROWS, room - 2))
+  else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw))
+  if (overlay.length > room) overlay = overlay.slice(overlay.length - room)
+
+  const all = chatRows(app, columns, chatHeight, now)
+  const shown = chatHeight - overlay.length
+  const chat = all.chat.slice(0, shown)
+  // A script's popup: at the right over the bottom of the chat, the chat still showing to its left.
+  const popupKey = app.popupOnTop()
+  const popup = popupKey === undefined ? undefined : app.popups.get(popupKey)
+  if (popup && overlay.length === 0) {
+    const drawn = popupBox(popup, columns, shown - 1)
+    const left = width(plain(drawn[0]!.slice(0, 1)))
+    // The box without its margin, blending into new lines if it has a transition.
+    const boxRows = app.blend(
+      `popup:${popup.key}`,
+      drawn.map((row) => row.slice(1)),
+      popup.transition,
+      now,
+    )
+    boxRows.forEach((row, i) => {
+      const at = shown - boxRows.length + i
+      if (at < 0) return
+      chat[at] = [...fill(clip(chat[at] ?? [], left), left), ...row]
+    })
+  }
+  const owners = all.owners.slice(0, shown)
+
+  const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + over.length - cut)
+  let cursor: [number, number] | undefined
+  const at = input.cursor
+  if (at && app.recentSelected === undefined && cut === 0) cursor = [at[0], boxTop + at[1]]
+  return { columns, rows, top, chat, chatTop: top.length, owners, overlay, bottom, cursor }
+}
+
+/** `1 of 2`, the next ask, and whether a draft waits in the composer. */
+function queueOf(app: App): Queue {
+  const next = app.cards[1]
+  let nextLine: Line | undefined
+  if (next) {
+    const agent = app.agentOf(next.agentId)
+    const who: Line = agent
+      ? [span(`agent ${agent.n}`, { fg: "agent", bold: true }), span(" · ", { fg: "t4" }), span(agent.name, { fg: "t1" })]
+      : [span("h7", { fg: "accent", bold: true })]
+    const what =
+      next.kind === "questions"
+        ? [span(" asks: ", { fg: "accent" }), span(next.questions.questions[0]?.question ?? "", { fg: "t2" })]
+        : [span(" asks to run ", { fg: "accent" }), span(toolVerb(next.tool, next.input, app.transcript.cwd).target || next.tool, { fg: "t2" })]
+    nextLine = [span("◆", { fg: "accent", bold: true }), span(" next: ", { fg: "t3" }), ...who, ...what]
+  }
+  return {
+    tag: app.cards.length > 1 ? `1 of ${app.cards.length}` : undefined,
+    next: nextLine,
+    draft: !app.composer.isEmpty(),
+  }
+}
+
+/** All rows of the frame, each `columns` wide. */
+export function frame(s: Screen): Line[] {
+  return [...s.top, ...s.chat, ...s.overlay, ...s.bottom].map((line) => fill(clip(line, s.columns), s.columns))
+}
+
+/** The frame as plain text, a string per row with trailing spaces trimmed. */
+export function frameText(s: Screen): string[] {
+  return frame(s).map((line) => plain(line).trimEnd())
+}
+
+// The parts.
+
+const SHORTCUTS: [string, string][] = [
+  ["enter", "send"],
+  ["shift+enter", "new line"],
+  ["/", "commands"],
+  ["ctrl+r", "recent chats"],
+  ["ctrl+n", "a thread that needs you"],
+  ["↑ ↓", "history"],
+  ["ctrl+o", "expand tools"],
+  ["@", "a file"],
+  [process.platform === "win32" ? "alt+v" : "ctrl+v", "paste an image"],
+  ["esc", "stop the turn"],
+  ["pgup pgdn", "scroll"],
+  ["ctrl+c", "copy, stop or quit"],
+  ["drag", "select and copy"],
+  ["shift+drag", "terminal select"],
+  ["ctrl+d", "quit"],
+]
+
+/** `?` on an empty input: the keys, in columns, in a box over the input. */
+function shortcuts(w: number): Line[] {
+  const inner = Math.max(8, w - 4)
+  const keyWidth = 13
+  const cell = 31
+  const per = Math.max(1, Math.min(3, Math.floor(inner / cell)))
+  const rows: Line[] = []
+  for (let i = 0; i < SHORTCUTS.length; i += per) {
+    const row: Line = []
+    SHORTCUTS.slice(i, i + per).forEach(([k, what], n, cells) => {
+      row.push(span(k.padEnd(keyWidth), ACCENT), span(n < cells.length - 1 ? what.padEnd(cell - keyWidth) : what))
+    })
+    rows.push(row)
+  }
+  return box(rows, w, { title: [span("shortcuts", { bold: true })], footer: [span("? or esc close", DIM)] })
+}
+
+function chatRows(app: App, w: number, height: number, now: number): { chat: Line[]; owners: (number | undefined)[] } {
+  if (app.isHome()) return { chat: homeScreen(app, w, height, now), owners: [] }
+  const all = app.transcript.rows(w, {
+    expanded: (i) => app.isExpanded(i),
+    shown: (item) => (item.kind === "assistant" ? app.shownText(item, now) : undefined),
+    spinner: app.spinner(now),
+    now,
+    // The tool call an approval is about; by name only when the CLI did not say which.
+    waiting: (tool) => app.cards.some((card) => card.kind === "approval" && (card.toolUseId ? card.toolUseId === tool.id : card.tool === tool.name)),
+  })
+  // A row to spare under the last line, so it never touches the input.
+  const lines: Line[] = [[], ...all.lines, []]
+  const owners: (number | undefined)[] = [undefined, ...all.owners, undefined]
+  const top = app.scroll.window(lines.length, height, app.transcript.changes)
+  const chat: Line[] = []
+  const shown: (number | undefined)[] = []
+  for (let i = 0; i < height; i++) {
+    chat.push(lines[top + i] ?? [])
+    shown.push(owners[top + i])
+  }
+  if (app.scroll.below && height > 0) {
+    const note = app.scroll.newBelow ? span("↓ new messages ", { fg: "accent", bold: true }) : span("↓ more below ", DIM)
+    const at = Math.max(0, w - width(note.text))
+    chat[height - 1] = [...fill(clip(chat[height - 1]!, at), at), note]
+  }
+  return { chat, owners: shown }
+}
+
+/** Plugin panels, each in a dim box with its title. */
+function panels(app: App, w: number): Line[] {
+  const rows: Line[] = []
+  for (const panel of app.panels.values()) {
+    const content = panel.lines.flatMap((row) => wrapHanging(row.map((s) => span(s.text, s.style)), Math.max(1, w - 4)))
+    rows.push(...box(content, w, { title: [span(panel.title, { bold: true })] }))
+  }
+  return rows
+}

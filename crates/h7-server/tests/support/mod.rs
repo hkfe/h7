@@ -1,0 +1,371 @@
+//! A real `h7-server` on a temp home with `fake-claude`, and a test client.
+
+#![allow(clippy::expect_used, clippy::unwrap_used, dead_code)]
+
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus};
+use std::time::{Duration, Instant};
+
+use h7_protocol::framing::encode;
+use h7_protocol::{ServerMessage, transport};
+use serde_json::{Value, json};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf,
+};
+
+const WAIT: Duration = Duration::from_secs(10);
+
+pub struct Server {
+    pub temp: tempfile::TempDir,
+    pub home: PathBuf,
+    pub endpoint: PathBuf,
+    env: Vec<(String, String)>,
+    child: Child,
+}
+
+impl Server {
+    /// Starts a server on a fresh temp home whose `claude` is fake-claude.
+    pub fn start() -> Server {
+        Server::start_with(&[])
+    }
+
+    /// [`Server::start`] with extra environment variables for the server.
+    pub fn start_with(env: &[(&str, &str)]) -> Server {
+        let temp = tempfile::tempdir().unwrap();
+        let home = transport::canonical_home(&temp.path().join("h7")).unwrap();
+        fs::create_dir_all(temp.path().join("claude")).unwrap();
+        let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
+        fs::write(home.join("config.toml"), format!("claude = \"{fake}\"\n")).unwrap();
+        let endpoint = transport::endpoint(&home);
+        let env: Vec<(String, String)> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let child = spawn(&home, &temp.path().join("claude"), &env);
+        Server {
+            temp,
+            home,
+            endpoint,
+            env,
+            child,
+        }
+    }
+
+    /// Another server process for the same home.
+    pub fn spawn_again(&self) -> Child {
+        spawn(&self.home, &self.temp.path().join("claude"), &self.env)
+    }
+
+    pub fn claude_dir(&self) -> PathBuf {
+        self.temp.path().join("claude")
+    }
+
+    /// A chat folder where fake-claude replays `fixture` from h7-claude.
+    pub fn folder(&self, name: &str, fixture: &str) -> PathBuf {
+        let dir = self.temp.path().join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures");
+        fs::copy(fixtures.join(fixture), dir.join("fake-claude.jsonl")).unwrap();
+        dir
+    }
+
+    pub async fn client(&self) -> Client {
+        let mut client = Client::connect(&self.endpoint).await;
+        client.hello().await;
+        client
+    }
+
+    /// The server's process id.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Ends the server at once, as a crash or a kill would.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// Starts the server again on the same home, once the last one is
+    /// gone (it is killed if it still runs, as a crash would end it).
+    pub fn restart(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.child = self.spawn_again();
+    }
+
+    /// Waits for the server to exit.
+    pub fn wait_exit(&mut self) -> ExitStatus {
+        wait_exit(&mut self.child)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A process killed when the test ends, even one that fails.
+pub struct Reaped(pub Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub fn wait_exit(child: &mut Child) -> ExitStatus {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "the server did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_h7-server"))
+        .env("H7_HOME", home)
+        .env("CLAUDE_CONFIG_DIR", claude_dir)
+        // Never a real Discord: a pipe or socket nobody listens on, unless
+        // a test gives its fake one.
+        .env("H7_DISCORD_IPC", claude_dir.join("no-discord-ipc"))
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .spawn()
+        .unwrap()
+}
+
+fn fake_claude() -> PathBuf {
+    let server = PathBuf::from(env!("CARGO_BIN_EXE_h7-server"));
+    let path = server
+        .parent()
+        .unwrap()
+        .join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        path.exists(),
+        "fake-claude is not built: run `cargo test --workspace`"
+    );
+    path
+}
+
+/// A folder holding `fake-cli` as each of `names` (`gh`, `git`), for a
+/// test's `PATH`. See fake-claude's `fake-cli` for what they answer.
+pub fn fake_tools(dir: &Path, names: &[&str]) -> PathBuf {
+    let server = PathBuf::from(env!("CARGO_BIN_EXE_h7-server"));
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let fake = server.parent().unwrap().join(format!("fake-cli{suffix}"));
+    assert!(
+        fake.exists(),
+        "fake-cli is not built: run `cargo test --workspace`"
+    );
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for name in names {
+        fs::copy(&fake, bin.join(format!("{name}{suffix}"))).unwrap();
+    }
+    bin
+}
+
+trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+
+pub struct Client {
+    reader: BufReader<ReadHalf<Box<dyn Io>>>,
+    writer: WriteHalf<Box<dyn Io>>,
+    next_id: u64,
+    /// Messages read while waiting for something else.
+    queue: VecDeque<Value>,
+    /// `sessions_changed` messages, kept apart: tests that want them ask
+    /// with [`Client::news`].
+    news: VecDeque<Value>,
+}
+
+impl Client {
+    /// Connects, retrying for a while: the server may still be starting.
+    pub async fn connect(endpoint: &Path) -> Client {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match open(endpoint).await {
+                Ok(io) => {
+                    let (read, writer) = tokio::io::split(io);
+                    return Client {
+                        reader: BufReader::new(read),
+                        writer,
+                        next_id: 1,
+                        queue: VecDeque::new(),
+                        news: VecDeque::new(),
+                    };
+                }
+                Err(e) if Instant::now() > deadline => panic!("cannot connect: {e}"),
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    }
+
+    pub async fn hello(&mut self) -> Value {
+        let reply = self
+            .request(json!({"type":"hello","protocol":h7_protocol::PROTOCOL,"client":"test","version":"0"}))
+            .await
+            .expect("hello");
+        assert_eq!(reply["type"], "hello_ok");
+        reply
+    }
+
+    pub async fn send_line(&mut self, line: &str) {
+        self.writer.write_all(line.as_bytes()).await.unwrap();
+        self.writer.flush().await.unwrap();
+    }
+
+    /// Sends a request; its `ok` result (or the `hello_ok`), or the error.
+    pub async fn request(&mut self, mut message: Value) -> Result<Value, Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        message["id"] = json!(id);
+        self.send_line(&encode(&message)).await;
+        loop {
+            let reply = self
+                .read(WAIT)
+                .await
+                .expect("the server closed the connection");
+            if reply["id"] != json!(id) {
+                self.queue.push_back(reply);
+                continue;
+            }
+            return match reply["type"].as_str() {
+                Some("ok") => Ok(reply["result"].clone()),
+                Some("hello_ok") => Ok(reply),
+                _ => Err(reply),
+            };
+        }
+    }
+
+    /// The next message, or `None` when the server closed the connection.
+    pub async fn next(&mut self) -> Option<Value> {
+        self.next_within(WAIT).await
+    }
+
+    /// [`Client::next`], waiting up to `limit`: for a message that comes
+    /// after work outside the server (Python, say), which takes what the
+    /// machine takes.
+    pub async fn next_within(&mut self, limit: Duration) -> Option<Value> {
+        match self.queue.pop_front() {
+            Some(message) => Some(message),
+            None => self.read(limit).await,
+        }
+    }
+
+    /// Events (whole messages) up to and including the first of `kind`.
+    pub async fn events_until(&mut self, kind: &str) -> Vec<Value> {
+        let mut seen = Vec::new();
+        loop {
+            let message = self.next().await.expect("connection closed");
+            if message["type"] != "event" {
+                continue;
+            }
+            let done = message["event"]["kind"] == kind;
+            seen.push(message);
+            if done {
+                return seen;
+            }
+        }
+    }
+
+    /// The next `sessions_changed` message, or `None` when the server
+    /// closed the connection. Other messages read meanwhile stay queued.
+    pub async fn news(&mut self) -> Option<Value> {
+        loop {
+            if let Some(news) = self.news.pop_front() {
+                return Some(news);
+            }
+            let message = self.read_any(WAIT).await?;
+            if message["type"] == "sessions_changed" {
+                return Some(message);
+            }
+            self.queue.push_back(message);
+        }
+    }
+
+    /// `sessions_changed` messages until one where `done` holds for a
+    /// record, which it returns with the message.
+    pub async fn news_until(&mut self, done: impl Fn(&Value) -> bool) -> (Value, Value) {
+        loop {
+            let news = self.news().await.expect("connection closed");
+            if let Some(session) = news["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| done(s))
+            {
+                return (session.clone(), news);
+            }
+        }
+    }
+
+    /// Messages already queued (read while waiting for replies).
+    pub fn queued(&self) -> Vec<Value> {
+        self.queue.iter().cloned().collect()
+    }
+
+    /// The next message other than `sessions_changed` (kept for
+    /// [`Client::news`]).
+    async fn read(&mut self, limit: Duration) -> Option<Value> {
+        loop {
+            let message = self.read_any(limit).await?;
+            if message["type"] == "sessions_changed" {
+                self.news.push_back(message);
+                continue;
+            }
+            return Some(message);
+        }
+    }
+
+    async fn read_any(&mut self, limit: Duration) -> Option<Value> {
+        let mut line = String::new();
+        let read = tokio::time::timeout(limit, self.reader.read_line(&mut line))
+            .await
+            .expect("no message from the server in time")
+            .ok()?;
+        if read == 0 {
+            return None;
+        }
+        let value: Value = serde_json::from_str(&line).unwrap();
+        // Every message the server sends has a protocol shape.
+        serde_json::from_value::<ServerMessage>(value.clone())
+            .unwrap_or_else(|e| panic!("not a server message: {e}: {line}"));
+        Some(value)
+    }
+}
+
+#[cfg(windows)]
+async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
+    let pipe = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)?;
+    Ok(Box::new(pipe))
+}
+
+#[cfg(unix)]
+async fn open(endpoint: &Path) -> std::io::Result<Box<dyn Io>> {
+    Ok(Box::new(tokio::net::UnixStream::connect(endpoint).await?))
+}
+
+/// The event kinds of a list of event messages.
+pub fn kinds(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .map(|e| e["event"]["kind"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// Claude's project folder name for a chat folder.
+pub fn project_key(dir: &Path) -> String {
+    dir.to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}

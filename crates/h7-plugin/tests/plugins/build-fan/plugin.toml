@@ -1,6 +1,0 @@
-[plugin]
-description = "Test-only: listens to build-watch"
-api = 2
-
-[permissions]
-plugins = ["build-watch"]

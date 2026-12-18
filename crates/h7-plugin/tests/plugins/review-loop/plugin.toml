@@ -1,6 +1,0 @@
-[plugin]
-description = "Test-only: implement in one session, review in another, hand the findings back once"
-
-[permissions]
-sessions = "drive"
-memory = ["project"]

@@ -1,3 +1,0 @@
-# Test fixture for the session_created topic; never installed.
-[permissions]
-sessions = "read"

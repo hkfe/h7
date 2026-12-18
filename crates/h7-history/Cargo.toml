@@ -1,0 +1,17 @@
+[package]
+name = "h7-history"
+description = "Reads Claude Code's own files: chats, transcripts, slash commands and skills. Read only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

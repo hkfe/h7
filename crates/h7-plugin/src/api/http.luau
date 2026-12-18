@@ -1,3 +1,0 @@
--- h7.http glue (Task 12): called once per state with (h7, raw, wrap) before the sandbox freezes h7.
-local h7, raw, wrap = ...
-h7.http = { request = wrap(raw.http_request) }
