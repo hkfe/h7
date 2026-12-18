@@ -255,15 +255,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "h7-claude"
+name = "h7-backend"
 version = "0.2.1"
 dependencies = [
  "libc",
+ "serde",
+ "serde_json",
+ "windows-sys",
+]
+
+[[package]]
+name = "h7-claude"
+version = "0.2.1"
+dependencies = [
+ "h7-backend",
  "proptest",
  "serde",
  "serde_json",
  "tempfile",
- "windows-sys",
 ]
 
 [[package]]
@@ -318,9 +327,11 @@ version = "0.2.1"
 dependencies = [
  "h7-core",
  "h7-discord",
+ "h7-manifest",
  "h7-protocol",
  "mlua",
  "proptest",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
@@ -369,6 +380,7 @@ dependencies = [
  "h7-core",
  "h7-discord",
  "h7-lua",
+ "h7-manifest",
  "h7-protocol",
  "proptest",
  "serde",

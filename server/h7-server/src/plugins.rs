@@ -1806,6 +1806,7 @@ impl Host {
             disabled,
             core: Some(Arc::clone(core)),
             bundled: Vec::new(),
+            manifests: Vec::new(),
             sessions: Some(Arc::new({
                 let hub = hub.clone();
                 move || hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
@@ -1895,21 +1896,31 @@ impl Host {
                 continue;
             };
             scripts.run_timers();
-            let ui = scripts.take_output();
-            if ui.is_empty() {
-                continue;
-            }
-            match &key {
-                RuntimeKey::Global => self.deliver(&key, None, ui),
-                RuntimeKey::Folder(folder) => {
-                    let shown = self.shown(&key, None, ui);
-                    let ui = self.windowed(shown);
-                    self.to_folder(&folder.clone(), ui);
-                }
-            }
+            self.flush(&key);
         }
         if ran {
             self.forget_dropped();
+        }
+    }
+
+    /// Sends what runtime `key`'s scripts showed about no thread to its
+    /// threads (every window, for the global one); what they showed inside
+    /// `h7.with`, to that thread.
+    fn flush(&mut self, key: &RuntimeKey) {
+        let Some(scripts) = self.runtime(key) else {
+            return;
+        };
+        let ui = scripts.take_output();
+        if ui.is_empty() {
+            return;
+        }
+        match key {
+            RuntimeKey::Global => self.deliver(key, None, ui),
+            RuntimeKey::Folder(folder) => {
+                let shown = self.shown(key, None, ui);
+                let ui = self.windowed(shown);
+                self.to_folder(&folder.clone(), ui);
+            }
         }
     }
 
@@ -2000,6 +2011,10 @@ impl Host {
                 // or fails to load.
                 let lost = self.runtime(&key).map(|old| old.guard_owners());
                 scripts.adopt_lost(lost.unwrap_or_default());
+                // And what its plugins raised, with their rate limit.
+                if let Some(old) = self.runtime(&key) {
+                    scripts.adopt_problems(old);
+                }
                 match &key {
                     RuntimeKey::Global => self.global = scripts,
                     RuntimeKey::Folder(folder) => {
@@ -2013,7 +2028,27 @@ impl Host {
                 continue;
             };
             if !rebuild && !scripts.reload_if_changed() {
-                continue;
+                // Settings changed in config.toml: the plugins are told,
+                // in their runtime's folder, and what they show goes out
+                // now; or, for a `reload = true` one, they reload.
+                if !self.has(&key, Scripts::settings_pending) {
+                    continue;
+                }
+                match &key {
+                    RuntimeKey::Global => self.at(None),
+                    RuntimeKey::Folder(folder) => self.at(Some(&folder.clone())),
+                }
+                let Some(scripts) = self.runtime(&key) else {
+                    continue;
+                };
+                match scripts.settings_if_changed() {
+                    h7_lua::SettingsPoll::Reloaded => {}
+                    h7_lua::SettingsPoll::Raised => {
+                        self.flush(&key);
+                        continue;
+                    }
+                    h7_lua::SettingsPoll::Same => continue,
+                }
             }
             reloaded = true;
             // An edited default plugin is no longer H7's own (cleared above,

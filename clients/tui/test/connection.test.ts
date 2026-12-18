@@ -7,7 +7,9 @@ import { join } from "node:path"
 import { MockServer } from "../mock/server"
 import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
 import { Client, type EventMessage, ServerError } from "../src/connection/client"
+import { CAPS, clip, terminal } from "../src/connection/declare"
 import { encode } from "../src/connection/lines"
+import { MIN_PROTOCOL, PROTOCOL } from "../src/protocol"
 import { connectError, connectOrStart, START_TIMEOUT_MS, startDetached } from "../src/connection/start"
 import { stopServer } from "../src/connection/stop"
 import { demo, freshAddress, waitFor } from "./helpers"
@@ -127,7 +129,7 @@ test("a long transcript comes in parts and is put together before the reply reso
       for (const line of lines) {
         const message = JSON.parse(line)
         if (message.type === "hello") {
-          socket.write(encode({ type: "hello_ok", id: message.id, protocol: 2, server_version: "x", epoch: 1 }))
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", epoch: 1 }))
         } else {
           // The latest events in the reply, then the earlier ones, oldest first, then a live event.
           socket.write(encode({ type: "ok", id: message.id, result: { session, transcript: [user("e")], more: true } }))
@@ -171,7 +173,7 @@ test("a long agent comes in parts and is put together before the reply resolves"
       for (const line of lines) {
         const message = JSON.parse(line)
         if (message.type === "hello") {
-          socket.write(encode({ type: "hello_ok", id: message.id, protocol: 2, server_version: "x" }))
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x" }))
         } else {
           socket.write(encode({ type: "ok", id: message.id, result: { agent, events: [text("c")], more: true } }))
           socket.write(encode({ type: "transcript", id: message.id, session_id: "s1", events: [text("a")], last: false }))
@@ -241,7 +243,7 @@ async function prover(address: string, proof: (nonce: string) => string | undefi
         hellos.push(message)
         const answer = proof(message.nonce)
         socket.write(
-          encode({ type: "hello_ok", id: message.id, protocol: 4, server_version: "x", ...(answer ? { proof: answer } : {}) }),
+          encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", ...(answer ? { proof: answer } : {}) }),
         )
       }
     })
@@ -356,6 +358,130 @@ test("h7 stop reaches a server of another version by speaking its protocol", asy
   } finally {
     server.close()
   }
+})
+
+/** A server that speaks only `speaks` and refuses other hellos as h7-server does, recording each hello. */
+test("a hello_ok outside the protocols asked for is refused", async () => {
+  for (const chosen of [4, 9]) {
+    const address = freshAddress()
+    const server = createServer((socket) => {
+      socket.on("data", (chunk) => {
+        const message = JSON.parse(chunk.toString().split("\n")[0]!)
+        socket.write(encode({ type: "hello_ok", id: message.id, protocol: chosen, server_version: "x", epoch: 1 }))
+      })
+    })
+    await new Promise<void>((r) => server.listen(address, () => r()))
+    try {
+      const client = await Client.connect(address)
+      client.close()
+      throw new Error(`protocol ${chosen} was accepted`)
+    } catch (error) {
+      expect(String(error)).toContain(`protocol ${chosen}, outside`)
+    } finally {
+      server.close()
+    }
+  }
+})
+
+async function speaking(address: string, speaks: number, refusal: (theirs: number) => string) {
+  const hellos: Record<string, unknown>[] = []
+  const server = createServer((socket) => {
+    let buffer = ""
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString()
+      const lines = buffer.split("\n")
+      buffer = lines.pop() ?? ""
+      for (const line of lines) {
+        const message = JSON.parse(line)
+        if (message.type !== "hello") continue
+        hellos.push(message)
+        if (message.protocol === speaks) {
+          socket.write(encode({ type: "hello_ok", id: message.id, protocol: speaks, server_version: "x", epoch: 1 }))
+        } else {
+          socket.write(encode({ type: "error", id: message.id, code: "protocol_mismatch", message: refusal(message.protocol) }))
+          socket.end()
+        }
+      }
+    })
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  return { server, hellos }
+}
+
+describe("protocol 7", () => {
+  test("a window says the protocols it speaks and who it is", async () => {
+    const address = freshAddress()
+    const { server, hellos } = await prover(address, () => undefined)
+    try {
+      const client = await Client.connect(address)
+      client.close()
+      const hello = hellos[0] as { protocol: number; min_protocol: number; declaration: Record<string, unknown> }
+      expect(hello.protocol).toBe(PROTOCOL)
+      expect(hello.min_protocol).toBe(MIN_PROTOCOL)
+      const declared = hello.declaration
+      expect(declared.kind).toBe("tui")
+      expect(declared.name).toBe("h7-tui")
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images"])
+      expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
+      expect(declared.pid).toBe(process.pid)
+      expect((declared.platform as { os: string }).os).not.toBe("")
+      // One instance for the process: a reconnect says the same.
+      const again = await Client.connect(address)
+      again.close()
+      expect((hellos[1] as typeof hello).declaration.instance).toBe(declared.instance)
+    } finally {
+      server.close()
+    }
+  })
+
+  test("a server that speaks only protocol 6 (h7-server 0.2) is spoken to in 6, without a declaration", async () => {
+    const address = freshAddress()
+    const { server, hellos } = await speaking(address, 6, (theirs) => `the server speaks protocol 6, not ${theirs}`)
+    try {
+      const client = await Client.connect(address)
+      expect(client.protocol).toBe(6)
+      client.close()
+      expect(hellos.map((h) => h.protocol)).toEqual([PROTOCOL, 6])
+      expect(hellos[1]?.declaration).toBeUndefined()
+      expect(hellos[1]?.min_protocol).toBeUndefined()
+    } finally {
+      server.close()
+    }
+  })
+
+  test("a server that speaks only newer protocols is another version: h7 stop", async () => {
+    const address = freshAddress()
+    const { server, hellos } = await speaking(address, 9, (theirs) => `the server speaks protocol 8 to 9, not ${theirs}`)
+    try {
+      const error = await Client.connect(address).catch((e) => e)
+      expect(String(error)).toContain("h7 stop")
+      expect(hellos).toHaveLength(1)
+    } finally {
+      server.close()
+    }
+  })
+
+  test("h7 stop declares itself a cli client, not a window", async () => {
+    const address = freshAddress()
+    const { server, hellos } = await prover(address, () => undefined)
+    try {
+      const client = await Client.connectAny(address)
+      client.close()
+      const declared = (hellos[0] as { declaration: { kind: string; name: string } }).declaration
+      expect(declared.kind).toBe("cli")
+      expect(declared.name).toBe("h7-stop")
+    } finally {
+      server.close()
+    }
+  })
+
+  test("text fields lose control characters and stay within the server's limit", () => {
+    expect(clip("xterm\u001b[31m")).toBe("xterm[31m")
+    expect([...clip("x".repeat(100))]).toHaveLength(64)
+    expect(terminal({ WT_SESSION: "1", TERM: "xterm" })).toBe("windows-terminal")
+    expect(terminal({ TERM_PROGRAM: "WezTerm" })).toBe("WezTerm")
+    expect(terminal({})).toBeUndefined()
+  })
 })
 
 describe("h7 stop", () => {

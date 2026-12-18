@@ -32,6 +32,8 @@ true` (through the root [workspace.dependencies]).
     R8  the root `members` is exactly the folders under protocol/, server/,
         clients/ and devtools/ that hold a tracked Cargo.toml; no other
         Cargo.toml is tracked except the root's
+    R9  a leaf crate (LEAVES: the backend seam, server/h7-backend) depends
+        on no internal crate, so every driver can use it without a cycle
 
 TypeScript rule.
 
@@ -74,6 +76,10 @@ PUBLIC_PATHS: tuple[str, ...] = (
     "packaging/install/install.sh",
     "packaging/install/install.ps1",
 )
+#: R9: crates that depend on no internal crate, -> why.
+LEAVES: dict[str, str] = {
+    "server/h7-backend": "the backend seam: every driver (h7-claude, h7-codex, h7-acp) and h7-core use it",
+}
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
 
@@ -227,6 +233,13 @@ def rust_problems(crates: list[Crate], members: list[str], files: list[str]) -> 
             if target is None:
                 continue
             if (crate.dir, target.dir) in ALLOW:
+                continue
+            if crate.dir in LEAVES:
+                problems.append(
+                    f"check-deps: {crate.dir} -> {target.dir} ({dep.kind}): R9: {crate.dir} is a leaf "
+                    f"({LEAVES[crate.dir]}) and depends on no internal crate. Move what it needs into it, "
+                    "or add an ALLOW entry with a reason."
+                )
                 continue
             to_zone = _base(target.zone)
             allowed = MAY_USE.get(zone or "", ())
