@@ -124,6 +124,7 @@ fn client_messages() {
             decision: Decision::Allow,
             input: Some(json!({"a": 1})),
             reason: None,
+            scope: None,
         },
         json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
                "decision":"allow","input":{"a":1}}),
@@ -136,6 +137,7 @@ fn client_messages() {
             decision: Decision::Deny,
             input: None,
             reason: Some("no".into()),
+            scope: None,
         },
         json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
                "decision":"deny","reason":"no"}),
@@ -148,9 +150,23 @@ fn client_messages() {
             decision: Decision::Always,
             input: None,
             reason: None,
+            scope: None,
         },
         json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
                "decision":"always"}),
+    );
+    check(
+        C::SessionApprove {
+            id: 7,
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            decision: Decision::Always,
+            input: None,
+            reason: None,
+            scope: Some(ApproveScope::Global),
+        },
+        json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
+               "decision":"always","scope":"global"}),
     );
     check(
         C::SessionAnswer {
@@ -401,6 +417,7 @@ fn events() {
             tool: "Write".into(),
             input: json!({}),
             always: None,
+            always_scopes: None,
             agent_id: None,
             tool_use_id: None,
             cut: false,
@@ -413,12 +430,14 @@ fn events() {
             tool: "Bash".into(),
             input: json!({"command": "psql -f x.sql"}),
             always: Some("psql".into()),
+            always_scopes: Some(vec![ApproveScope::Session, ApproveScope::Folder]),
             agent_id: Some("toolu_t".into()),
             tool_use_id: Some("toolu_b".into()),
             cut: true,
         },
         json!({"kind":"approval_needed","request_id":"r1","tool":"Bash",
-               "input":{"command":"psql -f x.sql"},"always":"psql","agent_id":"toolu_t",
+               "input":{"command":"psql -f x.sql"},"always":"psql",
+               "always_scopes":["session","folder"],"agent_id":"toolu_t",
                "tool_use_id":"toolu_b","cut":true}),
     );
     check(
@@ -498,9 +517,22 @@ fn events() {
             duration_ms: 10,
             context_used: 100,
             context_window: 200,
+            is_error: false,
         },
         json!({"kind":"turn_ended","usage":{"output_tokens":3},"cost_usd":0.5,"duration_ms":10,
                "context_used":100,"context_window":200}),
+    );
+    check(
+        Event::TurnEnded {
+            usage: json!({}),
+            cost_usd: 0.5,
+            duration_ms: 10,
+            context_used: 100,
+            context_window: 200,
+            is_error: true,
+        },
+        json!({"kind":"turn_ended","usage":{},"cost_usd":0.5,"duration_ms":10,
+               "context_used":100,"context_window":200,"is_error":true}),
     );
     check(
         Event::Status {
