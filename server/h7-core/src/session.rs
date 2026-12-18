@@ -156,9 +156,10 @@ struct State {
     /// seen them yet (see [`gate`]).
     gating: HashMap<String, Gating>,
     /// Open approvals re-checked by the hooks after "don't ask again"
-    /// covered them: the attempt and its deadline. Only that attempt's
-    /// answer counts.
-    regating: HashMap<String, (u64, Instant)>,
+    /// covered them: the attempt, its deadline and the rule the hooks
+    /// were shown. Only that attempt's answer counts, and only for that
+    /// rule.
+    regating: HashMap<String, (u64, Instant, Rule)>,
     /// Open approvals the hooks did not all pass in time (one asked, or
     /// failed, or was lost, or the deadline came): "don't ask again" on
     /// another request never allows them.
@@ -596,7 +597,7 @@ impl Session {
         if let Some(policy) = state.policy.clone().filter(|p| p.active(&state.status.cwd)) {
             let eligible = vec![Eligible {
                 label: rule.label(),
-                rule,
+                rule: rule.clone(),
                 scope: RuleScope::Session,
             }];
             let deadline = state.deadline;
@@ -612,7 +613,7 @@ impl Session {
                 let attempt = state.attempts;
                 state
                     .regating
-                    .insert(id, (attempt, Instant::now() + deadline));
+                    .insert(id, (attempt, Instant::now() + deadline, rule.clone()));
                 asks.push((ask, attempt));
             }
             drop(state);
@@ -866,8 +867,12 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
     let verdicts = verdicts.filter(|_| Instant::now() <= held.due);
     // Only rules the session still has: one taken back meanwhile allows
     // nothing.
+    let now = state.all_rules();
     let eligible: Vec<Eligible> = (held.eligible.iter())
-        .filter(|e| state.rules.contains(&e.rule))
+        .filter(|e| {
+            now.iter()
+                .any(|(rule, scope)| *rule == e.rule && *scope == e.scope)
+        })
         .cloned()
         .collect();
     match gate::compose(&eligible, held.offer.clone(), verdicts.as_ref()) {
@@ -903,7 +908,7 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
 fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<Verdicts>) {
     let Some(inner) = inner.upgrade() else { return };
     let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(&(mine, due)) = state.regating.get(request_id) else {
+    let Some((mine, due, shown)) = state.regating.get(request_id).cloned() else {
         return;
     };
     if mine != attempt {
@@ -914,15 +919,9 @@ fn regated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option
     let Some((tool, input)) = state.pending.get(request_id).cloned() else {
         return;
     };
-    let rule = (state.rules.iter())
-        .find(|r| r.allows(&tool, &input))
-        .cloned();
-    let eligible: Vec<Eligible> = (rule.into_iter())
-        .map(|rule| Eligible {
-            label: rule.label(),
-            rule,
-            scope: RuleScope::Session,
-        })
+    // Only the rule the hooks were shown, if the session still has it.
+    let eligible: Vec<Eligible> = (state.eligible(&tool, &input).into_iter())
+        .filter(|e| e.rule == shown && e.scope == RuleScope::Session)
         .collect();
     let offer = state.offer_of(request_id, &tool, &input);
     match gate::compose(&eligible, offer.clone(), verdicts.as_ref()) {
@@ -1084,14 +1083,7 @@ impl State {
         self.regating.remove(request_id);
         self.vetoed.remove(request_id);
         let policy = self.policy.clone().filter(|p| p.active(&self.status.cwd))?;
-        let eligible: Vec<Eligible> = (self.rules.iter())
-            .filter(|r| r.allows(tool, input))
-            .map(|r| Eligible {
-                rule: r.clone(),
-                scope: RuleScope::Session,
-                label: r.label(),
-            })
-            .collect();
+        let eligible = self.eligible(tool, input);
         let offer = Rule::for_request(tool, input).map(|rule| Offer {
             label: rule.label(),
             rule,
@@ -1174,11 +1166,40 @@ impl State {
         else {
             return false;
         };
-        if !self.rules.iter().any(|r| r.allows(tool, input)) {
+        if self.eligible(tool, input).is_empty() {
             return false;
         }
         self.approve(request_id, tool, input, Approval::Allow)
             .is_ok()
+    }
+
+    /// Every rule the user made that applies here, with where it is kept:
+    /// this session's, then the folder's, everywhere's and config.toml's
+    /// (`[approvals] allow`). A folder's own `.h7` never adds any.
+    fn all_rules(&self) -> Vec<(Rule, RuleScope)> {
+        let mut all: Vec<(Rule, RuleScope)> = (self.rules.iter())
+            .map(|r| (r.clone(), RuleScope::Session))
+            .collect();
+        if let Some((home, _)) = &self.trust {
+            let (folder, global) = crate::home::scoped_rules(home, &self.status.cwd);
+            let (config, _) = crate::home::config_allow(home);
+            all.extend(folder.into_iter().map(|r| (r, RuleScope::Folder)));
+            all.extend(global.into_iter().map(|r| (r, RuleScope::Global)));
+            all.extend(config.into_iter().map(|r| (r, RuleScope::Config)));
+        }
+        all
+    }
+
+    /// The user's rules that allow this call, wherever they are kept.
+    fn eligible(&self, tool: &str, input: &Value) -> Vec<Eligible> {
+        (self.all_rules().into_iter())
+            .filter(|(rule, _)| rule.allows(tool, input))
+            .map(|(rule, scope)| Eligible {
+                label: rule.label(),
+                rule,
+                scope,
+            })
+            .collect()
     }
 
     /// Writes the answer to an approval. Allowing Claude's plan
