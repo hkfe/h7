@@ -36,18 +36,37 @@ pub enum Call {
 }
 
 /// One spawned fake: what it was launched with, what it was asked, and
-/// the sender of its events.
+/// the sender of its events (`None` once it stopped: its receiver then
+/// disconnects, as a real CLI's does when it exits).
 #[derive(Clone)]
 pub struct Handle {
     pub launch: Launch,
     pub calls: Arc<Mutex<Vec<Call>>>,
-    pub events: Sender<Event>,
+    events: Arc<Mutex<Option<Sender<Event>>>>,
 }
 
 impl Handle {
-    /// Emits an event, as if the CLI wrote it.
+    /// Emits an event, as if the CLI wrote it. Nothing once it stopped.
     pub fn emit(&self, event: Event) {
-        let _ = self.events.send(event);
+        if let Some(events) = self
+            .events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+        {
+            let _ = events.send(event);
+        }
+    }
+
+    /// Ends it as if the process exited: `Ended`, then the receiver
+    /// disconnects. Only the first call does anything.
+    pub fn exit(&self, reason: &str) {
+        let events = self.events.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(events) = events {
+            let _ = events.send(Event::Ended {
+                reason: reason.into(),
+            });
+        }
     }
 
     pub fn calls(&self) -> Vec<Call> {
@@ -175,10 +194,12 @@ impl Backend for FakeBackend {
         let handle = Handle {
             launch: launch.clone(),
             calls: Arc::default(),
-            events,
+            events: Arc::new(Mutex::new(Some(events))),
         };
         script.handles.push(handle.clone());
+        // A fork is a new chat with an id of its own.
         let session_id = (launch.resume.clone())
+            .filter(|_| !launch.fork)
             .unwrap_or_else(|| format!("{}-{}", self.id, script.handles.len()));
         Ok((
             Box::new(FakeDriver {
@@ -311,10 +332,15 @@ impl Driver for FakeDriver {
 
     fn stop_within(self: Box<Self>, _grace: Duration) -> bool {
         self.record(Call::Stop);
-        self.handle.emit(Event::Ended {
-            reason: "fake stopped".into(),
-        });
+        self.handle.exit("fake stopped");
         false
+    }
+}
+
+impl Drop for FakeDriver {
+    /// Dropped without a stop, it exits too.
+    fn drop(&mut self) {
+        self.handle.exit("fake dropped");
     }
 }
 
@@ -379,6 +405,38 @@ mod tests {
         );
         fake.fail_spawn(Some("not installed"));
         assert!(fake.spawn(&Launch::default()).is_err());
+    }
+
+    #[test]
+    fn a_stopped_or_dropped_fake_ends_once_then_disconnects() {
+        let fake = FakeBackend::new("fake");
+        let (driver, events) = fake.spawn(&Launch::default()).unwrap();
+        driver.stop();
+        let handle = fake.handles()[0].clone();
+        handle.emit(Event::Text {
+            text: "late".into(),
+        });
+        assert!(matches!(events.recv().unwrap(), Event::Ended { .. }));
+        assert!(events.recv().is_err());
+        let (driver, events) = fake.spawn(&Launch::default()).unwrap();
+        drop(driver);
+        assert!(matches!(events.recv().unwrap(), Event::Ended { .. }));
+        assert!(events.recv().is_err());
+    }
+
+    #[test]
+    fn a_forked_fake_gets_a_chat_id_of_its_own() {
+        let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+        let launch = Launch {
+            resume: Some("c9".into()),
+            fork: true,
+            ..Launch::default()
+        };
+        let (mut driver, events) = fake.spawn(&launch).unwrap();
+        driver.send("hi", &[]).unwrap();
+        assert!(
+            matches!(events.recv().unwrap(), Event::Started { session_id, .. } if session_id == "fake-1")
+        );
     }
 
     #[test]

@@ -25,7 +25,8 @@ pub struct Launch {
     /// How full the resumed chat's context was.
     pub context_tokens: u64,
     /// Whether the folder's own agent settings load: false for a folder
-    /// the user has not trusted.
+    /// the user has not trusted. False in `Launch::default()`, the safe
+    /// side (Claude's own `Launch::new` starts from true).
     pub project_settings: bool,
     /// Continue `resume` as a new chat with an id of its own.
     pub fork: bool,
