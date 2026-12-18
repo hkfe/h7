@@ -486,25 +486,64 @@ const INHERIT: &str = "__inherit";
 /// The most one plugin keeps about one chat, as JSON.
 pub const PLUGIN_META_MAX: usize = 4096;
 
-/// Adds plugin `plugin`'s `meta` to `all`, keeping what is there.
+/// The deepest a meta value nests: well under what chats.json can be
+/// read back with.
+pub const PLUGIN_META_DEPTH: usize = 32;
+
+fn depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn meta_size(meta: &Map<String, Value>) -> usize {
+    serde_json::to_string(meta).map_or(usize::MAX, |text| text.len())
+}
+
+/// Adds plugin `plugin`'s `meta` to `all`, keeping what is there: a key
+/// `all` has keeps its value and whether a fork gets it. A key that would
+/// take the plugin's meta past [`PLUGIN_META_MAX`] is left out.
 fn merge_meta(all: &mut Map<String, Value>, plugin: String, meta: Value) {
-    let Value::Object(meta) = meta else { return };
+    let Value::Object(mut meta) = meta else {
+        return;
+    };
+    let inherited: Vec<Value> = (meta.remove(INHERIT))
+        .and_then(|k| k.as_array().cloned())
+        .unwrap_or_default();
+    match all.get(&plugin) {
+        Some(Value::Object(_)) => {}
+        // Not a plugin's meta: left as it is.
+        Some(_) => return,
+        None => {
+            all.insert(plugin.clone(), Value::Object(Map::new()));
+        }
+    }
     let Some(Value::Object(mine)) = all.get_mut(&plugin) else {
-        all.insert(plugin, Value::Object(meta));
         return;
     };
     for (key, value) in meta {
-        if key == INHERIT
-            && let Some(Value::Array(keys)) = mine.get_mut(INHERIT)
-        {
-            for k in value.as_array().into_iter().flatten() {
-                if !keys.contains(k) {
-                    keys.push(k.clone());
-                }
-            }
+        if mine.contains_key(&key) {
             continue;
         }
-        mine.entry(key).or_insert(value);
+        let mut next = mine.clone();
+        next.insert(key.clone(), value);
+        let inherits = inherited.iter().any(|k| k.as_str() == Some(key.as_str()));
+        if inherits {
+            let keys = next
+                .entry(INHERIT.to_string())
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Value::Array(keys) = keys {
+                keys.push(Value::from(key.as_str()));
+            }
+        }
+        if meta_size(&next) <= PLUGIN_META_MAX {
+            *mine = next;
+        }
+    }
+    if mine.is_empty() {
+        all.remove(&plugin);
     }
 }
 
@@ -537,6 +576,12 @@ pub fn update_plugin_meta(
             format!("{key:?} is not a meta key"),
         ));
     }
+    if value.as_ref().is_some_and(|v| depth(v) > PLUGIN_META_DEPTH) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("a meta value nests at most {PLUGIN_META_DEPTH} tables deep"),
+        ));
+    }
     let _held = extras_held();
     let mut extras = read_extras(home)?;
     let entry = extras.entry(chat.to_string()).or_default();
@@ -549,7 +594,15 @@ pub fn update_plugin_meta(
     };
     let mut meta = match all.get(plugin) {
         Some(Value::Object(meta)) => meta.clone(),
-        _ => Map::new(),
+        None => Map::new(),
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "chats.json: `plugins.{plugin}` of this chat is not an object; it is left as it is"
+                ),
+            ));
+        }
     };
     let mut keys: Vec<Value> = (meta.remove(INHERIT))
         .and_then(|k| k.as_array().cloned())
@@ -569,9 +622,7 @@ pub fn update_plugin_meta(
     if !keys.is_empty() {
         meta.insert(INHERIT.to_string(), Value::Array(keys));
     }
-    let size = serde_json::to_string(&meta)
-        .map_err(io::Error::other)?
-        .len();
+    let size = meta_size(&meta);
     if size > PLUGIN_META_MAX {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -702,8 +753,42 @@ mod tests {
         assert_eq!(meta_of(home, "new", "a")["k"], "new a");
         assert_eq!(meta_of(home, "new", "a")["n"], 2);
         assert_eq!(meta_of(home, "new", "b")["k"], "old b");
+        // `k` keeps `new`'s choice: not inherited.
         let extras = read_extras(home).unwrap().remove("new").unwrap();
-        assert_eq!(extras.other[PLUGINS]["a"][INHERIT], json!(["n", "k"]));
+        assert_eq!(extras.other[PLUGINS]["a"][INHERIT], json!(["n"]));
+    }
+
+    #[test]
+    fn a_merge_never_takes_a_plugins_meta_past_the_cap() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let half = Value::from("x".repeat(PLUGIN_META_MAX / 2 + 10));
+        update_plugin_meta(home, "old", "a", "o", Some(half.clone()), true).unwrap();
+        update_plugin_meta(home, "new", "a", "n", Some(half), false).unwrap();
+        move_extras(home, "old", "new").unwrap();
+        let meta = meta_of(home, "new", "a");
+        assert!(meta.contains_key("n"));
+        assert!(!meta.contains_key("o"));
+        // It can still be written.
+        update_plugin_meta(home, "new", "a", "m", Some(json!(1)), false).unwrap();
+    }
+
+    #[test]
+    fn a_deep_value_is_refused_and_chats_json_stays_readable() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let mut deep = json!(1);
+        for _ in 0..(PLUGIN_META_DEPTH + 1) {
+            deep = json!([deep]);
+        }
+        assert!(update_plugin_meta(home, "c", "a", "k", Some(deep), false).is_err());
+        let mut ok = json!(1);
+        for _ in 0..PLUGIN_META_DEPTH {
+            ok = json!([ok]);
+        }
+        update_plugin_meta(home, "c", "a", "k", Some(ok), false).unwrap();
+        assert!(read_extras(home).is_ok());
+        assert!(meta_of(home, "c", "a").contains_key("k"));
     }
 
     #[test]

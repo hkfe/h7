@@ -274,7 +274,7 @@ impl Core {
     }
 
     /// What plugin `plugin` keeps about chat `chat` (see
-    /// [`home::update_plugin_meta`]).
+    /// [`Core::set_plugin_meta`]).
     pub fn plugin_meta(
         &self,
         chat: &str,
