@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-18
+
 ### Added
 
 - **`h7 update` for release installs.** An H7 unpacked from a release
@@ -15,6 +17,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `~/.h7/versions/` and switches `~/.h7/bin`, leaving the unpacked folder
   as it is. `--check`, `--rollback`, `--pre` (take pre-releases) and
   `--path` (put `~/.h7/bin` on the PATH).
+
+### Changed
+
+- Move off preview-iteration02: staging is where H7 moves on (#440)
+- [Dispatch #441] Feature: Add /version command with debug info to the H7 TUI (#442)
+- h7 update updates installs made from a release archive (#443)
+- Tests: wait for the coalesced thread list before checking a cleared action (#444)
+- Plugins: views are per window, and h7.window draws in one (#445)
+- Dispatch bot: approve to merge (#446)
+- Core: resumed chats keep their times (#447)
+- CI: one ci gate check, and only the jobs a change needs (#448)
+- Server: background threads never vanish silently (#449)
+- Install scripts: curl | sh and irm | iex from h7.dev (#450)
+- Server: a thread says what it asks; an agent, which todo it took (protocol 6) (#451)
+- Protocol: the list piece, ui.key row, open_agent in another thread (#452)
+- CI: test only the affected crates, with nextest, and report flaky tests (#453)
+- TUI: draws lists, moves their selection, opens an agent in another thread (#454)
+- Site: h7.dev is an H7 window playing a session (#455)
+- Plugins: agents lists every thread on Ctrl+B (#456)
+- TUI: the need-you count names the threads list's key (#457)
+- CI: build the release archives on pull requests only when relevant (#458)
+- Plugins: Ctrl+T shows the plan, each agent under its todo (#460)
+- Docs: the threads list and the plan (#461)
 
 ## [0.2.0] - 2026-12-18
 
