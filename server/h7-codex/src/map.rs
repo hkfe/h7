@@ -6,6 +6,9 @@ use h7_backend::rpc::Id;
 use h7_backend::{Event, Question, QuestionOption};
 use serde_json::{Value, json};
 
+pub(crate) const COMMAND_APPROVAL: &str = "item/commandExecution/requestApproval";
+pub(crate) const FILE_APPROVAL: &str = "item/fileChange/requestApproval";
+
 /// What the reply must contain. Keep the original request's data even
 /// when H7 supplies edited input with an approval.
 #[derive(Debug)]
@@ -59,6 +62,13 @@ impl Mapper {
                 id: string(&params["itemId"]),
                 text: string(&params["delta"]),
             },
+            "item/fileChange/patchUpdated" => {
+                self.changes.insert(
+                    string(&params["itemId"]),
+                    json!({"changes": params["changes"]}),
+                );
+                return Vec::new();
+            }
             "item/started" => return self.started(&params["item"]).into_iter().collect(),
             "item/completed" => return self.completed(&params["item"]).into_iter().collect(),
             "thread/tokenUsage/updated" => {
@@ -68,7 +78,11 @@ impl Mapper {
             "turn/completed" => {
                 self.thinking.clear();
                 self.changes.clear();
-                self.turn_ended(params["turn"]["status"] == "failed")
+                let turn = &params["turn"];
+                self.turn_ended(
+                    turn["status"] == "failed",
+                    turn["durationMs"].as_u64().unwrap_or(0),
+                )
             }
             "thread/compacted" => compacted(),
             "error" => Event::Notice {
@@ -78,14 +92,10 @@ impl Mapper {
                 let Ok(id) = serde_json::from_value::<Id>(params["requestId"].clone()) else {
                     return Vec::new();
                 };
-                let Some(request_id) = self
-                    .pending
-                    .iter()
-                    .find_map(|(key, (open, _))| (open == &id).then(|| key.clone()))
-                else {
+                let request_id = request_key(&id);
+                if self.pending.remove(&request_id).is_none() {
                     return Vec::new();
-                };
-                self.answered(&request_id);
+                }
                 Event::ApprovalCancelled { request_id }
             }
             "thread/started"
@@ -108,7 +118,7 @@ impl Mapper {
         vec![event]
     }
 
-    pub(crate) fn turn_ended(&self, is_error: bool) -> Event {
+    pub(crate) fn turn_ended(&self, is_error: bool, duration_ms: u64) -> Event {
         let usage = self.usage.clone().unwrap_or_else(|| json!({}));
         Event::TurnEnded {
             context_tokens: usage["last"]["totalTokens"]
@@ -116,7 +126,7 @@ impl Mapper {
                 .unwrap_or(self.initial_context),
             context_window: usage["modelContextWindow"].as_u64().unwrap_or(0),
             cost_usd: 0.0,
-            duration_ms: 0,
+            duration_ms,
             is_error,
             usage,
         }
@@ -150,7 +160,7 @@ impl Mapper {
 
     fn completed(&mut self, item: &Value) -> Option<Event> {
         let id = string(&item["id"]);
-        let failed = item["status"] == "failed";
+        let failed = item["status"] == "failed" || item["status"] == "declined";
         let (output, is_error) = match item["type"].as_str()? {
             "agentMessage" => {
                 return Some(Event::Text {
@@ -173,10 +183,7 @@ impl Mapper {
             ),
             "fileChange" => {
                 self.changes.remove(&id);
-                (
-                    string(&item["status"]),
-                    failed || item["status"] == "declined",
-                )
+                (string(&item["status"]), failed)
             }
             "mcpToolCall" => match item["error"]["message"].as_str() {
                 Some(message) => (message.into(), true),
@@ -199,30 +206,45 @@ impl Mapper {
     }
 
     /// Map a server request and remember how to answer it. A notice means
-    /// the method isn't supported and the driver owes Codex an RPC error.
+    /// the driver must decline the approval or reject an unknown method.
     pub fn request(&mut self, id: &Id, method: &str, params: &Value) -> Event {
-        // JSON-RPC distinguishes 7 from "7". Only disambiguate their H7
-        // ids if both requests happen to be open at the same time.
-        let mut request_id = request_key(id);
-        while self.pending.contains_key(&request_id) {
-            request_id.push('#');
-        }
+        let request_id = request_key(id);
         let tool_use_id = params["itemId"].as_str().map(String::from);
         let (tool, input, prompt) = match method {
-            "item/commandExecution/requestApproval" => (
+            COMMAND_APPROVAL if params["kind"] == "writeStdin" => {
+                return declined(
+                    "terminal input (writeStdin)",
+                    "H7 can only show new commands",
+                );
+            }
+            COMMAND_APPROVAL if !params["networkApprovalContext"].is_null() => {
+                return declined("network access", "H7 cannot show a network approval");
+            }
+            COMMAND_APPROVAL if !params["command"].is_string() => {
+                return declined("a command approval", "Codex supplied no command to review");
+            }
+            COMMAND_APPROVAL => (
                 "Bash",
                 json!({"command": params["command"], "cwd": params["cwd"], "reason": params["reason"]}),
                 Prompt::Decision,
             ),
-            "item/fileChange/requestApproval" => (
-                "Patch",
-                tool_use_id
+            FILE_APPROVAL if !params["grantRoot"].is_null() => {
+                return declined(
+                    "directory write access",
+                    "H7 can only show individual file changes",
+                );
+            }
+            FILE_APPROVAL => {
+                let mut input = tool_use_id
                     .as_ref()
                     .and_then(|item| self.changes.get(item))
                     .cloned()
-                    .unwrap_or_else(|| json!({"changes": []})),
-                Prompt::Decision,
-            ),
+                    .unwrap_or_else(|| json!({"changes": []}));
+                if let Some(reason) = params["reason"].as_str() {
+                    input["reason"] = json!(reason);
+                }
+                ("Patch", input, Prompt::Decision)
+            }
             "item/permissions/requestApproval" => (
                 "Permissions",
                 params.clone(),
@@ -270,10 +292,16 @@ impl Mapper {
     }
 }
 
+fn declined(what: &str, why: &str) -> Event {
+    Event::Notice {
+        text: format!("codex: declined {what} because {why}."),
+    }
+}
+
 fn request_key(id: &Id) -> String {
     match id {
-        Id::Num(n) => format!("codex-{n}"),
-        Id::Str(s) => format!("codex-{s}"),
+        Id::Num(n) => format!("codex-n{n}"),
+        Id::Str(s) => format!("codex-s{s}"),
     }
 }
 

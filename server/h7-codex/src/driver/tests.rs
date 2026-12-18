@@ -4,10 +4,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
-use h7_backend::{Approval, Driver, Event, Image, Launch};
+use h7_backend::{Approval, Backend, Driver, Event, Image, Launch};
 use serde_json::{Value, json};
 
-use crate::CodexDriver;
+use crate::{CodexBackend, CodexDriver};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -109,18 +109,22 @@ impl Server {
     }
 
     fn opened(&mut self, request: &Value) {
+        self.send(Self::open_response(request));
+    }
+
+    fn open_response(request: &Value) -> Value {
         let (approval, sandbox) = match request["params"]["sandbox"].as_str() {
             Some("danger-full-access") => ("never", "dangerFullAccess"),
             Some("read-only") => ("on-request", "readOnly"),
             _ => ("on-request", "workspaceWrite"),
         };
-        self.send(json!({"id":request["id"], "result":{
+        json!({"id":request["id"], "result":{
             "thread":{"id":"th", "sessionId":"session", "cwd":"/work", "modelProvider":"openai",
                 "cliVersion":"0.178.0", "createdAt":0, "updatedAt":0, "ephemeral":false,
                 "preview":"", "projectId":null, "source":"appServer", "status":{"type":"idle"}, "turns":[]},
             "model":"current", "modelProvider":"openai", "cwd":"/work", "approvalPolicy":approval,
             "approvalsReviewer":"user", "sandbox":{"type":sandbox}
-        }}));
+        }})
     }
 
     fn turn(&mut self) -> Value {
@@ -135,6 +139,35 @@ impl Server {
 
 fn next(events: &Receiver<Event>) -> Event {
     events.recv_timeout(WAIT).unwrap()
+}
+
+fn start_thread() -> (CodexDriver, Receiver<Event>, Server) {
+    let (driver, events, mut server) = start(&Launch::default());
+    server.initialize();
+    let open = server.request("thread/start");
+    server.opened(&open);
+    assert!(matches!(next(&events), Event::Started { .. }));
+    (driver, events, server)
+}
+
+#[test]
+fn forks_and_untrusted_folders_are_refused_before_spawn() {
+    let backend = CodexBackend::new("missing-codex-program");
+    let fork = Launch {
+        fork: true,
+        project_settings: true,
+        ..Launch::default()
+    };
+    let Err(error) = backend.spawn(&fork) else {
+        panic!("started a fork");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    assert_eq!(error.to_string(), "Codex threads cannot be forked yet");
+    let Err(error) = backend.spawn(&Launch::default()) else {
+        panic!("started in an untrusted folder");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains("trust the folder first"));
 }
 
 #[test]
@@ -157,6 +190,7 @@ fn queued_message_then_approvals_interrupt_and_eof() {
         assert_eq!(open["params"]["cwd"], "/work");
         assert_eq!(open["params"]["model"], "alias");
         assert_eq!(open["params"]["approvalPolicy"], "on-request");
+        assert_eq!(open["params"]["approvalsReviewer"], "user");
         assert_eq!(open["params"]["sandbox"], "workspace-write");
         server.opened(&open);
         let turn = server.turn();
@@ -209,8 +243,8 @@ fn queued_message_then_approvals_interrupt_and_eof() {
         }
     );
     for (id, decision) in [
-        ("codex-42", Approval::Allow),
-        ("codex-edit", Approval::Deny("no".into())),
+        ("codex-n42", Approval::Allow),
+        ("codex-sedit", Approval::Deny("no".into())),
     ] {
         let Event::ApprovalNeeded {
             request_id, input, ..
@@ -246,11 +280,17 @@ fn queued_message_then_approvals_interrupt_and_eof() {
 fn resume_with_turn_overrides_permissions_and_questions() {
     let (mut driver, events, mut server) = start(&Launch {
         resume: Some("th".into()),
+        cwd: "/work".into(),
         ..Launch::default()
     });
     server.initialize();
     let resume = server.request("thread/resume");
     assert_eq!(resume["params"]["threadId"], "th");
+    assert_eq!(resume["params"]["cwd"], "/work");
+    assert_eq!(resume["params"]["approvalPolicy"], "on-request");
+    assert_eq!(resume["params"]["approvalsReviewer"], "user");
+    assert_eq!(resume["params"]["sandbox"], "workspace-write");
+    assert_eq!(resume["params"]["excludeTurns"], true);
     server.opened(&resume);
     assert!(matches!(next(&events), Event::Started { session_id, .. } if session_id == "th"));
     driver.interrupt().unwrap(); // idle
@@ -331,6 +371,239 @@ fn resume_with_turn_overrides_permissions_and_questions() {
 }
 
 #[test]
+fn interrupt_drops_every_message_queued_before_the_thread_exists() {
+    let (mut driver, events, mut server) = start(&Launch::default());
+    driver.send("one", &[]).unwrap();
+    driver.send("two", &[]).unwrap();
+    driver.interrupt().unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            next(&events),
+            Event::Notice {
+                text: "Interrupted before it was sent.".into()
+            }
+        );
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded {
+                is_error: false,
+                ..
+            }
+        ));
+    }
+    driver.send("keep", &[]).unwrap();
+    server.initialize();
+    let open = server.request("thread/start");
+    server.opened(&open);
+    assert!(matches!(next(&events), Event::Started { .. }));
+    assert_eq!(
+        server.turn()["params"]["input"],
+        json!([{"type":"text", "text":"keep"}])
+    );
+}
+
+#[test]
+fn interrupt_uses_whichever_turn_id_arrives_first_only_once() {
+    for reply_first in [true, false] {
+        let (mut driver, events, mut server) = start_thread();
+        driver.send("go", &[]).unwrap();
+        let start = server.request("turn/start");
+        driver.interrupt().unwrap();
+        let turn = json!({"id":"t1", "status":"inProgress", "items":[]});
+        let reply = json!({"id":start["id"], "result":{"turn":turn}});
+        let notice = json!({"method":"turn/started", "params":{"threadId":"th", "turn":turn}});
+        let (first, second) = if reply_first {
+            (reply, notice)
+        } else {
+            (notice, reply)
+        };
+        server.send(first);
+        let interrupt = server.request("turn/interrupt");
+        assert_eq!(interrupt["params"], json!({"threadId":"th", "turnId":"t1"}));
+        server.send(json!({"id":interrupt["id"], "result":{}}));
+        server.send(second);
+        server.send(json!({"method":"turn/completed", "params":{
+            "threadId":"th", "turn":{"id":"t1", "items":[], "status":"interrupted"}
+        }}));
+        assert!(matches!(
+            next(&events),
+            Event::TurnEnded {
+                is_error: false,
+                ..
+            }
+        ));
+        driver.interrupt().unwrap(); // idle
+        driver.send("again", &[]).unwrap();
+        server.request("turn/start");
+    }
+}
+
+#[test]
+fn a_late_start_reply_cannot_redirect_an_interrupt_for_the_next_turn() {
+    let (mut driver, events, mut server) = start_thread();
+    driver.send("first", &[]).unwrap();
+    let first = server.request("turn/start");
+    server.send(json!({"method":"turn/completed", "params":{
+        "threadId":"th", "turn":{"id":"t1", "items":[], "status":"completed"}
+    }}));
+    assert!(matches!(next(&events), Event::TurnEnded { .. }));
+    driver.send("second", &[]).unwrap();
+    let second = server.request("turn/start");
+    driver.interrupt().unwrap();
+    for (request, id) in [(first, "t1"), (second, "t2")] {
+        server.send(json!({"id":request["id"], "result":{
+            "turn":{"id":id, "items":[], "status":"inProgress"}
+        }}));
+    }
+    assert_eq!(
+        server.request("turn/interrupt")["params"],
+        json!({"threadId":"th", "turnId":"t2"})
+    );
+}
+
+#[test]
+fn notifications_from_another_thread_cannot_replace_or_end_the_active_turn() {
+    let (mut driver, events, mut server) = start_thread();
+    driver.send("go", &[]).unwrap();
+    server.turn();
+    server.send(json!({"method":"turn/started", "params":{
+        "threadId":"other", "turn":{"id":"foreign", "items":[], "status":"inProgress"}
+    }}));
+    server.send(json!({"method":"item/agentMessage/delta", "params":{
+        "threadId":"other", "turnId":"foreign", "itemId":"m", "delta":"ignore"
+    }}));
+    server.send(json!({"method":"turn/completed", "params":{
+        "threadId":"other", "turn":{"id":"foreign", "items":[], "status":"completed"}
+    }}));
+    server.send(json!({"method":"item/agentMessage/delta", "params":{
+        "threadId":"th", "turnId":"t1", "itemId":"m", "delta":"here"
+    }}));
+    assert_eq!(
+        next(&events),
+        Event::TextDelta {
+            text: "here".into()
+        }
+    );
+    driver.interrupt().unwrap();
+    assert_eq!(
+        server.request("turn/interrupt")["params"],
+        json!({"threadId":"th", "turnId":"t1"})
+    );
+}
+
+#[test]
+fn approvals_h7_cannot_show_are_declined_without_opening_a_prompt() {
+    let (mut driver, events, mut server) = start_thread();
+    driver.send("go", &[]).unwrap();
+    server.turn();
+    let command = "item/commandExecution/requestApproval";
+    for (id, method, mut params, what) in [
+        (
+            1,
+            command,
+            json!({"command":"ls", "kind":"writeStdin"}),
+            "terminal input",
+        ),
+        (
+            2,
+            command,
+            json!({"command":"ls", "networkApprovalContext":{
+                "host":"example.org", "protocol":"https"
+            }}),
+            "network",
+        ),
+        (3, command, json!({"command":null}), "no command"),
+        (
+            4,
+            "item/fileChange/requestApproval",
+            json!({"grantRoot":"/work"}),
+            "directory",
+        ),
+    ] {
+        params["threadId"] = json!("th");
+        params["turnId"] = json!("t1");
+        params["itemId"] = json!("item");
+        params["startedAtMs"] = json!(1);
+        server.send(json!({"id":id, "method":method, "params":params}));
+        assert_eq!(
+            server.read(),
+            json!({"id":id, "result":{"decision":"decline"}})
+        );
+        assert!(matches!(next(&events), Event::Notice { text }
+            if text.contains("declined") && text.contains(what) && text.contains("because")));
+        assert_eq!(
+            driver
+                .approve(&format!("codex-n{id}"), &params, Approval::Allow, None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+}
+
+#[test]
+fn dismissing_a_question_answers_with_an_empty_map_and_retires_it() {
+    let (mut driver, events, mut server) = start_thread();
+    driver.send("go", &[]).unwrap();
+    server.turn();
+    server.send(
+        json!({"id":"ask", "method":"item/tool/requestUserInput", "params":{
+            "threadId":"th", "turnId":"t1", "itemId":"q", "isBlocking":true,
+            "questions":[{"id":"path", "header":"Folder", "question":"Where?"}]
+        }}),
+    );
+    let Event::Question {
+        request_id, input, ..
+    } = next(&events)
+    else {
+        panic!("expected question");
+    };
+    assert_eq!(
+        driver
+            .approve(&request_id, &input, Approval::Allow, None)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    driver
+        .approve(&request_id, &input, Approval::Deny("skip".into()), None)
+        .unwrap();
+    assert_eq!(server.read(), json!({"id":"ask", "result":{"answers":{}}}));
+    assert_eq!(
+        driver
+            .answer(&request_id, &input, &BTreeMap::new())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn a_different_policy_or_reviewer_ends_the_session_before_sending() {
+    for (method, resume) in [("thread/start", None), ("thread/resume", Some("th"))] {
+        for (field, actual) in [
+            ("approvalPolicy", "never"),
+            ("approvalsReviewer", "auto_review"),
+        ] {
+            let (mut driver, events, mut server) = start(&Launch {
+                resume: resume.map(String::from),
+                ..Launch::default()
+            });
+            driver.send("queued", &[]).unwrap();
+            server.initialize();
+            let open = server.request(method);
+            let mut response = Server::open_response(&open);
+            response["result"][field] = json!(actual);
+            server.send(response);
+            assert!(matches!(next(&events), Event::Notice { text }
+                if text.contains(field) && text.contains(actual)));
+            assert!(matches!(next(&events), Event::Ended { .. }));
+            assert_eq!(server.input.read_line(&mut String::new()).unwrap(), 0);
+        }
+    }
+}
+
+#[test]
 fn startup_failure_reports_the_error_and_ends_the_session() {
     let (_driver, events, mut server) = start(&Launch::default());
     server.initialize();
@@ -350,6 +623,22 @@ fn a_server_request_can_arrive_while_opening_the_thread() {
     assert_eq!(reply["id"], "a");
     assert_eq!(reply["error"]["code"], -32601);
     assert!(matches!(next(&events), Event::Notice { .. }));
+    server.send(
+        json!({"id":7, "method":"item/commandExecution/requestApproval", "params":{
+            "threadId":"th", "turnId":"t1", "itemId":"shell", "startedAtMs":1,
+            "command":"ls", "networkApprovalContext":null
+        }}),
+    );
+    assert!(matches!(next(&events), Event::ApprovalNeeded { .. }));
+    server.send(
+        json!({"method":"serverRequest/resolved", "params":{"threadId":"th", "requestId":7}}),
+    );
+    assert_eq!(
+        next(&events),
+        Event::ApprovalCancelled {
+            request_id: "codex-n7".into()
+        }
+    );
     server.opened(&open);
     assert!(matches!(next(&events), Event::Started { .. }));
 }

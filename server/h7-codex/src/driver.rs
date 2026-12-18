@@ -15,9 +15,10 @@ use h7_backend::{Approval, Driver, Event, Image, Launch};
 use serde_json::{Map, Value, json};
 
 use crate::Mapper;
-use crate::map::Prompt;
+use crate::map::{COMMAND_APPROVAL, FILE_APPROVAL, Prompt};
 
 const GRACE: Duration = Duration::from_secs(1);
+const REVIEWER: &str = "user";
 
 /// The driver for one running Codex chat.
 pub struct CodexDriver {
@@ -35,10 +36,20 @@ struct Session {
     mapper: Mapper,
     thread_id: Option<String>,
     turn_id: Option<String>,
+    /// One entry per unanswered turn/start, in the reply worker's order.
+    starts: VecDeque<TurnStart>,
     queued: Vec<Vec<Value>>,
     overrides: Map<String, Value>,
     /// Dropped at EOF so the worker waiting for replies can exit.
     replies: Option<Sender<PendingReply>>,
+}
+
+#[derive(PartialEq, Eq)]
+enum TurnStart {
+    Waiting,
+    Interrupted,
+    // The notification got here first. A late reply must not revive the turn.
+    Notified,
 }
 
 struct PendingReply {
@@ -74,6 +85,7 @@ impl CodexDriver {
             mapper: Mapper::with_context(launch.context_tokens),
             thread_id: None,
             turn_id: None,
+            starts: VecDeque::new(),
             queued: Vec::new(),
             overrides: Map::new(),
             replies: Some(replies),
@@ -81,8 +93,7 @@ impl CodexDriver {
         if let Some(effort) = &launch.effort {
             session.overrides.insert("effort".into(), json!(effort));
         }
-        // Resume takes just the thread id. Apply H7's policy and any
-        // requested model before the resumed thread can start a turn.
+        // Keep overriding the resumed thread's policy on subsequent turns.
         if launch.resume.is_some() {
             session.mode(launch.mode.as_deref().unwrap_or("default"));
             if let Some(model) = &launch.model {
@@ -103,13 +114,8 @@ impl CodexDriver {
                 Ok(started) => {
                     lock(&session).started(&peer, started);
                     for PendingReply { method, reply } in pending {
-                        if let Ok(Err(error)) = reply.recv() {
-                            // Peer fails unanswered requests at EOF. The
-                            // single Ended event below covers that case.
-                            if error.code == -32000 && error.message == "connection closed" {
-                                continue;
-                            }
-                            lock(&session).failed(method, &error.message);
+                        if let Ok(result) = reply.recv() {
+                            lock(&session).replied(&peer, method, result);
                         }
                     }
                 }
@@ -179,20 +185,37 @@ fn handshake(peer: &Peer, launch: &Launch) -> io::Result<Event> {
     )?;
     peer.notify("initialized", json!({}))?;
     let mode = launch.mode.as_deref().unwrap_or("default");
+    let (approval, sandbox, _) = policy(mode);
+    let mut params = json!({
+        "cwd": launch.cwd.to_string_lossy(),
+        "approvalPolicy": approval,
+        "approvalsReviewer": REVIEWER,
+        "sandbox": sandbox
+    });
     let result = if let Some(id) = &launch.resume {
-        request("thread/resume", json!({"threadId": id}))?
+        params["threadId"] = json!(id);
+        params["excludeTurns"] = json!(true);
+        request("thread/resume", params)?
     } else {
-        let (approval, sandbox, _) = policy(mode);
-        let mut params = json!({
-            "cwd": launch.cwd.to_string_lossy(),
-            "approvalPolicy": approval,
-            "sandbox": sandbox
-        });
         if let Some(model) = &launch.model {
             params["model"] = json!(model);
         }
         request("thread/start", params)?
     };
+    for (field, expected) in [
+        ("approvalPolicy", approval),
+        ("approvalsReviewer", REVIEWER),
+    ] {
+        if result[field] != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "ending session: expected {field} {expected}, got {}",
+                    result[field]
+                ),
+            ));
+        }
+    }
     let id = result["thread"]["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -234,14 +257,65 @@ impl Session {
         }
     }
 
+    fn replied(&mut self, peer: &Peer, method: &str, result: Result<Value, RpcError>) {
+        if method == "turn/start" {
+            let start = self.starts.pop_front();
+            if let Ok(result) = &result
+                && start != Some(TurnStart::Notified)
+                && let Some(id) = result["turn"]["id"].as_str()
+            {
+                self.turn_started(peer, id, start == Some(TurnStart::Interrupted));
+            }
+        }
+        if let Err(error) = result {
+            // Peer fails unanswered requests at EOF. Ended covers that case.
+            if error.code == -32000 && error.message == "connection closed" {
+                return;
+            }
+            self.failed(method, &error.message);
+        }
+    }
+
+    fn waiting_start(&mut self) -> Option<&mut TurnStart> {
+        self.starts
+            .iter_mut()
+            .find(|start| **start != TurnStart::Notified)
+    }
+
+    fn turn_started(&mut self, peer: &Peer, id: &str, interrupt: bool) {
+        self.turn_id = Some(id.into());
+        if interrupt && let Err(error) = self.interrupt(peer) {
+            self.failed("turn/interrupt", &error.to_string());
+        }
+    }
+
     fn incoming(&mut self, peer: &Peer, message: Incoming) {
         match message {
             Incoming::Notification { method, params } => {
-                match method.as_str() {
-                    "turn/started" => {
-                        self.turn_id = params["turn"]["id"].as_str().map(String::from)
+                if let Some(thread) = params["threadId"].as_str() {
+                    match self.thread_id.as_deref() {
+                        Some(id) if id != thread => return,
+                        // Codex can withdraw a prompt even during startup.
+                        None if method != "serverRequest/resolved" => return,
+                        _ => {}
                     }
-                    "turn/completed" => self.turn_id = None,
+                }
+                match (method.as_str(), params["turn"]["id"].as_str()) {
+                    ("turn/started", Some(id)) if self.turn_id.as_deref() != Some(id) => {
+                        let start = self
+                            .waiting_start()
+                            .map(|s| std::mem::replace(s, TurnStart::Notified));
+                        self.turn_started(peer, id, start == Some(TurnStart::Interrupted));
+                    }
+                    ("turn/completed", Some(id)) if self.turn_id.as_deref() == Some(id) => {
+                        self.turn_id = None;
+                    }
+                    ("turn/completed", _) if self.turn_id.is_none() => {
+                        // A short turn can finish before the reply worker sees its id.
+                        if let Some(start) = self.waiting_start() {
+                            *start = TurnStart::Notified;
+                        }
+                    }
                     _ => {}
                 }
                 for event in self.mapper.notification(&method, &params) {
@@ -251,7 +325,15 @@ impl Session {
             Incoming::Request { id, method, params } => {
                 let event = self.mapper.request(&id, &method, &params);
                 if let Event::Notice { text } = &event {
-                    let _ = peer.respond_error(&id, -32601, text);
+                    let reply = match method.as_str() {
+                        COMMAND_APPROVAL | FILE_APPROVAL => {
+                            peer.respond(&id, json!({"decision":"decline"}))
+                        }
+                        _ => peer.respond_error(&id, -32601, text),
+                    };
+                    if let Err(error) = reply {
+                        self.failed(&method, &error.to_string());
+                    }
                 }
                 self.emit(event);
             }
@@ -278,10 +360,31 @@ impl Session {
         params.insert("threadId".into(), json!(id));
         params.insert("input".into(), Value::Array(input));
         self.request(peer, "turn/start", Value::Object(params))?;
+        self.starts.push_back(TurnStart::Waiting);
         // Keep sending the selected policy even if Codex rejects this
         // turn, e.g. the first turn after leaving bypassPermissions.
         self.overrides.remove("model");
         self.overrides.remove("effort");
+        Ok(())
+    }
+
+    fn interrupt(&mut self, peer: &Peer) -> io::Result<()> {
+        if self.thread_id.is_none() {
+            for _ in std::mem::take(&mut self.queued) {
+                self.emit(Event::Notice {
+                    text: "Interrupted before it was sent.".into(),
+                });
+                self.emit(self.mapper.turn_ended(false, 0));
+            }
+        } else if let Some(turn) = &self.turn_id {
+            self.request(
+                peer,
+                "turn/interrupt",
+                json!({"threadId": self.thread_id, "turnId": turn}),
+            )?;
+        } else if let Some(start) = self.waiting_start() {
+            *start = TurnStart::Interrupted;
+        }
         Ok(())
     }
 
@@ -299,7 +402,7 @@ impl Session {
         });
         // A rejected turn/start never gets a turn/completed notification.
         if method == "turn/start" {
-            self.emit(self.mapper.turn_ended(true));
+            self.emit(self.mapper.turn_ended(true, 0));
         }
     }
 }
@@ -344,7 +447,8 @@ impl Driver for CodexDriver {
                 let grants = if allow { requested.clone() } else { json!({}) };
                 json!({"permissions": grants, "scope": "turn"})
             }
-            Prompt::Questions(_) => return Err(io::ErrorKind::InvalidInput.into()),
+            Prompt::Questions(_) if allow => return Err(io::ErrorKind::InvalidInput.into()),
+            Prompt::Questions(_) => json!({"answers": {}}),
         };
         self.peer.respond(id, response)?;
         session.mapper.answered(request_id);
@@ -381,15 +485,7 @@ impl Driver for CodexDriver {
     }
 
     fn interrupt(&mut self) -> io::Result<()> {
-        let session = lock(&self.session);
-        if let (Some(thread), Some(turn)) = (&session.thread_id, &session.turn_id) {
-            session.request(
-                &self.peer,
-                "turn/interrupt",
-                json!({"threadId": thread, "turnId": turn}),
-            )?;
-        }
-        Ok(())
+        lock(&self.session).interrupt(&self.peer)
     }
 
     fn set_model(&mut self, model: &str) -> io::Result<()> {
