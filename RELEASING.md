@@ -55,7 +55,7 @@ Tags are `vX.Y.Z` and always match `Cargo.toml` on the tagged commit.
    new `## [X.Y.Z] - date` section together with the titles of the PRs
    merged since the last tag, commits that on `release/vX.Y.Z` and opens the
    PR **Release vX.Y.Z** into `master`. It also starts the required
-   workflows (CI, Plugin registry, Build) on that branch.
+   workflows (CI, Build) on that branch.
 2. Review the PR. Edit `CHANGELOG.md` on the `release/vX.Y.Z` branch if the
    entry needs work (sort lines into *Added*, *Fixed*, ...; drop noise).
 3. **Merge the PR** with *Create a merge commit* once its checks are green.
@@ -77,7 +77,7 @@ Why the build runs inside *Tag release* rather than on a tag push: a tag
 pushed with the workflow's `GITHUB_TOKEN` does not start other workflows,
 so a `push: tags` trigger would never fire. *Tag release* therefore calls
 `release.yml`, which calls `build.yml`, as reusable workflows. For the same
-reason the release workflows start CI, Plugin registry and Build themselves
+reason the release workflows start CI and Build themselves
 (`gh workflow run`) on the branches they push. No personal token or app is
 needed.
 
@@ -156,13 +156,15 @@ These live in GitHub, not in files, so the workflows cannot set them.
    - restrict deletions, block force pushes;
    - require a pull request, 0 approvals (a solo project), merge method
      **merge** only;
-   - require these status checks (GitHub Actions):
-     `rust (windows-latest)`, `rust (ubuntu-latest)`, `tui`, `index` and
-     `luau`, plus any of `e2e (...)`, `python (...)`, `actionlint` and
-     `build (<target>)` you want to gate on. They run on every PR, and
-     the release workflows start them on the branches they push. Do not
-     require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip
-     forks and non-dispatch PRs.
+   - require one status check (GitHub Actions): `ci`, the gate at the
+     end of `.github/workflows/ci.yml`. It passes when every job the change
+     needed passed; jobs skipped as irrelevant count as passed. It runs on
+     every PR, in the merge queue (`merge_group`), and the release workflows
+     start it on the branches they push. Until the rulesets switch to it,
+     the per-job checks (`rust (...)`, `tui (...)`, `e2e (...)`,
+     `python (...)`, `actionlint`, `index`, `luau`) keep reporting. Do not
+     require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks
+     and non-dispatch PRs.
    - no bypass for GitHub Actions: the workflows never push to `master` or
      `staging`, only to `release/*` and `back-merge/*` branches and tags.
 5. **Tags** (optional): a tag ruleset on `v*` restricting deletion and
@@ -172,9 +174,9 @@ These live in GitHub, not in files, so the workflows cannot set them.
 
 ## Files
 
-- `.github/workflows/ci.yml`: Rust, TUI, end-to-end and Python tests, and
-  actionlint.
-- `.github/workflows/registry.yml`: the plugin registry and its handler.
+- `.github/workflows/ci.yml`: Rust, TUI, end-to-end and Python tests,
+  actionlint, the plugin registry and its handler, and the `ci` gate.
+  `.github/scripts/changes.py` decides which of them a change needs.
 - `.github/workflows/build.yml`: release archives for every target, on every
   PR and called by *Release*.
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
