@@ -30,7 +30,7 @@ use h7_core::{Completion, Core, Session};
 use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, ClientView, Consent, FaultBook, HistoryAccess,
     HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess, RunOutput,
-    ScriptCommand, Scripts, SessionsAccess, Setup, Size, Ui, UiPiece, bus, next_ui_id,
+    ScriptCommand, Scripts, SessionsAccess, Setup, Size, StatsBook, Ui, UiPiece, bus, next_ui_id,
 };
 use h7_protocol::{ClientKind, Event, Level};
 
@@ -1126,6 +1126,8 @@ struct Host {
     budgets: Budgets,
     /// Each plugin's errors and overruns, across reloads and runtimes.
     faults: FaultBook,
+    /// What each plugin costs, across reloads and runtimes.
+    stats: StatsBook,
     /// The user's answers about permissions, across reloads and runtimes.
     consent: Consent,
     defaults: DefaultCache,
@@ -1162,6 +1164,7 @@ impl Host {
             disabled,
             budgets: budgets(),
             faults: FaultBook::new(),
+            stats: StatsBook::new(),
             consent: Consent::new(),
             defaults: DefaultCache::default(),
             here: Here::default(),
@@ -1897,6 +1900,7 @@ impl Host {
             }),
             budgets: self.budgets,
             faults: Some(self.faults.clone()),
+            stats: Some(self.stats.clone()),
             consent: Some(self.consent.clone()),
             log: Some(Arc::new(|line: String| log::write(line))),
         }

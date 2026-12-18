@@ -46,7 +46,17 @@ pub const MAX_QUEUED: usize = 100_000;
 #[derive(Debug)]
 pub enum ServerError {
     /// The server answered the request with an error.
-    Refused { code: ErrorCode, message: String },
+    Refused {
+        code: ErrorCode,
+        message: String,
+        /// `errors.v2`: the same request may work if sent again.
+        retry: bool,
+        /// `errors.v2`: how long to wait before sending it again.
+        after_ms: Option<u64>,
+        /// `errors.v2`: what the code is about (a limit, both protocol
+        /// ranges).
+        details: Option<Value>,
+    },
     /// The connection closed.
     Closed,
     /// Nothing came in time.
@@ -74,7 +84,7 @@ impl ServerError {
 impl fmt::Display for ServerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ServerError::Refused { code, message } => write!(f, "{code:?}: {message}"),
+            ServerError::Refused { code, message, .. } => write!(f, "{code:?}: {message}"),
             ServerError::Closed => write!(f, "the server closed the connection"),
             ServerError::TimedOut => write!(f, "no answer from the server in time"),
             ServerError::Io(e) => write!(f, "{e}"),
@@ -508,11 +518,17 @@ impl Client {
 }
 
 /// An `error` reply as a [`ServerError`]. A code this build does not know
-/// is `internal`.
+/// is [`ErrorCode::Unknown`].
 fn refused(reply: &Value) -> ServerError {
     let code = serde_json::from_value(reply["code"].clone()).unwrap_or(ErrorCode::Internal);
     let message = reply["message"].as_str().unwrap_or_default().to_string();
-    ServerError::Refused { code, message }
+    ServerError::Refused {
+        code,
+        message,
+        retry: reply["retry"].as_bool().unwrap_or(false),
+        after_ms: reply["after_ms"].as_u64(),
+        details: reply.get("details").filter(|d| !d.is_null()).cloned(),
+    }
 }
 
 #[cfg(test)]
@@ -571,7 +587,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_reply_is_refused_with_its_code_and_an_unknown_code_is_internal() {
+    async fn an_error_reply_is_refused_with_its_code_and_an_unknown_code_decodes() {
         let (mut client, mut read, mut write) = pair();
         let server = async move {
             for code in ["busy", "a_code_from_later"] {
@@ -588,7 +604,36 @@ mod tests {
         };
         let ((busy, later), _write) = tokio::join!(asks, server);
         assert_eq!(busy.unwrap_err().code(), Some(ErrorCode::Busy));
-        assert_eq!(later.unwrap_err().code(), Some(ErrorCode::Internal));
+        assert_eq!(later.unwrap_err().code(), Some(ErrorCode::Unknown));
+    }
+
+    #[tokio::test]
+    async fn an_error_keeps_its_retry_hints() {
+        let (mut client, mut read, mut write) = pair();
+        let server = async move {
+            let id = line(&mut read).await["id"].as_u64().unwrap();
+            let reply = json!({"type":"error","id":id,"code":"overloaded","message":"later",
+                               "retry":true,"after_ms":200,"details":{"limit":64}});
+            write.write_all(encode(&reply).as_bytes()).await.unwrap();
+            write
+        };
+        let ask = client.request_value(json!({"type":"sessions.list"}));
+        let (refused, _write) = tokio::join!(ask, server);
+        match refused.unwrap_err() {
+            ServerError::Refused {
+                code,
+                retry,
+                after_ms,
+                details,
+                ..
+            } => {
+                assert_eq!(code, ErrorCode::Overloaded);
+                assert!(retry);
+                assert_eq!(after_ms, Some(200));
+                assert_eq!(details, Some(json!({"limit":64})));
+            }
+            other => panic!("not refused: {other}"),
+        }
     }
 
     #[tokio::test]
