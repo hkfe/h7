@@ -2,8 +2,8 @@
 
 A full-screen terminal app for Claude Code. It runs the real `claude` CLI
 underneath, so your Claude Code setup, chats, commands and skills work as
-they are, and it adds a server that keeps chats alive, a subagent
-dashboard and Luau plugins.
+they are, and it adds a server that keeps chats alive, a list of every
+thread on it and Luau plugins.
 
 ![A chat in H7: a fix with tool calls and inline diffs](docs/images/chat.svg)
 
@@ -41,16 +41,20 @@ H7 is a preview (iteration 02). See [Status](#status).
   (hooks, permissions, MCP servers) runs Claude with only your user
   settings and no MCP servers (`--setting-sources user
   --strict-mcp-config`) until you trust it.
-- **Subagents you can watch.** The status line counts agents by state.
-  `ctrl+b` opens a dashboard of every agent (state, tool calls, tokens,
-  the selected agent's transcript); Enter switches into one, full-screen
-  and read-only, `[` and `]` step between them. An agent's approval or
-  question shows in the main chat, labelled with the agent. `ctrl+t` shows
-  the todo list, the main plan and each agent's own.
+- **Every thread, and what it waits on.** `ctrl+b` lists every thread on
+  the server: this window's, other windows', resumed and dormant ones, and
+  background ones such as `/dispatch`'s. The ones that need you (waiting
+  on an answer with no window on them) come first, with what they ask;
+  each thread's subagents sit under it. Enter takes the window there, or
+  into a subagent's transcript, full-screen and read-only; Esc comes back
+  to the list. The status line says `◆ 2 need you  ctrl+b`, and the list
+  opens on the first of them. An agent's approval or question shows in
+  the main chat, labelled with the agent. `ctrl+t` shows the plan, each
+  agent under the todo it took.
 - **Plugins for the parts you look at.** Plugins are Luau scripts run by
   the server. They add commands, hear events, bind keys, and show status
   segments, panels, popups and full-window screens. H7's own palette,
-  status line, agents dashboard, thinking summaries, chat titles,
+  status line, threads list, thinking summaries, chat titles,
   screensaver and animation timings are plugins you can edit, turn off or replace. More
   come from a registry in this repo.
 - **Animation on a frame clock.** Spinners, fades and transitions are
@@ -317,7 +321,7 @@ first run into `~/.h7/scripts/<name>/`, where you can edit or remove them:
 | `motion` | timing tokens, easings, spinners and named animations, for the TUI and the other plugins |
 | `themes` | the ember palette |
 | `status` | the status line's right side: model, context used, cost, `2/5 tasks`, agents by state |
-| `agents` | `ctrl+b` the agents dashboard, `ctrl+t` the todo list |
+| `agents` | `ctrl+b` the threads list, `ctrl+t` the plan |
 | `thinking` | a few words about each thinking block |
 | `git` | the folder's git branch at the top right |
 | `chats` | `/clear`, `/resume`, `/rename`, `/pin`, `/unpin` |
@@ -402,8 +406,8 @@ for Windows, Linux and macOS. Expect changes, including to the plugin API.
 
 Works: chats through Claude Code with streaming, tools, diffs, approvals
 and questions; resuming any Claude Code chat; the server, with several
-windows on one chat; subagents (dashboard, switching in, their approvals
-in the main chat) and todos; the `/` menu with Claude's commands and
+windows on one chat; the threads list (every thread, their subagents,
+switching in, their approvals in the main chat) and the plan; the `/` menu with Claude's commands and
 skills; Luau plugins, the eleven defaults, and the registry with
 `h7 plugin` and `/plugin`.
 

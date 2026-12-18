@@ -252,10 +252,30 @@ end)
   of the status line (`slot = "top"`: the top line's right end); `ctx.panel(key, title, lines)` shows a block above the
   input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick
   (an option is a string or `{label, description, current}`);
-  `ctx.action(name, arg?)` runs `resume`, `help`, `quit`, `clear_screen`,
-  `open_agent`, `open_session` (a session id), `compose` (puts `arg` in
-  the input for the user to edit and send) or `toast` (shows `arg` for a
-  moment, outside the transcript).
+  `ctx.action(name, arg?, {session_id?, back?}?)` runs `resume`, `help`,
+  `quit`, `clear_screen`, `open_agent`, `open_session` (a session id),
+  `compose` (puts `arg` in the input for the user to edit and send) or
+  `toast` (shows `arg` for a moment, outside the transcript). For
+  `open_agent`, `session_id` names the agent's thread when it is not the
+  window's (the window moves there first), and `back` is a key the window
+  sends the scripts when Esc closes the agent (`ctrl+b` brings the list
+  back).
+- `ctx.list(key, spec, fn(key, ctx))` shows a list the window lays out:
+  `spec` is `{title, placement ("screen" or "popup"), columns, rows,
+  selected, right, keys, empty, width, transition}`. A column is `{key,
+  min, max, flex, drop, align ("left"|"right"), kind ("text"|"ago")}`: a
+  narrow window drops the column with the highest `drop` first. A row is
+  `{id, depth, mark, glyph, cells, dim, heading}`; a cell is spans (or a
+  string), or `{ago_ms = t}`, which the window prints as `41s`, `9m`, `2h`,
+  `1d` and counts up itself. `keys` is `{{"enter", "open"}, ...}`. The
+  window moves the selection with the arrows (it skips headings and keeps
+  it on its row id across redraws); other keys reach `fn`, and `ctx.row`
+  is the selected row's id. `selected` counts when the list first shows.
+- `ctx.window` is the id of the window a key came from (nil for an
+  event); `h7.window(id, fn(ctx))` runs `fn` as in that window, its thread
+  as `ctx.session`, so a timer can redraw one window's list. It returns
+  false, and forgets that window's views, once the window is gone.
+  Screens, popups and lists a key opens are that window's alone.
 - `h7.about()` is `{version, ref, os, arch, home}`: H7's version, the
   branch it was built from, the system, and the H7 home.
 - `h7.theme(name, colors)` sets the palette; `h7.key(key, description,
@@ -305,8 +325,8 @@ end)
 - `h7.agents.start({cwd, prompt, name, model, mode}, fn(result, ctx))`
   starts a Claude session in the background in `cwd` (from the chat's
   folder) with `prompt` as its first message; `result` is `{session_id}`
-  or `{error}`. It runs with no window attached and the agents dashboard
-  lists it under `name`. When its turn ends (or its `claude` does), the
+  or `{error}`. It runs with no window attached and the threads list
+  shows it under `name`. When its turn ends (or its `claude` does), the
   plugins of the folder that started it hear `background_ended`, as about
   the chat that started it: `{session_id, name, by, started_at, tools,
   reason}`, with `cost_usd`, `duration_ms` and `usage` for `reason =
