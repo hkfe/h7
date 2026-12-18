@@ -179,7 +179,9 @@ dependencies = [
 name = "fake-claude"
 version = "0.2.1"
 dependencies = [
+ "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -253,15 +255,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "h7-claude"
+name = "h7-acp"
+version = "0.2.1"
+dependencies = [
+ "h7-backend",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "h7-backend"
 version = "0.2.1"
 dependencies = [
  "libc",
+ "serde",
+ "serde_json",
+ "windows-sys",
+]
+
+[[package]]
+name = "h7-claude"
+version = "0.2.1"
+dependencies = [
+ "h7-backend",
  "proptest",
  "serde",
  "serde_json",
  "tempfile",
- "windows-sys",
 ]
 
 [[package]]
@@ -275,11 +295,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-codex"
+version = "0.2.1"
+dependencies = [
+ "h7-backend",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "h7-core"
 version = "0.2.1"
 dependencies = [
+ "h7-acp",
+ "h7-backend",
  "h7-claude",
+ "h7-codex",
  "h7-history",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",
@@ -301,6 +334,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-fuzz-targets"
+version = "0.2.1"
+dependencies = [
+ "h7-claude",
+ "h7-core",
+ "h7-lua",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "h7-history"
 version = "0.2.1"
 dependencies = [
@@ -315,9 +361,11 @@ version = "0.2.1"
 dependencies = [
  "h7-core",
  "h7-discord",
+ "h7-manifest",
  "h7-protocol",
  "mlua",
  "proptest",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
@@ -366,6 +414,7 @@ dependencies = [
  "h7-core",
  "h7-discord",
  "h7-lua",
+ "h7-manifest",
  "h7-protocol",
  "proptest",
  "serde",

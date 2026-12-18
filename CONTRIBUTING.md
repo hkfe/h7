@@ -69,7 +69,11 @@ server/
                  (H7's own commands), seed.rs and build.rs (the defaults,
                  embedded from plugin-registry/), pkg.rs
   h7-core/       sessions and the core API
+  h7-backend/    what every agent CLI driver shares: events, answers,
+                 process trees (depends on no other H7 crate)
   h7-claude/     drives the `claude` CLI in stream-json mode
+  h7-codex/      drives the Codex CLI's app-server (experimental)
+  h7-acp/        drives ACP agents: Gemini CLI, OpenCode (experimental)
   h7-history/    reads Claude Code's files: chats, transcripts, commands
   h7-lua/        the Luau runtime for plugins
   h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
@@ -77,6 +81,8 @@ clients/
   tui/           the terminal UI (Bun, OpenTUI, Solid)
 devtools/
   fake-claude/   a stand-in for `claude` in tests
+  fuzz/          cargo-fuzz drivers and saved regressions
+  h7-fuzz-targets/  fuzz targets, seed generation and regression tests
 plugin-registry/ every plugin, the defaults too: <name>/ and index.json
 tools/h7pkg/     the plugin install handler (Python)
 tools/h7up/      install.py and h7 update (Python)
@@ -97,10 +103,11 @@ job), from the files alone: `python scripts/check-deps.py`.
 - A client under `clients/<name>/` uses only `protocol/` (Rust crates)
   and imports only its own files and `protocol/ts/` (TypeScript).
 - `devtools/` may use anything except clients.
-- Every crate is listed by name in the root `members`; nothing is tracked
-  under the old `crates/` or `tui/`; the public paths that shipped tools
-  and old updaters read (`plugin-registry/index.json`, `scripts/build`,
-  `install.py`, ...) stay where they are.
+- Every crate except `devtools/fuzz/` is listed by name in the root
+  `members`. `devtools/fuzz/` has its own workspace.
+- Nothing is tracked under the old `crates/` or `tui/`. The public paths
+  that shipped tools and old updaters read (`plugin-registry/index.json`,
+  `scripts/build`, `install.py`, ...) stay where they are.
 
 An exception goes in the script's `ALLOW`, with the reason.
 
@@ -124,6 +131,11 @@ cd ..\..
 python scripts\registry.py check
 python -m unittest discover -s tools
 ```
+
+Discord Rich Presence is the `discord` feature of `h7-server` (on by
+default). `cargo build -p h7-server --no-default-features` builds a server
+that never looks for Discord; plugins' `h7.presence` then shows nothing.
+CI builds it so once, on Linux.
 
 Tests never run the real `claude`: they use `fake-claude`, which replays
 recorded output from `server/h7-claude/tests/fixtures`. Run the Rust tests
@@ -180,6 +192,14 @@ with it. The installer's tests
 stand-ins for `h7` and `h7-server`; they never build, touch your `PATH`
 or use `~/.h7`.
 
+### Fuzzing
+
+`cargo test -p h7-fuzz-targets` writes seeds to `devtools/fuzz/seeds/`,
+runs the targets on them and replays saved crashes. For a local run with
+nightly Rust, see [devtools/fuzz](devtools/fuzz/README.md). Triage a crash
+privately and commit its input in `devtools/fuzz/regressions/<target>/`
+with the fix.
+
 ### The README's images
 
 `docs/images/*.svg` are frames of the real TUI, drawn by OpenTUI's test
@@ -205,6 +225,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | Change | Jobs that run |
 | --- | --- |
 | `protocol/`, `server/`, `devtools/fake-claude/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e |
+| `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e |
 | `protocol/rust/` | rust, e2e, tui |
 | `clients/tui/` | tui, e2e (`clients/tui/src/protocol.ts`: rust too) |
 | `plugin-registry/` | rust, e2e, index, luau |
@@ -305,6 +326,12 @@ end)
   `h7.sessions()` no longer lists it;
   `dormant` when an idle one with a chat stops its `claude` but stays
   listed, and `woke` when it reads its chat again; `*` for all).
+  Every event has `at_ms`, the Unix ms the server passed it on. A
+  `turn_ended` also has `is_error` (the turn failed), `cost_delta_usd`
+  (this turn's cost; `cost_usd` is the chat's total), `model`,
+  `chat_id`, `turn` (1, 2, ... in this thread since the server started)
+  and `id`, unique to the turn, to count it once. `session:history()`
+  rows have `at_ms` when their line said; `h7.now_ms()` is the clock.
 - `h7.approvals.on_request(fn(req, ctx))` reviews each tool approval
   before it is shown (one hook per plugin; no permission needed). `req`
   is read only: `tool`, `input`, `cwd`, `mode`, `agent_id`, `eligible`
@@ -343,8 +370,10 @@ end)
   min, max, flex, drop, align ("left"|"right"), kind ("text"|"ago")}`: a
   narrow window drops the column with the highest `drop` first. A row is
   `{id, depth, mark, glyph, cells, dim, heading}`; a cell is spans (or a
-  string), or `{ago_ms = t}`, which the window prints as `41s`, `9m`, `2h`,
-  `1d` and counts up itself. `keys` is `{{"enter", "open"}, ...}`. The
+  string), `{ago_ms = t}`, which the window prints as `41s`, `9m`, `2h`,
+  `1d` and counts up itself, or a bar `{start = 0.2, len = 0.5, style =
+  {fg = "ok"}}`: fractions of the cell's width, drawn in half cells and
+  stopped at its edge. `keys` is `{{"enter", "open"}, ...}`. The
   window moves the selection with the arrows (it skips headings and keeps
   it on its row id across redraws); other keys reach `fn`, and `ctx.row`
   is the selected row's id. `selected` counts when the list first shows.
@@ -365,7 +394,23 @@ end)
   restart. `at_entry` (a message's id) needs a `claude` with
   `--resume-session-at`, else it is an error. Another plugin's thread
   only with what driving it needs (`sessions`).
-- `ctx.window` is the id of the window a key came from (nil for an
+- `h7.clients()` lists every connected client that has said hello. Each
+  entry has `conn` (the connection id), `kind`, `name`, `version`, `label`
+  (optional), `platform` (`os`, `arch`, optional `runtime` and `terminal`),
+  `caps` (the capabilities H7 granted), `instance` (kept across reconnects
+  on protocol 7), `protocol`, `session` (the thread id, or nil), `window`
+  and `since` (Unix time in milliseconds at hello). Plugins count `tui`,
+  `web`, `desktop`, `mobile`, `qa` and every protocol-6 client as windows.
+  A `debug` or `cli` client has `window = false`.
+  Like `h7.sessions()`, every plugin sees every client, a folder's
+  plugins too: nothing in an entry is a secret, and the server grants
+  nothing on it.
+- In a command or key handler, `ctx.client` is the caller's entry, if
+  known. Only global plugins hear `client_joined` and `client_left` through
+  `h7.on`, and only for windows (a `debug` or `cli` client is no event). Both carry the entry in `event.client`. When a client leaves,
+  `event.client.session` names the thread it was showing at disconnect,
+  if any. By then `h7.clients()` no longer lists the client.
+- `ctx.window` is the id of the window a command or key came from (nil for an
   event); `h7.window(id, fn(ctx))` runs `fn` as in that window, its thread
   as `ctx.session`, so a timer can redraw one window's list. It returns
   false, and forgets that window's views, once the window is gone.
@@ -449,6 +494,23 @@ end)
   H7's defaults have it), `history` (read every Claude Code chat on the
   computer; always asked, H7's defaults too) and `index` (a full-text
   index of the plugin's own, in H7's home; every home plugin has it).
+- `h7.history.scan(cursor, fn(batch, ctx))`, with `history`: what was
+  added to Claude's stored chats since `cursor` (nil: everything), at
+  most 4 MiB of chat lines a call, read off the plugin thread. `batch` is
+  `{cursor, done, restarted, reset, gone, items}` or `{error}`: call
+  again with `batch.cursor` until `done`. Clear the index if `restarted`,
+  a chat's items if it is in `reset` (they come again) or in `gone`.
+  Each item is `{chat_id, cwd, entry_id, at_ms, role, text}`, `role`
+  being `user`, `assistant` or `tool` (the tool's name). One scan at a
+  time per plugin; the cursor is opaque.
+- `h7.history.usage({since_ms}?, fn(rows, ctx))`, with `history`: the
+  tokens Claude used, from its stored chats, by day (UTC) and model,
+  oldest first: `{day, model, input_tokens, output_tokens,
+  cache_creation_tokens, cache_read_tokens, messages}` each, or
+  `{error}`. Subagents' transcripts count too. A reply is counted once
+  however many lines or chats repeat it, with the most tokens any of its
+  lines reports. `since_ms` is whole milliseconds since 1970
+  (`h7.now_ms()`). It shares the one-at-a-time limit with `scan`.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads

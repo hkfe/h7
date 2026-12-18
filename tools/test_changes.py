@@ -46,6 +46,12 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["tools/h7pkg/core.py"]), {"python", "index", "rust"})
         self.assertEqual(runs(["qa/fixtures/manifest/api-storage.toml"]), {"python", "rust"})
 
+    def test_drift_and_its_fixtures(self):
+        self.assertEqual(runs(["devtools/drift/drift.py"]), {"python"})
+        self.assertEqual(runs(["devtools/drift/reads.toml"]), {"rust", "e2e", "python"})
+        for name in ["text.jsonl", "shape.json"]:
+            self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "python"})
+
     def test_the_manifest_checker_runs_the_index_job(self):
         self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "index"})
 
@@ -83,12 +89,22 @@ class PlanTest(unittest.TestCase):
     def test_fake_claude_runs_rust_and_e2e(self):
         self.assertEqual(runs(["devtools/fake-claude/src/main.rs"]), {"rust", "e2e"})
 
+    def test_fuzz_targets_and_regressions_run_in_the_workspace(self):
+        for path in ["devtools/h7-fuzz-targets/src/lib.rs", "devtools/fuzz/regressions/rules/case"]:
+            self.assertEqual(runs([path]), {"rust", "e2e"}, path)
+        for path in ["devtools/fuzz/Cargo.toml", "devtools/fuzz/fuzz_targets/rules.rs"]:
+            self.assertEqual(runs([path]), set(), path)
+            self.assertTrue(changes.matches(path, changes.NO_JOB), path)
+
     def test_h7_snap_runs_rust(self):
         self.assertIn("rust", runs(["devtools/h7-snap/src/diff.rs"]))
         self.assertIn("rust", runs(["devtools/h7-snap/fonts/OFL.txt"]))
 
     def test_snapshot_publisher_runs_python(self):
         self.assertIn("python", runs(["devtools/h7-snap/publish.py"]))
+
+    def test_the_snapshot_corpus_runs_the_tui_writer_test(self):
+        self.assertIn("tui", runs(["devtools/h7-snap/tests/corpus/wide.snap"]))
 
     def test_legacy_paths_still_plan(self):
         # Branches from before the move to layout C (check-deps fails them).

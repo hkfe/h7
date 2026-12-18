@@ -47,6 +47,7 @@ ALL = [
 
 # Paths outside the crates that packages' tests or builds read.
 EXTRA = {
+    "devtools/fuzz/regressions/*": ["h7-fuzz-targets"],
     "plugin-registry/*": ["h7-lua", "h7-server", "h7-manifest"],
     "tools/h7pkg/*": ["h7-server"],
     # The shared manifest and semver cases (h7-manifest's tests read them,
@@ -56,6 +57,8 @@ EXTRA = {
     "qa/scenarios/*": ["h7-qa"],
     "qa/fixtures/*.jsonl": ["h7-qa"],
     "protocol/conformance/*": ["h7-qa"],
+    # h7-claude's reads.rs checks the parser against the drift manifest.
+    "devtools/drift/reads.toml": ["h7-claude"],
 }
 
 

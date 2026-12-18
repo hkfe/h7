@@ -210,3 +210,31 @@ h7.command("hello", "Say hello", function(args, ctx) ctx.notify("hi") end)
     let run = json!({"type":"command.run","cwd":dir,"name":"hello","args":""});
     assert_eq!(client.request(run).await.unwrap()["handled"], true);
 }
+
+/// Trust taken back applies at once, even while a plugin command holds
+/// the plugin folder (which only holds back reloading the plugins).
+#[tokio::test]
+async fn trust_taken_back_applies_while_a_plugin_command_runs() {
+    let server = Server::start();
+    let dir = repo(&server, "cloned");
+    let trusted = json!({"version": 1, "folders": [h7_core::folder_key(&dir)]});
+    fs::write(server.home.join("trusted.json"), trusted.to_string()).unwrap();
+    let mut client = server.client().await;
+    assert!(has_hello(&mut client, &dir).await);
+    let held =
+        h7_core::plugins_lock::exclusive(&server.home, std::time::Duration::from_secs(10)).unwrap();
+    fs::write(
+        server.home.join("trusted.json"),
+        json!({"version": 1, "folders": []}).to_string(),
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while has_hello(&mut client, &dir).await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the folder's scripts stayed while the lock was held"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    drop(held);
+}

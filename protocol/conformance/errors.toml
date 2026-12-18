@@ -1,0 +1,26 @@
+# Typed errors (errors.v2): a refused hello says both protocol ranges;
+# a protocol-6 window gets only the codes and fields it knows.
+name = "errors"
+clients = ["newer", "old"]
+
+[client.newer]
+no_hello = true
+[client.old]
+no_hello = true
+
+[[step]]
+client = "newer"
+send = { type = "hello", protocol = 99, min_protocol = 98, client = "h7-qa", version = "9.9.9" }
+expect = { type = "error", code = "protocol_mismatch", details = { server = [6, 7], client = [98, 99] } }
+expect_closed = true
+
+[[step]]
+client = "old"
+send = { type = "hello", protocol = 6, client = "h7-tui", version = "0.2.1" }
+expect = { type = "hello_ok", protocol = 6 }
+
+[[step]]
+client = "old"
+send = { type = "session.close", session_id = "nope" }
+expect = { type = "error", code = "not_found" }
+expect_absent = ["retry", "after_ms", "details"]

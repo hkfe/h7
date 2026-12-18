@@ -1,0 +1,6 @@
+name = "timeline"
+version = "0.1.0"
+description = "/timeline: this thread's turns, tool calls, approval waits and subagents on a time line"
+author = "h7"
+requires = []
+min_h7 = "0.2.1"
