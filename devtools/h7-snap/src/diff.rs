@@ -9,6 +9,8 @@ use crate::grid::{Grid, Rect};
 
 /// Past this many regions, one region covers them all.
 pub const MAX_REGIONS: usize = 12;
+/// More separate changes than this are one region without merging.
+const MAX_MERGE: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionKind {
@@ -93,16 +95,48 @@ pub fn diff(before: &Grid, after: &Grid) -> SceneDiff {
     }
     let (b, a) = masked(before, after);
     let (cols, rows) = (usize::from(a.cols), usize::from(a.rows));
-    let differs: Vec<bool> = (b.cells.iter().zip(&a.cells))
+    let mut differs: Vec<bool> = (b.cells.iter().zip(&a.cells))
         .map(|(x, y)| x != y)
         .collect();
+    // A wide grapheme changes whole: both its cells, in either grid.
+    let half = |i: usize| b.cells[i].text.is_empty() || a.cells[i].text.is_empty();
+    for i in 0..differs.len() {
+        if !differs[i] {
+            continue;
+        }
+        if i % cols != 0 && half(i) {
+            differs[i - 1] = true;
+        }
+        if (i + 1) % cols != 0 && half(i + 1) {
+            differs[i + 1] = true;
+        }
+    }
     let mut boxes = groups(&differs, cols, rows);
-    merge_close(&mut boxes);
-    if boxes.len() > MAX_REGIONS {
+    // Many scattered changes are one region (and merging them would be slow).
+    if boxes.len() > MAX_MERGE {
         let all = boxes.iter().copied().reduce(union);
         boxes = all.into_iter().collect();
     }
+    merge_close(&mut boxes);
     let cursor_moved = b.cursor != a.cursor;
+    let at = a.cursor.or(b.cursor).unwrap_or((0, 0));
+    let cursor_alone = cursor_moved && !boxes.iter().any(|r| r.contains(at.0, at.1));
+    if boxes.len() + usize::from(cursor_alone) > MAX_REGIONS {
+        // One region, the cursor's cell in it.
+        let cursor = Rect {
+            row: at.0,
+            col: at.1,
+            rows: 1,
+            cols: 1,
+        };
+        let all = boxes.iter().copied().reduce(union);
+        let all = if cursor_alone {
+            all.map(|r| union(r, cursor))
+        } else {
+            all
+        };
+        boxes = all.into_iter().collect();
+    }
     if boxes.is_empty() && !cursor_moved {
         return SceneDiff::Same;
     }
@@ -118,7 +152,6 @@ pub fn diff(before: &Grid, after: &Grid) -> SceneDiff {
         })
         .collect();
     if cursor_moved {
-        let at = a.cursor.or(b.cursor).unwrap_or((0, 0));
         let inside = regions.iter().any(|r| r.rect.contains(at.0, at.1));
         if !inside {
             let rect = Rect {
@@ -174,8 +207,8 @@ fn lines(g: &Grid, rect: Rect) -> Vec<String> {
 pub fn union(x: Rect, y: Rect) -> Rect {
     let row = x.row.min(y.row);
     let col = x.col.min(y.col);
-    let end_row = (x.row + x.rows).max(y.row + y.rows);
-    let end_col = (x.col + x.cols).max(y.col + y.cols);
+    let end_row = (x.row.saturating_add(x.rows)).max(y.row.saturating_add(y.rows));
+    let end_col = (x.col.saturating_add(x.cols)).max(y.col.saturating_add(y.cols));
     Rect {
         row,
         col,
@@ -243,10 +276,8 @@ fn gap(x: Rect, y: Rect) -> (u16, u16) {
         let (a1, b1) = (a0 + an, b0 + bn);
         if a1 <= b0 {
             b0 - a1
-        } else if b1 <= a0 {
-            a0 - b1
         } else {
-            0
+            a0.saturating_sub(b1)
         }
     };
     (
@@ -295,6 +326,51 @@ mod tests {
             SceneDiff::Changed(r) => r,
             other => panic!("not changed: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_wide_change_marks_both_its_cells() {
+        let mut before = grid();
+        before.put(2, 4, "界", Style::default(), &["界"]);
+        let mut after = grid();
+        after.put(2, 4, "世", Style::default(), &["世"]);
+        let r = regions(diff(&before, &after));
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].rect.col, r[0].rect.cols), (4, 2));
+        assert_eq!(r[0].kind, RegionKind::Text);
+        // Narrow then wide: the lead's text is the same, its half is new.
+        let mut narrow = grid();
+        narrow.put(2, 4, "界", Style::default(), &[]);
+        let r = regions(diff(&narrow, &before));
+        assert_eq!((r[0].rect.col, r[0].rect.cols), (4, 2));
+        assert_ne!(r[0].kind, RegionKind::Added);
+    }
+
+    #[test]
+    fn a_cursor_beyond_twelve_regions_makes_one() {
+        let before = Grid::blank("t", 60, 1);
+        let mut after = before.clone();
+        for i in 0..12 {
+            after.put(0, i * 4, "x", Style::default(), &[]);
+        }
+        assert_eq!(regions(diff(&before, &after)).len(), 12);
+        after.cursor = Some((0, 58));
+        let r = regions(diff(&before, &after));
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].rect.contains(0, 58));
+    }
+
+    #[test]
+    fn scattered_changes_are_one_region_quickly() {
+        let before = Grid::blank("t", 300, 200);
+        let mut after = before.clone();
+        for row in (0..200).step_by(4) {
+            for col in (0..300).step_by(4) {
+                after.put(row, col, "x", Style::default(), &[]);
+            }
+        }
+        let r = regions(diff(&before, &after));
+        assert_eq!(r.len(), 1);
     }
 
     #[test]

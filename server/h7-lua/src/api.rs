@@ -73,14 +73,22 @@ pub fn plugin_h7(
         "on",
         lua.create_function(move |_, (event, f): (String, Function)| {
             let mut registry = r.borrow_mut();
+            let subscription = Subscription {
+                registry: Rc::clone(&r),
+                event: event.clone(),
+                owner: Rc::clone(&owner),
+                function: f.clone(),
+                off: std::cell::Cell::new(true),
+            };
             if registry.library(&owner) {
-                return Ok(());
+                return Ok(subscription);
             }
             let script = script_of(&registry, &owner);
             registry
                 .handlers
                 .push((event, script, Rc::clone(&owner), f));
-            Ok(())
+            subscription.off.set(false);
+            Ok(subscription)
         })?,
     )?;
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
@@ -176,6 +184,53 @@ pub fn plugin_h7(
         })?,
     )?;
     h7.set("fs", fs_table(lua)?)?;
+    // The scrubber (lua/scrub.luau): pure, so no permission.
+    let scrub = crate::scrub::load(lua)?;
+    h7.set("scrub", scrub.get::<Function>("scrub")?)?;
+    h7.set("scrub_names", scrub.get::<Function>("names")?)?;
+    h7.set("null", crate::json::null(lua))?;
+    h7.set(
+        "array",
+        lua.create_function(|lua, t: Value| {
+            let t = match t {
+                Value::Nil => lua.create_table()?,
+                Value::Table(t) if t.is_readonly() => {
+                    return Err(crate::error::bad_argument(
+                        "h7.array cannot mark a read-only table; copy it first",
+                    ));
+                }
+                Value::Table(t) => t,
+                other => {
+                    return Err(crate::error::bad_argument(format!(
+                        "h7.array takes a table, not a {}",
+                        other.type_name()
+                    )));
+                }
+            };
+            crate::json::mark_array(lua, &t)?;
+            Ok(t)
+        })?,
+    )?;
+    let name = id.name.clone();
+    h7.set(
+        "error",
+        lua.create_function(move |lua, (code, vars): (Value, Option<Table>)| {
+            let Value::String(code) = code else {
+                return Err(crate::error::bad_argument(
+                    "h7.error takes a code such as \"not_found\"",
+                ));
+            };
+            crate::error::plugin_error(lua, &name, &code.to_str()?, vars)
+        })?,
+    )?;
+    let api = lua.create_table()?;
+    api.set("version", crate::api_version::API_VERSION)?;
+    api.set(
+        "has",
+        lua.create_function(|_, name: String| Ok(crate::api_version::has(&name)))?,
+    )?;
+    api.set_readonly(true);
+    h7.set("api", api)?;
     let about = setup.about.clone().unwrap_or_else(|| crate::About {
         version: env!("CARGO_PKG_VERSION").into(),
         ..crate::About::default()
@@ -204,6 +259,7 @@ pub fn plugin_h7(
         "presence",
         presence_table(lua, registry, &id, setup.presence.clone())?,
     )?;
+    h7.set("approvals", approvals_table(lua, registry, &id)?)?;
     h7.set(
         "agents",
         agents_table(lua, registry, &id, setup.agents.clone())?,
@@ -288,7 +344,7 @@ pub fn plugin_h7(
                 Ok(kept)
             })?,
         )?;
-        let c = Arc::clone(&core);
+        let (c, r, owner) = (Arc::clone(&core), Rc::clone(registry), Rc::clone(&id));
         h7.set(
             "chat",
             lua.create_function(move |lua, id: String| {
@@ -301,6 +357,7 @@ pub fn plugin_h7(
                 table.set("name", extras.name)?;
                 table.set("pinned", extras.pinned)?;
                 table.set("named_by", extras.named_by)?;
+                meta_methods(lua, &table, &c, &r, &owner, Some(id))?;
                 Ok(Value::Table(table))
             })?,
         )?;
@@ -312,8 +369,115 @@ pub fn plugin_h7(
                 Ok(())
             })?,
         )?;
+        // The same, grouped: `h7.chats.rename`, `.pin` and `.get`.
+        let chats = lua.create_table()?;
+        for (new, old) in [
+            ("rename", "rename_chat"),
+            ("pin", "pin_chat"),
+            ("get", "chat"),
+        ] {
+            chats.set(new, h7.get::<Function>(old)?)?;
+        }
+        h7.set("chats", chats)?;
     }
     Ok(h7)
+}
+
+/// `:meta()` and `:set_meta(key, value, {inherit = true}?)` on `table`,
+/// for chat `chat` (none: a thread with no chat yet): what the acting
+/// plugin keeps about the chat, its own only (see
+/// [`h7_core::Core::set_plugin_meta`]). Folder plugins keep none.
+fn meta_methods(
+    lua: &Lua,
+    table: &Table,
+    core: &Arc<h7_core::Core>,
+    registry: &Rc<RefCell<Registry>>,
+    owner: &Rc<PluginId>,
+    chat: Option<String>,
+) -> Result<()> {
+    let (c, r, o, id) = (
+        Arc::clone(core),
+        Rc::clone(registry),
+        Rc::clone(owner),
+        chat.clone(),
+    );
+    table.set(
+        "meta",
+        lua.create_function(move |lua, _this: Value| {
+            let plugin = meta_plugin(&r, &o, "meta")?;
+            match &id {
+                Some(id) => to_lua(lua, &c.plugin_meta(id, &plugin)),
+                None => Ok(Value::Table(lua.create_table()?)),
+            }
+        })?,
+    )?;
+    let (c, r, o) = (Arc::clone(core), Rc::clone(registry), Rc::clone(owner));
+    table.set(
+        "set_meta",
+        lua.create_function(
+            move |lua, (_this, key, value, options): (Value, String, Value, Option<Table>)| {
+                let plugin = meta_plugin(&r, &o, "set_meta")?;
+                let Some(id) = &chat else {
+                    return Err(mlua::Error::runtime(
+                        "set_meta: the thread has no chat yet (it gets one with its first message)",
+                    ));
+                };
+                let inherit = match &options {
+                    Some(options) => options.get::<Option<bool>>("inherit")?.unwrap_or(false),
+                    None => false,
+                };
+                let value: Option<serde_json::Value> = match value {
+                    Value::Nil => None,
+                    value => Some(lua.from_value(value)?),
+                };
+                (c.set_plugin_meta(id, &plugin, &key, value, inherit))
+                    .map_err(|e| mlua::Error::runtime(format!("set_meta: {e}")))
+            },
+        )?,
+    )?;
+    Ok(())
+}
+
+/// The plugin whose meta a `:meta` call reads: the one acting, which must
+/// be the handle's own, and never a folder's (`E_META_FOLDER`).
+fn meta_plugin(registry: &Rc<RefCell<Registry>>, owner: &PluginId, call: &str) -> Result<String> {
+    acting_owner(&registry.borrow(), owner, call)?;
+    if matches!(owner.origin, Origin::Folder(_)) {
+        return Err(mlua::Error::runtime(format!(
+            "{call}: folder plugins keep no chat meta (E_META_FOLDER)"
+        )));
+    }
+    Ok(owner.name.clone())
+}
+
+/// What `h7.on` returns: `:off()` stops that handler. Calling it again
+/// does nothing.
+struct Subscription {
+    registry: Rc<RefCell<Registry>>,
+    event: String,
+    owner: Rc<PluginId>,
+    function: Function,
+    off: std::cell::Cell<bool>,
+}
+
+impl UserData for Subscription {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("off", |_, this, ()| {
+            if this.off.replace(true) {
+                return Ok(());
+            }
+            let mut r = this.registry.borrow_mut();
+            let found = r.handlers.iter().position(|(event, _, owner, f)| {
+                *event == this.event
+                    && Rc::ptr_eq(owner, &this.owner)
+                    && f.to_pointer() == this.function.to_pointer()
+            });
+            if let Some(at) = found {
+                r.handlers.remove(at);
+            }
+            Ok(())
+        });
+    }
 }
 
 /// The file of plugin `id` that runs or loads now (`dispatch/sanitize.luau`
@@ -777,6 +941,7 @@ impl UserData for LuaSession {
             }
             drive(lua, this, Drive::Mode(mode))
         });
+        methods.add_method("fork", fork_thread);
         methods.add_method("set_effort", |lua, this, effort: String| {
             drive(lua, this, Drive::Effort(effort))
         });
@@ -821,6 +986,18 @@ impl UserData for LuaSession {
         methods.add_method("history", |lua, this, ()| {
             to_lua(lua, &this.session.history())
         });
+        methods.add_method("meta", |lua, this, ()| {
+            this.meta_table(lua)?
+                .get::<Function>("meta")?
+                .call::<Value>(Value::Nil)
+        });
+        methods.add_method(
+            "set_meta",
+            |lua, this, (key, value, options): (String, Value, Option<Table>)| {
+                let set = this.meta_table(lua)?.get::<Function>("set_meta")?;
+                set.call::<()>((Value::Nil, key, value, options))
+            },
+        );
         methods.add_method("key", |_, this, ()| Ok(this.session.key()));
         methods.add_method("agents", |lua, this, ()| {
             to_lua(lua, &this.session.agents())
@@ -830,10 +1007,58 @@ impl UserData for LuaSession {
 }
 
 impl LuaSession {
+    /// `meta` and `set_meta` for the thread's chat, as `h7.chat` has them.
+    fn meta_table(&self, lua: &Lua) -> Result<Table> {
+        let core = self.registry.borrow().setup.core.clone();
+        let Some(core) = core else {
+            return Err(mlua::Error::runtime("meta: no chats here"));
+        };
+        let table = lua.create_table()?;
+        let chat = self.session.status().session_id;
+        meta_methods(lua, &table, &core, &self.registry, &self.owner, chat)?;
+        Ok(table)
+    }
+
     /// The thread the entry point that runs is about.
     fn own(&self) -> bool {
         (self.registry.borrow().own.as_ref()).is_some_and(|own| own.same(&self.session))
     }
+}
+
+/// `session:fork({at_entry, name})`: a new thread from this thread's chat
+/// (see the hub's `fork`), as `{session_id}` or `{error}`. Another
+/// plugin's thread only with what driving it needs.
+fn fork_thread(lua: &Lua, this: &LuaSession, opts: Option<Table>) -> Result<Table> {
+    let (at_entry, name) = match &opts {
+        Some(opts) => (
+            opts.get::<Option<String>>("at_entry")?,
+            opts.get::<Option<String>>("name")?,
+        ),
+        None => (None, None),
+    };
+    let access = {
+        let r = this.registry.borrow();
+        acting_owner(&r, &this.owner, "session:fork")?;
+        let declares = (r.declared.get(&this.owner.name)).is_some_and(|d| d.contains("sessions"));
+        if !this.own() && !(declares && sessions_allowed(&r, &this.owner)) {
+            return Err(mlua::Error::runtime(format!(
+                "session:fork: the {} plugin may fork only the thread its event or command is about, until you let it drive other threads",
+                this.owner.label()
+            )));
+        }
+        r.setup.fork.clone()
+    };
+    let Some(access) = access else {
+        return Err(mlua::Error::runtime(
+            "session:fork: threads cannot be forked here",
+        ));
+    };
+    let answer = lua.create_table()?;
+    match access(&this.session, at_entry, name) {
+        Ok(id) => answer.set("session_id", id)?,
+        Err(why) => answer.set("error", why)?,
+    }
+    Ok(answer)
 }
 
 /// What a plugin does to a thread: drives it.
@@ -1234,7 +1459,41 @@ fn fs_table(lua: &Lua) -> Result<Table> {
                 .into_owned())
         })?,
     )?;
+    fs.set(
+        "exists",
+        lua.create_function(|_, path: String| Ok(exists(std::path::Path::new(&path))))?,
+    )?;
+    fs.set(
+        "find_up",
+        lua.create_function(|_, (dir, name): (String, String)| {
+            let found = find_up(std::path::Path::new(&dir), &name);
+            Ok(found.map(|p| p.to_string_lossy().into_owned()))
+        })?,
+    )?;
     Ok(fs)
+}
+
+/// `h7.fs.exists(path)`: a file or folder is there. Never asks a network
+/// share or a device (see [`readable`]): false for those.
+fn exists(path: &std::path::Path) -> bool {
+    readable(path) && std::fs::symlink_metadata(path).is_ok()
+}
+
+/// `h7.fs.find_up(dir, name)`: `dir/name`, else the same in each folder
+/// above `dir`, the nearest first, up to the root: what a plugin looks for
+/// to know the repository or project a folder is in (`.git`). `name` is
+/// one plain name, never a path.
+fn find_up(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+    let mut parts = std::path::Path::new(name).components();
+    let plain = matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();
+    if !plain || !readable(dir) {
+        return None;
+    }
+    (dir.ancestors())
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.join(name))
+        .find(|candidate| exists(candidate))
 }
 
 /// Whether `model` is a plain model name or alias (`haiku`,
@@ -1399,6 +1658,35 @@ fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, w
 /// `clear()` takes it away, and `status()` is `{state, text}`. The first
 /// time, the user is asked whether the plugin may (H7's default plugins
 /// may); until then the latest activity waits.
+/// `h7.approvals.on_request(fn(req))`: the plugin's one approvals hook
+/// (a second call replaces it). It may only narrow: see
+/// [`crate::Scripts::approvals`]. No permission is needed, and a folder's
+/// plugins may have one too.
+fn approvals_table(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
+) -> Result<Table> {
+    let approvals = lua.create_table()?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
+    approvals.set(
+        "on_request",
+        lua.create_function(move |_, f: Function| {
+            let mut registry = r.borrow_mut();
+            if registry.library(&owner) {
+                return Ok(());
+            }
+            // Only the plugin itself, never one it handed this table to.
+            acting_owner(&registry, &owner, "h7.approvals.on_request")?;
+            let script = script_of(&registry, &owner);
+            registry.approvals.retain(|(_, o, _)| **o != *owner);
+            registry.approvals.push((script, Rc::clone(&owner), f));
+            Ok(())
+        })?,
+    )?;
+    Ok(approvals)
+}
+
 fn presence_table(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -2012,8 +2300,61 @@ fn readable(path: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::readable;
+    use super::{exists, find_up, readable};
     use std::path::Path;
+
+    #[test]
+    fn find_up_finds_the_nearest_and_stops_at_the_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let deep = repo.join("src").join("deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        assert_eq!(find_up(&deep, ".git"), Some(repo.join(".git")));
+        assert_eq!(find_up(&repo, ".git"), Some(repo.join(".git")));
+        // A nearer one wins.
+        std::fs::write(deep.join(".git"), "gitdir: elsewhere").unwrap();
+        assert_eq!(find_up(&deep, ".git"), Some(deep.join(".git")));
+        // Not found anywhere up to the root.
+        assert_eq!(find_up(&deep, "no-such-file-h7-test"), None);
+        // From a root itself.
+        let root = deep.ancestors().last().unwrap();
+        assert_eq!(find_up(root, "no-such-file-h7-test"), None);
+        // Only a plain name.
+        assert_eq!(find_up(&deep, "../repo"), None);
+        assert_eq!(find_up(&deep, "src/deep"), None);
+        assert_eq!(find_up(&deep, ""), None);
+    }
+
+    #[test]
+    fn find_up_follows_a_symlinked_folder_as_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        std::fs::create_dir_all(real.join("inner")).unwrap();
+        std::fs::write(temp.path().join("marker"), "").unwrap();
+        let link = temp.path().join("link");
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&real, &link).is_ok();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_dir(&real, &link).is_ok();
+        // Windows without developer mode may not let a test make one.
+        if !made {
+            return;
+        }
+        let from = link.join("inner");
+        assert_eq!(find_up(&from, "marker"), Some(temp.path().join("marker")));
+        assert!(exists(&link));
+    }
+
+    #[test]
+    fn network_shares_and_devices_are_never_looked_at() {
+        if !cfg!(windows) {
+            return;
+        }
+        assert!(!exists(Path::new(r"\\host\share\x")));
+        assert_eq!(find_up(Path::new(r"\\host\share\repo"), ".git"), None);
+        assert_eq!(find_up(Path::new(r"\\?\C:\repo"), ".git"), None);
+    }
 
     #[test]
     fn local_files_are_readable() {

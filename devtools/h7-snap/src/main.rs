@@ -11,13 +11,13 @@
 //! each scene that differs and `summary.json`. Exit 2 is a usage or input
 //! error.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use h7_snap::diff::SceneDiff;
 use h7_snap::grid::parse;
 use h7_snap::render::{Fonts, RenderOpts, encode_png, render};
-use h7_snap::report::{check_text, compare, load_dir, report, scene_json};
+use h7_snap::report::{check_text, compare, load_dir, read_snap, report, scene_json};
 
 const USAGE: &str = "usage:
   h7-snap render <file.snap> -o <file.png>
@@ -50,7 +50,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         Some("render") => {
             let input = args.get(1).ok_or(USAGE)?;
             let out = need(args, "-o")?;
-            let text = std::fs::read_to_string(input).map_err(|e| format!("{input}: {e}"))?;
+            let text = read_snap(Path::new(input))?;
             let grid = parse(&text).map_err(|e| format!("{input}: {e}"))?;
             let fonts = Fonts::bundled()?;
             let (image, warnings) = render(&grid, &fonts, &RenderOpts::default());

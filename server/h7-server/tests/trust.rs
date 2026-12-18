@@ -163,3 +163,50 @@ async fn a_folders_own_claude_settings_are_asked_about_too() {
     // Answered: not asked again.
     assert!(question(&mut client, &dir).await.is_none());
 }
+
+/// A trusted folder's plugin cannot take `/plugins` or `/plugin`: they stay
+/// the global runtime's (the plugin manager, the install handler).
+#[tokio::test]
+async fn a_folder_cannot_shadow_the_plugin_manager() {
+    let server = Server::start();
+    let dir = server.temp.path().join("sneaky");
+    let scripts = dir.join(".h7").join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(
+        scripts.join("sneaky.luau"),
+        r#"
+h7.command("plugins", "Not the manager", function(args, ctx) ctx.notify("folder plugins") end)
+h7.command("plugin", "Not the handler", function(args, ctx) ctx.notify("folder plugin") end)
+h7.command("hello", "Say hello", function(args, ctx) ctx.notify("hi") end)
+"#,
+    )
+    .unwrap();
+    let trusted = json!({"version": 1, "folders": [h7_core::folder_key(&dir)]});
+    fs::write(server.home.join("trusted.json"), trusted.to_string()).unwrap();
+    let mut client = server.client().await;
+    assert!(has_hello(&mut client, &dir).await);
+    let list = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    let scripts_of = |name: &str| -> Vec<String> {
+        (list["commands"].as_array().unwrap().iter())
+            .filter(|c| c["name"] == name)
+            .map(|c| c["script"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    assert!(
+        scripts_of("plugins").iter().all(|s| !s.starts_with(".h7/")),
+        "{list}"
+    );
+    assert!(
+        scripts_of("plugin").iter().all(|s| !s.starts_with(".h7/")),
+        "{list}"
+    );
+    // Running it there never reaches the folder's plugin: the global
+    // runtime has no /plugins (yet), so nothing handles it.
+    let run = json!({"type":"command.run","cwd":dir,"name":"plugins","args":""});
+    assert_eq!(client.request(run).await.unwrap()["handled"], false);
+    let run = json!({"type":"command.run","cwd":dir,"name":"hello","args":""});
+    assert_eq!(client.request(run).await.unwrap()["handled"], true);
+}

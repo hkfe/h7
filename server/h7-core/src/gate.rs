@@ -1,0 +1,425 @@
+//! The approval gate: how core's typed rule match and plugin hooks combine.
+//!
+//! Core finds the rules the user made that cover a request
+//! ([`Rule::allows`]); those are the upper bound. Plugin hooks may only
+//! narrow: each answers pass, ask or deny, and may remove or limit the
+//! "don't ask again" offer. There is deliberately no way for a hook to
+//! answer allow. [`compose`] is the whole decision, pure and tested here.
+//!
+//! A request is auto-allowed only if a user-made rule covers it, every hook
+//! that ran passed, every hook answered in time, and no hook was lost to
+//! faults.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::rules::Rule;
+
+/// How long the gate waits for plugin hooks before it asks the user.
+pub const GATE_DEADLINE: Duration = Duration::from_millis(250);
+
+/// Where a rule lives. Session: `threads.json` (today's shape). Folder and
+/// Global: `<home>/rules.json`. Config: the home `config.toml`
+/// `[approvals] allow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleScope {
+    Session,
+    Folder,
+    Global,
+    Config,
+}
+
+impl RuleScope {
+    /// The scopes a "don't ask again" offer may name. Config rules are
+    /// written by the user in `config.toml`, never by a click.
+    pub const OFFERABLE: [RuleScope; 3] =
+        [RuleScope::Session, RuleScope::Folder, RuleScope::Global];
+
+    /// Its name on the wire and in Luau: `session`, `folder`, `global`,
+    /// `config`.
+    pub fn name(self) -> &'static str {
+        match self {
+            RuleScope::Session => "session",
+            RuleScope::Folder => "folder",
+            RuleScope::Global => "global",
+            RuleScope::Config => "config",
+        }
+    }
+
+    /// The scope named `name`, if any.
+    pub fn parse(name: &str) -> Option<RuleScope> {
+        [
+            RuleScope::Session,
+            RuleScope::Folder,
+            RuleScope::Global,
+            RuleScope::Config,
+        ]
+        .into_iter()
+        .find(|s| s.name() == name)
+    }
+
+    /// Which eligible rule wins when several cover a request: the
+    /// narrowest scope first.
+    fn rank(self) -> u8 {
+        match self {
+            RuleScope::Session => 0,
+            RuleScope::Folder => 1,
+            RuleScope::Global => 2,
+            RuleScope::Config => 3,
+        }
+    }
+}
+
+/// A user-made rule that core's typed match says covers a request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Eligible {
+    pub rule: Rule,
+    pub scope: RuleScope,
+    pub label: String,
+}
+
+/// Core's "don't ask again" candidate for a request
+/// ([`Rule::for_request`]), and the scopes it may be kept in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offer {
+    pub rule: Rule,
+    pub label: String,
+    /// A subset of [`RuleScope::OFFERABLE`].
+    pub scopes: Vec<RuleScope>,
+}
+
+/// What a plugin hook is given. Owned, so it can cross threads.
+#[derive(Debug, Clone)]
+pub struct GateRequest {
+    pub session_id: String,
+    pub request_id: String,
+    /// The `claude` process generation; an answer for an older one is
+    /// dropped.
+    pub generation: u64,
+    pub tool: String,
+    /// The full input, never the copy cut for the wire.
+    pub input: Value,
+    pub cwd: PathBuf,
+    pub agent_id: Option<String>,
+    pub mode: String,
+    /// Empty: the user is asked anyway, though hooks may still deny.
+    pub eligible: Vec<Eligible>,
+    pub offer: Option<Offer>,
+}
+
+/// One hook's answer. There is deliberately no Allow.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Narrow {
+    Pass,
+    Ask,
+    Deny { reason: String },
+}
+
+/// How a hook shapes the offer: it can only remove it, or remove scopes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OfferChoice {
+    pub suppress: bool,
+    /// The scopes this hook lets the offer keep; `None` keeps them all.
+    pub scopes: Option<Vec<RuleScope>>,
+}
+
+/// Every hook's answer to one request.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Verdicts {
+    /// `(plugin, answer, offer choice)`, in plugin load order.
+    pub answers: Vec<(String, Narrow, OfferChoice)>,
+    /// Hooks that errored or ran out of time: each counts as Ask.
+    pub missing: Vec<String>,
+    /// Hooks whose plugin was turned off by faults: Ask until the user
+    /// fixes, disables or removes it.
+    pub lost: Vec<String>,
+}
+
+/// The bridge to plugin hooks; the server implements it over the Luau
+/// runtime.
+pub trait Policy: Send + Sync {
+    /// False only if no approvals hook can apply to a thread in `cwd`:
+    /// none is registered or lost, and that folder's own plugins are known.
+    /// Then requests skip the hooks. It runs under the session's lock, so
+    /// it must be quick and never call back into the session.
+    fn active(&self, cwd: &Path) -> bool;
+    /// Asks every hook about `req` and calls `done` at most once with their
+    /// answers. Core arms its own timer for `deadline` too, so a policy
+    /// that never calls `done` makes the request ask, never hang.
+    fn decide(&self, req: GateRequest, deadline: Duration, done: Box<dyn FnOnce(Verdicts) + Send>);
+}
+
+/// What the gate does with a request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Final {
+    /// Answer yes without asking, by this user-made rule.
+    Allow { label: String, scope: RuleScope },
+    /// Show the request to the user, with this "don't ask again" offer.
+    Ask { offer: Option<Offer> },
+    /// Answer no, naming the plugin that refused and why.
+    Deny { by: String, reason: String },
+}
+
+/// Combines core's eligible rules and offer with the hooks' answers.
+/// `verdicts` is `None` when the deadline passed first.
+///
+/// 1. Any Deny denies; the first in load order names it.
+/// 2. No answers in time, a missing or lost hook, or any Ask: ask.
+/// 3. Otherwise a covering user rule allows, the narrowest scope first.
+/// 4. Otherwise ask.
+///
+/// An Ask's offer is dropped if any hook suppressed it, and its scopes are
+/// what every hook allowed of core's; none left drops it.
+pub fn compose(eligible: &[Eligible], offer: Option<Offer>, verdicts: Option<&Verdicts>) -> Final {
+    let ask = |verdicts: Option<&Verdicts>| Final::Ask {
+        offer: shape(offer.clone(), verdicts),
+    };
+    let Some(v) = verdicts else {
+        return ask(None);
+    };
+    let denied = v.answers.iter().find_map(|(by, narrow, _)| match narrow {
+        Narrow::Deny { reason } => Some((by, reason)),
+        _ => None,
+    });
+    if let Some((by, reason)) = denied {
+        return Final::Deny {
+            by: by.clone(),
+            reason: reason.clone(),
+        };
+    }
+    let unsure = !v.missing.is_empty()
+        || !v.lost.is_empty()
+        || v.answers.iter().any(|(_, n, _)| *n != Narrow::Pass);
+    if unsure {
+        return ask(Some(v));
+    }
+    match eligible.iter().min_by_key(|e| e.scope.rank()) {
+        Some(e) => Final::Allow {
+            label: e.label.clone(),
+            scope: e.scope,
+        },
+        None => ask(Some(v)),
+    }
+}
+
+/// Core's offer as the hooks left it: only offerable scopes core named,
+/// minus any a hook removed; `None` if suppressed or nothing is left.
+fn shape(offer: Option<Offer>, verdicts: Option<&Verdicts>) -> Option<Offer> {
+    let mut offer = offer?;
+    let mut scopes: Vec<RuleScope> = RuleScope::OFFERABLE
+        .into_iter()
+        .filter(|s| offer.scopes.contains(s))
+        .collect();
+    for (_, _, choice) in verdicts.map(|v| v.answers.as_slice()).unwrap_or_default() {
+        if choice.suppress {
+            return None;
+        }
+        if let Some(kept) = &choice.scopes {
+            scopes.retain(|s| kept.contains(s));
+        }
+    }
+    if scopes.is_empty() {
+        return None;
+    }
+    offer.scopes = scopes;
+    Some(offer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(word: &str) -> Rule {
+        Rule::Command {
+            tool: "Bash".into(),
+            words: vec![word.into()],
+        }
+    }
+
+    fn eligible(scope: RuleScope) -> Eligible {
+        Eligible {
+            rule: rule("cargo"),
+            scope,
+            label: format!("cargo ({})", scope.name()),
+        }
+    }
+
+    fn offer() -> Offer {
+        Offer {
+            rule: rule("cargo"),
+            label: "cargo".into(),
+            scopes: RuleScope::OFFERABLE.to_vec(),
+        }
+    }
+
+    fn answers(list: &[(&str, Narrow)]) -> Verdicts {
+        Verdicts {
+            answers: (list.iter())
+                .map(|(p, n)| (p.to_string(), n.clone(), OfferChoice::default()))
+                .collect(),
+            ..Verdicts::default()
+        }
+    }
+
+    fn deny(reason: &str) -> Narrow {
+        Narrow::Deny {
+            reason: reason.into(),
+        }
+    }
+
+    #[test]
+    fn the_first_deny_in_load_order_wins() {
+        let v = answers(&[
+            ("a", Narrow::Pass),
+            ("b", deny("no .env")),
+            ("c", deny("later")),
+        ]);
+        let got = compose(&[eligible(RuleScope::Session)], Some(offer()), Some(&v));
+        assert_eq!(
+            got,
+            Final::Deny {
+                by: "b".into(),
+                reason: "no .env".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_deny_wins_over_a_missing_or_lost_hook() {
+        let mut v = answers(&[("a", deny("x"))]);
+        v.missing.push("m".into());
+        v.lost.push("l".into());
+        assert!(matches!(compose(&[], None, Some(&v)), Final::Deny { .. }));
+    }
+
+    #[test]
+    fn a_deadline_with_no_answers_asks_even_when_a_rule_covers_it() {
+        let got = compose(&[eligible(RuleScope::Session)], Some(offer()), None);
+        assert_eq!(
+            got,
+            Final::Ask {
+                offer: Some(offer())
+            }
+        );
+    }
+
+    #[test]
+    fn a_missing_lost_or_asking_hook_asks() {
+        let e = [eligible(RuleScope::Session)];
+        let mut missing = answers(&[("a", Narrow::Pass)]);
+        missing.missing.push("b".into());
+        let mut lost = answers(&[("a", Narrow::Pass)]);
+        lost.lost.push("b".into());
+        let asking = answers(&[("a", Narrow::Pass), ("b", Narrow::Ask)]);
+        for v in [missing, lost, asking] {
+            assert!(
+                matches!(compose(&e, None, Some(&v)), Final::Ask { .. }),
+                "{v:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn all_pass_allows_by_the_narrowest_covering_rule() {
+        let v = answers(&[("a", Narrow::Pass)]);
+        let e = [
+            eligible(RuleScope::Config),
+            eligible(RuleScope::Global),
+            eligible(RuleScope::Folder),
+        ];
+        let got = compose(&e, None, Some(&v));
+        assert_eq!(
+            got,
+            Final::Allow {
+                label: "cargo (folder)".into(),
+                scope: RuleScope::Folder
+            }
+        );
+        // No hooks at all, in time: the same.
+        let none = Verdicts::default();
+        assert!(matches!(
+            compose(&e, None, Some(&none)),
+            Final::Allow { .. }
+        ));
+    }
+
+    #[test]
+    fn nothing_eligible_asks_even_when_all_pass() {
+        let v = answers(&[("a", Narrow::Pass)]);
+        assert!(matches!(
+            compose(&[], Some(offer()), Some(&v)),
+            Final::Ask { offer: Some(_) }
+        ));
+    }
+
+    #[test]
+    fn one_suppress_drops_the_offer() {
+        let mut v = answers(&[("a", Narrow::Ask), ("b", Narrow::Pass)]);
+        v.answers[1].2.suppress = true;
+        assert_eq!(
+            compose(&[], Some(offer()), Some(&v)),
+            Final::Ask { offer: None }
+        );
+    }
+
+    #[test]
+    fn offer_scopes_are_what_every_hook_kept() {
+        let mut v = answers(&[("a", Narrow::Pass), ("b", Narrow::Pass)]);
+        v.answers[0].2.scopes = Some(vec![RuleScope::Session, RuleScope::Folder]);
+        v.answers[1].2.scopes = Some(vec![RuleScope::Folder, RuleScope::Global]);
+        let Final::Ask { offer: Some(o) } = compose(&[], Some(offer()), Some(&v)) else {
+            panic!("expected an offer");
+        };
+        assert_eq!(o.scopes, vec![RuleScope::Folder]);
+        // Nothing in common: no offer.
+        v.answers[1].2.scopes = Some(vec![RuleScope::Global]);
+        assert_eq!(
+            compose(&[], Some(offer()), Some(&v)),
+            Final::Ask { offer: None }
+        );
+    }
+
+    #[test]
+    fn a_hook_cannot_add_a_scope_core_did_not_offer() {
+        let mut v = answers(&[("a", Narrow::Pass)]);
+        v.answers[0].2.scopes = Some(vec![RuleScope::Global, RuleScope::Config]);
+        let only_session = Offer {
+            scopes: vec![RuleScope::Session],
+            ..offer()
+        };
+        assert_eq!(
+            compose(&[], Some(only_session), Some(&v)),
+            Final::Ask { offer: None }
+        );
+    }
+
+    #[test]
+    fn config_is_never_offered() {
+        let with_config = Offer {
+            scopes: vec![RuleScope::Config, RuleScope::Session],
+            ..offer()
+        };
+        let Final::Ask { offer: Some(o) } = compose(&[], Some(with_config), None) else {
+            panic!("expected an offer");
+        };
+        assert_eq!(o.scopes, vec![RuleScope::Session]);
+    }
+
+    #[test]
+    fn scope_names_round_trip() {
+        for s in [
+            RuleScope::Session,
+            RuleScope::Folder,
+            RuleScope::Global,
+            RuleScope::Config,
+        ] {
+            assert_eq!(RuleScope::parse(s.name()), Some(s));
+            assert_eq!(serde_json::to_value(s).unwrap(), Value::from(s.name()));
+        }
+        assert_eq!(RuleScope::parse("everywhere"), None);
+    }
+}

@@ -7,7 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-fontdue = "0.9"
+fontdue = { version = "0.9", default-features = false, features = ["hashbrown"] }
 png = "0.18"
 serde_json.workspace = true
 unicode-segmentation.workspace = true
