@@ -116,6 +116,11 @@ input = "API_KEY=hunter2 and password: \"p4ss\""
 want = "API_KEY=<redacted> and password: \"<redacted>\""
 
 [[case]]
+name = "a secret's key inside another key's value"
+input = "Error: password=hunter2 and url: https://h.example/x?token=abc123"
+want = "Error: password=<redacted> and url: https://h.example/x?token=<redacted>"
+
+[[case]]
 name = "URL credentials"
 input = "https://bob:s3cret@github.com/o/r"
 want = "https://<redacted>@github.com/o/r"

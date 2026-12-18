@@ -424,3 +424,19 @@ fn diagnostics_escape_control_characters() {
         "{shown}"
     );
 }
+
+#[test]
+fn a_schema_2_plugin_can_ask_for_every_permission_the_api_checks() {
+    // `h7.history` needs `history`: a schema-2 plugin declares it here,
+    // its `--!` line no longer counts.
+    let m = manifest(
+        "usage",
+        "1.0.0",
+        "[permissions]\nhistory = \"reads token counts from your chats\"",
+    );
+    assert!(m.permissions.has("history"));
+    assert_eq!(
+        m.permissions.why("history"),
+        Some("reads token counts from your chats")
+    );
+}

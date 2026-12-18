@@ -206,6 +206,34 @@ fn the_book_reads_a_store_once_on_first_use() {
 }
 
 #[test]
+fn a_purge_marked_while_h7_ran_deletes_the_data_before_it_is_read() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("plugin-data/p");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("store.json"),
+        r#"{"version":0,"data":{"k":"old"}}"#,
+    )
+    .unwrap();
+    // `h7 plugin remove p --purge` while a server ran: only marked.
+    fs::write(dir.join(".purge"), "").unwrap();
+    fs::write(
+        home.path().join("p.luau"),
+        r#"h7.command("use", "", function(_, ctx)
+  assert(h7.store.get("k") == nil)
+  assert(h7.store.set("k", "new"))
+  assert(h7.store.get("k") == "new")
+  ctx.notify("ok")
+end)"#,
+    )
+    .unwrap();
+    let mut scripts = load(home.path());
+    assert_eq!(run(&mut scripts, "use", ""), ["ok"]);
+    // Deleted, mark and all: the writer has nothing left to purge.
+    assert!(!dir.exists());
+}
+
+#[test]
 fn an_unreadable_store_is_not_replaced() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("plugin-data/p");

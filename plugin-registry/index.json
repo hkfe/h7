@@ -91,10 +91,10 @@
         "prompt.luau",
         "sanitize.luau"
       ],
-      "hash": "2635512e9253eabbf20d048e149e5eb3ace0318e63773aa3bcae83d2df0a66dd",
+      "hash": "a747f55519510619c31845c9d36441a331b7cedd04d531b52189c391fc99d8ed",
       "min_h7": "0.2.0",
       "requires": [],
-      "version": "0.4.6"
+      "version": "0.4.7"
     },
     "fork": {
       "author": "h7",

@@ -91,6 +91,10 @@ GROUPS = {
         "qa/fixtures/*",
         # The snapshot comment's checks (snap-comment.yml runs them).
         "devtools/h7-snap/*.py",
+        # The editor definitions and the reference made from them
+        # (tools/test_gen_plugin_docs.py checks it is up to date).
+        "server/h7-lua/types/*",
+        "docs/plugins/api.md",
         # The docs generator (h7.dev/docs) and its tests.
         "devtools/docs/*",
     ],

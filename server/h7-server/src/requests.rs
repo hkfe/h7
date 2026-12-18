@@ -85,15 +85,18 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 (Decision::Always, _) => {
                     use h7_core::gate::RuleScope;
                     let scope = match scope {
-                        None | Some(ApproveScope::Session) => RuleScope::Session,
-                        Some(ApproveScope::Folder) => RuleScope::Folder,
-                        Some(ApproveScope::Global) => RuleScope::Global,
+                        // A window from before scopes: "this session".
+                        None => None,
+                        Some(ApproveScope::Session) => Some(RuleScope::Session),
+                        Some(ApproveScope::Folder) => Some(RuleScope::Folder),
+                        Some(ApproveScope::Global) => Some(RuleScope::Global),
                     };
                     return reply(
                         conn,
                         id,
-                        with_session(hub, &session_id, |s| {
-                            s.approve_always_in(&request_id, scope)
+                        with_session(hub, &session_id, |s| match scope {
+                            Some(scope) => s.approve_always_in(&request_id, scope),
+                            None => s.approve_always_unscoped(&request_id),
                         }),
                     );
                 }
