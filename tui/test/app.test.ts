@@ -4,7 +4,7 @@ import { char, ctrl, key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
 import { App, GUARD_MS } from "../src/state/app"
 import type { ClientMessage } from "../src/protocol"
-import { hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
+import { demo, hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
 
 let w: World
 afterEach(() => w?.close())
@@ -923,6 +923,22 @@ describe("every thread, from any window", () => {
       await waitFor(() => w.app.session?.session_id === session.session_id, "the switch")
       expect(w.app.cards).toHaveLength(1)
       expect(w.app.needYou()).toBe(0)
+    } finally {
+      other.close()
+    }
+  })
+
+  test("the need-you count names the key a script bound to the threads list", async () => {
+    w = await world({ ...demo, ui: [{ kind: "keys", bindings: [{ key: "ctrl+b", description: "threads" }] }] })
+    await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+    const { Client } = await import("../src/connection/client")
+    const other = await Client.connect(w.address)
+    try {
+      const { session } = await other.request({ type: "session.open", cwd: "/work/demo" })
+      await other.request({ type: "session.send", session_id: session.session_id, text: "write it" })
+      await other.request({ type: "session.detach", session_id: session.session_id })
+      await waitFor(() => w!.app.needYou() === 1, "the thread to need you")
+      expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).toContain("◆ 1 need you ctrl+b")
     } finally {
       other.close()
     }
