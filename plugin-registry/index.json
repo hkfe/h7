@@ -221,6 +221,18 @@
       ],
       "version": "0.2.1"
     },
+    "timeline": {
+      "author": "h7",
+      "description": "/timeline: this thread's turns, tool calls, approval waits and subagents on a time line",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "89cdcc3233c15522556ead69c7c40d0bfb953673185a553b3ab13c420795befb",
+      "min_h7": "0.2.1",
+      "requires": [],
+      "version": "0.1.0"
+    },
     "usage": {
       "author": "h7",
       "description": "/usage [days]: tokens Claude used, by day and by model, with estimated cost",

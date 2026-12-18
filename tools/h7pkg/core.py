@@ -11,6 +11,7 @@ too: the index marks them ``"default": true``.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -647,8 +648,10 @@ def reset_defaults(
     return [line for line in done.stdout.splitlines() if line.strip()]
 
 
-def place(home: Home, name: str, files: dict[str, bytes]) -> None:
-    """Writes a plugin's files into a fresh folder, then swaps it in."""
+def place(home: Home, name: str, files: dict[str, bytes], keep: Path | None = None) -> None:
+    """Writes a plugin's files into a fresh folder, then swaps it in. With
+    ``keep``, the old folder (if any) moves there and stays, for a
+    transaction to put back."""
     safe_name(name)
     root = plugins_dir(home.path)
     root.mkdir(parents=True, exist_ok=True)
@@ -663,10 +666,11 @@ def place(home: Home, name: str, files: dict[str, bytes]) -> None:
         target.write_bytes(data)
     # The old folder moves aside first and comes back if the new one cannot
     # go in, so a failed swap never leaves the plugin missing.
-    old = temp.parent / f"{name}.old"
-    if old.exists():
-        shutil.rmtree(old)
-    had_old = final.exists()
+    old = keep or temp.parent / f"{name}.old"
+    if os.path.lexists(old):
+        _remove(old)
+    old.parent.mkdir(parents=True, exist_ok=True)
+    had_old = os.path.lexists(final)
     if had_old:
         rename(final, old)
     try:
@@ -675,12 +679,213 @@ def place(home: Home, name: str, files: dict[str, bytes]) -> None:
         if had_old:
             rename(old, final)
         raise
-    if had_old:
+    if had_old and keep is None:
         shutil.rmtree(old, ignore_errors=True)
     try:
         temp.parent.rmdir()
     except OSError:
         pass
+
+
+# ------------------------------------------------------------ transactions
+
+
+def journal_path(home: Path) -> Path:
+    return home / "pkg" / "txn.json"
+
+
+class Txn:
+    """An install's journal (``<home>/pkg/txn.json``): each plugin folder it
+    swaps, the old one kept aside (in a folder of this transaction's own)
+    and the lock entry it had. If the install stops part-way (an error, or
+    the process killed), every swap is undone, so the plugins are as they
+    were. Kept folders go once it is done."""
+
+    def __init__(self, home: Home, op: str):
+        self.home = home
+        self.path = journal_path(home.path)
+        self.data = {"op": op, "started": now_utc(), "id": uuid.uuid4().hex[:12], "steps": []}
+        self.write()
+
+    def kept(self, name: str) -> Path:
+        return txn_dir(self.home.path, self.data["id"]) / name
+
+    def swap(self, name: str, files: dict[str, bytes]) -> None:
+        """``place``, journaled first."""
+        folder = plugin_folder(self.home.path, name)
+        self.data["steps"].append(
+            {
+                "name": name,
+                "had": os.path.lexists(folder),
+                "entry": copy.deepcopy(self.home.lock["plugins"].get(name)),
+                "removed": name in self.home.lock["removed"],
+                "hash": hash_files(files),
+                "files": sorted(files),
+                "done": False,
+            }
+        )
+        self.write()
+        place(self.home, name, files, keep=self.kept(name))
+        self.data["steps"][-1]["done"] = True
+        self.write()
+
+    def write(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.path.with_name(f"txn.{os.getpid()}.tmp")
+        with open(temp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        rename(temp, self.path)
+
+    def commit(self) -> None:
+        """Done: the journal goes first (then nothing is undone), then
+        what was kept."""
+        _unlink(self.path)
+        shutil.rmtree(txn_dir(self.home.path, self.data["id"]), ignore_errors=True)
+        _tidy(self.home.path)
+
+    def undo(self) -> list[str]:
+        names = undo(self.home.path, self.data)
+        self.home.lock = read_lock(self.home.path)
+        return names
+
+
+def txn_dir(home: Path, txn_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{1,32}", txn_id or ""):
+        raise Failure(f"the install journal {journal_path(home)} is not one h7 wrote")
+    return home / ".installing" / f".txn-{txn_id}"
+
+
+def _unlink(path: Path) -> None:
+    """``unlink``, tried again for a moment while Windows refuses it."""
+    for attempt in range(10):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def _tidy(home: Path) -> None:
+    try:
+        (home / ".installing").rmdir()
+    except OSError:
+        pass
+
+
+def undo(home: Path, data: dict) -> list[str]:
+    """Puts back what a journal says was swapped, the last first: each
+    folder, then every step's lock entry. Safe to run again if it stops
+    part-way: a folder goes by a rename into the transaction's own folder,
+    and the journal goes last. Anything it cannot be sure of (a journal
+    it does not understand, a folder that is not the one installed where an
+    old one must come back) stops it, with nothing thrown away. Returns the
+    plugins put back."""
+    kept_dir = txn_dir(home, data.get("id", ""))
+    steps = data.get("steps")
+    if not isinstance(steps, list) or not all(_valid_step(step) for step in steps):
+        raise Failure(f"the install journal {journal_path(home)} is not one h7 wrote; look at it, then delete it")
+    lock = read_lock(home)
+    names = []
+    for n, step in reversed(list(enumerate(steps))):
+        name = step["name"]
+        safe_name(name)
+        final = plugin_folder(home, name)
+        kept = kept_dir / name
+        gone = kept_dir / f".gone-{n}"
+        ours = os.path.lexists(final) and _is_installed(final, step)
+        if os.path.lexists(kept):
+            # The swap started: what is there now is the new one (or nothing).
+            if os.path.lexists(final):
+                if not ours:
+                    raise Failure(
+                        f"{final} is not what the stopped install put there, and the old"
+                        f" {name} is kept in {kept}: put back what you need, then delete"
+                        f" {journal_path(home)}"
+                    )
+                rename(final, gone)
+            rename(kept, final)
+        elif not step["had"] and ours:
+            # A new plugin goes (a folder made since, or edited, stays).
+            rename(final, gone)
+        entry = step["entry"]
+        if entry is None:
+            lock["plugins"].pop(name, None)
+        else:
+            lock["plugins"][name] = entry
+        removed = [r for r in lock["removed"] if r != name]
+        if step["removed"]:
+            removed.append(name)
+        lock["removed"] = removed
+        names.append(name)
+    write_lock(home, lock)
+    _unlink(journal_path(home))
+    shutil.rmtree(kept_dir, ignore_errors=True)
+    _tidy(home)
+    return list(reversed(names))
+
+
+def _valid_step(step) -> bool:
+    return (
+        isinstance(step, dict)
+        and isinstance(step.get("name"), str)
+        and isinstance(step.get("had"), bool)
+        and isinstance(step.get("removed"), bool)
+        and isinstance(step.get("hash"), str)
+        and isinstance(step.get("files"), list)
+        and (step.get("entry") is None or isinstance(step.get("entry"), dict))
+    )
+
+
+def _is_installed(folder: Path, step: dict) -> bool:
+    """The folder holds exactly the files a step installed: none more (not
+    even clutter such as ``.git``), none changed."""
+    if folder.is_symlink() or not folder.is_dir():
+        return False
+    found = read_dir(folder, everything=True)
+    return sorted(found) == sorted(step["files"]) and hash_files(found) == step["hash"]
+
+
+def _remove(path: Path) -> None:
+    """A plugin folder, or a link to one (the link only)."""
+    if path.is_symlink() or _is_junction(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            os.rmdir(path)  # A link to a folder, on Windows.
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def _is_junction(path: Path) -> bool:
+    is_junction = getattr(os.path, "isjunction", None)
+    return bool(is_junction and is_junction(path))
+
+
+def recover(home: Path) -> list[str]:
+    """Undoes an install that stopped part-way (its journal is still
+    there). Run first by every command that changes the plugins, holding
+    the lock. Returns a notice, or nothing. A journal that cannot be read
+    stops the command: what it kept is never thrown away unread."""
+    path = journal_path(home)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise Failure(
+            f"an earlier install stopped part-way and its journal {path} cannot be read ({e});"
+            f" the old plugins it kept are in {home / '.installing'}. Put back what you need,"
+            " then delete the journal"
+        ) from None
+    if not isinstance(data, dict):
+        raise Failure(f"the install journal {path} is not one h7 wrote; look at it, then delete it")
+    names = undo(home, data)
+    what = ", ".join(names) if names else "nothing to put back"
+    return [f"h7/txn_recovered: an earlier {data.get('op', 'install')} stopped part-way; undone ({what})"]
 
 
 def rename(source: Path, target: Path, sleep=None) -> None:
@@ -744,6 +949,23 @@ def install(
                 continue
         downloads[step.name] = registry.download(step.name)
 
+    if not downloads and not any(step.kind == "restore" for step in plan):
+        return report
+    txn = Txn(home, "update" if upgrade_only else "install")
+    try:
+        _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only)
+    except BaseException:
+        try:
+            txn.undo()
+        except OSError:
+            pass  # The journal stays: the next command undoes it.
+        raise
+    txn.commit()
+    return report
+
+
+def _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only) -> None:
+    """Install's writes, each folder swap journaled in ``txn``."""
     for step in plan:
         if step.kind == "restore":
             report.extend(reset_defaults([step.name], server, home=home.path))
@@ -753,7 +975,7 @@ def install(
             continue
         entry = available[step.name]
         before = home.lock["plugins"].get(step.name)
-        place(home, step.name, downloads[step.name])
+        txn.swap(step.name, downloads[step.name])
         recorded = record(
             home.lock,
             step.name,
@@ -783,7 +1005,6 @@ def install(
             report.append(f"reinstalled {step.name} {entry['version']}")
         else:
             report.append(f"installed {step.name} {entry['version']}")
-    return report
 
 
 def update(

@@ -63,6 +63,7 @@ mod ui;
 
 pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
+pub use bus::BusEvent;
 pub use consent::{Consent, Settled};
 pub use health::Check;
 pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
@@ -92,7 +93,7 @@ use serde::Serialize;
 pub const TYPES: &str = include_str!("../types/h7.d.luau");
 
 /// Where a plugin comes from.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, serde::Deserialize)]
 pub enum Origin {
     /// H7's own: the built-in script and the bundled ones.
     Builtin,
@@ -106,7 +107,7 @@ pub enum Origin {
 /// Which plugin a call comes from. Each plugin's `h7`, `ctx` and session
 /// handles carry the plugin they were made for, so another plugin that
 /// gets hold of them cannot act as it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, serde::Deserialize)]
 pub struct PluginId {
     /// `dispatch` for `dispatch/init.luau` and `dispatch.luau`.
     pub name: String,
@@ -246,7 +247,7 @@ pub struct Setup {
     /// across reloads (and shared by every runtime H7 has). Without one,
     /// the runtime keeps its own.
     pub consent: Option<Consent>,
-    /// Where overruns are logged, with the plugin, so budgets can be tuned.
+    /// Where the runtime logs overruns and dropped events.
     pub log: Option<Log>,
 }
 
@@ -522,6 +523,9 @@ struct Pick {
     session: Option<Session>,
 }
 
+/// One `h7.on` registration. Kind, script, owner, callback and `from_folders`.
+type Handler = (String, String, Rc<PluginId>, Function, bool);
+
 /// What scripts registered, shared with the Lua callbacks.
 #[derive(Default)]
 struct Registry {
@@ -553,7 +557,7 @@ struct Registry {
     /// Only test runtimes have a driver, a frozen clock and a work limit.
     testkit: Option<Rc<RefCell<testkit::Kit>>>,
     commands: Vec<(ScriptCommand, Rc<PluginId>, Function)>,
-    handlers: Vec<(String, String, Rc<PluginId>, Function)>,
+    handlers: Vec<Handler>,
     picks: BTreeMap<String, Pick>,
     output: Vec<Ui>,
     theme: Option<UiPiece>,
@@ -651,6 +655,10 @@ struct Registry {
     route: Option<String>,
     /// Bus events emitted, not delivered yet.
     bus: bus::Queue,
+    /// The event being delivered keeps its slot while its handlers run.
+    bus_in_flight: bool,
+    /// Locally emitted events ready for the host to forward, in order.
+    outgoing: Vec<BusEvent>,
     /// When each plugin emitted lately, by [`PluginId::key`].
     bus_rate: BTreeMap<String, std::collections::VecDeque<Instant>>,
     /// The depth of the bus event being handled (0: none).
@@ -962,7 +970,8 @@ impl Registered {
         // What it spawned before it failed never runs.
         r.tasks.retain(|_, task| task.script != file);
         // What it emitted is not delivered: it never loaded.
-        r.bus.retain(|emitted| emitted.script != file);
+        r.bus
+            .retain(|emitted| emitted.script.as_deref() != Some(file));
         r.keys.retain(|(_, script, ..)| script != file);
         r.approvals.retain(|(script, ..)| script != file);
         for entry in self.approvals {
@@ -1060,6 +1069,17 @@ fn clean(error: &mlua::Error) -> String {
 }
 
 impl Registry {
+    /// Only global handlers need to opt in to a folder's events.
+    fn bus_handlers<'a>(&'a self, event: &'a BusEvent) -> impl Iterator<Item = &'a Handler> {
+        let needs_opt_in =
+            self.setup.folder.is_none() && matches!(event.from.origin, Origin::Folder(_));
+        self.handlers
+            .iter()
+            .filter(move |(kind, .., from_folders)| {
+                *kind == event.kind && (!needs_opt_in || *from_folders)
+            })
+    }
+
     /// Plugin `id` is only a library here (see [`Setup::folder_only`]).
     fn library(&self, id: &PluginId) -> bool {
         self.setup.folder_only && !matches!(id.origin, Origin::Folder(_))
@@ -1199,13 +1219,15 @@ impl Entry {
     }
 }
 
-/// Where an entry point comes from: a window's key (its size), or none.
+/// What an entry point inherits from its caller.
 #[derive(Clone, Default)]
 struct Caller {
     size: Option<Size>,
     window: Option<u64>,
     /// A list's selected row, with its key.
     row: Option<String>,
+    /// The bus depth of a deferred reply, otherwise zero.
+    depth: u32,
 }
 
 /// The most slices one [`Scripts::settle`] runs: a plugin that spawns
@@ -1224,6 +1246,8 @@ struct Timer {
     due: Instant,
     /// The period of an `h7.every` timer.
     every: Option<Duration>,
+    /// An `h7.after` callback continues the bus event that scheduled it.
+    depth: u32,
     script: String,
     owner: Rc<PluginId>,
     function: Function,
@@ -1610,11 +1634,26 @@ impl Scripts {
             Err(e) => return vec![Check::at(Level::Error, format!("health(): {}", clean(&e)))],
         };
         // What it shows meanwhile is dropped: health answers in checks only.
-        let shown = self.registry.borrow().output.len();
+        // So is anything it leaves to run later (a timer, a task): health
+        // only answers.
+        let (shown, timers, tasks) = {
+            let r = self.registry.borrow();
+            let last = |keys: Option<&u64>| keys.copied().unwrap_or(0);
+            (
+                r.output.len(),
+                last(r.timers.keys().next_back()),
+                last(r.tasks.keys().next_back()),
+            )
+        };
         let armed = self.gate.arm(self.setup.budgets.call);
         let result = hook.call::<()>(check);
         let trip = armed.and_then(|a| a.end());
-        self.registry.borrow_mut().output.truncate(shown);
+        {
+            let mut r = self.registry.borrow_mut();
+            r.output.truncate(shown);
+            r.timers.retain(|id, _| *id <= timers);
+            r.tasks.retain(|id, _| *id <= tasks);
+        }
         let mut checks = std::mem::take(&mut *said.borrow_mut());
         match (trip, result) {
             (Some(trip), _) => {
@@ -1689,8 +1728,8 @@ impl Scripts {
                 continue;
             };
             let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
-                .filter(|(wanted, _, owner, _)| wanted == "settings_changed" && owner.name == name)
-                .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()))
+                .filter(|(wanted, _, owner, ..)| wanted == "settings_changed" && owner.name == name)
+                .map(|(_, script, owner, f, ..)| (script.clone(), Rc::clone(owner), f.clone()))
                 .collect();
             if handlers.is_empty() {
                 continue;
@@ -2326,7 +2365,7 @@ impl Scripts {
             Caller {
                 size: Some(size),
                 window,
-                row: None,
+                ..Caller::default()
             },
             Entry::Key,
             &function,
@@ -2398,6 +2437,7 @@ impl Scripts {
                 size: Some(size),
                 window,
                 row,
+                ..Caller::default()
             },
             entry,
             &function,
@@ -2438,7 +2478,7 @@ impl Scripts {
             .filter(|(wanted, ..)| {
                 (star && wanted == "*") || *wanted == kind || Some(wanted.as_str()) == alias
             })
-            .map(|(wanted, script, owner, f)| {
+            .map(|(wanted, script, owner, f, _)| {
                 let aliased = *wanted != kind && wanted != "*";
                 (aliased, script.clone(), Rc::clone(owner), f.clone())
             })
@@ -2589,16 +2629,71 @@ impl Scripts {
 
     /// What scripts showed since the last call, errors as `error` notices.
     pub fn take_output(&mut self) -> Vec<Ui> {
+        self.take_output_for(|| true)
+    }
+
+    /// With no sessions in a folder, keep its unaddressed output for the
+    /// next session. Pieces for a specific thread or window can go now.
+    pub fn take_output_for(&mut self, has_sessions: impl FnOnce() -> bool) -> Vec<Ui> {
         self.settle();
-        std::mem::take(&mut self.registry.borrow_mut().output)
+        let r = &mut *self.registry.borrow_mut();
+        if r.output.is_empty() || has_sessions() {
+            return std::mem::take(&mut r.output);
+        }
+        if r.routes.is_empty() && r.windows.is_empty() {
+            return Vec::new();
+        }
+        r.output
+            .extract_if(.., |ui| {
+                r.routes.contains_key(&ui.ui_id) || r.windows.contains_key(&ui.ui_id)
+            })
+            .collect()
+    }
+
+    /// Events emitted here since the last call, in delivery order. Drain
+    /// these after each job, even when there are no other runtimes.
+    pub fn take_outgoing(&mut self) -> Vec<BusEvent> {
+        std::mem::take(&mut self.registry.borrow_mut().outgoing)
+    }
+
+    /// Whether a handler here listens for `event`, so the host can skip
+    /// copying its payload and collecting output when nobody does.
+    pub fn hears_bus(&self, event: &BusEvent) -> bool {
+        self.registry.borrow().bus_handlers(event).next().is_some()
+    }
+
+    /// Queues an event from another runtime for the same delivery as a
+    /// local emit. Only new emits by its handlers can travel on.
+    /// At [`bus::MAX_QUEUED`] the incoming event is dropped and logged.
+    /// The host does not retry it.
+    pub fn deliver_from_elsewhere(&mut self, event: BusEvent) {
+        // A folder's event already reached its own folder locally.
+        if self.setup.folder.is_some() && matches!(event.from.origin, Origin::Folder(_)) {
+            return;
+        }
+        if bus::full(&self.registry.borrow()) {
+            if let Some(log) = &self.setup.log {
+                log(format!(
+                    "plugins: dropped incoming bus event {} (queue full at {})",
+                    event.kind,
+                    bus::MAX_QUEUED
+                ));
+            }
+            return;
+        }
+        self.registry.borrow_mut().bus.push_back(bus::Emitted {
+            event,
+            script: None,
+        });
+        self.settle();
     }
 
     /// When the next timer is due, or a waiting task runs out of time
-    /// ([`WALL`]), if one waits.
+    /// ([`WALL`]), if one waits. Work left by a bounded scheduler or
+    /// fan-out pass is due now.
     pub fn next_timer(&self) -> Option<Instant> {
         let r = self.registry.borrow();
-        if !r.ready.is_empty() || !r.bus.is_empty() {
-            // Left over from a settle that ran its fill.
+        if !r.ready.is_empty() || !r.bus.is_empty() || !r.outgoing.is_empty() {
             return Some(r.now());
         }
         let timers = r.timers.values().map(|t| t.due);
@@ -2635,6 +2730,7 @@ impl Scripts {
                             timer.script.clone(),
                             Rc::clone(&timer.owner),
                             timer.function.clone(),
+                            timer.depth,
                         );
                         match timer.every {
                             Some(every) => timer.due = (timer.due + every).max(now),
@@ -2647,14 +2743,17 @@ impl Scripts {
                     None => None,
                 }
             };
-            let Some((script, owner, function)) = found else {
+            let Some((script, owner, function, depth)) = found else {
                 continue;
             };
             let parked = self.with_ctx(
                 &owner,
                 &script,
                 None,
-                Caller::default(),
+                Caller {
+                    depth,
+                    ..Caller::default()
+                },
                 Entry::Timer,
                 &function,
                 (),
@@ -2721,15 +2820,13 @@ impl Scripts {
         if !self.registry.borrow().test_step() {
             return None;
         }
-        let Caller { size, window, row } = from;
         let ctx = task::EntryCtx {
             session: session.cloned(),
             own: session.cloned(),
-            window,
-            row,
+            window: from.window,
+            row: from.row,
             within: None,
-            // An entry point from outside is no bus event.
-            depth: 0,
+            depth: from.depth,
         };
         let parked = match self.lua.create_thread(function.clone()) {
             Ok(thread) => {
@@ -2744,7 +2841,7 @@ impl Scripts {
                     future: None,
                 };
                 let lua = &self.lua;
-                self.slice(id, task, Some(size), |ctx| {
+                self.slice(id, task, Some(from.size), |ctx| {
                     let mut args = arg.into_lua_multi(lua)?;
                     args.extend(ctx.map(Value::Table));
                     Ok(args)
@@ -3029,13 +3126,21 @@ impl Scripts {
                     break;
                 }
                 match (bus_turn || r.ready.is_empty()).then(|| r.bus.pop_front()) {
-                    Some(Some(emitted)) => (None, Some(emitted)),
+                    Some(Some(emitted)) => {
+                        r.bus_in_flight = true;
+                        (None, Some(emitted))
+                    }
                     _ => (r.ready.pop_front(), None),
                 }
             };
-            if let Some(emitted) = emitted {
+            if let Some(bus::Emitted { event, script }) = emitted {
                 // Each handler counts as a slice.
-                slices += self.deliver(emitted).saturating_sub(1);
+                slices += self.deliver(&event).saturating_sub(1);
+                let mut r = self.registry.borrow_mut();
+                r.bus_in_flight = false;
+                if script.is_some() && !self.setup.testkit {
+                    r.outgoing.push(event);
+                }
                 continue;
             }
             let Some(next) = next else {
@@ -3067,10 +3172,12 @@ impl Scripts {
     /// task with its own read-only copy of the payload, and `ctx.from`
     /// and `ctx.depth`.
     /// How many handlers it ran: each counts as a slice.
-    fn deliver(&self, emitted: bus::Emitted) -> usize {
-        let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
-            .filter(|(wanted, ..)| *wanted == emitted.kind)
-            .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()))
+    fn deliver(&self, emitted: &BusEvent) -> usize {
+        let handlers: Vec<_> = self
+            .registry
+            .borrow()
+            .bus_handlers(emitted)
+            .map(|(_, script, owner, f, _)| (script.clone(), Rc::clone(owner), f.clone()))
             .collect();
         let count = handlers.len();
         for (script, owner, function) in handlers {
@@ -3271,7 +3378,7 @@ impl Scripts {
         };
         let mine = |owner: &Rc<PluginId>| **owner == *id;
         r.commands.retain(|(_, owner, _)| !mine(owner));
-        r.handlers.retain(|(_, _, owner, _)| !mine(owner));
+        r.handlers.retain(|(_, _, owner, ..)| !mine(owner));
         r.keys.retain(|(_, _, owner, _)| !mine(owner));
         r.picks.retain(|_, pick| !mine(&pick.owner));
         r.completions.retain(|_, pick| !mine(&pick.owner));

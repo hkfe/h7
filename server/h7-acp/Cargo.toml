@@ -1,0 +1,15 @@
+[package]
+name = "h7-acp"
+description = "Drives any Agent Client Protocol agent (Gemini CLI, OpenCode) over stdio and turns its updates into H7 events. Experimental."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-backend = { path = "../h7-backend" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

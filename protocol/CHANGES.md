@@ -26,6 +26,10 @@ client declares (`protocol/rust/src/caps.rs`).
 - `protocol_mismatch` says "speaks protocol 6 to 7": a client of any
   version that only wants to stop the server says hello again with the
   first number.
+- `backends.list` lists the agent CLIs a thread can run on (`id`,
+  `name`, `enabled`, `experimental`, `why`), from `config.toml`'s
+  `[backends.<id>]` tables; Claude Code is always first and on. Nothing
+  starts a thread on another one yet.
 - Capability `errors.v2`: error codes `unauthorized`, `forbidden`,
   `overloaded`, `deadline_exceeded`, `cancelled`, `too_large` and
   `unavailable`, and `retry`, `after_ms` and `details` on errors. A client
