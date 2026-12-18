@@ -10,6 +10,8 @@ Rules for coding agents working in this repository.
 - Never kill processes by name. Stop only processes you started, by pid,
   or with `h7 stop` against the home you started.
 - Keep Windows, Linux and macOS at parity.
+- Clients import only `protocol/`; `server/` never imports `clients/` or
+  `devtools/` (`python scripts/check-deps.py`).
 - Small pull requests, one change each. The title becomes the changelog
   line. Add one `type:` label and the `area:` labels it touches.
 - Branch from `staging` and open pull requests into `staging`. Merge them
