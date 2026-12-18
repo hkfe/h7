@@ -174,6 +174,8 @@ pub struct ClientInfo {
     pub protocol: u32,
     /// What it was granted (none for protocol 6).
     pub caps: CapSet,
+    /// When it said hello, in Unix milliseconds.
+    pub connected_ms: u64,
 }
 
 impl ClientInfo {
@@ -543,6 +545,7 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
                 declaration,
                 protocol: spoken,
                 caps: granted,
+                connected_ms: crate::hub::now_ms(),
             };
             let before = hub.note_instance(&info);
             log::write(hello_line(&info, before));
