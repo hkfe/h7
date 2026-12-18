@@ -84,6 +84,9 @@ class PlanTest(unittest.TestCase):
         self.assertIn("rust", runs(["devtools/h7-snap/src/diff.rs"]))
         self.assertIn("rust", runs(["devtools/h7-snap/fonts/OFL.txt"]))
 
+    def test_snapshot_publisher_runs_python(self):
+        self.assertIn("python", runs(["devtools/h7-snap/publish.py"]))
+
     def test_legacy_paths_still_plan(self):
         # Branches from before the move to layout C (check-deps fails them).
         self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e"})

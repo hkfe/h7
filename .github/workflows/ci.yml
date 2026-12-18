@@ -312,6 +312,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m unittest discover -s tools -v
+      - name: devtools (the snapshot comment's checks)
+        run: python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v
 
   # Lints the workflow files themselves (and their shell, with shellcheck).
   actionlint:

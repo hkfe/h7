@@ -71,6 +71,8 @@ GROUPS = {
         ".github/dispatch-app.json",
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
+        # The snapshot comment's checks (snap-comment.yml runs them).
+        "devtools/h7-snap/*.py",
     ],
     "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*"],
     "luau": ["plugin-registry/*"],
