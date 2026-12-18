@@ -71,7 +71,8 @@ GROUPS = {
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
     ],
-    "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*"],
+    # registry.py checks schema-2 manifests with the h7-manifest binary.
+    "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*", "server/h7-manifest/*"],
     "luau": ["plugin-registry/*"],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
