@@ -57,7 +57,7 @@ KEYS = {"name", "version", "description", "author", "requires", "min_h7"}
 OPTIONAL = {"permissions", "run", "default"}
 # What a plugin may ask the user for; H7 reads them from init.luau's
 # `--! permissions: model` line, so the two must agree.
-PERMISSIONS = {"model", "presence", "run", "agents", "bypass", "sessions"}
+PERMISSIONS = {"model", "presence", "run", "agents", "bypass", "sessions", "notify", "history", "index"}
 EMBED = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]*(?:\.luau|plugin\.toml))"')
 HEADER = re.compile(r"^\s*--!\s*permissions:(.*)$", re.MULTILINE)
 # The programs a plugin with the `run` permission runs: `--! run: gh, git`.

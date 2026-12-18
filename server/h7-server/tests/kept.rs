@@ -557,6 +557,34 @@ async fn the_epoch_goes_up_at_every_start_and_ids_are_kept() {
     assert_eq!(file["epoch"], 2);
 }
 
+// A server that could not write its epoch logged it and served anyway:
+// the next start read the old epoch and gave the same thread ids again.
+// Now it refuses to start, and a later start, the file fixed, is one
+// past the last epoch kept.
+#[tokio::test]
+async fn a_server_that_cannot_keep_its_epoch_does_not_start() {
+    let mut server = Server::start();
+    let hello = Client::connect(&server.endpoint).await.hello().await;
+    assert_eq!(hello["epoch"], 1);
+    server.kill();
+    let file = server.home.join("threads.json");
+    let aside = server.home.join("threads.aside");
+    fs::rename(&file, &aside).unwrap();
+    // A folder where the file goes: neither read nor written, on any OS.
+    fs::create_dir(&file).unwrap();
+    server.restart();
+    let status = server.wait_exit();
+    assert!(!status.success(), "{status:?}");
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("cannot record the server epoch in"), "{log}");
+
+    fs::remove_dir(&file).unwrap();
+    fs::rename(&aside, &file).unwrap();
+    server.restart();
+    let hello = Client::connect(&server.endpoint).await.hello().await;
+    assert_eq!(hello["epoch"], 2);
+}
+
 // A dormant thread was listed as idle since the server started (0 s), and
 // one from before the time was kept as idle since then too.
 #[tokio::test]

@@ -85,6 +85,25 @@ scripts/         build, registry.py, pr-label.sh
 docs/            design specs, plans and the README's images
 ```
 
+### Dependency rules
+
+`scripts/check-deps.py` checks them on every pull request (CI's `changes`
+job), from the files alone: `python scripts/check-deps.py`.
+
+- `protocol/rust` (`h7-protocol`, the wire types) depends on no other H7
+  crate; other crates under `protocol/` depend only on `protocol/`.
+- `server/` crates depend only on `protocol/rust` and `server/`; only
+  `devtools/` may depend on `h7-server`.
+- A client under `clients/<name>/` uses only `protocol/` (Rust crates)
+  and imports only its own files and `protocol/ts/` (TypeScript).
+- `devtools/` may use anything except clients.
+- Every crate is listed by name in the root `members`; nothing is tracked
+  under the old `crates/` or `tui/`; the public paths that shipped tools
+  and old updaters read (`plugin-registry/index.json`, `scripts/build`,
+  `install.py`, ...) stay where they are.
+
+An exception goes in the script's `ALLOW`, with the reason.
+
 `clients/tui/src/protocol.ts` is generated from `h7-protocol`; don't edit it by
 hand. The design is
 [`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
@@ -282,6 +301,7 @@ end)
   (an option is a string or `{label, description, current}`);
   `ctx.action(name, arg?, {session_id?, back?}?)` runs `resume`, `help`,
   `quit`, `clear_screen`, `open_agent`, `open_session` (a session id),
+  `open_chat` (a stored chat id, opened in the window's folder),
   `compose` (puts `arg` in the input for the user to edit and send) or
   `toast` (shows `arg` for a moment, outside the transcript). For
   `open_agent`, `session_id` names the agent's thread when it is not the
@@ -315,7 +335,10 @@ end)
   `waiting`, `since_ms` when that last changed, `action` from the latest
   tool call, `attached_clients`, ...);
   `h7.fs.read(path)`, `h7.fs.parent(path)` and `h7.fs.join(dir, path)`
-  read small text files;
+  read small text files; `h7.fs.exists(path)` says whether a file or
+  folder is there, and `h7.fs.find_up(dir, name)` returns `dir/name` or
+  the nearest one in a folder above it (`nil` if none), as for `.git`
+  (never on a network share);
   `h7.working_words(words, {every_ms, style})` sets the words the working
   line shows while Claude thinks.
 - `h7.complete({model, prompt, max_tokens}, fn(answer, ctx))` asks a
@@ -369,6 +392,11 @@ end)
   default plugins may). Without the line it is an error. The first time,
   `session:set_mode` asks the user and changes the mode once they allow
   it; after "Don't allow" it is an error until H7 restarts.
+- Three permissions reach past a thread, so a plugin a folder's
+  `.h7/scripts` brings never gets them: `notify` (OS notifications;
+  H7's defaults have it), `history` (read every Claude Code chat on the
+  computer; always asked, H7's defaults too) and `index` (a full-text
+  index of the plugin's own, in H7's home; every home plugin has it).
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
@@ -395,7 +423,8 @@ Plugins reach the registry by pull request to this repo:
    author = "you"
    requires = ["motion", "sparkle"]   # registry or default plugins
    min_h7 = "0.2.0"            # the oldest H7 it works with
-   permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions); must match init.luau's
+   permissions = ["model"]     # optional (model, presence, run, agents, bypass, sessions,
+                               # notify, history, index); must match init.luau's
                                # `--! permissions:` line
    run = ["gh"]                # with the run permission: the programs, as in
                                # init.luau's `--! run:` line
