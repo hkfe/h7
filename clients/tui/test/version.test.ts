@@ -12,6 +12,6 @@ test("the version comes from [workspace.package] in Cargo.toml", () => {
 })
 
 test("the repository's Cargo.toml has a version the build can use", () => {
-  const toml = readFileSync(join(import.meta.dir, "..", "..", "Cargo.toml"), "utf8")
+  const toml = readFileSync(join(import.meta.dir, "..", "..", "..", "Cargo.toml"), "utf8")
   expect(workspaceVersion(toml)).toMatch(/^\d+\.\d+\.\d+/)
 })

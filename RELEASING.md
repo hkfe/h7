@@ -27,9 +27,9 @@ feature/x ──PR──► staging ──"Release vX.Y.Z" PR──► master �
 
 H7 uses [Semantic Versioning](https://semver.org). The one place the version
 lives is `[workspace.package] version` in the root `Cargo.toml`. Every crate
-inherits it, the TUI's build reads it (`tui/scripts/build.ts`), and
-`h7 --version` and `h7-server --version` print it. `tui/package.json` and
-`tui/package-lock.json` are kept equal to it, and so are the default plugins
+inherits it, the TUI's build reads it (`clients/tui/scripts/build.ts`), and
+`h7 --version` and `h7-server --version` print it. `clients/tui/package.json` and
+`clients/tui/package-lock.json` are kept equal to it, and so are the default plugins
 in `plugin-registry/` (`scripts/registry.py bump`, which `release.py
 set-version` runs). Do not edit any of them by hand: the *Prepare release*
 workflow does, and commits them in either source layout.
@@ -142,6 +142,16 @@ notes cover it.
    Merge the **Release vX.Y.Z** PR it opens; the release happens as above.
 3. Merge the **Back-merge** PR into `staging` (resolve conflicts on its branch
    if `staging` moved on).
+
+### Back-merges across the move
+
+v0.3 moved the source tree (`crates/` to `protocol/` and `server/`, `tui/`
+to `clients/tui/`). A hotfix cut from a `master` older than the move can
+add files under `tui/` or `crates/`, and its back-merge pull request then
+conflicts. Merge `origin/staging` into the back-merge branch locally with
+`git -c merge.directoryRenames=true merge origin/staging`, move any file
+left under `tui/` or `crates/` (`git ls-files crates tui` must print
+nothing), and push. Never force-push.
 
 ## Retrying a failed release
 
