@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::process::{hide_console, start_error};
-use crate::tree::{self, Tree};
+use h7_backend::tree::{self, Tree};
 
 /// What a plugin asks.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -190,6 +190,8 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 .plugins
                 .load(PathBuf::from(cwd))
                 .into_iter()
+                // What the client did not ask for is left out.
+                .filter(|ui| conn.wants(&ui.piece))
                 .map(|ui| UiItem {
                     ui_id: ui.ui_id,
                     piece: ui.piece,
@@ -416,9 +418,10 @@ fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args:
     let hub = Arc::clone(hub);
     let conn = conn.clone();
     std::thread::spawn(move || {
+        let words = pkg::split(&args).unwrap_or_default();
         let mut out = pkg::run(hub.core.h7_home(), &args);
         // A plugin that shows a Discord activity: how the connection is.
-        if let [info, name] = args.split_whitespace().collect::<Vec<_>>()[..]
+        if let [info, name] = &words[..]
             && info == "info"
             && let Some(line) =
                 crate::presence::info_line(hub.core.h7_home(), name, || hub.presence.describe())

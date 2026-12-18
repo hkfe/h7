@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import json
 import os
 import sys
 
-from . import core
+from . import core, scaffold, templates
 
 USAGE = """\
 h7 plugin <command> [options]
@@ -19,11 +22,22 @@ h7 plugin <command> [options]
   list                   List installed plugins
   reset-defaults [name...]
                          Bring the default plugins back as H7 ships them
+  new <name>             Create a plugin in a new or empty folder
+  test [path]            Run a plugin's tests (default: current folder)
+  types [path]           Copy H7's Luau definitions into .h7-types/
 
 Options:
   --registry PATH|URL    Use this registry instead of GitHub's
   --ref REF              The h7 branch or tag to read the registry from
   --force                Replace or remove plugins even if you edited them
+  --dev                  Reserved (no effect in this version)
+
+Options for new:
+  --template minimal|ui|hook
+                         Start with a command (default), a list or a hook
+                         No http template yet (H7 has no HTTP API)
+  --dir PATH             Create the plugin under PATH (default: current folder)
+  --editor vscode        Configure luau-lsp for VS Code
 """
 
 
@@ -34,6 +48,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--registry")
     p.add_argument("--ref")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--template", choices=templates.TEMPLATES, default="minimal")
+    p.add_argument("--dir", default=".")
+    p.add_argument("--editor", choices=["vscode"])
+    p.add_argument("--dev", action="store_true")
     p.add_argument("-h", "--help", action="store_true")
     return p
 
@@ -47,17 +65,12 @@ def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[s
         return 2, [USAGE.rstrip()]
     if args.help or not args.command or args.command == "help":
         return 0, [USAGE.rstrip()]
-    if args.command in WRITES:
-        try:
+    try:
+        if args.command in WRITES:
             with core.exclusive(core.h7_home(env)):
                 return commands(args, env)
-        except core.Failure as e:
-            return 1, [f"error: {e}"]
-        except OSError as e:
-            return 1, [f"error: {e}"]
-    try:
         return commands(args, env)
-    except core.Failure as e:
+    except (core.Failure, OSError) as e:
         return 1, [f"error: {e}"]
 
 
@@ -68,6 +81,24 @@ WRITES = {"install", "update", "remove", "reset-defaults"}
 def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
     """Runs one command; what the registry has to say (such as which ref it
     read) comes first."""
+    # Local projects don't depend on the installed plugins or their lockfile.
+    if args.command == "new":
+        if len(args.names) != 1:
+            return 2, [
+                "usage: h7 plugin new <name> [--template minimal|ui|hook] [--dir PATH] [--editor vscode]"
+            ]
+        folder = scaffold.new(args.names[0], args.dir, args.template, args.editor)
+        return 0, [f"created {folder}"]
+    if args.command in ("test", "types"):
+        options = args.dir != "." or args.editor or args.template != "minimal"
+        if len(args.names) > 1 or options:
+            return 2, [f"usage: h7 plugin {args.command} [path]"]
+        path = args.names[0] if args.names else "."
+        if args.command == "test":
+            return scaffold.run_tests(env.get("H7_SERVER"), path)
+        target = scaffold.copy_types(core.h7_home(env), path)
+        return 0, [f"copied {target}"]
+
     home = core.Home.open(core.h7_home(env))
     located: list[core.Registry] = []
 
@@ -107,7 +138,7 @@ def command(args, home: core.Home, registry, version, server) -> tuple[int, list
         if command == "list":
             return 0, core.listing(home)
         if command == "reset-defaults":
-            return 0, core.reset_defaults(names, server, force=args.force)
+            return 0, core.reset_defaults(names, server, force=args.force, home=home.path)
     except core.Failure as e:
         return 1, [f"error: {e}"]
     except OSError as e:
@@ -115,14 +146,44 @@ def command(args, home: core.Home, registry, version, server) -> tuple[int, list
     return 2, [f"unknown command: {command}", "", USAGE.rstrip()]
 
 
+def run_json(stdin, stdout, env: dict[str, str] | None = None) -> int:
+    """``--json``: the arguments come as a JSON list of strings on stdin
+    (nothing is split on spaces, so a path or a range with spaces stays
+    one argument), and the result goes to stdout as one JSON object,
+    ``{"code": n, "lines": [...]}``. h7-server runs the handler this way."""
+    try:
+        argv = json.loads(stdin.read() or "null")
+    except ValueError as e:
+        argv, problem = None, f"error: the arguments are not JSON: {e}"
+    else:
+        problem = "error: the arguments must be a JSON list of strings"
+    if isinstance(argv, list) and all(isinstance(a, str) for a in argv):
+        # What would have gone to stderr (a usage error, a warning about
+        # config.toml) comes first in the result.
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            code, lines = run(argv, env)
+        lines = [line for line in said.getvalue().splitlines() if line.strip()] + lines
+    else:
+        code, lines = 2, [problem]
+    stdout.write(json.dumps({"code": code, "lines": lines}) + "\n")
+    stdout.flush()
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv == ["--json"]:
+        stdin = open(sys.stdin.fileno(), encoding="utf-8", closefd=False)
+        stdout = open(sys.stdout.fileno(), "w", encoding="utf-8", closefd=False)
+        return run_json(stdin, stdout)
     if not sys.stdout.isatty():
         try:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
             sys.stderr.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    code, lines = run(sys.argv[1:] if argv is None else argv)
+    code, lines = run(argv)
     out = sys.stderr if code else sys.stdout
     for line in lines:
         print(line, file=out)

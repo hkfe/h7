@@ -374,3 +374,32 @@ fn a_plugin_cannot_replace_another_plugins_guard() {
         }
     );
 }
+
+/// A guard whose `plugin.toml` goes wrong does not load: it stays lost
+/// (approvals ask the user) until the manifest is fixed.
+#[test]
+fn a_guard_whose_manifest_goes_wrong_stays_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("guard");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("init.luau"),
+        "h7.approvals.on_request(function() return nil end)",
+    )
+    .unwrap();
+    let good = "schema = 2\nname = \"guard\"\nversion = \"1.0.0\"\ndescription = \"x\"\n\n[h7]\napi = \"^1\"\n";
+    fs::write(plugin.join("plugin.toml"), good).unwrap();
+    let mut scripts = Scripts::load_with(setup(dir.path(), &FaultBook::new()));
+    assert_eq!(scripts.guards(), (1, vec![]));
+    rewrite(
+        &plugin.join("plugin.toml"),
+        &good.replace("\"guard\"", "\"other\""),
+        1,
+    );
+    assert!(scripts.changed());
+    assert!(scripts.reload_if_changed());
+    assert_eq!(scripts.guards(), (0, vec!["guard".to_string()]));
+    rewrite(&plugin.join("plugin.toml"), good, 2);
+    assert!(scripts.reload_if_changed());
+    assert_eq!(scripts.guards(), (1, vec![]));
+}

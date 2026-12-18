@@ -255,11 +255,13 @@ pub fn one_line(text: &str) -> String {
 /// The longest title, in graphemes.
 const MAX_TITLE: usize = 80;
 
-fn subdirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
+/// The folders directly under `dir`.
+pub(crate) fn subdirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
     entries(dir).filter(|p| p.is_dir())
 }
 
-fn jsonl_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+/// The chat files directly under a project folder.
+pub(crate) fn jsonl_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
     entries(dir).filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "jsonl"))
 }
 

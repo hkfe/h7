@@ -1,17 +1,17 @@
-//! A `claude` and every process it starts, stopped together.
+//! An agent CLI and every process it starts, stopped together.
 //!
-//! Each `claude` runs in a process group (Unix) or a Job Object (Windows)
-//! of its own. Stopping it then stops what it started too: the commands
-//! its Bash tool runs, background shells, stdio MCP servers. Killing only
-//! the `claude` process would leave those running; and when `claude` is a
-//! `.cmd` shim, the process H7 started is `cmd.exe`, so only `cmd.exe`
+//! Each CLI runs in a process group (Unix) or a Job Object (Windows) of its
+//! own. Stopping it then stops what it started too: the commands its shell
+//! tool runs, background shells, stdio MCP servers, language servers.
+//! Killing only the CLI process would leave those running; and when the CLI
+//! is a `.cmd` shim, the process H7 started is `cmd.exe`, so only `cmd.exe`
 //! would die while node kept its pipes open.
 
 use std::process::{Child, Command};
 
 /// Makes the process `command` starts lead a process group of its own
 /// (Unix; on Windows the job is made once it runs, see [`Tree::of`]).
-pub(crate) fn own_group(command: &mut Command) {
+pub fn own_group(command: &mut Command) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -22,7 +22,7 @@ pub(crate) fn own_group(command: &mut Command) {
 }
 
 /// The processes of one child started with [`own_group`].
-pub(crate) struct Tree {
+pub struct Tree {
     #[cfg(unix)]
     group: i32,
     /// `None` if Windows refused the job: then only the child is killed.
@@ -32,26 +32,26 @@ pub(crate) struct Tree {
 
 impl Tree {
     #[cfg(unix)]
-    pub(crate) fn of(child: &Child) -> Tree {
+    pub fn of(child: &Child) -> Tree {
         Tree {
             group: child.id() as i32,
         }
     }
 
     #[cfg(windows)]
-    pub(crate) fn of(child: &Child) -> Tree {
+    pub fn of(child: &Child) -> Tree {
         Tree {
             job: windows::Job::with(child).ok(),
         }
     }
 
     #[cfg(not(any(unix, windows)))]
-    pub(crate) fn of(_child: &Child) -> Tree {
+    pub fn of(_child: &Child) -> Tree {
         Tree {}
     }
 
     /// Kills every process still in the tree. Nothing happens if none is.
-    pub(crate) fn kill(&self) {
+    pub fn kill(&self) {
         #[cfg(unix)]
         {
             // SAFETY: a plain libc call; the group is the child's own, made

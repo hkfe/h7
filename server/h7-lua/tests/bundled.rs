@@ -38,6 +38,22 @@ fn bundled() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
+/// The manifests of the bundled plugins that have one, read as the
+/// registry checker reads them: one that does not parse fails the test.
+fn manifests() -> Vec<(String, h7_manifest::Manifest)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry");
+    NAMES
+        .iter()
+        .map(|name| name.trim_end_matches(".luau"))
+        .filter(|plugin| dir.join(plugin).join("plugin.toml").is_file())
+        .map(|plugin| {
+            let manifest = h7_manifest::parse_dir(&dir.join(plugin))
+                .unwrap_or_else(|problems| panic!("{plugin}/plugin.toml: {problems:?}"));
+            (plugin.to_string(), manifest)
+        })
+        .collect()
+}
+
 fn fake_claude() -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let dir = exe
@@ -80,6 +96,7 @@ impl World {
     fn scripts(&self) -> Scripts {
         let mut scripts = Scripts::load_with(Setup {
             bundled: bundled(),
+            manifests: manifests(),
             core: Some(Arc::clone(&self.core)),
             sessions: Some(Arc::new(|| {
                 let info = |busy, waiting| SessionInfo {
@@ -551,6 +568,7 @@ fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
     let world = World::new("");
     let mut scripts = Scripts::load_with(Setup {
         bundled: bundled(),
+        manifests: manifests(),
         disabled: vec!["motion".into()],
         core: Some(Arc::clone(&world.core)),
         ..Setup::default()
@@ -693,6 +711,7 @@ impl World {
         let open = Arc::clone(&windows);
         let mut scripts = Scripts::load_with(Setup {
             bundled: bundled(),
+            manifests: manifests(),
             core: Some(Arc::clone(&self.core)),
             sessions: Some(Arc::new(move || {
                 list.lock()
@@ -1233,6 +1252,7 @@ fn without_the_working_plugin_the_client_keeps_its_own_word() {
     let world = World::new("");
     let scripts = Scripts::load_with(Setup {
         bundled: bundled(),
+        manifests: manifests(),
         disabled: vec!["working".into()],
         core: Some(Arc::clone(&world.core)),
         ..Setup::default()
@@ -1512,6 +1532,7 @@ impl World {
         let core = Arc::clone(&self.core);
         let mut scripts = Scripts::load_with(Setup {
             bundled: bundled(),
+            manifests: manifests(),
             core: Some(Arc::clone(&self.core)),
             sessions: Some(Arc::new(move || {
                 let name = core.chat_extras().get(&chat).and_then(|e| e.name.clone());
@@ -1557,6 +1578,7 @@ fn turn_ended() -> Event {
         duration_ms: 1,
         context_used: 0,
         context_window: 0,
+        is_error: false,
     }
 }
 
@@ -1848,6 +1870,7 @@ fn background_threads_are_rows_named_by_their_plugin_and_enter_switches_to_one()
     let world = World::new("");
     let mut scripts = Scripts::load_with(Setup {
         bundled: bundled(),
+        manifests: manifests(),
         core: Some(Arc::clone(&world.core)),
         sessions: Some(Arc::new(|| {
             let bg = |id: &str, name: &str, started_at, busy, waiting, ended| SessionInfo {
@@ -1906,5 +1929,36 @@ fn background_threads_are_rows_named_by_their_plugin_and_enter_switches_to_one()
                 back: None,
             }),
         "{output:?}"
+    );
+}
+
+/// Every bundled plugin's manifest is read (none fails to parse), and a
+/// manifest with settings gives the plugin its `h7.settings`.
+#[test]
+fn the_harness_reads_the_bundled_manifests() {
+    let read = manifests();
+    assert!(read.iter().any(|(name, _)| name == "motion"), "{read:?}");
+    let speed = h7_manifest::parse(
+        "schema = 2\nname = \"motion\"\nversion = \"1.0.0\"\ndescription = \"x\"\n\n[h7]\napi = \"^1\"\n\n[settings.speed]\ntype = \"int\"\ndefault = 3\ntitle = \"Speed\"\n",
+        "plugin.toml",
+    )
+    .unwrap();
+    let world = World::new("[plugins.motion]\nspeed = 7\n");
+    let mut scripts = Scripts::load_with(Setup {
+        bundled: vec![(
+            "motion.luau",
+            "h7.command('speed', 'x', function(_, ctx) ctx.notify(tostring(h7.settings.speed)) end)",
+        )],
+        manifests: vec![("motion".into(), speed)],
+        core: Some(Arc::clone(&world.core)),
+        ..Setup::default()
+    });
+    assert_eq!(scripts.take_output(), []);
+    assert!(scripts.run_command("speed", "", None));
+    let out = scripts.take_output();
+    assert!(
+        out.iter()
+            .any(|ui| matches!(&ui.piece, UiPiece::Notice { text, .. } if text == "7")),
+        "{out:?}"
     );
 }

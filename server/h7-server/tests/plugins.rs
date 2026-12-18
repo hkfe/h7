@@ -201,6 +201,170 @@ async fn version_shows_h7_the_system_and_the_chat() {
     );
 }
 
+/// A declared client and its connection id. The first `sessions_changed`
+/// follows `hello_ok` once the hub has added the client.
+async fn declared(server: &Server, kind: &str, instance: &str) -> (Client, u64) {
+    let mut client = Client::connect(&server.endpoint).await;
+    let declaration = json!({"kind":kind,"name":format!("h7-{kind}"),"version":"0.3.0",
+                             "label":"main","instance":instance,"caps":["ui.keys","unknown"],
+                             "platform":{"os":"windows","arch":"x86_64","runtime":"bun",
+                                         "terminal":"windows-terminal"}});
+    let hello = client.hello_v7(declaration).await.unwrap();
+    client.news().await.unwrap();
+    (client, hello["conn"].as_u64().unwrap())
+}
+
+#[tokio::test]
+async fn h7_clients_lists_each_window_with_its_kind() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "windows.luau",
+        r#"h7.key("ctrl+g", "Windows", function(ctx)
+             local windows = {}
+             for _, c in ipairs(h7.clients()) do
+               if c.window then table.insert(windows, c.kind) end
+               if c.conn == ctx.window then
+                 assert(ctx.client.conn == c.conn and ctx.client.session == c.session)
+                 assert(ctx.client.since == c.since and c.since > 1000000000000)
+                 ctx.notify(table.concat({c.name, c.version, c.label, c.platform.runtime,
+                   c.instance, table.concat(c.caps, ","), c.session}, " "))
+               else
+                 assert(c.session == nil)
+               end
+             end
+             table.sort(windows)
+             ctx.notify(table.concat(windows, ","))
+           end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut legacy = server.client().await;
+    legacy.news().await.unwrap();
+    let _web = declared(&server, "web", "aaaaaaaa").await;
+    let _desktop = declared(&server, "desktop", "bbbbbbbb").await;
+    let _mobile = declared(&server, "mobile", "cccccccc").await;
+    let _qa = declared(&server, "qa", "dddddddd").await;
+    let (mut tui, _) = declared(&server, "tui", "eeeeeeee").await;
+    let opened = tui
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].as_str().unwrap();
+    let key =
+        json!({"type":"ui.key","cwd":dir,"session_id":id,"key":"ctrl+g","columns":80,"rows":24});
+    assert_eq!(tui.request(key).await.unwrap()["handled"], true);
+    assert_eq!(
+        next_ui(&mut tui).await["piece"]["text"],
+        format!("h7-tui 0.3.0 main bun eeeeeeee ui.keys {id}")
+    );
+    assert_eq!(
+        next_ui(&mut tui).await["piece"]["text"],
+        "desktop,mobile,other,qa,tui,web"
+    );
+}
+
+#[tokio::test]
+async fn a_plugin_hears_a_client_join_and_leave() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "clients.luau",
+        r#"local since
+           local function heard(event, ctx)
+             local c = event.client
+             if c.kind == "web" then
+               assert(ctx.client == nil and ctx.session == nil)
+               if event.kind == "client_joined" then since = c.since end
+               assert(since and c.since == since)
+               ctx.notify(event.kind .. " " .. c.conn .. " " .. c.instance .. " "
+                 .. tostring(c.session) .. " " .. #h7.clients())
+             end
+           end
+           h7.on("client_joined", heard)
+           h7.on("client_left", heard)
+           h7.command("ready", "Loaded", function() end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut observer = server.client().await;
+    // The script is written after the server started: wait until it runs.
+    let mut ready = false;
+    for _ in 0..50 {
+        if run(&mut observer, &Value::Null, &dir, "ready").await {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(ready, "the script never loaded");
+    let (mut web, conn) = declared(&server, "web", "abcdef01").await;
+    assert_eq!(
+        next_ui(&mut observer).await["piece"]["text"],
+        format!("client_joined {conn} abcdef01 nil 2")
+    );
+    let opened = web
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].as_str().unwrap();
+    drop(web);
+    assert_eq!(
+        next_ui(&mut observer).await["piece"]["text"],
+        format!("client_left {conn} abcdef01 {id} 1")
+    );
+}
+
+#[tokio::test]
+async fn version_names_this_window() {
+    let server = Server::start();
+    without_bundled(&server);
+    let dir = server.folder("chat", "text.jsonl");
+    let mut legacy = server.client().await;
+    legacy.news().await.unwrap();
+    let (mut tui, _) = declared(&server, "tui", "01234567").await;
+    assert!(run(&mut tui, &Value::Null, &dir, "version").await);
+    let ui = next_ui(&mut tui).await;
+    let text = ui["piece"]["text"].as_str().unwrap();
+    let line = "this window: tui h7-tui 0.3.0 on windows/x86_64 (windows-terminal), protocol 7";
+    assert!(text.lines().any(|l| l == line), "{text}");
+
+    // The other window has no platform to report.
+    assert!(run(&mut legacy, &Value::Null, &dir, "version").await);
+    let ui = next_ui(&mut legacy).await;
+    let text = ui["piece"]["text"].as_str().unwrap();
+    let line = "this window: other test 0, protocol 6";
+    assert!(text.lines().any(|l| l == line), "{text}");
+}
+
+#[tokio::test]
+async fn debug_and_cli_clients_are_not_windows() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "clients.luau",
+        r#"h7.command("clients", "Clients", function(_, ctx)
+             local names = {}
+             for _, c in ipairs(h7.clients()) do
+               table.insert(names, c.kind .. "=" .. tostring(c.window))
+             end
+             table.sort(names)
+             ctx.notify(table.concat(names, ","))
+           end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let _debug = declared(&server, "debug", "aaaaaaaa").await;
+    let _cli = declared(&server, "cli", "bbbbbbbb").await;
+    let _unknown = declared(&server, "unknown", "cccccccc").await;
+    let mut client = server.client().await;
+    assert!(run(&mut client, &Value::Null, &dir, "clients").await);
+    assert_eq!(
+        next_ui(&mut client).await["piece"]["text"],
+        "cli=false,debug=false,other=false,other=true"
+    );
+}
+
 /// The `ui` message after `/name` that is a pick-list.
 async fn pick_after(
     client: &mut Client,
@@ -520,6 +684,31 @@ async fn a_new_script_is_picked_up_while_the_server_runs() {
         if has_hello(&listed) {
             break;
         }
+        assert!(Instant::now() < deadline, "the script was not loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// While a plugin command holds the plugin folder, what it has written so
+/// far does not load; it does once the command ends.
+#[tokio::test]
+async fn scripts_do_not_reload_while_a_plugin_command_runs() {
+    let server = Server::start();
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    assert!(!lists_hello(&mut client, &dir).await);
+    let held = h7_core::plugins_lock::exclusive(&server.home, Duration::from_secs(10)).unwrap();
+    script(
+        &server,
+        "hello.luau",
+        r#"h7.command("hello", "Hi", function() end)"#,
+    );
+    // Several reload checks go by.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert!(!lists_hello(&mut client, &dir).await, "loaded mid-command");
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lists_hello(&mut client, &dir).await {
         assert!(Instant::now() < deadline, "the script was not loaded");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1108,4 +1297,53 @@ async fn a_view_opened_in_one_window_is_drawn_in_that_window_alone() {
     );
     assert_eq!(next_ui(&mut a).await["piece"]["kind"], "close");
     assert!(b.queued().iter().all(|m| m["type"] != "ui"));
+}
+
+/// A plugin's setting changed in config.toml: the plugin hears it at once
+/// (`settings_changed`), and what it shows reaches the windows without
+/// waiting for anything else to happen.
+#[tokio::test]
+async fn a_settings_change_reaches_the_plugin_and_what_it_shows_goes_out() {
+    let server = Server::start();
+    let plugin = server.home.join("scripts").join("greeter");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        "schema = 2\nname = \"greeter\"\nversion = \"1.0.0\"\ndescription = \"Greets\"\n\n\
+         [h7]\napi = \"^1\"\n\n[settings.greeting]\ntype = \"string\"\ndefault = \"hi\"\ntitle = \"Greeting\"\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("init.luau"),
+        r#"h7.command("greet", "Greet", function(args, ctx) ctx.notify(h7.settings.greeting) end)
+h7.on("settings_changed", function(event, ctx)
+    ctx.notify("changed " .. table.concat(event.keys, ",") .. " to " .. h7.settings.greeting)
+end)"#,
+    )
+    .unwrap();
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        if listed["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "greet")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "greeter never loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let config = server.home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap_or_default();
+    text.push_str("\n[plugins.greeter]\ngreeting = \"yo\"\n");
+    fs::write(&config, text).unwrap();
+    let texts = notices_until(&mut client, |t| t.starts_with("changed")).await;
+    assert_eq!(texts.last().unwrap(), "changed greeting to yo");
 }

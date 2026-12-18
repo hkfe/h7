@@ -3,6 +3,29 @@
 //! appends its arguments and every stdin line to `fake-claude.log`, and
 //! exits with the code in `fake-claude.exit` (default 0). Its `init` line
 //! reports the `--permission-mode` it was launched with, as `claude` does.
+//! On every launch, in every mode but `--help`, it first appends its pid and a newline
+//! to `fake-claude.pid` (if it can).
+//!
+//! `fake-claude.chaos.json` in the same folder can change the replay.
+//! For example, `{"exit_after_lines":7,"code":137}` exits with 137 after
+//! seven lines. All fields are optional integers. Bad JSON, unknown keys
+//! and wrong types give an error on stderr and exit 2.
+//!
+//! Lines replayed from `fake-claude.jsonl` start at 1 (the `init` line
+//! counts). Extra garbage and replies to H7 don't count. Actions on the
+//! same line run in this order until one ends the process.
+//!
+//! - `line_delay_ms` sleeps that many milliseconds before each replayed line.
+//! - `truncate_line` writes just the first half of that line's bytes, without
+//!   a newline, then exits with `code` (0 to 255, default 1).
+//! - `garbage_after_lines` adds one line of invalid UTF-8 and a lone `{`
+//!   after that many lines.
+//! - `pause_after_lines` creates `fake-claude.reached` after that many lines
+//!   and checks every 10 ms for `fake-claude.go` before going on; then it
+//!   removes both.
+//! - `abort_after_lines` crashes without cleanup after that many lines.
+//! - `exit_after_lines` flushes stdout and exits with `code` (default 1)
+//!   after that many lines.
 //!
 //! With `fake-claude.exit` present it exits as soon as the script is done
 //! (like a crash); otherwise it waits for stdin to close.
@@ -37,6 +60,84 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Lines, StdinLock, Write};
 
 use serde_json::{Value, json};
+
+// Line numbers start at 1, so 0 leaves a fault off.
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Chaos {
+    line_delay_ms: u64,
+    truncate_line: usize,
+    garbage_after_lines: usize,
+    pause_after_lines: usize,
+    abort_after_lines: usize,
+    exit_after_lines: usize,
+    /// 0 to 255: what every system reports as it is.
+    code: u8,
+}
+
+impl Default for Chaos {
+    fn default() -> Self {
+        Self {
+            line_delay_ms: 0,
+            truncate_line: 0,
+            garbage_after_lines: 0,
+            pause_after_lines: 0,
+            abort_after_lines: 0,
+            exit_after_lines: 0,
+            code: 1,
+        }
+    }
+}
+
+impl Chaos {
+    fn load() -> io::Result<Self> {
+        let text = match std::fs::read_to_string("fake-claude.chaos.json") {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            result => result?,
+        };
+        // Serde also accepts an array of field values for a struct.
+        if !text.trim_start().starts_with('{') {
+            return Err(io::Error::other("expected a JSON object"));
+        }
+        Ok(serde_json::from_str(&text)?)
+    }
+
+    fn replay_line(&self, n: usize, line: &str) {
+        if self.line_delay_ms != 0 {
+            std::thread::sleep(std::time::Duration::from_millis(self.line_delay_ms));
+        }
+        if n == self.truncate_line {
+            emit_bytes(&line.as_bytes()[..line.len() / 2]);
+            std::process::exit(i32::from(self.code));
+        }
+        emit(line);
+        if n == self.garbage_after_lines {
+            emit_bytes(b"\xff\xfe{\n");
+        }
+        if n == self.pause_after_lines {
+            std::fs::write("fake-claude.reached", "")
+                .unwrap_or_else(|e| fail("fake-claude.reached", e));
+            while !std::path::Path::new("fake-claude.go").exists() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // Gone again: the next launch here pauses too, and a harness
+            // never takes this pause's marker for the next one's.
+            let _ = std::fs::remove_file("fake-claude.go");
+            let _ = std::fs::remove_file("fake-claude.reached");
+        }
+        if n == self.abort_after_lines {
+            std::process::abort();
+        }
+        if n == self.exit_after_lines {
+            std::process::exit(i32::from(self.code));
+        }
+    }
+}
+
+fn fail(file: &str, error: io::Error) -> ! {
+    eprintln!("{file}: {error}");
+    std::process::exit(2);
+}
 
 struct Fake {
     stdin: Lines<StdinLock<'static>>,
@@ -189,6 +290,12 @@ fn emit(line: &str) {
     let _ = out.flush();
 }
 
+fn emit_bytes(bytes: &[u8]) {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(bytes);
+    let _ = out.flush();
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Asked what it can do: it answers, and writes nothing.
@@ -200,6 +307,15 @@ fn main() {
         }
         return;
     }
+    // A folder it cannot write in is not a reason to fail: only chaos
+    // tests read the pids.
+    let _ = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("fake-claude.pid")
+        .and_then(|mut file| file.write_all(format!("{}\n", std::process::id()).as_bytes()));
+    let chaos = Chaos::load().unwrap_or_else(|e| fail("fake-claude.chaos.json", e));
+
     let log = OpenOptions::new()
         .create(true)
         .append(true)
@@ -247,7 +363,7 @@ fn main() {
             finish(&mut fake, code);
         }
         need_message = false;
-        emit(&launched_as(line, &args));
+        chaos.replay_line(at + 1, &launched_as(line, &args));
         let kind = line_type(line);
         if kind == "result" {
             need_message = true;

@@ -190,6 +190,31 @@ fn the_privacy_settings_choose_what_shows() {
     assert_eq!(a.small_text.as_deref(), Some("Opus"));
 }
 
+/// The settings live under [plugins.discord] now; the old [discord]
+/// still counts for a key the new table does not set.
+#[test]
+fn the_settings_are_read_from_plugins_discord_first() {
+    let world = World::new("show_title = true\nshow_folder = true");
+    let config = world.home.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{text}\n[plugins.discord]\nshow_title = false\nshow_model = false\n"),
+    )
+    .unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    (fs::File::options().write(true).open(&config).unwrap())
+        .set_modified(later)
+        .unwrap();
+    let mut scripts = world.scripts();
+    world.set_sessions(vec![world.info("s1", 1)]);
+    world.event(&mut scripts, "attached");
+    let a = world.card();
+    // The title is off (new table), the folder on (old table).
+    assert_eq!(a.details.as_deref(), Some("Working on secret-project"));
+    assert_eq!(a.large_text.as_deref(), Some("h7.dev"));
+}
+
 // An unnamed chat's title is its first message (an agent's whole task):
 // show_title shows names only.
 #[test]

@@ -1,0 +1,162 @@
+//! Sessions on a scripted backend ([`FakeBackend`]): what the session asks
+//! of its driver, with no process at all.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use h7_backend::fake::{Call, FakeBackend, Reply};
+use h7_backend::{Approval, Event};
+use serde_json::json;
+
+use crate::session::Session;
+
+fn on(fake: &FakeBackend, mode: Option<&str>) -> Session {
+    Session::on(
+        Arc::new(fake.clone()),
+        PathBuf::from("."),
+        None,
+        None,
+        mode.map(String::from),
+        Vec::new(),
+        0,
+    )
+}
+
+/// The first event `wanted` matches, within a few seconds.
+fn until(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let event = events.recv_timeout(left).expect("the event comes");
+        if wanted(&event) {
+            return event;
+        }
+    }
+}
+
+#[test]
+fn a_session_runs_its_turns_on_the_backend_it_was_given() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let session = on(&fake, Some("acceptEdits"));
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    assert_eq!(
+        until(&events, |e| matches!(e, Event::Text { .. })),
+        Event::Text {
+            text: "echo: hi".into()
+        }
+    );
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let handles = fake.handles();
+    assert_eq!(handles.len(), 1);
+    assert_eq!(handles[0].launch.mode.as_deref(), Some("acceptEdits"));
+    assert_eq!(handles[0].launch.cwd, PathBuf::from("."));
+    assert_eq!(
+        handles[0].calls(),
+        [Call::Send {
+            text: "hi".into(),
+            images: 0
+        }]
+    );
+    assert_eq!(session.status().session_id.as_deref(), Some("fake-1"));
+}
+
+#[test]
+fn approving_a_plan_in_plan_mode_asks_the_driver_to_leave_plan_mode() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, Some("plan"));
+    let events = session.subscribe();
+    session.send("plan it").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "r1".into(),
+        tool: "ExitPlanMode".into(),
+        input: json!({"plan": "do it"}),
+        tool_use_id: None,
+    });
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.approve("r1", Approval::Allow).unwrap();
+    assert_eq!(
+        handle.calls().last(),
+        Some(&Call::Approve {
+            request_id: "r1".into(),
+            approval: Approval::Allow,
+            then_mode: Some("default".into()),
+        })
+    );
+    assert_eq!(session.status().mode, "default");
+}
+
+#[test]
+fn any_other_approval_leaves_the_mode_alone() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "r2".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "ls"}),
+        tool_use_id: None,
+    });
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session
+        .approve("r2", Approval::Deny("not now".into()))
+        .unwrap();
+    assert_eq!(
+        handle.calls().last(),
+        Some(&Call::Approve {
+            request_id: "r2".into(),
+            approval: Approval::Deny("not now".into()),
+            then_mode: None,
+        })
+    );
+}
+
+#[test]
+fn a_backend_that_cannot_start_fails_the_send() {
+    let fake = FakeBackend::new("fake");
+    fake.fail_spawn(Some("fake is not installed"));
+    let session = on(&fake, None);
+    let error = session.send("hi").unwrap_err();
+    assert!(error.to_string().contains("not installed"), "{error}");
+    assert!(fake.handles().is_empty());
+}
+
+#[test]
+fn a_new_effort_restarts_the_driver_with_it_on_the_next_message() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.set_effort("high").unwrap();
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let handles = fake.handles();
+    assert_eq!(handles.len(), 2);
+    assert_eq!(handles[0].calls().last(), Some(&Call::Stop));
+    assert_eq!(handles[1].launch.effort.as_deref(), Some("high"));
+    // It continues the same chat.
+    assert_eq!(handles[1].launch.resume.as_deref(), Some("fake-1"));
+}
+
+#[test]
+fn interrupt_model_and_mode_go_to_the_running_driver() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    session.send("go").unwrap();
+    session.interrupt().unwrap();
+    session.set_model("big").unwrap();
+    session.set_mode("acceptEdits").unwrap();
+    let calls = fake.handles()[0].calls();
+    assert!(calls.contains(&Call::Interrupt), "{calls:?}");
+    assert!(calls.contains(&Call::SetModel("big".into())), "{calls:?}");
+    assert!(
+        calls.contains(&Call::SetMode("acceptEdits".into())),
+        "{calls:?}"
+    );
+}

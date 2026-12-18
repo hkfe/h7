@@ -7,8 +7,8 @@ use std::fs;
 use std::sync::Arc;
 
 use h7_core::{Core, Open};
-use h7_lua::{Level, Scripts, Setup, Size, TYPES, UiPiece};
-use h7_protocol::{Agent, AgentState, ApproveScope, Event};
+use h7_lua::{ClientView, Level, Scripts, Setup, Size, TYPES, UiPiece};
+use h7_protocol::{Agent, AgentState, ApproveScope, ClientKind, Event, Platform};
 use serde_json::json;
 
 /// One field per line. Only a bare opening brace starts a nested table,
@@ -120,9 +120,33 @@ h7.command("probe", "Probe", function(_, ctx)
   end)
 end)
 "#;
+    // A client with every optional field, so each shows up. No caps: a
+    // list's entries are not field names.
+    let client = ClientView {
+        conn: 1,
+        kind: ClientKind::Qa,
+        name: "probe".into(),
+        version: "0".into(),
+        label: Some("probe".into()),
+        platform: Platform {
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            runtime: Some("rust".into()),
+            terminal: Some("xterm".into()),
+        },
+        caps: Vec::new(),
+        instance: "0123456789abcdef".into(),
+        protocol: 7,
+        session: Some("s1".into()),
+        window: true,
+        since: 1,
+    };
     let mut scripts = Scripts::load_with(Setup {
         bundled: vec![("probe.luau", probe)],
         core: Some(Arc::new(core)),
+        client: Some(std::rc::Rc::new(move |conn| {
+            (conn == client.conn).then(|| client.clone())
+        })),
         ..Setup::default()
     });
     let window = Some(1);
@@ -142,6 +166,8 @@ end)
         ("h7", "declare h7: {"),
         ("ctx", "export type Context = {"),
         ("ctx.size", "export type Size = {"),
+        ("ctx.client", "export type H7Client = {"),
+        ("ctx.client.platform", "export type Platform = {"),
     ] {
         declared.extend(fields(header).keys().map(|name| format!("{prefix}.{name}")));
     }
@@ -160,30 +186,43 @@ h7.on("thinking_delta", report)
 h7.on("agent_event", report)
 h7.on("session_opened", report)
 h7.on("session_closed", report)
+h7.on("client_joined", report)
+h7.on("client_left", report)
 "#;
     let mut scripts = Scripts::load_with(Setup {
         bundled: vec![("events.luau", probe)],
         ..Setup::default()
     });
-    // The server adds session_id unless the event already has one (started).
+    // The server adds session_id unless the event already has one (started),
+    // and at_ms to every event.
     for event in protocol_events() {
         let mut payload = serde_json::to_value(event).unwrap();
-        payload
-            .as_object_mut()
-            .unwrap()
-            .entry("session_id")
-            .or_insert(json!("s1"));
+        let fields = payload.as_object_mut().unwrap();
+        fields.entry("session_id").or_insert(json!("s1"));
+        fields.insert("at_ms".into(), json!(1));
         scripts.dispatch(&payload, None);
     }
+    // And a turn's facts to turn_ended.
+    scripts.dispatch(
+        &json!({"kind": "turn_ended", "session_id": "s1", "at_ms": 1, "usage": {},
+                "cost_usd": 0.1, "duration_ms": 10, "context_used": 1, "context_window": 2,
+                "is_error": false, "cost_delta_usd": 0.1, "model": "sonnet", "chat_id": "c1",
+                "turn": 1, "id": "s1:1:1"}),
+        None,
+    );
     // The server sends these directly, outside the protocol. Dispatch also
     // delivers opened and closed under their aliases to named handlers.
     for kind in [
         "opened", "attached", "detached", "dormant", "woke", "closed",
     ] {
         scripts.dispatch(
-            &json!({"kind": kind, "cwd": "dir", "session_id": "s1"}),
+            &json!({"kind": kind, "cwd": "dir", "session_id": "s1", "at_ms": 1}),
             None,
         );
+    }
+    // Global plugins hear windows join and leave.
+    for kind in ["client_joined", "client_left"] {
+        scripts.dispatch(&json!({"kind": kind, "client": {"conn": 1}}), None);
     }
     for end in [
         json!({"reason": "turn_ended", "cost_usd": 0.1, "duration_ms": 10, "usage": {}}),
@@ -192,7 +231,7 @@ h7.on("session_closed", report)
     ] {
         let mut event = json!({
             "kind": "background_ended", "cwd": "dir", "session_id": "s2",
-            "name": "task", "by": "probe", "started_at": 1, "tools": 0
+            "name": "task", "by": "probe", "started_at": 1, "tools": 0, "at_ms": 1
         });
         event
             .as_object_mut()
@@ -289,6 +328,7 @@ fn protocol_events() -> Vec<Event> {
             duration_ms: 10,
             context_used: 1,
             context_window: 2,
+            is_error: true,
         },
         Event::Status {
             model: Some("sonnet".into()),
