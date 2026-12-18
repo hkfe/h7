@@ -89,11 +89,11 @@ async fn commands_list_has_the_built_ins_first_then_scripts() {
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    // Only /help, /quit and /plugin are H7's own; the rest come from the
-    // default plugins.
-    assert_eq!(names[..3], ["help", "quit", "plugin"]);
-    assert!(commands[..3].iter().all(|c| c["source"] == "h7"));
-    assert!(commands[3..].iter().all(|c| c["source"] != "h7"));
+    // Only /help, /quit, /version and /plugin are H7's own; the rest come
+    // from the default plugins.
+    assert_eq!(names[..4], ["help", "quit", "version", "plugin"]);
+    assert!(commands[..4].iter().all(|c| c["source"] == "h7"));
+    assert!(commands[4..].iter().all(|c| c["source"] != "h7"));
     for name in ["clear", "model", "mode", "resume", "rename", "pin", "unpin"] {
         assert!(names.contains(&name), "{name}: {names:?}");
     }
@@ -155,6 +155,48 @@ async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
     let extras = fs::read_to_string(server.home.join("chats.json")).unwrap();
     assert!(extras.contains("My chat"), "{extras}");
     assert!(extras.contains("\"pinned\": true"), "{extras}");
+}
+
+#[tokio::test]
+async fn version_shows_h7_the_system_and_the_chat() {
+    let server = Server::start();
+    without_bundled(&server);
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let version = env!("CARGO_PKG_VERSION");
+    let system = format!(
+        "System: {} {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+
+    // No chat open.
+    assert!(run(&mut client, &Value::Null, &dir, "version").await);
+    let text = next_ui(&mut client).await["piece"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.starts_with(&format!("H7 {version}")), "{text}");
+    assert!(text.contains(&system), "{text}");
+    assert!(text.ends_with("Chat: none open"), "{text}");
+
+    // In a chat: its model, mode and state.
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    assert!(run(&mut client, &id, &dir, "version").await);
+    let ui = next_ui(&mut client).await;
+    assert_eq!(ui["session_id"], id);
+    let text = ui["piece"]["text"].as_str().unwrap();
+    assert!(text.starts_with(&format!("H7 {version}")), "{text}");
+    assert!(text.contains(&system), "{text}");
+    assert!(text.contains("\nModel: default, mode default"), "{text}");
+    assert!(
+        text.contains("\nChat: idle, cost $0.00, 0 subagents"),
+        "{text}"
+    );
 }
 
 /// The `ui` message after `/name` that is a pick-list.
@@ -640,10 +682,10 @@ async fn plugin_installs_from_a_registry_and_the_plugin_loads() {
         .as_array()
         .unwrap()
         .iter()
-        .take(3)
+        .take(4)
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["help", "quit", "plugin"]);
+    assert_eq!(names, ["help", "quit", "version", "plugin"]);
 
     // Without Python, `reset-defaults` still works.
     fs::remove_dir_all(server.home.join("scripts/saver")).unwrap();

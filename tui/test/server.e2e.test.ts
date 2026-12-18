@@ -80,7 +80,7 @@ test.skipIf(!SERVER)(
 
       // commands.list: H7's few built-ins, and the default plugins' commands.
       const builtins = app.commands.filter((c) => c.source === "h7").map((c) => c.name)
-      expect(builtins.slice(0, 3)).toEqual(["help", "quit", "plugin"])
+      expect(builtins.slice(0, 4)).toEqual(["help", "quit", "version", "plugin"])
       const names = app.commands.map((c) => c.name)
       for (const name of ["clear", "model", "mode", "resume", "rename", "pin", "unpin"]) {
         expect(names).toContain(name)

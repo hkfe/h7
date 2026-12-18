@@ -228,9 +228,10 @@ answer, Tab and Shift+Tab between questions, then a review.
 
 `/` opens the command menu: H7's own (`/clear`, `/model <name>`,
 `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/plugin`,
-`/help`, `/quit`), your plugins', your Claude commands and skills, and the
-CLI's own (such as `/compact`). Anything H7 does not know goes to Claude
-as typed.
+`/help`, `/quit`, and `/version`, which shows H7's version, the system and
+the chat's model, mode and state, for a bug report), your plugins', your
+Claude commands and skills, and the CLI's own (such as `/compact`).
+Anything H7 does not know goes to Claude as typed.
 
 ## Plugins
 
