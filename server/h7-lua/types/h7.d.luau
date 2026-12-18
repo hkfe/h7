@@ -677,6 +677,86 @@ export type BackgroundEndedEvent = {
   text: string?,
 }
 
+--- Where a client runs.
+--- @since 1.0
+export type Platform = {
+  --- "windows", "linux", "macos" or "browser".
+  --- @since 1.0
+  os: string,
+  --- "x86_64", "aarch64", or empty.
+  --- @since 1.0
+  arch: string,
+  --- The client's runtime, such as "bun 1.3.4" or "rust".
+  --- @since 1.0
+  runtime: string?,
+  --- The terminal, such as "windows-terminal" or TERM.
+  --- @since 1.0
+  terminal: string?,
+}
+
+--- A connected client, as h7.clients() lists it.
+--- @since 1.0
+export type H7Client = {
+  --- Connection id, the same number as ctx.window.
+  --- @since 1.0
+  conn: number,
+  --- "tui", "web", "desktop", "mobile", "qa", "debug", "cli" or "other".
+  --- @since 1.0
+  kind: string,
+  --- The client program's name.
+  --- @since 1.0
+  name: string,
+  --- The client program's version.
+  --- @since 1.0
+  version: string,
+  --- A name for this instance, if it gave one.
+  --- @since 1.0
+  label: string?,
+  --- Where it runs.
+  --- @since 1.0
+  platform: Platform,
+  --- Capabilities H7 granted it.
+  --- @since 1.0
+  caps: {string},
+  --- Id the client keeps across reconnects.
+  --- @since 1.0
+  instance: string,
+  --- Protocol negotiated at hello.
+  --- @since 1.0
+  protocol: number,
+  --- H7 session id of the thread it shows, if any.
+  --- @since 1.0
+  session: string?,
+  --- Whether plugins treat it as a window (not debug or cli).
+  --- @since 1.0
+  window: boolean,
+  --- When it said hello, in Unix milliseconds.
+  --- @since 1.0
+  since: number,
+}
+
+--- A window client said hello. Global plugins only.
+--- @since 1.0
+export type ClientJoinedEvent = {
+  --- Event name for h7.on.
+  --- @since 1.0
+  kind: "client_joined",
+  --- The client.
+  --- @since 1.0
+  client: H7Client,
+}
+
+--- A window client disconnected. Global plugins only.
+--- @since 1.0
+export type ClientLeftEvent = {
+  --- Event name for h7.on.
+  --- @since 1.0
+  kind: "client_left",
+  --- The client, with the thread it showed when it left.
+  --- @since 1.0
+  client: H7Client,
+}
+
 --- Events sent to "*" handlers. Check kind to narrow the fields.
 --- This event table is read-only, including all nested tables.
 --- @since 1.0
@@ -692,7 +772,7 @@ export type WildcardEvent =
 --- This event table is read-only, including all nested tables.
 --- @since 1.0
 export type H7Event = WildcardEvent | TextDeltaEvent | ThinkingDeltaEvent | AgentStreamEvent
-  | SessionOpenedEvent | SessionClosedEvent
+  | SessionOpenedEvent | SessionClosedEvent | ClientJoinedEvent | ClientLeftEvent
 
 --- A timer belongs to the plugin until it fires, is cancelled or the plugin unloads.
 --- @since 1.0
@@ -1314,12 +1394,18 @@ export type Context = {
   --- Window id for a key, a command or h7.window.
   --- @since 1.0
   window: number?,
+  --- The client that window is, when known.
+  --- @since 1.0
+  client: H7Client?,
   --- Selected row id when a key comes from a list.
   --- @since 1.0
   row: string?,
   --- Show a line in the chat. The level defaults to "info".
   --- @since 1.0
   notify: (text: string, level: Level?) -> (),
+  --- Show problem "<plugin>/<code>" from plugin.toml's [errors] and record it.
+  --- @since 1.0
+  problem: (code: string, vars: {[string]: any}?) -> H7Error,
   --- Set this script's status segment. Empty text removes it.
   --- @since 1.0
   status: (text: Line?, style: Style?, opts: StatusOptions?) -> (),
@@ -1567,6 +1653,8 @@ export type On =
   & ((kind: "woke", callback: Handler<WokeEvent>) -> Subscription)
   & ((kind: "closed", callback: Handler<ClosedEvent>) -> Subscription)
   & ((kind: "session_closed", callback: Handler<SessionClosedEvent>) -> Subscription)
+  & ((kind: "client_joined", callback: Handler<ClientJoinedEvent>) -> Subscription)
+  & ((kind: "client_left", callback: Handler<ClientLeftEvent>) -> Subscription)
   & ((kind: "started", callback: Handler<StartedEvent>) -> Subscription)
   & ((kind: "user", callback: Handler<UserEvent>) -> Subscription)
   & ((kind: "text_delta", callback: Handler<TextDeltaEvent>) -> Subscription)
@@ -1679,6 +1767,9 @@ declare h7: {
   --- Read a dotted key from config.toml. Returns nil when missing.
   --- @since 1.0
   config: (key: string) -> any,
+  --- This plugin's settings, as its plugin.toml declares them, read-only.
+  --- @since 1.0
+  settings: {[string]: any},
   --- Read small files and work with paths on the server.
   --- @since 1.0
   fs: {
@@ -1733,6 +1824,9 @@ declare h7: {
   --- List all sessions the server holds, including dormant ones.
   --- @since 1.0
   sessions: () -> {SessionInfo},
+  --- List the connected clients that said hello.
+  --- @since 1.0
+  clients: () -> {H7Client},
   --- Look up a thread by H7 session id or chat id.
   --- @since 1.0
   session: (id: string) -> Session?,
@@ -1774,6 +1868,13 @@ declare h7: {
     --- @since 1.0
     flush: () -> Future<boolean>,
   },
+  --- Publish "<plugin>.<name>" to the plugins of this runtime; they hear it
+  --- with h7.on("<plugin>.<name>", fn(payload, ctx)) once the entry point
+  --- under way returns, with ctx.from and ctx.depth set by H7. The payload
+  --- must be JSON (at most 64 KiB). Returns true, or false and an error
+  --- (h7/bus_too_large, h7/bus_too_deep, h7/bus_rate).
+  --- @since 1.0
+  emit: (name: string, payload: any?) -> (boolean, H7Error?),
   --- Read every Claude chat on this computer with the history permission
   --- (asked once; never for folder plugins), a batch at a time.
   --- @since 1.0
@@ -1827,4 +1928,7 @@ declare h7: {
   --- A plugin error value, "<plugin>/<code>", with {name} filled from vars.
   --- @since 1.0
   error: (code: string, vars: {[string]: any}?) -> H7Error,
+  --- Show problem "<plugin>/<code>" as ctx.problem does, then raise it.
+  --- @since 1.0
+  fail: (code: string, vars: {[string]: any}?) -> never,
 }

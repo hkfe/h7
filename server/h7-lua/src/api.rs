@@ -25,9 +25,11 @@ use h7_protocol::PickOption;
 /// Plugin `id`'s own `h7` table: `h7.command(name, description, fn)`,
 /// `h7.on(event_kind, fn)`, `h7.theme(name, colors)`, `h7.motion(spec)`,
 /// `h7.key(key, description, fn(ctx), opts?)`, `h7.config(key)`,
-/// `h7.sessions()`, `h7.require(name)` (another script's module), and with a core `h7.rename_chat(id, name)` and
-/// `h7.pin_chat(id, pinned)`. Permissions belong to `id`. The store uses
-/// the plugin acting at the time of each call, even inside a library.
+/// `h7.sessions()`, `h7.clients()`, `h7.require(name)` (another script's
+/// module), and with a core `h7.rename_chat(id, name)` and
+/// `h7.pin_chat(id, pinned)`. Every function in it acts as `id`, whoever
+/// calls it, except the store: it uses the plugin acting at the time of
+/// each call, even inside a library.
 pub fn plugin_h7(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -177,15 +179,70 @@ pub fn plugin_h7(
         )?,
     )?;
     let c = core.clone();
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
         "config",
         lua.create_function(move |lua, key: String| {
-            match c.as_ref().and_then(|core| core.setting(&key)) {
+            // A schema-2 plugin reads its settings with h7.settings, and
+            // here only its own table and model, effort and theme.
+            let private = {
+                let r = r.borrow();
+                (r.settings.plugins.get(&owner.name)).is_some_and(|(m, _)| m.schema >= 2)
+                    && !crate::settings::config_key_allowed(&owner.name, &key)
+            };
+            if private {
+                let mut r = r.borrow_mut();
+                if r.config_private.insert(owner.name.clone()) {
+                    let script = script_of(&r, &owner);
+                    r.show(UiPiece::Notice {
+                        text: format!(
+                            "script {script}: h7/config_private: h7.config(\"{key}\") is not this \
+                             plugin's; it reads its own settings with h7.settings"
+                        ),
+                        level: Level::Warn,
+                    });
+                }
+                return Ok(Value::Nil);
+            }
+            let value = c.as_ref().and_then(|core| core.setting(&key));
+            let value = value.and_then(|v| r.borrow().settings.scrub(&owner.name, &key, v));
+            match value {
                 Some(value) => to_lua(lua, &value),
                 None => Ok(Value::Nil),
             }
         })?,
     )?;
+    // h7.settings: this plugin's settings, read-only.
+    let settings = lua.create_table()?;
+    let meta = lua.create_table()?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
+    meta.set(
+        "__index",
+        lua.create_function(move |lua, (_, key): (Value, String)| {
+            match r.borrow().settings.get(&owner.name, &key) {
+                Some(value) => {
+                    // A list it holds is read-only too.
+                    let value = to_lua(lua, &value)?;
+                    crate::env::freeze_deep(&value);
+                    Ok(value)
+                }
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    meta.set(
+        "__newindex",
+        lua.create_function(|_, _: mlua::MultiValue| -> Result<()> {
+            Err(mlua::Error::runtime(
+                "h7.settings is read-only: the user sets them in config.toml ([plugins.<name>])",
+            ))
+        })?,
+    )?;
+    meta.set("__metatable", false)?;
+    meta.set_readonly(true);
+    settings.set_metatable(Some(meta))?;
+    settings.set_readonly(true);
+    h7.set("settings", settings)?;
     h7.set("fs", fs_table(lua)?)?;
     h7.set("store", crate::store::table(lua, registry)?)?;
     h7.set(
@@ -222,6 +279,21 @@ pub fn plugin_h7(
             Ok(t)
         })?,
     )?;
+    // h7.fail(code, vars?): ctx.problem, then raised.
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
+    let problem = lua.create_function(move |lua, (code, vars): (Value, Option<Table>)| {
+        let Value::String(code) = code else {
+            return Err(crate::error::bad_argument(
+                "h7.fail takes a code such as \"not_found\"",
+            ));
+        };
+        crate::problems::raise(lua, &r, &owner, &code.to_str()?, vars, true)
+    })?;
+    let fail: Function = lua
+        .load("local problem = ...\nreturn function(code, vars) error(problem(code, vars), 2) end")
+        .set_name("=h7.fail")
+        .call(problem)?;
+    h7.set("fail", fail)?;
     let name = id.name.clone();
     h7.set(
         "error",
@@ -251,6 +323,7 @@ pub fn plugin_h7(
         lua.create_function(move |lua, ()| {
             let table = lua.create_table()?;
             table.set("version", about.version.clone())?;
+            table.set("api", crate::api_version::API_VERSION)?;
             table.set("ref", about.git_ref.clone())?;
             table.set("os", std::env::consts::OS)?;
             table.set("arch", std::env::consts::ARCH)?;
@@ -293,6 +366,22 @@ pub fn plugin_h7(
     )?;
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
+        "emit",
+        lua.create_function(move |lua, (name, payload): (String, Value)| {
+            if let Err(e) = crate::bus::check(&mut r.borrow_mut(), &owner, &name)? {
+                return Ok((false, Value::Table(e.to_lua(lua)?)));
+            }
+            let payload = crate::json::encode(lua, &payload)
+                .map_err(|e| crate::error::bad_argument(format!("h7.emit payload: {e}")))?;
+            let sent = crate::bus::emit(&mut r.borrow_mut(), &owner, &name, payload)?;
+            match sent {
+                Ok(()) => Ok((true, Value::Nil)),
+                Err(e) => Ok((false, Value::Table(e.to_lua(lua)?))),
+            }
+        })?,
+    )?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
+    h7.set(
         "spawn",
         lua.create_function(move |lua, function: Function| spawn(lua, &r, &owner, function))?,
     )?;
@@ -300,6 +389,14 @@ pub fn plugin_h7(
     h7.set(
         "require",
         lua.create_function(move |lua, name: String| require(lua, &r, &name))?,
+    )?;
+    let clients = setup.clients.clone();
+    h7.set(
+        "clients",
+        lua.create_function(move |lua, ()| {
+            let list = clients.as_ref().map(|f| f()).unwrap_or_default();
+            to_lua(lua, &list)
+        })?,
     )?;
     let (sessions, by_id) = (setup.sessions.clone(), setup.session_by_id.clone());
     h7.set(
@@ -661,7 +758,8 @@ fn call_back(
 /// `popup(key, {title, right, footer, lines, width, transition}, on_key?)`,
 /// `close(key)`, `label(target, text, style?)` and `action(name, arg?)`;
 /// `ctx.window` is the window a key or command came from (nil for an
-/// event or a timer): what is shown then goes to it alone.
+/// event or a timer): what is shown then goes to it alone. `ctx.client`
+/// is that connection's record, if known.
 pub fn context(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -671,7 +769,14 @@ pub fn context(
     size: Option<Size>,
 ) -> Result<Table> {
     let ctx = lua.create_table()?;
-    ctx.set("window", registry.borrow().window)?;
+    let window = registry.borrow().window;
+    ctx.set("window", window)?;
+    if let Some(window) = window
+        && let Some(client_of) = &registry.borrow().setup.client
+        && let Some(client) = client_of(window)
+    {
+        ctx.set("client", to_lua(lua, &client)?)?;
+    }
     ctx.set("row", registry.borrow().row.clone())?;
     if let Some(session) = session {
         ctx.set(
@@ -699,6 +804,20 @@ pub fn context(
             };
             r.borrow_mut().show(UiPiece::Notice { text, level });
             Ok(())
+        })?,
+    )?;
+    // ctx.problem(code, vars?): shows problem <plugin>/<code> and records
+    // it; returns it as an error value.
+    let (r, owner) = (Rc::clone(registry), Rc::clone(plugin));
+    ctx.set(
+        "problem",
+        lua.create_function(move |lua, (code, vars): (Value, Option<Table>)| {
+            let Value::String(code) = code else {
+                return Err(crate::error::bad_argument(
+                    "ctx.problem takes a code such as \"not_found\"",
+                ));
+            };
+            crate::problems::raise(lua, &r, &owner, &code.to_str()?, vars, false)
         })?,
     )?;
     let r = Rc::clone(registry);
@@ -1231,9 +1350,13 @@ fn drive(lua: &Lua, this: &LuaSession, action: Drive) -> Result<()> {
     let script = script_of(&r, owner);
     let plugin = owner.name.clone();
     if !(r.declared.get(&plugin)).is_some_and(|d| d.contains("sessions")) {
-        return Err(mlua::Error::runtime(format!(
-            "{verb}: driving a thread other than the one this event or command is about is only for plugins that ask for it: add `--! permissions: sessions` to {script}"
-        )));
+        return Err(undeclared(
+            &r,
+            &plugin,
+            format!(
+                "{verb}: driving a thread other than the one this event or command is about is only for plugins that ask for it: add `--! permissions: sessions` to {script}"
+            ),
+        ));
     }
     let Some(access) = r.setup.drive.clone() else {
         return Err(mlua::Error::runtime(format!(
@@ -1392,9 +1515,33 @@ fn bypass_allowed(registry: &Registry, plugin: &PluginId) -> bool {
 }
 
 /// The error for a plugin that did not declare `bypass`.
-fn bypass_undeclared(what: &str, script: &str) -> mlua::Error {
+fn bypass_undeclared(r: &Registry, plugin: &str, what: &str, script: &str) -> mlua::Error {
+    undeclared(
+        r,
+        plugin,
+        format!(
+            "{what}: {BYPASS_MODE} turns off every approval; only plugins that ask for it may: add `--! permissions: bypass` to {script}"
+        ),
+    )
+}
+
+/// The error for a plugin that did not declare a permission, `message`
+/// saying which `--!` line to add; for a plugin with a schema-2 manifest,
+/// what to add to its `[permissions]` instead.
+fn undeclared(r: &Registry, plugin: &str, message: String) -> mlua::Error {
+    let v2 = (r.settings.plugins.get(plugin)).is_some_and(|(m, _)| m.schema >= 2);
+    let Some(at) = message.find("add `--! permissions: ").filter(|_| v2) else {
+        return mlua::Error::runtime(message);
+    };
+    let rest = &message[at + "add `--! permissions: ".len()..];
+    let permission = rest.split('`').next().unwrap_or_default();
+    let what = match permission {
+        "run" => "run = { programs = [...], why = \"...\" }".to_string(),
+        other => format!("{other} = \"<why>\""),
+    };
     mlua::Error::runtime(format!(
-        "{what}: {BYPASS_MODE} turns off every approval; only plugins that ask for it may: add `--! permissions: bypass` to {script}"
+        "{}add `{what}` to [permissions] in {plugin}/plugin.toml",
+        &message[..at]
     ))
 }
 
@@ -1417,7 +1564,7 @@ fn set_bypass(
     let script = script_of(&r, owner);
     let plugin = owner.name.clone();
     if !(r.declared.get(&plugin)).is_some_and(|d| d.contains("bypass")) {
-        return Err(bypass_undeclared("session:set_mode", &script));
+        return Err(bypass_undeclared(&r, &plugin, "session:set_mode", &script));
     }
     let Some(access) = r.bypass.clone() else {
         return Err(mlua::Error::runtime(format!(
@@ -1520,6 +1667,12 @@ fn ask(
         r.show_again(ui_id.clone(), piece);
         return ui_id;
     }
+    // The app never offers `manage`: it is granted from a shell only.
+    debug_assert!(kind != "manage", "manage is never asked for in the app");
+    let title = match crate::reasons(r, id, &grants) {
+        Some(why) => format!("{title} ({why})"),
+        None => title,
+    };
     let piece = UiPiece::Pick { title, options };
     let ui_id = r.show(piece.clone());
     r.consent.ask(id, kind, &ui_id, piece, grants);
@@ -1648,9 +1801,13 @@ fn complete(
     let plugin = id.name.clone();
     let declares = (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("model"));
     if !declares {
-        return Err(mlua::Error::runtime(format!(
-            "h7.complete is only for plugins that ask for the model: add `--! permissions: model` to {script}"
-        )));
+        return Err(undeclared(
+            &registry.borrow(),
+            &plugin,
+            format!(
+                "h7.complete is only for plugins that ask for the model: add `--! permissions: model` to {script}"
+            ),
+        ));
     }
     acting_owner(&registry.borrow(), id, "h7.complete")?;
     let Some(model) = model.cloned() else {
@@ -1874,10 +2031,14 @@ fn presence_access<'a>(
 ) -> Result<&'a PresenceAccess> {
     let r = registry.borrow();
     if !(r.declared.get(&id.name)).is_some_and(|d| d.contains("presence")) {
-        return Err(mlua::Error::runtime(format!(
-            "h7.presence is only for plugins that ask for it: add `--! permissions: presence` to {}",
-            script_of(&r, id)
-        )));
+        return Err(undeclared(
+            &r,
+            &id.name,
+            format!(
+                "h7.presence is only for plugins that ask for it: add `--! permissions: presence` to {}",
+                script_of(&r, id)
+            ),
+        ));
     }
     acting_owner(&r, id, &format!("h7.presence.{what}"))?;
     let Some(access) = access else {
@@ -2028,9 +2189,13 @@ fn run(
         )
     };
     if !declares || programs.is_empty() {
-        return Err(mlua::Error::runtime(format!(
-            "h7.run is only for plugins that ask for it: add `--! permissions: run` and `--! run: {cmd}` to {script}"
-        )));
+        return Err(undeclared(
+            &registry.borrow(),
+            &plugin,
+            format!(
+                "h7.run is only for plugins that ask for it: add `--! permissions: run` and `--! run: {cmd}` to {script}"
+            ),
+        ));
     }
     acting_owner(&registry.borrow(), id, "h7.run")?;
     if !h7_core::run::bare(&cmd) {
@@ -2041,8 +2206,19 @@ fn run(
     if !programs.contains(&cmd) {
         let list: Vec<&str> = programs.iter().map(String::as_str).collect();
         return Err(mlua::Error::runtime(format!(
-            "h7.run: {plugin} may run only {} (its --! run line), not {cmd}",
-            list.join(", ")
+            "h7.run: {plugin} may run only {} ({}), not {cmd}",
+            list.join(", "),
+            if registry
+                .borrow()
+                .settings
+                .plugins
+                .get(&plugin)
+                .is_some_and(|(m, _)| m.schema >= 2)
+            {
+                "its [permissions] run"
+            } else {
+                "its --! run line"
+            }
         )));
     }
     let Some(access) = access.cloned() else {
@@ -2447,9 +2623,13 @@ fn start_agent(
     };
     let declares = (registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("agents"));
     if !declares {
-        return Err(mlua::Error::runtime(format!(
-            "h7.agents is only for plugins that ask for it: add `--! permissions: agents` to {script}"
-        )));
+        return Err(undeclared(
+            &registry.borrow(),
+            &plugin,
+            format!(
+                "h7.agents is only for plugins that ask for it: add `--! permissions: agents` to {script}"
+            ),
+        ));
     }
     acting_owner(&registry.borrow(), id, "h7.agents.start")?;
     let prompt: String = spec.get::<Option<String>>("prompt")?.unwrap_or_default();
@@ -2467,7 +2647,12 @@ fn start_agent(
     }
     let bypass = mode.as_deref() == Some(BYPASS_MODE);
     if bypass && !(registry.borrow().declared.get(&plugin)).is_some_and(|d| d.contains("bypass")) {
-        return Err(bypass_undeclared("h7.agents.start", &script));
+        return Err(bypass_undeclared(
+            &registry.borrow(),
+            &plugin,
+            "h7.agents.start",
+            &script,
+        ));
     }
     let start = AgentStart {
         cwd: spec

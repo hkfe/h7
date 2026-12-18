@@ -22,14 +22,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
-use h7_lua::{StoreBook, Ui, UiPiece};
+use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
 use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
 
 use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::kept::{self, Kept};
 use crate::log;
-use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts};
+use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts, client_view};
 
 /// How long a session stays with no client attached, no turn running and
 /// no approval or question open. Then it goes dormant: its `claude` stops,
@@ -383,7 +383,7 @@ impl Hub {
                 event.extend(end);
             }
             let (runtime, cwd) = (origin.runtime.clone(), origin.cwd.clone());
-            (self.plugins).about(runtime, cwd, from.clone(), event);
+            (self.plugins).about(runtime, Some(cwd), from.clone(), event);
         }
     }
 
@@ -993,6 +993,21 @@ impl Hub {
         }
     }
 
+    /// Client `conn_id` (once it said hello) and the thread it shows.
+    pub fn client(&self, conn_id: u64) -> Option<ClientView> {
+        let state = self.state();
+        let conn = state.conns.get(&conn_id)?;
+        client_view(conn, state.attached.get(&conn_id).cloned())
+    }
+
+    /// Every client that said hello and the thread it shows, if any.
+    pub fn clients(&self) -> Vec<ClientView> {
+        let state = self.state();
+        (state.conns.iter())
+            .filter_map(|(id, conn)| client_view(conn, state.attached.get(id).cloned()))
+            .collect()
+    }
+
     /// The thread window `conn_id` shows (`Some(None)`: none), `None` if
     /// there is no such window.
     pub fn window_thread(&self, conn_id: u64) -> Option<Option<Session>> {
@@ -1068,6 +1083,8 @@ impl Hub {
                 },
             });
         }
+        drop(state);
+        self.plugins.client_event("client_joined", conn, None);
     }
 
     /// Notes client `info`'s instance on its connection; the connection
@@ -1133,15 +1150,18 @@ impl Hub {
 
     /// A client went away: it is on no thread any more.
     pub fn disconnect(&self, conn_id: u64) {
-        let left = {
-            let mut state = self.state();
-            state.conns.remove(&conn_id);
-            state.loaded.remove(&conn_id);
-            match state.attached.remove(&conn_id) {
-                Some(on) => leave(&mut state, &on, conn_id),
-                None => None,
-            }
+        let mut state = self.state();
+        let Some(conn) = state.conns.remove(&conn_id) else {
+            // It never said hello.
+            return;
         };
+        state.loaded.remove(&conn_id);
+        let session = state.attached.remove(&conn_id);
+        let left = session
+            .as_deref()
+            .and_then(|on| leave(&mut state, on, conn_id));
+        drop(state);
+        self.plugins.client_event("client_left", &conn, session);
         self.left(left);
     }
 
@@ -2137,7 +2157,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
 }
 
 /// Unix time in milliseconds.
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     h7_core::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
