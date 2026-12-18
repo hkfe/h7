@@ -10,6 +10,7 @@ publish = false
 h7-core = { path = "../h7-core" }
 h7-discord = { path = "../h7-discord", optional = true }
 h7-lua = { path = "../h7-lua", default-features = false }
+h7-manifest = { path = "../h7-manifest" }
 h7-protocol = { path = "../../protocol/rust" }
 serde.workspace = true
 serde_json.workspace = true

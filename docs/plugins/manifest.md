@@ -82,6 +82,17 @@ the reason as text, or `true` for none (the prompt then says "no reason
 given"). `run` lists `programs` and `network` lists `hosts`, each with an
 optional `why`. A plugin with a hook permission loads eagerly.
 
+A schema-2 plugin's permissions are its `[permissions]`. Its `--!
+permissions:` and `--! run:` lines no longer count: when they disagree with
+the manifest, H7 says `h7/header_mismatch` and the manifest wins. When H7
+asks the user, the question ends with `(why: <reason>)` (its first line,
+at most 80 characters), or `(no reason given)`; a question about two
+permissions names each.
+
+`manage` is never asked for in the app. A project folder's plugin never
+gets it (H7 says so and drops it). A plugin in the user's folder gets it
+only from a shell, with `h7-server plugin allow <name> manage`.
+
 ### Settings
 
 Each `[settings.<key>]` has a `type`:
@@ -116,6 +127,21 @@ store: a secret's value is never read from `config.toml`.
 A plugin declares its error codes under `[errors.<code>]` (`<code>`:
 lowercase letters, digits and `_`), shown as `<plugin>/<code>`. H7's own
 codes are `h7/<code>`, listed in `server/h7-manifest/src/core_errors.toml`.
+
+Each has a `level` (`info`, `warn` or `error`), a `message` and a `help`.
+`{name}` in the message or help is filled from the call's `vars`.
+
+- `ctx.problem(code, vars?)` shows the problem (`<plugin>/<code>: message
+  help`) at its level, records it, and returns it as an error value.
+- `h7.fail(code, vars?)` does the same, then raises that value, so
+  `pcall` gets `err.code`.
+- `vars.message` replaces the catalog's message for that one call.
+
+A code that is not declared still shows, as a warning with `vars.message`
+or the code. In a development build, or for a project folder's plugin,
+H7 also says `h7/undeclared_code` once per code. Each plugin shows at most
+5 problems every 10 s; the rest are only recorded. The last 50 are kept,
+across reloads, for its health page.
 
 ## Schema 1
 

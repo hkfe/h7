@@ -2,28 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use h7_backend::{Approval, Image};
 use serde_json::{Value, json};
-
-/// How the user answered an approval.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Approval {
-    /// Run the tool with the input Claude asked about.
-    Allow,
-    /// Run the tool with this input instead.
-    AllowEdited(Value),
-    /// Do not run it; Claude sees the reason.
-    Deny(String),
-}
 
 pub fn user_message(text: &str) -> String {
     json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
-}
-
-/// An image sent with a message: its media type and its bytes, base64.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Image {
-    pub media_type: String,
-    pub data: String,
 }
 
 /// A message with images: content blocks, the images first, then the text.

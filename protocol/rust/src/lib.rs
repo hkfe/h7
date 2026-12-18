@@ -4,6 +4,8 @@
 //! This crate is the source of truth for the message shapes; the TUI's
 //! `protocol.ts` is generated from it.
 
+pub mod caps;
+mod client;
 mod event;
 pub mod framing;
 mod message;
@@ -13,16 +15,17 @@ pub mod transport;
 mod ts;
 mod ui;
 
+pub use client::{ClientDeclaration, ClientKind, Platform};
 pub use event::{Event, Level, Question, QuestionOption};
 pub use message::{
     AgentResult, ApproveScope, Attachment, ChatsListResult, ClientMessage, CommandRunResult,
-    CommandsListResult, Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope, ServerMessage,
-    SessionResult, SessionsListResult, UiItem, UiKeyResult, UiLoadResult,
+    CommandsListResult, Decision, ErrorCode, Limits, MAX_IMAGE_BYTES, MAX_IMAGES, Scope,
+    ServerMessage, SessionResult, SessionsListResult, UiItem, UiKeyResult, UiLoadResult,
 };
 pub use shapes::{Agent, AgentState, Background, Chat, Command, SessionInfo, Source, Todo};
 pub use ui::{
-    Action, Align, Anim, AnimKind, Cell, CellKind, Column, Hint, KeyBinding, PickOption, Placement,
-    Row, ScreenView, Slot, Span, Style, Transition, TransitionKind, UiPiece,
+    Action, Align, Anim, AnimKind, BarCell, Cell, CellKind, Column, Hint, KeyBinding, PickOption,
+    Placement, Row, ScreenView, Slot, Span, Style, Transition, TransitionKind, UiPiece,
 };
 
 /// The protocol version both sides send in the handshake. 3: transcripts
@@ -32,5 +35,68 @@ pub use ui::{
 /// chat or folder) moves the window; `session.attach` and `if_unused`
 /// gone; `epoch` in `hello_ok`; threads keep their id across restarts.
 /// 6: `SessionInfo.asks`, `Agent.todo`, the `list` UI piece, `ui.key`
-/// with `row`, and `open_agent` with `session_id` and `back`.
-pub const PROTOCOL: u32 = 6;
+/// with `row`, and `open_agent` with `session_id` and `back`. 7: the
+/// hello negotiates (`min_protocol`) and carries a `declaration` with the
+/// client's capabilities (`caps`); `hello_ok` has `conn`, `caps` and
+/// `limits`. See `protocol/CHANGES.md`.
+///
+/// The highest protocol this build speaks.
+pub const PROTOCOL: u32 = 7;
+
+/// The lowest protocol this build serves: a protocol-6 hello (every
+/// v0.2.x window) is served as before, as the legacy profile.
+pub const MIN_PROTOCOL: u32 = 6;
+
+/// Two sides with no protocol in common: each one's (lowest, highest).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mismatch {
+    pub server: (u32, u32),
+    pub client: (u32, u32),
+}
+
+/// The protocol a connection speaks: the highest both sides do. A client
+/// that sends no `min_protocol` speaks only `client_max`; one whose
+/// minimum is above its maximum speaks none.
+pub fn negotiate(client_max: u32, client_min: Option<u32>) -> Result<u32, Mismatch> {
+    let client_min = client_min.unwrap_or(client_max);
+    let spoken = client_max.min(PROTOCOL);
+    if spoken >= MIN_PROTOCOL && spoken >= client_min {
+        Ok(spoken)
+    } else {
+        Err(Mismatch {
+            server: (MIN_PROTOCOL, PROTOCOL),
+            client: (client_min, client_max),
+        })
+    }
+}
+
+#[cfg(test)]
+mod negotiate_tests {
+    use super::*;
+
+    #[test]
+    fn negotiate_picks_the_highest_both_speak() {
+        assert_eq!(negotiate(7, Some(6)), Ok(7));
+        assert_eq!(negotiate(7, None), Ok(7));
+        assert_eq!(negotiate(6, None), Ok(6));
+        // A newer client that still speaks 7.
+        assert_eq!(negotiate(9, Some(6)), Ok(7));
+        assert_eq!(negotiate(9, Some(7)), Ok(7));
+    }
+
+    #[test]
+    fn negotiate_refuses_an_impossible_range() {
+        assert!(negotiate(6, Some(7)).is_err());
+        assert!(negotiate(7, Some(8)).is_err());
+    }
+
+    #[test]
+    fn negotiate_refuses_with_both_ranges() {
+        let older = negotiate(5, None).unwrap_err();
+        assert_eq!(older.server, (MIN_PROTOCOL, PROTOCOL));
+        assert_eq!(older.client, (5, 5));
+        // A newer client that needs more than this build speaks.
+        assert_eq!(negotiate(9, Some(8)).unwrap_err().client, (8, 9));
+        assert!(negotiate(99, None).is_err());
+    }
+}

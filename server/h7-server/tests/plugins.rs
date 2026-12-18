@@ -525,6 +525,31 @@ async fn a_new_script_is_picked_up_while_the_server_runs() {
     }
 }
 
+/// While a plugin command holds the plugin folder, what it has written so
+/// far does not load; it does once the command ends.
+#[tokio::test]
+async fn scripts_do_not_reload_while_a_plugin_command_runs() {
+    let server = Server::start();
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    assert!(!lists_hello(&mut client, &dir).await);
+    let held = h7_core::plugins_lock::exclusive(&server.home, Duration::from_secs(10)).unwrap();
+    script(
+        &server,
+        "hello.luau",
+        r#"h7.command("hello", "Hi", function() end)"#,
+    );
+    // Several reload checks go by.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert!(!lists_hello(&mut client, &dir).await, "loaded mid-command");
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lists_hello(&mut client, &dir).await {
+        assert!(Instant::now() < deadline, "the script was not loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 async fn lists_hello(client: &mut Client, dir: &std::path::Path) -> bool {
     let listed = client
         .request(json!({"type":"commands.list","cwd":dir}))
@@ -1108,4 +1133,53 @@ async fn a_view_opened_in_one_window_is_drawn_in_that_window_alone() {
     );
     assert_eq!(next_ui(&mut a).await["piece"]["kind"], "close");
     assert!(b.queued().iter().all(|m| m["type"] != "ui"));
+}
+
+/// A plugin's setting changed in config.toml: the plugin hears it at once
+/// (`settings_changed`), and what it shows reaches the windows without
+/// waiting for anything else to happen.
+#[tokio::test]
+async fn a_settings_change_reaches_the_plugin_and_what_it_shows_goes_out() {
+    let server = Server::start();
+    let plugin = server.home.join("scripts").join("greeter");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        "schema = 2\nname = \"greeter\"\nversion = \"1.0.0\"\ndescription = \"Greets\"\n\n\
+         [h7]\napi = \"^1\"\n\n[settings.greeting]\ntype = \"string\"\ndefault = \"hi\"\ntitle = \"Greeting\"\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("init.luau"),
+        r#"h7.command("greet", "Greet", function(args, ctx) ctx.notify(h7.settings.greeting) end)
+h7.on("settings_changed", function(event, ctx)
+    ctx.notify("changed " .. table.concat(event.keys, ",") .. " to " .. h7.settings.greeting)
+end)"#,
+    )
+    .unwrap();
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        if listed["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "greet")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "greeter never loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let config = server.home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap_or_default();
+    text.push_str("\n[plugins.greeter]\ngreeting = \"yo\"\n");
+    fs::write(&config, text).unwrap();
+    let texts = notices_until(&mut client, |t| t.starts_with("changed")).await;
+    assert_eq!(texts.last().unwrap(), "changed greeting to yo");
 }

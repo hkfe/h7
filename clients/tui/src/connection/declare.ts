@@ -1,0 +1,56 @@
+// Who this client is: the declaration a protocol-7 hello carries (see
+// protocol/CHANGES.md). A label for the server's log and `h7 debug`, not
+// an identity: the server grants nothing on it.
+
+import { randomBytes } from "node:crypto"
+
+import type { ClientDeclaration, ClientKind, Platform } from "../protocol"
+
+/** What this client understands: every capability it renders. */
+export const CAPS = ["ui.screen", "ui.keys", "ui.list", "images"]
+
+/** The longest text field the server takes. */
+const MAX_TEXT = 64
+
+/** One id for this process, kept across its reconnects. */
+const INSTANCE = randomBytes(8).toString("hex")
+
+/** `text` without control characters, cut to what the server takes. */
+export function clip(text: string): string {
+  return [...text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "")].slice(0, MAX_TEXT).join("")
+}
+
+const OS: Record<string, string> = { win32: "windows", darwin: "macos", linux: "linux" }
+const ARCH: Record<string, string> = { x64: "x86_64", arm64: "aarch64", ia32: "x86" }
+
+/** The terminal, as its environment names it. */
+export function terminal(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (env.WT_SESSION) return "windows-terminal"
+  const name = env.TERM_PROGRAM || env.TERM
+  return name ? clip(name) : undefined
+}
+
+export function platform(env: NodeJS.ProcessEnv = process.env): Platform {
+  const bun = (process.versions as Record<string, string | undefined>).bun
+  const runtime = bun ? `bun ${bun}` : `node ${process.versions.node}`
+  const term = terminal(env)
+  return {
+    os: OS[process.platform] ?? clip(process.platform),
+    arch: ARCH[process.arch] ?? clip(process.arch),
+    runtime: clip(runtime),
+    ...(term ? { terminal: term } : {}),
+  }
+}
+
+/** This process as a client of `kind`. */
+export function declaration(kind: ClientKind, version: string): ClientDeclaration {
+  return {
+    kind,
+    name: kind === "cli" ? "h7-stop" : "h7-tui",
+    version: clip(version) || "dev",
+    platform: platform(),
+    caps: CAPS,
+    instance: INSTANCE,
+    pid: process.pid,
+  }
+}

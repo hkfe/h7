@@ -8,6 +8,8 @@
 //! `h7-server seed [--reset] [--force] [name...]` installs the default
 //! plugins into the H7 home and exits (see [`seed`]); the server seeds by
 //! itself at every start.
+//! `h7-server plugin-test <dir> [--json]` runs one plugin's specs in
+//! temporary homes (see [`plugin_test`]).
 
 mod bug;
 mod commands;
@@ -21,6 +23,7 @@ mod listener;
 mod lock;
 mod log;
 mod pkg;
+mod plugin_test;
 mod plugins;
 mod presence;
 mod requests;
@@ -41,6 +44,11 @@ use crate::hub::Hub;
 use crate::listener::Listener;
 
 fn main() -> ExitCode {
+    // A plugin path need not be Unicode. Dispatch before converting arguments.
+    let mut args = std::env::args_os();
+    if args.nth(1).is_some_and(|arg| arg == "plugin-test") {
+        return plugin_test::command(args);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("seed") => return seed_command(&args[1..]),
@@ -97,7 +105,7 @@ fn main() -> ExitCode {
         Err(e) => return fail(format!("cannot read the server key: {e}")),
     };
     job::contain_children();
-    match seed::seed(&home) {
+    match seed::seed_at_start(&home) {
         Ok(report) => report
             .into_iter()
             .for_each(|line| log::write(format!("default plugins: {line}"))),

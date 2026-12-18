@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use h7_client::{Client, HelloOpts, ServerError};
-use h7_protocol::transport;
+use h7_protocol::{ClientKind, transport};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -54,7 +54,8 @@ pub struct Options {
 struct Window {
     name: String,
     no_hello: bool,
-    protocol: u32,
+    /// The only protocol its hello speaks; `None`: this build's range.
+    protocol: Option<u32>,
     client: Option<Client>,
     seen: Vec<Value>,
     cursor: usize,
@@ -150,7 +151,7 @@ impl<'a> Run<'a> {
                 Window {
                     name: name.clone(),
                     no_hello: spec.no_hello,
-                    protocol: spec.protocol.unwrap_or(h7_protocol::PROTOCOL),
+                    protocol: spec.protocol,
                     client: None,
                     seen: Vec::new(),
                     cursor: 0,
@@ -185,12 +186,13 @@ impl<'a> Run<'a> {
             .map_err(|e| format!("client {} cannot connect: {e}", window.name))?;
         client.set_wait(WITHIN);
         if !window.no_hello {
-            let opts = HelloOpts {
-                protocol: window.protocol,
-                client: "h7-qa".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
-                key: Some(key),
-            };
+            let mut opts = HelloOpts::new("h7-qa", env!("CARGO_PKG_VERSION"))
+                .kind(ClientKind::Qa)
+                .label(&window.name);
+            if let Some(protocol) = window.protocol {
+                opts = opts.only(protocol);
+            }
+            opts.key = Some(key);
             client
                 .hello(opts)
                 .await
@@ -249,7 +251,7 @@ impl<'a> Run<'a> {
         }
         if let Some(line) = &step.send_raw {
             if let Ok(request) = serde_json::from_str::<Value>(line) {
-                self.inside_work(&request).map_err(plain)?;
+                spawn::inside_work(&self.sandbox.work, &request).map_err(plain)?;
             }
             let line = format!("{}\n", line.trim_end_matches('\n'));
             let client = self.client(at).map_err(plain)?;
@@ -323,7 +325,7 @@ impl<'a> Run<'a> {
         mut send: Value,
         within: Duration,
     ) -> Result<Value, String> {
-        self.inside_work(&send)?;
+        spawn::inside_work(&self.sandbox.work, &send)?;
         let window = &mut self.windows[at];
         window.next_id += 1;
         let id = window.next_id;
@@ -351,19 +353,6 @@ impl<'a> Run<'a> {
                 return Ok(message);
             }
         }
-    }
-
-    /// Refuses a request whose `cwd` is outside `$WORK`: the server would
-    /// open a thread there, and fake-claude writes its log in it.
-    fn inside_work(&self, request: &Value) -> Result<(), String> {
-        // An empty one (attaching by id) names no folder.
-        if let Some(cwd) = request["cwd"].as_str()
-            && !cwd.is_empty()
-            && !Path::new(cwd).starts_with(&self.sandbox.work)
-        {
-            return Err(format!("cwd {cwd} is outside $WORK"));
-        }
-        Ok(())
     }
 
     /// Moves what the client has read, and what comes within `limit`,
@@ -446,7 +435,7 @@ impl<'a> Run<'a> {
         let mut stopper = Client::connect_within(&self.sandbox.endpoint, WITHIN)
             .await
             .map_err(|e| format!("cannot reach the server to stop it: {e}"))?;
-        let mut opts = HelloOpts::new("h7-qa", env!("CARGO_PKG_VERSION"));
+        let mut opts = HelloOpts::new("h7-qa", env!("CARGO_PKG_VERSION")).kind(ClientKind::Qa);
         opts.key = Some(key);
         stopper.hello(opts).await.map_err(|e| e.to_string())?;
         let _ = stopper.request_value(json!({"type":"server.stop"})).await;

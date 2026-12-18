@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Agent, Chat, Command, Event, SessionInfo, UiPiece};
+use crate::{Agent, Chat, ClientDeclaration, Command, Event, SessionInfo, UiPiece};
 
 /// A message a client sends. Every one carries an `id` the reply repeats.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -26,6 +26,14 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         #[cfg_attr(test, ts(as = "Option<String>", optional))]
         nonce: String,
+        /// Protocol 7: the lowest protocol the client speaks; `protocol`
+        /// is its highest. Without it the client speaks only `protocol`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_protocol: Option<u32>,
+        /// Protocol 7: who the client is. Required when protocol 7 is
+        /// spoken; a protocol-6 hello has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declaration: Option<Box<ClientDeclaration>>,
     },
     #[serde(rename = "chats.list")]
     ChatsList { id: u64, cwd: String, scope: Scope },
@@ -207,6 +215,18 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         #[cfg_attr(test, ts(as = "Option<String>", optional))]
         proof: String,
+        /// Protocol 7: this connection's number, as the server's log and
+        /// `h7 debug` name it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conn: Option<u64>,
+        /// Protocol 7: the capabilities granted, of those the client
+        /// declared.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+        caps: Vec<String>,
+        /// Protocol 7: what one connection may cost the server.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limits: Option<Limits>,
     },
     /// A request succeeded; `result` has the request's result shape.
     Ok {
@@ -265,6 +285,18 @@ pub enum ServerMessage {
         events: Vec<Event>,
         last: bool,
     },
+}
+
+/// What one connection may cost the server (`hello_ok`, protocol 7).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    /// The longest line, in bytes, either way.
+    pub max_line: u64,
+    /// Bytes waiting for the client past which it must catch up soon.
+    pub backlog: u64,
+    /// Bytes waiting for the client at which it is disconnected.
+    pub max_backlog: u64,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

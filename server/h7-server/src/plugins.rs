@@ -24,9 +24,9 @@ use std::time::{Duration, Instant};
 use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
 use h7_lua::{
-    AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, ModelAccess, Origin,
-    PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, Ui,
-    UiPiece, next_ui_id,
+    AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, HistoryAccess,
+    HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess, RunOutput,
+    ScriptCommand, Scripts, SessionsAccess, Setup, Size, Ui, UiPiece, next_ui_id,
 };
 use h7_protocol::{Event, Level};
 
@@ -560,6 +560,61 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> RunAccess {
     }
 }
 
+/// How plugins of a runtime read every Claude chat (`h7.history.scan`):
+/// once the user let the plugin (`history` under `[plugins.allowed]`;
+/// H7's defaults are asked too). Each scan reads on a thread of its own.
+fn history_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> HistoryAccess {
+    let (a, b) = (grants.clone(), grants.clone());
+    let allowed = move |id: &PluginId| a.allowed(id, "history");
+    let allow = move |id: &PluginId| b.allow(id, "history", "read every chat");
+    let scan = {
+        let (claude_dir, hub, at) = (core.claude_dir().to_path_buf(), hub.clone(), at.clone());
+        move |id: u64, job: HistoryJob, session: Option<&Session>| {
+            let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
+            let (claude_dir, jobs, runtime, here) = (
+                claude_dir.clone(),
+                at.jobs.clone(),
+                at.key.clone(),
+                at.now(),
+            );
+            let spawned = thread::Builder::new()
+                .name("h7-history-scan".into())
+                .spawn(move || {
+                    let result = match job {
+                        HistoryJob::Scan(cursor) => h7_core::history_scan(
+                            &claude_dir,
+                            cursor.as_deref(),
+                            h7_lua::SCAN_BYTES,
+                        )
+                        .map(HistoryAnswer::Scan),
+                        HistoryJob::Usage(since) => {
+                            h7_core::history_usage(&claude_dir, since).map(HistoryAnswer::Usage)
+                        }
+                    }
+                    .map_err(|e| format!("cannot read Claude's chats: {e}"));
+                    if let Err(e) = &result {
+                        log::write(format!("a plugin scanned the chats: {e}"));
+                    }
+                    let _ = jobs.send(Job::Scanned {
+                        runtime,
+                        here,
+                        session_id,
+                        id,
+                        result,
+                    });
+                });
+            if let Err(e) = spawned {
+                log::write(format!("cannot start a scan of the chats: {e}"));
+            }
+        }
+    };
+    HistoryAccess {
+        allowed: Arc::new(allowed),
+        allow: Arc::new(allow),
+        start: Arc::new(scan),
+    }
+}
+
 /// How plugins of a runtime start background sessions
 /// (`h7.agents.start`): once the user let the plugin (`agents` under
 /// `[plugins.allowed]`; H7's defaults may). The session opens in its
@@ -709,6 +764,15 @@ enum Job {
         session_id: Option<String>,
         id: u64,
         result: Result<RunOutput, String>,
+    },
+    /// A scan of Claude's chats a script started has its batch.
+    Scanned {
+        runtime: RuntimeKey,
+        /// The folder of the job that started it.
+        here: Option<PathBuf>,
+        session_id: Option<String>,
+        id: u64,
+        result: Result<h7_lua::HistoryAnswer, String>,
     },
     Event {
         session_id: String,
@@ -1061,7 +1125,12 @@ impl Host {
             here: Here::default(),
             wanted,
         };
+        // No plugin command starts while the plugins are read. One that
+        // runs already (it held up seeding) does not hold H7 up: what it
+        // changes reloads once it is done.
+        let whole = h7_core::plugins_lock::try_hold(host.core.h7_home());
         host.global = Scripts::load_with(host.setup(&RuntimeKey::Global));
+        drop(whole);
         host.listen();
         host
     }
@@ -1146,6 +1215,24 @@ impl Host {
                     return;
                 };
                 scripts.ran(id, result);
+                let ui = scripts.take_output();
+                self.deliver(&runtime, session_id, ui);
+            }
+            Job::Scanned {
+                runtime,
+                here,
+                session_id,
+                id,
+                result,
+            } => {
+                self.at(here.as_deref());
+                let Some(scripts) = self.runtime(&runtime) else {
+                    log::write(format!(
+                        "plugins: a scan ended for a runtime that is gone ({runtime:?})"
+                    ));
+                    return;
+                };
+                scripts.scanned(id, result);
                 let ui = scripts.take_output();
                 self.deliver(&runtime, session_id, ui);
             }
@@ -1320,6 +1407,11 @@ impl Host {
             return None;
         }
         self.bare.remove(&folder);
+        // Its runtime reads the home's plugins too (as libraries). The
+        // lock keeps a plugin command from starting meanwhile; one already
+        // running does not hold the runtime up (nothing here waits): what
+        // it changes reloads once it is done.
+        let _whole = h7_core::plugins_lock::try_hold(self.core.h7_home());
         let key = RuntimeKey::Folder(folder.clone());
         let scripts = Scripts::load_with(self.setup(&key));
         self.folders.insert(
@@ -1707,12 +1799,14 @@ impl Host {
         Setup {
             // A folder's plugins may use the home ones as libraries.
             dirs: vec![core.h7_home().join("scripts")],
+            testkit: false,
             folder_only: folder.is_some(),
             folder,
             builtin,
             disabled,
             core: Some(Arc::clone(core)),
             bundled: Vec::new(),
+            manifests: Vec::new(),
             sessions: Some(Arc::new({
                 let hub = hub.clone();
                 move || hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
@@ -1751,6 +1845,7 @@ impl Host {
             presence: Some(crate::presence::access(&grants, &self.presence)),
             run: Some(run_access(&grants, &hub, &at)),
             agents: Some(agents_access(&grants, &hub, &at)),
+            history: Some(history_access(&grants, core, &hub, &at)),
             bypass: Some(bypass_access(&grants)),
             about: Some(h7_lua::About {
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -1801,21 +1896,31 @@ impl Host {
                 continue;
             };
             scripts.run_timers();
-            let ui = scripts.take_output();
-            if ui.is_empty() {
-                continue;
-            }
-            match &key {
-                RuntimeKey::Global => self.deliver(&key, None, ui),
-                RuntimeKey::Folder(folder) => {
-                    let shown = self.shown(&key, None, ui);
-                    let ui = self.windowed(shown);
-                    self.to_folder(&folder.clone(), ui);
-                }
-            }
+            self.flush(&key);
         }
         if ran {
             self.forget_dropped();
+        }
+    }
+
+    /// Sends what runtime `key`'s scripts showed about no thread to its
+    /// threads (every window, for the global one); what they showed inside
+    /// `h7.with`, to that thread.
+    fn flush(&mut self, key: &RuntimeKey) {
+        let Some(scripts) = self.runtime(key) else {
+            return;
+        };
+        let ui = scripts.take_output();
+        if ui.is_empty() {
+            return;
+        }
+        match key {
+            RuntimeKey::Global => self.deliver(key, None, ui),
+            RuntimeKey::Folder(folder) => {
+                let shown = self.shown(key, None, ui);
+                let ui = self.windowed(shown);
+                self.to_folder(&folder.clone(), ui);
+            }
         }
     }
 
@@ -1851,13 +1956,6 @@ impl Host {
         let Some(hub) = self.hub.upgrade() else {
             return;
         };
-        let rebuild = match disabled_plugins(&self.core) {
-            Some(disabled) if disabled != self.disabled => {
-                self.disabled = disabled;
-                true
-            }
-            _ => false,
-        };
         let gone: Vec<PathBuf> = (self.folders.keys())
             .filter(|folder| {
                 folder_scripts(&self.core, folder).is_none() || !self.core.folder_trusted(folder)
@@ -1876,6 +1974,22 @@ impl Host {
                 folder.display()
             ));
         }
+        // Defaults H7 could not seed at start (a plugin command held the
+        // folder) are seeded once it is free.
+        crate::seed::retry_pending(self.core.h7_home());
+        // A plugin command is changing the plugin folder: what is there
+        // may be half of it. Nothing reloads until it is done; the lock is
+        // held while the files are read, so none starts meanwhile.
+        let Some(_whole) = h7_core::plugins_lock::try_hold(self.core.h7_home()) else {
+            return;
+        };
+        let rebuild = match disabled_plugins(&self.core) {
+            Some(disabled) if disabled != self.disabled => {
+                self.disabled = disabled;
+                true
+            }
+            _ => false,
+        };
         // Whether a default is still H7's own is worked out again before
         // any changed code loads: the new code never runs on old trust.
         let mut changed = rebuild;
@@ -1897,6 +2011,10 @@ impl Host {
                 // or fails to load.
                 let lost = self.runtime(&key).map(|old| old.guard_owners());
                 scripts.adopt_lost(lost.unwrap_or_default());
+                // And what its plugins raised, with their rate limit.
+                if let Some(old) = self.runtime(&key) {
+                    scripts.adopt_problems(old);
+                }
                 match &key {
                     RuntimeKey::Global => self.global = scripts,
                     RuntimeKey::Folder(folder) => {
@@ -1910,7 +2028,27 @@ impl Host {
                 continue;
             };
             if !rebuild && !scripts.reload_if_changed() {
-                continue;
+                // Settings changed in config.toml: the plugins are told,
+                // in their runtime's folder, and what they show goes out
+                // now; or, for a `reload = true` one, they reload.
+                if !self.has(&key, Scripts::settings_pending) {
+                    continue;
+                }
+                match &key {
+                    RuntimeKey::Global => self.at(None),
+                    RuntimeKey::Folder(folder) => self.at(Some(&folder.clone())),
+                }
+                let Some(scripts) = self.runtime(&key) else {
+                    continue;
+                };
+                match scripts.settings_if_changed() {
+                    h7_lua::SettingsPoll::Reloaded => {}
+                    h7_lua::SettingsPoll::Raised => {
+                        self.flush(&key);
+                        continue;
+                    }
+                    h7_lua::SettingsPoll::Same => continue,
+                }
             }
             reloaded = true;
             // An edited default plugin is no longer H7's own (cleared above,
