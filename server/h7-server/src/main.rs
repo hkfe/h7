@@ -40,6 +40,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("seed") => return seed_command(&args[1..]),
+        Some("plugin") => return plugin_command(&args[1..]),
         Some("--version" | "-V") => {
             println!("h7-server {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
@@ -215,6 +216,51 @@ impl Failing {
 /// `h7-server seed [--reset] [--force] [name...]`: installs the default
 /// plugins (as at every start), or with `--reset` brings them back as
 /// shipped. Prints what it did.
+/// `h7-server plugin allow <name> <permission>`: lets a plugin of the
+/// user's plugin folder use a permission without asking, as answering its
+/// question "yes, always" does. Only from a shell: `/plugin` in the app
+/// refuses it, so a plugin cannot grant itself (or another) a permission.
+fn plugin_command(args: &[String]) -> ExitCode {
+    let usage = "usage: h7-server plugin allow <name> <permission>";
+    let [verb, name, permission] = args else {
+        eprintln!("{usage}");
+        return ExitCode::from(2);
+    };
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.len() <= 64
+            && (w.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if verb != "allow" || !word(name) || !word(permission) {
+        eprintln!("{usage}");
+        return ExitCode::from(2);
+    }
+    let home = match transport::canonical_home(&transport::resolve_home()) {
+        Ok(home) => home,
+        Err(e) => {
+            eprintln!("h7-server: cannot use the H7 home: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let core = match Core::with_home(home) {
+        Ok(core) => core,
+        Err(e) => {
+            eprintln!("h7-server: cannot read the config: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match core.allow_plugin(name, permission) {
+        Ok(()) => {
+            println!("{name} may use {permission} (config.toml, [plugins.allowed])");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("h7-server: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn seed_command(args: &[String]) -> ExitCode {
     let mut reset = false;
     let mut force = false;
