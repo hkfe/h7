@@ -1,0 +1,9 @@
+schema = 2
+name = "quota-no-unit"
+version = "0.1.0"
+description = "Fixture"
+
+[h7]
+api = "^1.0"
+[storage]
+quota = "10"
