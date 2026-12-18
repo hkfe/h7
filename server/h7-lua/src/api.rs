@@ -262,6 +262,21 @@ pub fn plugin_h7(
             Ok(t)
         })?,
     )?;
+    // h7.fail(code, vars?): ctx.problem, then raised.
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
+    let problem = lua.create_function(move |lua, (code, vars): (Value, Option<Table>)| {
+        let Value::String(code) = code else {
+            return Err(crate::error::bad_argument(
+                "h7.fail takes a code such as \"not_found\"",
+            ));
+        };
+        crate::problems::raise(lua, &r, &owner, &code.to_str()?, vars)
+    })?;
+    let fail: Function = lua
+        .load("local problem = ...\nreturn function(code, vars) error(problem(code, vars), 2) end")
+        .set_name("=h7.fail")
+        .call(problem)?;
+    h7.set("fail", fail)?;
     let name = id.name.clone();
     h7.set(
         "error",
@@ -582,6 +597,20 @@ pub fn context(
             };
             r.borrow_mut().show(UiPiece::Notice { text, level });
             Ok(())
+        })?,
+    )?;
+    // ctx.problem(code, vars?): shows problem <plugin>/<code> and records
+    // it; returns it as an error value.
+    let (r, owner) = (Rc::clone(registry), Rc::clone(plugin));
+    ctx.set(
+        "problem",
+        lua.create_function(move |lua, (code, vars): (Value, Option<Table>)| {
+            let Value::String(code) = code else {
+                return Err(crate::error::bad_argument(
+                    "ctx.problem takes a code such as \"not_found\"",
+                ));
+            };
+            crate::problems::raise(lua, &r, &owner, &code.to_str()?, vars)
         })?,
     )?;
     let r = Rc::clone(registry);

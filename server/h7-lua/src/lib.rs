@@ -51,12 +51,14 @@ mod consent;
 mod env;
 pub mod error;
 pub mod json;
+mod problems;
 mod settings;
 mod ui;
 
 pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
+pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -400,6 +402,8 @@ struct Registry {
     loading: String,
     /// The settings of every plugin that declares some, read now.
     settings: settings::Book,
+    /// The problems plugins raised (`ctx.problem`, `h7.fail`).
+    problems: problems::Book,
     /// Schema-2 plugins whose `h7.config` read of another key was refused
     /// (said once each).
     config_private: BTreeSet<String>,
@@ -1011,6 +1015,12 @@ impl Scripts {
             .ok()
     }
 
+    /// The last problems plugin `name` raised (`ctx.problem`, `h7.fail`),
+    /// oldest first.
+    pub fn problems(&self, name: &str) -> Vec<Problem> {
+        self.registry.borrow().problems.recent(name)
+    }
+
     /// Whether `config.toml` changed since the plugins' settings were read
     /// (and some plugin has settings).
     pub fn settings_pending(&self) -> bool {
@@ -1141,9 +1151,12 @@ impl Scripts {
             });
         }
         self.lua = Lua::new();
+        // What plugins raised is kept across reloads (with its rate limit).
+        let problems = std::mem::take(&mut self.registry.borrow_mut().problems);
         self.registry = Rc::new(RefCell::new(Registry {
             output,
             windows,
+            problems,
             setup: Rc::clone(&self.setup),
             bypass: self.setup.bypass.clone(),
             consent: self.consent.clone(),
