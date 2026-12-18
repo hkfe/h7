@@ -306,6 +306,9 @@ jobs:
         with:
           python-version: ${{ matrix.oldest }}
       - run: python -m unittest discover -s tools/h7up -t tools -v
+      # The docs generator runs on Vercel's Python 3.9.
+      - name: The docs generator on the oldest Python
+        run: python -m unittest discover -s devtools/docs -t devtools/docs -v
       - name: The plugin handler on the oldest Python, without tomllib
         run: python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v
       - uses: actions/setup-python@v5

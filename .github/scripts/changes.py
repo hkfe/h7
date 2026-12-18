@@ -70,6 +70,8 @@ GROUPS = {
         ".github/dispatch-app.json",
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
+        # The docs generator (h7.dev/docs) and its tests.
+        "devtools/docs/*",
     ],
     "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*"],
     "luau": ["plugin-registry/*"],
@@ -108,6 +110,7 @@ NO_JOB = [
     ".gitignore",
     ".gitattributes",
     "scripts/check-site-links.sh",
+    "scripts/site-build.sh",
     "scripts/pr-label.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",

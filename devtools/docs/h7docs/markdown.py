@@ -1,0 +1,203 @@
+"""The Markdown subset the docs use, to HTML. Standard library only
+(Python 3.9).
+
+Blocks: ATX headings (# to ####, each with an id), paragraphs, fenced code
+blocks (``` with an optional language), unordered (- or *) and ordered
+(1.) lists one level deep, block quotes, pipe tables and rules (---).
+Inline: `code`, **bold**, *italics*, [text](url) and <https://autolinks>.
+
+Everything else is text: all of it is HTML-escaped, so a page can never
+inject markup. Unknown constructs come out as plain paragraphs.
+"""
+
+import html
+import re
+from typing import Callable, Dict, List, Optional, Tuple
+
+#: Rewrites a link target (another guide page, say); identity by default.
+LinkFn = Callable[[str], str]
+
+_HEADING = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
+_FENCE = re.compile(r"^```\s*([\w+-]*)\s*$")
+_ULIST = re.compile(r"^[-*]\s+(.*)$")
+_OLIST = re.compile(r"^\d+[.)]\s+(.*)$")
+_RULE = re.compile(r"^(?:-{3,}|\*{3,})\s*$")
+_TABLE_SEP = re.compile(r"^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+
+
+def slugify(text: str) -> str:
+    """A heading's id: lower case, words joined by `-`."""
+    text = re.sub(r"<[^>]*>", "", text)
+    text = re.sub(r"[`*_\[\]()]", "", text).lower()
+    text = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+    return text or "section"
+
+
+def inline(text: str, link: Optional[LinkFn] = None) -> str:
+    """One line of inline Markdown to HTML; the text is escaped first."""
+    link = link or (lambda url: url)
+    out: List[str] = []
+    i = 0
+    while i < len(text):
+        c = text[i]
+        if c == "`":
+            end = text.find("`", i + 1)
+            if end != -1:
+                out.append("<code>" + html.escape(text[i + 1 : end]) + "</code>")
+                i = end + 1
+                continue
+        if c == "\\" and i + 1 < len(text) and text[i + 1] in "\\`*_[]()<>#|":
+            out.append(html.escape(text[i + 1]))
+            i += 2
+            continue
+        if text.startswith("**", i):
+            end = text.find("**", i + 2)
+            if end != -1:
+                out.append("<strong>" + inline(text[i + 2 : end], link) + "</strong>")
+                i = end + 2
+                continue
+        if c == "*" and i + 1 < len(text) and text[i + 1] != " ":
+            end = text.find("*", i + 1)
+            if end != -1:
+                out.append("<em>" + inline(text[i + 1 : end], link) + "</em>")
+                i = end + 1
+                continue
+        if c == "[":
+            m = re.match(r"\[([^\]]+)\]\(([^)\s]+)\)", text[i:])
+            if m:
+                href = link(m.group(2))
+                out.append(f'<a href="{html.escape(href, quote=True)}">{inline(m.group(1), link)}</a>')
+                i += m.end()
+                continue
+        if c == "<":
+            m = re.match(r"<(https?://[^>\s]+)>", text[i:])
+            if m:
+                url = html.escape(m.group(1), quote=True)
+                out.append(f'<a href="{url}">{url}</a>')
+                i += m.end()
+                continue
+        out.append(html.escape(c))
+        i += 1
+    return "".join(out)
+
+
+def _cells(row: str) -> List[str]:
+    row = row.strip()
+    if row.startswith("|"):
+        row = row[1:]
+    if row.endswith("|") and not row.endswith("\\|"):
+        row = row[:-1]
+    cells, cur, i = [], "", 0
+    while i < len(row):
+        if row[i] == "\\" and i + 1 < len(row) and row[i + 1] == "|":
+            cur += "|"
+            i += 2
+            continue
+        if row[i] == "|":
+            cells.append(cur.strip())
+            cur = ""
+        else:
+            cur += row[i]
+        i += 1
+    cells.append(cur.strip())
+    return cells
+
+
+def render(text: str, link: Optional[LinkFn] = None) -> Tuple[str, List[Tuple[int, str, str]]]:
+    """Markdown to HTML, and the headings as (level, id, text)."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    out: List[str] = []
+    headings: List[Tuple[int, str, str]] = []
+    used: Dict[str, int] = {}
+    para: List[str] = []
+    i = 0
+
+    def flush() -> None:
+        if para:
+            out.append("<p>" + inline(" ".join(s.strip() for s in para), link) + "</p>")
+            para.clear()
+
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        fence = _FENCE.match(stripped)
+        if fence:
+            flush()
+            lang = fence.group(1)
+            body: List[str] = []
+            i += 1
+            while i < len(lines) and lines[i].strip() != "```":
+                body.append(lines[i])
+                i += 1
+            i += 1  # the closing fence (or the end)
+            cls = f' class="lang-{html.escape(lang, quote=True)}"' if lang else ""
+            out.append(f"<pre><code{cls}>" + html.escape("\n".join(body)) + "</code></pre>")
+            continue
+        if not stripped:
+            flush()
+            i += 1
+            continue
+        heading = _HEADING.match(stripped)
+        if heading:
+            flush()
+            level = len(heading.group(1))
+            title = heading.group(2)
+            base = slugify(title)
+            n = used.get(base, 0)
+            used[base] = n + 1
+            hid = base if n == 0 else f"{base}-{n}"
+            headings.append((level, hid, title))
+            out.append(
+                f'<h{level} id="{hid}"><a class="anchor" href="#{hid}" aria-hidden="true">#</a>'
+                f"{inline(title, link)}</h{level}>"
+            )
+            i += 1
+            continue
+        if _RULE.match(stripped):
+            flush()
+            out.append("<hr>")
+            i += 1
+            continue
+        if stripped.startswith("|") and i + 1 < len(lines) and _TABLE_SEP.match(lines[i + 1].strip()):
+            flush()
+            head = _cells(stripped)
+            i += 2
+            rows = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                rows.append(_cells(lines[i]))
+                i += 1
+            th = "".join(f"<th>{inline(c, link)}</th>" for c in head)
+            body_rows = "".join(
+                "<tr>" + "".join(f"<td>{inline(c, link)}</td>" for c in row) + "</tr>" for row in rows
+            )
+            out.append(f'<div class="table"><table><thead><tr>{th}</tr></thead><tbody>{body_rows}</tbody></table></div>')
+            continue
+        if stripped.startswith(">"):
+            flush()
+            quote = []
+            while i < len(lines) and lines[i].strip().startswith(">"):
+                quote.append(lines[i].strip()[1:].lstrip())
+                i += 1
+            inner, _ = render("\n".join(quote), link)
+            out.append("<blockquote>" + inner + "</blockquote>")
+            continue
+        for pattern, tag in ((_ULIST, "ul"), (_OLIST, "ol")):
+            if pattern.match(stripped) and not line.startswith(" "):
+                flush()
+                items: List[str] = []
+                while i < len(lines):
+                    m = pattern.match(lines[i].strip()) if not lines[i].startswith(" ") else None
+                    if m:
+                        items.append(m.group(1))
+                    elif lines[i].startswith("  ") and lines[i].strip() and items:
+                        items[-1] += " " + lines[i].strip()
+                    else:
+                        break
+                    i += 1
+                out.append(f"<{tag}>" + "".join(f"<li>{inline(it, link)}</li>" for it in items) + f"</{tag}>")
+                break
+        else:
+            para.append(line)
+            i += 1
+    flush()
+    return "\n".join(out), headings
