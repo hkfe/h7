@@ -3,7 +3,7 @@
 
     changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, e2e, python, index, luau, actionlint, build, upload,
+        (rust, tui, e2e, qa, python, index, luau, actionlint, build, upload,
         coverage) and `full`. FILE holds the changed paths (or the labels),
         one per line. A Markdown table of the plan goes to $GITHUB_STEP_SUMMARY
         when that is set.
@@ -34,6 +34,10 @@ RUST_INPUTS = [
     "protocol/*",
     "server/*",
     "devtools/fake-claude/*",
+    "devtools/h7-qa/*",
+    # h7-qa's scenarios and stored chats: its tests parse every one.
+    "qa/scenarios/*",
+    "qa/fixtures/*.jsonl",
     # Legacy (branches from before the move to layout C); check-deps L1
     # fails them. Remove after v0.3.1.
     "crates/*",
@@ -68,7 +72,12 @@ GROUPS = {
         "scripts/registry.py",
         ".github/workflows/dispatch-bot.yml",
         ".github/dispatch-app.json",
+        # Shared fixtures (tools/test_contract_fixtures.py checks them).
+        "qa/fixtures/*",
     ],
+    # h7-qa's scenarios against the real server: any server code, h7-qa,
+    # fake-claude, the scenarios, and the default plugins the server seeds.
+    "qa": RUST_INPUTS + ["plugin-registry/*"],
     "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*"],
     "luau": ["plugin-registry/*"],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
@@ -130,7 +139,7 @@ FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 # The pulls/N/files API lists at most 3000 files: more may be missing.
 MAX_FILES = 3000
 
-KEYS = ["rust", "tui", "e2e", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
+KEYS = ["rust", "tui", "e2e", "qa", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
 
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
@@ -138,6 +147,7 @@ JOB_KEYS = {
     "rust": "rust",
     "tui": "tui",
     "e2e": "e2e",
+    "qa": "qa",
     "python": "python",
     "index": "index",
     "luau": "luau",
@@ -156,7 +166,7 @@ def plan(event, files, labels, ref=""):
     labels = set(labels)
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
     result = {}
-    for key in ["rust", "tui", "e2e", "python", "index", "luau", "actionlint"]:
+    for key in ["rust", "tui", "e2e", "qa", "python", "index", "luau", "actionlint"]:
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, GROUPS[key]) for f in files)
     result["build"] = full or bool(labels & {"build", "preview"}) or any(matches(f, GROUPS["build"]) for f in files)
     # Archives are uploaded except on pull requests, where `preview` asks

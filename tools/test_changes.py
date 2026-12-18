@@ -25,11 +25,17 @@ class PlanTest(unittest.TestCase):
     def test_no_files_runs_nothing(self):
         self.assertEqual(runs([]), set())
 
+    def test_qa_scenarios_run_rust_and_qa(self):
+        self.assertEqual(runs(["qa/scenarios/smoke/open-send.toml"]), {"rust", "e2e", "qa"})
+        self.assertEqual(runs(["protocol/conformance/hello-v6.toml"]), {"rust", "e2e", "qa"})
+        # The manifest fixtures are the Python tools' and the server's, not h7-qa's.
+        self.assertNotIn("qa", runs(["qa/fixtures/manifest/api-errors.toml"]))
+
     def test_a_crate_runs_rust_and_e2e(self):
-        self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e"})
+        self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e", "qa"})
 
     def test_the_protocol_runs_the_tui_too(self):
-        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "tui"})
+        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "qa", "tui"})
 
     def test_tui_source(self):
         self.assertEqual(runs(["clients/tui/src/view/app.tsx"]), {"tui", "e2e"})
@@ -38,12 +44,13 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "rust"})
 
     def test_plugin_registry(self):
-        self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "index", "luau"})
+        self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "qa", "index", "luau"})
 
     def test_python_tools(self):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
         self.assertEqual(runs(["install.py"]), {"python"})
         self.assertEqual(runs(["tools/h7pkg/core.py"]), {"python", "index", "rust"})
+        self.assertEqual(runs(["qa/fixtures/manifest/api-storage.toml"]), {"python"})
 
     def test_workflows_run_actionlint(self):
         self.assertEqual(runs([".github/workflows/site.yml"]), {"actionlint"})
@@ -52,7 +59,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "e2e", "python", "index", "luau", "actionlint"},
+            {"rust", "tui", "e2e", "qa", "python", "index", "luau", "actionlint"},
         )
 
     def test_build_inputs(self):
@@ -77,11 +84,11 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["Cargo.lock"]) & {"build", "upload"}, {"build"})
 
     def test_fake_claude_runs_rust_and_e2e(self):
-        self.assertEqual(runs(["devtools/fake-claude/src/main.rs"]), {"rust", "e2e"})
+        self.assertEqual(runs(["devtools/fake-claude/src/main.rs"]), {"rust", "e2e", "qa"})
 
     def test_legacy_paths_still_plan(self):
         # Branches from before the move to layout C (check-deps fails them).
-        self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e"})
+        self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e", "qa"})
         self.assertEqual(runs(["tui/src/main.tsx"]), {"tui", "e2e"})
 
     def test_every_tracked_path_is_planned(self):

@@ -122,6 +122,24 @@ node_modules\.bin\bun test
 CI runs what a change needs (see [CI](#ci) below); run the rest
 yourself before you open a pull request.
 
+### Running QA
+
+`h7-qa` runs scenarios: TOML files of requests and expected replies and
+events, each against a fresh `h7-server` on a temp home with fake-claude
+(it never touches `~/.h7` or `~/.claude`). The protocol's conformance
+scenarios are in `protocol/conformance`, the smoke ones in
+`qa/scenarios/smoke`, their fixtures in `qa/fixtures`.
+
+```
+cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
+target\debug\h7-qa run protocol\conformance qa\scenarios\smoke
+```
+
+CI's `qa` job runs both folders on Windows, Linux and macOS whenever
+the server, h7-qa or a scenario changes. `--json` prints one line per scenario, with the failing step, what it
+expected and the last messages the client got; `--keep` keeps a failed
+scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
+
 ### Test tiers
 
 | Tier | What | Run it |
@@ -168,12 +186,12 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
-| `protocol/`, `server/`, `devtools/fake-claude/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e |
-| `protocol/rust/` | rust, e2e, tui |
+| `protocol/`, `server/`, `devtools/fake-claude/`, `devtools/h7-qa/`, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa |
+| `protocol/rust/` | rust, e2e, qa, tui |
 | `clients/tui/` | tui, e2e (`clients/tui/src/protocol.ts`: rust too) |
-| `plugin-registry/` | rust, e2e, index, luau |
+| `plugin-registry/` | rust, e2e, qa, index, luau |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `qa/fixtures/` | python |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
