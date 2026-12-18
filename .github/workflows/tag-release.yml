@@ -106,8 +106,6 @@ jobs:
             --title "Back-merge $TAG into staging" \
             --body "Brings the release commit of $TAG (version bump, CHANGELOG) back into staging. Merge with **Create a merge commit**, not squash or rebase, so master stays an ancestor of staging. See RELEASING.md."
           # The push above was made with GITHUB_TOKEN, so it started no
-          # workflows: start every workflow whose checks staging and master
-          # require, so they report on this branch's head commit.
-          for workflow in ci.yml registry.yml build.yml; do
-            gh workflow run "$workflow" --ref "$branch"
-          done
+          # workflows: start CI, whose `ci` check staging and master require
+          # (it builds the archives too), on this branch's head commit.
+          gh workflow run ci.yml --ref "$branch"

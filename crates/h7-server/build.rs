@@ -5,7 +5,8 @@
 //!
 //! Also sets `H7_REGISTRY_REF`: the branch this binary is built from,
 //! where the plugin installer looks for the registry by default
-//! (`H7_BUILD_REF` overrides it; `master` when there is no branch).
+//! (`H7_BUILD_REF` overrides it: release builds set it to their tag;
+//! `master`, which has the registry since v0.2.0, when there is no branch).
 
 use std::fmt::Write as _;
 use std::fs;

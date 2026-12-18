@@ -264,6 +264,13 @@ pub fn plugin_h7(
             with(lua, &r, &owner, id_of.as_ref(), session, f)
         })?,
     )?;
+    let (r, owner, window_of) = (Rc::clone(registry), Rc::clone(&id), setup.window.clone());
+    h7.set(
+        "window",
+        lua.create_function(move |lua, (window, f): (u64, Function)| {
+            in_window(lua, &r, &owner, window_of.as_ref(), window, f)
+        })?,
+    )?;
     if let Some(core) = core {
         let tell = setup.chat_changed.clone();
         let changed = move |id: &str| {
@@ -388,7 +395,9 @@ fn call_back(
 /// `pick(title, options, fn(index))`, `panel(key, title, lines)`,
 /// `screen(key, lines, {view, hint, tick_ms, transition, on_key})`,
 /// `popup(key, {title, right, footer, lines, width, transition}, on_key?)`,
-/// `close(key)`, `label(target, text, style?)` and `action(name, arg?)`.
+/// `close(key)`, `label(target, text, style?)` and `action(name, arg?)`;
+/// `ctx.window` is the window a key or command came from (nil for an
+/// event or a timer): what is shown then goes to it alone.
 pub fn context(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -398,6 +407,8 @@ pub fn context(
     size: Option<Size>,
 ) -> Result<Table> {
     let ctx = lua.create_table()?;
+    ctx.set("window", registry.borrow().window)?;
+    ctx.set("row", registry.borrow().row.clone())?;
     if let Some(session) = session {
         ctx.set(
             "session",
@@ -495,11 +506,44 @@ pub fn context(
     let r = Rc::clone(registry);
     ctx.set(
         "action",
-        lua.create_function(move |lua, (name, arg): (String, Option<String>)| {
-            let name = lua.from_value(Value::String(lua.create_string(&name)?))?;
-            r.borrow_mut().show(UiPiece::Action { name, arg });
-            Ok(())
-        })?,
+        lua.create_function(
+            move |lua, (name, arg, opts): (String, Option<String>, Option<Table>)| {
+                let name = lua.from_value(Value::String(lua.create_string(&name)?))?;
+                let (session_id, back) = match opts {
+                    Some(opts) => (opts.get("session_id")?, opts.get("back")?),
+                    None => (None, None),
+                };
+                r.borrow_mut().show(UiPiece::Action {
+                    name,
+                    arg,
+                    session_id,
+                    back,
+                });
+                Ok(())
+            },
+        )?,
+    )?;
+    let (r, plugin_id) = (Rc::clone(registry), Rc::clone(plugin));
+    let (owner, owner_session) = (script.to_string(), session.cloned());
+    ctx.set(
+        "list",
+        lua.create_function(
+            move |lua, (key, spec, on_key): (String, Table, Option<Function>)| {
+                let piece = ui::list(lua, key.clone(), spec)?;
+                let mut registry = r.borrow_mut();
+                let (by, script) = registrant(&registry, &plugin_id, &owner);
+                let view = View {
+                    script,
+                    owner: by,
+                    on_key,
+                    session: owner_session.clone(),
+                };
+                let window = registry.window;
+                registry.views.insert((window, key), view);
+                registry.show(piece);
+                Ok(())
+            },
+        )?,
     )?;
     let (r, plugin_id) = (Rc::clone(registry), Rc::clone(plugin));
     let (owner, owner_session) = (script.to_string(), session.cloned());
@@ -542,7 +586,8 @@ pub fn context(
                     on_key,
                     session: owner_session.clone(),
                 };
-                registry.views.insert(key, view);
+                let window = registry.window;
+                registry.views.insert((window, key), view);
                 registry.show(piece);
                 Ok(())
             },
@@ -575,7 +620,8 @@ pub fn context(
                     on_key,
                     session: owner_session.clone(),
                 };
-                registry.views.insert(key, view);
+                let window = registry.window;
+                registry.views.insert((window, key), view);
                 registry.show(piece);
                 Ok(())
             },
@@ -586,8 +632,14 @@ pub fn context(
         "close",
         lua.create_function(move |_, key: String| {
             let mut registry = r.borrow_mut();
-            registry.views.remove(&key);
-            registry.show(UiPiece::Close { key });
+            let window = registry.window;
+            registry.views.remove(&(window, key.clone()));
+            // One every window shares closes in every window.
+            let shared = window.is_some() && registry.views.remove(&(None, key.clone())).is_some();
+            let ui_id = registry.show(UiPiece::Close { key });
+            if shared {
+                registry.windows.remove(&ui_id);
+            }
             Ok(())
         })?,
     )?;
@@ -945,17 +997,55 @@ fn with(
     let Some(to) = id_of.and_then(|f| f(&session)) else {
         return Err(mlua::Error::runtime("h7.with: the thread is closed"));
     };
-    let ctx = context(lua, registry, owner, &script, Some(&session), None)?;
-    let outer_session = {
+    // What it shows goes to the thread, not to the window that ran it.
+    let (outer_session, outer_window) = {
         let mut r = registry.borrow_mut();
         r.within = Some((session.clone(), to));
-        r.session.replace(session)
+        (r.session.replace(session.clone()), r.window.take())
     };
-    let called = f.call::<()>(ctx);
+    let called = context(lua, registry, owner, &script, Some(&session), None)
+        .and_then(|ctx| f.call::<()>(ctx));
     let mut r = registry.borrow_mut();
     r.within = outer;
     r.session = outer_session;
+    r.window = outer_window;
     called
+}
+
+/// `h7.window(id, fn(ctx))`: runs `fn` now with a `ctx` for window `id`
+/// (`ctx.window`, and `ctx.session` the thread it shows, nil on the home
+/// screen); what it shows, and the screens, popups and lists it opens, go
+/// to that window alone. False, without calling `fn`, once the window is
+/// gone: the views it had here are forgotten.
+fn in_window(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    owner: &Rc<PluginId>,
+    window_of: Option<&crate::WindowOf>,
+    window: u64,
+    f: Function,
+) -> Result<bool> {
+    let Some(shows) = window_of.and_then(|of| of(window)) else {
+        let mut r = registry.borrow_mut();
+        r.views.retain(|(w, _), _| *w != Some(window));
+        return Ok(false);
+    };
+    let script = script_of(&registry.borrow(), owner);
+    let (outer_session, outer_window, outer_within) = {
+        let mut r = registry.borrow_mut();
+        (
+            std::mem::replace(&mut r.session, shows.clone()),
+            r.window.replace(window),
+            r.within.take(),
+        )
+    };
+    let called = context(lua, registry, owner, &script, shows.as_ref(), None)
+        .and_then(|ctx| f.call::<()>(ctx));
+    let mut r = registry.borrow_mut();
+    r.session = outer_session;
+    r.window = outer_window;
+    r.within = outer_within;
+    called.map(|()| true)
 }
 
 /// Whether the user let `plugin` turn approvals off (H7's own defaults

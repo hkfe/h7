@@ -43,6 +43,15 @@ pub enum UiPiece {
         name: Action,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         arg: Option<String>,
+        /// `open_agent`: the thread the agent belongs to, when it is not
+        /// the one the window shows. The window moves there first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        /// `open_agent`: a key the window sends the scripts (`ui.key`)
+        /// when Esc closes the agent's transcript, e.g. `ctrl+b` to come
+        /// back to the list it was opened from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        back: Option<String>,
     },
     /// The colour palette, by name (`accent`, `t3`, `user_bg`, ...) to
     /// `#rrggbb`. The last one a folder's scripts set wins.
@@ -90,7 +99,41 @@ pub enum UiPiece {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         transition: Option<Transition>,
     },
-    /// Closes the screen or popup with this key.
+    /// Rows with columns that the client lays out, measures, and moves a
+    /// selection through: a terminal draws a table, a web or mobile client
+    /// may draw cards. A newer one with the same key replaces it, and the
+    /// client keeps its selection by row id. Keys go to it as to a screen
+    /// (`ui.key` with `view`); `enter` and others carry the selected row's
+    /// id (`ui.key.row`). Moving the selection is the client's own.
+    List {
+        key: String,
+        title: String,
+        /// Full window (the default), or a box over the chat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<Placement>,
+        columns: Vec<Column>,
+        rows: Vec<Row>,
+        /// The row to select when the list first shows, or when the
+        /// selected row is gone; else the client keeps its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<String>,
+        /// A popup's top edge, at the right, e.g. `1/5`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        right: Option<String>,
+        /// The keys line: `↑↓ move`, `enter open`, `esc back`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<Vec<Hint>>", optional))]
+        keys: Vec<Hint>,
+        /// What shows with no rows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        empty: Option<String>,
+        /// A popup's columns, border included.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transition: Option<Transition>,
+    },
+    /// Closes the screen, popup or list with this key.
     Close { key: String },
     /// A pick-list was answered (in any window) or withdrawn: the client
     /// closes the pick whose `ui_id` this is, shown or waiting, and
@@ -137,6 +180,114 @@ pub enum UiPiece {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fps: Option<u32>,
     },
+}
+
+/// Where a list goes.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Placement {
+    /// The whole window, like a screen.
+    Screen,
+    /// A box over the chat, like a popup.
+    Popup,
+}
+
+/// A column of a list. Widths are the client's: `min` cells at least,
+/// `max` at most, and `flex` columns share what is left. A narrow window
+/// drops the column with the highest `drop` first (0: never).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Column {
+    /// The key of the cells it shows.
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<Align>,
+    /// `ago`: the cells are times the client counts up from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<CellKind>,
+    #[serde(default)]
+    pub min: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>"))]
+    pub flex: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(test, ts(as = "Option<u32>"))]
+    pub drop: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    Left,
+    Right,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellKind {
+    Text,
+    /// How long ago a Unix-ms time was: `41s`, `9m`, `2h`, `1d`; nothing
+    /// for 0. The client counts it up while the list shows.
+    Ago,
+}
+
+/// A row of a list.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    /// What the selection keeps to, and `ui.key.row` says.
+    pub id: String,
+    /// 0 for a top row; 1 for a row under the one before it, and so on.
+    /// The client draws the tree's connectors.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(test, ts(as = "Option<u32>"))]
+    pub depth: u32,
+    /// Before the glyph, e.g. `▶` for this window's own thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<Span>,
+    /// What the row is or does: a spinner, `◆`, `✓`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph: Option<Span>,
+    /// By column key.
+    #[cfg_attr(test, ts(type = "Record<string, Cell>"))]
+    pub cells: BTreeMap<String, Cell>,
+    /// Drawn dim, e.g. a dormant thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>"))]
+    pub dim: bool,
+    /// A heading, such as `other agents` or a plan's todo: the selection
+    /// skips it. It has a glyph column only when it has a glyph.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>"))]
+    pub heading: bool,
+}
+
+/// A list cell: styled text, or a time the client shows as `ago`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Cell {
+    Ago { ago_ms: u64 },
+    Spans(Vec<Span>),
+}
+
+/// A key and what it does, for a keys line.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Hint {
+    pub key: String,
+    pub label: String,
 }
 
 /// Where a status segment goes.
@@ -320,4 +471,102 @@ pub enum Action {
     Compose,
     /// Show `arg` for a moment as a toast, outside the transcript.
     Toast,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn round_trip(piece: UiPiece, wire: serde_json::Value) {
+        assert_eq!(serde_json::to_value(&piece).unwrap(), wire);
+        assert_eq!(serde_json::from_value::<UiPiece>(wire).unwrap(), piece);
+    }
+
+    #[test]
+    fn a_list_piece_round_trips_with_ago_and_span_cells() {
+        let span = |text: &str| Span {
+            text: text.into(),
+            style: None,
+        };
+        let row = Row {
+            id: "t:s1-2".into(),
+            depth: 1,
+            mark: Some(span("▶")),
+            glyph: None,
+            cells: BTreeMap::from([
+                (
+                    "name".into(),
+                    Cell::Spans(vec![span("fix the resize crash")]),
+                ),
+                (
+                    "time".into(),
+                    Cell::Ago {
+                        ago_ms: 1_700_000_000_000,
+                    },
+                ),
+            ]),
+            dim: true,
+            heading: false,
+        };
+        round_trip(
+            UiPiece::List {
+                key: "threads".into(),
+                title: "threads".into(),
+                placement: Some(Placement::Popup),
+                columns: vec![
+                    Column {
+                        key: "name".into(),
+                        align: None,
+                        kind: None,
+                        min: 12,
+                        max: Some(30),
+                        flex: true,
+                        drop: 0,
+                    },
+                    Column {
+                        key: "time".into(),
+                        align: Some(Align::Right),
+                        kind: Some(CellKind::Ago),
+                        min: 3,
+                        max: None,
+                        flex: false,
+                        drop: 2,
+                    },
+                ],
+                rows: vec![row],
+                selected: Some("t:s1-2".into()),
+                right: None,
+                keys: vec![Hint {
+                    key: "enter".into(),
+                    label: "open".into(),
+                }],
+                empty: Some("no threads yet".into()),
+                width: None,
+                transition: None,
+            },
+            json!({"kind":"list","key":"threads","title":"threads","placement":"popup",
+                   "columns":[{"key":"name","min":12,"max":30,"flex":true},
+                              {"key":"time","align":"right","kind":"ago","min":3,"drop":2}],
+                   "rows":[{"id":"t:s1-2","depth":1,"mark":{"text":"▶"},
+                            "cells":{"name":[{"text":"fix the resize crash"}],
+                                     "time":{"ago_ms":1_700_000_000_000u64}},
+                            "dim":true}],
+                   "selected":"t:s1-2","keys":[{"key":"enter","label":"open"}],
+                   "empty":"no threads yet"}),
+        );
+    }
+
+    #[test]
+    fn an_action_with_session_and_back_round_trips() {
+        round_trip(
+            UiPiece::Action {
+                name: Action::OpenAgent,
+                arg: Some("toolu_1".into()),
+                session_id: Some("s1-3".into()),
+                back: Some("ctrl+b".into()),
+            },
+            json!({"kind":"action","name":"open_agent","arg":"toolu_1","session_id":"s1-3","back":"ctrl+b"}),
+        );
+    }
 }

@@ -55,7 +55,8 @@ Tags are `vX.Y.Z` and always match `Cargo.toml` on the tagged commit.
    new `## [X.Y.Z] - date` section together with the titles of the PRs
    merged since the last tag, commits that on `release/vX.Y.Z` and opens the
    PR **Release vX.Y.Z** into `master`. It also starts the required
-   workflows (CI, Plugin registry, Build) on that branch.
+   workflow (CI, which builds the archives too) on that
+   branch.
 2. Review the PR. Edit `CHANGELOG.md` on the `release/vX.Y.Z` branch if the
    entry needs work (sort lines into *Added*, *Fixed*, ...; drop noise).
 3. **Merge the PR** with *Create a merge commit* once its checks are green.
@@ -77,7 +78,7 @@ Why the build runs inside *Tag release* rather than on a tag push: a tag
 pushed with the workflow's `GITHUB_TOKEN` does not start other workflows,
 so a `push: tags` trigger would never fire. *Tag release* therefore calls
 `release.yml`, which calls `build.yml`, as reusable workflows. For the same
-reason the release workflows start CI, Plugin registry and Build themselves
+reason the release workflows start CI themselves
 (`gh workflow run`) on the branches they push. No personal token or app is
 needed.
 
@@ -89,11 +90,36 @@ holding:
 - `h7` and `h7-server` (`.exe` on Windows), both smoke tested with
   `--version`;
 - `h7pkg/`, the plugin install handler (needs Python 3.9 or newer);
+- `h7up/`, the updater behind `h7 update` (Python 3.9 or newer);
 - `LICENSE`, `CHANGELOG.md` and a short `README.txt`.
 
 Targets: `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`,
 `aarch64-apple-darwin` and `x86_64-apple-darwin`. The release also has
 `SHA256SUMS`, covering every archive.
+
+### How installs pick a release up
+
+`h7 update` on an H7 unpacked from an archive (or installed into
+`~/.h7/versions/` by an earlier such update: `install.json` says
+`"mode": "release"`) reads `GET /repos/hkfe/h7/releases` without a
+token, takes the highest version that is not a draft and, unless the
+user passed `--pre`, not a pre-release, and downloads
+`h7-<version>-<target>.(zip|tar.gz)` and `SHA256SUMS` from it
+(`tools/h7up/release.py`). So for every release:
+
+- keep the archive names and the single top folder of the same name
+  that build.yml packs, and keep `SHA256SUMS` listing every archive;
+- a release without an archive for some target tells the users on it
+  that it has no build for them; nothing is installed;
+- a pre-release (`X.Y.Z-rc.N`) must be marked *pre-release* on GitHub
+  (release.yml does), or every release install takes it;
+- deleting or retagging a published release changes what `h7 update`
+  offers at once.
+
+The updater inside an archive is the one that runs: the `h7up/` of 0.2.0
+predates release mode, so an H7 unpacked from 0.2.0 answers `h7 update`
+with "was not installed with install.py". Those users download the next
+archive by hand once; from then on `h7 update` works.
 
 ### The first release
 
@@ -156,13 +182,15 @@ These live in GitHub, not in files, so the workflows cannot set them.
    - restrict deletions, block force pushes;
    - require a pull request, 0 approvals (a solo project), merge method
      **merge** only;
-   - require these status checks (GitHub Actions):
-     `rust (windows-latest)`, `rust (ubuntu-latest)`, `tui`, `index` and
-     `luau`, plus any of `e2e (...)`, `python (...)`, `actionlint` and
-     `build (<target>)` you want to gate on. They run on every PR, and
-     the release workflows start them on the branches they push. Do not
-     require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip
-     forks and non-dispatch PRs.
+   - require one status check (GitHub Actions): `ci`, the gate at the
+     end of `.github/workflows/ci.yml`. It passes when every job the change
+     needed passed; jobs skipped as irrelevant count as passed. It runs on
+     every PR (and in a merge queue, `merge_group`, should one become
+     available), and the release workflows start it on the branches they
+     push. Do not require the per-job checks (`rust (...)`, `tui (...)`,
+     ...): they skip when a change does not need them. Do not
+     require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks
+     and non-dispatch PRs.
    - no bypass for GitHub Actions: the workflows never push to `master` or
      `staging`, only to `release/*` and `back-merge/*` branches and tags.
 5. **Tags** (optional): a tag ruleset on `v*` restricting deletion and
@@ -172,11 +200,12 @@ These live in GitHub, not in files, so the workflows cannot set them.
 
 ## Files
 
-- `.github/workflows/ci.yml`: Rust, TUI, end-to-end and Python tests, and
-  actionlint.
-- `.github/workflows/registry.yml`: the plugin registry and its handler.
-- `.github/workflows/build.yml`: release archives for every target, on every
-  PR and called by *Release*.
+- `.github/workflows/ci.yml`: Rust, TUI, end-to-end and Python tests,
+  actionlint, the plugin registry and its handler, and the `ci` gate.
+  `.github/scripts/changes.py` decides which of them a change needs.
+- `.github/workflows/build.yml`: release archives for every target, called
+  by CI (on PRs only when a build input changed or the PR is labelled
+  `build` or `preview`), by *Release*, and nightly.
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).
 - `.github/workflows/release.yml`: *Release* (called by *Tag release*;

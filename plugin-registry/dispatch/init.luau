@@ -37,6 +37,8 @@
 --   base = "..."         -- the branch to fix; default: this folder's branch's
 --                        -- upstream on origin when this is a clone of the
 --                        -- repo and GitHub has it, else the repo's default
+--                        -- (staging for hkfe/h7, whose master only takes
+--                        -- releases)
 --   clone = "..."        -- a clone of the repo to make worktrees in; default:
 --                        -- this folder if it is one, else <h7-home>/dispatch/<repo>
 --   model = "haiku"      -- the model that writes the summary
@@ -483,9 +485,10 @@ end
 -- The branch to fix, as {branch, line}: `line` says where it came from,
 -- for the issue's Debug details and the agent. In order: dispatch.base;
 -- else, when this folder is a clone of the repo, its branch's upstream on
--- origin, if GitHub has it (cross-checked against the local HEAD: the
--- work starts from origin/<b>, never from unpushed commits); else the
--- repo's default branch; else master.
+-- origin, if GitHub has it and it may be a base (`prompt.can_base`: for
+-- hkfe/h7, not master or the frozen preview-iteration02), cross-checked
+-- against the local HEAD (the work starts from origin/<b>, never from
+-- unpushed commits); else the repo's default branch; else master.
 local function find_base(repo: string, ctx, next)
   local configured = setting("base")
   if configured then
@@ -509,7 +512,8 @@ local function find_base(repo: string, ctx, next)
     h7.run({ cmd = "git", args = upstream }, function(tracked, ctx)
       -- Detached, or no upstream, or one on another remote.
       local branch = string.match(out(tracked) or "", "^origin/(%S+)$")
-      if not branch then
+      -- A frozen or release branch is never the base (prompt.can_base).
+      if not branch or not prompt.can_base(repo, branch) then
         return default(ctx)
       end
       local args = { "api", "repos/" .. repo .. "/branches/" .. branch, "--jq", ".name" }

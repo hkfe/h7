@@ -93,8 +93,8 @@ client-chosen integer); the reply has the same `id`.
 ### Handshake
 
 ```json
-{"type":"hello","id":1,"protocol":5,"client":"h7-tui","version":"0.1.0"}
-{"type":"hello_ok","id":1,"protocol":5,"server_version":"0.1.0","epoch":3}
+{"type":"hello","id":1,"protocol":6,"client":"h7-tui","version":"0.1.0"}
+{"type":"hello_ok","id":1,"protocol":6,"server_version":"0.1.0","epoch":3}
 {"type":"error","id":1,"code":"protocol_mismatch","message":"..."}
 ```
 
@@ -571,11 +571,32 @@ ctx.popup(key, {title, right, footer, lines, width, transition},
           function(key, ctx) end?)
                                -- on_key gets "close" once the window
                                -- closed the view itself (ctrl+c)
-ctx.close(key)                 -- closes a screen or popup
+ctx.list(key, {title, placement, columns, rows, selected, right, keys,
+          empty, width, transition}, function(key, ctx) end?)
+                               -- a list the window lays out: see below;
+                               -- ctx.row is the selected row's id
+ctx.close(key)                 -- closes a screen, popup or list
 ctx.label(target, text, style?) -- e.g. ctx.label("t3", "parsing argv")
-ctx.action(name, arg?)         -- "resume"|"help"|"quit"|"clear_screen"|
-                               -- "open_agent" (arg: an agent id)
+ctx.action(name, arg?, {session_id?, back?}?)
+                               -- "resume"|"help"|"quit"|"clear_screen"|
+                               -- "open_agent" (arg: an agent id; session_id:
+                               -- its thread, when not the window's; back: a
+                               -- key sent when Esc closes it)|"open_session"
+ctx.window                     -- the window a key came from; nil for events
+h7.window(id, function(ctx) end) -- as in window id; false once it is gone
 ```
+
+A `list` piece is data any client can draw: `columns` (`{key, min, max,
+flex, drop, align, kind}`; a narrow window drops the highest `drop`
+first; `kind = "ago"` cells are `{ago_ms}` stamps the client prints as
+`41s`/`9m`/`2h`/`1d` and counts up itself), `rows` (`{id, depth, mark,
+glyph, cells, dim, heading}`; the client draws tree connectors from
+`depth`, and a heading cannot be selected), `placement` (`screen` or
+`popup`), `selected` (applied when the list first shows or its row is
+gone), `keys` (`[{key, label}]`) and `empty`. The client measures text by
+display width, moves the selection itself and keeps it on its row id
+across redraws, and sends the other keys as `ui.key` with `row`, the
+selected id.
 
 A script error shows as an `error` notice.
 
@@ -621,20 +642,29 @@ server, so it works without Python and ships with the code it installs:
   `N agents · n running · n waiting · n done · n failed  ctrl+b`. The
   spinner is the motion plugin's `spinner`; the waiting count pulses
   (`pulse`).
-- `agents.luau`: `ctrl+b` opens the `agents` screen: a meter of every
-  agent by state, totals, a filter row, a table (`#`, AGENT, STATE, NOW,
-  TOOLS, TOKENS, TIME; `s` cycles the sort, `tab` the filter, `↑↓` the
-  selection), and the selected agent's transcript as the screen's `view`;
-  `enter` sends `open_agent`; `esc` closes. Background sessions
-  (`SessionInfo.background`, from `h7.sessions()`) are rows too, `b1`,
-  `b2`, ... after the subagents: running, waiting, done (idle after its
-  turn) or failed (its `claude` ended), with their latest tool call and
-  tool count; `enter` on one sends `open_session`. With background
-  sessions `ctrl+b` opens even without a chat. It refreshes every `refresh`
-  (1000 ms) and, like the tasks popup, fades in (`fade`, `fast`,
-  `first_only`).
-  `ctrl+t` opens the `tasks` popup: the main todo list, then each agent
-  with a bar of its own todos, which `→`/`←` open and close under it.
+- `agents.luau`: `ctrl+b` opens the threads list, a `list` piece in the
+  window that pressed it: every thread `h7.sessions()` gives, in four
+  groups: this window's (`▶`); the ones that need you (waiting, no window
+  on them; the oldest wait first); the rest by last activity (`since_ms`;
+  one waiting in another window keeps its `◆`); dormant ones, dimmed.
+  Columns: name (a background thread's name, else the title, else `new
+  chat`), where (`here`, `here +N`, `N windows`, else the folder; dropped
+  first on a narrow window), now (`asks: …` from `SessionInfo.asks`, the
+  action, `thinking`, `idle`, `its claude ended`), time (an `ago` cell of
+  `since_ms`). A thread's running and waiting subagents are rows under it;
+  its finished ones fold into `✓ N done · M failed`, which enter unfolds
+  in that window only. It opens on the first thread that needs you, else
+  the one after this window's. Enter: this window's thread closes the
+  list; another thread sends `open_session`; a subagent sends
+  `open_agent` with `back = "ctrl+b"` (and `session_id` for another
+  thread's); a row whose thread or agent went away says so and redraws.
+  Open lists redraw on any event, 250 ms after the first of a burst,
+  through `h7.window`.
+  `ctrl+t` opens the plan, a `list` placed as a popup (60 wide, `done/total`
+  on its edge): the main todos as headings with their glyphs, each
+  subagent under the todo that was in progress when it started
+  (`Agent.todo`), the rest under `other agents`. Enter on an agent sends
+  `open_agent` with `back = "ctrl+t"`.
 - `thinking.luau`: labels each finished thinking block with the first
   words of its text (`thinking.summary = "visible"`, the default);
   `"model"` is not built yet and does the same; `"off"` adds nothing. A
@@ -794,13 +824,24 @@ so a home H7 never ran in has its defaults.
 
 ```
 Chat        {id, title, cwd, updated_at, pinned, name?}
-SessionInfo {session_id, chat_id?, cwd, model?, mode, busy, waiting, attached_clients, background?, dormant}
+SessionInfo {session_id, chat_id?, cwd, model?, mode, busy, waiting, since_ms?, action?, asks?, attached_clients, background?, dormant}
 Background  {by, name, started_at, action?, tools, ended}
-Agent       {id, n, name, kind, state, action?, started_at, ended_at?, tools, tokens, todos, result?}
+Agent       {id, n, name, kind, state, action?, started_at, ended_at?, tools, tokens, todos, result?, todo?}
 Todo        {content, status, active_form?}
 Command     {name, description, source, detail?, runs: bool}
             source: "h7"|"claude"|"user"|"project"|"skill"|"plugin"|"script"
 ```
+
+- `SessionInfo.asks`: while an approval or question is open (the thread's
+  own or a subagent's), the oldest one's `Tool arg` or the question's
+  first text, one line of at most 80 characters. `since_ms` is kept across
+  a server restart for a thread that comes back dormant (else the chat
+  file's time). A background thread is never dropped silently: one that
+  could not start leaves no row and says so, one dropped tells the thread
+  that started it, and one that cannot reopen after a restart is told to
+  the first window.
+- `Agent.todo`: the `content` of the first main todo that was in progress
+  when the agent started; none if none was.
 
 - `Agent {id, n, name, kind, state, action?, started_at, ended_at?, tools,
   tokens, todos: [Todo], result?}`: `id` is its Task call's id; `n` counts
@@ -872,10 +913,12 @@ terminal says). Every glyph is one Cascadia Mono has.
   input is pinned at the bottom with a dim hint line under it: `? for
   shortcuts` (or the permission mode, a toast, the keys of what is open)
   on the left, plugin `status` pieces on the right in order of their keys
-  (see `status.luau`), then H7's own `◆ 2 need you ctrl+n` while threads
+  (see `status.luau`), then H7's own `◆ 2 need you ctrl+b` while threads
   no window shows (`attached_clients` 0) wait for an approval or a
   question (another window's are its to answer); it is the last to go when
-  room is short. ctrl+n opens the one that has waited longest. `?` on an empty input shows the
+  room is short. Its key is the one a script bound as `threads` (the
+  threads list opens on the first that needs you), else `ctrl+n`, which
+  opens the one that has waited longest. `?` on an empty input shows the
   shortcuts there.
 - The TUI keeps every thread the server holds, fed by `sessions_changed`
   (the newest `rev` of each); the shown session's record comes from the

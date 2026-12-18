@@ -21,8 +21,8 @@ pub use message::{
 };
 pub use shapes::{Agent, AgentState, Background, Chat, Command, SessionInfo, Source, Todo};
 pub use ui::{
-    Action, Anim, AnimKind, KeyBinding, PickOption, ScreenView, Slot, Span, Style, Transition,
-    TransitionKind, UiPiece,
+    Action, Align, Anim, AnimKind, Cell, CellKind, Column, Hint, KeyBinding, PickOption, Placement,
+    Row, ScreenView, Slot, Span, Style, Transition, TransitionKind, UiPiece,
 };
 
 /// The protocol version both sides send in the handshake. 3: transcripts
@@ -31,4 +31,6 @@ pub use ui::{
 /// `session.close` with `if_unused`. 5: one `session.open` (by thread,
 /// chat or folder) moves the window; `session.attach` and `if_unused`
 /// gone; `epoch` in `hello_ok`; threads keep their id across restarts.
-pub const PROTOCOL: u32 = 5;
+/// 6: `SessionInfo.asks`, `Agent.todo`, the `list` UI piece, `ui.key`
+/// with `row`, and `open_agent` with `session_id` and `back`.
+pub const PROTOCOL: u32 = 6;

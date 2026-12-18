@@ -175,6 +175,8 @@ pub struct Setup {
     pub session_by_id: Option<SessionById>,
     /// The hub id of a thread (`session:id()`), `None` once it is closed.
     pub id_of: Option<IdOf>,
+    /// Gives scripts `h7.window(id, fn)`: what a window shows now.
+    pub window: Option<WindowOf>,
     /// Lets scripts that declare the `sessions` permission drive threads
     /// other than the one their event or command is about.
     pub drive: Option<SessionsAccess>,
@@ -290,6 +292,10 @@ pub type SessionById = Arc<dyn Fn(&str) -> Option<Session> + Send + Sync>;
 /// A thread's hub id.
 pub type IdOf = Arc<dyn Fn(&Session) -> Option<String> + Send + Sync>;
 
+/// The thread window `id` shows (`Some(None)`: none, it is on the home
+/// screen); `None` once the window is gone.
+pub type WindowOf = Arc<dyn Fn(u64) -> Option<Option<Session>> + Send + Sync>;
+
 /// What lets plugins ask a model (`h7.complete`): whether the user let a
 /// plugin, letting it, and starting a call, whose answer comes back
 /// through [`Scripts::completed`] with the same id.
@@ -399,7 +405,16 @@ struct Registry {
     motion: Option<UiPiece>,
     words: Option<UiPiece>,
     keys: Vec<(KeyBinding, String, Rc<PluginId>, Function)>,
-    views: BTreeMap<String, View>,
+    /// Open screens, popups and lists, by the window that opened them
+    /// (none: one an event or timer opened, shared by every window) and key.
+    views: BTreeMap<(Option<u64>, String), View>,
+    /// The window of the entry point that runs: a key or command it sent,
+    /// or `h7.window`. What is shown meanwhile goes to it alone.
+    window: Option<u64>,
+    /// What was shown for one window, by `ui_id`: that window.
+    windows: BTreeMap<String, u64>,
+    /// The row selected in the list a key is for (`ctx.row`).
+    row: Option<String>,
     /// Every script that may load, by name without `.luau`.
     sources: BTreeMap<String, Source>,
     /// What each loaded script returned: its module.
@@ -732,8 +747,16 @@ impl Registry {
 
     fn show(&mut self, piece: UiPiece) -> String {
         let ui_id = next_ui_id();
-        if let Some((_, to)) = &self.within {
-            self.routes.insert(ui_id.clone(), to.clone());
+        match (self.window, &self.within) {
+            // What lasts (a status segment, a panel, a theme) is the
+            // thread's or the folder's, never one window's.
+            (Some(window), _) if !lasting(&piece) => {
+                self.windows.insert(ui_id.clone(), window);
+            }
+            (_, Some((_, to))) => {
+                self.routes.insert(ui_id.clone(), to.clone());
+            }
+            _ => {}
         }
         let script = if self.running.is_empty() {
             self.loading.clone()
@@ -765,6 +788,20 @@ impl Registry {
             script,
         });
     }
+}
+
+/// A piece that stays for a thread or a folder, not for one window.
+fn lasting(piece: &UiPiece) -> bool {
+    matches!(
+        piece,
+        UiPiece::Status { .. }
+            | UiPiece::Panel { .. }
+            | UiPiece::Label { .. }
+            | UiPiece::Theme { .. }
+            | UiPiece::Motion { .. }
+            | UiPiece::Words { .. }
+            | UiPiece::Keys { .. }
+    )
 }
 
 /// A Rust value as Lua sees it. A missing field (`None`) and a JSON `null`
@@ -814,6 +851,15 @@ enum Entry {
     Call,
     /// A timer: a call's budget, an event's quiet errors.
     Timer,
+}
+
+/// Where an entry point comes from: a window's key (its size), or none.
+#[derive(Clone, Default)]
+struct Caller {
+    size: Option<Size>,
+    window: Option<u64>,
+    /// A list's selected row, with its key.
+    row: Option<String>,
 }
 
 /// The shortest `h7.every` period.
@@ -869,18 +915,24 @@ impl Scripts {
     }
 
     fn reload(&mut self) {
-        let (mut output, views, presence_owner) = {
+        let (mut output, views, presence_owner, mut windows) = {
             let mut old = self.registry.borrow_mut();
             (
                 std::mem::take(&mut old.output),
                 std::mem::take(&mut old.views),
                 old.presence_owner.clone(),
+                std::mem::take(&mut old.windows),
             )
         };
-        // Open screens and popups belonged to the old scripts: they close.
-        for (key, view) in views {
+        // Open screens and popups belonged to the old scripts: they close,
+        // each in the window that has it.
+        for ((window, key), view) in views {
+            let ui_id = next_ui_id();
+            if let Some(window) = window {
+                windows.insert(ui_id.clone(), window);
+            }
             output.push(Ui {
-                ui_id: next_ui_id(),
+                ui_id,
                 piece: UiPiece::Close { key },
                 script: view.script,
             });
@@ -888,6 +940,7 @@ impl Scripts {
         self.lua = Lua::new();
         self.registry = Rc::new(RefCell::new(Registry {
             output,
+            windows,
             setup: Rc::clone(&self.setup),
             bypass: self.setup.bypass.clone(),
             consent: self.consent.clone(),
@@ -1075,6 +1128,18 @@ impl Scripts {
     /// Runs command `name`, a built-in before a user's. False if no script
     /// has it.
     pub fn run_command(&mut self, name: &str, args: &str, session: Option<&Session>) -> bool {
+        self.run_command_from(None, name, args, session)
+    }
+
+    /// [`Scripts::run_command`] for a command window `window` sent: what it
+    /// shows goes to that window, as for a key.
+    pub fn run_command_from(
+        &mut self,
+        window: Option<u64>,
+        name: &str,
+        args: &str,
+        session: Option<&Session>,
+    ) -> bool {
         let found = {
             let registry = self.registry.borrow();
             let mut matching: Vec<_> = registry
@@ -1088,7 +1153,20 @@ impl Scripts {
         let Some((script, owner, function)) = found else {
             return false;
         };
-        self.call(&owner, &script, &function, session, Entry::Call, args);
+        if self.registry.borrow().off.contains(&*owner) {
+            return true;
+        }
+        self.with_ctx(
+            &owner,
+            &script,
+            session,
+            Caller {
+                window,
+                ..Caller::default()
+            },
+            Entry::Call,
+            |ctx| function.call((args, ctx)),
+        );
         true
     }
 
@@ -1188,7 +1266,15 @@ impl Scripts {
 
     /// Screen or popup `view` is open here.
     pub fn shows(&self, view: &str) -> bool {
-        self.registry.borrow().views.contains_key(view)
+        self.shows_in(None, view)
+    }
+
+    /// Window `window` has screen, popup or list `view` open here: its
+    /// own, or one every window shares.
+    pub fn shows_in(&self, window: Option<u64>, view: &str) -> bool {
+        let r = self.registry.borrow();
+        let view = view.to_string();
+        r.views.contains_key(&(window, view.clone())) || r.views.contains_key(&(None, view))
     }
 
     /// The files of the scripts loaded now, as [`Ui::script`] names them.
@@ -1206,6 +1292,19 @@ impl Scripts {
 
     /// Runs the script bound to `key`. False if none is.
     pub fn key(&mut self, key: &str, session: Option<&Session>, size: Size) -> bool {
+        self.key_from(None, key, session, size)
+    }
+
+    /// Runs the script bound to `key`, which window `window` sent: what it
+    /// shows (but what lasts) goes to that window alone, and the screens,
+    /// popups and lists it opens are that window's. False if none is.
+    pub fn key_from(
+        &mut self,
+        window: Option<u64>,
+        key: &str,
+        session: Option<&Session>,
+        size: Size,
+    ) -> bool {
         let found = self
             .registry
             .borrow()
@@ -1217,9 +1316,18 @@ impl Scripts {
         let Some((script, owner, function)) = found else {
             return false;
         };
-        self.with_ctx(&owner, &script, session, Some(size), Entry::Key, |ctx| {
-            function.call(ctx)
-        });
+        self.with_ctx(
+            &owner,
+            &script,
+            session,
+            Caller {
+                size: Some(size),
+                window,
+                row: None,
+            },
+            Entry::Key,
+            |ctx| function.call(ctx),
+        );
         true
     }
 
@@ -1233,19 +1341,41 @@ impl Scripts {
         session: Option<&Session>,
         size: Size,
     ) -> bool {
+        self.view_key_from(None, view, key, session, size, None)
+    }
+
+    /// [`Scripts::view_key`] for a key window `window` sent: to its own
+    /// view `view`, else to one every window shares. `row` is the row
+    /// selected in a list (`ctx.row`).
+    pub fn view_key_from(
+        &mut self,
+        window: Option<u64>,
+        view: &str,
+        key: &str,
+        session: Option<&Session>,
+        size: Size,
+        row: Option<String>,
+    ) -> bool {
         let found = {
             let mut registry = self.registry.borrow_mut();
-            let found = registry.views.get(view).map(|v| {
-                let session = v.session.clone().or_else(|| session.cloned());
-                (
-                    v.script.clone(),
-                    Rc::clone(&v.owner),
-                    v.on_key.clone(),
-                    session,
-                )
-            });
-            if key == CLOSED_KEY && found.is_some() {
-                registry.views.remove(view);
+            let slot = [(window, view.to_string()), (None, view.to_string())]
+                .into_iter()
+                .find(|slot| registry.views.contains_key(slot));
+            let found = (slot.as_ref())
+                .and_then(|slot| registry.views.get(slot))
+                .map(|v| {
+                    let session = v.session.clone().or_else(|| session.cloned());
+                    (
+                        v.script.clone(),
+                        Rc::clone(&v.owner),
+                        v.on_key.clone(),
+                        session,
+                    )
+                });
+            if key == CLOSED_KEY
+                && let Some(slot) = &slot
+            {
+                registry.views.remove(slot);
             }
             found
         };
@@ -1260,7 +1390,11 @@ impl Scripts {
             &owner,
             &script,
             session.as_ref(),
-            Some(size),
+            Caller {
+                size: Some(size),
+                window,
+                row,
+            },
             entry,
             |ctx| function.call((key, ctx)),
         );
@@ -1466,9 +1600,14 @@ impl Scripts {
             let Some((script, owner, function)) = found else {
                 continue;
             };
-            self.with_ctx(&owner, &script, None, None, Entry::Timer, |ctx| {
-                function.call(ctx)
-            });
+            self.with_ctx(
+                &owner,
+                &script,
+                None,
+                Caller::default(),
+                Entry::Timer,
+                |ctx| function.call(ctx),
+            );
         }
         ran
     }
@@ -1477,6 +1616,13 @@ impl Scripts {
     /// `h7.with`, by `ui_id`: the hub id of the thread each goes to.
     pub fn take_routes(&mut self) -> BTreeMap<String, String> {
         std::mem::take(&mut self.registry.borrow_mut().routes)
+    }
+
+    /// Of what [`Scripts::take_output`] gives, the pieces shown for one
+    /// window (from its key or command, or inside `h7.window`), by
+    /// `ui_id`: that window. They go to it alone.
+    pub fn take_windows(&mut self) -> BTreeMap<String, u64> {
+        std::mem::take(&mut self.registry.borrow_mut().windows)
     }
 
     /// Calls a script's function with `(arg, ctx)`, reporting an error.
@@ -1493,7 +1639,7 @@ impl Scripts {
         if self.registry.borrow().off.contains(&**owner) {
             return;
         }
-        self.with_ctx(owner, script, session, None, entry, |ctx| {
+        self.with_ctx(owner, script, session, Caller::default(), entry, |ctx| {
             function.call((arg, ctx))
         });
     }
@@ -1506,17 +1652,20 @@ impl Scripts {
         owner: &Rc<PluginId>,
         script: &str,
         session: Option<&Session>,
-        size: Option<Size>,
+        from: Caller,
         entry: Entry,
         f: impl FnOnce(mlua::Table) -> mlua::Result<()>,
     ) {
-        let (outer, outer_session, outer_acting, outer_own) = {
+        let Caller { size, window, row } = from;
+        let (outer, outer_session, outer_acting, outer_own, outer_window, outer_row) = {
             let mut r = self.registry.borrow_mut();
             (
                 std::mem::replace(&mut r.running, script.into()),
                 std::mem::replace(&mut r.session, session.cloned()),
                 r.acting.replace(Rc::clone(owner)),
                 std::mem::replace(&mut r.own, session.cloned()),
+                std::mem::replace(&mut r.window, window),
+                std::mem::replace(&mut r.row, row),
             )
         };
         let budgets = &self.setup.budgets;
@@ -1534,6 +1683,8 @@ impl Scripts {
         r.session = outer_session;
         r.acting = outer_acting;
         r.own = outer_own;
+        r.window = outer_window;
+        r.row = outer_row;
         drop(r);
         // Errors from handlers are told at most every `quiet`; one the
         // user caused (a command, a key) always is.
@@ -1632,14 +1783,19 @@ impl Scripts {
         r.completions.retain(|_, pick| !mine(&pick.owner));
         r.runs.retain(|_, pick| !mine(&pick.owner));
         r.timers.retain(|_, timer| !mine(&timer.owner));
-        let views: Vec<String> = (r.views.iter())
+        let views: Vec<(Option<u64>, String)> = (r.views.iter())
             .filter(|(_, view)| mine(&view.owner))
-            .map(|(key, _)| key.clone())
+            .map(|(slot, _)| slot.clone())
             .collect();
-        for key in views {
-            if let Some(view) = r.views.remove(&key) {
+        for slot in views {
+            if let Some(view) = r.views.remove(&slot) {
+                let (window, key) = slot;
+                let ui_id = next_ui_id();
+                if let Some(window) = window {
+                    r.windows.insert(ui_id.clone(), window);
+                }
                 r.output.push(Ui {
-                    ui_id: next_ui_id(),
+                    ui_id,
                     piece: UiPiece::Close { key },
                     script: view.script,
                 });

@@ -114,14 +114,23 @@ async fn a_tool_result_clears_the_action() {
         .map(|m| m["event"]["session"]["action"].clone())
         .collect();
     assert!(actions.iter().any(Value::is_string), "{actions:?}");
-    let listed = client
-        .request(json!({"type":"sessions.list"}))
-        .await
-        .unwrap();
-    let record = (listed["sessions"].as_array().unwrap().iter())
-        .find(|s| s["session_id"] == id)
-        .unwrap()
-        .clone();
+    // The thread list is published coalesced (up to 50 ms), so the tool
+    // result's update can land just after the approval event: wait for it.
+    let mut record = Value::Null;
+    for _ in 0..40 {
+        let listed = client
+            .request(json!({"type":"sessions.list"}))
+            .await
+            .unwrap();
+        record = (listed["sessions"].as_array().unwrap().iter())
+            .find(|s| s["session_id"] == id)
+            .unwrap()
+            .clone();
+        if record["action"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(record["busy"], true, "{record}");
     assert!(record["action"].is_null(), "{record}");
 }

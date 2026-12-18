@@ -115,9 +115,27 @@ cd tui
 node_modules\.bin\bun test
 ```
 
-CI runs the registry checks (`.github/workflows/registry.yml`) and the
-Python tests on Windows and Linux (`.github/workflows/ci.yml`); run the
-rest yourself before you open a pull request. The installer's tests
+CI runs what a change needs (see [CI](#ci) below); run the rest
+yourself before you open a pull request.
+
+### Test tiers
+
+| Tier | What | Run it |
+| --- | --- | --- |
+| unit | Rust tests inside the crates (`src/`, `#[cfg(test)]`); every TUI test except `*.e2e.test.ts` | `cargo nextest run -P unit`; `cd tui`, `node_modules\.bin\bun test` |
+| integration | each crate's `tests/` folder: a real `h7-server`, Luau runtime or `claude` process (fake-claude), the registry plugins | `cargo build -p fake-claude`, then `cargo nextest run -P integration` |
+| e2e | the TUI against the real server (`tui/test/*.e2e.test.ts`) | as above, with `H7_SERVER` set: `node_modules\.bin\bun test e2e.test` |
+
+The profiles are in `.config/nextest.toml`
+([cargo-nextest](https://nexte.st): `cargo install cargo-nextest`).
+`cargo test --workspace` still runs both Rust tiers. To test one crate and
+what depends on it, as CI does: `cargo nextest run -p h7-core -p h7-lua
+-p h7-server` (`python .github/scripts/affected.py --help`).
+
+CI retries a failing test once. A test that passes only on the retry is
+**flaky**: CI says so in a `Flaky: ...` comment on the pull request and
+adds it to the open issue labelled `flaky`. Fix it rather than living
+with it. The installer's tests
 (`tools/h7up/tests`) use local git repos, a stub `scripts/build` and
 stand-ins for `h7` and `h7-server`; they never build, touch your `PATH`
 or use `~/.h7`.
@@ -134,11 +152,46 @@ cd tui
 node_modules\.bin\bun scripts\render-readme-images.tsx
 ```
 
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request, in the merge
+queue, and on pushes to `staging` and `master`. Its first job,
+`changes`, reads the pull request's changed paths
+(`.github/scripts/changes.py`) and the other jobs run only when the
+change needs them. Its last job, **`ci`**, is the one required check: it
+passes when every job that had to run passed. A job skipped as
+irrelevant counts as passed; a failed or cancelled one fails it.
+
+| Change | Jobs that run |
+| --- | --- |
+| `crates/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e |
+| `crates/h7-protocol/` | rust, e2e, tui |
+| `tui/` | tui, e2e (`tui/src/protocol.ts`: rust too) |
+| `plugin-registry/` | rust, e2e, index, luau |
+| `tools/h7pkg/` | python, index, rust |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
+| `.github/workflows/` | actionlint |
+| `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `tui/package.json`, `tui/package-lock.json`, `tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
+| label `build` | build |
+| label `preview` | build, and its archives are uploaded (artifacts `h7-<target>`, 14 days) for `h7 update --pr N` |
+| `ci.yml` or CI's own scripts | every test job |
+
+Rust tests run only for the crates a change touches and the crates that
+depend on them (`.github/scripts/affected.py`); a change to
+`h7-protocol`, `fake-claude`, the workspace `Cargo.toml` or `Cargo.lock`
+tests them all. The TUI always runs all its tests: they are fast.
+| docs, `*.md`, `site/` | none (`changes` and `ci` only) |
+
+Pushes to `staging` and `master`, the merge queue, a manual run
+(*Run workflow*) and the `ci:full` label run everything, the build too;
+the build also runs nightly. Labels are read when the run starts: after
+adding one, push or use *Re-run all jobs*.
+
 ## Pull requests
 
 - Keep them small: one change each.
-- Iteration 02 work targets `preview-iteration02`. Releases go from
-  `staging` to `master`.
+- Branch from `staging` and open the pull request into `staging`.
+  Releases go from `staging` to `master`.
 - Labels: one `type:` (`type:feature`, `type:fix`, `type:docs`,
   `type:chore`, `type:release`), the `area:` labels it touches
   (`area:tui`, `area:server`, `area:plugins`, `area:protocol`,
@@ -146,9 +199,10 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
   TUI shows, with an image of it in the description.
   `scripts/pr-label.sh <number>` adds them from the title and the changed
   paths; the `PR hygiene` workflow runs it on pull requests into
-  `preview-iteration02`, `staging` and `master`.
-- Merge with a rebase (`gh pr merge --rebase`), not a merge commit or a
-  squash.
+  `staging` and `master`.
+- Merge with **Create a merge commit** (`gh pr merge --merge`): the
+  `staging` and `master` rulesets allow merge commits only, so a rebase
+  or a squash is refused.
 - Releases, the branches and the version: see [RELEASING.md](RELEASING.md).
   Security reports: see [SECURITY.md](SECURITY.md).
 - No `Co-Authored-By` lines and no AI attribution in commits or pull
@@ -198,10 +252,30 @@ end)
   of the status line (`slot = "top"`: the top line's right end); `ctx.panel(key, title, lines)` shows a block above the
   input; `ctx.pick(title, options, fn(index, ctx))` asks the user to pick
   (an option is a string or `{label, description, current}`);
-  `ctx.action(name, arg?)` runs `resume`, `help`, `quit`, `clear_screen`,
-  `open_agent`, `open_session` (a session id), `compose` (puts `arg` in
-  the input for the user to edit and send) or `toast` (shows `arg` for a
-  moment, outside the transcript).
+  `ctx.action(name, arg?, {session_id?, back?}?)` runs `resume`, `help`,
+  `quit`, `clear_screen`, `open_agent`, `open_session` (a session id),
+  `compose` (puts `arg` in the input for the user to edit and send) or
+  `toast` (shows `arg` for a moment, outside the transcript). For
+  `open_agent`, `session_id` names the agent's thread when it is not the
+  window's (the window moves there first), and `back` is a key the window
+  sends the scripts when Esc closes the agent (`ctrl+b` brings the list
+  back).
+- `ctx.list(key, spec, fn(key, ctx))` shows a list the window lays out:
+  `spec` is `{title, placement ("screen" or "popup"), columns, rows,
+  selected, right, keys, empty, width, transition}`. A column is `{key,
+  min, max, flex, drop, align ("left"|"right"), kind ("text"|"ago")}`: a
+  narrow window drops the column with the highest `drop` first. A row is
+  `{id, depth, mark, glyph, cells, dim, heading}`; a cell is spans (or a
+  string), or `{ago_ms = t}`, which the window prints as `41s`, `9m`, `2h`,
+  `1d` and counts up itself. `keys` is `{{"enter", "open"}, ...}`. The
+  window moves the selection with the arrows (it skips headings and keeps
+  it on its row id across redraws); other keys reach `fn`, and `ctx.row`
+  is the selected row's id. `selected` counts when the list first shows.
+- `ctx.window` is the id of the window a key came from (nil for an
+  event); `h7.window(id, fn(ctx))` runs `fn` as in that window, its thread
+  as `ctx.session`, so a timer can redraw one window's list. It returns
+  false, and forgets that window's views, once the window is gone.
+  Screens, popups and lists a key opens are that window's alone.
 - `h7.about()` is `{version, ref, os, arch, home}`: H7's version, the
   branch it was built from, the system, and the H7 home.
 - `h7.theme(name, colors)` sets the palette; `h7.key(key, description,
@@ -251,8 +325,8 @@ end)
 - `h7.agents.start({cwd, prompt, name, model, mode}, fn(result, ctx))`
   starts a Claude session in the background in `cwd` (from the chat's
   folder) with `prompt` as its first message; `result` is `{session_id}`
-  or `{error}`. It runs with no window attached and the agents dashboard
-  lists it under `name`. When its turn ends (or its `claude` does), the
+  or `{error}`. It runs with no window attached and the threads list
+  shows it under `name`. When its turn ends (or its `claude` does), the
   plugins of the folder that started it hear `background_ended`, as about
   the chat that started it: `{session_id, name, by, started_at, tools,
   reason}`, with `cost_usd`, `duration_ms` and `usage` for `reason =

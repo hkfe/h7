@@ -380,7 +380,9 @@ fn ui_pieces_come_out_and_a_pick_hears_its_answer() {
             },
             UiPiece::Action {
                 name: Action::Help,
-                arg: None
+                arg: None,
+                session_id: None,
+                back: None,
             },
             UiPiece::Pick {
                 title: "Choose".into(),
@@ -598,7 +600,9 @@ fn popups_labels_spans_and_actions() {
             },
             UiPiece::Action {
                 name: Action::OpenAgent,
-                arg: Some("toolu_1".into())
+                arg: Some("toolu_1".into()),
+                session_id: None,
+                back: None,
             },
         ]
     );

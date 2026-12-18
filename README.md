@@ -2,8 +2,8 @@
 
 A full-screen terminal app for Claude Code. It runs the real `claude` CLI
 underneath, so your Claude Code setup, chats, commands and skills work as
-they are, and it adds a server that keeps chats alive, a subagent
-dashboard and Luau plugins.
+they are, and it adds a server that keeps chats alive, a list of every
+thread on it and Luau plugins.
 
 ![A chat in H7: a fix with tool calls and inline diffs](docs/images/chat.svg)
 
@@ -41,16 +41,20 @@ H7 is a preview (iteration 02). See [Status](#status).
   (hooks, permissions, MCP servers) runs Claude with only your user
   settings and no MCP servers (`--setting-sources user
   --strict-mcp-config`) until you trust it.
-- **Subagents you can watch.** The status line counts agents by state.
-  `ctrl+b` opens a dashboard of every agent (state, tool calls, tokens,
-  the selected agent's transcript); Enter switches into one, full-screen
-  and read-only, `[` and `]` step between them. An agent's approval or
-  question shows in the main chat, labelled with the agent. `ctrl+t` shows
-  the todo list, the main plan and each agent's own.
+- **Every thread, and what it waits on.** `ctrl+b` lists every thread on
+  the server: this window's, other windows', resumed and dormant ones, and
+  background ones such as `/dispatch`'s. The ones that need you (waiting
+  on an answer with no window on them) come first, with what they ask;
+  each thread's subagents sit under it. Enter takes the window there, or
+  into a subagent's transcript, full-screen and read-only; Esc comes back
+  to the list. The status line says `◆ 2 need you  ctrl+b`, and the list
+  opens on the first of them. An agent's approval or question shows in
+  the main chat, labelled with the agent. `ctrl+t` shows the plan, each
+  agent under the todo it took.
 - **Plugins for the parts you look at.** Plugins are Luau scripts run by
   the server. They add commands, hear events, bind keys, and show status
   segments, panels, popups and full-window screens. H7's own palette,
-  status line, agents dashboard, thinking summaries, chat titles,
+  status line, threads list, thinking summaries, chat titles,
   screensaver and animation timings are plugins you can edit, turn off or replace. More
   come from a registry in this repo.
 - **Animation on a frame clock.** Spinners, fades and transitions are
@@ -73,8 +77,36 @@ everything Claude does goes through it.
 
 ## Install
 
-There are no prebuilt downloads yet: `install.py` builds H7 from a clone
-and installs it. You need:
+Linux and macOS:
+
+```
+curl -fsSL https://h7.dev/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```
+irm https://h7.dev/install.ps1 | iex
+```
+
+The script asks for the latest release or a build from source, and for
+the folder (`~/.h7`). For a release it downloads the archive for your
+machine and `SHA256SUMS`, refuses an archive whose SHA-256 does not
+match, installs it as `h7 update` would and offers to put `~/.h7/bin` on
+your PATH; from source it runs `install.py` (below). It needs Python 3.9
+or newer either way. To ask nothing: `sh -s -- --yes` (options:
+`--version X`, `--dir PATH`, `--from-source`, `--no-path`; `--help` lists
+them), or on Windows
+`& ([scriptblock]::Create((irm https://h7.dev/install.ps1))) -Yes`
+(`-Version`, `-Dir`, `-FromSource`, `-NoPath`). With no terminal to ask
+on, it takes the defaults. The scripts are in
+[`packaging/install/`](packaging/install/).
+
+Prebuilt archives for Windows (x86-64), Linux (x86-64, glibc) and macOS
+(Apple silicon and Intel) are on the
+[Releases](https://github.com/hkfe/h7/releases) page: unpack one and run
+`h7` from it (see [From a release](#from-a-release)). To build it
+yourself, `install.py` builds H7 from a clone and installs it. You need:
 
 - git, and Python 3.9 or newer (for `install.py`, `h7 update` and
   installing plugins from the registry);
@@ -85,7 +117,7 @@ and installs it. You need:
 Windows, from `cmd.exe`:
 
 ```
-git clone -b preview-iteration02 https://github.com/hkfe/h7.git
+git clone -b staging https://github.com/hkfe/h7.git
 cd h7
 python install.py
 ```
@@ -110,13 +142,46 @@ fast-forwards that clone (refusing, as `h7 update` does, uncommitted
 changes or unpushed commits; `--branch` must name the branch it is on).
 Stop a running H7 (`h7 stop`) before installing over it.
 
+### From a release
+
+Unpack `h7-<version>-<target>.zip` (Windows) or `.tar.gz` anywhere and run
+`h7` from that folder. It needs Python 3.9 or newer only for `h7 update`
+and for installing plugins from the registry. The first `h7 update`
+moves H7 into `~/.h7` (below): run it from the unpacked folder, then use
+`~/.h7/bin` from then on.
+
+```
+h7 update --check    is there a newer release?
+h7 update --path     install it into ~/.h7 and put ~/.h7/bin on your PATH
+```
+
 ### Update
 
 ```
-h7 update            fetch the clone, fast-forward, build, restart into it
+h7 update            update, stop the server and restart into the new version
 h7 update --check    only say whether there is an update
 h7 update --rollback go back to the previous version
+h7 update --pre      (release installs) take pre-releases (-rc) too
+h7 update --path     (release installs) put ~/.h7/bin on your PATH
 ```
+
+**Installed from a release.** `h7 update` asks GitHub's Releases API
+(no sign-in; it allows 60 requests an hour per address, and says so
+when they are used up) for the newest release, skipping pre-releases
+unless `--pre` is given (it is remembered). It downloads that release's
+archive for your platform and `SHA256SUMS`, refuses an archive whose
+SHA-256 does not match, unpacks it into `~/.h7/versions/<version>/`, then
+stops the server (`h7 stop`) and switches `~/.h7/bin` to it, as for a
+clone. `install.json` records `"mode": "release"`. The first time, from
+an unpacked archive, it also copies that folder into
+`~/.h7/versions/<old version>/` so `--rollback` can go back to it; the
+unpacked folder itself is never changed (on Windows its running `h7.exe`
+is locked anyway). Put `~/.h7/bin` on your PATH in its place (`--path`
+does it as install.py does: in your user PATH on Windows, a line to add
+to your shell's startup file elsewhere), then delete the unpacked folder.
+On other platforms there is no release build: use `install.py`.
+
+**Installed with install.py.**
 
 `h7 update` follows the branch the clone was on at install, and refuses
 when the clone has been switched to another (run `install.py` again to
@@ -139,7 +204,8 @@ The current and the previous version are kept; older ones are deleted.
 the plugin install handler in `dist/h7pkg/` and the updater in
 `dist/h7up/` (`H7_DIST` picks another folder). `h7` finds `h7-server`
 next to itself, or at `H7_SERVER`. Run it from there, or put `dist` on
-your `PATH`; `h7 update` only updates an H7 that `install.py` installed.
+your `PATH`. `h7 update` run from there treats the folder like an
+unpacked release: it installs the latest release into `~/.h7`.
 
 ## Run
 
@@ -228,9 +294,10 @@ answer, Tab and Shift+Tab between questions, then a review.
 
 `/` opens the command menu: H7's own (`/clear`, `/model <name>`,
 `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/plugin`,
-`/help`, `/quit`), your plugins', your Claude commands and skills, and the
-CLI's own (such as `/compact`). Anything H7 does not know goes to Claude
-as typed.
+`/help`, `/quit`, and `/version`, which shows H7's version, the system and
+the chat's model, mode and state, for a bug report), your plugins', your
+Claude commands and skills, and the CLI's own (such as `/compact`).
+Anything H7 does not know goes to Claude as typed.
 
 ## Plugins
 
@@ -254,7 +321,7 @@ first run into `~/.h7/scripts/<name>/`, where you can edit or remove them:
 | `motion` | timing tokens, easings, spinners and named animations, for the TUI and the other plugins |
 | `themes` | the ember palette |
 | `status` | the status line's right side: model, context used, cost, `2/5 tasks`, agents by state |
-| `agents` | `ctrl+b` the agents dashboard, `ctrl+t` the todo list |
+| `agents` | `ctrl+b` the threads list, `ctrl+t` the plan |
 | `thinking` | a few words about each thinking block |
 | `git` | the folder's git branch at the top right |
 | `chats` | `/clear`, `/resume`, `/rename`, `/pin`, `/unpin` |
@@ -332,13 +399,15 @@ own Discord app.
 
 ## Status
 
-A preview: iteration 02, on the `preview-iteration02` branch. Expect
-changes, including to the plugin API.
+Early. Work happens on `staging`, the default branch; releases are
+tagged on `master`. The latest is
+[v0.2.0](https://github.com/hkfe/h7/releases/tag/v0.2.0), with downloads
+for Windows, Linux and macOS. Expect changes, including to the plugin API.
 
 Works: chats through Claude Code with streaming, tools, diffs, approvals
 and questions; resuming any Claude Code chat; the server, with several
-windows on one chat; subagents (dashboard, switching in, their approvals
-in the main chat) and todos; the `/` menu with Claude's commands and
+windows on one chat; the threads list (every thread, their subagents,
+switching in, their approvals in the main chat) and the plan; the `/` menu with Claude's commands and
 skills; Luau plugins, the eleven defaults, and the registry with
 `h7 plugin` and `/plugin`.
 

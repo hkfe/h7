@@ -1,7 +1,9 @@
 //! Lua values as the parts of UI pieces. Strings are accepted where a
 //! table with only a label or text would do.
 
-use h7_protocol::{PickOption, Span, Style};
+use std::collections::BTreeMap;
+
+use h7_protocol::{Cell, Column, Hint, PickOption, Row, Span, Style, UiPiece};
 use mlua::{Lua, LuaSerdeExt, Result, Table, Value};
 
 /// `{fg = "green", bold = true}`, or nil.
@@ -78,4 +80,83 @@ fn span(lua: &Lua, value: Value) -> Result<Span> {
             style: None,
         }),
     }
+}
+
+/// `ctx.list`'s spec: `{title, placement, columns, rows, selected, right,
+/// keys, empty, width, transition}`. A row is `{id, depth, mark, glyph,
+/// cells, dim, heading}`; a cell is spans (or a string), or `{ago_ms = t}`;
+/// `keys` is `{{"enter", "open"}, ...}`.
+pub fn list(lua: &Lua, key: String, spec: Table) -> Result<UiPiece> {
+    let columns: Vec<Column> = match spec.get::<Value>("columns")? {
+        Value::Nil => Vec::new(),
+        columns => lua.from_value(columns)?,
+    };
+    let mut rows = Vec::new();
+    if let Some(list) = spec.get::<Option<Table>>("rows")? {
+        for row in list.sequence_values::<Table>() {
+            rows.push(self::row(lua, row?)?);
+        }
+    }
+    let mut keys = Vec::new();
+    if let Some(list) = spec.get::<Option<Table>>("keys")? {
+        for pair in list.sequence_values::<Table>() {
+            let pair = pair?;
+            keys.push(Hint {
+                key: pair.get(1)?,
+                label: pair.get(2)?,
+            });
+        }
+    }
+    let placement = match spec.get::<Value>("placement")? {
+        Value::Nil => None,
+        value => Some(lua.from_value(value)?),
+    };
+    let transition = match spec.get::<Value>("transition")? {
+        Value::Nil => None,
+        value => Some(lua.from_value(value)?),
+    };
+    Ok(UiPiece::List {
+        key,
+        title: spec.get::<Option<String>>("title")?.unwrap_or_default(),
+        placement,
+        columns,
+        rows,
+        selected: spec.get("selected")?,
+        right: spec.get("right")?,
+        keys,
+        empty: spec.get("empty")?,
+        width: spec.get("width")?,
+        transition,
+    })
+}
+
+fn row(lua: &Lua, row: Table) -> Result<Row> {
+    let one = |value: Value| -> Result<Option<Span>> {
+        match value {
+            Value::Nil => Ok(None),
+            value => span(lua, value).map(Some),
+        }
+    };
+    let mut cells = BTreeMap::new();
+    if let Some(table) = row.get::<Option<Table>>("cells")? {
+        for pair in table.pairs::<String, Value>() {
+            let (key, value) = pair?;
+            let cell = match &value {
+                Value::Table(t) if t.contains_key("ago_ms")? => Cell::Ago {
+                    ago_ms: t.get::<f64>("ago_ms")?.max(0.0) as u64,
+                },
+                _ => Cell::Spans(spans(lua, value)?),
+            };
+            cells.insert(key, cell);
+        }
+    }
+    Ok(Row {
+        id: row.get("id")?,
+        depth: row.get::<Option<u32>>("depth")?.unwrap_or(0),
+        mark: one(row.get("mark")?)?,
+        glyph: one(row.get("glyph")?)?,
+        cells,
+        dim: row.get::<Option<bool>>("dim")?.unwrap_or(false),
+        heading: row.get::<Option<bool>>("heading")?.unwrap_or(false),
+    })
 }

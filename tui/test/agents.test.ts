@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test"
 
 import { frame, frameText, screen } from "../src/ui/screen"
 import { GUARD_MS, TOAST_MS } from "../src/state/app"
-import { type World, press, type, waitFor, world } from "./helpers"
+import { type World, demo, press, type, waitFor, world } from "./helpers"
 
 let w: World | undefined
 afterEach(async () => {
@@ -221,4 +221,32 @@ test("ctrl+o in an agent's view unfolds the agent's tools, not the main chat's",
   expect(mainOpen()).toEqual(before)
   press(w.app, { name: "char", char: "o", ctrl: true })
   expect(w.app.agentExpanded.has(index)).toBe(false)
+})
+
+test("open_agent with another thread moves the window there and shows the agent; esc sends the script its back key", async () => {
+  w = await agents()
+  press(w.app, { name: "char", char: "1" })
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "assistant"), "the turn's end")
+  const first = w.app.session!.session_id
+  await w.app.open()
+  expect(w.app.session!.session_id).not.toBe(first)
+  w.server.ui({ kind: "action", name: "open_agent", arg: "a2", session_id: first, back: "ctrl+b" })
+  await waitFor(() => w!.app.session?.session_id === first && w!.app.viewing === "a2", "agent 2 of the first thread")
+  await waitFor(() => shown(w!).some((r) => r.startsWith("│● Run psql")), "agent 2's transcript")
+  press(w.app, "escape")
+  expect(w.app.viewing).toBeUndefined()
+  await waitFor(() => w!.server.keys.some((k) => k.type === "ui.key" && k.key === "ctrl+b" && k.view === undefined), "the back key")
+})
+
+test("a key a script bound, pressed in an agent's view, closes the view and goes to the script", async () => {
+  w = await world({ ...demo, ui: [{ kind: "keys", bindings: [{ key: "ctrl+b", description: "threads" }] }] })
+  await waitFor(() => w!.app.bindings.length > 0, "the bindings")
+  type(w.app, "split it into agents")
+  press(w.app, "enter")
+  await waitFor(() => w!.app.agents.has("a1"), "agent 1")
+  w.app.openAgent("a1")
+  expect(w.app.viewing).toBe("a1")
+  press(w.app, { name: "char", char: "b", ctrl: true })
+  expect(w.app.viewing).toBeUndefined()
+  await waitFor(() => w!.server.keys.some((k) => k.type === "ui.key" && k.key === "ctrl+b"), "ctrl+b to the script")
 })

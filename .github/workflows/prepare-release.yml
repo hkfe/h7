@@ -137,8 +137,6 @@ jobs:
           gh pr create --base master --head "$branch" \
             --title "Release v$NEXT" --body-file "$RUNNER_TEMP/body.md"
           # The push above was made with GITHUB_TOKEN, so it started no
-          # workflows: start every workflow whose checks staging and master
-          # require, so they report on this branch's head commit.
-          for workflow in ci.yml registry.yml build.yml; do
-            gh workflow run "$workflow" --ref "$branch"
-          done
+          # workflows: start CI, whose `ci` check staging and master require
+          # (it builds the archives too), on this branch's head commit.
+          gh workflow run ci.yml --ref "$branch"

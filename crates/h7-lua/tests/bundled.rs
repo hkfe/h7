@@ -411,87 +411,129 @@ fn the_status_line_counts_tasks_and_agents_and_the_keys_open_their_views() {
     assert!(text.contains("haiku 5.5"), "{text}");
     assert!(text.contains("0/2 tasks  ctrl+t"), "{text}");
     // Its one subagent finished before the status line saw it run: no
-    // batch to report; the dashboard keeps the history.
+    // batch to report; the threads list keeps the history.
     assert!(!text.contains("│"), "{text}");
     assert!(spans.is_some());
 
-    assert!(scripts.key("ctrl+b", Some(&session), size()));
-    let output = scripts.take_output();
-    let UiPiece::Screen {
-        key, lines, view, ..
-    } = &output[0].piece
-    else {
-        panic!("no dashboard: {output:?}");
-    };
-    assert_eq!(key, "agents");
-    assert_eq!(view.as_ref().unwrap().agent_id, "toolu_task1");
-    // Its refresh and its fade in are the motion plugin's.
-    let UiPiece::Screen {
-        tick_ms,
-        transition,
-        ..
-    } = &output[0].piece
-    else {
-        unreachable!()
-    };
-    assert_eq!(*tick_ms, Some(1000));
     let fade_in = Some(Transition {
         kind: TransitionKind::Fade,
         ms: 120,
         ease: Some("standard".into()),
         first_only: Some(true),
     });
-    assert_eq!(*transition, fade_in);
-    let all: Vec<String> = lines.iter().map(|l| plain(l)).collect();
-    assert!(
-        all.iter()
-            .any(|l| l.contains("audit the auth module") && l.contains("✓ done")),
-        "{all:#?}"
-    );
-    assert!(all.iter().any(|l| l.contains("TOKENS")), "{all:#?}");
-    assert!(scripts.view_key("agents", "enter", Some(&session), size()));
-    let pieces: Vec<UiPiece> = scripts.take_output().into_iter().map(|u| u.piece).collect();
-    assert_eq!(
-        pieces[1],
-        UiPiece::Action {
-            name: h7_protocol::Action::OpenAgent,
-            arg: Some("toolu_task1".into())
-        }
-    );
-
     let tall = Size {
         columns: 100,
         rows: 30,
     };
     assert!(scripts.key("ctrl+t", Some(&session), tall));
     let output = scripts.take_output();
-    let UiPiece::Popup {
+    let UiPiece::List {
+        key,
+        placement,
         right,
-        lines,
         transition,
         ..
     } = &output[0].piece
     else {
-        panic!("no tasks: {output:?}");
+        panic!("no plan: {output:?}");
     };
+    assert_eq!(key, "plan");
+    assert_eq!(*placement, Some(h7_protocol::Placement::Popup));
     assert_eq!(*transition, fade_in);
-    assert_eq!(right.as_deref(), Some("0/2 · 1 agent"));
-    assert_eq!(lines.len(), 3);
-    assert!(plain(&lines[2]).contains("audit the auth module"));
-    scripts.view_key("tasks", "down", Some(&session), tall);
-    scripts.view_key("tasks", "down", Some(&session), tall);
-    scripts.view_key("tasks", "right", Some(&session), tall);
-    let output = scripts.take_output();
-    let UiPiece::Popup { lines, .. } = &output.last().unwrap().piece else {
-        panic!("no tasks: {output:?}");
-    };
-    let rows: Vec<String> = lines.iter().map(|l| plain(l)).collect();
-    assert_eq!(rows.len(), 6, "{rows:#?}");
-    assert!(
-        rows[3].contains("├ ") && rows[5].contains("└ ○ write the report"),
-        "{rows:#?}"
+    assert_eq!(right.as_deref(), Some("0/2"));
+    plan_rows_dump(&output);
+}
+
+/// A plan's rows as `id glyph name state`, one a line.
+fn plan_rows_dump(output: &[h7_lua::Ui]) -> Vec<String> {
+    let rows = output.iter().rev().find_map(|u| match &u.piece {
+        UiPiece::List { key, rows, .. } if key == "plan" => Some(rows),
+        _ => None,
+    });
+    let rows = rows.unwrap_or_else(|| panic!("no plan: {output:?}"));
+    (rows.iter())
+        .map(|row| {
+            let text = |key: &str| match row.cells.get(key) {
+                Some(h7_protocol::Cell::Spans(spans)) => plain(spans),
+                _ => String::new(),
+            };
+            let glyph = row
+                .glyph
+                .as_ref()
+                .map(|g| g.text.clone())
+                .unwrap_or_default();
+            let state = text("state");
+            format!(
+                "{} {}{glyph} {}{}",
+                row.id,
+                "  ".repeat(row.depth as usize),
+                text("name"),
+                if state.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · {state}")
+                }
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_plan_nests_each_agent_under_the_todo_it_took_and_enter_opens_it() {
+    let world = World::new("");
+    let session = world.session("subagents.jsonl");
+    let mut scripts = world.threads(
+        vec![(info("s", false, false, 1, 0), Some(session.clone()))],
+        &[(1, "s")],
     );
-    assert!(rows.iter().all(|r| r.chars().count() <= 74), "{rows:#?}");
+    assert!(scripts.key_from(Some(1), "ctrl+t", Some(&session), size()));
+    let output = scripts.take_output();
+    assert_eq!(errors(&output), Vec::<String>::new());
+    let rows = plan_rows_dump(&output);
+    assert_eq!(
+        rows,
+        [
+            "todo:1 ◆ Auditing the auth module",
+            "a:toolu_task1   ✓ audit the auth module · done",
+            "todo:2 ○ write the release notes",
+        ]
+    );
+    let row = Some("a:toolu_task1".to_string());
+    assert!(scripts.view_key_from(Some(1), "plan", "enter", Some(&session), size(), row));
+    let pieces: Vec<UiPiece> = scripts.take_output().into_iter().map(|u| u.piece).collect();
+    assert_eq!(
+        pieces,
+        [
+            UiPiece::Close { key: "plan".into() },
+            UiPiece::Action {
+                name: h7_protocol::Action::OpenAgent,
+                arg: Some("toolu_task1".into()),
+                session_id: None,
+                back: Some("ctrl+t".into()),
+            }
+        ]
+    );
+}
+
+#[test]
+fn agents_with_no_todo_go_under_other_agents() {
+    let world = World::new("");
+    let session = world.session_of(&agents_turn(2, false));
+    let mut scripts = world.threads(
+        vec![(info("s", true, false, 1, 0), Some(session.clone()))],
+        &[(1, "s")],
+    );
+    assert!(scripts.key_from(Some(1), "ctrl+t", Some(&session), size()));
+    let output = scripts.take_output();
+    assert_eq!(errors(&output), Vec::<String>::new());
+    assert_eq!(
+        plan_rows_dump(&output),
+        [
+            "others  other agents",
+            "a:toolu_t1   ⠋ say hello in language 1",
+            "a:toolu_t2   ⠋ say hello in language 2",
+        ]
+    );
 }
 
 #[test]
@@ -590,152 +632,500 @@ fn errors(pieces: &[h7_lua::Ui]) -> Vec<String> {
 // anything yet has no `action`, and a missing field reached Lua as mlua's
 // NULL userdata, which `or` does not replace.
 #[test]
-fn the_dashboard_and_tasks_open_for_a_subagent_that_has_done_nothing_yet() {
+fn the_threads_list_and_tasks_open_for_a_subagent_that_has_done_nothing_yet() {
     let world = World::new("");
     let session = world.session_of(&agents_turn(1, false));
     let agents = session.agents();
     assert_eq!(agents.len(), 1);
     assert_eq!(agents[0].action, None);
-    let mut scripts = world.scripts();
-    assert!(scripts.key("ctrl+b", Some(&session), size()));
+    let mut scripts = world.threads(
+        vec![(info("a", false, false, 1, 0), Some(session.clone()))],
+        &[(1, "a")],
+    );
+    assert!(scripts.key_from(Some(1), "ctrl+b", Some(&session), size()));
     let output = scripts.take_output();
     assert_eq!(errors(&output), Vec::<String>::new());
-    let UiPiece::Screen { lines, .. } = &output[0].piece else {
-        panic!("no dashboard: {output:?}");
-    };
-    let all: Vec<String> = lines.iter().map(|l| plain(l)).collect();
-    assert!(
-        all.iter()
-            .any(|l| l.contains("running") && l.contains("starting")),
-        "{all:#?}"
-    );
+    let rows = list_rows(&output);
+    assert_eq!(rows[1].0, "a:a:toolu_t1");
+    assert_eq!(rows[1].2, "say hello in language 1 · starting");
     assert!(scripts.key("ctrl+t", Some(&session), size()));
     assert_eq!(errors(&scripts.take_output()), Vec::<String>::new());
 }
 
-#[test]
-fn the_dashboard_and_tasks_draw_with_no_one_or_fifteen_agents_at_any_size() {
-    let world = World::new("");
-    let sizes = [(80, 24), (120, 40), (20, 5), (0, 0)];
-    for (n, finish) in [(0, true), (1, true), (15, true), (15, false)] {
-        let session = world.session_of(&agents_turn(n, finish));
-        assert_eq!(session.agents().len(), n);
-        for (columns, rows) in sizes {
-            let size = Size { columns, rows };
-            let mut scripts = world.scripts();
-            assert!(scripts.key("ctrl+b", Some(&session), size));
-            for key in ["down", "tab", "s", "tick", "up", "shift+tab"] {
-                scripts.view_key("agents", key, Some(&session), size);
-            }
-            assert!(scripts.key("ctrl+t", Some(&session), size));
-            for key in ["down", "right", "left", "tick"] {
-                scripts.view_key("tasks", key, Some(&session), size);
-            }
-            let output = scripts.take_output();
-            let at = format!("{n} agents at {columns}x{rows}");
-            assert_eq!(errors(&output), Vec::<String>::new(), "{at}");
-            assert!(
-                output
-                    .iter()
-                    .any(|u| matches!(u.piece, UiPiece::Screen { .. })),
-                "{at}"
-            );
-            assert!(
-                output
-                    .iter()
-                    .any(|u| matches!(u.piece, UiPiece::Popup { .. })),
-                "{at}"
-            );
-            if n == 0 {
-                let UiPiece::Screen { lines, .. } = &output[0].piece else {
-                    panic!("{at}: {output:?}");
-                };
-                let all: Vec<String> = lines.iter().map(|l| plain(l)).collect();
-                assert!(
-                    all.iter()
-                        .any(|l| l
-                            .contains("no agents yet — they appear when Claude starts subagents")),
-                    "{all:#?}"
-                );
-            }
-        }
+/// A thread's record as `h7.sessions()` gives it.
+fn info(id: &str, busy: bool, waiting: bool, windows: u32, since: u64) -> SessionInfo {
+    SessionInfo {
+        session_id: id.into(),
+        title: format!("thread {id}"),
+        cwd: format!("/work/{id}-folder"),
+        mode: "default".into(),
+        busy,
+        waiting,
+        attached_clients: windows,
+        since_ms: Some(since),
+        ..SessionInfo::default()
     }
 }
 
-// The tasks popup drew once, when opened: while Claude ticked todos off
-// it kept showing the old list.
+impl World {
+    /// The default plugins over `threads` (a record, and the thread when
+    /// it has one), with windows `(id, thread id)`.
+    fn threads(
+        &self,
+        threads: Vec<(SessionInfo, Option<Session>)>,
+        windows: &[(u64, &str)],
+    ) -> Scripts {
+        self.threads_in(Arc::new(std::sync::Mutex::new(threads)), windows)
+            .0
+    }
+
+    /// [`World::threads`] over a list the test changes; the windows too,
+    /// as (window, its thread's id).
+    fn threads_in(&self, threads: Shared, windows: &[(u64, &str)]) -> (Scripts, Windows) {
+        let (list, by_id, of) = (
+            Arc::clone(&threads),
+            Arc::clone(&threads),
+            Arc::clone(&threads),
+        );
+        let windows: Vec<(u64, String)> =
+            windows.iter().map(|(w, id)| (*w, id.to_string())).collect();
+        let windows = Arc::new(std::sync::Mutex::new(windows));
+        let open = Arc::clone(&windows);
+        let mut scripts = Scripts::load_with(Setup {
+            bundled: bundled(),
+            core: Some(Arc::clone(&self.core)),
+            sessions: Some(Arc::new(move || {
+                list.lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(i, _)| i.clone())
+                    .collect()
+            })),
+            session_by_id: Some(Arc::new(move |id: &str| {
+                let all = by_id.lock().unwrap();
+                all.iter()
+                    .find(|(i, _)| i.session_id == id)
+                    .and_then(|(_, s)| s.clone())
+            })),
+            id_of: Some(Arc::new(move |session: &Session| {
+                let all = of.lock().unwrap();
+                (all.iter())
+                    .find(|(_, s)| s.as_ref().is_some_and(|s| s.key() == session.key()))
+                    .map(|(i, _)| i.session_id.clone())
+            })),
+            window: Some(Arc::new(move |window: u64| {
+                let open = open.lock().unwrap();
+                let (_, id) = open.iter().find(|(w, _)| *w == window)?;
+                let all = threads.lock().unwrap();
+                Some(
+                    all.iter()
+                        .find(|(i, _)| &i.session_id == id)
+                        .and_then(|(_, s)| s.clone()),
+                )
+            })),
+            ..Setup::default()
+        });
+        assert_eq!(scripts.take_output(), []);
+        (scripts, windows)
+    }
+}
+
+type Shared = Arc<std::sync::Mutex<Vec<(SessionInfo, Option<Session>)>>>;
+type Windows = Arc<std::sync::Mutex<Vec<(u64, String)>>>;
+
+/// The rows of the last list in `output`: id, its text cells joined,
+/// whether dim, and its mark.
+fn list_rows(output: &[h7_lua::Ui]) -> Vec<(String, String, String, bool, String)> {
+    let piece = output.iter().rev().find_map(|u| match &u.piece {
+        UiPiece::List { rows, .. } => Some(rows),
+        _ => None,
+    });
+    let rows = piece.unwrap_or_else(|| panic!("no list: {output:?}"));
+    (rows.iter())
+        .map(|row| {
+            let text = |key: &str| match row.cells.get(key) {
+                Some(h7_protocol::Cell::Spans(spans)) => plain(spans),
+                _ => String::new(),
+            };
+            let glyph = row
+                .glyph
+                .as_ref()
+                .map(|g| g.text.clone())
+                .unwrap_or_default();
+            let mark = row
+                .mark
+                .as_ref()
+                .map(|g| g.text.clone())
+                .unwrap_or_default();
+            (
+                row.id.clone(),
+                format!("{glyph} {}", text("name")),
+                format!("{} · {}", text("name"), text("now")),
+                row.dim,
+                format!("{mark}|{}", text("where")),
+            )
+        })
+        .collect()
+}
+
+fn list_selected(output: &[h7_lua::Ui]) -> Option<String> {
+    output.iter().rev().find_map(|u| match &u.piece {
+        UiPiece::List { selected, .. } => Some(selected.clone()),
+        _ => None,
+    })?
+}
+
+fn ids(rows: &[(String, String, String, bool, String)]) -> Vec<&str> {
+    rows.iter().map(|r| r.0.as_str()).collect()
+}
+
 #[test]
-fn the_open_tasks_popup_redraws_when_todos_or_agents_change() {
+fn the_threads_list_orders_here_then_need_you_then_by_activity_then_dormant() {
+    let world = World::new("");
+    let here = world.session_of(&agents_turn(0, true));
+    let mut dormant = info("d1", false, false, 0, 50);
+    dormant.dormant = true;
+    let mut late_dormant = info("d2", false, false, 0, 500);
+    late_dormant.dormant = true;
+    let mut asking = info("n1", false, true, 0, 100);
+    asking.asks = Some("Bash gh pr create --fill".into());
+    let threads = vec![
+        (dormant, None),
+        (info("idle", false, false, 0, 400), None),
+        (info("n2", false, true, 0, 200), None),
+        (info("shown", false, true, 2, 300), None),
+        (info("here", true, false, 2, 10), Some(here.clone())),
+        (asking, None),
+        (late_dormant, None),
+    ];
+    let mut scripts = world.threads(threads, &[(1, "here")]);
+    assert!(scripts.key_from(Some(1), "ctrl+b", Some(&here), size()));
+    let output = scripts.take_output();
+    assert_eq!(errors(&output), Vec::<String>::new());
+    let rows = list_rows(&output);
+    assert_eq!(
+        ids(&rows),
+        [
+            "t:here", "t:n1", "t:n2", "t:idle", "t:shown", "t:d2", "t:d1"
+        ]
+    );
+    // Here: ▶, `here +1` (one other window too); at work with no tool yet.
+    assert_eq!(rows[0].4, "▶|here +1");
+    assert_eq!(rows[0].2, "thread here · thinking");
+    // What it asks; a thread another window shows keeps its ◆ but is not
+    // "need you"; where a thread no window shows is its folder.
+    assert_eq!(rows[1].2, "thread n1 · asks: Bash gh pr create --fill");
+    assert_eq!(rows[1].4, "|n1-folder");
+    assert!(rows[4].1.starts_with('◆'), "{rows:#?}");
+    assert_eq!(rows[4].4, "|2 windows");
+    assert_eq!(rows[3].2, "thread idle · idle");
+    assert!(rows[5].3 && rows[6].3 && rows[5].1.starts_with('○'));
+    // It opens on the first thread that needs you.
+    assert_eq!(list_selected(&output).as_deref(), Some("t:n1"));
+}
+
+#[test]
+fn with_no_one_needing_you_the_list_opens_on_the_thread_after_this_one() {
+    let world = World::new("");
+    let here = world.session_of(&agents_turn(0, true));
+    let threads = vec![
+        (info("here", false, false, 1, 10), Some(here.clone())),
+        (info("other", true, false, 0, 20), None),
+    ];
+    let mut scripts = world.threads(threads, &[(1, "here")]);
+    assert!(scripts.key_from(Some(1), "ctrl+b", Some(&here), size()));
+    assert_eq!(
+        list_selected(&scripts.take_output()).as_deref(),
+        Some("t:other")
+    );
+    // From the home screen (no thread): no ▶ row.
+    assert!(scripts.key_from(Some(2), "ctrl+b", None, size()));
+    let rows = list_rows(&scripts.take_output());
+    assert!(rows.iter().all(|r| !r.4.starts_with('▶')), "{rows:#?}");
+}
+
+#[test]
+fn subagents_nest_under_their_thread_and_finished_ones_fold_into_n_done() {
+    let world = World::new("");
+    let running = world.session_of(&agents_turn(2, false));
+    let finished = world.session_of(&agents_turn(3, true));
+    let threads = vec![
+        (info("r", true, false, 1, 10), Some(running.clone())),
+        (info("f", false, false, 0, 20), Some(finished)),
+    ];
+    let mut scripts = world.threads(threads, &[(1, "r"), (2, "r")]);
+    assert!(scripts.key_from(Some(1), "ctrl+b", Some(&running), size()));
+    assert!(scripts.key_from(Some(2), "ctrl+b", Some(&running), size()));
+    let rows = list_rows(&scripts.take_output());
+    assert_eq!(
+        ids(&rows),
+        ["t:r", "a:r:toolu_t1", "a:r:toolu_t2", "t:f", "f:f"]
+    );
+    assert_eq!(rows[4].1, "✓ 3 done");
+    // Enter on the fold opens it, in this window only.
+    let fold = Some("f:f".to_string());
+    assert!(scripts.view_key_from(Some(1), "threads", "enter", Some(&running), size(), fold));
+    let output = scripts.take_output();
+    let rows = list_rows(&output);
+    assert_eq!(rows[4].1, "✓ 3 done ▾");
+    assert_eq!(
+        &ids(&rows)[5..],
+        ["a:f:toolu_t1", "a:f:toolu_t2", "a:f:toolu_t3"]
+    );
+    assert_eq!(rows[5].2, "say hello in language 1 · Hello.");
+    // The other window's list redraws folded.
+    std::thread::sleep(Duration::from_millis(300));
+    scripts.dispatch(&serde_json::json!({"kind": "turn_started"}), Some(&running));
+    scripts.take_output();
+    std::thread::sleep(Duration::from_millis(300));
+    scripts.run_timers();
+    let ui = scripts.take_output();
+    let windows = scripts.take_windows();
+    let mut drawn: Vec<(u64, usize)> = (ui.iter())
+        .filter_map(|u| match &u.piece {
+            UiPiece::List { rows, .. } => Some((windows[&u.ui_id], rows.len())),
+            _ => None,
+        })
+        .collect();
+    drawn.sort();
+    assert_eq!(drawn, [(1, 8), (2, 5)]);
+}
+
+#[test]
+fn enter_goes_to_a_thread_or_into_a_subagent_here_or_in_another_thread() {
+    let world = World::new("");
+    let here = world.session_of(&agents_turn(1, false));
+    let other = world.session_of(&agents_turn(1, false));
+    let threads = vec![
+        (info("here", true, false, 1, 10), Some(here.clone())),
+        (info("other", true, false, 0, 20), Some(other)),
+    ];
+    let mut scripts = world.threads(threads, &[(1, "here")]);
+    let enter = |scripts: &mut Scripts, row: &str| {
+        assert!(scripts.key_from(Some(1), "ctrl+b", Some(&here), size()));
+        scripts.take_output();
+        let row = Some(row.to_string());
+        assert!(scripts.view_key_from(Some(1), "threads", "enter", Some(&here), size(), row));
+        let pieces: Vec<UiPiece> = scripts.take_output().into_iter().map(|u| u.piece).collect();
+        assert_eq!(
+            pieces[0],
+            UiPiece::Close {
+                key: "threads".into()
+            },
+            "{pieces:?}"
+        );
+        pieces.get(1).cloned()
+    };
+    let open_agent = |arg: &str, session: Option<&str>| UiPiece::Action {
+        name: h7_protocol::Action::OpenAgent,
+        arg: Some(arg.into()),
+        session_id: session.map(Into::into),
+        back: Some("ctrl+b".into()),
+    };
+    assert_eq!(enter(&mut scripts, "t:here"), None);
+    assert_eq!(
+        enter(&mut scripts, "t:other"),
+        Some(UiPiece::Action {
+            name: h7_protocol::Action::OpenSession,
+            arg: Some("other".into()),
+            session_id: None,
+            back: None,
+        })
+    );
+    assert_eq!(
+        enter(&mut scripts, "a:here:toolu_t1"),
+        Some(open_agent("toolu_t1", None))
+    );
+    assert_eq!(
+        enter(&mut scripts, "a:other:toolu_t1"),
+        Some(open_agent("toolu_t1", Some("other")))
+    );
+}
+
+#[test]
+fn enter_on_a_thread_or_agent_that_is_gone_says_so_and_redraws() {
+    let world = World::new("");
+    let here = world.session_of(&agents_turn(0, true));
+    let mut scripts = world.threads(
+        vec![(info("here", false, false, 1, 10), Some(here.clone()))],
+        &[(1, "here")],
+    );
+    assert!(scripts.key_from(Some(1), "ctrl+b", Some(&here), size()));
+    scripts.take_output();
+    for (row, said) in [
+        ("t:gone", "that thread is gone"),
+        ("a:here:toolu_x", "that agent is gone"),
+    ] {
+        let row = Some(row.to_string());
+        assert!(scripts.view_key_from(Some(1), "threads", "enter", Some(&here), size(), row));
+        let output = scripts.take_output();
+        assert!(
+            output
+                .iter()
+                .any(|u| matches!(&u.piece, UiPiece::Notice { text, .. } if text == said)),
+            "{output:?}"
+        );
+        assert!(
+            output
+                .iter()
+                .any(|u| matches!(u.piece, UiPiece::List { .. }))
+        );
+    }
+}
+
+#[test]
+fn the_list_draws_with_no_threads_and_with_fifteen_threads_of_fifteen_agents() {
+    let world = World::new("");
+    let mut scripts = world.threads(vec![], &[(1, "none")]);
+    assert!(scripts.key_from(Some(1), "ctrl+b", None, size()));
+    let output = scripts.take_output();
+    assert_eq!(errors(&output), Vec::<String>::new());
+    let Some(UiPiece::List { rows, empty, .. }) = output.last().map(|u| &u.piece) else {
+        panic!("{output:?}");
+    };
+    assert!(rows.is_empty());
+    assert_eq!(
+        empty.as_deref(),
+        Some("no threads yet: ctrl+r opens a chat")
+    );
+    for finish in [true, false] {
+        let session = world.session_of(&agents_turn(15, finish));
+        let threads = (0..15)
+            .map(|i| {
+                (
+                    info(&format!("t{i}"), !finish, false, 0, i),
+                    Some(session.clone()),
+                )
+            })
+            .collect();
+        let mut scripts = world.threads(threads, &[(1, "t0")]);
+        assert!(scripts.key_from(Some(1), "ctrl+b", Some(&session), size()));
+        let output = scripts.take_output();
+        assert_eq!(errors(&output), Vec::<String>::new());
+        let rows = list_rows(&output);
+        assert_eq!(rows.len(), if finish { 30 } else { 15 * 16 });
+    }
+}
+
+#[test]
+fn a_closed_window_drops_its_list_and_one_closed_with_ctrl_c_stays_closed() {
+    let world = World::new("");
+    let here = world.session_of(&agents_turn(0, true));
+    let threads: Shared = Arc::new(std::sync::Mutex::new(vec![(
+        info("here", false, false, 1, 10),
+        Some(here.clone()),
+    )]));
+    let (mut scripts, windows) =
+        world.threads_in(Arc::clone(&threads), &[(1, "here"), (2, "here")]);
+    assert!(scripts.key_from(Some(1), "ctrl+b", Some(&here), size()));
+    assert!(scripts.key_from(Some(2), "ctrl+b", Some(&here), size()));
+    // Window 1 closed it with Ctrl+C; window 2 went away.
+    assert!(scripts.view_key_from(
+        Some(1),
+        "threads",
+        h7_lua::CLOSED_KEY,
+        Some(&here),
+        size(),
+        None
+    ));
+    windows.lock().unwrap().retain(|(w, _)| *w != 2);
+    scripts.take_output();
+    threads
+        .lock()
+        .unwrap()
+        .push((info("new", true, false, 0, 20), None));
+    scripts.dispatch(
+        &serde_json::json!({"kind": "session_opened", "cwd": "/w"}),
+        Some(&here),
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    scripts.run_timers();
+    let output = scripts.take_output();
+    assert!(
+        !output
+            .iter()
+            .any(|u| matches!(u.piece, UiPiece::List { .. })),
+        "{output:?}"
+    );
+}
+
+// The tasks popup drew once, when opened: while Claude ticked todos off
+// it kept showing the old list. The plan follows them, in the window that
+// opened it, once a moment after a burst of events.
+#[test]
+fn the_open_plan_follows_todos_and_agents_in_this_window_only() {
     let world = World::new("");
     let session = world.session("subagents.jsonl");
-    let mut scripts = world.scripts();
-    let tall = Size {
-        columns: 100,
-        rows: 30,
-    };
-    assert!(scripts.key("ctrl+t", Some(&session), tall));
+    let mut scripts = world.threads(
+        vec![(info("s", false, false, 2, 0), Some(session.clone()))],
+        &[(1, "s"), (2, "s")],
+    );
+    assert!(scripts.key_from(Some(1), "ctrl+t", Some(&session), size()));
     scripts.take_output();
-    let popups = |scripts: &mut Scripts| {
+    let plans = |scripts: &mut Scripts| {
+        std::thread::sleep(Duration::from_millis(300));
+        scripts.run_timers();
         let output = scripts.take_output();
+        let windows = scripts.take_windows();
         assert!(errors(&output).is_empty(), "{:?}", errors(&output));
         (output.iter())
-            .filter(|u| matches!(u.piece, UiPiece::Popup { .. }))
-            .count()
+            .filter(|u| matches!(u.piece, UiPiece::List { .. }))
+            .map(|u| windows.get(&u.ui_id).copied())
+            .collect::<Vec<_>>()
     };
     let todos = serde_json::json!({"kind": "todos", "todos": []});
-    scripts.dispatch(&todos, Some(&session));
-    assert_eq!(popups(&mut scripts), 1);
     let agent = serde_json::json!({"kind": "agent", "agent": {"id": "toolu_task1"}});
+    scripts.dispatch(&todos, Some(&session));
     scripts.dispatch(&agent, Some(&session));
-    assert_eq!(popups(&mut scripts), 1);
+    assert_eq!(plans(&mut scripts), [Some(1)]);
     // Closed, it stays closed.
-    scripts.view_key("tasks", "esc", Some(&session), tall);
+    scripts.view_key_from(Some(1), "plan", "esc", Some(&session), size(), None);
     scripts.take_output();
     scripts.dispatch(&todos, Some(&session));
-    assert_eq!(popups(&mut scripts), 0);
+    assert_eq!(plans(&mut scripts), []);
 }
 
 // R2-1: the TUI closed the popup on Ctrl+C without telling the script,
 // which drew it again on the next todo and kept taking keys.
 #[test]
-fn a_tasks_popup_the_window_closed_stays_closed_and_takes_no_keys() {
+fn a_plan_the_window_closed_stays_closed_and_takes_no_keys() {
     let world = World::new("");
     let session = world.session("subagents.jsonl");
-    let mut scripts = world.scripts();
-    let tall = Size {
-        columns: 100,
-        rows: 30,
-    };
-    assert!(scripts.key("ctrl+t", Some(&session), tall));
-    scripts.take_output();
-    assert!(scripts.view_key("tasks", h7_lua::CLOSED_KEY, Some(&session), tall));
-    let output = scripts.take_output();
-    assert!(errors(&output).is_empty(), "{:?}", errors(&output));
-    // A close goes out, for the other windows that show it (P3).
-    assert!(
-        output
-            .iter()
-            .any(|u| matches!(&u.piece, UiPiece::Close { key } if key == "tasks")),
-        "{output:?}"
+    let mut scripts = world.threads(
+        vec![(info("s", false, false, 1, 0), Some(session.clone()))],
+        &[(1, "s")],
     );
+    assert!(scripts.key_from(Some(1), "ctrl+t", Some(&session), size()));
+    scripts.take_output();
+    assert!(scripts.view_key_from(
+        Some(1),
+        "plan",
+        h7_lua::CLOSED_KEY,
+        Some(&session),
+        size(),
+        None
+    ));
+    assert!(errors(&scripts.take_output()).is_empty());
     // The view is gone: keys no longer reach it.
-    assert!(!scripts.view_key("tasks", "down", Some(&session), tall));
+    assert!(!scripts.view_key_from(Some(1), "plan", "down", Some(&session), size(), None));
     let todos = serde_json::json!({"kind": "todos", "todos": []});
     scripts.dispatch(&todos, Some(&session));
+    std::thread::sleep(Duration::from_millis(300));
+    scripts.run_timers();
     let output = scripts.take_output();
     assert!(
         !output
             .iter()
-            .any(|u| matches!(u.piece, UiPiece::Popup { .. })),
+            .any(|u| matches!(u.piece, UiPiece::List { .. })),
         "{output:?}"
     );
     // Ctrl+T opens it again.
-    assert!(scripts.key("ctrl+t", Some(&session), tall));
-    let output = scripts.take_output();
+    assert!(scripts.key_from(Some(1), "ctrl+t", Some(&session), size()));
     assert!(
-        output
+        scripts
+            .take_output()
             .iter()
-            .any(|u| matches!(u.piece, UiPiece::Popup { .. }))
+            .any(|u| matches!(u.piece, UiPiece::List { .. }))
     );
 }
 
@@ -1451,10 +1841,10 @@ fn thinking_summary_model_cuts_long_text_on_a_character_boundary() {
 }
 
 // Background sessions plugins started (h7.agents.start) are rows of the
-// agents dashboard, b1, b2, ...; it opens without a chat when there are
-// some, and enter switches to the selected one.
+// threads list, named by their plugin; it opens without a chat, and
+// enter switches to the selected one.
 #[test]
-fn the_dashboard_lists_background_sessions_and_enter_switches_to_one() {
+fn background_threads_are_rows_named_by_their_plugin_and_enter_switches_to_one() {
     let world = World::new("");
     let mut scripts = Scripts::load_with(Setup {
         bundled: bundled(),
@@ -1497,39 +1887,23 @@ fn the_dashboard_lists_background_sessions_and_enter_switches_to_one() {
     assert!(scripts.key("ctrl+b", None, size));
     let output = scripts.take_output();
     assert_eq!(errors(&output), Vec::<String>::new());
-    let UiPiece::Screen { lines, view, .. } = &output[0].piece else {
-        panic!("no dashboard: {output:?}");
-    };
-    let all: Vec<String> = lines.iter().map(|l| plain(l)).collect();
-    let row = |label: &str| {
-        all.iter()
-            .find(|l| l.trim_start().starts_with(label))
-            .unwrap_or_else(|| panic!("no {label}: {all:#?}"))
-            .clone()
-    };
-    let b1 = row("b1");
-    assert!(b1.contains("dispatch #3 fix resize"), "{b1}");
-    assert!(
-        b1.contains("running") && b1.contains("Bash cargo test"),
-        "{b1}"
-    );
-    let b2 = row("b2");
-    assert!(
-        b2.contains("dispatch #9 later") && b2.contains("waiting"),
-        "{b2}"
-    );
-    assert!(all.iter().any(|l| l.contains("session b1")), "{all:#?}");
-    // A session has no subagent transcript to show under the table.
-    assert_eq!(*view, None);
-    assert!(scripts.view_key("agents", "down", None, size));
-    scripts.take_output();
-    assert!(scripts.view_key("agents", "enter", None, size));
+    // Named by their plugin, with no `bN` label; the waiting one first
+    // (it needs you), then the others by activity.
+    let rows = list_rows(&output);
+    assert_eq!(ids(&rows), ["t:s9", "t:s1", "t:s3"]);
+    assert_eq!(rows[0].2, "dispatch #9 later · waiting on you");
+    assert_eq!(rows[2].2, "dispatch #3 fix resize · thinking");
+    assert_eq!(rows[1].2, "new chat · idle");
+    let row = Some("t:s9".to_string());
+    assert!(scripts.view_key_from(None, "threads", "enter", None, size, row));
     let output = scripts.take_output();
     assert!(
         output.iter().any(|u| u.piece
             == UiPiece::Action {
                 name: h7_protocol::Action::OpenSession,
                 arg: Some("s9".into()),
+                session_id: None,
+                back: None,
             }),
         "{output:?}"
     );

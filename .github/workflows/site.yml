@@ -1,8 +1,9 @@
 name: Site
 
-# The h7.dev landing page: site/ is served as is by Vercel (vercel.json,
-# no build step). Checks that its relative links resolve and that
-# vercel.json is valid JSON.
+# The h7.dev landing page: site/ is served as is by Vercel (vercel.json),
+# whose build only copies in packaging/install/install.sh and install.ps1
+# (h7.dev/install.sh, /install.ps1) and checks that relative links
+# resolve. Runs that same build, and checks vercel.json is valid JSON.
 
 on:
   pull_request:
@@ -10,13 +11,15 @@ on:
       - "site/**"
       - "vercel.json"
       - "scripts/check-site-links.sh"
+      - "packaging/install/install.*"
       - ".github/workflows/site.yml"
   push:
-    branches: [staging, master, preview-iteration02]
+    branches: [staging, master]
     paths:
       - "site/**"
       - "vercel.json"
       - "scripts/check-site-links.sh"
+      - "packaging/install/install.*"
       - ".github/workflows/site.yml"
   workflow_dispatch:
 
@@ -33,7 +36,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Relative links resolve
-        run: bash scripts/check-site-links.sh site
+      - name: The Vercel build (copies in the install scripts, checks links)
+        run: eval "$(jq -r .buildCommand vercel.json)"
+      - name: The install scripts are served
+        run: test -s site/install.sh && test -s site/install.ps1
       - name: vercel.json is valid JSON
         run: jq empty vercel.json
