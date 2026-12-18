@@ -1311,7 +1311,15 @@ mod props {
             version in "\\PC{0,20}",
             nonce in "[0-9a-f]{0,32}",
         ) {
-            let message = ClientMessage::Hello { id, protocol, client, version, nonce };
+            let message = ClientMessage::Hello {
+                id,
+                protocol,
+                min_protocol: None,
+                client,
+                version,
+                nonce,
+                declaration: None,
+            };
             let line = encode(&message);
             let line = line.strip_suffix('\n').unwrap();
             prop_assert_eq!(parse(line).ok(), Some(message));
