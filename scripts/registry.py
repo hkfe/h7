@@ -144,10 +144,7 @@ def load(root: Path) -> tuple[dict, list[str]]:
             canonical, found = v2_entry(folder, manifest, tool, where)
             problems += found
             if canonical is not None:
-                files = core.read_dir(folder, everything=True)
-                for rel in files:
-                    if core.clutter(rel):
-                        problems.append(f"{where}/{rel}: hidden, generated or backup files do not belong here")
+                problems += file_problems(folder, where)
                 version = h7_version(root)
                 if canonical.get("default") and canonical["version"] != version:
                     problems.append(
@@ -188,10 +185,8 @@ def load(root: Path) -> tuple[dict, list[str]]:
                 problems.append(f"{where}/plugin.toml: {key} is empty")
         problems += permission_problems(folder, manifest.get("permissions", []), where)
         problems += run_problems(folder, manifest, where)
-        files = core.read_dir(folder, everything=True)
-        for rel in files:
-            if core.clutter(rel):
-                problems.append(f"{where}/{rel}: hidden, generated or backup files do not belong here")
+        problems += file_problems(folder, where)
+        files = core.read_dir(folder)
         plugins[folder.name] = {
             "version": str(manifest.get("version", "")),
             "description": str(manifest.get("description", "")),
@@ -212,6 +207,19 @@ def load(root: Path) -> tuple[dict, list[str]]:
                     f" move {name} to schema 2 too"
                 )
     return {"format": core.INDEX_FORMAT, "plugins": plugins}, problems
+
+
+def file_problems(folder: Path, where: str) -> list[str]:
+    """Allow the scaffold's local files. core.read_dir leaves them out of
+    the index and hash along with all other clutter."""
+    problems = []
+    for path in sorted(folder.rglob("*")):
+        rel = path.relative_to(folder).as_posix()
+        if rel in (".luaurc", ".gitignore") or rel.startswith((".h7-types/", ".vscode/")):
+            continue
+        if core.clutter(rel) and path.is_file():
+            problems.append(f"{where}/{rel}: hidden, generated or backup files do not belong here")
+    return problems
 
 
 def permission_problems(folder: Path, wanted: object, where: str) -> list[str]:
