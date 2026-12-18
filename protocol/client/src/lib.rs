@@ -23,16 +23,21 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use h7_protocol::framing::encode;
+use h7_protocol::framing::{MAX_LINE, encode};
 use h7_protocol::{ErrorCode, ServerMessage, transport};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
+use tokio::time::Instant;
 
 pub use pipe::Io;
 
 /// How long [`Client::request`] and [`Client::next`] wait by default.
 pub const WAIT: Duration = Duration::from_secs(30);
+
+/// The most messages kept unread: past it the connection is given up, so a
+/// client that never reads cannot grow without end.
+pub const MAX_QUEUED: usize = 100_000;
 
 /// What went wrong talking to the server.
 #[derive(Debug)]
@@ -87,7 +92,7 @@ impl From<io::Error> for ServerError {
 }
 
 /// What a client says in its `hello`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HelloOpts {
     pub protocol: u32,
     /// The program: `h7-qa`, `h7-debug`.
@@ -117,6 +122,18 @@ impl HelloOpts {
     }
 }
 
+// By hand: the key is a secret and must not reach a log.
+impl fmt::Debug for HelloOpts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HelloOpts")
+            .field("protocol", &self.protocol)
+            .field("client", &self.client)
+            .field("version", &self.version)
+            .field("key", &self.key.as_ref().map(|_| "<hidden>"))
+            .finish()
+    }
+}
+
 /// The server's `hello_ok`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelloOk {
@@ -135,6 +152,9 @@ pub struct Client {
     /// What came of a line a timed-out read had begun.
     partial: Vec<u8>,
     wait: Duration,
+    /// A write timed out part-way or a line was too long: the stream is
+    /// out of step and every call fails with [`ServerError::Closed`].
+    broken: bool,
 }
 
 impl Client {
@@ -174,6 +194,7 @@ impl Client {
             queue: VecDeque::new(),
             partial: Vec::new(),
             wait: WAIT,
+            broken: false,
         }
     }
 
@@ -197,7 +218,8 @@ impl Client {
         if !nonce.is_empty() {
             hello["nonce"] = json!(nonce);
         }
-        let reply = self.request_value(hello).await?;
+        // Nothing but the answer may come before `hello_ok`.
+        let reply = self.exchange(hello, true).await?;
         let proof = reply["proof"].as_str().unwrap_or_default();
         if let Some(key) = &opts.key
             && proof != transport::proof(key, &nonce)
@@ -232,42 +254,101 @@ impl Client {
     }
 
     /// [`Client::request`] as JSON: the `ok` or `hello_ok` message whole.
-    pub async fn request_value(&mut self, mut message: Value) -> Result<Value, ServerError> {
+    pub async fn request_value(&mut self, message: Value) -> Result<Value, ServerError> {
+        self.exchange(message, false).await
+    }
+
+    /// Sends `message` with the next id and waits for its reply, all within
+    /// the wait. `only_reply`: anything else first is an error (the hello).
+    async fn exchange(
+        &mut self,
+        mut message: Value,
+        only_reply: bool,
+    ) -> Result<Value, ServerError> {
         let id = self.next_id;
         self.next_id += 1;
         let Some(fields) = message.as_object_mut() else {
             return Err(ServerError::Bad("a request is a JSON object".into()));
         };
         fields.insert("id".into(), json!(id));
-        self.send(&message).await?;
-        let deadline = tokio::time::Instant::now() + self.wait;
+        let line = encode(&message);
+        if line.len() > MAX_LINE {
+            return Err(ServerError::Bad(format!(
+                "a request of {} bytes is over the {MAX_LINE}-byte limit",
+                line.len()
+            )));
+        }
+        let deadline = Instant::now() + self.wait;
+        self.write(&line, deadline).await?;
         loop {
-            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let reply = self.read(left).await?;
-            if reply["id"] != json!(id) || reply["type"] == "transcript" {
-                self.queue.push_back(reply);
-                continue;
+            if Instant::now() >= deadline {
+                return Err(ServerError::TimedOut);
             }
-            return match reply["type"].as_str() {
-                Some("ok" | "hello_ok") => Ok(reply),
-                Some("error") => Err(refused(&reply)),
-                _ => {
-                    self.queue.push_back(reply);
-                    continue;
+            let reply = self
+                .read(deadline.saturating_duration_since(Instant::now()))
+                .await?;
+            let mine = reply["id"] == json!(id);
+            // An error with no id answers the one request out: the server
+            // sends that for a line it could not read the id of.
+            let no_id = reply.get("id").is_none_or(Value::is_null);
+            match reply["type"].as_str() {
+                Some("ok" | "hello_ok") if mine => return Ok(reply),
+                Some("error") if mine || no_id => return Err(refused(&reply)),
+                _ if only_reply => {
+                    return Err(ServerError::Bad(format!(
+                        "a {} before the reply",
+                        reply["type"].as_str().unwrap_or("message")
+                    )));
                 }
-            };
+                _ => self.keep(reply)?,
+            }
         }
     }
 
-    /// Sends one message as it is (no id is added).
+    /// Sends one message as it is (no id is added). A numeric `id` in it is
+    /// skipped by the ids [`Client::request`] picks, so replies cannot mix.
     pub async fn send(&mut self, message: &Value) -> Result<(), ServerError> {
+        if let Some(id) = message["id"].as_u64()
+            && id >= self.next_id
+        {
+            self.next_id = id + 1;
+        }
         self.send_line(&encode(message)).await
     }
 
     /// Sends a raw line: `line` must end with a newline.
     pub async fn send_line(&mut self, line: &str) -> Result<(), ServerError> {
-        self.writer.write_all(line.as_bytes()).await?;
-        self.writer.flush().await?;
+        self.write(line, Instant::now() + self.wait).await
+    }
+
+    /// Writes `line` by `deadline`. One that does not finish in time leaves
+    /// half a line on the stream: the connection is given up.
+    async fn write(&mut self, line: &str, deadline: Instant) -> Result<(), ServerError> {
+        if self.broken {
+            return Err(ServerError::Closed);
+        }
+        let writing = async {
+            self.writer.write_all(line.as_bytes()).await?;
+            self.writer.flush().await
+        };
+        match tokio::time::timeout_at(deadline, writing).await {
+            Ok(done) => Ok(done?),
+            Err(_) => {
+                self.broken = true;
+                Err(ServerError::TimedOut)
+            }
+        }
+    }
+
+    /// Keeps a message for [`Client::next`].
+    fn keep(&mut self, message: Value) -> Result<(), ServerError> {
+        if self.queue.len() >= MAX_QUEUED {
+            self.broken = true;
+            return Err(ServerError::Bad(format!(
+                "more than {MAX_QUEUED} messages unread"
+            )));
+        }
+        self.queue.push_back(message);
         Ok(())
     }
 
@@ -297,17 +378,50 @@ impl Client {
     }
 
     /// The next line as JSON. A read that times out keeps what it got of
-    /// the line for the next one (`read_until` appends to `partial`).
+    /// the line in `partial` for the next one. A line over [`MAX_LINE`]
+    /// gives the connection up.
     async fn read(&mut self, limit: Duration) -> Result<Value, ServerError> {
-        let read = tokio::time::timeout(limit, self.reader.read_until(b'\n', &mut self.partial))
-            .await
-            .map_err(|_| ServerError::TimedOut)??;
-        if read == 0 && !self.partial.ends_with(b"\n") {
+        if self.broken {
             return Err(ServerError::Closed);
         }
+        match tokio::time::timeout(limit, self.read_line()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(ServerError::TimedOut),
+        }
         let line = std::mem::take(&mut self.partial);
+        // Only the length: the line may hold a transcript or control
+        // characters.
         serde_json::from_slice(&line)
-            .map_err(|e| ServerError::Bad(format!("{e}: {}", String::from_utf8_lossy(&line))))
+            .map_err(|e| ServerError::Bad(format!("a line of {} bytes: {e}", line.len())))
+    }
+
+    /// Reads up to a newline into `partial`. Cancel-safe: bytes move from
+    /// the reader's buffer to `partial` with no await in between.
+    async fn read_line(&mut self) -> Result<(), ServerError> {
+        loop {
+            let buf = self.reader.fill_buf().await?;
+            if buf.is_empty() {
+                return Err(ServerError::Closed);
+            }
+            let (take, done) = match buf.iter().position(|b| *b == b'\n') {
+                Some(at) => (at + 1, true),
+                None => (buf.len(), false),
+            };
+            // The newline does not count.
+            let size = self.partial.len() + take - usize::from(done);
+            if size > MAX_LINE {
+                self.broken = true;
+                return Err(ServerError::Bad(format!(
+                    "a line over the {MAX_LINE}-byte limit"
+                )));
+            }
+            self.partial.extend_from_slice(&buf[..take]);
+            self.reader.consume(take);
+            if done {
+                return Ok(());
+            }
+        }
     }
 }
 
@@ -412,6 +526,116 @@ mod tests {
         opts.key = Some(key);
         let (hello, _write) = tokio::join!(client.hello(opts), server);
         assert!(matches!(hello, Err(ServerError::NotOurServer)));
+    }
+
+    #[tokio::test]
+    async fn an_error_without_an_id_answers_the_request_out() {
+        let (mut client, mut read, mut write) = pair();
+        let server = async move {
+            line(&mut read).await;
+            let reply = json!({"type":"error","code":"bad_request","message":"too long"});
+            write.write_all(encode(&reply).as_bytes()).await.unwrap();
+            write
+        };
+        let (asked, _write) = tokio::join!(client.request_value(json!({"type":"x"})), server);
+        assert_eq!(asked.unwrap_err().code(), Some(ErrorCode::BadRequest));
+    }
+
+    #[tokio::test]
+    async fn a_reply_with_another_id_is_not_taken_for_this_one() {
+        let (mut client, mut read, mut write) = pair();
+        let server = async move {
+            let raw = line(&mut read).await;
+            let mine = line(&mut read).await;
+            assert_ne!(raw["id"], mine["id"]);
+            let other = json!({"type":"ok","id":raw["id"],"result":{}});
+            write.write_all(encode(&other).as_bytes()).await.unwrap();
+            let reply = json!({"type":"error","id":mine["id"],"code":"not_found","message":"no"});
+            write.write_all(encode(&reply).as_bytes()).await.unwrap();
+            write
+        };
+        let asks = async {
+            client
+                .send(&json!({"type":"sessions.list","id":1}))
+                .await
+                .unwrap();
+            client.request_value(json!({"type":"session.close"})).await
+        };
+        let (closed, _write) = tokio::join!(asks, server);
+        assert_eq!(closed.unwrap_err().code(), Some(ErrorCode::NotFound));
+        assert_eq!(client.next_value().await.unwrap()["type"], "ok");
+    }
+
+    #[tokio::test]
+    async fn a_line_split_across_a_timeout_is_read_once_whole() {
+        let (mut client, _read, mut write) = pair();
+        write.write_all(b"{\"type\":\"server_").await.unwrap();
+        let first = client.next_value_within(Duration::from_millis(50)).await;
+        assert!(matches!(first, Err(ServerError::TimedOut)));
+        write.write_all(b"stopping\"}\n").await.unwrap();
+        let whole = client
+            .next_value_within(Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(whole["type"], "server_stopping");
+    }
+
+    #[tokio::test]
+    async fn a_line_over_the_limit_gives_the_connection_up() {
+        let (near, far) = tokio::io::duplex(1 << 20);
+        let mut client = Client::over(Box::new(near));
+        let (_read, mut write) = tokio::io::split(far);
+        let feed = async move {
+            let chunk = vec![b'x'; 1 << 16];
+            for _ in 0..=(MAX_LINE >> 16) {
+                if write.write_all(&chunk).await.is_err() {
+                    break;
+                }
+            }
+            write
+        };
+        // The feed blocks once the client stops reading: it is left behind.
+        let _feed = tokio::spawn(feed);
+        let got = client.next_value_within(Duration::from_secs(30)).await;
+        assert!(matches!(got, Err(ServerError::Bad(_))), "{got:?}");
+        assert!(matches!(
+            client.next_value().await,
+            Err(ServerError::Closed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_write_nobody_reads_times_out_and_the_connection_is_given_up() {
+        let (near, _far) = tokio::io::duplex(1);
+        let mut client = Client::over(Box::new(near));
+        client.set_wait(Duration::from_millis(50));
+        let asked = client.request_value(json!({"type":"sessions.list"})).await;
+        assert!(matches!(asked, Err(ServerError::TimedOut)), "{asked:?}");
+        let again = client.request_value(json!({"type":"sessions.list"})).await;
+        assert!(matches!(again, Err(ServerError::Closed)), "{again:?}");
+    }
+
+    #[tokio::test]
+    async fn a_message_before_hello_ok_fails_the_hello() {
+        let (mut client, mut read, mut write) = pair();
+        let server = async move {
+            line(&mut read).await;
+            write
+                .write_all(b"{\"type\":\"server_stopping\"}\n")
+                .await
+                .unwrap();
+            write
+        };
+        let (hello, _write) = tokio::join!(client.hello(HelloOpts::new("test", "0")), server);
+        assert!(matches!(hello, Err(ServerError::Bad(_))), "{hello:?}");
+    }
+
+    #[test]
+    fn the_key_is_not_in_debug_output() {
+        let mut opts = HelloOpts::new("test", "0");
+        opts.key = Some("secret-key-value".into());
+        let shown = format!("{opts:?}");
+        assert!(!shown.contains("secret-key-value"), "{shown}");
     }
 
     #[tokio::test]
