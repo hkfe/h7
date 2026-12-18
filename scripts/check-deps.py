@@ -151,7 +151,7 @@ def _norm(crate_dir: str, rel: str) -> str:
     return "" if joined == "." else joined
 
 
-def _deps(crate_dir: str, data: dict, workspace_deps: dict) -> list[Dep]:
+def _deps(crate_dir: str, data: dict, workspace_deps: dict, workspace_dir: str = "") -> list[Dep]:
     tables = [data] + [t for t in (data.get("target") or {}).values() if isinstance(t, dict)]
     deps = []
     for table in tables:
@@ -160,12 +160,13 @@ def _deps(crate_dir: str, data: dict, workspace_deps: dict) -> list[Dep]:
                 base_dir = crate_dir
                 source = "registry"
                 if isinstance(spec, dict) and spec.get("workspace") is True:
-                    # Resolved through the root, whose paths are root-relative.
+                    # Resolved through the crate's workspace, whose paths are
+                    # relative to that workspace's folder.
                     root_spec = workspace_deps.get(key, {})
                     merged = dict(root_spec) if isinstance(root_spec, dict) else {"version": root_spec}
                     if "package" in spec:
                         merged["package"] = spec["package"]
-                    spec, base_dir, source = merged, "", "workspace"
+                    spec, base_dir, source = merged, workspace_dir, "workspace"
                 name = key
                 path = None
                 if isinstance(spec, dict):
@@ -192,12 +193,18 @@ def crates(root: Path, files: list[str]) -> list[Crate]:
         if not package:
             continue
         crate_dir = posixpath.dirname(rel)
+        # A crate that is its own workspace (cargo-fuzz's) inherits from itself.
+        own = data.get("workspace")
+        if isinstance(own, dict):
+            deps = _deps(crate_dir, data, own.get("dependencies") or {}, crate_dir)
+        else:
+            deps = _deps(crate_dir, data, workspace_deps)
         found.append(
             Crate(
                 name=package.get("name", crate_dir),
                 dir=crate_dir,
                 zone=zone_of(crate_dir + "/") or "",
-                deps=tuple(_deps(crate_dir, data, workspace_deps)),
+                deps=tuple(deps),
             )
         )
     return found

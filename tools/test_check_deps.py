@@ -176,6 +176,24 @@ class RustTest(Base):
         tree.write("devtools/other/Cargo.toml", crate("other"))
         self.assertRule(tree.rust(), "R8")
 
+    def test_cargo_fuzz_inherits_from_its_own_workspace(self):
+        tree = self.tree()
+        root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
+        tree.write("Cargo.toml", root + 'exclude = ["devtools/fuzz"]\n')
+        own = '\n[workspace]\n\n[workspace.dependencies]\n'
+        # A path through its own table is a path from its own folder.
+        tree.write(
+            "devtools/fuzz/Cargo.toml",
+            crate("h7-fuzz", "h7-core.workspace = true\n", own + 'h7-core = { path = "../../server/h7-core" }\n'),
+        )
+        self.assertEqual(tree.rust(), [])
+        # A registry h7-* crate through it is still R7.
+        tree.write(
+            "devtools/fuzz/Cargo.toml",
+            crate("h7-fuzz", "helper.workspace = true\n", own + 'helper = { package = "h7-core", version = "0.2" }\n'),
+        )
+        self.assertRule(tree.rust(), "R7")
+
     def test_a_renamed_dependency_is_an_edge(self):
         crates = dict(BASE)
         crates["server/h7-lua"] = crate("h7-lua", 'srv = { package = "h7-server", path = "../h7-server" }\n')

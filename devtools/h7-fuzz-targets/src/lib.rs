@@ -38,13 +38,25 @@ pub fn rules(data: &[u8]) {
     }
 }
 
+thread_local! {
+    /// One scrubber per thread: loading the Luau module is the slow part.
+    static SCRUBBER: h7_lua::Scrubber = match h7_lua::Scrubber::new() {
+        Ok(scrubber) => scrubber,
+        Err(e) => panic!("the scrubber does not load: {e}"),
+    };
+}
+
+/// Any text, scrubbed twice, without a panic. (Scrubbing is not
+/// idempotent on any text: `/home//home/x` is `/home/~` once and `~`
+/// twice, as a replaced path can make a new one; the idempotence of its
+/// own outputs is a property test in h7-lua.) An error, a deadline on a
+/// huge input say, is an answer, not a crash.
 pub fn scrub(data: &[u8]) {
-    if let Ok(scrubber) = h7_lua::Scrubber::new()
-        && let Ok(once) = scrubber.scrub(&String::from_utf8_lossy(data), &[])
-        && let Ok(twice) = scrubber.scrub(&once, &[])
-    {
-        assert_eq!(twice, once);
-    }
+    SCRUBBER.with(|scrubber| {
+        if let Ok(once) = scrubber.scrub(&String::from_utf8_lossy(data), &[]) {
+            let _ = scrubber.scrub(&once, &[]);
+        }
+    });
 }
 
 /// Placeholder until a plugin host harness can run the Lua API in isolation.
