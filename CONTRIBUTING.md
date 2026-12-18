@@ -72,6 +72,7 @@ server/
   h7-backend/    what every agent CLI driver shares: events, answers,
                  process trees (depends on no other H7 crate)
   h7-claude/     drives the `claude` CLI in stream-json mode
+  h7-codex/      drives the Codex CLI's app-server (experimental)
   h7-history/    reads Claude Code's files: chats, transcripts, commands
   h7-lua/        the Luau runtime for plugins
   h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
