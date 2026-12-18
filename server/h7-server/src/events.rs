@@ -80,6 +80,7 @@ pub fn fit(event: Event) -> Event {
             tool,
             input,
             always,
+            always_scopes,
             agent_id,
             tool_use_id,
             ..
@@ -90,6 +91,7 @@ pub fn fit(event: Event) -> Event {
             request_id,
             tool,
             always,
+            always_scopes,
             agent_id,
             tool_use_id,
             cut: true,

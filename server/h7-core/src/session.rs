@@ -593,13 +593,16 @@ impl Session {
         if matches!(state.offers.get(request_id), Some(None)) {
             return Err(not_offered(""));
         }
+        let (tool, input) = (state.pending.get(request_id).cloned())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such request"))?;
+        // A request with no rule to keep is just allowed (no offer to check).
+        let offer = state.offer_of(request_id, &tool, &input);
+        if offer.as_ref().is_some_and(|o| !o.scopes.contains(&scope))
+            || (offer.is_none() && scope != RuleScope::Session)
+        {
+            return Err(not_offered(&format!("for {}", scope.name())));
+        }
         if scope != RuleScope::Session {
-            let (tool, input) = (state.pending.get(request_id).cloned())
-                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such request"))?;
-            let offer = state.offer_of(request_id, &tool, &input);
-            if !offer.is_some_and(|o| o.scopes.contains(&scope)) {
-                return Err(not_offered(&format!("for {}", scope.name())));
-            }
             let (Some((home, _)), Some(rule)) = (&state.trust, Rule::for_request(&tool, &input))
             else {
                 return Err(not_offered(&format!("for {}", scope.name())));
@@ -1124,11 +1127,7 @@ impl State {
         self.vetoed.remove(request_id);
         let policy = self.policy.clone().filter(|p| p.active(&self.status.cwd))?;
         let eligible = self.eligible(tool, input);
-        let offer = Rule::for_request(tool, input).map(|rule| Offer {
-            label: rule.label(),
-            rule,
-            scopes: vec![RuleScope::Session],
-        });
+        let offer = self.default_offer(tool, input);
         let agent_id = (tool_use_id.as_deref()).and_then(|call| self.agents.owner_of_call(call));
         let ask = self.gate_request(request_id, tool, input, agent_id, eligible, offer);
         self.attempts += 1;
@@ -1154,6 +1153,11 @@ impl State {
         if let Some(shaped) = self.offers.get(id) {
             return shaped.clone();
         }
+        self.default_offer(tool, input)
+    }
+
+    /// Core's "don't ask again" offer for a request, before hooks.
+    fn default_offer(&self, tool: &str, input: &Value) -> Option<Offer> {
         Rule::for_request(tool, input).map(|rule| {
             // Kept beyond the session only with H7's home to keep it in,
             // and everywhere only if it means the same in every folder.
