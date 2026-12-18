@@ -1134,3 +1134,52 @@ async fn a_view_opened_in_one_window_is_drawn_in_that_window_alone() {
     assert_eq!(next_ui(&mut a).await["piece"]["kind"], "close");
     assert!(b.queued().iter().all(|m| m["type"] != "ui"));
 }
+
+/// A plugin's setting changed in config.toml: the plugin hears it at once
+/// (`settings_changed`), and what it shows reaches the windows without
+/// waiting for anything else to happen.
+#[tokio::test]
+async fn a_settings_change_reaches_the_plugin_and_what_it_shows_goes_out() {
+    let server = Server::start();
+    let plugin = server.home.join("scripts").join("greeter");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        "schema = 2\nname = \"greeter\"\nversion = \"1.0.0\"\ndescription = \"Greets\"\n\n\
+         [h7]\napi = \"^1\"\n\n[settings.greeting]\ntype = \"string\"\ndefault = \"hi\"\ntitle = \"Greeting\"\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("init.luau"),
+        r#"h7.command("greet", "Greet", function(args, ctx) ctx.notify(h7.settings.greeting) end)
+h7.on("settings_changed", function(event, ctx)
+    ctx.notify("changed " .. table.concat(event.keys, ",") .. " to " .. h7.settings.greeting)
+end)"#,
+    )
+    .unwrap();
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        if listed["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "greet")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "greeter never loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let config = server.home.join("config.toml");
+    let mut text = fs::read_to_string(&config).unwrap_or_default();
+    text.push_str("\n[plugins.greeter]\ngreeting = \"yo\"\n");
+    fs::write(&config, text).unwrap();
+    let texts = notices_until(&mut client, |t| t.starts_with("changed")).await;
+    assert_eq!(texts.last().unwrap(), "changed greeting to yo");
+}
