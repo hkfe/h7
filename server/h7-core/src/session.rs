@@ -141,6 +141,8 @@ static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 struct State {
     status: Status,
     history: Vec<Event>,
+    /// When each event of `history` was written, if its line said.
+    stamps: Vec<Option<u64>>,
     slash_commands: Vec<String>,
     claude: Option<Claude>,
     /// Open approvals and questions: request id to the tool and the input
@@ -214,7 +216,7 @@ impl Session {
         context_tokens: u64,
     ) -> Session {
         let agents = stored_agents(&cwd, &history);
-        let history = history.into_iter().map(|(_, event)| event).collect();
+        let (stamps, history) = history.into_iter().unzip();
         let status = Status {
             cwd,
             session_id,
@@ -230,6 +232,7 @@ impl Session {
         let state = State {
             status,
             history,
+            stamps,
             slash_commands: Vec::new(),
             claude: None,
             pending: HashMap::new(),
@@ -394,9 +397,7 @@ impl Session {
             if state.agents.is_empty() {
                 state.agents = stored_agents(&state.status.cwd, &stored.history);
             }
-            state.history = (stored.history.into_iter())
-                .map(|(_, event)| event)
-                .collect();
+            (state.stamps, state.history) = stored.history.into_iter().unzip();
             state.status.context_tokens = stored.context;
         }
         state.version += 1;
@@ -419,6 +420,14 @@ impl Session {
     /// The stored transcript of the chat this session was opened from.
     pub fn history(&self) -> Vec<Event> {
         self.state().history.clone()
+    }
+
+    /// [`Session::history`], each event with the time (Unix ms) of its
+    /// line, if it had one.
+    pub fn history_timed(&self) -> Vec<(Option<u64>, Event)> {
+        let state = self.state();
+        let stamps = state.stamps.iter().copied().chain(std::iter::repeat(None));
+        stamps.zip(state.history.iter().cloned()).collect()
     }
 
     /// Live events from now on.
@@ -1110,6 +1119,7 @@ impl Transition<'_> {
             state.generation += 1;
             state.status.running = false;
             state.history = Vec::new();
+            state.stamps = Vec::new();
             state.version += 1;
             state.claude.take()
         };
