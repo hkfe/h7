@@ -1,0 +1,6 @@
+schema = 2
+name = "my.plugin"
+version = "0.1.0"
+description = "Fixture"
+[h7]
+api = "^1"

@@ -47,8 +47,11 @@ ALL = [
 
 # Paths outside the crates that packages' tests or builds read.
 EXTRA = {
-    "plugin-registry/*": ["h7-lua", "h7-server"],
+    "plugin-registry/*": ["h7-lua", "h7-server", "h7-manifest"],
     "tools/h7pkg/*": ["h7-server"],
+    # The shared manifest and semver cases (h7-manifest's tests read them,
+    # and every registry plugin's manifest).
+    "qa/fixtures/*": ["h7-manifest"],
 }
 
 

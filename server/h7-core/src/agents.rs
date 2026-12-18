@@ -138,6 +138,11 @@ impl Agents {
         self.waiting.get(request_id).cloned()
     }
 
+    /// The subagent that made tool call `call`, if a subagent did.
+    pub fn owner_of_call(&self, call: &str) -> Option<String> {
+        self.owners.get(call).cloned()
+    }
+
     /// Follows one event at `now_ms`; what changed.
     pub fn fold(&mut self, event: &Event, now_ms: u64) -> Vec<Change> {
         match event {
