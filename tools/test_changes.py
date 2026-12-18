@@ -50,7 +50,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["devtools/drift/drift.py"]), {"python"})
         self.assertEqual(runs(["devtools/drift/reads.toml"]), {"rust", "e2e", "snap", "python"})
         for name in ["text.jsonl", "shape.json"]:
-            self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "python"})
+            self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "snap", "python"})
 
     def test_the_manifest_checker_runs_the_index_job(self):
         self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "snap", "index"})
