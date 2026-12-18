@@ -629,7 +629,7 @@ mod tests {
         assert_eq!(back.at(0, 3).text, "世");
         assert_eq!(back.at(0, 4).text, "");
         assert_eq!(back.at(0, 5).text, "界");
-        assert_eq!(back.at(1, 3).text, "|");
+        assert_eq!(back.at(1, 2).text, "|");
         assert_eq!(back.cursor, Some((2, 3)));
     }
 
