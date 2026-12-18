@@ -64,6 +64,8 @@ set CARGO_TARGET_DIR=C:\path\to\target
 protocol/
   rust/          crate h7-protocol: messages between clients and the server;
                  generates clients/tui/src/protocol.ts
+  client/        crate h7-client: a Rust client (connect, hello with the
+                 server proof, requests, events); the QA client builds on it
 server/
   h7-server/     the server: connections, sessions, plugins, builtin.luau
                  (H7's own commands), seed.rs and build.rs (the defaults,

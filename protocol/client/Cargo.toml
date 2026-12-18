@@ -1,0 +1,16 @@
+[package]
+name = "h7-client"
+description = "A Rust client for h7-server: connect, hello (with the server proof), requests and events."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+getrandom = "0.4"
+h7-protocol = { path = "../rust" }
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

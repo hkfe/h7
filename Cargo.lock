@@ -123,7 +123,11 @@ dependencies = [
 name = "fake-claude"
 version = "0.2.1"
 dependencies = [
+ "h7-client",
+ "h7-protocol",
  "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -168,6 +172,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "windows-sys",
+]
+
+[[package]]
+name = "h7-client"
+version = "0.2.1"
+dependencies = [
+ "getrandom",
+ "h7-protocol",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

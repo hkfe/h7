@@ -40,6 +40,9 @@ ALL = [
     # Generated from h7-protocol, which checks it is current.
     "clients/tui/src/protocol.ts",
     "devtools/fake-claude/*",
+    # h7-client is tested against the real h7-server (fake-claude's
+    # tests/client.rs), which only a whole-workspace run builds.
+    "protocol/client/*",
     ".github/workflows/ci.yml",
     ".github/scripts/changes.py",
     ".github/scripts/affected.py",

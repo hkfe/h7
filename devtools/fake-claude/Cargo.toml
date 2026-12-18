@@ -9,5 +9,13 @@ publish = false
 [dependencies]
 serde_json.workspace = true
 
+# The h7-client test (tests/client.rs) runs the h7-server built next to
+# fake-claude.
+[dev-dependencies]
+h7-client = { path = "../../protocol/client" }
+h7-protocol = { path = "../../protocol/rust" }
+tempfile.workspace = true
+tokio.workspace = true
+
 [lints]
 workspace = true
