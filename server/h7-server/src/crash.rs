@@ -27,7 +27,8 @@ pub const DIR: &str = "crashes";
 pub struct Crash {
     /// The record's format: 1.
     pub v: u32,
-    /// `<yyyymmddThhmmssZ>-<pid>-<nanos>-<n>`: unique, and in time order.
+    /// `<yyyymmddThhmmssZ>-<nanos>-<pid>-<n>`, each part padded: unique,
+    /// and in time order as text.
     pub id: String,
     /// When, RFC 3339 UTC.
     pub at: String,
@@ -81,7 +82,8 @@ pub fn install_hook(home: PathBuf) {
         if let Some(home) = HOME.get() {
             let crash = panic_record(info);
             if record(home, &crash).is_ok() {
-                LAST_PANIC.with(|last| *last.borrow_mut() = Some(crash.id));
+                // A panic while the thread ends has no thread-local left.
+                let _ = LAST_PANIC.try_with(|last| *last.borrow_mut() = Some(crash.id));
             }
         }
         previous(info);
@@ -139,11 +141,11 @@ fn stamp() -> (String, String) {
     let (date, time) = civil(since.as_secs());
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let id = format!(
-        "{}T{}Z-{}-{:09}-{n}",
+        "{}T{}Z-{:09}-{:010}-{n:06}",
         date.replace('-', ""),
         time.replace(':', ""),
+        since.subsec_nanos(),
         std::process::id(),
-        since.subsec_nanos()
     );
     (id, format!("{date}T{time}Z"))
 }
@@ -195,6 +197,8 @@ fn file_name(crash: &Crash) -> String {
 }
 
 /// The records in `dir`, oldest first (by id: ids start with the time).
+/// Only `server-<id>.json` and `tui-<id>.json`: nothing else there is
+/// ever touched.
 fn records(dir: &Path) -> Vec<(String, PathBuf)> {
     let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
         .into_iter()
@@ -202,11 +206,12 @@ fn records(dir: &Path) -> Vec<(String, PathBuf)> {
         .flatten()
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let id = name
-                .strip_suffix(".json")?
-                .split_once('-')
-                .map(|(_, id)| id.to_string())?;
-            Some((id, entry.path()))
+            let (component, id) = name.strip_suffix(".json")?.split_once('-')?;
+            let stamped = id.len() > 16
+                && id.as_bytes()[8] == b'T'
+                && id[..8].bytes().all(|b| b.is_ascii_digit());
+            (matches!(component, "server" | "tui") && stamped)
+                .then(|| (id.to_string(), entry.path()))
         })
         .collect();
     found.sort();
@@ -221,6 +226,7 @@ fn prune(dir: &Path, keep: usize) {
 }
 
 /// Every record in `home`, oldest first; unreadable ones are skipped.
+#[allow(dead_code)] // `h7 bug` reads them (next).
 pub fn all(home: &Path) -> Vec<Crash> {
     records(&home.join(DIR))
         .into_iter()
@@ -255,10 +261,17 @@ fn recovered(home: &Path, id: &str) -> io::Result<()> {
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temp)?;
-    file.write_all(&text)?;
-    drop(file);
-    std::fs::rename(&temp, &path)
+    let written = options
+        .open(&temp)
+        .and_then(|mut file| file.write_all(&text));
+    let replaced = written.and_then(|()| std::fs::rename(&temp, &path));
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    // Newer records may have come meanwhile: this one is not brought back
+    // past the limit.
+    prune(&dir, KEEP);
+    replaced
 }
 
 #[cfg(test)]
@@ -283,11 +296,45 @@ mod tests {
 
     #[test]
     fn ids_are_unique_and_in_order() {
-        let a = new(Kind::Panic, "a".into());
-        let b = new(Kind::Panic, "b".into());
-        assert_ne!(a.id, b.id);
-        assert!(a.id.len() > 16 && a.id.as_bytes()[8] == b'T', "{}", a.id);
-        assert!(a.at.ends_with('Z'));
+        let ids: Vec<String> = (0..30)
+            .map(|_| new(Kind::Panic, String::new()).id)
+            .collect();
+        let mut sorted = ids.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted, ids);
+        assert!(
+            ids[0].len() > 16 && ids[0].as_bytes()[8] == b'T',
+            "{}",
+            ids[0]
+        );
+    }
+
+    #[test]
+    fn older_records_go_first_whatever_their_process_or_component() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Same second: an early panic of a high pid, a later one of a low
+        // pid, a TUI one in between; and a file that is not a record.
+        let names = [
+            "server-20260101T000000Z-100000000-0000099999-000000.json",
+            "tui-20260101T000000Z-500000000-0000000002-000000.json",
+            "server-20260101T000000Z-900000000-0000000001-000000.json",
+        ];
+        for name in names {
+            std::fs::write(dir.join(name), "{}").unwrap();
+        }
+        std::fs::write(dir.join("notes-000.json"), "{}").unwrap();
+        prune(&dir, 1);
+        let left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        assert_eq!(left, ["notes-000.json", names[2]]);
     }
 
     #[test]
