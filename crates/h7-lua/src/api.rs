@@ -527,7 +527,10 @@ pub fn context(
                     lines,
                     view,
                     hint,
-                    tick_ms: opts.get("tick_ms")?,
+                    // A tick runs the plugin: not more than ten a second.
+                    tick_ms: opts
+                        .get::<Option<u64>>("tick_ms")?
+                        .map(|t| if t == 0 { 0 } else { t.max(MIN_TICK_MS) }),
                     transition: transition(lua, opts.get("transition")?)?,
                 };
                 let on_key = opts.get("on_key")?;
@@ -1199,6 +1202,15 @@ fn complete(
         session,
     };
     let mut r = registry.borrow_mut();
+    if in_flight(&r.completions, &r.asking, id) >= MAX_COMPLETIONS {
+        drop(r);
+        let answer = lua.create_table()?;
+        answer.set(
+            "error",
+            format!("busy: {MAX_COMPLETIONS} model calls of this plugin are still going"),
+        )?;
+        return call_back(lua, registry, waiting, answer);
+    }
     if (model.allowed)(id) {
         start(&mut r, &model, completion, waiting);
         return Ok(());
@@ -1263,6 +1275,25 @@ fn complete(
         },
     );
     Ok(())
+}
+
+/// The shortest `tick_ms` a screen gets.
+const MIN_TICK_MS: u64 = 100;
+/// How many model calls, and runs, one plugin may have going at once;
+/// past that a call is answered `{error = "busy: ..."}` at once. Each is
+/// a process (a `claude`, or the program).
+const MAX_COMPLETIONS: usize = 4;
+const MAX_RUNS: usize = 8;
+
+/// How many of `pending`, and of `asking` (waiting for the user's
+/// answer), belong to plugin `id`.
+fn in_flight<T>(
+    pending: &BTreeMap<u64, Pick>,
+    asking: &BTreeMap<String, Vec<(T, Pick)>>,
+    id: &PluginId,
+) -> usize {
+    let going = pending.values().filter(|p| *p.owner == *id).count();
+    going + asking.get(&id.name).map_or(0, Vec::len)
 }
 
 fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, waiting: Pick) {
@@ -1541,6 +1572,15 @@ fn run(
         session,
     };
     let mut r = registry.borrow_mut();
+    if in_flight(&r.runs, &r.run_asking, id) >= MAX_RUNS {
+        drop(r);
+        let answer = lua.create_table()?;
+        answer.set(
+            "error",
+            format!("busy: {MAX_RUNS} runs of this plugin are still going"),
+        )?;
+        return call_back(lua, registry, waiting, answer);
+    }
     if (access.allowed)(id, &cmd) {
         start_run(&mut r, &access, request, waiting);
         return Ok(());

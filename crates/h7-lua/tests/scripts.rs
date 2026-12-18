@@ -1276,13 +1276,17 @@ fn h7_run_runs_only_declared_programs_once_the_user_lets_it() {
     assert!(scripts.run_command("gh", "view", Some(&world.session)));
     let output = scripts.take_output();
     assert_eq!(output.len(), 1, "{output:?}");
-    let UiPiece::Pick { title, .. } = &output[0].piece else {
+    let UiPiece::Pick { title, options, .. } = &output[0].piece else {
         panic!("{output:?}");
     };
     assert_eq!(
         title,
         "Let the runner plugin run gh and git on this computer?"
     );
+    // The question says plainly what Allow gives: any command, as the user.
+    let allow = options[0].description.as_deref().unwrap_or_default();
+    assert!(allow.contains("with any arguments, as you"), "{allow}");
+    assert!(allow.contains("can then run any command"), "{allow}");
     assert!(scripts.reply(&output[0].ui_id, Some(0)));
     assert_eq!(
         *run.allowed.lock().unwrap(),
@@ -1380,6 +1384,36 @@ end)"#,
         pieces(&mut scripts),
         [notice("not allowed to run powershell")]
     );
+}
+
+// A plugin has at most 8 runs going: the next is answered busy at once,
+// and once one ends another may start.
+#[test]
+fn h7_run_has_at_most_eight_going_per_plugin() {
+    let world = World::new();
+    world.script("runner.luau", RUNNER);
+    let run = std::sync::Arc::new(FakeRun::default());
+    run.allowed
+        .lock()
+        .unwrap()
+        .push(("runner".into(), "gh".into()));
+    let mut scripts = with_run(&world, &run);
+    for n in 0..8 {
+        assert!(scripts.run_command("gh", &n.to_string(), None));
+    }
+    assert_eq!(pieces(&mut scripts), []);
+    assert!(scripts.run_command("gh", "ninth", None));
+    assert_eq!(
+        pieces(&mut scripts),
+        [notice("busy: 8 runs of this plugin are still going")]
+    );
+    let first = run.started.lock().unwrap()[0].0;
+    assert_eq!(run.started.lock().unwrap().len(), 8);
+    assert!(scripts.ran(first, Err("done".into())));
+    assert_eq!(pieces(&mut scripts), [notice("done")]);
+    assert!(scripts.run_command("gh", "again", None));
+    assert_eq!(pieces(&mut scripts), []);
+    assert_eq!(run.started.lock().unwrap().len(), 9);
 }
 
 /// A stand-in for the server's agents access: who is let, and the

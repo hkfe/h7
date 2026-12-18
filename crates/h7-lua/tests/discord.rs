@@ -283,11 +283,24 @@ fn show_action_names_the_command() {
     mine.action = Some("Bash cargo test".into());
     world.set_sessions(vec![mine.clone()]);
     world.event(&mut scripts, "tool_call");
-    assert_eq!(world.card().state.as_deref(), Some("Running cargo test"));
-    mine.action = Some("Edit src/lib.rs".into());
-    world.set_sessions(vec![mine]);
-    world.event(&mut scripts, "tool_call");
-    assert_eq!(world.card().state.as_deref(), Some("Edit src/lib.rs"));
+    assert_eq!(world.card().state.as_deref(), Some("Running cargo"));
+    // Only the file's name, the program's, and never a URL or a search:
+    // the card is public.
+    for (action, shown) in [
+        ("Edit src/lib.rs", "Edit lib.rs"),
+        (r"Read C:\Users\alice\.aws\credentials", "Read credentials"),
+        (
+            "Bash GH_TOKEN=ghp_secret /usr/bin/curl -H 'x: y' https://a",
+            "Running curl",
+        ),
+        ("Fetch https://example.com/?token=abc", "Running Fetch"),
+        ("Search \"password\" src", "Running Search"),
+    ] {
+        mine.action = Some(action.into());
+        world.set_sessions(vec![mine.clone()]);
+        world.event(&mut scripts, "tool_call");
+        assert_eq!(world.card().state.as_deref(), Some(shown), "{action}");
+    }
 }
 
 #[test]

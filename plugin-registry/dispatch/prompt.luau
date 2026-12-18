@@ -288,7 +288,7 @@ end
 -- The agent's run, for the pull request's Debug section, between the run
 -- markers. `run` holds plain values the caller gathered and scrubbed:
 -- {version, ref, os, arch, head, branch, base, base_check, model, mode, effort,
--- thread, chat, started, ended (Unix seconds), usage, cost_usd,
+-- thread, started, ended (Unix seconds), usage, cost_usd,
 -- tools = {[name] = n}, commands = {{text, failed}}, tests = {{text,
 -- failed}}, errors = {string}}.
 function prompt.run(run): string
@@ -304,7 +304,7 @@ function prompt.run(run): string
   end
   add(string.format("- Agent: model %s, mode %s, effort %s", run.model or "default", run.mode or "?",
     run.effort or "default"))
-  add(string.format("- Thread: %s%s", run.thread or "?", if run.chat then ", chat " .. run.chat else ""))
+  add(string.format("- Thread: %s", run.thread or "?"))
   if run.started and run.ended then
     add(string.format("- Time: %s to %s (%s)", utc(run.started), utc(run.ended), duration(run.ended - run.started)))
   end

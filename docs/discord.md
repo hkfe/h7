@@ -33,7 +33,7 @@ Set these under `[discord]` in `config.toml`:
 [discord]
 show_title = false     # the chat's name (yours or autotitle's), never its first message
 show_folder = false    # the chat's folder name
-show_action = false    # the command or file: "Running cargo test", not "Running Bash"
+show_action = false    # the program or file's name: "Running cargo" or "Edit lib.rs", not "Running Bash" (never arguments, URLs, searches or folders)
 show_model = true      # Opus, Sonnet or Haiku, in the logo's tooltip
 model_images = []      # model art your app has: "opus", "sonnet", "haiku"
 # client_id = "..."    # your own Discord app; see below
