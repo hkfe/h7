@@ -88,7 +88,7 @@ clients = ["a", "b"]         # default ["a"]; each connects and says hello first
 
 [client.b]
 no_hello = true              # the scenario sends its own hello
-protocol = 6                 # the protocol of its hello (default: this build's)
+protocol = 6                 # the only protocol its hello speaks (default: this build's range)
 
 [chats]                      # stored chats Claude has for $WORK
 "00000000-0000-0000-0000-000000000000" = "stored-chat.jsonl"

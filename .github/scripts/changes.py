@@ -36,6 +36,8 @@ RUST_INPUTS = [
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
     "devtools/h7-qa/*",
+    # h7-claude's reads test checks the parser against it.
+    "devtools/drift/reads.toml",
     # h7-qa's scenarios and stored chats: its tests parse every one.
     "qa/scenarios/*",
     "qa/fixtures/*.jsonl",
@@ -74,6 +76,10 @@ GROUPS = {
     "python": [
         "install.py",
         "tools/*",
+        "devtools/drift/*",
+        # Drift checks the recorded lines against their fingerprint.
+        "server/h7-claude/tests/fixtures/*.jsonl",
+        "server/h7-claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "scripts/registry.py",
         ".github/workflows/dispatch-bot.yml",

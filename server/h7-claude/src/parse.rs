@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::event::{Event, Question, QuestionOption};
+use h7_backend::{Event, Question, QuestionOption};
 
 /// The tool Claude uses to ask the user questions.
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
