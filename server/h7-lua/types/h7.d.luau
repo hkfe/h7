@@ -1845,6 +1845,13 @@ declare h7: {
   --- Pin or unpin a chat by Claude chat id.
   --- @since 1.0
   pin_chat: (id: string, pinned: boolean) -> (),
+  --- Publish "<plugin>.<name>" to the plugins of this runtime; they hear it
+  --- with h7.on("<plugin>.<name>", fn(payload, ctx)) once the entry point
+  --- under way returns, with ctx.from and ctx.depth set by H7. The payload
+  --- must be JSON (at most 64 KiB). Returns true, or false and an error
+  --- (h7/bus_too_large, h7/bus_too_deep, h7/bus_rate).
+  --- @since 1.0
+  emit: (name: string, payload: any?) -> (boolean, H7Error?),
   --- Read every Claude chat on this computer with the history permission
   --- (asked once; never for folder plugins), a batch at a time.
   --- @since 1.0
