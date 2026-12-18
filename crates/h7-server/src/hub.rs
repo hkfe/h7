@@ -250,7 +250,7 @@ impl Hub {
 
     /// Takes in a session and starts passing its events on. Its id.
     pub fn add(self: &Arc<Self>, session: Session) -> String {
-        self.add_with(session, None, None, None)
+        self.add_with(session, None, None, None, None)
     }
 
     /// Takes in a session a plugin started in the background: the agents
@@ -263,7 +263,7 @@ impl Hub {
         origin: Origin,
     ) -> String {
         let bypass = session.status().mode == BYPASS;
-        let id = self.add_with(session, Some(background), None, None);
+        let id = self.add_with(session, Some(background), None, None, None);
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.origin = Some(origin);
             live.plugin_bypass = bypass;
@@ -311,13 +311,15 @@ impl Hub {
     /// Takes in a session; `naming`, for one whose chat is not read (a
     /// thread held again), is what it is listed as, else it is read. It
     /// keeps id `kept` (a thread held again) unless that is taken; else it
-    /// gets a new one.
+    /// gets a new one. `since_ms` is when a thread held again last did
+    /// something, so it is not listed as idle since now.
     fn add_with(
         self: &Arc<Self>,
         session: Session,
         background: Option<Background>,
         naming: Option<Naming>,
         kept: Option<String>,
+        since_ms: Option<u64>,
     ) -> String {
         let events = session.listen();
         let log = stored_log(&session);
@@ -355,7 +357,10 @@ impl Hub {
             clients: BTreeMap::new(),
             active: Instant::now(),
             ui: BTreeMap::new(),
-            sent: SessionInfo::default(),
+            sent: SessionInfo {
+                since_ms,
+                ..SessionInfo::default()
+            },
             naming,
             aliases: Vec::new(),
             background,
@@ -472,11 +477,18 @@ impl Hub {
         if let Some(effort) = &thread.effort {
             session.set_effort(effort)?;
         }
+        // A file from before it was kept: when the chat last changed.
+        let since_ms = (thread.since_ms).or_else(|| {
+            let (chat, _) = self.core.chat(&thread.chat_id)?;
+            let at = chat.modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(at.as_millis() as u64)
+        });
         let id = self.add_with(
             session,
             thread.background.clone(),
             Some(naming),
             thread.id.clone(),
+            since_ms,
         );
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
@@ -1645,6 +1657,7 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         rules: snapshot.rules.clone(),
         aliases: live.aliases.clone(),
         cost_usd: status.cost_usd,
+        since_ms: live.sent.since_ms,
     })
 }
 
@@ -1668,10 +1681,11 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
     let waiting = live.snapshot.waiting();
     let changed =
         live.sent.rev == 0 || live.sent.busy != status.busy || live.sent.waiting != waiting;
-    let since_ms = if changed {
-        Some(now_ms())
-    } else {
-        live.sent.since_ms
+    let since_ms = match (changed, live.sent.since_ms) {
+        // A thread held again: idle since it last did something.
+        (true, Some(kept)) if live.sent.rev == 0 && !status.busy && !waiting => Some(kept),
+        (true, _) => Some(now_ms()),
+        (false, kept) => kept,
     };
     let now = SessionInfo {
         session_id: session_id.into(),

@@ -556,3 +556,52 @@ async fn the_epoch_goes_up_at_every_start_and_ids_are_kept() {
             .unwrap();
     assert_eq!(file["epoch"], 2);
 }
+
+// A dormant thread was listed as idle since the server started (0 s), and
+// one from before the time was kept as idle since then too.
+#[tokio::test]
+async fn a_dormant_thread_keeps_its_last_activity_across_a_restart() {
+    let mut server = Server::start();
+    let here = server.folder("here", "resume.jsonl");
+    stored_chat_as(&server, &here, "c-kept");
+    stored_chat_as(&server, &here, "c-old");
+    let mtime = fs::metadata(
+        server
+            .claude_dir()
+            .join("projects")
+            .join(project_key(&here))
+            .join("c-old.jsonl"),
+    )
+    .unwrap()
+    .modified()
+    .unwrap()
+    .duration_since(std::time::UNIX_EPOCH)
+    .unwrap()
+    .as_millis() as u64;
+    restart_with(
+        &mut server,
+        json!([
+            {"id":"s1-1","chat_id":"c-kept","cwd":here,"since_ms":1_700_000_000_000u64},
+            {"id":"s1-2","chat_id":"c-old","cwd":here},
+        ]),
+    );
+    let mut client = server.client().await;
+    let held = sessions(&mut client).await;
+    let since = |chat: &str| {
+        (held.iter())
+            .find(|s| s["chat_id"] == chat)
+            .and_then(|s| s["since_ms"].as_u64())
+    };
+    assert_eq!(since("c-kept"), Some(1_700_000_000_000));
+    assert_eq!(since("c-old"), Some(mtime));
+    // Kept so by this server, the old one's too.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let kept = fs::read_to_string(server.home.join("threads.json")).unwrap_or_default();
+        if kept.contains(&mtime.to_string()) && kept.contains("1700000000000") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{kept}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
