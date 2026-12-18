@@ -483,7 +483,8 @@ fn the_debug_section_has_the_run_with_the_long_parts_folded() {
         "## Debug\n\n<!-- h7-dispatch-run -->\n- H7: 0.2.0 (built from `preview-iteration02`), windows x86_64\n",
         "- Folder: HEAD `abc1234` on `dispatch/12`, base `preview-iteration02`\n",
         "- Agent: model opus, mode bypassPermissions, effort high\n",
-        "- Thread: s4, chat c-1\n",
+        // The thread, never Claude's chat id: the pull request is public.
+        "- Thread: s4\n",
         "- Time: 2026-12-17 ",
         " UTC (21m 3s)\n",
         "- Tokens: 1.2k in, 30.5k out, 2.5M cache read, 0 cache written\n",
@@ -501,7 +502,7 @@ fn the_debug_section_has_the_run_with_the_long_parts_folded() {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(
-        !text.contains("\nold\n") && !text.contains("alice"),
+        !text.contains("\nold\n") && !text.contains("alice") && !text.contains("c-1"),
         "{text}"
     );
 }
@@ -685,6 +686,8 @@ struct Home {
     core: std::sync::Arc<h7_core::Core>,
     scripts: Scripts,
     runs: std::sync::Arc<std::sync::Mutex<Vec<(u64, h7_lua::Run)>>>,
+    /// What `h7.sessions()` gives.
+    sessions: std::sync::Arc<std::sync::Mutex<Vec<h7_lua::SessionInfo>>>,
 }
 
 fn home(config: &str) -> Home {
@@ -708,9 +711,12 @@ fn home(config: &str) -> Home {
     let core = Arc::new(h7_core::Core::new(home.clone(), temp.path().join("claude")).unwrap());
     let runs = Arc::new(Mutex::new(Vec::new()));
     let started = Arc::clone(&runs);
+    let sessions = Arc::new(Mutex::new(Vec::new()));
+    let listed = Arc::clone(&sessions);
     let scripts = Scripts::load_with(h7_lua::Setup {
         dirs: vec![home.join("scripts")],
         core: Some(Arc::clone(&core)),
+        sessions: Some(Arc::new(move || listed.lock().unwrap().clone())),
         run: Some(h7_lua::RunAccess {
             allowed: Arc::new(|_: &h7_lua::PluginId, _: &str| true),
             allow: Arc::new(|_: &h7_lua::PluginId, _: &[String]| {}),
@@ -728,6 +734,7 @@ fn home(config: &str) -> Home {
         core,
         scripts,
         runs,
+        sessions,
     }
 }
 
@@ -783,6 +790,16 @@ fn the_debug_section_is_tried_again_at_the_next_turns_end() {
         .join("7");
     fs::create_dir_all(&worktree).unwrap();
     let session = h.core.open(h7_core::Open::New(worktree)).unwrap();
+    // The agent dispatch started there.
+    h.sessions.lock().unwrap().push(h7_lua::SessionInfo {
+        session_id: "s7".into(),
+        cwd: session.status().cwd.display().to_string(),
+        background: Some(h7_protocol::Background {
+            by: "dispatch".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
     let _ = h.scripts.take_output();
     let turn = serde_json::json!({"kind": "turn_ended", "duration_ms": 1000, "cost_usd": 0.1});
     let heads = |h: &Home| -> Vec<u64> {

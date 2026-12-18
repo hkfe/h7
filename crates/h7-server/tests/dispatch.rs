@@ -493,6 +493,75 @@ async fn a_failed_pull_request_lookup_says_why_not_that_none_was_opened() {
     );
 }
 
+// Filed, then the agent could not start: the public issue says no fix is
+// coming, not only the local toast.
+#[tokio::test]
+async fn a_failure_after_filing_says_so_on_the_issue() {
+    let w = world(json!({
+        "gh issue create": { "stdout": "https://github.com/hkfe/h7/issues/12\n" }
+    }));
+    fs::write(
+        w.clone.join("fake-cli.json"),
+        json!({ "git worktree add": { "stderr": "fatal: no space", "code": 128 } }).to_string(),
+    )
+    .unwrap();
+    let mut client = w.server.client().await;
+    let run = json!({"type":"command.run","cwd":w.here,"name":"dispatch","args":"it broke"});
+    client.request(run).await.unwrap();
+    answer(&mut client, &w.here, None, FILE_12, "enter", 0).await;
+    let mut seen = Vec::new();
+    let (text, _) = next_toast(&mut client, &mut seen).await;
+    assert_eq!(
+        text,
+        "Dispatch #12 failed: git worktree add: exit 128: fatal: no space"
+    );
+    let comment = eventually("gh issue comment", || {
+        log(&w.here)
+            .into_iter()
+            .find(|c| c["args"][0] == "issue" && c["args"][1] == "comment")
+    })
+    .await;
+    assert_eq!(
+        comment["args"],
+        json!([
+            "issue",
+            "comment",
+            "12",
+            "--repo",
+            "hkfe/h7",
+            "--body-file",
+            "-"
+        ])
+    );
+    let note = comment["input"].as_str().unwrap();
+    assert!(
+        note.contains("could not start the local agent") && note.contains("fatal: no space"),
+        "{note}"
+    );
+}
+
+// A chat of the user's own in a dispatch worktree is not the agent: its
+// turn leaves the pull request alone.
+#[tokio::test]
+async fn another_chat_in_a_dispatch_worktree_does_not_touch_the_pull_request() {
+    let w = world(json!({}));
+    let mut client = w.server.client().await;
+    let id = open(&mut client, &w.worktree).await;
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"look around"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let calls = log(&w.worktree);
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c["cmd"] == "gh" && c["args"][0] == "pr"),
+        "{calls:?}"
+    );
+}
+
 async fn open(client: &mut Client, dir: &Path) -> Value {
     let opened = client
         .request(json!({"type":"session.open","cwd":dir}))
@@ -723,6 +792,27 @@ async fn a_branch_missing_on_the_remote_falls_back_to_master() {
     ));
 }
 
+// A remote whose URL only contains owner/name (hkfe/h7-ui-lab) is not a
+// clone of hkfe/h7: its upstream is not the base.
+#[tokio::test]
+async fn a_lookalike_remote_is_not_a_clone_of_the_repo() {
+    let (body, git, _, calls) = dispatch_without_base(json!({
+        "git remote get-url origin": { "stdout": "https://github.com/hkfe/h7-ui-lab.git\n" },
+        "git rev-parse --abbrev-ref": { "stdout": "origin/feature-x\n" },
+        "gh api repos/hkfe/h7": { "stdout": "staging\n" }
+    }))
+    .await;
+    based_on(&git, "staging");
+    assert!(
+        body.contains("- Base: `staging`, the repo's default branch\n"),
+        "{body}"
+    );
+    assert!(!called(
+        &calls,
+        json!(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+    ));
+}
+
 // ---------------------------------------------------------------- cleanup
 
 /// Worktrees 21 (merged), 22 (open), 23 (merged, with uncommitted
@@ -790,7 +880,8 @@ async fn clean_removes_finished_worktrees_and_keeps_the_rest() {
         "Dispatch cleanup: removed #21; kept #22 (pull request open), #23 (uncommitted changes), #24 (2 commits not in its pull request)"
     );
 
-    // Each pull request is looked up by its branch.
+    // Each pull request is looked up by its branch, among the user's own
+    // (`--head` alone matches a fork's branch of that name too).
     assert!(called(
         &log(&paths[0]),
         json!([
@@ -800,6 +891,8 @@ async fn clean_removes_finished_worktrees_and_keeps_the_rest() {
             "hkfe/h7",
             "--head",
             "dispatch/21",
+            "--author",
+            "@me",
             "--state",
             "all",
             "--json",

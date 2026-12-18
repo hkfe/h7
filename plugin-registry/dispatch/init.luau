@@ -24,8 +24,9 @@
 --
 -- `/dispatch status` lists this folder's recent dispatches, after cleaning
 -- up finished ones: the worktree and branch of each dispatch whose pull
--- request is merged or closed go, unless it has uncommitted changes (kept
--- and reported). `/dispatch clean` does that alone and says what it did.
+-- request (one of yours) is merged or closed go, unless it has
+-- uncommitted changes or commits its pull request does not have (kept and
+-- reported). `/dispatch clean` does that alone and says what it did.
 -- It also runs at load, in the background, once gh and git are allowed.
 -- `/dispatch edit` + newline + title + blank line + body files that text
 -- as it is (scrubbed), without the model, after the same one-line ask.
@@ -239,7 +240,6 @@ local function finish(run, event, ctx)
   for _, s in h7.sessions() do
     if s.background and s.cwd == status.cwd then
       info.thread = s.session_id
-      info.chat = s.chat_id
       info.started = math.floor((s.background.started_at or 0) / 1000)
     end
   end
@@ -249,7 +249,7 @@ local function finish(run, event, ctx)
   local repo = setting("repo", "hkfe/h7") :: string
   h7.run({ cmd = "git", args = { "rev-parse", "--short", "HEAD" } }, function(head, ctx)
     info.head = if ok(head) then (string.gsub(head.stdout, "%s+$", "")) else "?"
-    local list = { "pr", "list", "--repo", repo, "--head", info.branch, "--state", "all",
+    local list = { "pr", "list", "--repo", repo, "--head", info.branch, "--author", "@me", "--state", "all",
       "--json", "number,baseRefName", "--jq", ".[0] | \"\\(.number) \\(.baseRefName)\"" }
     h7.run({ cmd = "gh", args = list }, function(found, ctx)
       local number, base = string.match(if ok(found) then found.stdout else "", "^(%d+) (%S+)")
@@ -276,9 +276,25 @@ local function finish(run, event, ctx)
   end)
 end
 
+-- Whether this chat is a background session dispatch started, in this
+-- folder, with this chat's id (another chat opened in a dispatch worktree
+-- is not its agent).
+local function is_agent(ctx): boolean
+  local status = ctx.session:status()
+  local chat = status.session_id
+  for _, s in h7.sessions() do
+    if s.background and s.background.by == "dispatch" and s.cwd == status.cwd then
+      if s.chat_id == chat or (chat and table.find(s.aliases or {}, chat)) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 local function track(event, ctx)
   local n = dispatch_number(ctx)
-  if not n then
+  if not n or not is_agent(ctx) then
     return
   end
   local key = ctx.session:key()
@@ -370,6 +386,13 @@ local function fail(record, ctx, step: string, text: string)
   filing[record.chat] = nil
   local which = if record.number then "Dispatch #" .. record.number else "Dispatch"
   toast(ctx, which .. " failed: " .. record.error)
+  -- Filed already: the issue must not promise a fix nobody works on.
+  if record.number and record.repo then
+    local note = "H7 could not start the local agent for this issue ("
+      .. sanitize.scrub(record.error) .. "), so no fix is being worked on from this dispatch."
+    local comment = { "issue", "comment", tostring(record.number), "--repo", record.repo, "--body-file", "-" }
+    h7.run({ cmd = "gh", args = comment, input = note }, function() end)
+  end
 end
 
 -- Starts the agent in a fresh worktree of `clone` for issue `n`.
@@ -566,6 +589,7 @@ local function post(record, issue, ctx)
     end
     record.number = n
     record.url = url
+    record.repo = issue.repo
     with_clone(record, issue, ctx, function(clone, ctx)
       start_agent(record, issue, clone, ctx)
     end)
@@ -664,8 +688,8 @@ h7.on("background_ended", function(event, ctx)
   end
   record.state = "checking"
   local repo = setting("repo", "hkfe/h7") :: string
-  local list = { "pr", "list", "--repo", repo, "--head", prompt.branch(record.number), "--state", "all",
-    "--json", "url", "--jq", ".[0].url // \"\"" }
+  local list = { "pr", "list", "--repo", repo, "--head", prompt.branch(record.number), "--author", "@me",
+    "--state", "all", "--json", "url", "--jq", ".[0].url // \"\"" }
   h7.run({ cmd = "gh", args = list }, function(found, ctx)
     local url = if ok(found) then string.match(found.stdout, "https://%S+") else nil
     if url then
@@ -831,7 +855,9 @@ local function clean_one(repo: string, n: number, result, ctx, done)
       end)
     end)
   end
-  local list = { "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "state,headRefOid" }
+  -- Yours only: `--head` matches the branch name in any fork.
+  local list = { "pr", "list", "--repo", repo, "--head", branch, "--author", "@me", "--state", "all", "--json",
+    "state,headRefOid" }
   h7.run({ cmd = "gh", args = list, cwd = path }, function(found, ctx)
     if not ok(found) then
       return keep("could not read its pull request: " .. why(found), ctx)

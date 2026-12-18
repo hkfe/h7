@@ -79,6 +79,11 @@ fn open(path: &Path) -> io::Result<Box<dyn Stream>> {
     }
     #[cfg(unix)]
     {
+        // /tmp is shared: a socket another user made there is theirs to
+        // read every activity from, never Discord's.
+        if !mine(&std::fs::metadata(path)?) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let socket = std::os::unix::net::UnixStream::connect(path)?;
         socket.set_read_timeout(Some(IO_TIMEOUT))?;
         socket.set_write_timeout(Some(IO_TIMEOUT))?;
@@ -161,6 +166,14 @@ mod owner {
             EqualSid(sid(&theirs), sid(&ours)) != 0
         }
     }
+}
+
+/// Whether this process's user owns the file.
+#[cfg(unix)]
+fn mine(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    meta.uid() == unsafe { libc::geteuid() }
 }
 
 /// Writes one frame.
@@ -301,6 +314,22 @@ fn message(body: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_users_own_sockets_are_tried() {
+        let dir = std::env::temp_dir().join(format!("h7-discord-mine-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(mine(&std::fs::metadata(&dir).unwrap()));
+        let _ = std::fs::remove_dir(&dir);
+        // SAFETY: as in `mine`.
+        if unsafe { libc::geteuid() } != 0 {
+            // Root's, like another user's socket in /tmp.
+            assert!(!mine(&std::fs::metadata("/").unwrap()));
+            let theirs = Path::new("/");
+            assert!(open(theirs).is_err());
+        }
+    }
 
     #[test]
     fn a_frame_is_opcode_length_then_json() {

@@ -320,6 +320,41 @@ fn the_screensaver_fills_the_window_and_moves() {
     );
 }
 
+// A big window costs no more than 120 by 40 characters of Life: the
+// rest repeats them.
+#[test]
+fn the_screensaver_works_out_at_most_120_by_40_and_repeats_it() {
+    let mut scripts = World::new("").scripts();
+    let big = Size {
+        columns: 400,
+        rows: 120,
+    };
+    for at in [None, Some("tick")] {
+        match at {
+            None => assert!(scripts.key("idle", None, big)),
+            Some(key) => assert!(scripts.view_key("saver", key, None, big)),
+        }
+        let output = scripts.take_output();
+        let UiPiece::Screen { lines, .. } = &output[0].piece else {
+            panic!("no screen: {output:?}");
+        };
+        assert_eq!(lines.len(), 120);
+        let rows: Vec<Vec<char>> = lines.iter().map(|l| plain(l).chars().collect()).collect();
+        assert!(rows.iter().all(|r| r.len() == 400));
+        // Away from the caption (rows 59 to 61): down every 40, across
+        // every 120.
+        for r in (40..120).filter(|r| !(59..=61).contains(r)) {
+            assert_eq!(rows[r], rows[r % 40], "row {r}");
+        }
+        for (r, row) in rows.iter().enumerate().take(40) {
+            for (c, (a, b)) in row.iter().zip(&row[120..]).enumerate() {
+                assert_eq!(a, b, "row {r} column {c}");
+            }
+        }
+        assert!(rows.iter().flatten().any(|c| *c != ' '), "no dots");
+    }
+}
+
 #[test]
 fn thinking_is_labelled_with_its_first_words_unless_off() {
     let thinking = Event::Thinking {
@@ -922,6 +957,43 @@ fn model_then_effort_and_both_at_once() {
     assert!(options.iter().all(|o| o.current != Some(true)));
     assert!(scripts.reply(&output.last().unwrap().ui_id.clone(), Some(1)));
     assert!(model_is("opus"), "{:?}", session.status().model);
+}
+
+// `/mode` and `/model <model> <effort>` take only names they know: a typo
+// would be kept by a chat without a running claude and break its next
+// launch. (This chat's claude runs, so a good mode changes when Claude
+// confirms it.)
+#[test]
+fn mode_and_effort_typos_are_refused_and_case_does_not_matter() {
+    let world = World::new("");
+    let session = world.session("text.jsonl");
+    let mut scripts = world.scripts();
+    let notices = |scripts: &mut Scripts| -> Vec<String> {
+        (scripts.take_output().into_iter())
+            .filter_map(|u| match u.piece {
+                UiPiece::Notice { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    let mode = session.status().mode;
+    assert!(scripts.run_command("mode", "plna", Some(&session)));
+    assert_eq!(
+        notices(&mut scripts),
+        ["mode is one of default, acceptEdits, plan, bypassPermissions"]
+    );
+    assert_eq!(session.status().mode, mode);
+    // Any case: set as `acceptEdits` (Claude confirms it later), no error.
+    assert!(scripts.run_command("mode", "AcceptEdits", Some(&session)));
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+
+    let model = session.status().model;
+    assert!(scripts.run_command("model", "sonnet hgih", Some(&session)));
+    assert_eq!(
+        notices(&mut scripts),
+        ["effort is one of default, low, medium, high, xhigh, max, not hgih"]
+    );
+    assert_eq!(session.status().model, model);
 }
 
 /// The git plugin's top segment after `opened` in `dir`: its text, or

@@ -46,6 +46,24 @@ local function is_effort(name: string): boolean
   return false
 end
 
+-- The name in `list` that `name` is, ignoring case, else nil.
+local function named(list, name: string): string?
+  for _, item in list do
+    if string.lower(item.name) == string.lower(name) then
+      return item.name
+    end
+  end
+  return nil
+end
+
+local function names(list): string
+  local out = {}
+  for _, item in list do
+    table.insert(out, item.name)
+  end
+  return table.concat(out, ", ")
+end
+
 local function set_effort(session, effort: string, ctx)
   if effort == (session:status().effort or "default") then
     return
@@ -85,10 +103,17 @@ h7.command("model", "Switch the model", function(args, ctx)
     return
   end
   if args ~= "" then
+    -- Checked here: a chat without a running claude keeps any text and
+    -- passes it to the next launch, which fails then.
     local model, effort = string.match(args, "^(%S+)%s+(%S+)$")
-    if model and is_effort(effort) then
+    if model then
+      if not is_effort(effort) then
+        return ctx.notify("effort is one of " .. names(EFFORTS) .. ", not " .. effort, "warn")
+      end
       session:set_model(model)
       set_effort(session, effort, ctx)
+    elseif string.find(args, "%s") then
+      ctx.notify("usage: /model <model> [effort]", "warn")
     else
       session:set_model(args)
     end
@@ -121,7 +146,11 @@ h7.command("mode", "Switch the permission mode", function(args, ctx)
     return
   end
   if args ~= "" then
-    session:set_mode(args)
+    local mode = named(MODES, (string.gsub(string.gsub(args, "^%s+", ""), "%s+$", "")))
+    if not mode then
+      return ctx.notify("mode is one of " .. names(MODES), "warn")
+    end
+    session:set_mode(mode)
     return
   end
   local current = session:status().mode

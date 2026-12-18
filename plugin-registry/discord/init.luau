@@ -21,8 +21,10 @@
 --                          -- message, which is what an unnamed chat's
 --                          -- title is
 --   show_folder = false    -- the chat's folder name
---   show_action = false    -- the command or file ("Running cargo test")
---                          -- instead of only the tool ("Running Bash")
+--   show_action = false    -- the program or file's name ("Running cargo",
+--                          -- "Edit lib.rs") instead of only the tool
+--                          -- ("Running Bash"); never arguments, URLs,
+--                          -- searches or folders
 --   show_model = true      -- Opus, Sonnet or Haiku, in the logo's tooltip
 --   model_images = []      -- model keys your Discord app has as art
 --                          -- assets ("opus", "sonnet", "haiku"): shown
@@ -131,7 +133,17 @@ function discord.focus(list)
   return best
 end
 
--- "Running Bash", or with show_action "Running cargo test".
+-- The file tools whose file show_action names (by its name alone).
+local FILE_TOOLS = { Read = true, Write = true, Edit = true }
+
+-- The last part of a path.
+local function base_name(path: string): string
+  return string.match(path, "([^/\\]+)[/\\]?$") or path
+end
+
+-- "Running Bash", or with show_action "Running cargo" (the program only:
+-- the rest of a command can hold secrets) or "Edit lib.rs". Never a URL,
+-- a search, or a folder: the card is public.
 local function doing(action: string?): string
   if action == nil or action == "" then
     return "Working"
@@ -144,9 +156,22 @@ local function doing(action: string?): string
     return "Running " .. verb
   end
   if verb == "Bash" then
-    return "Running " .. rest
+    for word in string.gmatch(rest, "%S+") do
+      -- `TOKEN=... cmd`: the assignment is not the program.
+      if not string.find(word, "=", 1, true) then
+        local program = string.gsub(base_name(word), "[\"'`]", "")
+        if program ~= "" then
+          return "Running " .. program
+        end
+        break
+      end
+    end
+    return "Running " .. verb
   end
-  return action
+  if FILE_TOOLS[verb] then
+    return verb .. " " .. base_name(rest)
+  end
+  return "Running " .. verb
 end
 
 -- What to show for the sessions `list` (as `h7.sessions()` gives them), by
