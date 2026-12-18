@@ -1,0 +1,7 @@
+schema = 2
+name = "hello"
+version = "1.0.0"
+description = "Says hello"
+
+[h7]
+api = "^1"

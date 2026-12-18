@@ -1,0 +1,1 @@
+{"valid": true, "normalized": {"permissions": {"agents": true, "presence": true, "run": {"programs": ["gh", "git"]}}}}
