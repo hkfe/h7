@@ -137,6 +137,12 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(runs([], event=event), every, event)
         self.assertEqual(runs(["README.md"], labels=["ci:full"]), every - {"upload"})
 
+    def test_a_staging_push_builds_only_for_build_inputs(self):
+        self.assertNotIn("build", runs(["server/h7-core/src/lib.rs"], event="push", ref="refs/heads/staging"))
+        self.assertIn("build", runs(["Cargo.lock"], event="push", ref="refs/heads/staging"))
+        self.assertIn("build", runs([], event="push", ref="refs/heads/master"))
+        self.assertIn("rust", runs([], event="push", ref="refs/heads/staging"))
+
     def test_coverage_only_on_staging_pushes(self):
         self.assertIn("coverage", runs([], event="push", ref="refs/heads/staging"))
         self.assertNotIn("coverage", runs([], event="push", ref="refs/heads/master"))
