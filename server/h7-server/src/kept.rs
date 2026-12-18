@@ -235,8 +235,8 @@ fn id_epoch(id: &str) -> Option<u64> {
 /// (counters start at 1 and go up by one a start), or past the largest
 /// epoch or thread id still readable in it.
 fn unsure_epoch(text: &str) -> u64 {
-    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
-        .map_or(0, |d| d.as_secs());
+    let now =
+        (h7_core::testkit::now().duration_since(std::time::UNIX_EPOCH)).map_or(0, |d| d.as_secs());
     now.max(salvage_epoch(text))
 }
 
@@ -297,6 +297,7 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let temp = home.join(format!("{FILE}.{}-{n}.tmp", std::process::id()));
     let written = (|| {
+        h7_core::testkit::fault("kept.write")?;
         let mut file = private(&temp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;

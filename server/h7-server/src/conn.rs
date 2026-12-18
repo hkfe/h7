@@ -525,7 +525,7 @@ async fn write_all(
         let cost = outgoing.cost();
         match outgoing {
             Outgoing::Line(line) => {
-                let sent = write.write_all(line.as_bytes()).await.is_ok();
+                let sent = chaos_write() && write.write_all(line.as_bytes()).await.is_ok();
                 backlog.written(cost);
                 if !sent {
                     return;
@@ -539,7 +539,7 @@ async fn write_all(
                 backlog.queued_reply(lines.iter().map(String::len).sum());
                 backlog.written(cost);
                 for line in lines {
-                    let sent = write.write_all(line.as_bytes()).await.is_ok();
+                    let sent = chaos_write() && write.write_all(line.as_bytes()).await.is_ok();
                     backlog.written(line.len());
                     if !sent {
                         return;
@@ -554,6 +554,21 @@ async fn write_all(
         }
     }
     let _ = write.flush().await;
+}
+
+/// False when a chaos test breaks this write (`conn.write`). A pause
+/// waits off the runtime's few workers, so other clients go on.
+fn chaos_write() -> bool {
+    if !h7_core::testkit::ON {
+        return true;
+    }
+    let multi = tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if multi {
+        tokio::task::block_in_place(|| h7_core::testkit::fault("conn.write")).is_ok()
+    } else {
+        h7_core::testkit::fault("conn.write").is_ok()
+    }
 }
 
 /// [`STALL`], or the test override.
