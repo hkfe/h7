@@ -118,6 +118,18 @@ def set_version(version: str) -> None:
     CARGO_TOML.write_text("".join(lines), encoding="utf-8")
     set_npm_version(TUI_PACKAGE, version, ["version"])
     set_npm_version(TUI_LOCK, version, ["version"], ["packages", "", "version"])
+    bump_default_plugins()
+
+
+def bump_default_plugins() -> None:
+    """Default plugins carry H7's own version (registry.py check fails a
+    release otherwise): bump them and rebuild the index."""
+    registry = ROOT / "scripts" / "registry.py"
+    if not registry.exists():
+        return
+    done = subprocess.run([sys.executable, str(registry), "bump"], cwd=ROOT, capture_output=True, text=True)
+    if done.returncode != 0:
+        fail(f"registry.py bump failed: {(done.stderr or done.stdout).strip()}")
 
 
 def set_npm_version(path: Path, version: str, *keys: list[str]) -> None:
