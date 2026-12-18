@@ -173,8 +173,6 @@ pub struct ClientInfo {
     pub protocol: u32,
     /// What it was granted (none for protocol 6).
     pub caps: CapSet,
-    /// When it said hello, in ms since the Unix epoch.
-    pub connected_ms: u64,
 }
 
 impl ClientInfo {
@@ -208,12 +206,6 @@ impl Conn {
     /// Who the client is, once it said hello.
     pub fn info(&self) -> Option<&ClientInfo> {
         self.info.get()
-    }
-
-    /// Whether the client was granted capability `cap` (see
-    /// `h7_protocol::caps`). A protocol-6 client has none.
-    pub fn has(&self, cap: &str) -> bool {
-        self.info().is_some_and(|info| info.caps.has(cap))
     }
 
     /// Whether the client takes UI `piece`: a protocol-6 client takes
@@ -464,7 +456,6 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
                 declaration,
                 protocol: spoken,
                 caps: granted,
-                connected_ms: crate::hub::now_ms(),
             };
             let before = hub.note_instance(&info);
             log::write(hello_line(&info, before));
@@ -1030,6 +1021,7 @@ mod tests {
             id: 1,
             outbox,
             backlog: Arc::clone(&backlog),
+            info: Arc::default(),
         };
         let transcript: Vec<Arc<Event>> = (0..8).map(|_| Arc::new(text(1024 * 1024))).collect();
         conn.attach(Attach {

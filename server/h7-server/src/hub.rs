@@ -1900,7 +1900,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
 }
 
 /// Unix time in milliseconds.
-pub(crate) fn now_ms() -> u64 {
+fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
