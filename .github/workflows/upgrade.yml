@@ -1,0 +1,157 @@
+name: Upgrade smoke
+
+# A source install of the last release before the move to layout C
+# (v0.2.1) runs `h7 update` to this commit, on Linux, Windows and macOS:
+# install.py builds the old release with its own scripts, the fake origin
+# then fast-forwards to this commit, and the old updater must build it
+# clean. Not required and not in the `ci` gate: it takes two release builds
+# per OS. Its author checks it on pull requests that change the build or
+# the updater. After v0.3.0, add `from: v0.3.0` to the matrix and keep
+# v0.2.1 for as long as old-layout installs are supported.
+
+on:
+  pull_request:
+    paths:
+      - scripts/build
+      - scripts/build.cmd
+      - "tools/h7up/**"
+      - install.py
+      - .gitignore
+      - Cargo.toml
+      - tui/package.json
+      - clients/tui/package.json
+      - .github/workflows/upgrade.yml
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Release tag to upgrade from (must be an ancestor of the ref)"
+        default: v0.2.1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Job variables
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          FROM: ${{ inputs.from || 'v0.2.1' }}
+        run: |
+          # Forward slashes: bash and the native programs (git, python) both
+          # read D:/a/_temp/... on Windows.
+          tmp="${RUNNER_TEMP//\\//}"
+          {
+            echo "H7_HOME=$tmp/home"
+            echo "ORIGIN=$tmp/origin.git"
+            echo "CLONE=$tmp/clone"
+            echo "HEAD_SHA=$HEAD_SHA"
+            echo "FROM=$FROM"
+          } >> "$GITHUB_ENV"
+
+      - name: The ref descends from the release
+        run: |
+          if ! git merge-base --is-ancestor "$FROM" "$HEAD_SHA"; then
+            echo "::error::the ref does not descend from $FROM; wait for the back-merge"
+            exit 1
+          fi
+
+      - name: A clone of the release, on a fake origin
+        run: |
+          set -euo pipefail
+          git init --quiet --bare "$ORIGIN"
+          git push --quiet "$ORIGIN" "$FROM^{commit}:refs/heads/staging"
+          git clone --quiet --branch staging "$ORIGIN" "$CLONE"
+          git -C "$CLONE" log -1 --oneline
+
+      - name: Install the release from source (its own install.py and build)
+        run: python "$CLONE/install.py" --home "$H7_HOME" --yes --no-path
+
+      - name: The origin moves to this commit; h7 update builds it
+        run: |
+          set -euo pipefail
+          git push --quiet "$ORIGIN" "$HEAD_SHA:refs/heads/staging"
+          set +e
+          "$H7_HOME/bin/h7" update
+          echo "UPDATE_EXIT=$?" >> "$GITHUB_ENV"
+
+      - name: Check the result
+        run: |
+          set -euo pipefail
+          second="$("$H7_HOME/bin/h7" update 2>&1)" && second_exit=0 || second_exit=$?
+          echo "$second"
+          export SECOND="$second" SECOND_EXIT="$second_exit"
+          export H7_VERSION_OUT="$("$H7_HOME/bin/h7" --version 2>&1 || true)"
+          export SERVER_VERSION_OUT="$("$H7_HOME/bin/h7-server" --version 2>&1 || true)"
+          export HEAD_NOW="$(git -C "$CLONE" rev-parse HEAD)"
+          export STATUS="$(git -C "$CLONE" status --porcelain)"
+          export TUI_LEFTOVER_IGNORED=""
+          if [ -d "$CLONE/clients/tui" ] && [ -d "$CLONE/tui/node_modules" ]; then
+            git -C "$CLONE" check-ignore -q tui/node_modules && TUI_LEFTOVER_IGNORED=yes || TUI_LEFTOVER_IGNORED=no
+          fi
+          python - <<'PY'
+          import json, os, re, sys
+          from pathlib import Path
+
+          env = os.environ
+          problems = []
+          def check(ok, what):
+              print(("ok   " if ok else "FAIL ") + what)
+              if not ok:
+                  problems.append(what)
+
+          home = Path(env["H7_HOME"])
+          head = env["HEAD_SHA"]
+          check(env.get("UPDATE_EXIT") == "0", f"h7 update exited 0 (got {env.get('UPDATE_EXIT')})")
+          check(env["HEAD_NOW"] == head, f"the clone is at {head[:7]} (got {env['HEAD_NOW'][:7]})")
+          check(env["STATUS"] == "", f"the clone is clean: {env['STATUS']!r}")
+          cargo = Path(env["CLONE"], "Cargo.toml").read_text(encoding="utf-8")
+          section = cargo.split("[workspace.package]", 1)[1]
+          version = re.search(r'^version\s*=\s*"([^"]+)"', section, re.M).group(1)
+          state = json.loads((home / "install.json").read_text(encoding="utf-8"))
+          current = f"{version}-{head[:7]}"
+          check(state.get("current") == current, f"install.json current is {current} (got {state.get('current')})")
+          check(not state.get("dirty"), f"install.json is not dirty (got {state.get('dirty')!r})")
+          build = json.loads((home / "versions" / current / "build.json").read_text(encoding="utf-8"))
+          check(build.get("commit") == head, f"build.json commit is {head[:7]} (got {build.get('commit')})")
+          check(not build.get("dirty"), f"build.json is not dirty (got {build.get('dirty')!r})")
+          check(version in env["H7_VERSION_OUT"], f"h7 --version prints {version}: {env['H7_VERSION_OUT']!r}")
+          check(version in env["SERVER_VERSION_OUT"], f"h7-server --version prints {version}: {env['SERVER_VERSION_OUT']!r}")
+          check(env["SECOND_EXIT"] == "0", f"a second h7 update exits 0 (got {env['SECOND_EXIT']})")
+          check("up to date" in env["SECOND"], "a second h7 update says it is up to date")
+          if env["TUI_LEFTOVER_IGNORED"]:
+              check(env["TUI_LEFTOVER_IGNORED"] == "yes", "the leftover tui/node_modules is ignored by git")
+          sys.exit(1 if problems else 0)
+          PY
+
+      - name: Stop the server this job started
+        if: always()
+        run: |
+          if [ -x "$H7_HOME/bin/h7" ]; then "$H7_HOME/bin/h7" stop || true; fi
