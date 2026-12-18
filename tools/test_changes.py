@@ -46,6 +46,9 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["tools/h7pkg/core.py"]), {"python", "index", "rust"})
         self.assertEqual(runs(["qa/fixtures/manifest/api-storage.toml"]), {"python", "rust"})
 
+    def test_the_manifest_checker_runs_the_index_job(self):
+        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "index"})
+
     def test_workflows_run_actionlint(self):
         self.assertEqual(runs([".github/workflows/site.yml"]), {"actionlint"})
         self.assertEqual(runs([".github/workflows/dispatch-bot.yml"]), {"actionlint", "python"})
@@ -79,6 +82,10 @@ class PlanTest(unittest.TestCase):
 
     def test_fake_claude_runs_rust_and_e2e(self):
         self.assertEqual(runs(["devtools/fake-claude/src/main.rs"]), {"rust", "e2e"})
+
+    def test_h7_snap_runs_rust(self):
+        self.assertIn("rust", runs(["devtools/h7-snap/src/diff.rs"]))
+        self.assertIn("rust", runs(["devtools/h7-snap/fonts/OFL.txt"]))
 
     def test_legacy_paths_still_plan(self):
         # Branches from before the move to layout C (check-deps fails them).
