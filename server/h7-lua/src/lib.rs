@@ -1928,6 +1928,8 @@ impl Scripts {
             window,
             row,
             within: None,
+            // An entry point from outside is no bus event.
+            depth: 0,
         };
         let parked = match self.lua.create_thread(function.clone()) {
             Ok(thread) => {
