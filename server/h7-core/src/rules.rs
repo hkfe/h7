@@ -77,23 +77,25 @@ const WRAPPERS: &[&str] = &[
     "script",
     "flock",
     "parallel",
-    // Shell words that run what follows them, or a script.
+    // PowerShell's short names for those (`saps` is Start-Process).
+    "saps",
+    "icm",
+    "invoke-command",
+    "ii",
+    "invoke-item",
+    "sajb",
+    "start-job",
+    // Words that run what follows them, or a script.
     "!",
     ".",
     "source",
-    "if",
-    "then",
-    "else",
-    "elif",
-    "while",
-    "until",
-    "do",
-    "for",
-    "case",
-    "function",
-    "select",
-    "coproc",
-    "[[",
+];
+
+/// Bash keywords that run what follows them (in PowerShell `select` is
+/// Select-Object, and the others need brackets, which no rule covers).
+const BASH_KEYWORDS: &[&str] = &[
+    "if", "then", "else", "elif", "while", "until", "do", "for", "case", "function", "select",
+    "coproc", "[[",
 ];
 
 /// Shell tools: their rule is about the command they run.
@@ -282,8 +284,8 @@ fn command_words(tool: &str, command: &str) -> Option<Vec<String>> {
     let mut words = command.split_whitespace();
     let first = words.next()?;
     if !whole_program(tool, first)
-        || runs_other_commands(first)
-        || !first.chars().any(|c| c.is_alphanumeric())
+        || runs_other_commands(tool, first)
+        || !(first.chars().any(|c| c.is_alphanumeric()) || first == "[")
     {
         return None;
     }
@@ -295,15 +297,17 @@ fn command_words(tool: &str, command: &str) -> Option<Vec<String>> {
     Some(kept)
 }
 
-/// A program as the lists know it: no folder, lower case, no `.exe`,
-/// `.cmd` or `.bat`, no version (`python3.12` is `python`).
+/// A program as the lists know it: no folder or drive (`C:git.exe`), lower
+/// case, no `.exe`, `.cmd`, `.bat` or `.ps1`, no version (`python3.12` is
+/// `python`).
 fn program_name(program: &str) -> String {
-    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = program.rsplit(['/', '\\', ':']).next().unwrap_or(program);
     let name = name.to_ascii_lowercase();
     let name = name
         .strip_suffix(".exe")
         .or_else(|| name.strip_suffix(".cmd"))
         .or_else(|| name.strip_suffix(".bat"))
+        .or_else(|| name.strip_suffix(".ps1"))
         .unwrap_or(&name);
     let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     if bare.is_empty() { name } else { bare }.to_string()
@@ -332,14 +336,22 @@ fn compound(command: &str) -> bool {
 /// is cut at the space by the word split, and a rule on the fragment
 /// would allow every program under that folder: such a command gets no
 /// rule. PowerShell takes a backslash as a path separator, not an escape.
+///
+/// A program the shell expands (`$BASH`, `$env:x`, `py*`, `~/bin/x`,
+/// `%COMSPEC%`) is not known by its word, so it gets none either.
 fn whole_program(tool: &str, word: &str) -> bool {
-    !word.contains(['"', '\'']) && (tool == "PowerShell" || !word.contains('\\'))
+    !word.contains(['"', '\'', '$', '*', '?', '~', '%'])
+        && (word == "[" || !word.contains(['[', ']']))
+        && (tool == "PowerShell" || !word.contains('\\'))
 }
 
 /// True for a program that runs whatever its arguments say, and for a
 /// leading `NAME=value` environment assignment.
-fn runs_other_commands(program: &str) -> bool {
-    program.contains('=') || WRAPPERS.contains(&program_name(program).as_str())
+fn runs_other_commands(tool: &str, program: &str) -> bool {
+    let name = program_name(program);
+    program.contains('=')
+        || WRAPPERS.contains(&name.as_str())
+        || (tool != "PowerShell" && BASH_KEYWORDS.contains(&name.as_str()))
 }
 
 /// The file a file tool writes, if a rule may cover it: NotebookEdit's
@@ -368,16 +380,35 @@ fn drive_relative(path: &Path) -> bool {
 }
 
 /// True for a folder name a file rule never covers (or one that is not
-/// valid Unicode, which cannot be checked).
+/// valid Unicode, which cannot be checked), in any spelling Windows takes
+/// for it: with trailing dots or spaces (`.git.`), with a stream after a
+/// colon (`.git::$INDEX_ALLOCATION`), or as its short name (`GIT~1`).
 fn protected(name: &std::ffi::OsStr) -> bool {
-    PROTECTED
-        .iter()
-        .any(|p| name.to_str().is_none_or(|n| n.eq_ignore_ascii_case(p)))
+    let Some(name) = name.to_str() else {
+        return true;
+    };
+    let name = name.split(':').next().unwrap_or(name);
+    let name = name.trim_end_matches(['.', ' ']);
+    let short = name.split_once('~').filter(|(base, n)| {
+        !base.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
+    });
+    PROTECTED.iter().any(|p| {
+        name.eq_ignore_ascii_case(p)
+            || short.is_some_and(|(base, _)| {
+                let long = p.trim_start_matches('.').to_ascii_lowercase();
+                long.starts_with(&base.to_ascii_lowercase())
+            })
+    })
 }
 
 /// The host of a WebFetch URL, lower-cased, with its port if it has one.
 fn host(input: &Value) -> Option<String> {
     let url = input["url"].as_str()?.trim();
+    // URL parsers drop tabs and line breaks inside a URL: `https://\t/a.com`
+    // is a.com's.
+    if url.chars().any(char::is_control) {
+        return None;
+    }
     let (scheme, rest) = url.split_once("://")?;
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;
@@ -387,13 +418,31 @@ fn host(input: &Value) -> Option<String> {
     has_name(&host).then_some(host)
 }
 
-/// True if a host (with or without a port) has a name before the port.
+/// True if a host is one name and nothing else: letters, digits, `-`,
+/// `.` and `_` (or an IPv6 address in brackets), then at most a port.
 fn has_name(host: &str) -> bool {
-    let name = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => host.split(':').next().unwrap_or(""),
+    let (name_ok, port) = match host.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((addr, rest)) => (
+                !addr.is_empty()
+                    && addr.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.'),
+                rest,
+            ),
+            None => (false, ""),
+        },
+        None => {
+            let end = host.find(':').unwrap_or(host.len());
+            let name = &host[..end];
+            let ok = !name.is_empty()
+                && (name.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+            (ok, &host[end..])
+        }
     };
-    !name.is_empty()
+    let port_ok = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|p| {
+            (1..=5).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit())
+        });
+    name_ok && port_ok
 }
 
 fn plain_word(word: &str) -> bool {
@@ -815,22 +864,122 @@ mod tests {
     // Each found by review: a rule that allowed more than the approval.
     #[test]
     fn programs_are_known_by_any_name() {
-        for (approved, other) in [
-            ("python.exe --version", "python.exe -c pass"),
-            ("git.exe status", "git.exe push"),
-            ("/usr/bin/git status", "/usr/bin/git push"),
-            ("python3.12 --version", "python3.12 -c pass"),
+        for (tool, approved, other) in [
+            ("Bash", "python.exe --version", "python.exe -c pass"),
+            ("Bash", "git.exe status", "git.exe push"),
+            ("Bash", "/usr/bin/git status", "/usr/bin/git push"),
+            ("Bash", "python3.12 --version", "python3.12 -c pass"),
+            ("PowerShell", "npm.ps1 list", "npm.ps1 publish"),
+            ("PowerShell", "C:git.exe status", "C:git.exe push"),
         ] {
-            let rule = Rule::for_request("Bash", &json!({ "command": approved }));
+            let rule = Rule::for_request(tool, &json!({ "command": approved }));
             assert!(
                 rule.as_ref()
-                    .is_none_or(|r| !r.allows("Bash", &json!({ "command": other }))),
+                    .is_none_or(|r| !r.allows(tool, &json!({ "command": other }))),
                 "{approved} -> {rule:?} allows {other}"
             );
+        }
+        // A program with a subcommand keeps it, and allows only it.
+        for (tool, approved, same, words) in [
+            ("Bash", "git.exe status -s", "git.exe status", vec!["git.exe", "status"]),
+            ("PowerShell", "npm.ps1 list -g", "npm.ps1 list", vec!["npm.ps1", "list"]),
+            ("PowerShell", "C:git.exe status", "C:git.exe status -s", vec!["C:git.exe", "status"]),
+        ] {
+            let rule = Rule::for_request(tool, &json!({ "command": approved })).unwrap();
+            let want = Rule::Command {
+                tool: tool.into(),
+                words: words.into_iter().map(String::from).collect(),
+            };
+            assert_eq!(rule, want);
+            assert!(rule.allows(tool, &json!({ "command": same })));
         }
         let git = Rule::for_request("Bash", &json!({"command": "git.exe status -s"})).unwrap();
         assert_eq!(git.label(), "git.exe status");
         assert!(git.allows("Bash", &json!({"command": "git.exe status"})));
+    }
+
+    #[test]
+    fn programs_the_shell_expands_get_no_rule() {
+        for (tool, command) in [
+            ("Bash", "$BASH --version"),
+            ("Bash", "${BASH} --version"),
+            ("Bash", "py* --version"),
+            ("Bash", "~/bin/tool run"),
+            ("PowerShell", "$env:COMSPEC /c dir"),
+            ("PowerShell", "%COMSPEC% /c dir"),
+            ("PowerShell", "saps notepad.exe"),
+            ("PowerShell", "icm -ScriptBlock x"),
+        ] {
+            assert!(
+                Rule::for_request(tool, &json!({ "command": command })).is_none(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn select_in_powershell_and_test_brackets_in_bash_keep_their_rules() {
+        let select = Rule::for_request(
+            "PowerShell",
+            &json!({"command": "select -InputObject foo -Property Length"}),
+        )
+        .unwrap();
+        assert!(select.is_valid());
+        assert!(Rule::for_request("Bash", &json!({"command": "select x in a b"})).is_none());
+        let test = Rule::for_request("Bash", &json!({"command": "[ -f README.md ]"})).unwrap();
+        assert_eq!(test.label(), "[");
+        assert!(test.is_valid());
+    }
+
+    #[test]
+    fn protected_folders_in_any_windows_spelling_are_refused() {
+        let windows: &[&str] = if cfg!(windows) {
+            &[
+                r"C:\repo\.git.\config",
+                r"C:\repo\.git \config",
+                r"C:\repo\.git::$INDEX_ALLOCATION\config",
+                r"C:\repo\GIT~1\config",
+                r"C:\Users\me\CLAUDE~2\settings.json",
+            ]
+        } else {
+            &[]
+        };
+        let all = ["/repo/.git./config", "/repo/.git /config", "/repo/GIT~1/config", "/home/me/.ssh./id_rsa"];
+        for &path in all.iter().chain(windows) {
+            assert!(
+                Rule::for_request("Write", &json!({ "file_path": path })).is_none(),
+                "{path}"
+            );
+            assert!(!floor_permits("Write", &json!({ "file_path": path })), "{path}");
+        }
+        // Names that only look alike stay allowed.
+        for path in ["/repo/gitlab/x", "/repo/.github/x", "/repo/a~1/x", "/repo/notes.txt"] {
+            assert!(floor_permits("Write", &json!({ "file_path": path })), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_host_is_one_name_and_a_port() {
+        for url in [
+            "https://\t/a.example/path",
+            "https://a.exa\nmple/x",
+            "https://[::1/x",
+            "https://[::1]junk/x",
+            "https://a.example:80x/x",
+            "https://a b.example/x",
+        ] {
+            assert!(host(&json!({ "url": url })).is_none(), "{url:?}");
+        }
+        for (url, want) in [
+            ("https://a.example/x", "a.example"),
+            ("http://A.Example:8080", "a.example:8080"),
+            ("https://[::1]:443/x", "[::1]:443"),
+            ("https://user@a.example/x", "a.example"),
+        ] {
+            assert_eq!(host(&json!({ "url": url })).as_deref(), Some(want), "{url}");
+            let rule = Rule::for_request("WebFetch", &json!({ "url": url })).unwrap();
+            assert!(rule.is_valid(), "{url}");
+        }
     }
 
     #[test]
