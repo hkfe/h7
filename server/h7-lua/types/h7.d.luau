@@ -1619,6 +1619,9 @@ declare h7: {
   --- Read a dotted key from config.toml. Returns nil when missing.
   --- @since 1.0
   config: (key: string) -> any,
+  --- This plugin's settings, as its plugin.toml declares them, read-only.
+  --- @since 1.0
+  settings: {[string]: any},
   --- Read small files and work with paths on the server.
   --- @since 1.0
   fs: {
