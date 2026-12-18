@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the TUI's tests (bun test) for CI, from tui/:
+# Runs the TUI's tests (bun test) for CI, from clients/tui/:
 #
 #   bun-test.sh OUT_DIR NAME [FILTER...]
 #

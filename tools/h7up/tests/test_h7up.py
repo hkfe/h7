@@ -618,6 +618,12 @@ class PiecesTest(unittest.TestCase):
                     core._replace_folder(staged, Path(tmp) / "v2", waits.append)
             self.assertLess(sum(waits), 10)
 
+    def test_built_from_names_the_tree(self):
+        # A BUILT_FROM entry that is not in the tree would let new files in
+        # a real build input go unnoticed.
+        for entry in source.BUILT_FROM:
+            self.assertTrue((REPO / entry).exists(), entry)
+
     def test_workspace_version(self):
         text = (REPO / "Cargo.toml").read_text(encoding="utf-8")
         self.assertRegex(workspace_version(text) or "", r"^\d+\.\d+\.\d+")

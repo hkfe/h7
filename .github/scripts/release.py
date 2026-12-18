@@ -10,7 +10,7 @@
         version that was never tagged).
     release.py set-version V
         Rewrite `[workspace.package] version` in the root Cargo.toml, and the
-        version in tui/package.json and tui/package-lock.json. (The TUI's
+        version in clients/tui/package.json and clients/tui/package-lock.json. (The TUI's
         build reads Cargo.toml; the package files are kept equal to it.)
     release.py changelog V DATE PRS_JSON [--last-tag TAG]
         Prepend a `## [V] - DATE` section to CHANGELOG.md. Text under
@@ -44,8 +44,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CARGO_TOML = ROOT / "Cargo.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
-TUI_PACKAGE = ROOT / "tui" / "package.json"
-TUI_LOCK = ROOT / "tui" / "package-lock.json"
+TUI_PACKAGE = ROOT / "clients" / "tui" / "package.json"
+TUI_LOCK = ROOT / "clients" / "tui" / "package-lock.json"
 
 _IDENT = r"(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
 SEMVER = re.compile(

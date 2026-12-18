@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/*"]
+# Every crate, by name: devtools/ and clients/ hold non-crate folders too.
+members = [
+    "protocol/rust",
+    "server/h7-claude", "server/h7-core", "server/h7-discord",
+    "server/h7-history", "server/h7-lua", "server/h7-server",
+    "devtools/fake-claude",
+]
 resolver = "3"
 
 [workspace.package]
