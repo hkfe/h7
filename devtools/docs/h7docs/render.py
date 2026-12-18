@@ -6,6 +6,8 @@ site's CSP allows only its own files.
 """
 
 import html
+import json
+import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -35,6 +37,10 @@ def link_for(pages: Dict[str, Page]):
 
 def page_body(page: Page, pages: Dict[str, Page]) -> str:
     if page.html:
+        page.headings = [
+            (int(level), hid, re.sub(r"<[^>]+>", "", text))
+            for level, hid, text in re.findall(r'<h([2-4]) id="([^"]+)">(.*?)</h[2-4]>', page.body)
+        ]
         return page.body
     body, headings = markdown.render(page.body, link_for(pages))
     page.headings = headings
@@ -42,7 +48,12 @@ def page_body(page: Page, pages: Dict[str, Page]) -> str:
 
 
 def nav(sections: List[Section], current: Optional[Page]) -> str:
-    parts = ['<nav class="side" aria-label="Docs">']
+    parts = [
+        '<nav class="side" aria-label="Docs">',
+        '<div class="search" id="search" hidden><input type="search" id="q" autocomplete="off" '
+        'placeholder="search  /" aria-label="Search the docs" aria-controls="hits">'
+        '<ul id="hits" hidden></ul></div>',
+    ]
     for section in sections:
         parts.append(f'<p class="sec">{esc(section.title)}</p><ul>')
         for page in section.pages:
@@ -64,6 +75,30 @@ def toc(page: Page) -> str:
     return f'<nav class="toc" aria-label="On this page"><p class="sec">On this page</p><ul>{lis}</ul></nav>'
 
 
+KEYS = (
+    '<aside class="keys" id="keys" hidden aria-label="Keys"><p class="sec">keys</p><dl>'
+    "<dt>/</dt><dd>search</dd><dt>[ ]</dt><dd>the previous and the next page</dd>"
+    "<dt>g</dt><dd>the docs index</dd><dt>?</dt><dd>these keys</dd><dt>Esc</dt><dd>close</dd></dl></aside>"
+)
+
+
+def neighbours(sections: List[Section], current: Optional[Page]) -> str:
+    """`<link rel=prev/next>` for the `[` and `]` keys."""
+    if current is None:
+        return ""
+    order = [p for s in sections for p in s.pages]
+    urls = [p.url for p in order]
+    if current.url not in urls:
+        return ""
+    i = urls.index(current.url)
+    links = []
+    if i > 0:
+        links.append(f'<link rel="prev" href="{esc(urls[i - 1])}">')
+    if i + 1 < len(urls):
+        links.append(f'<link rel="next" href="{esc(urls[i + 1])}">')
+    return "\n".join(links) + ("\n" if links else "")
+
+
 def document(title: str, crumbs: List[str], version: str, sections: List[Section], current: Optional[Page], body: str, description: str = "") -> str:
     trail = " · ".join(esc(c) for c in crumbs)
     desc = esc(description or "H7's documentation: install, use, configure and extend H7.")
@@ -82,6 +117,7 @@ def document(title: str, crumbs: List[str], version: str, sections: List[Section
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/docs.css">
+{neighbours(sections, current)}<script src="/docs.js" defer></script>
 </head>
 <body class="docs">
 <a class="skip" href="#content">Skip to the page</a>
@@ -94,6 +130,7 @@ def document(title: str, crumbs: List[str], version: str, sections: List[Section
 </main>
 {toc(current) if current is not None else ""}
 </div>
+{KEYS}
 </div>
 <footer>
 <nav aria-label="Links"><a href="/">h7.dev</a> <a href="{GITHUB}">GitHub</a> <a href="{GITHUB}/releases/latest">Latest release</a> <a href="{GITHUB}/blob/staging/CHANGELOG.md">Changelog</a></nav>
@@ -131,6 +168,28 @@ def render_index(sections: List[Section], version: str) -> str:
     return document("H7 docs", ["index"], version, sections, None, "\n".join(parts))
 
 
+def search_index(sections: List[Section]) -> List[dict]:
+    """What docs.js searches: per page its title (t), URL (u), section (s),
+    headings as [id, text] (h) and plain text (x). Call after rendering,
+    which fills in the headings."""
+    entries = []
+    for section in sections:
+        for page in section.pages:
+            text = page.body if page.html else markdown.render(page.body)[0]
+            text = re.sub(r'<a class="anchor"[^>]*>#</a>', "", text)
+            text = html.unescape(re.sub(r"<[^>]+>", " ", text))
+            entries.append(
+                {
+                    "t": page.title,
+                    "u": page.url,
+                    "s": section.title,
+                    "h": [[hid, html.unescape(re.sub(r"<[^>]+>|[`*]", "", t))] for _, hid, t in page.headings],
+                    "x": " ".join((page.description + " " + text).split())[:3000],
+                }
+            )
+    return entries
+
+
 def _write(path: Path, text: str) -> None:
     # Path.write_text has no `newline` before Python 3.10.
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -156,4 +215,7 @@ def write_site(out: Path, sections: List[Section], version: str) -> List[Path]:
             path = folder / f"{page.slug}.html"
             _write(path, render_page(page, section, sections, by_slug, version))
             written.append(path)
+    search = out / "search.json"
+    _write(search, json.dumps(search_index(sections), ensure_ascii=False, separators=(",", ":")))
+    written.append(search)
     return written

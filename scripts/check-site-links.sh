@@ -7,7 +7,8 @@
 #   scripts/check-site-links.sh [site-dir]
 #
 # A link resolves if the path exists as a file, as a directory with an
-# index.html, or with ".html" appended (Vercel's clean URLs).
+# index.html, or with ".html" appended (Vercel's clean URLs). Under docs/,
+# an #anchor must also name an id on the page it points at.
 
 set -euo pipefail
 
@@ -24,18 +25,38 @@ while IFS= read -r -d '' file; do
         ref="${ref#[\"\']}"
         ref="${ref%[\"\']}"
         case "$ref" in
-            '' | '#'* | http:* | https:* | mailto:* | data:* | javascript:* | '{{'*) continue ;;
+            '' | http:* | https:* | mailto:* | data:* | javascript:* | '{{'*) continue ;;
         esac
+        anchor=""
+        case "$ref" in *'#'*) anchor="${ref#*#}" ;; esac
         path="${ref%%#*}"
         path="${path%%\?*}"
-        [ -n "$path" ] || continue
-        if [ "${path#/}" != "$path" ]; then
-            target="$site$path"
+        if [ -z "$path" ]; then
+            # A link within the page: checked under docs/ (generated ids).
+            case "$file" in "$site"/docs/*) ;; *) continue ;; esac
+            [ -n "$anchor" ] || continue
+            found="$file"
         else
-            target="$dir/$path"
+            if [ "${path#/}" != "$path" ]; then
+                target="$site$path"
+            else
+                target="$dir/$path"
+            fi
+            found=""
+            for candidate in "$target" "${target%/}/index.html" "$target.html"; do
+                if [ -f "$candidate" ]; then found="$candidate"; break; fi
+            done
         fi
         checked=$((checked + 1))
-        if [ -f "$target" ] || [ -f "${target%/}/index.html" ] || [ -f "$target.html" ]; then
+        if [ -n "$found" ]; then
+            # An #anchor into the docs must name an id on that page.
+            case "$found" in
+                "$site"/docs/*.html)
+                    if [ -n "$anchor" ] && ! grep -qF "id=\"$anchor\"" "$found"; then
+                        echo "broken anchor: ${file#"$site"/} -> $ref" >&2
+                        broken=$((broken + 1))
+                    fi ;;
+            esac
             continue
         fi
         echo "broken: ${file#"$site"/} -> $ref" >&2
