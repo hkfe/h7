@@ -164,7 +164,7 @@ jobs:
       - name: Testkit tests
         if: ${{ !cancelled() && (contains(env.NEXTEST_PACKAGES, 'h7-server') || env.NEXTEST_PACKAGES == '--workspace') }}
         shell: bash
-        run: cargo nextest run --locked --profile ci-integration --no-tests=pass -p h7-core -p h7-server --features h7-server/testkit -E 'binary(testkit) | binary(crash) | test(testkit)'
+        run: cargo nextest run --locked --profile ci-testkit -p h7-core -p h7-server --features h7-server/testkit
       - name: Flaky tests and timing
         if: ${{ !cancelled() }}
         shell: bash
@@ -173,7 +173,7 @@ jobs:
         run: |
           mkdir -p junit
           if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
-          for tier in unit integration; do
+          for tier in unit integration testkit; do
             xml="target/nextest/ci-$tier/junit.xml"
             [ -f "$xml" ] || continue
             cp "$xml" "junit/rust-$tier.xml"

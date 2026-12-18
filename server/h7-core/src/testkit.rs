@@ -18,12 +18,19 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// True in a build with the `testkit` feature.
 pub const ON: bool = cfg!(feature = "testkit");
+
+static HOME: OnceLock<PathBuf> = OnceLock::new();
+
+/// The H7 home `pause` writes its markers in (the server's, resolved).
+pub fn set_home(home: &Path) {
+    let _ = HOME.set(home.to_path_buf());
+}
 
 /// What `H7_CHAOS` asks of `point` now, if anything (counted: a fault
 /// asked for `n` times fires on the first `n` calls).
@@ -98,10 +105,17 @@ fn disk_full() -> io::Error {
     io::Error::from_raw_os_error(FULL)
 }
 
-/// Says `point` was reached, then waits for the test to let it go.
+/// Says `point` was reached, then waits for the test to let it go. A
+/// test that asks for a pause where there is no home to say so in is
+/// wrong: that panics rather than wait for ever.
 fn pause(point: &str) {
-    let dir = std::env::var_os("H7_HOME").map_or_else(std::env::temp_dir, PathBuf::from);
-    let _ = std::fs::write(dir.join(format!("chaos.{point}.reached")), b"");
+    let Some(dir) = HOME.get() else {
+        panic!("H7_CHAOS: {point}=pause before the home is known");
+    };
+    let reached = dir.join(format!("chaos.{point}.reached"));
+    if let Err(e) = std::fs::write(&reached, b"") {
+        panic!("H7_CHAOS: cannot write {}: {e}", reached.display());
+    }
     let go = dir.join(format!("chaos.{point}.go"));
     while !go.exists() {
         std::thread::sleep(Duration::from_millis(10));
@@ -114,8 +128,9 @@ pub fn now() -> SystemTime {
         && let Some(ms) = std::env::var("H7_TEST_CLOCK")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
+        && let Some(at) = UNIX_EPOCH.checked_add(Duration::from_millis(ms))
     {
-        return UNIX_EPOCH + Duration::from_millis(ms);
+        return at;
     }
     SystemTime::now()
 }
@@ -159,9 +174,20 @@ mod tests {
     }
 
     #[test]
+    fn bare_numbers_panic_that_many_times_and_zero_never() {
+        assert_eq!(
+            due("request.panic=3", "request.panic", 3),
+            Some(Kind::Panic)
+        );
+        assert_eq!(due("request.panic=3", "request.panic", 4), None);
+        assert_eq!(due("request.panic=0", "request.panic", 1), None);
+        assert_eq!(due("kept.write=enospc:0", "kept.write", 1), None);
+    }
+
+    #[test]
     fn the_disk_full_error_is_the_os_s_own() {
         let e = disk_full();
-        assert!(e.raw_os_error().is_some());
+        assert_eq!(e.raw_os_error(), Some(if cfg!(windows) { 112 } else { 28 }));
         if cfg!(unix) {
             assert_eq!(e.kind(), io::ErrorKind::StorageFull);
         }
