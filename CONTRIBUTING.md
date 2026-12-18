@@ -125,6 +125,11 @@ python scripts\registry.py check
 python -m unittest discover -s tools
 ```
 
+Discord Rich Presence is the `discord` feature of `h7-server` (on by
+default). `cargo build -p h7-server --no-default-features` builds a server
+that never looks for Discord; plugins' `h7.presence` then shows nothing.
+CI builds it so once, on Linux.
+
 Tests never run the real `claude`: they use `fake-claude`, which replays
 recorded output from `server/h7-claude/tests/fixtures`. Run the Rust tests
 with `--workspace` so that binary is built. The TUI's end-to-end test runs
