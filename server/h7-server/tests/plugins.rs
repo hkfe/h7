@@ -434,7 +434,13 @@ async fn model_and_mode_without_an_argument_open_lists_to_choose_from() {
         .collect();
     assert_eq!(
         labels,
-        ["default", "acceptEdits", "plan", "bypassPermissions"]
+        [
+            "default",
+            "acceptEdits",
+            "plan",
+            "auto",
+            "bypassPermissions"
+        ]
     );
     assert_eq!(options[0]["current"], true);
     assert!(options.iter().all(|o| o["description"].is_string()));

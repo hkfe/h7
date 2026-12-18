@@ -157,6 +157,10 @@ pub fn catalog() -> Catalog {
             ),
             mode(H7Mode::Plan, "Read and plan only; change nothing"),
             mode(
+                H7Mode::Auto,
+                "Claude checks each action and runs the safe ones without asking",
+            ),
+            mode(
                 H7Mode::BypassPermissions,
                 "Never ask (only where the CLI allows it)",
             ),
@@ -298,7 +302,13 @@ mod tests {
         assert!(caps.gate.asks.contains(&AskKind::Commands));
         assert_eq!(
             caps.modes,
-            ["default", "acceptEdits", "plan", "bypassPermissions"]
+            [
+                "default",
+                "acceptEdits",
+                "plan",
+                "auto",
+                "bypassPermissions"
+            ]
         );
         assert!(caps.resume && caps.cost && caps.edit_input);
     }
@@ -307,7 +317,7 @@ mod tests {
     fn only_bypass_permissions_bypasses() {
         let catalog = catalog();
         assert!(catalog.bypasses("bypassPermissions"));
-        for mode in ["default", "acceptEdits", "plan", "nope"] {
+        for mode in ["default", "acceptEdits", "plan", "auto", "nope"] {
             assert!(!catalog.bypasses(mode), "{mode}");
         }
         assert!(

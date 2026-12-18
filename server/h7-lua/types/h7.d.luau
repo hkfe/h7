@@ -890,7 +890,7 @@ export type Timer = {
 
 --- Permission modes accepted by session:set_mode and h7.agents.start.
 --- @since 1.0
-export type PermissionMode = "default" | "acceptEdits" | "plan" | "bypassPermissions"
+export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions"
 
 --- How hard Claude thinks. Use "default" to let the CLI decide.
 --- @since 1.0
