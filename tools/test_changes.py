@@ -48,7 +48,7 @@ class PlanTest(unittest.TestCase):
 
     def test_drift_and_its_fixtures(self):
         self.assertEqual(runs(["devtools/drift/drift.py"]), {"python"})
-        self.assertEqual(runs(["devtools/drift/reads.toml"]), {"rust", "e2e", "python"})
+        self.assertEqual(runs(["devtools/drift/reads.toml"]), {"rust", "e2e", "snap", "python"})
         for name in ["text.jsonl", "shape.json"]:
             self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "python"})
 
