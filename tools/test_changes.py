@@ -26,19 +26,19 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs([]), set())
 
     def test_a_crate_runs_rust_and_e2e(self):
-        self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e"})
+        self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e", "snap"})
 
     def test_the_protocol_runs_the_tui_too(self):
-        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "tui"})
+        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "snap", "tui"})
 
     def test_tui_source(self):
-        self.assertEqual(runs(["clients/tui/src/view/app.tsx"]), {"tui", "e2e"})
+        self.assertEqual(runs(["clients/tui/src/view/app.tsx"]), {"tui", "e2e", "snap"})
 
     def test_generated_protocol_is_checked_from_rust(self):
-        self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "rust"})
+        self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "snap", "rust"})
 
     def test_plugin_registry(self):
-        self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "index", "luau"})
+        self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "snap", "index", "luau"})
 
     def test_python_tools(self):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
@@ -53,7 +53,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "e2e", "python", "index", "luau", "actionlint"},
+            {"rust", "tui", "e2e", "snap", "python", "index", "luau", "actionlint"},
         )
 
     def test_build_inputs(self):
@@ -78,18 +78,31 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["Cargo.lock"]) & {"build", "upload"}, {"build"})
 
     def test_fake_claude_runs_rust_and_e2e(self):
-        self.assertEqual(runs(["devtools/fake-claude/src/main.rs"]), {"rust", "e2e"})
+        self.assertEqual(runs(["devtools/fake-claude/src/main.rs"]), {"rust", "e2e", "snap"})
 
     def test_h7_snap_runs_rust(self):
         self.assertIn("rust", runs(["devtools/h7-snap/src/diff.rs"]))
         self.assertIn("rust", runs(["devtools/h7-snap/fonts/OFL.txt"]))
+
+    def test_snapshot_scenes_run_on_what_can_change_a_frame(self):
+        for path in [
+            "clients/tui/snap/scenes/home.scene.ts",
+            "clients/tui/src/ui/home.ts",
+            "server/h7-server/src/hub.rs",
+            "plugin-registry/chats/init.luau",
+            "devtools/fake-claude/src/main.rs",
+            "devtools/h7-snap/src/render.rs",
+        ]:
+            self.assertIn("snap", runs([path]), path)
+        self.assertNotIn("snap", runs(["docs/dispatch.md"]))
+        self.assertNotIn("snap", runs(["tools/h7pkg/semver.py"]))
 
     def test_the_snapshot_corpus_runs_the_tui_writer_test(self):
         self.assertIn("tui", runs(["devtools/h7-snap/tests/corpus/wide.snap"]))
 
     def test_legacy_paths_still_plan(self):
         # Branches from before the move to layout C (check-deps fails them).
-        self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e"})
+        self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e", "snap"})
         self.assertEqual(runs(["tui/src/main.tsx"]), {"tui", "e2e"})
 
     def test_every_tracked_path_is_planned(self):
