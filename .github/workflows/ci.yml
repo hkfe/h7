@@ -1,18 +1,25 @@
 name: CI
 
-# Rust (fmt, clippy, tests), the TUI (typecheck, tests) and the Python tools
-# (install.py, h7 update, the plugin handler) for iteration 02.
-# Tests use fake-claude and a fake Discord pipe; nothing here runs the real
-# `claude`.
-
-# Runs on every pull request, whatever its base, and on pushes to the long
-# lived branches. Release and back-merge branches are pushed with
-# GITHUB_TOKEN, which starts no pull_request runs, so the release workflows
-# start this one with `gh workflow run` (workflow_dispatch).
+# Rust (fmt, clippy, tests), the TUI (typecheck, tests), the TUI against the
+# real server (e2e), the Python tools, the plugin registry and the workflow
+# files. Tests use fake-claude and a fake Discord pipe; nothing here runs the
+# real `claude`.
+#
+# Only what a change needs runs: the `changes` job reads the pull request's
+# paths (.github/scripts/changes.py) and the other jobs follow its plan.
+# Pushes to staging and master, the merge queue, workflow_dispatch and the
+# `ci:full` label run everything. The last job, `ci`, is the one check to
+# require: it passes when every job that had to run passed (a job skipped as
+# irrelevant counts as passed). CONTRIBUTING.md ("CI") has the table.
+#
+# Release and back-merge branches are pushed with GITHUB_TOKEN, which starts
+# no pull_request runs, so the release workflows start this one with
+# `gh workflow run` (workflow_dispatch).
 on:
   push:
     branches: [staging, master]
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -20,11 +27,62 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only a pull request's older runs are cancelled; every push to staging
+  # and master gets its full run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      full: ${{ steps.plan.outputs.full }}
+      rust: ${{ steps.plan.outputs.rust }}
+      tui: ${{ steps.plan.outputs.tui }}
+      e2e: ${{ steps.plan.outputs.e2e }}
+      python: ${{ steps.plan.outputs.python }}
+      index: ${{ steps.plan.outputs.index }}
+      luau: ${{ steps.plan.outputs.luau }}
+      actionlint: ${{ steps.plan.outputs.actionlint }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Changed files and labels
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # A rename counts for both paths.
+          gh api --paginate "repos/$REPO/pulls/$PR/files" \
+            --jq '.[] | .filename, (.previous_filename // empty)' > "$RUNNER_TEMP/files"
+          # Read now, not from the event: a re-run sees labels added since.
+          gh api "repos/$REPO/issues/$PR/labels" --jq '.[].name' > "$RUNNER_TEMP/labels"
+          echo "$(wc -l < "$RUNNER_TEMP/files") changed path(s); labels: $(tr '\n' ' ' < "$RUNNER_TEMP/labels")"
+      - name: Plan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          touch "$RUNNER_TEMP/files" "$RUNNER_TEMP/labels"
+          python3 .github/scripts/changes.py plan --event "$EVENT" --ref "$REF" \
+            --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" | tee -a "$GITHUB_OUTPUT"
+
+  # The matrix jobs below (rust, tui, e2e, python) always start, and their
+  # steps follow the plan (RUN): their per-OS checks are still required
+  # until the rulesets require only `ci`, and a matrix job skipped as a whole
+  # never reports the per-OS names.
   rust:
     name: rust (${{ matrix.os }})
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -33,49 +91,75 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
+      RUN: ${{ needs.changes.outputs.rust }}
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
     steps:
+      - name: Not affected
+        if: env.RUN != 'true'
+        shell: bash
+        run: echo "No Rust inputs changed; nothing to do." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
+        if: env.RUN == 'true'
       - uses: dtolnay/rust-toolchain@stable
+        if: env.RUN == 'true'
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        if: env.RUN == 'true'
+      - if: env.RUN == 'true'
+        run: cargo fmt --all -- --check
+      - if: env.RUN == 'true'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # The tests start fake-claude, which `cargo test` doesn't build for
       # other packages.
-      - run: cargo build --locked -p fake-claude
-      - run: cargo test --locked --workspace
+      - if: env.RUN == 'true'
+        run: cargo build --locked -p fake-claude
+      - if: env.RUN == 'true'
+        run: cargo test --locked --workspace
 
   # On Windows too: named pipes, its paths and its PATH lookups have code
   # of their own.
   tui:
     name: tui (${{ matrix.os }})
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    env:
+      RUN: ${{ needs.changes.outputs.tui }}
     defaults:
       run:
         shell: bash
-        working-directory: tui
     steps:
+      - name: Not affected
+        if: env.RUN != 'true'
+        run: echo "No TUI or protocol change; nothing to do." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
+        if: env.RUN == 'true'
       - uses: actions/setup-node@v4
+        if: env.RUN == 'true'
         with:
           node-version: 22
-      - run: npm ci
-      - run: npm run typecheck
-      - run: node_modules/.bin/bun test
+      - if: env.RUN == 'true'
+        working-directory: tui
+        run: npm ci
+      - if: env.RUN == 'true'
+        working-directory: tui
+        run: npm run typecheck
+      - if: env.RUN == 'true'
+        working-directory: tui
+        run: node_modules/.bin/bun test
 
   # The TUI against the real h7-server (tui/test/*.e2e.test.ts), with
   # fake-claude as `claude`. The tests start the server hidden, each with its
   # own temp H7_HOME, and stop it at the end; the last step kills any left.
   e2e:
     name: e2e (${{ matrix.os }})
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -83,6 +167,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
+      RUN: ${{ needs.changes.outputs.e2e }}
       # Same as the rust job, so its cache key matches.
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
@@ -90,20 +175,30 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Not affected
+        if: env.RUN != 'true'
+        run: echo "No server or TUI change; nothing to do." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
+        if: env.RUN == 'true'
       - uses: dtolnay/rust-toolchain@stable
+        if: env.RUN == 'true'
       # Reuses the rust job's cache (same key); only the rust job saves it.
       - uses: Swatinem/rust-cache@v2
+        if: env.RUN == 'true'
         with:
           shared-key: rust
           save-if: false
-      - run: cargo build --locked -p h7-server -p fake-claude
+      - if: env.RUN == 'true'
+        run: cargo build --locked -p h7-server -p fake-claude
       - uses: actions/setup-node@v4
+        if: env.RUN == 'true'
         with:
           node-version: 22
-      - run: npm ci
+      - if: env.RUN == 'true'
+        run: npm ci
         working-directory: tui
       - name: bun test (e2e)
+        if: env.RUN == 'true'
         working-directory: tui
         env:
           H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
@@ -118,7 +213,7 @@ jobs:
           fi
           grep -Eq '^ *[1-9][0-9]* pass' "$RUNNER_TEMP/e2e.log"
       - name: Kill leftover servers
-        if: always()
+        if: always() && env.RUN == 'true'
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
             taskkill //F //IM h7-server.exe //T 2>/dev/null || true
@@ -130,6 +225,7 @@ jobs:
 
   python:
     name: python (${{ matrix.os }})
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -142,24 +238,37 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     env:
+      RUN: ${{ needs.changes.outputs.python }}
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
+      - name: Not affected
+        if: env.RUN != 'true'
+        shell: bash
+        run: echo "No Python change; nothing to do." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
+        if: env.RUN == 'true'
       # install.py, h7 update and the plugin handler promise Python 3.9;
       # the registry script (in the rest of the handler's tests) needs 3.11.
       - uses: actions/setup-python@v5
+        if: env.RUN == 'true'
         with:
           python-version: ${{ matrix.oldest }}
-      - run: python -m unittest discover -s tools/h7up -t tools -v
+      - if: env.RUN == 'true'
+        run: python -m unittest discover -s tools/h7up -t tools -v
       - name: The plugin handler on the oldest Python, without tomllib
+        if: env.RUN == 'true'
         run: python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v
       - uses: actions/setup-python@v5
+        if: env.RUN == 'true'
         with:
           python-version: "3.12"
-      - run: python -m unittest discover -s tools -v
+      - if: env.RUN == 'true'
+        run: python -m unittest discover -s tools -v
 
   # Lints the workflow files themselves (and their shell, with shellcheck).
   actionlint:
+    needs: changes
+    if: needs.changes.outputs.actionlint == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -173,3 +282,59 @@ jobs:
           bash <(curl -fsSL "$url") "$ACTIONLINT_VERSION"
       - name: Run actionlint
         run: ./actionlint -color
+
+  # The plugin registry and the install handler: the index is up to date,
+  # names are unique, dependencies resolve without cycles
+  # (scripts/registry.py check), and the handler's tests pass.
+  index:
+    needs: changes
+    if: needs.changes.outputs.index == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Registry index, names and dependencies
+        run: python scripts/registry.py check
+      - name: Install handler and dispatch bot tests
+        run: python -m unittest discover -s tools -v
+
+  # Every registry Luau file loads in the server's test harness.
+  luau:
+    needs: changes
+    if: needs.changes.outputs.luau == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - name: Every registry plugin loads
+        run: cargo test --locked -p h7-server --test registry
+
+  # The one required check. Passes when every job that had to run passed;
+  # a job skipped as irrelevant counts as passed, a cancelled one fails.
+  ci:
+    name: ci
+    needs: [changes, rust, tui, e2e, python, actionlint, index, luau]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Every job that had to run passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/changes.py gate "$NEEDS"

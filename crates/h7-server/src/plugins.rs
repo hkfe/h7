@@ -401,7 +401,12 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
             log::write(format!(
                 "session {id}: started in the background by {plugin}"
             ));
-            session.send(&start.prompt).map_err(|e| e.to_string())?;
+            // It never started: no row is left behind for it.
+            if let Err(e) = session.send(&start.prompt) {
+                log::write(format!("session {id}: could not start ({e}), closed"));
+                hub.close(&id);
+                return Err(e.to_string());
+            }
             Ok(id)
         }
     };
