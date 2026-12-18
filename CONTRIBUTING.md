@@ -141,6 +141,23 @@ node_modules\.bin\bun test
 CI runs what a change needs (see [CI](#ci) below); run the rest
 yourself before you open a pull request.
 
+### Running QA
+
+`h7-qa` runs scenarios: TOML files of requests and expected replies and
+events, each against a fresh `h7-server` on a temp home with fake-claude
+(it never touches `~/.h7` or `~/.claude`). The protocol's conformance
+scenarios are in `protocol/conformance`, the smoke ones in
+`qa/scenarios/smoke`, their fixtures in `qa/fixtures`.
+
+```
+cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
+target\debug\h7-qa run protocol\conformance qa\scenarios\smoke
+```
+
+`--json` prints one line per scenario, with the failing step, what it
+expected and the last messages the client got; `--keep` keeps a failed
+scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
+
 ### Test tiers
 
 | Tier | What | Run it |
@@ -194,6 +211,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
+| `server/h7-manifest/` | rust, e2e, index (`registry.py` runs it) |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
@@ -287,6 +305,18 @@ end)
   `h7.sessions()` no longer lists it;
   `dormant` when an idle one with a chat stops its `claude` but stays
   listed, and `woke` when it reads its chat again; `*` for all).
+- `h7.approvals.on_request(fn(req, ctx))` reviews each tool approval
+  before it is shown (one hook per plugin; no permission needed). `req`
+  is read only: `tool`, `input`, `cwd`, `mode`, `agent_id`, `eligible`
+  (the user's rules that would allow it) and `offer` (the "don't ask
+  again" offer). Return nil to pass, `{verdict = "ask"}` to always show
+  it, `{verdict = "deny", reason = "..."}` to refuse it (Claude and the
+  user are told who and why), and `offer = false` or `offer = {scopes =
+  {...}}` to remove or narrow the offer. A hook can only narrow: `allow`
+  counts as pass. One that errors or takes longer than 250 ms counts as
+  asking; one whose plugin is turned off keeps every request asking until
+  it loads again or is disabled. The default `approvals` plugin is one:
+  `[plugins.approvals] deny`, `ask` and `offer_scopes` in config.toml.
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)` (`bypassPermissions` needs the `bypass` permission, see
   below), `:set_effort(e)` (from the next message), `:status()`,
