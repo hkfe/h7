@@ -1522,6 +1522,31 @@ export type On =
 
 --- H7's plugin API. Each plugin gets its own table.
 --- @since 1.0
+--- One line of a Claude chat, from h7.history.scan.
+--- @since 1.0
+export type HistoryItem = {
+  chat_id: string,
+  cwd: string?,
+  entry_id: string?,
+  at_ms: number?,
+  --- "user" or "assistant".
+  role: string,
+  text: string,
+}
+
+--- A batch of h7.history.scan: pass cursor to the next call. reset lists
+--- chats to read again from the start, gone the chats deleted.
+--- @since 1.0
+export type HistoryBatch = {
+  cursor: string?,
+  done: boolean?,
+  restarted: boolean?,
+  reset: {string}?,
+  gone: {string}?,
+  items: {HistoryItem}?,
+  error: string?,
+}
+
 declare h7: {
   --- Plugin API version and feature checks.
   --- This table is read-only.
@@ -1633,6 +1658,14 @@ declare h7: {
   --- Pin or unpin a chat by Claude chat id.
   --- @since 1.0
   pin_chat: (id: string, pinned: boolean) -> (),
+  --- Read every Claude chat on this computer with the history permission
+  --- (asked once; never for folder plugins), a batch at a time.
+  --- @since 1.0
+  history: {
+    --- Read the batch after cursor (nil: from the start), off the plugin thread.
+    --- @since 1.0
+    scan: (cursor: string?, callback: (batch: HistoryBatch, ctx: Context) -> ()) -> (),
+  },
   --- Approval hooks: one per plugin, which may only narrow what H7 does.
   approvals: {
     --- Set this plugin's hook (a second call replaces it). It answers at
