@@ -348,6 +348,13 @@ end)
   window moves the selection with the arrows (it skips headings and keeps
   it on its row id across redraws); other keys reach `fn`, and `ctx.row`
   is the selected row's id. `selected` counts when the list first shows.
+- `h7.chat(id)` is `{name, pinned, named_by}` or nil. Its `:meta()` is
+  what this plugin keeps about the chat (a table, `{}` at first) and
+  `:set_meta(key, value, {inherit = true}?)` sets a key (`nil` removes
+  it; with `inherit`, a fork of the chat gets it too). A plugin sees only
+  its own, at most 4 KiB per chat; folder plugins keep none
+  (`E_META_FOLDER`). `ctx.session:meta()` and `:set_meta` do the same for
+  the thread's chat, once it has one.
 - `ctx.window` is the id of the window a key came from (nil for an
   event); `h7.window(id, fn(ctx))` runs `fn` as in that window, its thread
   as `ctx.session`, so a timer can redraw one window's list. It returns
