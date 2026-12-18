@@ -1,0 +1,13 @@
+schema = 2
+name = "errors-bad-code"
+version = "0.1.0"
+description = "Contract fixture"
+authors = ["h7"]
+
+[h7]
+api = "^1.0"
+
+[errors."Net.Down"]
+level = "warn"
+message = "The weather service did not answer."
+help = "H7 tries again in a minute."
