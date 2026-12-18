@@ -25,7 +25,8 @@ use h7_protocol::PickOption;
 /// Plugin `id`'s own `h7` table: `h7.command(name, description, fn)`,
 /// `h7.on(event_kind, fn)`, `h7.theme(name, colors)`, `h7.motion(spec)`,
 /// `h7.key(key, description, fn(ctx), opts?)`, `h7.config(key)`,
-/// `h7.sessions()`, `h7.require(name)` (another script's module), and with a core `h7.rename_chat(id, name)` and
+/// `h7.sessions()`, `h7.clients()`, `h7.require(name)` (another script's
+/// module), and with a core `h7.rename_chat(id, name)` and
 /// `h7.pin_chat(id, pinned)`. Every function in it acts as `id`, whoever
 /// calls it.
 pub fn plugin_h7(
@@ -320,6 +321,7 @@ pub fn plugin_h7(
         lua.create_function(move |lua, ()| {
             let table = lua.create_table()?;
             table.set("version", about.version.clone())?;
+            table.set("api", crate::api_version::API_VERSION)?;
             table.set("ref", about.git_ref.clone())?;
             table.set("os", std::env::consts::OS)?;
             table.set("arch", std::env::consts::ARCH)?;
@@ -369,6 +371,14 @@ pub fn plugin_h7(
     h7.set(
         "require",
         lua.create_function(move |lua, name: String| require(lua, &r, &name))?,
+    )?;
+    let clients = setup.clients.clone();
+    h7.set(
+        "clients",
+        lua.create_function(move |lua, ()| {
+            let list = clients.as_ref().map(|f| f()).unwrap_or_default();
+            to_lua(lua, &list)
+        })?,
     )?;
     let (sessions, by_id) = (setup.sessions.clone(), setup.session_by_id.clone());
     h7.set(
@@ -730,7 +740,8 @@ fn call_back(
 /// `popup(key, {title, right, footer, lines, width, transition}, on_key?)`,
 /// `close(key)`, `label(target, text, style?)` and `action(name, arg?)`;
 /// `ctx.window` is the window a key or command came from (nil for an
-/// event or a timer): what is shown then goes to it alone.
+/// event or a timer): what is shown then goes to it alone. `ctx.client`
+/// is that connection's record, if known.
 pub fn context(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -740,7 +751,14 @@ pub fn context(
     size: Option<Size>,
 ) -> Result<Table> {
     let ctx = lua.create_table()?;
-    ctx.set("window", registry.borrow().window)?;
+    let window = registry.borrow().window;
+    ctx.set("window", window)?;
+    if let Some(window) = window
+        && let Some(client_of) = &registry.borrow().setup.client
+        && let Some(client) = client_of(window)
+    {
+        ctx.set("client", to_lua(lua, &client)?)?;
+    }
     ctx.set("row", registry.borrow().row.clone())?;
     if let Some(session) = session {
         ctx.set(
