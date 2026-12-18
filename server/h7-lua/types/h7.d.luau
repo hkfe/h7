@@ -415,6 +415,9 @@ export type ApprovalNeededEvent = {
   --- Rule the user can allow for the rest of the session, if offered.
   --- @since 1.0
   always: string?,
+  --- Where that rule may be kept: "session", "folder", "global".
+  --- @since 1.0
+  always_scopes: {string}?,
   --- Id of the subagent asking for approval, if any.
   --- @since 1.0
   agent_id: string?,
