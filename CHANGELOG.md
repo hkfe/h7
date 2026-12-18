@@ -9,135 +9,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.3.0] - 2026-12-18
 
+### Added
+
+- **Backends (experimental).** A thread can run on agent CLIs other than
+  Claude Code: an ACP driver for the Gemini CLI, OpenCode and any ACP
+  agent, and a Codex CLI driver over its app-server. A registry lists the
+  agent CLIs a thread can run on; protocol 7 adds `backends.list`.
+- **Fork a thread.** `/fork [name]` (the default `fork` plugin) starts a
+  new thread from the one you are in.
+- **"Don't ask again" where you choose.** An approval rule can apply to the
+  session, the folder or everywhere, and is kept in `config.toml`. The
+  default `approvals` plugin adds deny and ask lists.
+- **`h7 bug`.** Writes a scrubbed local bug report; `h7 bug --issue` files
+  it on GitHub after you say yes. The server and the window keep private
+  crash records, and the server notices an unclean exit at the next start.
+- **Plugin manifests (schema 2).** `plugin.toml` declares a plugin's
+  settings (`h7.settings`, `settings_changed`), its permissions (the
+  question shows the reason), what it needs, and the problems it can raise
+  (`ctx.problem`, `h7.fail`). A runtime's plugins are checked together and
+  load after what they need.
+- **More plugin API.** `h7.store` (a key-value store per plugin); `h7.emit`,
+  an event bus across runtimes; entry points run as tasks, with futures,
+  `:await` and `h7.spawn`; `h7.error` and a strict JSON codec;
+  `h7.api.version` and `h7.api.has`; `h7.fs.find_up` and `h7.fs.exists`;
+  `h7.scrub`; `h7.history.scan` and `h7.history.usage`;
+  `h7.approvals.on_request`; per-plugin chat meta; times on every event
+  and history entry. Plugins can open a chat by id, put a bar cell in a
+  list piece, and see the connected clients (so does `/version`).
+- **Plugin tools.** `h7 plugin new`, `test` and `types`;
+  `h7-server plugin-test`; `h7.d.luau` type definitions. An install that
+  stops part-way is undone. `h7pkg remove` keeps a plugin's data
+  (`--purge` deletes it). Lockfile version 2.
+- **Plugin health.** Load and entry times, overruns, errors and a log per
+  plugin, shown at the end of `/plugin info`.
+- **Two opt-in plugins:** `usage` (`/usage` by day and model) and
+  `timeline` (`/timeline` of a thread).
+- **Protocol 7.** The hello negotiates 6 to 7 and a client says who it is;
+  errors are typed, with retry hints. The window falls back to protocol 6
+  against an older server. `h7-client` is a Rust client for the protocol.
+- **h7.dev/docs:** a guide, the plugin directory, search, and a plugin API
+  reference.
+
 ### Changed
 
 - The source tree is reorganised: `protocol/`, `server/`, `clients/tui/`,
   `devtools/`. `h7 update` from a source install handles the move.
   Afterwards you may delete the leftover `tui/` folder in your clone (it
   holds only `node_modules` and `dist`).
-- CI: test timing, coverage on staging, a weekly CI report, cache tuning (#463)
-- CI: every push to staging and master gets its own run (#465)
-- Release: bump the default plugins with H7's version (#466)
-- Release: commit the plugin bump and work with either layout (#468)
-- Docs: what is core and what is a plugin (#469)
-- CI: upgrade smoke test from the last release (#470)
-- Docs: plugin API contract shared with the manifest and approvals (#471)
-- h7-lua: error values, h7.error, and a strict JSON codec (#472)
-- Repo: move to layout C (protocol/, server/, clients/tui, devtools/) (#473)
-- CI: scripts/check-deps.py enforces the layout and dependency rules (#476)
-- h7-lua: entry points run as tasks; futures, :await and h7.spawn (#477)
-- Docs: h7.dev/docs (guide, plugin directory, search and keys) (#478)
-- Server: refuse to start when the thread epoch cannot be written (#479)
-- Core: shell rules check the command as sent; saved rules that skip the floor allow nothing (#480)
-- Devtools: h7-snap, cell diffs drawn as PNGs (#482)
-- Plugins: notify, history and index permissions (#483)
-- Plugins: a command that times out is an error, never a prompt to Claude (#484)
-- Protocol: protocol/client, the Rust client (h7-client) (#485)
-- Core: approval gate types and compose (#486)
-- Plugins: h7.fs.find_up and h7.fs.exists (#487)
-- Protocol and TUI: open a chat by id from a plugin (#488)
-- Plugins: shared semver cases and a Cargo-compatible semver for h7pkg (#489)
-- Core: run approvals through an async gate (#490)
-- Plugins: h7-manifest reads and checks plugin.toml (#491)
-- h7-lua: h7.api.version and h7.api.has (#492)
-- QA: the h7-qa skill (#493)
-- Plugins: h7.approvals.on_request (#494)
-- Registry: schema-2 manifests are checked by h7-manifest (#495)
-- Plugins: default trust follows the code that loads; /plugins stays global (#497)
-- Plugins: event times, history times and turn facts (#498)
-- Protocol 7: the hello negotiates 6 to 7 and a client declares who it is (#499)
-- TUI: says protocol 7 and who it is, and falls back to 6 (#501)
-- Plugins: per-plugin chat meta (#502)
-- Plugins: lockfile version 2 with merged entries and pinned defaults (#503)
-- Plugin: approvals (default), deny and ask lists (#504)
-- History: incremental scan of all Claude chats, h7.history.scan (#505)
-- Core: h7.scrub, the scrubber every part of H7 can use (#506)
-- Core: a config.toml writer by key that keeps the file's formatting (#507)
-- CI: the index job builds h7-manifest (#508)
-- Test: properties of the Claude line parser (#509)
-- h7-lua: h7.d.luau for today's plugin API, with drift tests (#510)
-- Approvals: rules kept for a folder, everywhere and in config.toml (#511)
-- h7-lua: h7.on returns a subscription; h7.chats groups the chat functions (#512)
-- Docs: plugin directory from index.json (#513)
-- Docs: search, keys, and the landing page links to /docs (#514)
-- Test: request lines survive any split and any bytes (#515)
-- QA: h7-qa runs TOML scenarios against a real server (#516)
-- Repo: the release skill (#517)
-- TUI: property tests for the line reader and encoder (#518)
-- Plugins: /plugin passes arguments as JSON and runs listed commands only (#519)
-- Plugins and /version see the clients (#520)
-- Server: a testkit feature for chaos tests (#521)
-- Test: properties of the approval rules and their floor (#522)
-- Threads: fork a thread (#523)
-- Protocol: typed errors with retry hints (#524)
-- Plugin: fork (default), /fork [name] (#525)
-- Plugins: h7.settings from the manifest, with settings_changed (#526)
-- History: token usage from Claude's chats, h7.history.usage (#527)
-- Test: the commands fixture is a repository of its own (#528)
-- h7-lua: h7.store, a key-value store per plugin (#529)
-- h7-lua: an event bus within a runtime: h7.emit (#530)
-- Tests: every harness gets its own lock dir and Claude dir (#531)
-- Plugins: H7 shares the plugin folder lock with h7pkg (#532)
-- fake-claude: a chaos script and its pid file (#533)
-- h7-lua: a plugin test kit: h7-server plugin-test (#534)
-- h7-qa repl: drive a server from one shell command (#535)
-- Approvals: choose where "don't ask again" applies (#537)
-- Docs: a plugin API reference made from the editor definitions (#538)
-- Devtools: a shape fingerprint of Claude's stream-json and a parser replay (#539)
-- Server: private crash records for panics (#540)
-- Server: Discord behind a cargo feature (#541)
-- TUI: snapshot scenes and the .snap writer (#542)
-- Devtools: fuzz targets, seeds and regression replay (#543)
-- CI: before/after/diff photos in a sticky PR comment (#544)
-- Test: persistence survives a kill inside a write and a full disk (#545)
-- Test: a claude that dies or garbles mid-turn (#546)
-- Types: session:fork, and meta on chats and sessions (#547)
-- TUI: crash records for errors nobody caught (#548)
-- CI: a qa job runs the conformance and smoke scenarios (#549)
-- Server: notice an unclean exit at the next start (#550)
-- Plugins: ctx.problem and h7.fail raise declared problems (#551)
-- Plugins: permissions from the manifest, with the reason in the question (#552)
-- Plugins: each runtime's plugins are checked together and load after what they need (#553)
-- Tests: the bundled plugins load with their manifests (#554)
-- List piece: a bar cell (#555)
-- Discord: settings under [plugins.discord], the old table still counting (#556)
-- Backends: the seam crate h7-backend holds events, answers and process trees (#557)
-- Test: call every plugin API function with anything (#558)
-- h7pkg: h7 plugin new, test and types (#559)
-- Backends: the Backend and Driver traits, caps and catalogs; Claude implements them (#560)
-- Backends: a session runs on any Backend through its Driver (#561)
-- Backends: a JSON-RPC peer for agent CLIs over stdio (#562)
-- Plugin: usage (opt-in), /usage by day and model (#563)
-- Backends: an experimental ACP driver for the Gemini CLI, OpenCode and any ACP agent (#564)
-- h7 bug: a scrubbed local report (#565)
-- Backends: an experimental Codex CLI driver over its app-server (#566)
-- h7pkg: remove keeps a plugin's data; --purge deletes it (#567)
-- Backends: a registry of the agent CLIs a thread can run on (#568)
-- Types: at_ms on every event and history entry, a turn's facts (#570)
-- Plugin: timeline (opt-in), /timeline of a thread (#571)
-- Plugins: a stats book of load and entry times, overruns, errors and a log (#572)
-- Plugins: a plugin's health at the end of /plugin info (#573)
-- Protocol 7: backends.list (#574)
-- CI: say when a new Claude CLI is out (#575)
-- Devtools: record the real Claude CLI and report drift (owner-run) (#576)
-- Plugins: an install journal; an install that stops part-way is undone (#577)
-- h7-claude: control replies are never dropped; initialize behind a flag (#578)
-- Docs: backends (#579)
-- h7 bug --issue: file it, after you say yes (#580)
-- CI: the manifest crate's users are tested with it (#582)
-- h7-lua: the bus across runtimes, with origin rules (#584)
-- CI: stop queueing stale staging runs (#585)
-- Skills: h7-chaos, h7-drift, h7-bug (#586)
-- CI: snapshot check and pictures of the change (#587)
-- Plugins: a timer or task health() leaves is dropped (#588)
-- CI: quality nightly (fuzzing and deep property tests) (#589)
-- Skills: h7-snap (#590)
-- h7pkg: recovery no longer blocks every plugin command after an early kill (#591)
-- h7.store: a pending purge is done before the store is read (#592)
-- Manifest: a schema-2 plugin may ask for history (#593)
-- Scrubber: a secret inside another key's value is redacted (#594)
-- Approvals: a v0.2 window's "don't ask again" no longer strands the call (#595)
-- /plugin: options before reset-defaults are read as options (#596)
+- Discord is behind a cargo feature. Its settings move to
+  `[plugins.discord]`; the old table still counts.
+- `/plugin` passes arguments as JSON and runs only the commands a plugin
+  lists.
+- Default plugin trust follows the code that loads; `/plugins` stays
+  global.
+- H7 and h7pkg share the plugin folder lock.
+- `config.toml` is written key by key and keeps its formatting.
+
+### Fixed
+
+- Shell approval rules check the command as sent, and a saved rule that
+  skips the floor allows nothing.
+- The server refuses to start when it cannot write the thread epoch.
+- A plugin command that times out is an error, never a prompt to Claude.
+- Control replies from Claude are never dropped.
+- A timer or task that a plugin's `health()` leaves behind is dropped.
+- h7pkg recovery no longer blocks every plugin command after an early kill.
+- `h7.store` finishes a pending purge before the store is read.
+- A schema-2 plugin may ask for history.
+- The scrubber redacts a secret inside another key's value.
+- A "don't ask again" from a v0.2 window no longer strands the call.
+- `/plugin`: options before `reset-defaults` are read as options.
 
 ## [0.2.1] - 2026-12-18
 
