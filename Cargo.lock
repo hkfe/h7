@@ -171,6 +171,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-client"
+version = "0.2.1"
+dependencies = [
+ "h7-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "h7-core"
 version = "0.2.1"
 dependencies = [
