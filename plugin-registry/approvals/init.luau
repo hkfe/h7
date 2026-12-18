@@ -1,0 +1,207 @@
+-- Approval policy: deny lists and ask lists on top of H7's approval gate.
+--
+-- H7's core decides what "don't ask again" covers; this plugin can only
+-- narrow that. A call matching `deny` is refused (Claude is told "denied
+-- by approvals: ..."); one matching `ask` is always shown to you, even
+-- when a rule you kept would allow it. With nothing configured it changes
+-- nothing.
+--
+-- config.toml:
+--   [plugins.approvals]
+--   deny = ["Bash(rm -rf *)", "Write(**/.env)", "Edit(**/.env)"]
+--   ask  = ["Bash(git push*)", "WebFetch(*.internal)"]
+--   offer_scopes = ["session"]   -- where "don't ask again" may keep a rule
+--
+-- A pattern is `Tool` (every call of it) or `Tool(glob)`. The glob is
+-- matched against the command (Bash, PowerShell: the whole command and each
+-- part of a compound one), the file path (Read, Edit, MultiEdit, Write,
+-- NotebookEdit; `\` read as `/`, any case on Windows) or the URL's host
+-- (WebFetch). `*` is any run of characters (in a path, within one folder),
+-- `**` any run across folders, `?` one character.
+--
+-- Lists are a convenience, not a sandbox: a command can reach the same
+-- thing in ways a glob does not see (a script, a variable, `$(...)`).
+--
+-- With empty lists nothing is registered, so approvals never wait for
+-- plugins; lists added later are picked up at the next message.
+--
+-- H7 installs this file as <h7-home>/scripts/approvals/init.luau.
+
+local SHELLS = { Bash = true, PowerShell = true }
+local FILE_TOOLS = { Read = true, Edit = true, MultiEdit = true, Write = true, NotebookEdit = true }
+local SCOPES = { session = true, folder = true, global = true }
+local windows = h7.about().os == "windows"
+
+-- Whether all of `text` matches glob `pat`. In a path, `*` and `?` stop
+-- at `/`, and `**/` also matches no folder at all.
+local function glob(pat: string, text: string, path: boolean): boolean
+  local function from(p: number, t: number): boolean
+    while p <= #pat do
+      local c = string.sub(pat, p, p)
+      if c == "*" then
+        if string.sub(pat, p + 1, p + 1) == "*" then
+          local rest = p + 2
+          if string.sub(pat, rest, rest) == "/" and from(rest + 1, t) then
+            return true
+          end
+          for k = t, #text + 1 do
+            if from(rest, k) then
+              return true
+            end
+          end
+          return false
+        end
+        for k = t, #text + 1 do
+          if from(p + 1, k) then
+            return true
+          end
+          if path and string.sub(text, k, k) == "/" then
+            return false
+          end
+        end
+        return false
+      elseif c == "?" then
+        if t > #text or (path and string.sub(text, t, t) == "/") then
+          return false
+        end
+      elseif string.sub(text, t, t) ~= c then
+        return false
+      end
+      p += 1
+      t += 1
+    end
+    return t > #text
+  end
+  return from(1, 1)
+end
+
+-- `Tool(glob)` as its tool and glob; a bare `Tool` has no glob.
+local function parse(spec: string): (string?, string?)
+  local tool, inner = string.match(spec, "^%s*([%w_%-%*]+)%((.*)%)%s*$")
+  if tool then
+    return tool, inner
+  end
+  return string.match(spec, "^%s*([%w_%-%*]+)%s*$"), nil
+end
+
+-- What a call's glob is matched against: commands (a compound one also
+-- part by part), a path, or a host. Empty for any other tool.
+local function subjects(tool: string, input: any): ({ string }, boolean)
+  if type(input) ~= "table" then
+    return {}, false
+  end
+  if SHELLS[tool] and type(input.command) == "string" then
+    local all = { input.command }
+    for part in string.gmatch(input.command, "[^;&|\n]+") do
+      local trimmed = string.match(part, "^%s*(.-)%s*$")
+      if trimmed ~= "" and trimmed ~= input.command then
+        table.insert(all, trimmed)
+      end
+    end
+    return all, false
+  end
+  if FILE_TOOLS[tool] then
+    local file = input.file_path or input.notebook_path
+    if type(file) ~= "string" then
+      return {}, true
+    end
+    file = string.gsub(file, "\\", "/")
+    return { if windows then string.lower(file) else file }, true
+  end
+  if tool == "WebFetch" and type(input.url) == "string" then
+    local host = string.match(input.url, "^%a[%w+.%-]*://([^/?#]+)")
+    if host then
+      host = string.gsub(host, "^.*@", "")
+      host = string.gsub(host, ":%d+$", "")
+      return { string.lower(host) }, false
+    end
+  end
+  return {}, false
+end
+
+-- The first pattern of `list` the call matches, if any.
+local function matching(list: any, tool: string, input: any): string?
+  if type(list) ~= "table" then
+    return nil
+  end
+  local texts, path = subjects(tool, input)
+  for _, spec in list do
+    if type(spec) == "string" then
+      local want, pat = parse(spec)
+      if want and glob(want, tool, false) then
+        if pat == nil then
+          return spec
+        end
+        if path and windows then
+          pat = string.lower((string.gsub(pat, "\\", "/")))
+        end
+        for _, text in texts do
+          if glob(pat, text, path) then
+            return spec
+          end
+        end
+      end
+    end
+  end
+  return nil
+end
+
+-- `offer_scopes`, if set: the known scope names it lists.
+local function scopes(value: any): { string }?
+  if type(value) ~= "table" then
+    return nil
+  end
+  local kept = {}
+  for _, name in value do
+    if type(name) == "string" and SCOPES[name] then
+      table.insert(kept, name)
+    end
+  end
+  return kept
+end
+
+local function decide(req)
+  local denied = matching(h7.config("plugins.approvals.deny"), req.tool, req.input)
+  if denied then
+    return { verdict = "deny", reason = "matches " .. denied }
+  end
+  local offer_scopes = scopes(h7.config("plugins.approvals.offer_scopes"))
+  local offer = if offer_scopes then { scopes = offer_scopes } else nil
+  if matching(h7.config("plugins.approvals.ask"), req.tool, req.input) then
+    return { verdict = "ask", offer = offer }
+  end
+  if offer then
+    return { offer = offer }
+  end
+  return nil
+end
+
+-- Whether the user set anything for this plugin.
+local function configured(): boolean
+  local function some(value: any): boolean
+    return type(value) == "table" and next(value) ~= nil
+  end
+  return some(h7.config("plugins.approvals.deny"))
+    or some(h7.config("plugins.approvals.ask"))
+    or h7.config("plugins.approvals.offer_scopes") ~= nil
+end
+
+local hooked = false
+local function hook()
+  if not hooked and configured() then
+    hooked = true
+    h7.approvals.on_request(decide)
+  end
+end
+
+hook()
+if not hooked then
+  h7.on("user", function()
+    hook()
+  end)
+end
+
+return {
+  glob = glob,
+  matching = matching,
+}

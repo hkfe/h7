@@ -267,6 +267,18 @@ end)
   `h7.sessions()` no longer lists it;
   `dormant` when an idle one with a chat stops its `claude` but stays
   listed, and `woke` when it reads its chat again; `*` for all).
+- `h7.approvals.on_request(fn(req, ctx))` reviews each tool approval
+  before it is shown (one hook per plugin; no permission needed). `req`
+  is read only: `tool`, `input`, `cwd`, `mode`, `agent_id`, `eligible`
+  (the user's rules that would allow it) and `offer` (the "don't ask
+  again" offer). Return nil to pass, `{verdict = "ask"}` to always show
+  it, `{verdict = "deny", reason = "..."}` to refuse it (Claude and the
+  user are told who and why), and `offer = false` or `offer = {scopes =
+  {...}}` to remove or narrow the offer. A hook can only narrow: `allow`
+  counts as pass. One that errors or takes longer than 250 ms counts as
+  asking; one whose plugin is turned off keeps every request asking until
+  it loads again or is disabled. The default `approvals` plugin is one:
+  `[plugins.approvals] deny`, `ask` and `offer_scopes` in config.toml.
 - `ctx.session:send(text)`, `:interrupt()`, `:set_model(m)`,
   `:set_mode(m)` (`bypassPermissions` needs the `bypass` permission, see
   below), `:set_effort(e)` (from the next message), `:status()`,

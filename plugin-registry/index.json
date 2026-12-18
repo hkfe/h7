@@ -16,6 +16,19 @@
       ],
       "version": "0.2.1"
     },
+    "approvals": {
+      "author": "h7",
+      "default": true,
+      "description": "Deny and ask lists for tool approvals, on top of H7's own rules",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "3c34b595ff383c1ef58cd0d0ccb3a639df0f94fc5c20bea565546da21ef22fa3",
+      "min_h7": "0.2.1",
+      "requires": [],
+      "version": "0.2.1"
+    },
     "autotitle": {
       "author": "h7",
       "default": true,
