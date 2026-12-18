@@ -50,7 +50,7 @@ class AffectedTest(unittest.TestCase):
         return affected.affected(META, files)
 
     def test_the_workspace_is_what_this_test_expects(self):
-        for name in ["h7-protocol", "h7-core", "h7-claude", "h7-history", "h7-lua", "h7-server", "fake-claude"]:
+        for name in ["h7-protocol", "h7-core", "h7-claude", "h7-history", "h7-lua", "h7-manifest", "h7-server", "fake-claude"]:
             self.assertIn(name, EVERY)
 
     def test_nothing_rust(self):
@@ -86,11 +86,15 @@ class AffectedTest(unittest.TestCase):
             self.assertEqual(self.check([path]), "all", path)
 
     def test_plugins_are_tested_from_rust(self):
-        self.assertEqual(self.check(["plugin-registry/motion/init.luau"]), ["h7-lua", "h7-server"])
+        self.assertEqual(self.check(["plugin-registry/motion/init.luau"]), ["h7-lua", "h7-manifest", "h7-server"])
         self.assertEqual(self.check(["tools/h7pkg/core.py"]), ["h7-server"])
 
+    def test_shared_fixtures_test_the_manifest_crate(self):
+        self.assertEqual(self.check(["qa/fixtures/semver.json"]), ["h7-manifest"])
+        self.assertEqual(self.check(["server/h7-manifest/src/lib.rs"]), ["h7-manifest"])
+
     def test_all_packages_is_all(self):
-        files = [f"server/{p}/src/lib.rs" for p in ["h7-claude", "h7-history", "h7-discord"]]
+        files = [f"server/{p}/src/lib.rs" for p in ["h7-claude", "h7-history", "h7-discord", "h7-manifest"]]
         files.append("devtools/fake-claude/src/lib.rs")
         self.assertEqual(self.check(files), "all")
 

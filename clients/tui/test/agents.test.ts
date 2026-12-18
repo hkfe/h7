@@ -174,6 +174,25 @@ test("open_session (the agents dashboard's enter on a background session) switch
   }
 })
 
+test("open_chat (a plugin's search hit) opens that stored chat", async () => {
+  w = await world()
+  w.server.ui({ kind: "action", name: "open_chat", arg: "chat-1" })
+  await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
+  expect(w.server.received.some((m) => m.type === "session.open" && m.chat_id === "chat-1")).toBe(true)
+  expect(w.app.transcript.items.map((i) => i.kind)).toEqual(["user", "tool", "assistant"])
+})
+
+test("an action this client does not know is ignored", async () => {
+  w = await world()
+  const before = w.app.session!.session_id
+  // A newer server's action, which this version's types do not name.
+  w.server.ui({ kind: "action", name: "from_the_future" as unknown as "toast", arg: "x" })
+  w.server.ui({ kind: "action", name: "toast", arg: "still here" })
+  await waitFor(() => w!.app.toastText() === "still here", "the next action")
+  expect(w.app.session!.session_id).toBe(before)
+  expect(w.app.quit).toBeFalsy()
+})
+
 test("compose puts a plugin's text in the input to edit and send", async () => {
   w = await world()
   w.server.ui({ kind: "action", name: "compose", arg: "/dispatch edit\nTitle\n\nBody" })

@@ -1,0 +1,153 @@
+//! A command or key the plugins do not answer in time is an error the
+//! window shows, never "not handled": a window sends a command nobody
+//! handles to Claude as typed. A command still queued when its caller
+//! gives up never runs.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use support::{Client, Server};
+
+/// A server whose callers wait 1 s for the plugin thread, whose plugins
+/// may run 3 s, with only the test's plugin.
+fn server() -> Server {
+    let server = Server::start_with(&[
+        ("H7_PLUGIN_BUDGET_MS", "3000"),
+        ("H7_PLUGIN_CALL_WAIT_MS", "1000"),
+    ]);
+    let path = server.home.join("config.toml");
+    let config = fs::read_to_string(&path).unwrap();
+    let defaults = [
+        "motion",
+        "themes",
+        "status",
+        "agents",
+        "thinking",
+        "git",
+        "chats",
+        "models",
+        "working",
+        "saver",
+        "autotitle",
+    ];
+    let off = serde_json::to_string(&defaults).unwrap();
+    fs::write(&path, format!("{config}[plugins]\ndisabled = {off}\n")).unwrap();
+    let dir = server.home.join("scripts");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("slow.luau"), SLOW).unwrap();
+    server
+}
+
+const SLOW: &str = r#"h7.command("slow", "Runs past the wait", function(args, ctx) while true do end end)
+h7.command("mark", "Says it ran", function(args, ctx) ctx.notify("marked") end)
+h7.key("ctrl+g", "slow", function(ctx) while true do end end)"#;
+
+async fn command(client: &mut Client, cwd: &Path, name: &str) -> Result<Value, Value> {
+    let request = json!({"type":"command.run","cwd":cwd,"name":name,"args":""});
+    client.request(request).await
+}
+
+/// Waits until the plugins have loaded and answer `mark`.
+async fn loaded(client: &mut Client, cwd: &Path) {
+    for _ in 0..50 {
+        if let Ok(reply) = command(client, cwd, "mark").await
+            && reply["handled"] == true
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("the plugins never answered");
+}
+
+/// How many `marked` notices `client` has read.
+fn marks(client: &Client) -> usize {
+    (client.queued().iter())
+        .filter(|m| m["type"] == "ui" && m["piece"]["text"] == "marked")
+        .count()
+}
+
+#[tokio::test]
+async fn a_timed_out_command_is_busy_and_not_handled_false() {
+    let server = server();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    loaded(&mut client, &dir).await;
+    let error = command(&mut client, &dir, "slow").await.unwrap_err();
+    assert_eq!(error["type"], "error", "{error}");
+    assert_eq!(error["code"], "busy", "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("/slow"), "{message}");
+    // A key is the same, once the plugin thread is free.
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    let key = json!({"type":"ui.key","cwd":dir,"key":"ctrl+g","columns":80,"rows":24});
+    let error = client.request(key).await.unwrap_err();
+    assert_eq!(error["code"], "busy", "{error}");
+}
+
+#[tokio::test]
+async fn a_command_queued_past_call_wait_is_dropped_not_run() {
+    let server = server();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    loaded(&mut b, &dir).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = marks(&b);
+    // `slow` holds the plugin thread for 3 s; `mark` waits behind it and
+    // its caller gives up first.
+    let (slow, mark) = tokio::join!(command(&mut a, &dir, "slow"), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        command(&mut b, &dir, "mark").await
+    });
+    assert_eq!(slow.unwrap_err()["code"], "busy");
+    assert_eq!(mark.unwrap_err()["code"], "busy");
+    // Once the plugin thread is free, `mark` runs when asked again, and
+    // only then: the one given up never ran.
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    assert_eq!(
+        command(&mut b, &dir, "mark").await.unwrap()["handled"],
+        true
+    );
+    assert_eq!(marks(&b), before + 1, "{:?}", b.queued());
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(log.contains("/mark was given up before it ran"), "{log}");
+}
+
+#[tokio::test]
+async fn a_command_that_finishes_late_shows_nothing_anywhere() {
+    let server = server();
+    fs::write(
+        server.home.join("scripts").join("late.luau"),
+        r#"h7.command("late", "Ends after the wait", function(args, ctx)
+            local t = os.clock()
+            while os.clock() - t < 1.5 do end
+            ctx.notify("late")
+        end)"#,
+    )
+    .unwrap();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = server.client().await;
+    loaded(&mut a, &dir).await;
+    let error = command(&mut a, &dir, "late").await.unwrap_err();
+    assert_eq!(error["code"], "busy", "{error}");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("may still finish"), "{message}");
+    // Once it has ended, neither window got its notice.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for client in [&mut a, &mut b] {
+        let reply = command(client, &dir, "mark").await.unwrap();
+        assert_eq!(reply["handled"], true);
+        let late = (client.queued().iter())
+            .filter(|m| m["type"] == "ui" && m["piece"]["text"] == "late")
+            .count();
+        assert_eq!(late, 0, "{:?}", client.queued());
+    }
+}
