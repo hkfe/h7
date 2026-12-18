@@ -785,6 +785,18 @@ impl Hub {
         }
     }
 
+    /// The thread window `conn_id` shows (`Some(None)`: none), `None` if
+    /// there is no such window.
+    pub fn window_thread(&self, conn_id: u64) -> Option<Option<Session>> {
+        let state = self.state();
+        state.conns.get(&conn_id)?;
+        let on = state.attached.get(&conn_id);
+        Some(
+            on.and_then(|id| state.sessions.get(id))
+                .map(|live| live.session.clone()),
+        )
+    }
+
     /// Takes window `conn_id` off thread `session_id`, if it is on it.
     /// `None` if there is no such thread; else whether the thread ended
     /// (it was empty, see [`empty`]).
@@ -1199,7 +1211,31 @@ impl Hub {
     pub fn deliver(&self, conn: Option<&Conn>, shown: Shown) {
         let mut state = self.state();
         let conns: Vec<Conn> = state.conns.values().cloned().collect();
-        let closes = (shown.ui.iter()).any(|ui| matches!(ui.piece, UiPiece::Close { .. }));
+        // What goes to one window alone, as about the thread it shows now;
+        // nowhere once the window is gone.
+        let windows: BTreeMap<String, Option<(Conn, Option<String>)>> = (shown.windows.iter())
+            .map(|(ui_id, window)| {
+                let to = (state.conns.get(window))
+                    .map(|conn| (conn.clone(), state.attached.get(window).cloned()));
+                (ui_id.clone(), to)
+            })
+            .collect();
+        let to_window = |ui: &Ui| -> bool {
+            let Some(to) = windows.get(&ui.ui_id) else {
+                return false;
+            };
+            if let Some((conn, session_id)) = to {
+                conn.send(ServerMessage::Ui {
+                    ui_id: ui.ui_id.clone(),
+                    session_id: session_id.clone(),
+                    piece: ui.piece.clone(),
+                });
+            }
+            true
+        };
+        let closes = (shown.ui.iter()).any(|ui| {
+            matches!(ui.piece, UiPiece::Close { .. }) && !shown.windows.contains_key(&ui.ui_id)
+        });
         // Every window, as the scripts share their views: the global
         // runtime's for every thread (until views are per window).
         let folder: BTreeMap<u64, Conn> = match shown.session_id.as_deref() {
@@ -1225,6 +1261,9 @@ impl Hub {
                 None => conns,
             };
             for ui in shown.ui {
+                if to_window(&ui) {
+                    continue;
+                }
                 if gone && matches!(ui.piece, UiPiece::Status { .. } | UiPiece::Panel { .. }) {
                     continue;
                 }
@@ -1239,6 +1278,9 @@ impl Hub {
             return;
         };
         for ui in shown.ui {
+            if to_window(&ui) {
+                continue;
+            }
             if matches!(ui.piece, UiPiece::Close { .. }) {
                 // About no session: a window on another chat of the folder
                 // takes it as about the chat it shows.
