@@ -94,11 +94,13 @@ ctx.notify(type(t) .. " " .. #t)
 local u = {1, 2}
 ctx.notify(tostring(h7.array(u) == u))
 local ok, err = pcall(h7.array, 3)
-ctx.notify(tostring(ok) .. " " .. tostring(err))"#,
+ctx.notify(tostring(ok) .. " " .. tostring(err))
+ctx.notify(tostring((pcall(h7.array, table.freeze({})))))"#,
     );
     assert_eq!(out[0], "true true");
     assert_eq!(out[1], "table 0");
     assert_eq!(out[2], "true");
     assert!(out[3].starts_with("false"), "{out:?}");
     assert!(out[3].contains("h7/bad_argument"), "{out:?}");
+    assert_eq!(out[4], "false");
 }

@@ -21,6 +21,11 @@ use serde_json::{Map, Number, Value as Json};
 
 /// How deep tables may nest.
 pub const MAX_DEPTH: usize = 128;
+/// The most values one encoding holds, counted as it expands: a table
+/// shared many times counts each time.
+pub const MAX_NODES: usize = 1_000_000;
+/// The most string bytes one encoding holds, counted the same way.
+pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Tables `h7.array` marked (or that came from a JSON array), weakly held.
 const ARRAYS: &str = "h7.json.arrays";
@@ -93,6 +98,8 @@ pub fn encode(lua: &Lua, value: &Value) -> std::result::Result<Json, EncodeError
         arrays,
         path: Vec::new(),
         open: HashSet::new(),
+        nodes: 0,
+        bytes: 0,
     };
     encoder.value(value)
 }
@@ -107,6 +114,9 @@ struct Encoder {
     path: Vec<Step>,
     /// The tables being encoded, outermost first: one seen again is a cycle.
     open: HashSet<usize>,
+    /// Values and string bytes so far (see [`MAX_NODES`], [`MAX_BYTES`]).
+    nodes: usize,
+    bytes: usize,
 }
 
 impl Encoder {
@@ -134,6 +144,10 @@ impl Encoder {
     }
 
     fn value(&mut self, value: &Value) -> std::result::Result<Json, EncodeError> {
+        self.nodes += 1;
+        if self.nodes > MAX_NODES {
+            return Err(self.fail(format!("more than {MAX_NODES} values")));
+        }
         match value {
             Value::Nil => Ok(Json::Null),
             v if is_null(v) => Ok(Json::Null),
@@ -141,7 +155,13 @@ impl Encoder {
             Value::Integer(i) => Ok(Json::Number(Number::from(*i))),
             Value::Number(n) => self.number(*n),
             Value::String(s) => match s.to_str() {
-                Ok(s) => Ok(Json::String(s.to_string())),
+                Ok(s) => {
+                    self.bytes += s.len();
+                    if self.bytes > MAX_BYTES {
+                        return Err(self.fail(format!("more than {MAX_BYTES} bytes of text")));
+                    }
+                    Ok(Json::String(s.to_string()))
+                }
                 Err(_) => Err(self.fail("a string that is not UTF-8")),
             },
             Value::Table(t) => self.table(t),
@@ -234,6 +254,10 @@ impl Encoder {
             let Ok(key) = key.to_str().map(|k| k.to_string()) else {
                 return Err(self.fail("a key that is not UTF-8"));
             };
+            self.bytes += key.len();
+            if self.bytes > MAX_BYTES {
+                return Err(self.fail(format!("more than {MAX_BYTES} bytes of text")));
+            }
             self.path.push(Step::Key(key.clone()));
             let item = self.value(&value)?;
             self.path.pop();
@@ -377,6 +401,17 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.reason.contains("deeper"), "{e}");
+    }
+
+    #[test]
+    fn a_shared_table_that_expands_too_far_fails() {
+        let lua = lua();
+        let e = enc(
+            &lua,
+            "local t = {1}; for i = 1, 25 do t = {t, t} end; return {data = t}",
+        )
+        .unwrap_err();
+        assert!(e.reason.contains("values"), "{e}");
     }
 
     #[test]
