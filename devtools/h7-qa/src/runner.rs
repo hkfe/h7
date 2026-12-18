@@ -59,6 +59,8 @@ struct Window {
     client: Option<Client>,
     seen: Vec<Value>,
     cursor: usize,
+    /// The last id its requests used (from 1000, clear of the client's).
+    next_id: u64,
 }
 
 struct Run<'a> {
@@ -115,7 +117,7 @@ fn failed(name: &str, file: &str, begun: Instant, step: usize, why: String) -> O
 
 impl<'a> Run<'a> {
     async fn start(scenario: &'a Scenario, file: &Path, bins: &Bins) -> Result<Run<'a>, String> {
-        let sandbox = Sandbox::start(bins, |root| {
+        let mut sandbox = Sandbox::start(bins, |root| {
             spawn::setup(
                 root,
                 &bins.fake_claude,
@@ -138,6 +140,8 @@ impl<'a> Run<'a> {
                 fs::write(dir.join(name), code).map_err(|e| e.to_string())?;
             }
         }
+        // Started once its chats and scripts are there.
+        sandbox.spawn()?;
         let mut saved = BTreeMap::new();
         saved.insert("WORK".into(), json!(sandbox.work.to_string_lossy()));
         saved.insert("HOME7".into(), json!(sandbox.home.to_string_lossy()));
@@ -151,6 +155,7 @@ impl<'a> Run<'a> {
                     client: None,
                     seen: Vec::new(),
                     cursor: 0,
+                    next_id: 1000,
                 }
             })
             .collect();
@@ -245,6 +250,9 @@ impl<'a> Run<'a> {
             self.connect(at).await.map_err(plain)?;
         }
         if let Some(line) = &step.send_raw {
+            if let Ok(request) = serde_json::from_str::<Value>(line) {
+                self.inside_work(&request).map_err(plain)?;
+            }
             let line = format!("{}\n", line.trim_end_matches('\n'));
             let client = self.client(at).map_err(plain)?;
             client
@@ -259,7 +267,7 @@ impl<'a> Run<'a> {
         let mut matched = None;
         if let Some(send) = &step.send {
             let send = matcher::substitute(send, &self.saved).map_err(plain)?;
-            let reply = self.request(at, send).await.map_err(plain)?;
+            let reply = self.request(at, send, within).await.map_err(plain)?;
             let for_reply = expect.as_ref().is_some_and(is_reply_shape);
             match &expect {
                 Some(want) if for_reply => {
@@ -267,7 +275,9 @@ impl<'a> Run<'a> {
                         return Err((format!("the reply: {why}; got {reply}"), expect.clone()));
                     }
                 }
-                None if reply["type"] == "error" => {
+                // Not waiting for an error: one is a failure, whatever
+                // comes after it.
+                _ if reply["type"] == "error" => {
                     return Err((format!("the request failed: {reply}"), None));
                 }
                 _ => {}
@@ -282,6 +292,9 @@ impl<'a> Run<'a> {
         }
         if step.expect_closed {
             self.expect_closed(at, within).await.map_err(plain)?;
+        }
+        if !step.expect_absent.is_empty() && matched.is_none() {
+            return Err(plain("expect_absent: no message was matched".into()));
         }
         if let Some(message) = &matched {
             for path in &step.expect_absent {
@@ -303,19 +316,56 @@ impl<'a> Run<'a> {
         (window.client.as_mut()).ok_or_else(|| format!("client {} is not connected", window.name))
     }
 
-    /// Sends a request; its reply (an error too) as JSON. What came before
-    /// the reply stays for later steps.
-    async fn request(&mut self, at: usize, send: Value) -> Result<Value, String> {
-        let client = self.client(at)?;
-        let reply = match client.request_value(send).await {
-            Ok(reply) => reply,
-            Err(ServerError::Refused { code, message }) => {
-                json!({"type":"error","code":code,"message":message})
-            }
-            Err(e) => return Err(format!("the request got no reply: {e}")),
+    /// Sends a request with an id of its own and waits up to `within` for
+    /// its reply (an error too), as the server sent it. Everything the
+    /// client reads, the reply included, goes into what it has seen.
+    async fn request(
+        &mut self,
+        at: usize,
+        mut send: Value,
+        within: Duration,
+    ) -> Result<Value, String> {
+        self.inside_work(&send)?;
+        let window = &mut self.windows[at];
+        window.next_id += 1;
+        let id = window.next_id;
+        send["id"] = json!(id);
+        let Some(client) = window.client.as_mut() else {
+            return Err(format!("client {} is not connected", window.name));
         };
-        self.drain(at, Duration::ZERO).await;
-        Ok(reply)
+        client.send(&send).await.map_err(|e| e.to_string())?;
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let message = match client.next_value_within(left).await {
+                Ok(message) => message,
+                Err(e) => return Err(format!("the request got no reply: {e}")),
+            };
+            window.seen.push(message.clone());
+            let reply = match message["type"].as_str() {
+                Some("ok" | "hello_ok") => message["id"] == json!(id),
+                // One with no id answers a line the server could not read.
+                Some("error") => message["id"] == json!(id) || message.get("id").is_none(),
+                _ => false,
+            };
+            if reply {
+                // What came before it stays for the steps after.
+                return Ok(message);
+            }
+        }
+    }
+
+    /// Refuses a request whose `cwd` is outside `$WORK`: the server would
+    /// open a thread there, and fake-claude writes its log in it.
+    fn inside_work(&self, request: &Value) -> Result<(), String> {
+        // An empty one (attaching by id) names no folder.
+        if let Some(cwd) = request["cwd"].as_str()
+            && !cwd.is_empty()
+            && !Path::new(cwd).starts_with(&self.sandbox.work)
+        {
+            return Err(format!("cwd {cwd} is outside $WORK"));
+        }
+        Ok(())
     }
 
     /// Moves what the client has read, and what comes within `limit`,

@@ -49,9 +49,20 @@ impl Bins {
                 fake_claude.display()
             ));
         }
+        // Whatever is named, only a program called fake-claude runs as
+        // claude.
+        if fake_claude.file_stem().and_then(|s| s.to_str()) != Some("fake-claude") {
+            return Err(format!(
+                "{}: H7_FAKE_CLAUDE must name a fake-claude program",
+                fake_claude.display()
+            ));
+        }
+        // Absolute: the server runs in another folder.
+        let absolute =
+            |p: PathBuf| std::path::absolute(&p).map_err(|e| format!("{}: {e}", p.display()));
         Ok(Bins {
-            server,
-            fake_claude,
+            server: absolute(server)?,
+            fake_claude: absolute(fake_claude)?,
         })
     }
 }
@@ -136,7 +147,14 @@ impl TempRoot {
             .unwrap_or_default();
         let path =
             std::env::temp_dir().join(format!("h7-qa-{}-{n}-{nanos:08x}", std::process::id()));
-        fs::create_dir_all(&path)?;
+        // Made here and now, never one that was there: it is removed
+        // whole at the end.
+        fs::create_dir(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        }
         Ok(TempRoot { path, keep: false })
     }
 }
@@ -164,7 +182,8 @@ pub struct Sandbox {
 }
 
 impl Sandbox {
-    /// Makes the sandbox and starts the server.
+    /// Makes the sandbox; [`Sandbox::spawn`] starts the server, once the
+    /// caller has put its chats and scripts in.
     pub fn start(
         bins: &Bins,
         setup_of: impl FnOnce(&Path) -> Result<Setup, String>,
@@ -184,7 +203,7 @@ impl Sandbox {
         let work = root.path.join("work");
         fs::create_dir_all(&work).map_err(io)?;
         let endpoint = transport::endpoint(&home);
-        let mut sandbox = Sandbox {
+        let sandbox = Sandbox {
             setup,
             home,
             endpoint,
@@ -193,7 +212,6 @@ impl Sandbox {
             child: None,
             root,
         };
-        sandbox.spawn()?;
         Ok(sandbox)
     }
 
@@ -274,10 +292,14 @@ impl Drop for Sandbox {
     }
 }
 
-/// Claude's project folder name for a chat folder.
+/// Claude's project folder name for a chat folder: every UTF-16 unit that
+/// is not ASCII alphanumeric is `-`, as h7-history's `project_key`.
 pub fn project_key(dir: &Path) -> String {
-    (dir.to_string_lossy().chars())
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+    (dir.to_string_lossy().encode_utf16())
+        .map(|unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() => char::from(byte),
+            _ => '-',
+        })
         .collect()
 }
 
@@ -354,6 +376,11 @@ mod tests {
         }
         let env = BTreeMap::from([("h7_home".to_string(), "/home/me/.h7".to_string())]);
         assert!(setup(Path::new("/r"), fake, None, &env).is_err());
+    }
+
+    #[test]
+    fn a_project_key_counts_utf16_units_as_claude_code_does() {
+        assert_eq!(project_key(Path::new("/a b/\u{1F600}")), "-a-b---");
     }
 
     #[test]

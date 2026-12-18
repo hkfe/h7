@@ -50,7 +50,9 @@ fn at(expected: &Value, actual: &Value, path: &str) -> Option<String> {
             let Some(items) = actual.as_array() else {
                 return Some(format!("{}: {actual} is not an array", here()));
             };
-            let all = want["$all"].as_array().cloned().unwrap_or_default();
+            let Some(all) = want["$all"].as_array() else {
+                return Some(format!("{}: $all takes an array", here()));
+            };
             for (i, one) in all.iter().enumerate() {
                 if !items.iter().any(|item| matches(one, item)) {
                     return Some(format!("{}: no element matches $all[{i}] {one}", here()));
@@ -94,10 +96,16 @@ fn at(expected: &Value, actual: &Value, path: &str) -> Option<String> {
             }
             None
         }
-        Value::Number(n) => match (n.as_f64(), actual.as_f64()) {
-            (Some(a), Some(b)) if a == b => None,
-            _ => Some(format!("{}: {actual} is not {expected}", here())),
-        },
+        Value::Number(n) => {
+            // Integers exactly; only when either is not one, as floats.
+            let same = match (actual.as_i64(), n.as_i64(), actual.as_u64(), n.as_u64()) {
+                (Some(a), Some(b), _, _) => a == b,
+                (_, _, Some(a), Some(b)) => a == b,
+                _ if n.is_f64() || actual.is_f64() => n.as_f64() == actual.as_f64(),
+                _ => false,
+            };
+            (!same).then(|| format!("{}: {actual} is not {expected}", here()))
+        }
         _ => (expected != actual).then(|| format!("{}: {actual} is not {expected}", here())),
     }
 }
@@ -227,6 +235,15 @@ mod tests {
         assert!(matches(&json!({"m":"~protocol 6$"}), &actual));
         assert!(!matches(&json!({"m":"~^speaks"}), &actual));
         assert!(matches(&json!({"n":"~^4"}), &json!({"n":42})));
+    }
+
+    #[test]
+    fn a_malformed_all_and_close_big_integers_do_not_match() {
+        assert!(!matches(&json!({"k":{"$all":"x"}}), &json!({"k":[1]})));
+        let big = json!(9_007_199_254_740_993_u64);
+        assert!(!matches(&json!(9_007_199_254_740_992_u64), &big));
+        assert!(matches(&json!(9_007_199_254_740_993_u64), &big));
+        assert!(matches(&json!(1.5), &json!(1.5)));
     }
 
     #[test]
