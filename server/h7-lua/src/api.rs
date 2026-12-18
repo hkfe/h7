@@ -288,7 +288,7 @@ pub fn plugin_h7(
                 Ok(kept)
             })?,
         )?;
-        let c = Arc::clone(&core);
+        let (c, r, owner) = (Arc::clone(&core), Rc::clone(registry), Rc::clone(&id));
         h7.set(
             "chat",
             lua.create_function(move |lua, id: String| {
@@ -301,6 +301,7 @@ pub fn plugin_h7(
                 table.set("name", extras.name)?;
                 table.set("pinned", extras.pinned)?;
                 table.set("named_by", extras.named_by)?;
+                meta_methods(lua, &table, &c, &r, &owner, Some(id))?;
                 Ok(Value::Table(table))
             })?,
         )?;
@@ -314,6 +315,73 @@ pub fn plugin_h7(
         )?;
     }
     Ok(h7)
+}
+
+/// `:meta()` and `:set_meta(key, value, {inherit = true}?)` on `table`,
+/// for chat `chat` (none: a thread with no chat yet): what the acting
+/// plugin keeps about the chat, its own only (see
+/// [`h7_core::Core::set_plugin_meta`]). Folder plugins keep none.
+fn meta_methods(
+    lua: &Lua,
+    table: &Table,
+    core: &Arc<h7_core::Core>,
+    registry: &Rc<RefCell<Registry>>,
+    owner: &Rc<PluginId>,
+    chat: Option<String>,
+) -> Result<()> {
+    let (c, r, o, id) = (
+        Arc::clone(core),
+        Rc::clone(registry),
+        Rc::clone(owner),
+        chat.clone(),
+    );
+    table.set(
+        "meta",
+        lua.create_function(move |lua, _this: Value| {
+            let plugin = meta_plugin(&r, &o, "meta")?;
+            match &id {
+                Some(id) => to_lua(lua, &c.plugin_meta(id, &plugin)),
+                None => Ok(Value::Table(lua.create_table()?)),
+            }
+        })?,
+    )?;
+    let (c, r, o) = (Arc::clone(core), Rc::clone(registry), Rc::clone(owner));
+    table.set(
+        "set_meta",
+        lua.create_function(
+            move |lua, (_this, key, value, options): (Value, String, Value, Option<Table>)| {
+                let plugin = meta_plugin(&r, &o, "set_meta")?;
+                let Some(id) = &chat else {
+                    return Err(mlua::Error::runtime(
+                        "set_meta: the thread has no chat yet (it gets one with its first message)",
+                    ));
+                };
+                let inherit = match &options {
+                    Some(options) => options.get::<Option<bool>>("inherit")?.unwrap_or(false),
+                    None => false,
+                };
+                let value: Option<serde_json::Value> = match value {
+                    Value::Nil => None,
+                    value => Some(lua.from_value(value)?),
+                };
+                (c.set_plugin_meta(id, &plugin, &key, value, inherit))
+                    .map_err(|e| mlua::Error::runtime(format!("set_meta: {e}")))
+            },
+        )?,
+    )?;
+    Ok(())
+}
+
+/// The plugin whose meta a `:meta` call reads: the one acting, which must
+/// be the handle's own, and never a folder's (`E_META_FOLDER`).
+fn meta_plugin(registry: &Rc<RefCell<Registry>>, owner: &PluginId, call: &str) -> Result<String> {
+    acting_owner(&registry.borrow(), owner, call)?;
+    if matches!(owner.origin, Origin::Folder(_)) {
+        return Err(mlua::Error::runtime(format!(
+            "{call}: folder plugins keep no chat meta (E_META_FOLDER)"
+        )));
+    }
+    Ok(owner.name.clone())
 }
 
 /// The file of plugin `id` that runs or loads now (`dispatch/sanitize.luau`
@@ -821,6 +889,18 @@ impl UserData for LuaSession {
         methods.add_method("history", |lua, this, ()| {
             to_lua(lua, &this.session.history())
         });
+        methods.add_method("meta", |lua, this, ()| {
+            this.meta_table(lua)?
+                .get::<Function>("meta")?
+                .call::<Value>(Value::Nil)
+        });
+        methods.add_method(
+            "set_meta",
+            |lua, this, (key, value, options): (String, Value, Option<Table>)| {
+                let set = this.meta_table(lua)?.get::<Function>("set_meta")?;
+                set.call::<()>((Value::Nil, key, value, options))
+            },
+        );
         methods.add_method("key", |_, this, ()| Ok(this.session.key()));
         methods.add_method("agents", |lua, this, ()| {
             to_lua(lua, &this.session.agents())
@@ -830,6 +910,18 @@ impl UserData for LuaSession {
 }
 
 impl LuaSession {
+    /// `meta` and `set_meta` for the thread's chat, as `h7.chat` has them.
+    fn meta_table(&self, lua: &Lua) -> Result<Table> {
+        let core = self.registry.borrow().setup.core.clone();
+        let Some(core) = core else {
+            return Err(mlua::Error::runtime("meta: no chats here"));
+        };
+        let table = lua.create_table()?;
+        let chat = self.session.status().session_id;
+        meta_methods(lua, &table, &core, &self.registry, &self.owner, chat)?;
+        Ok(table)
+    }
+
     /// The thread the entry point that runs is about.
     fn own(&self) -> bool {
         (self.registry.borrow().own.as_ref()).is_some_and(|own| own.same(&self.session))

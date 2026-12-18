@@ -273,6 +273,37 @@ impl Core {
         self.update_extras(id, |e| e.pinned = pinned)
     }
 
+    /// What plugin `plugin` keeps about chat `chat` (see
+    /// [`home::update_plugin_meta`]).
+    pub fn plugin_meta(
+        &self,
+        chat: &str,
+        plugin: &str,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let extras = home::load_extras(&self.h7_home)
+            .remove(chat)
+            .unwrap_or_default();
+        home::plugin_meta(&extras, plugin)
+    }
+
+    /// Sets or removes one key of what plugin `plugin` keeps about chat
+    /// `chat`; with `inherit`, a fork of the chat gets it too.
+    pub fn set_plugin_meta(
+        &self,
+        chat: &str,
+        plugin: &str,
+        key: &str,
+        value: Option<serde_json::Value>,
+        inherit: bool,
+    ) -> io::Result<()> {
+        home::update_plugin_meta(&self.h7_home, chat, plugin, key, value, inherit)
+    }
+
+    /// A fork `to` of chat `from` gets the plugin meta marked to inherit.
+    pub fn copy_inheritable(&self, from: &str, to: &str) -> io::Result<()> {
+        home::copy_inheritable(&self.h7_home, from, to)
+    }
+
     /// H7's extras of every chat that has some, by Claude's session id.
     pub fn chat_extras(&self) -> home::AllExtras {
         home::load_extras(&self.h7_home)

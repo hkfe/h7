@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// `config.toml`. Keys H7 does not know are ignored: the folder may be
 /// shared with other H7 versions.
@@ -459,7 +460,183 @@ pub fn move_extras(home: &Path, from: &str, to: &str) -> io::Result<()> {
     }
     new.pinned |= old.pinned;
     for (key, value) in old.other {
+        // Each plugin's meta follows on its own: what `to` has wins.
+        if key == PLUGINS
+            && let Some(Value::Object(mine)) = new.other.get_mut(PLUGINS)
+        {
+            if let Value::Object(theirs) = value {
+                for (plugin, meta) in theirs {
+                    merge_meta(mine, plugin, meta);
+                }
+            }
+            continue;
+        }
         new.other.entry(key).or_insert(value);
+    }
+    save_extras(home, &extras)
+}
+
+/// Where plugins keep what they know of a chat: `plugins.<name>` of its
+/// extras.
+const PLUGINS: &str = "plugins";
+
+/// The keys of a plugin's meta that a fork of the chat gets too.
+const INHERIT: &str = "__inherit";
+
+/// The most one plugin keeps about one chat, as JSON.
+pub const PLUGIN_META_MAX: usize = 4096;
+
+/// Adds plugin `plugin`'s `meta` to `all`, keeping what is there.
+fn merge_meta(all: &mut Map<String, Value>, plugin: String, meta: Value) {
+    let Value::Object(meta) = meta else { return };
+    let Some(Value::Object(mine)) = all.get_mut(&plugin) else {
+        all.insert(plugin, Value::Object(meta));
+        return;
+    };
+    for (key, value) in meta {
+        if key == INHERIT
+            && let Some(Value::Array(keys)) = mine.get_mut(INHERIT)
+        {
+            for k in value.as_array().into_iter().flatten() {
+                if !keys.contains(k) {
+                    keys.push(k.clone());
+                }
+            }
+            continue;
+        }
+        mine.entry(key).or_insert(value);
+    }
+}
+
+/// What plugin `plugin` keeps about a chat (from its extras), without the
+/// list of inherited keys.
+pub fn plugin_meta(extras: &ChatExtras, plugin: &str) -> Map<String, Value> {
+    let mut meta = (extras.other.get(PLUGINS))
+        .and_then(|all| all.get(plugin))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    meta.remove(INHERIT);
+    meta
+}
+
+/// Sets (or, with `None`, removes) `key` of plugin `plugin`'s meta of chat
+/// `chat`; with `inherit`, a fork of the chat gets it too. Refused, changing
+/// nothing, when the plugin's meta would pass [`PLUGIN_META_MAX`].
+pub fn update_plugin_meta(
+    home: &Path,
+    chat: &str,
+    plugin: &str,
+    key: &str,
+    value: Option<Value>,
+    inherit: bool,
+) -> io::Result<()> {
+    if key == INHERIT || key.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{key:?} is not a meta key"),
+        ));
+    }
+    let _held = extras_held();
+    let mut extras = read_extras(home)?;
+    let entry = extras.entry(chat.to_string()).or_default();
+    let all = (entry.other.entry(PLUGINS.to_string())).or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(all) = all else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "chats.json: `plugins` of this chat is not an object; it is left as it is",
+        ));
+    };
+    let mut meta = match all.get(plugin) {
+        Some(Value::Object(meta)) => meta.clone(),
+        _ => Map::new(),
+    };
+    let mut keys: Vec<Value> = (meta.remove(INHERIT))
+        .and_then(|k| k.as_array().cloned())
+        .unwrap_or_default();
+    keys.retain(|k| k.as_str() != Some(key));
+    match value {
+        Some(value) => {
+            meta.insert(key.to_string(), value);
+            if inherit {
+                keys.push(Value::from(key));
+            }
+        }
+        None => {
+            meta.remove(key);
+        }
+    }
+    if !keys.is_empty() {
+        meta.insert(INHERIT.to_string(), Value::Array(keys));
+    }
+    let size = serde_json::to_string(&meta)
+        .map_err(io::Error::other)?
+        .len();
+    if size > PLUGIN_META_MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("a plugin keeps at most {PLUGIN_META_MAX} bytes about a chat; this is {size}"),
+        ));
+    }
+    if meta.is_empty() {
+        all.remove(plugin);
+    } else {
+        all.insert(plugin.to_string(), Value::Object(meta));
+    }
+    if all.is_empty() {
+        entry.other.remove(PLUGINS);
+    }
+    save_extras(home, &extras)
+}
+
+/// Gives chat `to` (a fork of `from`) the meta keys plugins marked to be
+/// inherited; what `to` has already wins.
+pub fn copy_inheritable(home: &Path, from: &str, to: &str) -> io::Result<()> {
+    let _held = extras_held();
+    let mut extras = read_extras(home)?;
+    let Some(all) = (extras.get(from))
+        .and_then(|e| e.other.get(PLUGINS))
+        .and_then(Value::as_object)
+    else {
+        return Ok(());
+    };
+    let mut copied = Map::new();
+    for (plugin, meta) in all {
+        let Some(meta) = meta.as_object() else {
+            continue;
+        };
+        let keys = meta
+            .get(INHERIT)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut kept = Map::new();
+        for key in keys.iter().filter_map(Value::as_str) {
+            if let Some(value) = meta.get(key) {
+                kept.insert(key.to_string(), value.clone());
+            }
+        }
+        if !kept.is_empty() {
+            kept.insert(INHERIT.to_string(), Value::Array(keys));
+            copied.insert(plugin.clone(), Value::Object(kept));
+        }
+    }
+    if copied.is_empty() {
+        return Ok(());
+    }
+    let entry = extras.entry(to.to_string()).or_default();
+    match entry.other.get_mut(PLUGINS) {
+        Some(Value::Object(mine)) => {
+            for (plugin, meta) in copied {
+                merge_meta(mine, plugin, meta);
+            }
+        }
+        Some(_) => {}
+        None => {
+            entry
+                .other
+                .insert(PLUGINS.to_string(), Value::Object(copied));
+        }
     }
     save_extras(home, &extras)
 }
@@ -473,6 +650,78 @@ pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn meta_of(home: &Path, chat: &str, plugin: &str) -> Map<String, Value> {
+        let extras = read_extras(home).unwrap().remove(chat).unwrap_or_default();
+        plugin_meta(&extras, plugin)
+    }
+
+    #[test]
+    fn plugin_meta_is_kept_per_plugin_and_capped() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        update_plugin_meta(home, "c1", "a", "k", Some(json!(1)), false).unwrap();
+        update_plugin_meta(home, "c1", "b", "k", Some(json!("b's")), true).unwrap();
+        assert_eq!(
+            meta_of(home, "c1", "a"),
+            json!({"k": 1}).as_object().unwrap().clone()
+        );
+        assert_eq!(meta_of(home, "c1", "b")["k"], "b's");
+        // Over the cap: refused, nothing changes.
+        let big = Value::from("x".repeat(PLUGIN_META_MAX));
+        let e = update_plugin_meta(home, "c1", "a", "big", Some(big), false).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(meta_of(home, "c1", "a").len(), 1);
+        assert!(update_plugin_meta(home, "c1", "a", INHERIT, Some(json!(1)), false).is_err());
+        // Removing the last key removes the plugin, then `plugins`.
+        update_plugin_meta(home, "c1", "a", "k", None, false).unwrap();
+        update_plugin_meta(home, "c1", "b", "k", None, false).unwrap();
+        let extras = read_extras(home).unwrap().remove("c1").unwrap();
+        assert!(!extras.other.contains_key(PLUGINS), "{extras:?}");
+    }
+
+    #[test]
+    fn an_older_h7_keeps_plugin_meta_it_does_not_know() {
+        let text = r#"{"name":"x","pinned":false,"plugins":{"a":{"k":1}}}"#;
+        let extras: ChatExtras = serde_json::from_str(text).unwrap();
+        let back: Value = serde_json::to_value(&extras).unwrap();
+        assert_eq!(back["plugins"], json!({"a": {"k": 1}}));
+    }
+
+    #[test]
+    fn a_moved_chat_keeps_every_plugins_meta() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        update_plugin_meta(home, "old", "a", "k", Some(json!("old a")), true).unwrap();
+        update_plugin_meta(home, "old", "b", "k", Some(json!("old b")), false).unwrap();
+        update_plugin_meta(home, "new", "a", "k", Some(json!("new a")), false).unwrap();
+        update_plugin_meta(home, "new", "a", "n", Some(json!(2)), true).unwrap();
+        move_extras(home, "old", "new").unwrap();
+        // What `new` had wins, key by key; `b` comes along whole.
+        assert_eq!(meta_of(home, "new", "a")["k"], "new a");
+        assert_eq!(meta_of(home, "new", "a")["n"], 2);
+        assert_eq!(meta_of(home, "new", "b")["k"], "old b");
+        let extras = read_extras(home).unwrap().remove("new").unwrap();
+        assert_eq!(extras.other[PLUGINS]["a"][INHERIT], json!(["n", "k"]));
+    }
+
+    #[test]
+    fn a_fork_gets_only_the_inheritable_meta() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        update_plugin_meta(home, "c1", "groups", "group", Some(json!("work")), true).unwrap();
+        update_plugin_meta(home, "c1", "groups", "seen", Some(json!(3)), false).unwrap();
+        update_plugin_meta(home, "c1", "other", "x", Some(json!(1)), false).unwrap();
+        copy_inheritable(home, "c1", "fork").unwrap();
+        assert_eq!(
+            meta_of(home, "fork", "groups"),
+            json!({"group": "work"}).as_object().unwrap().clone()
+        );
+        assert!(meta_of(home, "fork", "other").is_empty());
+        // The parent is unchanged.
+        assert_eq!(meta_of(home, "c1", "groups").len(), 2);
+    }
 
     #[test]
     fn a_config_that_does_not_parse_keeps_the_last_values_that_did() {
