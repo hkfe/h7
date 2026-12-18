@@ -1,0 +1,155 @@
+"""The CI plan and gate, .github/scripts/changes.py (no git, no network)."""
+
+import importlib.util
+import json
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / ".github" / "scripts" / "changes.py"
+
+spec = importlib.util.spec_from_file_location("changes", SCRIPT)
+changes = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(changes)
+
+
+def runs(files, event="pull_request", labels=(), ref=""):
+    result = changes.plan(event, files, labels, ref)
+    return {key for key in changes.KEYS if result[key]}
+
+
+class PlanTest(unittest.TestCase):
+    def test_docs_only_runs_nothing(self):
+        self.assertEqual(runs(["README.md", "docs/x/y.md", "CHANGELOG.md", "site/index.html"]), set())
+
+    def test_no_files_runs_nothing(self):
+        self.assertEqual(runs([]), set())
+
+    def test_a_crate_runs_rust_and_e2e(self):
+        self.assertEqual(runs(["crates/h7-core/src/lib.rs"]), {"rust", "e2e"})
+
+    def test_the_protocol_runs_the_tui_too(self):
+        self.assertEqual(runs(["crates/h7-protocol/src/message.rs"]), {"rust", "e2e", "tui"})
+
+    def test_tui_source(self):
+        self.assertEqual(runs(["tui/src/view/app.tsx"]), {"tui", "e2e"})
+
+    def test_generated_protocol_is_checked_from_rust(self):
+        self.assertEqual(runs(["tui/src/protocol.ts"]), {"tui", "e2e", "rust"})
+
+    def test_plugin_registry(self):
+        self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "index", "luau"})
+
+    def test_python_tools(self):
+        self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
+        self.assertEqual(runs(["install.py"]), {"python"})
+        self.assertEqual(runs(["tools/h7pkg/core.py"]), {"python", "index", "rust"})
+
+    def test_workflows_run_actionlint(self):
+        self.assertEqual(runs([".github/workflows/site.yml"]), {"actionlint"})
+        self.assertEqual(runs([".github/workflows/dispatch-bot.yml"]), {"actionlint", "python"})
+
+    def test_ci_itself_runs_every_test_job_but_not_the_build(self):
+        self.assertEqual(
+            runs([".github/workflows/ci.yml"]),
+            {"rust", "tui", "e2e", "python", "index", "luau", "actionlint"},
+        )
+
+    def test_build_inputs(self):
+        for path in [
+            "Cargo.lock",
+            "crates/h7-server/build.rs",
+            "scripts/build",
+            "scripts/build.cmd",
+            "tui/package.json",
+            "tui/scripts/build.ts",
+            ".github/workflows/release.yml",
+            ".github/scripts/release.py",
+        ]:
+            self.assertIn("build", runs([path]), path)
+        for path in ["crates/h7-server/src/main.rs", "tui/src/main.tsx", "README.md"]:
+            self.assertNotIn("build", runs([path]), path)
+
+    def test_build_and_preview_labels(self):
+        self.assertEqual(runs(["README.md"], labels=["build"]), {"build"})
+        self.assertEqual(runs(["README.md"], labels=["preview"]), {"build", "upload"})
+        # A build input alone builds, but uploads only with `preview`.
+        self.assertEqual(runs(["Cargo.lock"]) & {"build", "upload"}, {"build"})
+
+    def test_full_events_run_everything(self):
+        every = set(changes.KEYS) - {"coverage"}
+        for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
+            self.assertEqual(runs([], event=event), every, event)
+        self.assertEqual(runs(["README.md"], labels=["ci:full"]), every - {"upload"})
+
+    def test_coverage_only_on_staging_pushes(self):
+        self.assertIn("coverage", runs([], event="push", ref="refs/heads/staging"))
+        self.assertNotIn("coverage", runs([], event="push", ref="refs/heads/master"))
+        self.assertNotIn("coverage", runs([], event="merge_group", ref="refs/heads/staging"))
+
+    def test_too_many_files_runs_everything(self):
+        files = [f"docs/{i}.md" for i in range(changes.MAX_FILES)]
+        self.assertTrue(changes.plan("pull_request", files, [])["full"])
+
+    def test_plan_prints_outputs(self):
+        import contextlib
+        import io
+        import os
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            files = Path(d) / "files"
+            files.write_text("tui/src/main.tsx\n", encoding="utf-8")
+            out = io.StringIO()
+            old = os.environ.pop("GITHUB_STEP_SUMMARY", None)
+            try:
+                with contextlib.redirect_stdout(out):
+                    code = changes.main(["plan", "--event", "pull_request", "--files", str(files)])
+            finally:
+                if old is not None:
+                    os.environ["GITHUB_STEP_SUMMARY"] = old
+        self.assertEqual(code, 0)
+        lines = dict(line.split("=") for line in out.getvalue().split())
+        self.assertEqual(lines["tui"], "true")
+        self.assertEqual(lines["rust"], "false")
+        self.assertEqual(lines["full"], "false")
+
+
+def needs(plan_outputs, **results):
+    data = {"changes": {"result": "success", "outputs": plan_outputs}}
+    for job, result in results.items():
+        data[job] = {"result": result, "outputs": {}}
+    return data
+
+
+class GateTest(unittest.TestCase):
+    def test_skipped_irrelevant_jobs_pass(self):
+        self.assertEqual(changes.gate(needs({"rust": "false"}, rust="skipped", tui="success")), [])
+
+    def test_a_failure_fails(self):
+        self.assertEqual(changes.gate(needs({}, rust="failure")), ["rust: failure"])
+
+    def test_a_cancelled_job_fails(self):
+        self.assertEqual(changes.gate(needs({}, e2e="cancelled")), ["e2e: cancelled"])
+
+    def test_a_skipped_job_that_should_have_run_fails(self):
+        problems = changes.gate(needs({"rust": "true"}, rust="skipped"))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("should run", problems[0])
+
+    def test_a_failed_plan_fails(self):
+        data = needs({}, rust="skipped")
+        data["changes"]["result"] = "failure"
+        self.assertEqual(len(changes.gate(data)), 1)
+
+    def test_main_exit_codes(self):
+        import contextlib
+        import io
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(changes.main(["gate", json.dumps(needs({}, rust="success"))]), 0)
+            self.assertEqual(changes.main(["gate", json.dumps(needs({}, rust="failure"))]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
