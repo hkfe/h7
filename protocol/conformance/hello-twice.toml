@@ -1,0 +1,14 @@
+# A second hello on one connection is refused, and the connection goes on
+# as the first hello made it.
+name = "hello-twice"
+clients = ["a"]
+
+[[step]]
+client = "a"
+send = { type = "hello", protocol = 6, client = "h7-tui", version = "0.2.1" }
+expect = { type = "error", code = "bad_request", message = "~already said hello" }
+
+[[step]]
+client = "a"
+send = { type = "sessions.list" }
+expect = { type = "ok", result = { sessions = [] } }

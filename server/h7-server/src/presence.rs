@@ -2,7 +2,8 @@
 //! server ([`h7_discord::Presence`]), shown through plugins that declare
 //! `--! permissions: presence` once the user lets them.
 //!
-//! The app id is `[discord] client_id` in config.toml, else
+//! The app id is `[plugins.discord] client_id` in config.toml (or the
+//! old `[discord] client_id`), else
 //! `h7_discord::DEFAULT_CLIENT_ID`; it is read again before each
 //! connection, so setting it needs no restart.
 //!
@@ -65,7 +66,8 @@ pub const IPC_ENV: &str = "H7_DISCORD_IPC";
 /// The app id config.toml sets, else H7's.
 #[cfg(feature = "discord")]
 fn client_id(core: &Core) -> String {
-    let configured = core.setting("discord.client_id");
+    let configured =
+        (core.setting("plugins.discord.client_id")).or_else(|| core.setting("discord.client_id"));
     let text = configured.as_ref().and_then(|v| {
         (v.as_str().map(String::from)).or_else(|| v.as_integer().map(|n| n.to_string()))
     });
@@ -111,6 +113,12 @@ pub fn access(grants: &Grants, presence: &Arc<Presence>) -> PresenceAccess {
 /// app id.
 pub fn info_line(home: &Path, name: &str, describe: impl FnOnce() -> String) -> Option<String> {
     let scripts = home.join("scripts");
+    // A schema-2 plugin declares it in its plugin.toml.
+    if let Ok(m) = h7_manifest::parse_dir(&scripts.join(name))
+        && m.schema >= 2
+    {
+        return (m.permissions.has("presence")).then(|| format!("  presence:    {}", describe()));
+    }
     let code = std::fs::read_to_string(scripts.join(name).join("init.luau"))
         .or_else(|_| std::fs::read_to_string(scripts.join(format!("{name}.luau"))))
         .ok()?;
@@ -140,6 +148,26 @@ mod tests {
         );
         assert_eq!(info_line(home.path(), "plain", || unreachable!()), None);
         assert_eq!(info_line(home.path(), "missing", || unreachable!()), None);
+        // A schema-2 plugin: its plugin.toml says, not its --! lines.
+        let manifest = |permissions: &str| {
+            format!(
+                "schema = 2\nname = \"discord\"\nversion = \"1.0.0\"\ndescription = \"x\"\n\n[h7]\napi = \"^1\"\n\n[permissions]\n{permissions}\n"
+            )
+        };
+        let toml = scripts.join("discord/plugin.toml");
+        std::fs::write(&toml, manifest("presence = \"shows your work\"")).unwrap();
+        std::fs::write(scripts.join("discord/init.luau"), "return nil\n").unwrap();
+        assert_eq!(
+            info_line(home.path(), "discord", || "connected to Discord".into()),
+            Some("  presence:    connected to Discord".into())
+        );
+        std::fs::write(&toml, manifest("model = true")).unwrap();
+        std::fs::write(
+            scripts.join("discord/init.luau"),
+            "--! permissions: presence\nreturn nil\n",
+        )
+        .unwrap();
+        assert_eq!(info_line(home.path(), "discord", || unreachable!()), None);
     }
 
     #[cfg(feature = "discord")]
@@ -158,5 +186,12 @@ mod tests {
         assert_eq!(client_id(&core), "1234");
         std::fs::write(home.join("config.toml"), "[discord]\nclient_id = 5678\n").unwrap();
         assert_eq!(client_id(&core), "5678");
+        // [plugins.discord] wins over the old [discord].
+        std::fs::write(
+            home.join("config.toml"),
+            "[plugins.discord]\nclient_id = 42\n\n[discord]\nclient_id = \"5678\"\n",
+        )
+        .unwrap();
+        assert_eq!(client_id(&core), "42");
     }
 }

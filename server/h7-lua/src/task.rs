@@ -53,6 +53,9 @@ pub(crate) struct EntryCtx {
     pub window: Option<u64>,
     pub row: Option<String>,
     pub within: Option<(Session, String)>,
+    /// The depth of the bus event it handles, or that the entry point
+    /// that made it handled (0: none).
+    pub depth: u32,
 }
 
 /// A task: an entry point's thread, parked or about to run.
@@ -336,6 +339,7 @@ impl Registry {
                 .within
                 .as_ref()
                 .map(|(session, to)| (session.clone(), to.clone())),
+            depth: self.bus_depth,
         }
     }
 
@@ -362,9 +366,40 @@ impl Registry {
         mine
     }
 
-    /// How many tasks plugin `id` has.
+    /// Queue a spawned task or the test driver that runs an `it` body.
+    pub(crate) fn start_task(
+        &mut self,
+        lua: &Lua,
+        owner: Rc<PluginId>,
+        script: String,
+        function: Function,
+        state: Rc<RefCell<FutureState>>,
+    ) -> mlua::Result<u64> {
+        let thread = lua.create_thread(function)?;
+        let id = self.next_task_id();
+        state.borrow_mut().task = Some(id);
+        self.track(&owner, &state);
+        let task = Task {
+            owner,
+            script,
+            thread,
+            ctx: self.entry_ctx(),
+            entry: Entry::Call,
+            wall: self.now() + WALL,
+            future: Some(state),
+        };
+        self.tasks.insert(id, task);
+        self.ready.push_back(Ready::Start(id));
+        Ok(id)
+    }
+
+    /// How many tasks plugin `id` has, excluding the test driver.
     pub(crate) fn tasks_of(&self, id: &PluginId) -> usize {
-        self.tasks.values().filter(|t| *t.owner == *id).count()
+        let driver = self.test_driver();
+        self.tasks
+            .iter()
+            .filter(|(key, t)| Some(**key) != driver && *t.owner == *id)
+            .count()
     }
 
     pub(crate) fn next_task_id(&mut self) -> u64 {
