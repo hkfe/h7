@@ -22,7 +22,7 @@ pub use h7_history::{
     ChatSummary, Kind, ScanBatch, ScanItem, SlashCommand, Source, UsageRow, one_line,
     with_cli_commands,
 };
-pub use home::{AllExtras, ChatExtras, Config, folder_key, write_replacing};
+pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
 pub use rules::Rule;
 pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
 
@@ -282,6 +282,24 @@ impl Core {
     /// Pins a chat to the top of the list, or unpins it.
     pub fn pin_chat(&self, id: &str, pinned: bool) -> io::Result<()> {
         self.update_extras(id, |e| e.pinned = pinned)
+    }
+
+    /// Keeps a "don't ask again" rule for every thread in a folder, or
+    /// everywhere (`rules.json`).
+    pub fn keep_rule(&self, at: RuleHome, rule: &Rule) -> io::Result<()> {
+        home::add_rule(&self.h7_home, at, rule)
+    }
+
+    /// The rules kept for folders and everywhere; an error while
+    /// `rules.json` cannot be read (then they allow nothing).
+    pub fn kept_rules(&self) -> io::Result<RulesFile> {
+        home::read_rules(&self.h7_home)
+    }
+
+    /// Why entries of `[approvals] allow` in config.toml were refused, if
+    /// any were: each allows nothing.
+    pub fn config_allow_errors(&self) -> Vec<String> {
+        home::config_allow(&self.h7_home).1
     }
 
     /// H7's extras of every chat that has some, by Claude's session id.
