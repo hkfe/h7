@@ -106,13 +106,16 @@ impl Lock {
     /// had that is not about its old files (fields a newer H7 wrote, say).
     pub fn record(&mut self, name: String, fresh: Entry) {
         let mut entry = fresh;
+        let mut when = now_utc();
         if let Some(old) = self.plugins.remove(&name) {
             let mut kept = old.other;
             kept.retain(|k, _| !OF_THE_FILES.contains(&k.as_str()));
             kept.extend(std::mem::take(&mut entry.other));
             entry.other = kept;
+            // Written by an older H7: when is unknown.
+            when = UNKNOWN_TIME.into();
         }
-        (entry.other.entry("installed_at".into())).or_insert_with(|| now_utc().into());
+        (entry.other.entry("installed_at".into())).or_insert(when.into());
         self.plugins.insert(name, entry);
     }
 }
@@ -446,6 +449,12 @@ pub fn seed(home: &Path) -> io::Result<Report> {
         if lock.plugins.get(&name).is_some_and(Entry::pinned) && dir.exists() {
             // Kept at the version the user rolled back to (deleted, it
             // is a removal like any other).
+            if damaged(&dir) {
+                report.push(format!(
+                    "{name} is pinned but has no init.luau: \
+                     /plugin reset-defaults {name} restores it"
+                ));
+            }
             continue;
         }
         match lock.plugins.get(&name) {
@@ -561,7 +570,18 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
             if done.contains(&name) || !(names.is_empty() || wanted.contains(&name)) {
                 continue;
             }
-            done.push(name);
+            done.push(name.clone());
+            let named = names.is_empty() || names.contains(&name);
+            let dir = plugins_dir(home).join(plugin.name);
+            if !named
+                && lock.plugins.get(&name).is_some_and(Entry::pinned)
+                && dir.exists()
+                && !damaged(&dir)
+            {
+                // Needed by one brought back, and there: kept as pinned.
+                needed.extend(plugin.requires.iter().map(|r| r.to_string()));
+                continue;
+            }
             if reset_one(home, plugin, &mut lock, &mut report, force)? {
                 needed.extend(plugin.requires.iter().map(|r| r.to_string()));
             }
@@ -1131,6 +1151,48 @@ mod tests {
         assert_eq!(
             fs::read_to_string(themes_dir.join("init.luau")).unwrap(),
             code("themes")
+        );
+    }
+
+    #[test]
+    fn restoring_a_default_leaves_a_pinned_one_it_needs() {
+        let needing = DEFAULTS.iter().find(|d| !d.requires.is_empty());
+        let Some(needing) = needing else {
+            return;
+        };
+        let needed = needing.requires[0];
+        let home = home();
+        seed(home.path()).unwrap();
+        // The needed one rolled back and pinned; the needing one removed.
+        let dir = plugins_dir(home.path()).join(needed);
+        fs::write(dir.join("init.luau"), "-- rolled back\n").unwrap();
+        let mut lock = read_lock(home.path()).unwrap();
+        let entry = lock.plugins.get_mut(needed).unwrap();
+        entry.hash = hash_dir(&dir).unwrap();
+        entry.other.insert("pinned".into(), true.into());
+        lock.plugins.remove(needing.name);
+        lock.removed.push(needing.name.into());
+        write_lock(home.path(), &lock).unwrap();
+        fs::remove_dir_all(plugins_dir(home.path()).join(needing.name)).unwrap();
+
+        reset(home.path(), &[needing.name.to_string()], false).unwrap();
+        let lock = read_lock(home.path()).unwrap();
+        assert!(lock.plugins[needed].pinned());
+        assert_eq!(
+            fs::read_to_string(dir.join("init.luau")).unwrap(),
+            "-- rolled back\n"
+        );
+        assert!(lock.plugins.contains_key(needing.name));
+        // A pinned, rolled-back default is not H7's own: it asks.
+        assert!(!default_intact(home.path(), needed));
+        // Damaged while pinned: said, not repaired.
+        fs::remove_file(dir.join("init.luau")).unwrap();
+        let report = seed(home.path()).unwrap();
+        assert!(
+            report
+                .iter()
+                .any(|l| l.contains("pinned but has no init.luau")),
+            "{report:?}"
         );
     }
 }

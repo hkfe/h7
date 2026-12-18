@@ -186,6 +186,8 @@ def read_lock(home: Path) -> dict:
         raise Failure(f"cannot read {path}: it is not a JSON object")
     lock.setdefault("plugins", {})
     lock.setdefault("removed", [])
+    if not isinstance(lock["plugins"], dict) or not isinstance(lock["removed"], list):
+        raise Failure(f"cannot read {path}: its plugins or removed list is malformed")
     upgrade_lock(lock)
     return lock
 
@@ -214,9 +216,14 @@ def record(lock: dict, name: str, fresh: dict) -> dict:
     """Records ``name`` as ``fresh`` says, keeping what its old entry had
     that is not about its old files (fields a newer H7 wrote, say)."""
     old = lock["plugins"].get(name)
-    entry = {k: v for k, v in (old or {}).items() if k not in OF_THE_FILES} if isinstance(old, dict) else {}
+    old = old if isinstance(old, dict) else None
+    entry = {k: v for k, v in (old or {}).items() if k not in OF_THE_FILES}
     entry.update(fresh)
-    entry.setdefault("installed_at", now_utc())
+    # An entry an older H7 wrote: when, and whether asked for, unknown (as
+    # for a version-1 lock).
+    entry.setdefault("installed_at", UNKNOWN_TIME if old else now_utc())
+    if old and "explicit" not in old and old.get("source") != FROM_DEFAULTS:
+        entry.setdefault("explicit", True)
     lock["plugins"][name] = entry
     return entry
 
@@ -714,6 +721,11 @@ def install(
             if current and current.get("hash") == entry["hash"] and not force:
                 if not upgrade_only:
                     report.append(f"{step.name} {entry['version']} is already installed")
+                    # Asked for by name now, though it came as a dependency.
+                    recorded = home.lock["plugins"].get(step.name)
+                    if step.name in names and isinstance(recorded, dict) and recorded.get("explicit") is not True:
+                        recorded["explicit"] = True
+                        home.save()
                 continue
         downloads[step.name] = registry.download(step.name)
 
@@ -773,8 +785,12 @@ def update(
     installed = home.installed()
     report: list[str] = []
     targets = names or sorted(
-        n for n, e in installed.items() if e.get("source") == FROM_REGISTRY
+        n for n, e in installed.items() if e.get("source") == FROM_REGISTRY and not e.get("pinned")
     )
+    if not names:
+        for n, e in sorted(installed.items()):
+            if e.get("source") == FROM_REGISTRY and e.get("pinned"):
+                report.append(f"{n}: kept at {e.get('version')} (pinned; h7 plugin update {n} updates it)")
     todo = []
     for name in targets:
         entry = home.lock["plugins"].get(name)

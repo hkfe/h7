@@ -274,6 +274,38 @@ class InstallTest(Base):
         self.assertIs(sparkle["explicit"], True)
         self.assertEqual(lock["future_top"], [1])
 
+    def test_installing_a_dependency_by_name_makes_it_explicit(self):
+        self.ok("install", "celebrate")
+        self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], False)
+        self.assertEqual(self.ok("install", "sparkle"), ["sparkle 0.1.0 is already installed"])
+        self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], True)
+
+    def test_an_entry_an_older_h7_wrote_into_a_version_2_lock(self):
+        self.ok("install", "sparkle")
+        lock = self.w.lock()
+        # What an older installer writes: the entry replaced whole.
+        lock["plugins"]["sparkle"] = {
+            k: lock["plugins"]["sparkle"][k] for k in ("version", "hash", "source", "requires")
+        }
+        lock["plugins"]["sparkle"]["hash"] = "outdated"
+        core.write_lock(self.w.home, lock)
+        (core.plugins_dir(self.w.home) / "sparkle/init.luau").write_text("-- old\n")
+        lock = self.w.lock()
+        lock["plugins"]["sparkle"]["hash"] = core.hash_dir(core.plugins_dir(self.w.home) / "sparkle")
+        core.write_lock(self.w.home, lock)
+        self.ok("update", "sparkle")
+        sparkle = self.w.lock()["plugins"]["sparkle"]
+        self.assertEqual(sparkle["hash"], core.hash_dir(core.plugins_dir(self.w.home) / "sparkle"))
+        self.assertIs(sparkle["explicit"], True)
+        self.assertEqual(sparkle["installed_at"], core.UNKNOWN_TIME)
+
+    def test_a_malformed_lock_is_an_error_not_a_crash(self):
+        for bad in ('{"plugins": []}', '{"plugins": null}', '{"removed": 3}', "[]"):
+            core.lock_path(self.w.home).write_text(bad)
+            code, lines = self.w.run("list")
+            self.assertEqual(code, 1, (bad, lines))
+            self.assertTrue(lines[-1].startswith("error: cannot read"), (bad, lines))
+
     def test_a_version_1_lock_reads_as_version_2(self):
         core.write_lock(
             self.w.home,
@@ -493,6 +525,18 @@ class UpdateTest(Base):
         )
         self.assertEqual(init.read_text(), "-- mine\n")
         self.assertEqual(self.w.lock()["plugins"]["sparkle"]["version"], "0.1.0")
+
+    def test_a_pinned_plugin_is_kept_unless_named(self):
+        self.ok("install", "sparkle")
+        lock = self.w.lock()
+        lock["plugins"]["sparkle"]["pinned"] = True
+        core.write_lock(self.w.home, lock)
+        self.bump()
+        lines = self.ok("update")
+        self.assertIn("sparkle: kept at 0.1.0 (pinned; h7 plugin update sparkle updates it)", lines)
+        self.assertEqual(self.w.lock()["plugins"]["sparkle"]["version"], "0.1.0")
+        self.assertEqual(self.ok("update", "sparkle"), ["updated sparkle 0.1.0 -> 0.2.0"])
+        self.assertNotIn("pinned", self.w.lock()["plugins"]["sparkle"])
 
     def test_a_folder_h7_did_not_install_is_not_replaced_without_force(self):
         self.w.plugin("mine")
