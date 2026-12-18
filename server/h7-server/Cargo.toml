@@ -8,8 +8,8 @@ publish = false
 
 [dependencies]
 h7-core = { path = "../h7-core" }
-h7-discord = { path = "../h7-discord" }
-h7-lua = { path = "../h7-lua" }
+h7-discord = { path = "../h7-discord", optional = true }
+h7-lua = { path = "../h7-lua", default-features = false }
 h7-protocol = { path = "../../protocol/rust" }
 serde.workspace = true
 serde_json.workspace = true
@@ -19,6 +19,12 @@ toml.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[features]
+default = ["discord"]
+# Discord Rich Presence (h7-discord). Without it the server never looks
+# for Discord, and plugins' `h7.presence` shows nothing.
+discord = ["dep:h7-discord", "h7-lua/discord"]
 
 [build-dependencies]
 toml.workspace = true

@@ -1,6 +1,6 @@
 //! The `presence` permission through a real server, against a fake
 //! Discord pipe or socket of the test's own. Never a real Discord.
-
+#![cfg(feature = "discord")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 mod support;

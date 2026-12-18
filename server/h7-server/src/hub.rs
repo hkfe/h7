@@ -54,7 +54,7 @@ pub struct Hub {
     pub core: Arc<Core>,
     pub plugins: Plugins,
     /// The Discord activity plugins with the `presence` permission show.
-    pub presence: Arc<h7_discord::Presence>,
+    pub presence: Arc<crate::presence::Presence>,
     state: Mutex<State>,
     /// Held while opening a stored chat, so two clients get one session,
     /// and while a session ends, so its chat never has two `claude`s: a

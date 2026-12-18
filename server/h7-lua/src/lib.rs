@@ -335,7 +335,31 @@ pub struct PresenceAccess {
     pub status: Arc<dyn Fn() -> (String, String) + Send + Sync>,
 }
 
+#[cfg(feature = "discord")]
 pub use h7_discord::{Activity, Button};
+
+/// What a plugin shows on Discord (`h7.presence.set`); built without
+/// Discord, the same fields, shown nowhere.
+#[cfg(not(feature = "discord"))]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Activity {
+    pub details: Option<String>,
+    pub state: Option<String>,
+    pub start: Option<u64>,
+    pub large_image: Option<String>,
+    pub large_text: Option<String>,
+    pub small_image: Option<String>,
+    pub small_text: Option<String>,
+    pub buttons: Vec<Button>,
+}
+
+/// A link under an [`Activity`].
+#[cfg(not(feature = "discord"))]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Button {
+    pub label: String,
+    pub url: String,
+}
 
 /// What lets plugins run programs (`h7.run`): whether the user let a
 /// plugin run a program, letting it run its declared ones, and starting a
