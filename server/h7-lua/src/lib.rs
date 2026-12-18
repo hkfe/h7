@@ -47,6 +47,7 @@
 mod api;
 pub mod api_version;
 mod budget;
+pub mod bus;
 mod consent;
 mod env;
 pub mod error;
@@ -496,6 +497,12 @@ struct Registry {
     /// Where what a task shows goes when it runs in [`Scripts::settle`],
     /// after the entry point that started it: its thread's hub id.
     route: Option<String>,
+    /// Bus events emitted, not delivered yet.
+    bus: bus::Queue,
+    /// When each plugin emitted lately, by [`PluginId::key`].
+    bus_rate: BTreeMap<String, std::collections::VecDeque<Instant>>,
+    /// The depth of the bus event being handled (0: none).
+    bus_depth: u32,
     /// Futures not done yet, by the plugin that made them.
     pending: Vec<(Rc<PluginId>, std::rc::Weak<RefCell<task::FutureState>>)>,
     /// What runs once the entry point under way returns.
@@ -1256,6 +1263,7 @@ impl Scripts {
         let registry = self.registry.borrow();
         let mut kinds: BTreeSet<String> = (registry.handlers.iter())
             .map(|(kind, ..)| kind.clone())
+            .filter(|kind| !bus::is_bus_kind(kind))
             .collect();
         for (new, old) in LEGACY_KINDS {
             if kinds.contains(new) || kinds.contains(old) {
@@ -1937,7 +1945,17 @@ impl Scripts {
         }
         for _ in 0..SETTLE_SLICES {
             let next = self.registry.borrow_mut().ready.pop_front();
-            let Some(next) = next else { break };
+            let Some(next) = next else {
+                // Tasks first; then the next bus event, if any.
+                let emitted = self.registry.borrow_mut().bus.pop_front();
+                match emitted {
+                    Some(emitted) => {
+                        self.deliver(emitted);
+                        continue;
+                    }
+                    None => break,
+                }
+            };
             let (id, args) = match next {
                 task::Ready::Start(id) => (id, MultiValue::new()),
                 task::Ready::Resume(id, value, error) => {
@@ -1958,6 +1976,50 @@ impl Scripts {
             self.slice(id, task, None, |_| Ok(args));
         }
         self.registry.borrow_mut().settling = false;
+    }
+
+    /// Hands bus event `emitted` to every handler of its kind, each as a
+    /// task with its own read-only copy of the payload, and `ctx.from`
+    /// and `ctx.depth`.
+    fn deliver(&self, emitted: bus::Emitted) {
+        let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
+            .filter(|(wanted, ..)| *wanted == emitted.kind)
+            .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()))
+            .collect();
+        for (script, owner, function) in handlers {
+            let thread = match self.lua.create_thread(function) {
+                Ok(thread) => thread,
+                Err(e) => {
+                    self.error(&script, &e);
+                    continue;
+                }
+            };
+            let id = self.registry.borrow_mut().next_task_id();
+            let task = task::Task {
+                owner,
+                script,
+                thread,
+                ctx: task::EntryCtx::default(),
+                entry: Entry::Event,
+                wall: Instant::now() + task::WALL,
+                future: None,
+            };
+            let outer = std::mem::replace(&mut self.registry.borrow_mut().bus_depth, emitted.depth);
+            let (lua, from, payload, depth) =
+                (&self.lua, &emitted.from, &emitted.payload, emitted.depth);
+            self.slice(id, task, Some(None), |ctx| {
+                let payload = json::decode(lua, payload)?;
+                env::freeze_deep(&payload);
+                let mut args = MultiValue::from_vec(vec![payload]);
+                if let Some(ctx) = ctx {
+                    ctx.raw_set("from", bus::from_table(lua, from)?)?;
+                    ctx.raw_set("depth", depth)?;
+                    args.push_back(Value::Table(ctx));
+                }
+                Ok(args)
+            });
+            self.registry.borrow_mut().bus_depth = outer;
+        }
     }
 
     /// Runs a callback from [`Scripts::settle`] as a task of its own.

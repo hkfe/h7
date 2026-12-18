@@ -267,6 +267,19 @@ pub fn plugin_h7(
     )?;
     let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
+        "emit",
+        lua.create_function(move |lua, (name, payload): (String, Value)| {
+            let payload = crate::json::encode(lua, &payload)
+                .map_err(|e| crate::error::bad_argument(format!("h7.emit payload: {e}")))?;
+            let sent = crate::bus::emit(&mut r.borrow_mut(), &owner, &name, payload)?;
+            match sent {
+                Ok(()) => Ok((true, Value::Nil)),
+                Err(e) => Ok((false, Value::Table(e.to_lua(lua)?))),
+            }
+        })?,
+    )?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
+    h7.set(
         "spawn",
         lua.create_function(move |lua, function: Function| spawn(lua, &r, &owner, function))?,
     )?;
