@@ -4,7 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
 use h7_lua::{Level, Ui, UiPiece, next_ui_id};
@@ -66,7 +66,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             attachments,
             ..
         } => match images(attachments.unwrap_or_default()) {
-            Ok(images) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+            Ok(images) => return send(hub, conn, id, session_id, &text, &images),
             Err(failure) => Err(failure),
         },
         ClientMessage::SessionApprove {
@@ -270,6 +270,30 @@ fn settled(
     result
 }
 
+/// The CLI reports its id only after the first message. Keep that reply
+/// pending for the lock check, leaving the connection free for interrupts.
+fn send(hub: &Hub, conn: &Conn, id: u64, session_id: String, text: &str, images: &[Image]) -> Flow {
+    let Some(session) = hub.session(&session_id) else {
+        return reply(conn, id, Err(no_session(&session_id)));
+    };
+    let starting = match session.send_tracked(text, images) {
+        Err(e) => return reply(conn, id, Err(session_failure(&session_id, e))),
+        Ok(None) => return reply(conn, id, Ok(json!({}))),
+        Ok(Some(starting)) => starting,
+    };
+    // Bound the wait in case the CLI never reads stdin. A later
+    // collision still stops the turn and warns the user.
+    let conn = conn.clone();
+    tokio::task::spawn_blocking(move || {
+        let result = match starting.recv_timeout(Duration::from_secs(3)) {
+            Ok(e) => Err(session_failure(&session_id, e)),
+            Err(_) => Ok(json!({})),
+        };
+        reply(&conn, id, result);
+    });
+    Flow::Continue
+}
+
 fn with_session(
     hub: &Hub,
     session_id: &str,
@@ -278,14 +302,19 @@ fn with_session(
     let session = hub
         .session(session_id)
         .ok_or_else(|| no_session(session_id))?;
-    run(&session).map(|()| json!({})).map_err(|e| {
-        log::write(format!("session {session_id}: {e}"));
-        let code = match e.kind() {
-            io::ErrorKind::NotFound => ErrorCode::NotFound,
-            _ => ErrorCode::ClaudeFailed,
-        };
-        (code, e.to_string())
-    })
+    run(&session)
+        .map(|()| json!({}))
+        .map_err(|e| session_failure(session_id, e))
+}
+
+fn session_failure(session_id: &str, e: io::Error) -> Failure {
+    log::write(format!("session {session_id}: {e}"));
+    let code = match e.kind() {
+        io::ErrorKind::NotFound => ErrorCode::NotFound,
+        io::ErrorKind::ResourceBusy => ErrorCode::Busy,
+        _ => ErrorCode::ClaudeFailed,
+    };
+    (code, e.to_string())
 }
 
 /// H7's and Claude's commands; with a session, those of its folder and its

@@ -22,7 +22,6 @@ use crate::tree::{self, Tree};
 use crate::wire::{self, Approval};
 
 /// How to start `claude`.
-#[derive(Debug, Clone, PartialEq)]
 pub struct Launch {
     /// The `claude` executable.
     pub program: PathBuf,
@@ -44,6 +43,8 @@ pub struct Launch {
     /// the user has not trusted they are left out: only the user's own
     /// settings load, and no MCP servers.
     pub project_settings: bool,
+    /// Kept until the process is reaped, for example a resumed chat's lock.
+    pub hold: Option<Box<dyn Send>>,
 }
 
 impl Launch {
@@ -57,6 +58,7 @@ impl Launch {
             effort: None,
             context_tokens: 0,
             project_settings: true,
+            hold: None,
         }
     }
 
@@ -121,6 +123,8 @@ fn close_stdin(stdin: &Stdin) {
 pub struct Claude {
     /// Taken when it stops, with what it started.
     child: Option<(Child, Tree)>,
+    /// The launch guard and any added once the chat's id is known.
+    holds: Vec<Box<dyn Send>>,
     /// Lines for the writer thread; `None` once stdin is closed. Shared
     /// with the stdout reader, which answers the control requests H7 does
     /// not handle; it is the only sender, so setting it to `None` closes
@@ -137,7 +141,7 @@ pub struct Claude {
 impl Claude {
     /// Starts `claude`. Its events arrive on the receiver, ending with
     /// [`Event::Ended`] when the process exits.
-    pub fn spawn(launch: &Launch) -> io::Result<(Claude, Receiver<Event>)> {
+    pub fn spawn(launch: Launch) -> io::Result<(Claude, Receiver<Event>)> {
         let mut command = Command::new(&launch.program);
         command
             .args(launch.args())
@@ -153,31 +157,33 @@ impl Claude {
         let tree = Tree::of(&child);
         let writing = Arc::new(Mutex::new(None));
         let queue = (child.stdin.take()).map(|stdin| writer(stdin, Arc::clone(&writing)));
-        let stdin: Stdin = Arc::new(Mutex::new(queue));
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("no stdout"))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| io::Error::other("no stderr"))?;
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        // Even a failure setting up the pipes must reap the child before
+        // releasing the chat.
+        let claude = Claude {
+            child: Some((child, tree)),
+            holds: launch.hold.into_iter().collect(),
+            stdin: Arc::new(Mutex::new(queue)),
+            writing,
+            stall: STALL,
+            next_request: 0,
+        };
+        let stdout = stdout.ok_or_else(|| io::Error::other("no stdout"))?;
+        let stderr = stderr.ok_or_else(|| io::Error::other("no stderr"))?;
         let (events, receiver) = mpsc::channel();
         let errors = Arc::new(Mutex::new(String::new()));
         let stderr_thread = drain_stderr(stderr, Arc::clone(&errors));
-        let replies = Arc::clone(&stdin);
+        let replies = Arc::clone(&claude.stdin);
         let parser = Parser::with_context(launch.context_tokens);
         thread::spawn(move || read_stdout(stdout, parser, events, replies, stderr_thread, errors));
-        Ok((
-            Claude {
-                child: Some((child, tree)),
-                stdin,
-                writing,
-                stall: STALL,
-                next_request: 0,
-            },
-            receiver,
-        ))
+        Ok((claude, receiver))
+    }
+
+    /// Keeps another guard until the process is reaped, alongside any
+    /// from [`Launch::hold`].
+    pub fn hold(&mut self, hold: Box<dyn Send>) {
+        self.holds.push(hold);
     }
 
     /// How long a line may wait for `claude` to read it (see [`STALL`]).
@@ -261,7 +267,7 @@ impl Claude {
     /// killed: its events end with [`Event::Ended`]).
     fn write(&mut self, line: &str) -> io::Result<()> {
         let exited = || io::Error::new(io::ErrorKind::BrokenPipe, "claude has exited");
-        let (child, tree) = self.child.as_mut().ok_or_else(exited)?;
+        let (child, _) = self.child.as_mut().ok_or_else(exited)?;
         if !matches!(child.try_wait(), Ok(None)) {
             return Err(exited());
         }
@@ -273,8 +279,7 @@ impl Claude {
         };
         let waiting = *self.writing.lock().unwrap_or_else(|p| p.into_inner());
         if waiting.is_some_and(|since| since.elapsed() > self.stall) {
-            let _ = child.kill();
-            tree.kill();
+            self.kill();
             return Err(stalled());
         }
         let sent = {
@@ -286,10 +291,18 @@ impl Claude {
             Ok(()) => Ok(()),
             Err(TrySendError::Disconnected(_)) => Err(exited()),
             Err(TrySendError::Full(_)) => {
-                let _ = child.kill();
-                tree.kill();
+                self.kill();
                 Err(stalled())
             }
+        }
+    }
+
+    /// Stops the process and everything it started at once. Dropping it
+    /// still waits for its exit on the reaper thread.
+    pub fn kill(&mut self) {
+        if let Some((child, tree)) = &mut self.child {
+            let _ = child.kill();
+            tree.kill();
         }
     }
 
@@ -317,7 +330,11 @@ impl Drop for Claude {
     fn drop(&mut self) {
         close_stdin(&self.stdin);
         if let Some((child, tree)) = self.child.take() {
-            thread::spawn(move || reap(child, &tree, GRACE));
+            let holds = std::mem::take(&mut self.holds);
+            thread::spawn(move || {
+                reap(child, &tree, GRACE);
+                drop(holds);
+            });
         }
     }
 }

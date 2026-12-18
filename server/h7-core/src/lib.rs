@@ -2,6 +2,7 @@
 //! they never run `claude` or read Claude's files themselves.
 
 pub mod agents;
+pub mod chatlock;
 pub mod config;
 pub mod gate;
 mod home;
@@ -45,6 +46,7 @@ pub struct Core {
     h7_home: PathBuf,
     claude_dir: PathBuf,
     config: Config,
+    locks: Option<chatlock::LockDir>,
 }
 
 impl Core {
@@ -55,6 +57,7 @@ impl Core {
             h7_home,
             claude_dir,
             config,
+            locks: None,
         })
     }
 
@@ -72,6 +75,23 @@ impl Core {
 
     pub fn h7_home(&self) -> &Path {
         &self.h7_home
+    }
+
+    /// Whether the config asks the server to lock chats across homes.
+    pub fn chat_locks_enabled(&self) -> bool {
+        self.config.chat_locks != Some(false)
+    }
+
+    /// The chat locks to use for sessions opened by this core. Only the
+    /// server supplies a directory.
+    pub fn with_locks(mut self, locks: Option<chatlock::LockDir>) -> Self {
+        self.locks = locks;
+        self
+    }
+
+    /// The other H7 holding this chat, if known.
+    pub fn chat_holder(&self, chat_id: &str) -> Option<chatlock::Holder> {
+        self.locks.as_ref()?.probe(chat_id)
     }
 
     /// A `config.toml` value by its dotted key, read now.
@@ -181,8 +201,7 @@ impl Core {
             // it sleeps.
             Open::New(dir) => Ok(Session::new(program, dir, None, model, mode, Vec::new(), 0)
                 .with_effort(self.config.effort.clone())
-                .with_store(self.claude_dir.clone())
-                .with_trust(self.h7_home.clone(), self.claude_dir.clone())),
+                .with_folders(self)),
             Open::Chat(id) => {
                 let stored = load_chat(&self.claude_dir, &id)?;
                 // Never another folder: `claude` would resume there, with
@@ -208,8 +227,7 @@ impl Core {
                     stored.context,
                 )
                 .with_effort(self.config.effort.clone())
-                .with_store(self.claude_dir.clone())
-                .with_trust(self.h7_home.clone(), self.claude_dir.clone()))
+                .with_folders(self))
             }
         }
     }
@@ -229,8 +247,7 @@ impl Core {
             0,
         )
         .with_effort(self.config.effort.clone())
-        .with_store(self.claude_dir.clone())
-        .with_trust(self.h7_home.clone(), self.claude_dir.clone());
+        .with_folders(self);
         session.doze();
         session
     }

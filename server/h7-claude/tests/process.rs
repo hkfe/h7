@@ -38,7 +38,7 @@ fn chat_dir(fixture: &str) -> tempfile::TempDir {
 }
 
 fn start(dir: &Path) -> (Claude, Receiver<Event>) {
-    Claude::spawn(&Launch::new(fake_claude(), dir)).expect("spawn")
+    Claude::spawn(Launch::new(fake_claude(), dir)).expect("spawn")
 }
 
 /// Events until (and including) the first one `stop` accepts.
@@ -214,6 +214,26 @@ fn control_requests_get_ids_and_answers() {
     );
     assert_eq!(lines[1]["request_id"], "h7-2");
     assert_eq!(lines[2]["request"]["subtype"], "interrupt");
+}
+
+#[test]
+fn dropping_claude_leaves_the_launch_guard_with_the_reaper() {
+    let dir = chat_dir("text.jsonl");
+    std::fs::write(dir.path().join("fake-claude.linger"), "250").unwrap();
+    let (guard, released) = std::sync::mpsc::channel::<()>();
+    let mut launch = Launch::new(fake_claude(), dir.path());
+    launch.hold = Some(Box::new(guard));
+    let (mut claude, events) = Claude::spawn(launch).unwrap();
+    claude.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    drop(claude);
+    // Dropping the sender closes the channel. The CLI must already have
+    // finished writing its chat by then.
+    assert_eq!(
+        released.recv_timeout(Duration::from_secs(10)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(logged(dir.path()).last(), Some(&json!("exit")));
 }
 
 #[test]

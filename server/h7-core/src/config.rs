@@ -168,6 +168,7 @@ pub const RESERVED: &[&str] = &[
     "channel",
     "manager-core",
     "claude",
+    "chat_locks",
     "model",
     "permission_mode",
     "effort",

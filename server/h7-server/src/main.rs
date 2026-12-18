@@ -29,7 +29,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use h7_core::Core;
+use h7_core::{Core, chatlock};
 use h7_protocol::transport;
 use tokio::sync::Notify;
 
@@ -94,6 +94,8 @@ fn main() -> ExitCode {
         Ok(core) => core,
         Err(e) => return fail(format!("cannot read the config: {e}")),
     };
+    let locks = core.chat_locks_enabled().then(chatlock::resolve);
+    let core = core.with_locks(locks);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

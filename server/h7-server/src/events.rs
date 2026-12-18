@@ -201,6 +201,7 @@ fn convert_whole(event: &Core) -> Option<Event> {
         Core::ApprovalResolved { request_id } => Event::ApprovalResolved { request_id },
         Core::Compacted { .. } => notice("conversation compacted", Level::Info),
         Core::Notice { text } => notice(&text, Level::Info),
+        Core::Warning { text } => notice(&text, Level::Warn),
         Core::TurnEnded {
             usage,
             context_tokens,

@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     /// The `claude` executable (default: `claude` on the PATH).
     pub claude: Option<PathBuf>,
+    /// Whether the server locks chats across H7 homes (default: true).
+    pub chat_locks: Option<bool>,
     /// Model for new chats.
     pub model: Option<String>,
     /// Permission mode for new chats.

@@ -114,6 +114,10 @@ pub enum Event {
     Notice {
         text: String,
     },
+    /// A notice that needs the user's attention.
+    Warning {
+        text: String,
+    },
     /// A turn finished.
     TurnEnded {
         /// The CLI's `usage` object of the turn, as is.

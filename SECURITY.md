@@ -54,6 +54,17 @@ H7 defends, and how.
   can answer approvals and run plugin commands. H7 does not defend against
   code already running as you.
 
+### Sharing chats across H7 homes
+
+H7 locks each chat while its `claude` process runs. Other H7 homes can
+still read the chat. They share `~/.h7/locks` even when `H7_HOME` differs.
+If you set `H7_LOCK_DIR`, use the same directory for all homes.
+
+On a network home without file locking, you can set `chat_locks = false`
+at the top of `config.toml` and restart the server. This disables protection
+against concurrent writes. H7 0.2.x servers also take no locks. Use 0.3.0
+or later with locking enabled in every home that shares chats.
+
 ### H7 holds no credentials
 
 H7 does not talk to model APIs. Claude Code signs in and holds its own

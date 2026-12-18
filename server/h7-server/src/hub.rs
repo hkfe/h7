@@ -136,8 +136,6 @@ struct Live {
     sent: SessionInfo,
     /// The chat's name, pin and Claude's title, read for this chat id.
     naming: Naming,
-    /// Ids the chat had before, if Claude gave it a new one on resume.
-    aliases: Vec<String>,
     /// A plugin started it in the background, and what it does now.
     background: Option<Background>,
     /// For a background session: where it was started from, told when its
@@ -389,7 +387,6 @@ impl Hub {
                 ..SessionInfo::default()
             },
             naming,
-            aliases: Vec::new(),
             background,
             origin: None,
             plugin_bypass: false,
@@ -494,6 +491,7 @@ impl Hub {
     fn reopen_one(self: &Arc<Self>, thread: &Kept, naming: Naming) -> std::io::Result<String> {
         // Dormant: its chat is read, and its `claude` started, once used.
         let session = self.core.dormant(&thread.chat_id, thread.cwd.clone());
+        session.set_aliases(thread.aliases.clone());
         session.set_rules(thread.rules.clone());
         session.set_cost(thread.cost_usd);
         if let Some(model) = &thread.model {
@@ -527,7 +525,6 @@ impl Hub {
         );
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
-            live.aliases = thread.aliases.clone();
         }
         if thread.interrupted {
             // Its transcript, read once it is opened, ends with a turn that
@@ -638,21 +635,13 @@ impl Hub {
 
     /// The thread that holds chat `chat_id` (or a chat that had that id).
     fn chat_thread(&self, chat_id: &str) -> Option<String> {
-        let known: Vec<(String, Session, bool)> = (self.state().sessions.iter())
-            .map(|(id, live)| {
-                // The id the hub knows it by, which Claude may have changed
-                // already, and the ones it had before.
-                let had = live.naming.chat_id.as_deref() == Some(chat_id)
-                    || live.aliases.iter().any(|a| a == chat_id);
-                (id.clone(), live.session.clone(), had)
-            })
+        let known: Vec<(String, Session)> = (self.state().sessions.iter())
+            .map(|(id, live)| (id.clone(), live.session.clone()))
             .collect();
-        // The session's own id, read outside the hub's lock.
+        // The session can know a new id before the hub hears of it.
         (known.into_iter())
-            .find(|(_, session, had)| {
-                *had || session.status().session_id.as_deref() == Some(chat_id)
-            })
-            .map(|(id, _, _)| id)
+            .find(|(_, session)| session.has_chat(chat_id))
+            .map(|(id, _)| id)
     }
 
     /// Ends session `session_id` for good (see `session.close`): false
@@ -754,6 +743,12 @@ impl Hub {
         }
         self.reload(&session_id);
         let now = session.snapshot();
+        let holder = now
+            .status
+            .session_id
+            .iter()
+            .chain(&now.aliases)
+            .find_map(|id| self.core.chat_holder(id));
         let mut state = self.state();
         if !state.sessions.contains_key(&session_id) {
             return Err(not_found());
@@ -776,29 +771,41 @@ impl Hub {
             live.snapshot = now;
         }
         live.active = Instant::now();
-        if again {
-            // Already on it (the window opened its own thread again): its
-            // record and seq, nothing it has already, and scripts hear of
-            // no new window.
-            conn.attach(Attach {
-                id,
-                session_id: session_id.clone(),
-                session: update(&session_id, live, Some(conn.id)),
-                transcript: Vec::new(),
-                seq: live.seq,
-            });
-            return Ok(());
+        if !again {
+            live.clients.insert(conn.id, conn.clone());
         }
-        live.clients.insert(conn.id, conn.clone());
         // Queued under the lock, so live events come after it; the
-        // connection turns it into lines.
+        // connection turns it into lines. A window already on the thread
+        // gets just the record and seq, nothing it has already.
         conn.attach(Attach {
             id,
             session_id: session_id.clone(),
             session: update(&session_id, live, Some(conn.id)),
-            transcript: live.log.events().clone(),
+            transcript: if again {
+                Vec::new()
+            } else {
+                live.log.events().clone()
+            },
             seq: live.seq,
         });
+        // Only this window needs the warning. Keeping it in the log
+        // would show it again even after the other server let go.
+        if let Some(holder) = holder {
+            conn.send(ServerMessage::Ui {
+                ui_id: h7_lua::next_ui_id(),
+                session_id: Some(session_id.clone()),
+                piece: UiPiece::Notice {
+                    text: format!(
+                        "open in another H7 (home {}): you can read it; sending waits until it is closed there",
+                        holder.home
+                    ),
+                    level: h7_protocol::Level::Warn,
+                },
+            });
+        }
+        if again {
+            return Ok(());
+        }
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
         }
@@ -1037,11 +1044,6 @@ impl Hub {
                 return;
             }
             let old = std::mem::replace(&mut live.naming.chat_id, new.clone());
-            if let (Some(old), Some(_)) = (&old, &new) {
-                // Claude resumed the chat under a new id: the old one still
-                // finds this session.
-                live.aliases.push(old.clone());
-            }
             (old, new)
         };
         if let (Some(old), Some(new)) = &new_id
@@ -1792,7 +1794,7 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         plugin_bypass: live.plugin_bypass,
         interrupted: matches!(snapshot.phase, Phase::Busy | Phase::Waiting),
         rules: snapshot.rules.clone(),
-        aliases: live.aliases.clone(),
+        aliases: snapshot.aliases.clone(),
         cost_usd: status.cost_usd,
         since_ms: live.sent.since_ms,
     })
@@ -1828,7 +1830,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         session_id: session_id.into(),
         rev: live.sent.rev,
         chat_id: status.session_id,
-        aliases: live.aliases.clone(),
+        aliases: live.snapshot.aliases.clone(),
         title: (live.naming.name.clone())
             .or_else(|| live.naming.claude_title.clone())
             .or_else(|| live.first_user.clone())

@@ -13,6 +13,7 @@ use h7_claude::{Approval, Claude, Event, Image, Launch};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
+use crate::chatlock::LockDir;
 use crate::gate::{self, Eligible, Final, GateRequest, Offer, Policy, RuleScope, Verdicts};
 use crate::rules::Rule;
 
@@ -91,6 +92,8 @@ pub enum Phase {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub status: Status,
+    /// Earlier ids for this chat, still used to find and lock it.
+    pub aliases: Vec<String>,
     pub phase: Phase,
     /// Goes up with every event the session sends; a later snapshot has a
     /// version at least as high.
@@ -140,9 +143,13 @@ static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 struct State {
     status: Status,
+    aliases: Vec<String>,
     history: Vec<Event>,
     slash_commands: Vec<String>,
     claude: Option<Claude>,
+    /// The send that started this process can still be refused if Claude
+    /// reports a chat id another server holds.
+    starting: Option<Sender<io::Error>>,
     /// Open approvals and questions: request id to the tool and the input
     /// Claude asked about.
     pending: HashMap<String, (String, Value)>,
@@ -191,11 +198,10 @@ struct State {
     /// Counts the events sent: see [`Snapshot::version`].
     version: u64,
     life: Life,
-    /// Claude's folder, where a sleeping session reads its chat again.
-    store: Option<PathBuf>,
-    /// H7's folder and Claude's: the folder's own Claude settings load
-    /// only if the user trusted it (see [`Launch::project_settings`]).
-    trust: Option<(PathBuf, PathBuf)>,
+    /// H7's folder and Claude's, for trust, lock ownership and reopens.
+    folders: Option<(PathBuf, PathBuf)>,
+    /// Shared across H7 homes, when the server enables chat locks.
+    locks: Option<LockDir>,
 }
 
 impl Session {
@@ -224,9 +230,11 @@ impl Session {
         };
         let state = State {
             status,
+            aliases: Vec::new(),
             history,
             slash_commands: Vec::new(),
             claude: None,
+            starting: None,
             pending: HashMap::new(),
             queued: VecDeque::new(),
             rules: Vec::new(),
@@ -247,8 +255,8 @@ impl Session {
             mode_known: mode.is_some(),
             version: 0,
             life: Life::Awake,
-            store: None,
-            trust: None,
+            folders: None,
+            locks: None,
         };
         Session {
             inner: Arc::new(Inner {
@@ -277,16 +285,12 @@ impl Session {
         self
     }
 
-    /// Where its chat is stored, to read it again after it slept.
-    pub(crate) fn with_store(self, claude_dir: PathBuf) -> Session {
-        self.state().store = Some(claude_dir);
-        self
-    }
-
-    /// Where the user's trust in folders is kept, and the user's Claude
-    /// folder: see [`Launch::project_settings`].
-    pub(crate) fn with_trust(self, h7_home: PathBuf, claude_dir: PathBuf) -> Session {
-        self.state().trust = Some((h7_home, claude_dir));
+    /// Where H7 keeps trust, Claude stores chats and servers lock them.
+    pub(crate) fn with_folders(self, core: &crate::Core) -> Session {
+        let mut state = self.state();
+        state.folders = Some((core.h7_home.clone(), core.claude_dir.clone()));
+        state.locks = core.locks.clone();
+        drop(state);
         self
     }
 
@@ -336,7 +340,8 @@ impl Session {
             if state.life != Life::Asleep {
                 return Ok(false);
             }
-            (state.store.clone(), state.status.session_id.clone())
+            let store = state.folders.as_ref().map(|(_, dir)| dir.clone());
+            (store, state.status.session_id.clone())
         };
         let stored = match (store, id) {
             (Some(store), Some(id)) => match crate::load_chat(&store, &id) {
@@ -373,6 +378,11 @@ impl Session {
     /// reopened after a restart.
     pub fn set_rules(&self, rules: Vec<Rule>) {
         self.state().rules = rules;
+    }
+
+    /// Restores the earlier chat ids of a thread held across a restart.
+    pub fn set_aliases(&self, aliases: Vec<String>) {
+        self.state().aliases = aliases;
     }
 
     /// What the chat had cost, as it was kept: for a session reopened
@@ -429,11 +439,17 @@ impl Session {
         self.state().status.clone()
     }
 
+    /// Whether this chat has the given id now or had it before a resume.
+    pub fn has_chat(&self, id: &str) -> bool {
+        self.state().has_chat(id)
+    }
+
     /// The status and phase, at one moment.
     pub fn snapshot(&self) -> Snapshot {
         let state = self.state();
         Snapshot {
             status: state.status.clone(),
+            aliases: state.aliases.clone(),
             phase: state.phase(),
             version: state.version,
             rules: state.rules.clone(),
@@ -452,13 +468,7 @@ impl Session {
             state.queued.clear();
             let claude = state.claude.take();
             if claude.is_some() || state.status.busy || !state.pending.is_empty() {
-                let ended = Event::Ended {
-                    reason: "closed".into(),
-                };
-                state.fold(&ended);
-                let changes = state.agents.fold(&ended, now_ms());
-                state.broadcast(ended);
-                state.tell(changes);
+                state.ended("closed");
             }
             claude
         };
@@ -480,6 +490,17 @@ impl Session {
 
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
+        self.send_tracked(text, images).map(drop)
+    }
+
+    /// Like [`Session::send_with`], with a receiver if this send started a
+    /// process whose chat id still needs checking. It gets an error on a
+    /// lock refusal at `init`, and otherwise closes without a message.
+    pub fn send_tracked(
+        &self,
+        text: &str,
+        images: &[Image],
+    ) -> io::Result<Option<Receiver<io::Error>>> {
         let _transition = self.transition();
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
@@ -494,6 +515,7 @@ impl Session {
         // `claude`s never have the chat open at once. Not while a subagent
         // still works: that would kill it; the effort waits, and the user
         // is told.
+        let mut relaunch_hold = None;
         if state.relaunch
             && !state.status.busy
             && state.pending.is_empty()
@@ -508,23 +530,26 @@ impl Session {
                             .into(),
                     });
                 }
-            } else if let Some(old) = state.claude.take() {
-                state.relaunch = false;
-                state.relaunch_told = false;
-                state.broadcast(Event::Notice {
-                    text: "Restarting Claude for the new effort…".into(),
-                });
-                state.status.running = false;
-                // Its last events (its exit) are not passed on.
-                state.generation += 1;
-                drop(state);
-                old.stop_within(RELAUNCH_GRACE);
-                state = self.state();
-                if state.life == Life::Closed {
-                    return Err(closed());
-                }
             } else {
+                // Take another reference before the old process goes.
+                // No other home can slip in between the two launches.
+                relaunch_hold = state.lock_resume()?;
                 state.relaunch = false;
+                if let Some(old) = state.claude.take() {
+                    state.relaunch_told = false;
+                    state.broadcast(Event::Notice {
+                        text: "Restarting Claude for the new effort…".into(),
+                    });
+                    state.status.running = false;
+                    // Its last events (its exit) are not passed on.
+                    state.generation += 1;
+                    drop(state);
+                    old.stop_within(RELAUNCH_GRACE);
+                    state = self.state();
+                    if state.life == Life::Closed {
+                        return Err(closed());
+                    }
+                }
             }
         }
         // A turn runs: the message waits for it to end. Written now, the
@@ -535,17 +560,22 @@ impl Session {
             state.broadcast(Event::Notice {
                 text: "Queued: this message is sent when the current turn ends.".into(),
             });
-            return Ok(());
+            return Ok(None);
         }
-        if state.claude.is_none() {
-            self.start(&mut state)?;
+        let launching = state.claude.is_none();
+        if launching {
+            self.start(&mut state, relaunch_hold)?;
         }
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
         state.claude_mut()?.send_with(text, images)?;
         state.broadcast(Event::UserMessage { text: text.into() });
         state.status.busy = true;
-        Ok(())
+        Ok((launching && state.locks.is_some()).then(|| {
+            let (send, receive) = mpsc::channel();
+            state.starting = Some(send);
+            receive
+        }))
     }
 
     /// Answers an approval. An error if it is not open (answered already,
@@ -720,8 +750,12 @@ impl Session {
         Ok(())
     }
 
-    fn start(&self, state: &mut State) -> io::Result<()> {
+    fn start(&self, state: &mut State, relaunch_hold: Option<Box<dyn Send>>) -> io::Result<()> {
         let launch = Launch {
+            hold: match relaunch_hold {
+                Some(hold) => Some(hold),
+                None => state.lock_resume()?,
+            },
             program: self.inner.program.clone(),
             cwd: state.status.cwd.clone(),
             resume: state.status.session_id.clone(),
@@ -731,13 +765,13 @@ impl Session {
             permission_mode: state.mode_known.then(|| state.status.mode.clone()),
             effort: state.status.effort.clone(),
             context_tokens: state.status.context_tokens,
-            project_settings: state.trust.as_ref().is_none_or(|(h7_home, claude_dir)| {
+            project_settings: state.folders.as_ref().is_none_or(|(h7_home, claude_dir)| {
                 let cwd = &state.status.cwd;
                 crate::home::trusted(h7_home, cwd)
                     || !crate::home::brings_claude_config(claude_dir, cwd)
             }),
         };
-        let (claude, events) = Claude::spawn(&launch)?;
+        let (claude, events) = Claude::spawn(launch)?;
         state.claude = Some(claude);
         // Requests of an earlier process are not answered any more.
         state.forget_gating();
@@ -773,6 +807,24 @@ fn pump(inner: Weak<Inner>, generation: u64, events: Receiver<Event>) {
 fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
     if state.generation != generation {
+        return false;
+    }
+    // Never adopt or publish a new id until this process holds it. The
+    // original resume id stays locked alongside every alias.
+    if let Event::Started { session_id, .. } = &event
+        && let Err(error) = state.lock_alias(session_id)
+    {
+        if let Some(claude) = &mut state.claude {
+            claude.kill();
+        }
+        let starting = state.starting.take();
+        state.ended("could not lock the chat");
+        state.broadcast(Event::Warning {
+            text: error.to_string(),
+        });
+        if let Some(send) = starting {
+            let _ = send.send(error);
+        }
         return false;
     }
     // A request clients never saw, withdrawn while its hooks decide.
@@ -1056,6 +1108,46 @@ impl Transition<'_> {
 }
 
 impl State {
+    fn has_chat(&self, id: &str) -> bool {
+        self.status.session_id.as_deref() == Some(id) || self.aliases.iter().any(|a| a == id)
+    }
+
+    /// A stored chat is locked under every known id before launch.
+    fn lock_resume(&self) -> io::Result<Option<Box<dyn Send>>> {
+        let (Some(locks), Some((home, _)), Some(id)) =
+            (&self.locks, &self.folders, &self.status.session_id)
+        else {
+            return Ok(None);
+        };
+        let holds = std::iter::once(id)
+            .chain(&self.aliases)
+            .map(|id| locks.guard(id, home, "; close it there first"))
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(Some(Box::new(holds)))
+    }
+
+    /// The first id of a new chat, or a new id on resume.
+    fn lock_alias(&mut self, id: &str) -> io::Result<()> {
+        if let (Some(locks), Some((home, _))) = (&self.locks, &self.folders)
+            && !self.has_chat(id)
+        {
+            let hold = locks.guard(id, home, "")?;
+            self.claude_mut()?.hold(Box::new(hold));
+        }
+        Ok(())
+    }
+
+    /// Ends a process whose own final events will no longer be heard.
+    fn ended(&mut self, reason: &str) {
+        let ended = Event::Ended {
+            reason: reason.into(),
+        };
+        self.fold(&ended);
+        let changes = self.agents.fold(&ended, now_ms());
+        self.broadcast(ended);
+        self.tell(changes);
+    }
+
     fn phase(&self) -> Phase {
         match self.life {
             Life::Closed => Phase::Closed,
@@ -1219,7 +1311,13 @@ impl State {
                 slash_commands,
                 ..
             } => {
-                status.session_id = Some(session_id.clone());
+                self.starting = None;
+                if let Some(old) = status.session_id.replace(session_id.clone())
+                    && old != *session_id
+                {
+                    self.aliases.retain(|id| id != session_id);
+                    self.aliases.push(old);
+                }
                 status.model = Some(model.clone());
                 status.mode = permission_mode.clone();
                 self.mode_known = true;
@@ -1267,6 +1365,7 @@ impl State {
                 cost_usd,
                 ..
             } => {
+                self.starting = None;
                 status.busy = false;
                 status.context_tokens = *context_tokens;
                 // The model's, which a model change can make smaller.
@@ -1276,6 +1375,7 @@ impl State {
                 status.cost_usd = *cost_usd;
             }
             Event::Ended { .. } => {
+                self.starting = None;
                 status.busy = false;
                 status.running = false;
                 self.pending.clear();
