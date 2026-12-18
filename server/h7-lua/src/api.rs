@@ -854,9 +854,7 @@ impl UserData for LuaSession {
             }
             drive(lua, this, Drive::Mode(mode))
         });
-        methods.add_method("fork", |lua, this, opts: Option<Table>| {
-            fork_thread(lua, this, opts)
-        });
+        methods.add_method("fork", fork_thread);
         methods.add_method("set_effort", |lua, this, effort: String| {
             drive(lua, this, Drive::Effort(effort))
         });
@@ -929,11 +927,7 @@ impl LuaSession {
             return Err(mlua::Error::runtime("meta: no chats here"));
         };
         let table = lua.create_table()?;
-        // A fork not started yet has no chat of its own: its id is still
-        // the forked chat's.
-        let chat = (self.session.forking().is_none())
-            .then(|| self.session.status().session_id)
-            .flatten();
+        let chat = self.session.status().session_id;
         meta_methods(lua, &table, &core, &self.registry, &self.owner, chat)?;
         Ok(table)
     }
@@ -958,7 +952,8 @@ fn fork_thread(lua: &Lua, this: &LuaSession, opts: Option<Table>) -> Result<Tabl
     let access = {
         let r = this.registry.borrow();
         acting_owner(&r, &this.owner, "session:fork")?;
-        if !this.own() && !sessions_allowed(&r, &this.owner) {
+        let declares = (r.declared.get(&this.owner.name)).is_some_and(|d| d.contains("sessions"));
+        if !this.own() && !(declares && sessions_allowed(&r, &this.owner)) {
             return Err(mlua::Error::runtime(format!(
                 "session:fork: the {} plugin may fork only the thread its event or command is about, until you let it drive other threads",
                 this.owner.label()
