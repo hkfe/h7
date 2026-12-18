@@ -49,7 +49,7 @@ function home(env: Record<string, string> = {}) {
       start: (path) => {
         children.push(
           Bun.spawn([path], {
-            env: { ...process.env, ...env, H7_HOME: h7, CLAUDE_CONFIG_DIR: claudeDir },
+            env: { ...process.env, ...env, H7_HOME: h7, CLAUDE_CONFIG_DIR: claudeDir, H7_LOCK_DIR: join(temp, "locks") },
             stdio: ["ignore", "ignore", "ignore"],
             windowsHide: true,
           }),

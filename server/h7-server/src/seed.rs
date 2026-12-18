@@ -48,6 +48,50 @@ pub struct Default {
 // `default = true`, embedded by `build.rs`.
 include!(concat!(env!("OUT_DIR"), "/defaults.rs"));
 
+/// How long resets wait for a plugin command (`h7pkg`) that holds the
+/// plugin folder.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long seeding at start waits: a client gives up on a server that
+/// does not answer in 20 s. Seeding left undone is done once the folder
+/// is free ([`retry_pending`]).
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Seeding was left undone at start.
+static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Seeds at server start, waiting at most [`START_WAIT`] for a plugin
+/// command; when it runs longer, seeding is left for [`retry_pending`].
+pub fn seed_at_start(home: &Path) -> io::Result<Report> {
+    match seed_waiting(home, START_WAIT) {
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(vec![
+                "a plugin command holds the plugin folder: seeding waits for it".into(),
+            ])
+        }
+        other => other,
+    }
+}
+
+/// Seeds now if it was left undone at start and the folder is free.
+pub fn retry_pending(home: &Path) {
+    if !PENDING.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    match seed_waiting(home, std::time::Duration::ZERO) {
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
+        done => {
+            PENDING.store(false, std::sync::atomic::Ordering::Relaxed);
+            match done {
+                Ok(report) => (report.into_iter())
+                    .for_each(|l| crate::log::write(format!("default plugins: {l}"))),
+                Err(e) => crate::log::write(format!("cannot install the default plugins: {e}")),
+            }
+        }
+    }
+}
+
 /// Where a lockfile entry came from.
 pub const FROM_DEFAULTS: &str = "default";
 
@@ -436,6 +480,11 @@ pub type Report = Vec<String>;
 /// Installs the defaults the user has not removed, and updates unedited
 /// ones. Never overwrites an edit.
 pub fn seed(home: &Path) -> io::Result<Report> {
+    seed_waiting(home, LOCK_WAIT)
+}
+
+fn seed_waiting(home: &Path, wait: std::time::Duration) -> io::Result<Report> {
+    let _one = h7_core::plugins_lock::exclusive(home, wait)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
     let mut changed = !lock_path(home).exists();
@@ -561,6 +610,7 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
             )));
         }
     }
+    let _one = h7_core::plugins_lock::exclusive(home, LOCK_WAIT)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
     // The named ones (all with none), then the defaults the ones brought

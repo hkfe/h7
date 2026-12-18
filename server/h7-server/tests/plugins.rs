@@ -689,6 +689,31 @@ async fn a_new_script_is_picked_up_while_the_server_runs() {
     }
 }
 
+/// While a plugin command holds the plugin folder, what it has written so
+/// far does not load; it does once the command ends.
+#[tokio::test]
+async fn scripts_do_not_reload_while_a_plugin_command_runs() {
+    let server = Server::start();
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    assert!(!lists_hello(&mut client, &dir).await);
+    let held = h7_core::plugins_lock::exclusive(&server.home, Duration::from_secs(10)).unwrap();
+    script(
+        &server,
+        "hello.luau",
+        r#"h7.command("hello", "Hi", function() end)"#,
+    );
+    // Several reload checks go by.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert!(!lists_hello(&mut client, &dir).await, "loaded mid-command");
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lists_hello(&mut client, &dir).await {
+        assert!(Instant::now() < deadline, "the script was not loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 async fn lists_hello(client: &mut Client, dir: &std::path::Path) -> bool {
     let listed = client
         .request(json!({"type":"commands.list","cwd":dir}))
