@@ -1,0 +1,18 @@
+{"method":"turn/started","params":{"threadId":"t","turn":{"id":"a","items":[],"status":"inProgress"}}}
+{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"t","turnId":"a","itemId":"r","summaryIndex":0,"delta":"Check files."}}
+{"method":"item/reasoning/textDelta","params":{"threadId":"t","turnId":"a","itemId":"r","contentIndex":0,"delta":"Look for notes."}}
+{"method":"item/completed","params":{"threadId":"t","turnId":"a","completedAtMs":1000,"item":{"id":"r","type":"reasoning","summary":["Check files.","Add notes."],"content":["Look for notes."]}}}
+{"method":"item/started","params":{"threadId":"t","turnId":"a","startedAtMs":1100,"item":{"id":"c","type":"commandExecution","command":"cat notes","cwd":"/work","commandActions":[],"status":"inProgress"}}}
+{"method":"item/commandExecution/outputDelta","params":{"threadId":"t","turnId":"a","itemId":"c","delta":"missing"}}
+{"method":"item/completed","params":{"threadId":"t","turnId":"a","completedAtMs":1200,"item":{"id":"c","type":"commandExecution","command":"cat notes","cwd":"/work","commandActions":[],"status":"completed","exitCode":1,"aggregatedOutput":"missing file\n"}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":"a","tokenUsage":{"last":{"inputTokens":50,"cachedInputTokens":0,"outputTokens":10,"reasoningOutputTokens":3,"totalTokens":60},"total":{"inputTokens":50,"cachedInputTokens":0,"outputTokens":10,"reasoningOutputTokens":3,"totalTokens":60},"modelContextWindow":8192}}}
+{"method":"item/started","params":{"threadId":"t","turnId":"a","startedAtMs":1300,"item":{"id":"p1","type":"fileChange","status":"inProgress","changes":[{"path":"notes","kind":{"type":"add"},"diff":"hello\n"}]}}}
+{"method":"item/started","params":{"threadId":"t","turnId":"a","startedAtMs":1400,"item":{"id":"p2","type":"fileChange","status":"inProgress","changes":[{"path":"todo","kind":{"type":"add"},"diff":"check\n"}]}}}
+{"id":7,"method":"item/fileChange/requestApproval","params":{"threadId":"t","turnId":"a","itemId":"p1","startedAtMs":1500}}
+{"method":"item/completed","params":{"threadId":"t","turnId":"a","completedAtMs":1600,"item":{"id":"p1","type":"fileChange","status":"completed","changes":[{"path":"notes","kind":{"type":"add"},"diff":"hello\n"}]}}}
+{"method":"item/completed","params":{"threadId":"t","turnId":"a","completedAtMs":1700,"item":{"id":"p2","type":"fileChange","status":"failed","changes":[{"path":"todo","kind":{"type":"add"},"diff":"check\n"}]}}}
+{"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"a","itemId":"m","delta":"Added "}}
+{"method":"item/agentMessage/delta","params":{"threadId":"t","turnId":"a","itemId":"m","delta":"notes."}}
+{"method":"item/completed","params":{"threadId":"t","turnId":"a","completedAtMs":1800,"item":{"id":"m","type":"agentMessage","text":"Added notes."}}}
+{"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":"a","tokenUsage":{"last":{"inputTokens":80,"cachedInputTokens":30,"outputTokens":12,"reasoningOutputTokens":0,"totalTokens":92},"total":{"inputTokens":130,"cachedInputTokens":30,"outputTokens":22,"reasoningOutputTokens":3,"totalTokens":152},"modelContextWindow":8192}}}
+{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"a","items":[],"status":"completed","durationMs":900}}}
