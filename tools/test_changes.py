@@ -109,6 +109,9 @@ class PlanTest(unittest.TestCase):
         self.assertIn("rust", runs(["devtools/h7-snap/src/diff.rs"]))
         self.assertIn("rust", runs(["devtools/h7-snap/fonts/OFL.txt"]))
 
+    def test_snapshot_publisher_runs_python(self):
+        self.assertIn("python", runs(["devtools/h7-snap/publish.py"]))
+
     def test_snapshot_scenes_run_on_what_can_change_a_frame(self):
         for path in [
             "clients/tui/snap/scenes/home.scene.ts",

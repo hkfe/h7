@@ -1,0 +1,171 @@
+name: Snapshot comment
+
+# Before, after and diff pictures of every TUI screen a pull request
+# changes, in one comment on it that is kept up to date (marked
+# `<!-- h7-snap -->`). The CI run's `snap` job draws them and uploads the
+# `snap-report` artefact; this workflow, which can write, publishes them.
+#
+# It runs from the default branch, never runs or checks out pull request
+# code, and trusts nothing in the artefact: devtools/h7-snap/publish.py
+# (from the default branch) checks every file, every PNG and the summary
+# first, and the pull request the report names must be open in this
+# repository with the run's commit as its head, checked again before each
+# write. The pictures go to the `h7-snapshots` branch, append-only (old
+# folders are removed by ordinary commits, never by a force-push); pull
+# requests that close have theirs removed the same way. Writers that race
+# each retry from a fresh clone, so none loses another's commit.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  pull_request_target:
+    types: [closed]
+  schedule:
+    - cron: "41 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+  pull-requests: write
+
+defaults:
+  run:
+    # -e and pipefail: a failed `gh api` in a pipe stops the step.
+    shell: bash
+
+env:
+  BRANCH: h7-snapshots
+
+jobs:
+  comment:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+    # One run a branch at a time; a newer one waiting replaces an older
+    # one waiting (its pictures would be out of date anyway).
+    concurrency:
+      group: snap-comment-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: devtools/h7-snap
+          path: trusted
+          persist-credentials: false
+      - name: Find the run's report
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          count=$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" \
+            --jq '[.artifacts[] | select(.name == "snap-report" and (.expired | not))] | length')
+          if [ "$count" -gt 0 ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No snap-report in run $RUN_ID: no TUI screen was drawn."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.find.outputs.found == 'true'
+        with:
+          name: snap-report
+          path: ${{ runner.temp }}/report
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Check the report and find its pull request
+        id: check
+        if: steps.find.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          report="$RUNNER_TEMP/report"
+          python3 trusted/devtools/h7-snap/publish.py validate "$report" --head-sha "$HEAD_SHA"
+          # The pull request the report names (a whole number: validated).
+          pr=$(python3 -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["pr"]))' "$report/meta.json")
+          if ! trusted/devtools/h7-snap/still-head.sh "$pr"; then
+            exit 0
+          fi
+          changed=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["scenes"]))' \
+            "$report/summary.json")
+          {
+            echo "pr=$pr"
+            echo "sha7=${HEAD_SHA:0:7}"
+            echo "changed=$changed"
+          } >> "$GITHUB_OUTPUT"
+      - name: Publish the pictures
+        if: steps.check.outputs.pr != '' && steps.check.outputs.changed != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.check.outputs.pr }}
+          SHA7: ${{ steps.check.outputs.sha7 }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          gh auth setup-git
+          trusted/devtools/h7-snap/still-head.sh "$PR" || exit 0
+          trusted/devtools/h7-snap/shots.sh "Snapshots of #$PR at $SHA7" \
+            python3 "$PWD/trusted/devtools/h7-snap/publish.py" stage "$RUNNER_TEMP/report" \
+              --into . --pr "$PR" --sha7 "$SHA7"
+      - name: Comment
+        if: steps.check.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ steps.check.outputs.pr }}
+          SHA7: ${{ steps.check.outputs.sha7 }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # A push since the check: the newer run comments instead.
+          trusted/devtools/h7-snap/still-head.sh "$PR" || exit 0
+          base_url="https://raw.githubusercontent.com/$REPO/$BRANCH"
+          body="$RUNNER_TEMP/body.md"
+          previous="$RUNNER_TEMP/previous.md"
+          ids=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- h7-snap -->"))) | .id')
+          id=${ids%%$'\n'*}
+          if [ -n "$id" ]; then
+            gh api "repos/$REPO/issues/comments/$id" --jq .body > "$previous"
+            python3 trusted/devtools/h7-snap/publish.py comment "$RUNNER_TEMP/report" \
+              --pr "$PR" --sha7 "$SHA7" --base-url "$base_url" --previous "$previous" > "$body"
+            if [ -s "$body" ]; then
+              gh api --method PATCH "repos/$REPO/issues/comments/$id" -F "body=@$body" --silent
+            fi
+          else
+            python3 trusted/devtools/h7-snap/publish.py comment "$RUNNER_TEMP/report" \
+              --pr "$PR" --sha7 "$SHA7" --base-url "$base_url" > "$body"
+            if [ -s "$body" ]; then
+              gh api --method POST "repos/$REPO/issues/$PR/comments" -F "body=@$body" --silent
+            fi
+          fi
+
+  # A closed pull request's pictures, and weekly any left behind, are
+  # removed by an ordinary commit.
+  prune:
+    if: github.event_name != 'workflow_run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: devtools/h7-snap
+          path: trusted
+          persist-credentials: false
+      - name: Remove pictures of closed pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh auth setup-git
+          if ! git ls-remote --exit-code --heads "https://github.com/$REPO.git" "$BRANCH" > /dev/null; then
+            echo "No $BRANCH branch yet."
+            exit 0
+          fi
+          # The open pull requests are listed again in each try.
+          trusted/devtools/h7-snap/shots.sh "Remove snapshots of closed pull requests" \
+            "$PWD/trusted/devtools/h7-snap/prune-closed.sh"

@@ -89,6 +89,8 @@ GROUPS = {
         ".github/dispatch-app.json",
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
+        # The snapshot comment's checks (snap-comment.yml runs them).
+        "devtools/h7-snap/*.py",
         # The editor definitions and the reference made from them
         # (tools/test_gen_plugin_docs.py checks it is up to date).
         "server/h7-lua/types/*",
