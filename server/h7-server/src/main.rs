@@ -41,6 +41,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("seed") => return seed_command(&args[1..]),
+        Some("config") => return config_command(&args[1..]),
         Some("--version" | "-V") => {
             // A testkit build says so: a release must never be one.
             let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
@@ -238,6 +239,68 @@ impl Failing {
 /// `h7-server seed [--reset] [--force] [name...]`: installs the default
 /// plugins (as at every start), or with `--reset` brings them back as
 /// shipped. Prints what it did.
+const CONFIG_USAGE: &str = "usage: h7-server config get <key> | set <key> <value> | unset <key>";
+
+/// `h7-server config`: reads and writes `config.toml` by dotted key, keeping
+/// its comments.
+fn config_command(args: &[String]) -> ExitCode {
+    use h7_core::config;
+    let home = match transport::canonical_home(&transport::resolve_home()) {
+        Ok(home) => home,
+        Err(e) => {
+            eprintln!("h7-server: cannot use the H7 home: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let key_of = |key: &str| config::split_key(key).filter(|k| !k.is_empty());
+    let done = match args[..] {
+        ["get", key] => {
+            let Some(key) = key_of(key) else {
+                eprintln!("h7-server: not a key: {key}");
+                return ExitCode::from(2);
+            };
+            let parts: Vec<&str> = key.iter().map(String::as_str).collect();
+            match config::get(&home, &parts) {
+                // A table prints inline, so it can be set back as it is.
+                Ok(Some(value)) => {
+                    println!("{value}");
+                    Ok(())
+                }
+                Ok(None) => return ExitCode::from(1),
+                Err(e) => Err(e),
+            }
+        }
+        ["set", key, value] => {
+            let Some(key) = key_of(key) else {
+                eprintln!("h7-server: not a key: {key}");
+                return ExitCode::from(2);
+            };
+            let parts: Vec<&str> = key.iter().map(String::as_str).collect();
+            config::set(&home, &parts, Some(config::parse_value(value)), None).map(|_| ())
+        }
+        ["unset", key] => {
+            let Some(key) = key_of(key) else {
+                eprintln!("h7-server: not a key: {key}");
+                return ExitCode::from(2);
+            };
+            let parts: Vec<&str> = key.iter().map(String::as_str).collect();
+            config::set(&home, &parts, None, None).map(|_| ())
+        }
+        _ => {
+            eprintln!("{CONFIG_USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("h7-server: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn seed_command(args: &[String]) -> ExitCode {
     let mut reset = false;
     let mut force = false;
