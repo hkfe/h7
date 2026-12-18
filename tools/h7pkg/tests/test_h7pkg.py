@@ -274,6 +274,72 @@ class InstallTest(Base):
         self.assertIs(sparkle["explicit"], True)
         self.assertEqual(lock["future_top"], [1])
 
+    def failing_swap(self, at):
+        """``place`` that fails on its ``at``-th call (from 1)."""
+        real = core.place
+        calls = [0]
+
+        def place(*args, **kw):
+            calls[0] += 1
+            if calls[0] == at:
+                raise OSError("the disk is full")
+            real(*args, **kw)
+
+        return mock.patch.object(core, "place", place)
+
+    def test_an_install_that_fails_part_way_is_undone(self):
+        plugins = core.plugins_dir(self.w.home)
+        before = self.w.lock()
+        with self.failing_swap(2):
+            self.assertIn("the disk is full", self.fails("install", "celebrate"))
+        # sparkle went in first; it is gone again, and so is its entry.
+        self.assertFalse((plugins / "sparkle").exists())
+        self.assertFalse((plugins / "celebrate").exists())
+        self.assertEqual(self.w.lock()["plugins"], before["plugins"])
+        self.assertFalse(core.journal_path(self.w.home).exists())
+        self.assertFalse((self.w.home / ".installing").exists())
+        self.assertEqual(self.ok("install", "celebrate"), ["installed sparkle 0.1.0", "installed celebrate 0.1.0"])
+
+    def test_an_update_that_fails_part_way_puts_the_old_plugins_back(self):
+        self.ok("install", "celebrate")
+        plugins = core.plugins_dir(self.w.home)
+        before = self.w.lock()
+        old = {n: core.read_dir(plugins / n) for n in ("sparkle", "celebrate")}
+        self.w.plugin("sparkle", version="0.2.0", requires=["motion"], code="-- two\n")
+        self.w.plugin("celebrate", version="0.2.0", requires=["motion", "sparkle"], code="-- two\n")
+        self.w.build()
+        with self.failing_swap(2):
+            self.fails("update")
+        for name in ("sparkle", "celebrate"):
+            self.assertEqual(core.read_dir(plugins / name), old[name], name)
+        self.assertEqual(self.w.lock()["plugins"], before["plugins"])
+        self.assertFalse(core.journal_path(self.w.home).exists())
+
+    def test_an_install_killed_part_way_is_undone_by_the_next_command(self):
+        plugins = core.plugins_dir(self.w.home)
+        before = self.w.lock()
+        # Killed: nothing undoes it then.
+        with self.failing_swap(2), mock.patch.object(core.Txn, "undo"):
+            self.fails("install", "celebrate")
+        self.assertTrue(core.journal_path(self.w.home).exists())
+        self.assertTrue((plugins / "sparkle").exists())
+        lines = self.ok("install", "celebrate")
+        self.assertEqual(
+            lines[0],
+            "h7/txn_recovered: an earlier install stopped part-way; undone (sparkle, celebrate)",
+        )
+        self.assertEqual(lines[1:], ["installed sparkle 0.1.0", "installed celebrate 0.1.0"])
+        self.assertFalse(core.journal_path(self.w.home).exists())
+        self.assertNotEqual(self.w.lock()["plugins"], before["plugins"])
+
+    def test_a_journal_that_cannot_be_read_is_dropped(self):
+        path = core.journal_path(self.w.home)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{ not json", encoding="utf-8")
+        lines = self.ok("remove", "motion", "--force")
+        self.assertIn("undone (nothing to put back)", lines[0])
+        self.assertFalse(path.exists())
+
     def test_installing_a_dependency_by_name_makes_it_explicit(self):
         self.ok("install", "celebrate")
         self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], False)

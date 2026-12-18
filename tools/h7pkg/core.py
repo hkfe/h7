@@ -11,6 +11,7 @@ too: the index marks them ``"default": true``.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -637,8 +638,10 @@ def reset_defaults(
     return [line for line in done.stdout.splitlines() if line.strip()]
 
 
-def place(home: Home, name: str, files: dict[str, bytes]) -> None:
-    """Writes a plugin's files into a fresh folder, then swaps it in."""
+def place(home: Home, name: str, files: dict[str, bytes], keep: Path | None = None) -> None:
+    """Writes a plugin's files into a fresh folder, then swaps it in. With
+    ``keep``, the old folder (if any) moves there and stays, for a
+    transaction to put back."""
     safe_name(name)
     root = plugins_dir(home.path)
     root.mkdir(parents=True, exist_ok=True)
@@ -653,9 +656,10 @@ def place(home: Home, name: str, files: dict[str, bytes]) -> None:
         target.write_bytes(data)
     # The old folder moves aside first and comes back if the new one cannot
     # go in, so a failed swap never leaves the plugin missing.
-    old = temp.parent / f"{name}.old"
+    old = keep or temp.parent / f"{name}.old"
     if old.exists():
         shutil.rmtree(old)
+    old.parent.mkdir(parents=True, exist_ok=True)
     had_old = final.exists()
     if had_old:
         rename(final, old)
@@ -665,12 +669,137 @@ def place(home: Home, name: str, files: dict[str, bytes]) -> None:
         if had_old:
             rename(old, final)
         raise
-    if had_old:
+    if had_old and keep is None:
         shutil.rmtree(old, ignore_errors=True)
     try:
         temp.parent.rmdir()
     except OSError:
         pass
+
+
+# ------------------------------------------------------------ transactions
+
+
+def journal_path(home: Path) -> Path:
+    return home / "pkg" / "txn.json"
+
+
+class Txn:
+    """An install's journal (``<home>/pkg/txn.json``): each plugin folder it
+    swaps, the old one kept aside and the lock entry it had. If the install
+    stops part-way (an error, or the process killed), every swap is undone,
+    so the plugins are as they were. Kept folders go once it is done."""
+
+    def __init__(self, home: Home, op: str):
+        self.home = home
+        self.path = journal_path(home.path)
+        self.data = {"op": op, "started": now_utc(), "steps": []}
+        self.write()
+
+    def kept(self, name: str) -> Path:
+        return txn_dir(self.home.path) / name
+
+    def swap(self, name: str, files: dict[str, bytes]) -> None:
+        """``place``, journaled first."""
+        self.data["steps"].append(
+            {
+                "name": name,
+                "had": plugin_folder(self.home.path, name).exists(),
+                "entry": copy.deepcopy(self.home.lock["plugins"].get(name)),
+                "removed": name in self.home.lock["removed"],
+                "done": False,
+            }
+        )
+        self.write()
+        place(self.home, name, files, keep=self.kept(name))
+        self.data["steps"][-1]["done"] = True
+        self.write()
+
+    def write(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.path.with_name(f"txn.{os.getpid()}.tmp")
+        with open(temp, "w", encoding="utf-8") as f:
+            json.dump(self.data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        rename(temp, self.path)
+
+    def commit(self) -> None:
+        self.path.unlink(missing_ok=True)
+        shutil.rmtree(txn_dir(self.home.path), ignore_errors=True)
+        _tidy(self.home.path)
+
+    def undo(self) -> list[str]:
+        names = undo(self.home.path, self.data)
+        self.home.lock = read_lock(self.home.path)
+        return names
+
+
+def txn_dir(home: Path) -> Path:
+    return home / ".installing" / ".txn"
+
+
+def _tidy(home: Path) -> None:
+    try:
+        (home / ".installing").rmdir()
+    except OSError:
+        pass
+
+
+def undo(home: Path, data: dict) -> list[str]:
+    """Puts back what a journal says was swapped, the last first: each
+    folder and its lock entry. Returns the plugins put back."""
+    lock = read_lock(home)
+    names = []
+    for step in reversed(data.get("steps", [])):
+        name = step.get("name")
+        if not isinstance(name, str):
+            continue
+        safe_name(name)
+        final = plugin_folder(home, name)
+        kept = txn_dir(home) / name
+        if step.get("had"):
+            # Not kept aside: the swap never started, the old one is there.
+            if not kept.exists():
+                continue
+            if final.exists():
+                shutil.rmtree(final)
+            rename(kept, final)
+        elif final.exists():
+            shutil.rmtree(final)
+        entry = step.get("entry")
+        if entry is None:
+            lock["plugins"].pop(name, None)
+        else:
+            lock["plugins"][name] = entry
+        removed = [r for r in lock["removed"] if r != name]
+        if step.get("removed"):
+            removed.append(name)
+        lock["removed"] = removed
+        names.append(name)
+    write_lock(home, lock)
+    journal_path(home).unlink(missing_ok=True)
+    shutil.rmtree(txn_dir(home), ignore_errors=True)
+    _tidy(home)
+    return list(reversed(names))
+
+
+def recover(home: Path) -> list[str]:
+    """Undoes an install that stopped part-way (its journal is still
+    there). Run first by every command that changes the plugins, holding
+    the lock. Returns a notice, or nothing."""
+    path = journal_path(home)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    names = undo(home, data)
+    what = ", ".join(names) if names else "nothing to put back"
+    return [f"h7/txn_recovered: an earlier {data.get('op', 'install')} stopped part-way; undone ({what})"]
 
 
 def rename(source: Path, target: Path, sleep=None) -> None:
@@ -734,6 +863,23 @@ def install(
                 continue
         downloads[step.name] = registry.download(step.name)
 
+    if not downloads and not any(step.kind == "restore" for step in plan):
+        return report
+    txn = Txn(home, "update" if upgrade_only else "install")
+    try:
+        _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only)
+    except BaseException:
+        try:
+            txn.undo()
+        except OSError:
+            pass  # The journal stays: the next command undoes it.
+        raise
+    txn.commit()
+    return report
+
+
+def _apply(plan, names, downloads, available, home, txn, report, server, upgrade_only) -> None:
+    """Install's writes, each folder swap journaled in ``txn``."""
     for step in plan:
         if step.kind == "restore":
             report.extend(reset_defaults([step.name], server, home=home.path))
@@ -743,7 +889,7 @@ def install(
             continue
         entry = available[step.name]
         before = home.lock["plugins"].get(step.name)
-        place(home, step.name, downloads[step.name])
+        txn.swap(step.name, downloads[step.name])
         recorded = record(
             home.lock,
             step.name,
@@ -773,7 +919,6 @@ def install(
             report.append(f"reinstalled {step.name} {entry['version']}")
         else:
             report.append(f"installed {step.name} {entry['version']}")
-    return report
 
 
 def update(

@@ -53,7 +53,9 @@ def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[s
     if args.command in WRITES:
         try:
             with core.exclusive(core.h7_home(env)):
-                return commands(args, env)
+                recovered = core.recover(core.h7_home(env))
+                code, lines = commands(args, env)
+                return code, recovered + lines
         except core.Failure as e:
             return 1, [f"error: {e}"]
         except OSError as e:
