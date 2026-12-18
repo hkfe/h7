@@ -160,7 +160,7 @@ fn seeding_waits_for_a_plugin_command_holding_the_folder() {
     let reset = Command::new(env!("CARGO_BIN_EXE_h7-server"))
         .args(["seed", "--reset"])
         .env("H7_HOME", temp.path())
-        .env("H7_PLUGINS_LOCKED", "1")
+        .env("H7_PLUGINS_LOCKED", temp.path())
         .output()
         .unwrap();
     assert!(reset.status.success(), "{reset:?}");
@@ -170,4 +170,52 @@ fn seeding_waits_for_a_plugin_command_holding_the_folder() {
     let status = seed.wait().unwrap();
     assert!(status.success());
     assert!(temp.path().join("scripts/lock.json").exists());
+}
+
+/// `h7 plugin install` of a plugin that needs a default the user removed:
+/// the handler, holding the plugin folder, has h7-server bring the default
+/// back, which does not wait for the handler's own lock; both end up in
+/// lock.json.
+#[test]
+fn an_install_that_restores_a_removed_default_does_not_wait_for_itself() {
+    let Some(mut python) = python() else {
+        eprintln!("skipped: no Python here");
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let server = env!("CARGO_BIN_EXE_h7-server");
+    let seed = || {
+        let out = Command::new(server)
+            .arg("seed")
+            .env("H7_HOME", temp.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    seed();
+    fs::remove_dir_all(temp.path().join("scripts/motion")).unwrap();
+    seed();
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let started = std::time::Instant::now();
+    let out = python
+        .args(["-I", "-B"])
+        .arg(repo.join("tools/h7pkg"))
+        .args(["install", "celebrate", "--registry"])
+        .arg(repo.join("plugin-registry"))
+        .env("H7_HOME", temp.path())
+        .env("H7_SERVER", server)
+        .env_remove("H7_PLUGINS_LOCKED")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(25),
+        "it waited for itself"
+    );
+    let lock: Value =
+        serde_json::from_str(&fs::read_to_string(temp.path().join("scripts/lock.json")).unwrap())
+            .unwrap();
+    assert_eq!(lock["plugins"]["motion"]["source"], "default", "{lock}");
+    assert_eq!(lock["plugins"]["celebrate"]["source"], "registry", "{lock}");
+    assert!(temp.path().join("scripts/motion/init.luau").is_file());
 }

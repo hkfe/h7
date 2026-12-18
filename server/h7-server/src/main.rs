@@ -84,7 +84,7 @@ fn main() -> ExitCode {
         Err(e) => return fail(format!("cannot read the server key: {e}")),
     };
     job::contain_children();
-    match seed::seed(&home) {
+    match seed::seed_at_start(&home) {
         Ok(report) => report
             .into_iter()
             .for_each(|line| log::write(format!("default plugins: {line}"))),

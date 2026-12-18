@@ -39,6 +39,9 @@ const BUILTIN: &str = include_str!("builtin.luau");
 /// How often script files are checked for changes.
 const RELOAD_CHECK: Duration = Duration::from_millis(500);
 
+/// How long making a folder's runtime waits for a plugin command.
+const FOLDER_LOCK_WAIT: Duration = Duration::from_secs(2);
+
 /// Commands only the global runtime runs (the plugin manager and the
 /// install handler): a folder's plugins cannot register them.
 const RESERVED_COMMANDS: &[&str] = &["plugins", "plugin"];
@@ -1213,6 +1216,16 @@ impl Host {
             return None;
         }
         self.bare.remove(&folder);
+        // Its runtime reads the home's plugins too (as libraries): not
+        // while a plugin command changes them. Tried again next time.
+        let Ok(_whole) = h7_core::plugins_lock::exclusive(self.core.h7_home(), FOLDER_LOCK_WAIT)
+        else {
+            log::write(format!(
+                "plugins: the runtime for {} waits for a plugin command",
+                folder.display()
+            ));
+            return None;
+        };
         let key = RuntimeKey::Folder(folder.clone());
         let scripts = Scripts::load_with(self.setup(&key));
         self.folders.insert(
@@ -1735,18 +1748,6 @@ impl Host {
         let Some(hub) = self.hub.upgrade() else {
             return;
         };
-        // A plugin command is changing the plugin folder: what is there
-        // may be half of it. Its change loads once it is done.
-        if h7_core::plugins_lock::busy(self.core.h7_home()) {
-            return;
-        }
-        let rebuild = match disabled_plugins(&self.core) {
-            Some(disabled) if disabled != self.disabled => {
-                self.disabled = disabled;
-                true
-            }
-            _ => false,
-        };
         let gone: Vec<PathBuf> = (self.folders.keys())
             .filter(|folder| {
                 folder_scripts(&self.core, folder).is_none() || !self.core.folder_trusted(folder)
@@ -1765,6 +1766,22 @@ impl Host {
                 folder.display()
             ));
         }
+        // Defaults H7 could not seed at start (a plugin command held the
+        // folder) are seeded once it is free.
+        crate::seed::retry_pending(self.core.h7_home());
+        // A plugin command is changing the plugin folder: what is there
+        // may be half of it. Nothing reloads until it is done; the lock is
+        // held while the files are read, so none starts meanwhile.
+        let Some(_whole) = h7_core::plugins_lock::try_hold(self.core.h7_home()) else {
+            return;
+        };
+        let rebuild = match disabled_plugins(&self.core) {
+            Some(disabled) if disabled != self.disabled => {
+                self.disabled = disabled;
+                true
+            }
+            _ => false,
+        };
         // Whether a default is still H7's own is worked out again before
         // any changed code loads: the new code never runs on old trust.
         let mut changed = rebuild;

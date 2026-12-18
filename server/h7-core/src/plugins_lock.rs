@@ -9,16 +9,29 @@
 //! locks.
 //!
 //! A process the holder starts (`h7pkg` runs `h7-server seed --reset`)
-//! gets [`HELD_ENV`] and does not take it again: it would wait for its
-//! own parent.
+//! gets [`HELD_ENV`], set to the home whose lock is held, and does not
+//! take that home's lock again: it would wait for its own parent.
 
 use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Set (to `1`) for a process its parent started while holding the lock.
+/// Set, to the home, for a process its parent started while holding that
+/// home's lock.
 pub const HELD_ENV: &str = "H7_PLUGINS_LOCKED";
+
+/// Whether a parent holds `home`'s lock for this process.
+fn held_by_parent(home: &Path) -> bool {
+    let Some(held) = std::env::var_os(HELD_ENV) else {
+        return false;
+    };
+    let same = |a: &Path, b: &Path| {
+        a == b
+            || (fs::canonicalize(a).ok()).is_some_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b))
+    };
+    same(Path::new(&held), home)
+}
 
 /// The lock file.
 pub fn path(home: &Path) -> PathBuf {
@@ -26,15 +39,40 @@ pub fn path(home: &Path) -> PathBuf {
 }
 
 /// The lock, held until dropped. `None` inside: a parent holds it
-/// ([`HELD_ENV`]).
+/// ([`HELD_ENV`]), or this thread already does (taking it again inside is
+/// fine).
 #[derive(Debug)]
 pub struct Guard(Option<File>);
 
 impl Guard {
-    /// Whether this guard holds the lock itself (not through a parent).
+    /// Whether this guard holds the lock itself (not through a parent or
+    /// an outer guard).
     pub fn own(&self) -> bool {
         self.0.is_some()
     }
+
+    fn held(file: File) -> Guard {
+        DEPTH.with(|d| d.set(d.get() + 1));
+        Guard(Some(file))
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        }
+    }
+}
+
+thread_local! {
+    /// Guards this thread holds itself.
+    static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// This thread holds the lock already.
+fn inside() -> bool {
+    DEPTH.with(|d| d.get() > 0)
 }
 
 fn open(home: &Path) -> io::Result<File> {
@@ -53,14 +91,14 @@ fn open(home: &Path) -> io::Result<File> {
 /// Takes the lock, waiting up to `wait` for whoever has it. A
 /// `TimedOut` error when they still do.
 pub fn exclusive(home: &Path, wait: Duration) -> io::Result<Guard> {
-    if std::env::var_os(HELD_ENV).is_some_and(|v| v == "1") {
+    if held_by_parent(home) || inside() {
         return Ok(Guard(None));
     }
     let file = open(home)?;
     let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok(Guard(Some(file))),
+            Ok(()) => return Ok(Guard::held(file)),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -75,22 +113,18 @@ pub fn exclusive(home: &Path, wait: Duration) -> io::Result<Guard> {
     }
 }
 
-/// Whether another process holds the lock now (a plugin command runs).
-/// Never waits; a lock file that cannot be opened is not held.
-pub fn busy(home: &Path) -> bool {
-    if !path(home).exists() {
-        return false;
+/// The lock if nobody has it now, without waiting: what the plugin
+/// folder holds while the guard lives is whole. `None` while a plugin
+/// command runs, or when the lock cannot be taken at all (then nothing
+/// is known about the folder either).
+pub fn try_hold(home: &Path) -> Option<Guard> {
+    if held_by_parent(home) || inside() {
+        return Some(Guard(None));
     }
-    let Ok(file) = open(home) else {
-        return false;
-    };
+    let file = open(home).ok()?;
     match file.try_lock() {
-        Ok(()) => {
-            let _ = file.unlock();
-            false
-        }
-        Err(TryLockError::WouldBlock) => true,
-        Err(TryLockError::Error(_)) => false,
+        Ok(()) => Some(Guard::held(file)),
+        Err(_) => None,
     }
 }
 
@@ -103,14 +137,25 @@ mod tests {
     #[test]
     fn one_holder_at_a_time() {
         let home = tempfile::tempdir().unwrap();
-        assert!(!busy(home.path()));
+        assert!(try_hold(home.path()).is_some());
         let first = exclusive(home.path(), Duration::ZERO).unwrap();
         assert!(first.own());
-        assert!(busy(home.path()));
-        let err = exclusive(home.path(), Duration::from_millis(100)).unwrap_err();
+        let dir = home.path().to_path_buf();
+        let elsewhere = std::thread::spawn(move || try_hold(&dir).is_none());
+        assert!(elsewhere.join().unwrap(), "another thread got it");
+        // Inside, on the same thread: fine.
+        assert!(!exclusive(home.path(), Duration::ZERO).unwrap().own());
+        // Another thread waits.
+        let dir = home.path().to_path_buf();
+        let other = std::thread::spawn(move || {
+            exclusive(&dir, Duration::from_millis(100)).map(|g| g.own())
+        });
+        let err = other.join().unwrap().unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
         drop(first);
-        assert!(!busy(home.path()));
+        let held = try_hold(home.path()).unwrap();
+        assert!(held.own());
+        drop(held);
         assert!(exclusive(home.path(), Duration::ZERO).unwrap().own());
     }
 }

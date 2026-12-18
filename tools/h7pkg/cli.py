@@ -104,7 +104,7 @@ def command(args, home: core.Home, registry, version, server) -> tuple[int, list
         if command == "list":
             return 0, core.listing(home)
         if command == "reset-defaults":
-            return 0, core.reset_defaults(names, server, force=args.force)
+            return 0, core.reset_defaults(names, server, force=args.force, home=home.path)
     except core.Failure as e:
         return 1, [f"error: {e}"]
     except OSError as e:

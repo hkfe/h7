@@ -562,7 +562,9 @@ def built_ref(env) -> str:
     return ref if REF.match(ref) else DEFAULT_REF
 
 
-def reset_defaults(names: list[str], server: str | None, *, force: bool = False) -> list[str]:
+def reset_defaults(
+    names: list[str], server: str | None, *, force: bool = False, home: Path | None = None
+) -> list[str]:
     """Asks h7-server, which carries the defaults, to bring them back
     (``h7-server seed --reset``): all of them without ``names``."""
     if not server or not Path(server).exists():
@@ -578,9 +580,9 @@ def reset_defaults(names: list[str], server: str | None, *, force: bool = False)
         capture_output=True,
         text=True,
         creationflags=flags,
-        # This command holds the plugin folder's lock (WRITES): h7-server
-        # must not wait for it.
-        env={**os.environ, "H7_PLUGINS_LOCKED": "1"},
+        # This command holds this home's plugin folder lock (WRITES):
+        # h7-server works on the same home and must not wait for it.
+        env={**os.environ, **({"H7_HOME": str(home), "H7_PLUGINS_LOCKED": str(home)} if home else {})},
     )
     if done.returncode != 0:
         raise Failure((done.stderr or done.stdout).strip().removeprefix("h7-server: "))
@@ -681,7 +683,7 @@ def install(
 
     for step in plan:
         if step.kind == "restore":
-            report.extend(reset_defaults([step.name], server))
+            report.extend(reset_defaults([step.name], server, home=home.path))
             home.lock = read_lock(home.path)  # h7-server wrote it
             continue
         if step.name not in downloads:
