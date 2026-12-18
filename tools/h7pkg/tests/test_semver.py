@@ -50,8 +50,12 @@ class SharedCases(unittest.TestCase):
 
 
 class Details(unittest.TestCase):
-    def test_build_metadata_is_not_compared(self):
-        self.assertEqual(Version.parse("1.2.3+a"), Version.parse("1.2.3+b"))
+    def test_build_metadata_sorts_last_and_matching_ignores_it(self):
+        a, b = Version.parse("1.2.3+a"), Version.parse("1.2.3+b")
+        self.assertNotEqual(a, b)
+        self.assertLess(a, b)
+        self.assertEqual(a.precedence(b), 0)
+        self.assertTrue(Req.parse("=1.2.3").matches(b))
 
     def test_star_matches_any_release(self):
         self.assertEqual(Req.parse("*").comparators, ())
