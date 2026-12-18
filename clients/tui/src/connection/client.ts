@@ -11,6 +11,7 @@ import {
   type ClientMessage,
   type CommandRunResult,
   type CommandsListResult,
+  type ErrorCode,
   type Event,
   MIN_PROTOCOL,
   PROTOCOL,
@@ -63,12 +64,40 @@ export interface Results {
 }
 
 /** An `error` reply. */
+/** The codes this build knows; a newer server's other code is `internal`. */
+const CODES: ReadonlySet<string> = new Set<ErrorCode>([
+  "protocol_mismatch",
+  "bad_request",
+  "not_found",
+  "busy",
+  "claude_failed",
+  "internal",
+  "unauthorized",
+  "forbidden",
+  "overloaded",
+  "deadline_exceeded",
+  "cancelled",
+  "too_large",
+  "unavailable",
+])
+
+/** The code a client acts on: one it knows, else `internal`. */
+export function knownCode(code: string): ErrorCode {
+  return CODES.has(code) ? (code as ErrorCode) : "internal"
+}
+
 export class ServerError extends Error {
+  readonly code: ErrorCode
   constructor(
-    readonly code: string,
+    code: string,
     message: string,
+    /** errors.v2: the same request may work if sent again (after `afterMs`). */
+    readonly retry = false,
+    readonly afterMs?: number,
+    readonly details?: unknown,
   ) {
     super(message)
+    this.code = knownCode(code)
   }
 }
 
@@ -318,7 +347,7 @@ export class Client {
         })
       }
       case "error": {
-        const error = new ServerError(message.code, message.message)
+        const error = new ServerError(message.code, message.message, message.retry ?? false, message.after_ms, message.details)
         if (message.id !== undefined) return this.settle(message.id, (p) => p.reject(error))
         // A line the server could not read, so it has no id. With one request waiting, it was that one.
         if (this.pending.size === 1) return this.settle([...this.pending.keys()][0]!, (p) => p.reject(error))
