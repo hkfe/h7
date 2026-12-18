@@ -151,10 +151,27 @@ h7.on("turn_ended", function(event)
   end
 end)
 
-h7.on("closed", function(event)
-  live[event.session_id] = nil
+-- The thread's claude stopped: what still runs ended with it.
+h7.on("ended", function(event)
+  local at = event.at_ms or h7.now_ms()
+  local turn = current(event.session_id)
+  if turn then
+    turn.stop = at
+    for _, item in turn.items do
+      item.stop = item.stop or at
+    end
+  end
   waiting[event.session_id] = nil
 end)
+
+local function forget(event)
+  live[event.session_id] = nil
+  waiting[event.session_id] = nil
+end
+h7.on("closed", forget)
+-- A woken thread read its chat again: its stored transcript now has the
+-- turns this plugin saw.
+h7.on("woke", forget)
 
 -- Turns from the stored transcript: each user message starts one; its
 -- tool calls end at their results.
