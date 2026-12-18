@@ -1,0 +1,20 @@
+[package]
+name = "h7-snap"
+description = "TUI snapshots: cell grids, their diffs, and pictures of both."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+fontdue = { version = "0.9", default-features = false, features = ["hashbrown"] }
+png = "0.18"
+serde_json.workspace = true
+unicode-segmentation.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+sha2 = "0.10"
+tempfile.workspace = true

@@ -48,6 +48,50 @@ pub struct Default {
 // `default = true`, embedded by `build.rs`.
 include!(concat!(env!("OUT_DIR"), "/defaults.rs"));
 
+/// How long resets wait for a plugin command (`h7pkg`) that holds the
+/// plugin folder.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long seeding at start waits: a client gives up on a server that
+/// does not answer in 20 s. Seeding left undone is done once the folder
+/// is free ([`retry_pending`]).
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Seeding was left undone at start.
+static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Seeds at server start, waiting at most [`START_WAIT`] for a plugin
+/// command; when it runs longer, seeding is left for [`retry_pending`].
+pub fn seed_at_start(home: &Path) -> io::Result<Report> {
+    match seed_waiting(home, START_WAIT) {
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+            PENDING.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(vec![
+                "a plugin command holds the plugin folder: seeding waits for it".into(),
+            ])
+        }
+        other => other,
+    }
+}
+
+/// Seeds now if it was left undone at start and the folder is free.
+pub fn retry_pending(home: &Path) {
+    if !PENDING.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    match seed_waiting(home, std::time::Duration::ZERO) {
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
+        done => {
+            PENDING.store(false, std::sync::atomic::Ordering::Relaxed);
+            match done {
+                Ok(report) => (report.into_iter())
+                    .for_each(|l| crate::log::write(format!("default plugins: {l}"))),
+                Err(e) => crate::log::write(format!("cannot install the default plugins: {e}")),
+            }
+        }
+    }
+}
+
 /// Where a lockfile entry came from.
 pub const FROM_DEFAULTS: &str = "default";
 
@@ -67,8 +111,95 @@ pub struct Lock {
     pub other: BTreeMap<String, serde_json::Value>,
 }
 
+/// A lockfile without `version` is the first format.
 fn lock_version() -> u32 {
     1
+}
+
+/// The lockfile format this H7 writes. Version 2 adds optional fields per
+/// entry (`explicit`, `installed_at`, `pinned`, `dependencies`, `commit`,
+/// `api`, `registry`); a version-1 reader ignores them and keeps them.
+pub const LOCK_VERSION: u32 = 2;
+
+/// What a version-1 lock is read as: an installed plugin that is not a
+/// default was asked for by the user (a version-1 lock cannot tell), at an
+/// unknown time.
+pub const UNKNOWN_TIME: &str = "1970-01-01T00:00:00Z";
+
+/// Fields of an entry that describe where its files came from: they go
+/// when the files are replaced (a `pinned` default is never replaced by
+/// seeding; a reset unpins it).
+const OF_THE_FILES: &[&str] = &["commit", "registry", "dependencies", "api", "pinned"];
+
+impl Lock {
+    /// A version-1 lock, as version 2.
+    fn upgrade(&mut self) {
+        if self.version >= LOCK_VERSION {
+            return;
+        }
+        for entry in self.plugins.values_mut() {
+            if entry.source != FROM_DEFAULTS {
+                entry.other.entry("explicit".into()).or_insert(true.into());
+            }
+            (entry.other.entry("installed_at".into())).or_insert(UNKNOWN_TIME.into());
+        }
+        self.version = LOCK_VERSION;
+    }
+
+    /// Records `name` as `fresh` describes it, keeping what the old entry
+    /// had that is not about its old files (fields a newer H7 wrote, say).
+    pub fn record(&mut self, name: String, fresh: Entry) {
+        let mut entry = fresh;
+        let mut when = now_utc();
+        if let Some(old) = self.plugins.remove(&name) {
+            let mut kept = old.other;
+            kept.retain(|k, _| !OF_THE_FILES.contains(&k.as_str()));
+            kept.extend(std::mem::take(&mut entry.other));
+            entry.other = kept;
+            // Written by an older H7: when is unknown.
+            when = UNKNOWN_TIME.into();
+        }
+        (entry.other.entry("installed_at".into())).or_insert(when.into());
+        self.plugins.insert(name, entry);
+    }
+}
+
+impl Entry {
+    /// Kept at the version it has: seeding leaves it alone.
+    pub fn pinned(&self) -> bool {
+        self.other.get("pinned").and_then(|v| v.as_bool()) == Some(true)
+    }
+}
+
+/// The time now as `2026-12-18T03:04:05Z`.
+fn now_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    utc(secs)
+}
+
+/// Seconds since 1970 as an RFC 3339 time in UTC.
+fn utc(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rest = secs % 86_400;
+    // Howard Hinnant's days-to-civil.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -103,11 +234,16 @@ fn lock_path(home: &Path) -> PathBuf {
 }
 
 /// The lockfile; a missing one is empty.
+/// A version-1 lock is read as version 2.
 pub fn read_lock(home: &Path) -> io::Result<Lock> {
     match fs::read_to_string(lock_path(home)) {
-        Ok(text) => serde_json::from_str(&text).map_err(io::Error::other),
+        Ok(text) => {
+            let mut lock: Lock = serde_json::from_str(&text).map_err(io::Error::other)?;
+            lock.upgrade();
+            Ok(lock)
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Lock {
-            version: lock_version(),
+            version: LOCK_VERSION,
             ..Lock::default()
         }),
         Err(e) => Err(e),
@@ -124,7 +260,7 @@ fn read_lock_or_recover(home: &Path) -> io::Result<(Lock, Option<String>)> {
             let bad = plugins_dir(home).join("lock.json.bad");
             fs::rename(lock_path(home), &bad)?;
             let lock = Lock {
-                version: lock_version(),
+                version: LOCK_VERSION,
                 ..Lock::default()
             };
             let note = format!(
@@ -344,6 +480,11 @@ pub type Report = Vec<String>;
 /// Installs the defaults the user has not removed, and updates unedited
 /// ones. Never overwrites an edit.
 pub fn seed(home: &Path) -> io::Result<Report> {
+    seed_waiting(home, LOCK_WAIT)
+}
+
+fn seed_waiting(home: &Path, wait: std::time::Duration) -> io::Result<Report> {
+    let _one = h7_core::plugins_lock::exclusive(home, wait)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
     let mut changed = !lock_path(home).exists();
@@ -358,12 +499,23 @@ pub fn seed(home: &Path) -> io::Result<Report> {
         // A default it needs that the user removed stays removed: it is
         // not installed or updated without it.
         let missing = (plugin.requires.iter()).find(|r| lock.removed.iter().any(|n| n == *r));
+        if lock.plugins.get(&name).is_some_and(Entry::pinned) && dir.exists() {
+            // Kept at the version the user rolled back to (deleted, it
+            // is a removal like any other).
+            if damaged(&dir) {
+                report.push(format!(
+                    "{name} is pinned but has no init.luau: \
+                     /plugin reset-defaults {name} restores it"
+                ));
+            }
+            continue;
+        }
         match lock.plugins.get(&name) {
             None if users_own(home, plugin.name) => {
                 // The user's own plugin of that name, theirs to keep;
                 // unless it is this default as shipped (its record lost).
                 if dir.is_dir() && hash_dir(&dir).is_ok_and(|h| h == shipped.hash) {
-                    lock.plugins.insert(name.clone(), shipped);
+                    lock.record(name.clone(), shipped);
                     report.push(format!("recorded {name} as a default again"));
                     changed = true;
                 }
@@ -380,7 +532,7 @@ pub fn seed(home: &Path) -> io::Result<Report> {
                     failed = Some(e);
                     break;
                 }
-                lock.plugins.insert(name.clone(), shipped);
+                lock.record(name.clone(), shipped);
                 report.push(format!("installed {name}"));
                 changed = true;
             }
@@ -397,7 +549,7 @@ pub fn seed(home: &Path) -> io::Result<Report> {
                     failed = Some(e);
                     break;
                 }
-                lock.plugins.insert(name.clone(), shipped);
+                lock.record(name.clone(), shipped);
                 report.push(format!("repaired {name}"));
                 changed = true;
             }
@@ -424,7 +576,7 @@ pub fn seed(home: &Path) -> io::Result<Report> {
                         failed = Some(e);
                         break;
                     }
-                    lock.plugins.insert(name.clone(), shipped);
+                    lock.record(name.clone(), shipped);
                     report.push(format!("updated {name}"));
                     changed = true;
                 }
@@ -458,6 +610,7 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
             )));
         }
     }
+    let _one = h7_core::plugins_lock::exclusive(home, LOCK_WAIT)?;
     let (mut lock, note) = read_lock_or_recover(home)?;
     let mut report: Report = note.into_iter().collect();
     // The named ones (all with none), then the defaults the ones brought
@@ -471,7 +624,18 @@ pub fn reset(home: &Path, names: &[String], force: bool) -> io::Result<Report> {
             if done.contains(&name) || !(names.is_empty() || wanted.contains(&name)) {
                 continue;
             }
-            done.push(name);
+            done.push(name.clone());
+            let named = names.is_empty() || names.contains(&name);
+            let dir = plugins_dir(home).join(plugin.name);
+            if !named
+                && lock.plugins.get(&name).is_some_and(Entry::pinned)
+                && dir.exists()
+                && !damaged(&dir)
+            {
+                // Needed by one brought back, and there: kept as pinned.
+                needed.extend(plugin.requires.iter().map(|r| r.to_string()));
+                continue;
+            }
             if reset_one(home, plugin, &mut lock, &mut report, force)? {
                 needed.extend(plugin.requires.iter().map(|r| r.to_string()));
             }
@@ -518,7 +682,7 @@ fn reset_one(
         let known = lock.plugins.get(&name).map(|e| e.hash.as_str());
         if on_disk == shipped.hash {
             lock.removed.retain(|r| r != &name);
-            lock.plugins.insert(name, shipped);
+            lock.record(name, shipped);
             return Ok(true);
         }
         if known != Some(on_disk.as_str()) {
@@ -530,7 +694,7 @@ fn reset_one(
     }
     plugin.install(home)?;
     lock.removed.retain(|r| r != &name);
-    lock.plugins.insert(name.clone(), shipped);
+    lock.record(name.clone(), shipped);
     report.push(format!("restored {name}"));
     Ok(true)
 }
@@ -959,6 +1123,131 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(after["registry"], "somewhere");
         assert_eq!(after["plugins"]["motion"]["ref"], "master");
+    }
+
+    #[test]
+    fn utc_times() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc(1_797_564_645), "2026-12-18T03:30:45Z");
+    }
+
+    #[test]
+    fn a_version_1_lock_reads_as_version_2() {
+        let home = home();
+        fs::create_dir_all(plugins_dir(home.path())).unwrap();
+        let v1 = r#"{"plugins": {
+            "motion": {"version": "1.0.0", "hash": "x", "source": "default"},
+            "mine": {"version": "0.1.0", "hash": "y", "source": "registry", "requires": []},
+            "dep": {"version": "0.2.0", "hash": "z", "source": "registry", "explicit": false}
+        }, "removed": []}"#;
+        fs::write(lock_path(home.path()), v1).unwrap();
+        let lock = read_lock(home.path()).unwrap();
+        assert_eq!(lock.version, 2);
+        let mine = &lock.plugins["mine"].other;
+        assert_eq!(mine["explicit"], true);
+        assert_eq!(mine["installed_at"], UNKNOWN_TIME);
+        assert!(!lock.plugins["motion"].other.contains_key("explicit"));
+        // What a version-1 lock already said stays.
+        assert_eq!(lock.plugins["dep"].other["explicit"], false);
+    }
+
+    #[test]
+    fn seeding_keeps_fields_it_does_not_know_and_leaves_pinned_defaults() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let mut lock = read_lock(home.path()).unwrap();
+        assert_eq!(lock.version, 2);
+        let motion = lock.plugins.get_mut("motion").unwrap();
+        assert!(
+            motion.other["installed_at"]
+                .as_str()
+                .unwrap()
+                .ends_with('Z')
+        );
+        motion
+            .other
+            .insert("future".into(), serde_json::json!({"a": 1}));
+        motion.other.insert("commit".into(), "abc".into());
+        motion.hash = "outdated".into();
+        let themes = lock.plugins.get_mut("themes").unwrap();
+        themes.other.insert("pinned".into(), true.into());
+        themes.hash = "outdated".into();
+        write_lock(home.path(), &lock).unwrap();
+        // Outdated as far as the lock knows: motion is "edited" (its hash
+        // differs), so make it look unedited but outdated instead.
+        let init = plugins_dir(home.path()).join("motion").join("init.luau");
+        fs::write(&init, "-- old\n").unwrap();
+        let mut lock = read_lock(home.path()).unwrap();
+        lock.plugins.get_mut("motion").unwrap().hash =
+            hash_dir(&plugins_dir(home.path()).join("motion")).unwrap();
+        let themes_dir = plugins_dir(home.path()).join("themes");
+        fs::write(themes_dir.join("init.luau"), "-- rolled back\n").unwrap();
+        lock.plugins.get_mut("themes").unwrap().hash = hash_dir(&themes_dir).unwrap();
+        write_lock(home.path(), &lock).unwrap();
+
+        let report = seed(home.path()).unwrap();
+        assert!(report.contains(&"updated motion".to_string()), "{report:?}");
+        let lock = read_lock(home.path()).unwrap();
+        let motion = &lock.plugins["motion"].other;
+        assert_eq!(motion["future"], serde_json::json!({"a": 1}));
+        assert!(!motion.contains_key("commit"), "{motion:?}");
+        // The pinned default is left as it is.
+        assert_eq!(
+            fs::read_to_string(themes_dir.join("init.luau")).unwrap(),
+            "-- rolled back\n"
+        );
+        assert!(lock.plugins["themes"].pinned());
+        // A reset brings it back as shipped, and unpins it.
+        reset(home.path(), &["themes".to_string()], false).unwrap();
+        let lock = read_lock(home.path()).unwrap();
+        assert!(!lock.plugins["themes"].pinned());
+        assert_eq!(
+            fs::read_to_string(themes_dir.join("init.luau")).unwrap(),
+            code("themes")
+        );
+    }
+
+    #[test]
+    fn restoring_a_default_leaves_a_pinned_one_it_needs() {
+        let needing = DEFAULTS.iter().find(|d| !d.requires.is_empty());
+        let Some(needing) = needing else {
+            return;
+        };
+        let needed = needing.requires[0];
+        let home = home();
+        seed(home.path()).unwrap();
+        // The needed one rolled back and pinned; the needing one removed.
+        let dir = plugins_dir(home.path()).join(needed);
+        fs::write(dir.join("init.luau"), "-- rolled back\n").unwrap();
+        let mut lock = read_lock(home.path()).unwrap();
+        let entry = lock.plugins.get_mut(needed).unwrap();
+        entry.hash = hash_dir(&dir).unwrap();
+        entry.other.insert("pinned".into(), true.into());
+        lock.plugins.remove(needing.name);
+        lock.removed.push(needing.name.into());
+        write_lock(home.path(), &lock).unwrap();
+        fs::remove_dir_all(plugins_dir(home.path()).join(needing.name)).unwrap();
+
+        reset(home.path(), &[needing.name.to_string()], false).unwrap();
+        let lock = read_lock(home.path()).unwrap();
+        assert!(lock.plugins[needed].pinned());
+        assert_eq!(
+            fs::read_to_string(dir.join("init.luau")).unwrap(),
+            "-- rolled back\n"
+        );
+        assert!(lock.plugins.contains_key(needing.name));
+        // A pinned, rolled-back default is not H7's own: it asks.
+        assert!(!default_intact(home.path(), needed));
+        // Damaged while pinned: said, not repaired.
+        fs::remove_file(dir.join("init.luau")).unwrap();
+        let report = seed(home.path()).unwrap();
+        assert!(
+            report
+                .iter()
+                .any(|l| l.contains("pinned but has no init.luau")),
+            "{report:?}"
+        );
     }
 
     #[test]

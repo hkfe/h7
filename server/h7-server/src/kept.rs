@@ -235,8 +235,8 @@ fn id_epoch(id: &str) -> Option<u64> {
 /// (counters start at 1 and go up by one a start), or past the largest
 /// epoch or thread id still readable in it.
 fn unsure_epoch(text: &str) -> u64 {
-    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
-        .map_or(0, |d| d.as_secs());
+    let now =
+        (h7_core::testkit::now().duration_since(std::time::UNIX_EPOCH)).map_or(0, |d| d.as_secs());
     now.max(salvage_epoch(text))
 }
 
@@ -281,6 +281,7 @@ fn salvage_epoch(text: &str) -> u64 {
 /// written: the server must not start then, as the next one would read
 /// the old epoch again and give the same thread ids a second time.
 pub fn start(home: &Path) -> io::Result<Held> {
+    remove_temps(home);
     let held = read(home)?;
     let epoch = (held.epoch.checked_add(1))
         .ok_or_else(|| io::Error::other("the epoch is at its largest"))?;
@@ -297,10 +298,12 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let temp = home.join(format!("{FILE}.{}-{n}.tmp", std::process::id()));
     let written = (|| {
+        h7_core::testkit::fault("kept.write")?;
         let mut file = private(&temp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         drop(file);
+        h7_core::testkit::fault("kept.rename")?;
         replace(&temp, &path)
     })();
     if written.is_err() {
@@ -313,6 +316,34 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+/// Removes the temporary files of servers that died writing (killed
+/// between writing one and renaming it). Only at start, with the home's
+/// lock held: no other server is writing.
+fn remove_temps(home: &Path) {
+    let Ok(entries) = fs::read_dir(home) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if is_temp(&entry.file_name().to_string_lossy()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// A name [`write`] or [`keep_aside`] gives its temporary file:
+/// `threads.json.<pid>-<n>.tmp` or `threads.json.bad.<pid>-<n>.tmp`.
+fn is_temp(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(&format!("{FILE}.")) else {
+        return false;
+    };
+    let rest = rest.strip_prefix("bad.").unwrap_or(rest);
+    let Some((pid, n)) = rest.strip_suffix(".tmp").and_then(|r| r.split_once('-')) else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(pid) && digits(n)
 }
 
 /// A new file only its owner reads (first messages and rules are in it).
@@ -374,6 +405,138 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn only_its_own_temporary_files_are_temporary() {
+        for name in ["threads.json.12-0.tmp", "threads.json.bad.12-345.tmp"] {
+            assert!(is_temp(name), "{name}");
+        }
+        for name in [
+            "threads.json",
+            "threads.json.backup.tmp",
+            "threads.json.12.tmp",
+            "threads.json.12-.tmp",
+            "threads.json.-1.tmp",
+            "threads.json.a-1.tmp",
+            "threads.json.bad.backup.tmp",
+            "threads.json.12-0.tmp.keep",
+            "other.json.12-0.tmp",
+        ] {
+            assert!(!is_temp(name), "{name}");
+        }
+    }
+
+    /// v0.2.0's thread, frozen: a server rolled back to v0.2.x must still
+    /// read every thread this one writes (it skips one that does not parse).
+    mod v020 {
+        #![allow(dead_code)]
+
+        use std::path::PathBuf;
+
+        use serde::Deserialize;
+
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Rule {
+            Tool(String),
+            Command { tool: String, words: Vec<String> },
+            Files { tool: String, dir: PathBuf },
+            Host { tool: String, host: String },
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Background {
+            pub by: String,
+            pub name: String,
+            pub started_at: u64,
+            #[serde(default)]
+            pub action: Option<String>,
+            #[serde(default)]
+            pub tools: u32,
+            #[serde(default)]
+            pub ended: bool,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Kept {
+            #[serde(default)]
+            pub id: Option<String>,
+            pub chat_id: String,
+            pub cwd: PathBuf,
+            #[serde(default)]
+            pub model: Option<String>,
+            #[serde(default)]
+            pub mode: Option<String>,
+            #[serde(default)]
+            pub effort: Option<String>,
+            #[serde(default)]
+            pub background: Option<Background>,
+            #[serde(default)]
+            pub title: Option<String>,
+            #[serde(default)]
+            pub plugin_bypass: bool,
+            #[serde(default)]
+            pub interrupted: bool,
+            #[serde(default)]
+            pub rules: Vec<Rule>,
+            #[serde(default)]
+            pub aliases: Vec<String>,
+            #[serde(default)]
+            pub cost_usd: f64,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Stored {
+            #[serde(default)]
+            pub epoch: u64,
+            #[serde(default)]
+            pub threads: Vec<serde_json::Value>,
+        }
+    }
+
+    #[test]
+    fn a_v0_2_0_server_reads_every_thread_this_one_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let thread = Kept {
+            id: Some("t1".into()),
+            chat_id: "chat".into(),
+            cwd: temp.path().to_path_buf(),
+            model: Some("opus".into()),
+            mode: Some("plan".into()),
+            effort: Some("high".into()),
+            background: Some(Background {
+                by: "dispatch".into(),
+                name: "dispatch #1".into(),
+                started_at: 1,
+                action: Some("Bash ls".into()),
+                tools: 2,
+                ended: true,
+            }),
+            title: Some("A title".into()),
+            plugin_bypass: true,
+            interrupted: true,
+            rules: vec![
+                Rule::Tool("Glob".into()),
+                Rule::parse_spec("Bash(cargo test)").unwrap(),
+                Rule::parse_spec("Edit(src)").unwrap(),
+                Rule::parse_spec("WebFetch(docs.rs)").unwrap(),
+            ],
+            aliases: vec!["old".into()],
+            cost_usd: 1.5,
+            since_ms: Some(2),
+        };
+        write(temp.path(), 7, &[thread.clone(), thread]).unwrap();
+        let text = fs::read_to_string(temp.path().join(FILE)).unwrap();
+        let stored: v020::Stored = serde_json::from_str(&text).unwrap();
+        assert_eq!(stored.epoch, 7);
+        assert_eq!(stored.threads.len(), 2);
+        for value in stored.threads {
+            let old: v020::Kept = serde_json::from_value(value).unwrap();
+            assert_eq!(old.chat_id, "chat");
+            assert_eq!(old.rules.len(), 4);
+            assert!(old.background.is_some_and(|b| b.ended && b.tools == 2));
+        }
+    }
 
     // A thread whose folder could not be reached at start (a network or
     // WSL share, a USB drive) was forgotten for good.

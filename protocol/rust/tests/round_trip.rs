@@ -25,6 +25,8 @@ fn client_messages() {
             client: "h7-tui".into(),
             version: "0.1.0".into(),
             nonce: String::new(),
+            min_protocol: None,
+            declaration: None,
         },
         json!({"type":"hello","id":1,"protocol":PROTOCOL,"client":"h7-tui","version":"0.1.0"}),
     );
@@ -35,8 +37,39 @@ fn client_messages() {
             client: "h7-tui".into(),
             version: "0.1.0".into(),
             nonce: "ab12".into(),
+            min_protocol: None,
+            declaration: None,
         },
         json!({"type":"hello","id":1,"protocol":PROTOCOL,"client":"h7-tui","version":"0.1.0","nonce":"ab12"}),
+    );
+    check(
+        C::Hello {
+            id: 1,
+            protocol: 7,
+            client: "h7-tui".into(),
+            version: "0.3.0".into(),
+            nonce: String::new(),
+            min_protocol: Some(6),
+            declaration: Some(Box::new(ClientDeclaration {
+                kind: ClientKind::Tui,
+                name: "h7-tui".into(),
+                version: "0.3.0".into(),
+                platform: Platform {
+                    os: "windows".into(),
+                    arch: "x86_64".into(),
+                    runtime: Some("bun 1.3.4".into()),
+                    terminal: None,
+                },
+                caps: vec!["ui.list".into()],
+                instance: "7f3a9c1e7f3a9c1e".into(),
+                pid: None,
+                label: None,
+            })),
+        },
+        json!({"type":"hello","id":1,"protocol":7,"client":"h7-tui","version":"0.3.0","min_protocol":6,
+               "declaration":{"kind":"tui","name":"h7-tui","version":"0.3.0",
+                              "platform":{"os":"windows","arch":"x86_64","runtime":"bun 1.3.4"},
+                              "caps":["ui.list"],"instance":"7f3a9c1e7f3a9c1e"}}),
     );
     check(
         C::ChatsList {
@@ -124,6 +157,7 @@ fn client_messages() {
             decision: Decision::Allow,
             input: Some(json!({"a": 1})),
             reason: None,
+            scope: None,
         },
         json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
                "decision":"allow","input":{"a":1}}),
@@ -136,6 +170,7 @@ fn client_messages() {
             decision: Decision::Deny,
             input: None,
             reason: Some("no".into()),
+            scope: None,
         },
         json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
                "decision":"deny","reason":"no"}),
@@ -148,9 +183,23 @@ fn client_messages() {
             decision: Decision::Always,
             input: None,
             reason: None,
+            scope: None,
         },
         json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
                "decision":"always"}),
+    );
+    check(
+        C::SessionApprove {
+            id: 7,
+            session_id: "s1".into(),
+            request_id: "r1".into(),
+            decision: Decision::Always,
+            input: None,
+            reason: None,
+            scope: Some(ApproveScope::Global),
+        },
+        json!({"type":"session.approve","id":7,"session_id":"s1","request_id":"r1",
+               "decision":"always","scope":"global"}),
     );
     check(
         C::SessionAnswer {
@@ -240,6 +289,9 @@ fn server_messages() {
             server_version: "0.1.0".into(),
             epoch: 7,
             proof: String::new(),
+            conn: None,
+            caps: vec![],
+            limits: None,
         },
         json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0","epoch":7}),
     );
@@ -250,8 +302,29 @@ fn server_messages() {
             server_version: "0.1.0".into(),
             epoch: 7,
             proof: "cd34".into(),
+            conn: None,
+            caps: vec![],
+            limits: None,
         },
         json!({"type":"hello_ok","id":1,"protocol":2,"server_version":"0.1.0","epoch":7,"proof":"cd34"}),
+    );
+    check(
+        S::HelloOk {
+            id: 1,
+            protocol: 7,
+            server_version: "0.3.0".into(),
+            epoch: 7,
+            proof: String::new(),
+            conn: Some(17),
+            caps: vec!["ui.list".into()],
+            limits: Some(Limits {
+                max_line: 16,
+                backlog: 4,
+                max_backlog: 64,
+            }),
+        },
+        json!({"type":"hello_ok","id":1,"protocol":7,"server_version":"0.3.0","epoch":7,"conn":17,
+               "caps":["ui.list"],"limits":{"max_line":16,"backlog":4,"max_backlog":64}}),
     );
     check(S::ServerStopping {}, json!({"type":"server_stopping"}));
     check(
@@ -401,6 +474,7 @@ fn events() {
             tool: "Write".into(),
             input: json!({}),
             always: None,
+            always_scopes: None,
             agent_id: None,
             tool_use_id: None,
             cut: false,
@@ -413,12 +487,14 @@ fn events() {
             tool: "Bash".into(),
             input: json!({"command": "psql -f x.sql"}),
             always: Some("psql".into()),
+            always_scopes: Some(vec![ApproveScope::Session, ApproveScope::Folder]),
             agent_id: Some("toolu_t".into()),
             tool_use_id: Some("toolu_b".into()),
             cut: true,
         },
         json!({"kind":"approval_needed","request_id":"r1","tool":"Bash",
-               "input":{"command":"psql -f x.sql"},"always":"psql","agent_id":"toolu_t",
+               "input":{"command":"psql -f x.sql"},"always":"psql",
+               "always_scopes":["session","folder"],"agent_id":"toolu_t",
                "tool_use_id":"toolu_b","cut":true}),
     );
     check(
@@ -498,9 +574,22 @@ fn events() {
             duration_ms: 10,
             context_used: 100,
             context_window: 200,
+            is_error: false,
         },
         json!({"kind":"turn_ended","usage":{"output_tokens":3},"cost_usd":0.5,"duration_ms":10,
                "context_used":100,"context_window":200}),
+    );
+    check(
+        Event::TurnEnded {
+            usage: json!({}),
+            cost_usd: 0.5,
+            duration_ms: 10,
+            context_used: 100,
+            context_window: 200,
+            is_error: true,
+        },
+        json!({"kind":"turn_ended","usage":{},"cost_usd":0.5,"duration_ms":10,
+               "context_used":100,"context_window":200,"is_error":true}),
     );
     check(
         Event::Status {

@@ -89,6 +89,10 @@ class PlanTest(unittest.TestCase):
     def test_fake_claude_runs_rust_and_e2e(self):
         self.assertEqual(runs(["devtools/fake-claude/src/main.rs"]), {"rust", "e2e"})
 
+    def test_h7_snap_runs_rust(self):
+        self.assertIn("rust", runs(["devtools/h7-snap/src/diff.rs"]))
+        self.assertIn("rust", runs(["devtools/h7-snap/fonts/OFL.txt"]))
+
     def test_legacy_paths_still_plan(self):
         # Branches from before the move to layout C (check-deps fails them).
         self.assertEqual(runs(["crates/x/src/lib.rs"]), {"rust", "e2e"})

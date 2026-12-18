@@ -248,6 +248,39 @@ async fn dont_ask_again_allows_the_same_command_for_the_rest_of_the_session() {
     assert_eq!(log.matches("\"behavior\":\"allow\"").count(), 2);
 }
 
+#[tokio::test]
+async fn dont_ask_again_everywhere_keeps_the_rule_in_rules_json() {
+    let server = Server::start();
+    let dir = server.folder("chat", "approval_always.jsonl");
+    let mut client = server.client().await;
+    let id = open_new(&mut client, &dir).await["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"run the tests"}))
+        .await
+        .unwrap();
+    let events = client.events_until("approval_needed").await;
+    let approval = &events.last().unwrap()["event"];
+    assert_eq!(approval["always"], "cargo test");
+    assert_eq!(
+        approval["always_scopes"],
+        json!(["session", "folder", "global"])
+    );
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":approval["request_id"],"decision":"always",
+                        "scope":"global"}))
+        .await
+        .unwrap();
+    let rest = client.events_until("turn_ended").await;
+    assert!(!kinds(&rest).contains(&"approval_needed".to_string()));
+    let kept: Value =
+        serde_json::from_str(&fs::read_to_string(server.home.join("rules.json")).unwrap()).unwrap();
+    assert_eq!(
+        kept["global"],
+        json!([{"command": {"tool": "Bash", "words": ["cargo", "test"]}}])
+    );
+}
+
 // "Don't ask again" covered only calls asked after it: a parallel call
 // its rule covers, already waiting, still needed a click.
 #[tokio::test]
@@ -433,7 +466,7 @@ async fn hello_proves_the_server_knows_the_homes_key() {
     let server = Server::start();
     let mut client = support::Client::connect(&server.endpoint).await;
     let reply = client
-        .request(json!({"type":"hello","protocol":h7_protocol::PROTOCOL,
+        .request(json!({"type":"hello","protocol":h7_protocol::MIN_PROTOCOL,
             "client":"t","version":"0","nonce":"0123abcd"}))
         .await
         .unwrap();

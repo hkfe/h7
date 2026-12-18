@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import json
 import os
 import sys
 
@@ -55,7 +58,10 @@ def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[s
             return 1, [f"error: {e}"]
         except OSError as e:
             return 1, [f"error: {e}"]
-    return commands(args, env)
+    try:
+        return commands(args, env)
+    except core.Failure as e:
+        return 1, [f"error: {e}"]
 
 
 #: Commands that change the plugin folder: one runs at a time per home.
@@ -104,7 +110,7 @@ def command(args, home: core.Home, registry, version, server) -> tuple[int, list
         if command == "list":
             return 0, core.listing(home)
         if command == "reset-defaults":
-            return 0, core.reset_defaults(names, server, force=args.force)
+            return 0, core.reset_defaults(names, server, force=args.force, home=home.path)
     except core.Failure as e:
         return 1, [f"error: {e}"]
     except OSError as e:
@@ -112,14 +118,44 @@ def command(args, home: core.Home, registry, version, server) -> tuple[int, list
     return 2, [f"unknown command: {command}", "", USAGE.rstrip()]
 
 
+def run_json(stdin, stdout, env: dict[str, str] | None = None) -> int:
+    """``--json``: the arguments come as a JSON list of strings on stdin
+    (nothing is split on spaces, so a path or a range with spaces stays
+    one argument), and the result goes to stdout as one JSON object,
+    ``{"code": n, "lines": [...]}``. h7-server runs the handler this way."""
+    try:
+        argv = json.loads(stdin.read() or "null")
+    except ValueError as e:
+        argv, problem = None, f"error: the arguments are not JSON: {e}"
+    else:
+        problem = "error: the arguments must be a JSON list of strings"
+    if isinstance(argv, list) and all(isinstance(a, str) for a in argv):
+        # What would have gone to stderr (a usage error, a warning about
+        # config.toml) comes first in the result.
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            code, lines = run(argv, env)
+        lines = [line for line in said.getvalue().splitlines() if line.strip()] + lines
+    else:
+        code, lines = 2, [problem]
+    stdout.write(json.dumps({"code": code, "lines": lines}) + "\n")
+    stdout.flush()
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv == ["--json"]:
+        stdin = open(sys.stdin.fileno(), encoding="utf-8", closefd=False)
+        stdout = open(sys.stdout.fileno(), "w", encoding="utf-8", closefd=False)
+        return run_json(stdin, stdout)
     if not sys.stdout.isatty():
         try:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
             sys.stderr.reconfigure(encoding="utf-8", errors="replace")
         except (AttributeError, ValueError):
             pass
-    code, lines = run(sys.argv[1:] if argv is None else argv)
+    code, lines = run(argv)
     out = sys.stderr if code else sys.stdout
     for line in lines:
         print(line, file=out)

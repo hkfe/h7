@@ -77,10 +77,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "24a7464a65cc09a94c1f69e51551c41229fd5e735467d9e6f843247c6f436323",
+      "hash": "86b1c7f0261e67c39b7b35bdd0c777976f3c3132b1d875d9966a15d2b50e17ef",
       "min_h7": "0.2.0",
       "requires": [],
-      "version": "0.2.3"
+      "version": "0.2.4"
     },
     "dispatch": {
       "author": "h7",
@@ -95,6 +95,19 @@
       "min_h7": "0.2.0",
       "requires": [],
       "version": "0.4.6"
+    },
+    "fork": {
+      "author": "h7",
+      "default": true,
+      "description": "/fork [name]: branch this thread into a new chat",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "7eaab7e85154dc1dba74d2bcf368c56347b1a27184afe62033a7cb7705bdbe9d",
+      "min_h7": "0.2.1",
+      "requires": [],
+      "version": "0.2.1"
     },
     "git": {
       "author": "h7",

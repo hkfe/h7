@@ -23,16 +23,16 @@ use std::time::{Duration, Instant};
 
 use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
-use h7_discord::Presence;
 use h7_lua::{
-    AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, ModelAccess, Origin,
-    PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, Ui,
-    UiPiece, next_ui_id,
+    AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, HistoryAccess,
+    HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess, RunOutput,
+    ScriptCommand, Scripts, SessionsAccess, Setup, Size, Ui, UiPiece, next_ui_id,
 };
 use h7_protocol::{Event, Level};
 
 use crate::hub::Hub;
 use crate::log;
+use crate::presence::Presence;
 
 const BUILTIN: &str = include_str!("builtin.luau");
 
@@ -82,6 +82,92 @@ impl Wanted {
         match h7_lua::OPT_IN_KINDS.contains(&kind) {
             true => named(),
             false => self.star.load(Ordering::Relaxed) || named(),
+        }
+    }
+}
+
+/// What plugins get with each `turn_ended` of a thread, besides the event:
+/// `is_error`, `cost_delta_usd` (what this turn cost: the event's
+/// `cost_usd` is the chat's total), `model`, `chat_id`, `turn` (1, 2, ...
+/// in this thread since the server started) and `id`, unique to the turn,
+/// to count it once. Model and chat id follow the thread's events in
+/// order, so a later turn's never shows on this one.
+pub struct TurnFacts {
+    turns: u64,
+    /// The chat's highest total cost so far.
+    cost: f64,
+    model: Option<String>,
+    chat_id: Option<String>,
+    /// This server's epoch: thread ids and turn numbers start again with
+    /// each server.
+    epoch: u64,
+}
+
+impl TurnFacts {
+    /// For a thread whose chat had cost `cost` so far, on `model`, as chat
+    /// `chat_id`, in server `epoch`.
+    pub fn new(cost: f64, model: Option<String>, chat_id: Option<String>, epoch: u64) -> TurnFacts {
+        TurnFacts {
+            turns: 0,
+            cost,
+            model,
+            chat_id,
+            epoch,
+        }
+    }
+
+    /// The facts for `event` of thread `session_id`: none unless a turn
+    /// ended.
+    pub fn follow(
+        &mut self,
+        session_id: &str,
+        event: &Event,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        self.turn(session_id, event, now_ms())
+    }
+
+    fn turn(
+        &mut self,
+        session_id: &str,
+        event: &Event,
+        at: u64,
+    ) -> serde_json::Map<String, serde_json::Value> {
+        let (cost_usd, is_error) = match event {
+            Event::Started {
+                session_id, model, ..
+            } => {
+                self.chat_id = Some(session_id.clone());
+                self.model = Some(model.clone());
+                return serde_json::Map::new();
+            }
+            Event::Status {
+                model: Some(model), ..
+            } => {
+                self.model = Some(model.clone());
+                return serde_json::Map::new();
+            }
+            Event::TurnEnded {
+                cost_usd, is_error, ..
+            } => (*cost_usd, *is_error),
+            _ => return serde_json::Map::new(),
+        };
+        self.turns += 1;
+        // A total that is missing (0) or went down is no negative cost,
+        // and the next turn still counts from the highest one.
+        let delta = (cost_usd - self.cost).max(0.0);
+        self.cost = self.cost.max(cost_usd);
+        let facts = serde_json::json!({
+            "is_error": is_error,
+            "cost_delta_usd": delta,
+            "model": self.model,
+            "chat_id": self.chat_id,
+            "turn": self.turns,
+            "id": format!("{session_id}:{}:{}", self.epoch, self.turns),
+            "at_ms": at,
+        });
+        match facts {
+            serde_json::Value::Object(map) => map,
+            _ => serde_json::Map::new(),
         }
     }
 }
@@ -474,6 +560,61 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> RunAccess {
     }
 }
 
+/// How plugins of a runtime read every Claude chat (`h7.history.scan`):
+/// once the user let the plugin (`history` under `[plugins.allowed]`;
+/// H7's defaults are asked too). Each scan reads on a thread of its own.
+fn history_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> HistoryAccess {
+    let (a, b) = (grants.clone(), grants.clone());
+    let allowed = move |id: &PluginId| a.allowed(id, "history");
+    let allow = move |id: &PluginId| b.allow(id, "history", "read every chat");
+    let scan = {
+        let (claude_dir, hub, at) = (core.claude_dir().to_path_buf(), hub.clone(), at.clone());
+        move |id: u64, job: HistoryJob, session: Option<&Session>| {
+            let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
+            let (claude_dir, jobs, runtime, here) = (
+                claude_dir.clone(),
+                at.jobs.clone(),
+                at.key.clone(),
+                at.now(),
+            );
+            let spawned = thread::Builder::new()
+                .name("h7-history-scan".into())
+                .spawn(move || {
+                    let result = match job {
+                        HistoryJob::Scan(cursor) => h7_core::history_scan(
+                            &claude_dir,
+                            cursor.as_deref(),
+                            h7_lua::SCAN_BYTES,
+                        )
+                        .map(HistoryAnswer::Scan),
+                        HistoryJob::Usage(since) => {
+                            h7_core::history_usage(&claude_dir, since).map(HistoryAnswer::Usage)
+                        }
+                    }
+                    .map_err(|e| format!("cannot read Claude's chats: {e}"));
+                    if let Err(e) = &result {
+                        log::write(format!("a plugin scanned the chats: {e}"));
+                    }
+                    let _ = jobs.send(Job::Scanned {
+                        runtime,
+                        here,
+                        session_id,
+                        id,
+                        result,
+                    });
+                });
+            if let Err(e) = spawned {
+                log::write(format!("cannot start a scan of the chats: {e}"));
+            }
+        }
+    };
+    HistoryAccess {
+        allowed: Arc::new(allowed),
+        allow: Arc::new(allow),
+        start: Arc::new(scan),
+    }
+}
+
 /// How plugins of a runtime start background sessions
 /// (`h7.agents.start`): once the user let the plugin (`agents` under
 /// `[plugins.allowed]`; H7's defaults may). The session opens in its
@@ -568,7 +709,7 @@ impl At {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
+    h7_core::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or_default()
@@ -623,6 +764,15 @@ enum Job {
         session_id: Option<String>,
         id: u64,
         result: Result<RunOutput, String>,
+    },
+    /// A scan of Claude's chats a script started has its batch.
+    Scanned {
+        runtime: RuntimeKey,
+        /// The folder of the job that started it.
+        here: Option<PathBuf>,
+        session_id: Option<String>,
+        id: u64,
+        result: Result<h7_lua::HistoryAnswer, String>,
     },
     Event {
         session_id: String,
@@ -769,10 +919,27 @@ impl Plugins {
     /// Passes a session's event to the scripts; what they show goes to the
     /// session's clients. One no runtime listens for is dropped here.
     pub fn event(&self, session_id: &str, session: Session, event: Event) {
-        if let Ok(event) = serde_json::to_value(&event) {
+        self.event_with(session_id, session, event, serde_json::Map::new());
+    }
+
+    /// [`Plugins::event`] with `facts` added to the table scripts get (a
+    /// turn's, see [`TurnFacts`]). Every event gets `at_ms`, when it was
+    /// passed on.
+    pub fn event_with(
+        &self,
+        session_id: &str,
+        session: Session,
+        event: Event,
+        facts: serde_json::Map<String, serde_json::Value>,
+    ) {
+        if let Ok(mut event) = serde_json::to_value(&event) {
             let kind = event["kind"].as_str().unwrap_or_default();
             if !self.wanted.wants(kind) {
                 return;
+            }
+            if let Some(fields) = event.as_object_mut() {
+                fields.extend(facts);
+                fields.entry("at_ms").or_insert_with(|| now_ms().into());
             }
             let session_id = session_id.into();
             let _ = (self.jobs).send(Job::Event {
@@ -800,7 +967,7 @@ impl Plugins {
     /// its chat again: a window opened it or a message came).
     pub fn told(&self, session_id: &str, session: Session, kind: &str) {
         let cwd = session.status().cwd.to_string_lossy().into_owned();
-        let event = serde_json::json!({"kind": kind, "cwd": cwd});
+        let event = serde_json::json!({"kind": kind, "cwd": cwd, "at_ms": now_ms()});
         let session_id = session_id.into();
         let _ = (self.jobs).send(Job::Event {
             session_id,
@@ -819,6 +986,10 @@ impl Plugins {
         session: Option<(String, Session)>,
         event: serde_json::Value,
     ) {
+        let mut event = event;
+        if let Some(fields) = event.as_object_mut() {
+            fields.entry("at_ms").or_insert_with(|| now_ms().into());
+        }
         let _ = (self.jobs).send(Job::About {
             runtime,
             cwd,
@@ -954,7 +1125,12 @@ impl Host {
             here: Here::default(),
             wanted,
         };
+        // No plugin command starts while the plugins are read. One that
+        // runs already (it held up seeding) does not hold H7 up: what it
+        // changes reloads once it is done.
+        let whole = h7_core::plugins_lock::try_hold(host.core.h7_home());
         host.global = Scripts::load_with(host.setup(&RuntimeKey::Global));
+        drop(whole);
         host.listen();
         host
     }
@@ -1039,6 +1215,24 @@ impl Host {
                     return;
                 };
                 scripts.ran(id, result);
+                let ui = scripts.take_output();
+                self.deliver(&runtime, session_id, ui);
+            }
+            Job::Scanned {
+                runtime,
+                here,
+                session_id,
+                id,
+                result,
+            } => {
+                self.at(here.as_deref());
+                let Some(scripts) = self.runtime(&runtime) else {
+                    log::write(format!(
+                        "plugins: a scan ended for a runtime that is gone ({runtime:?})"
+                    ));
+                    return;
+                };
+                scripts.scanned(id, result);
                 let ui = scripts.take_output();
                 self.deliver(&runtime, session_id, ui);
             }
@@ -1213,6 +1407,11 @@ impl Host {
             return None;
         }
         self.bare.remove(&folder);
+        // Its runtime reads the home's plugins too (as libraries). The
+        // lock keeps a plugin command from starting meanwhile; one already
+        // running does not hold the runtime up (nothing here waits): what
+        // it changes reloads once it is done.
+        let _whole = h7_core::plugins_lock::try_hold(self.core.h7_home());
         let key = RuntimeKey::Folder(folder.clone());
         let scripts = Scripts::load_with(self.setup(&key));
         self.folders.insert(
@@ -1600,6 +1799,7 @@ impl Host {
         Setup {
             // A folder's plugins may use the home ones as libraries.
             dirs: vec![core.h7_home().join("scripts")],
+            testkit: false,
             folder_only: folder.is_some(),
             folder,
             builtin,
@@ -1623,6 +1823,15 @@ impl Host {
                 move |window: u64| hub.upgrade().and_then(|hub| hub.window_thread(window))
             })),
             drive: Some(sessions_access(&grants)),
+            fork: Some(Arc::new({
+                let hub = hub.clone();
+                move |session: &Session, at_entry: Option<String>, name: Option<String>| {
+                    let hub = hub.upgrade().ok_or("H7 is stopping")?;
+                    let id = hub.id_of(session).ok_or("the thread is closed")?;
+                    (hub.fork(&id, crate::hub::ForkSpec { at_entry, name }))
+                        .map_err(|e| e.to_string())
+                }
+            })),
             chat_changed: Some(Arc::new({
                 let hub = hub.clone();
                 move |id: &str| {
@@ -1635,6 +1844,7 @@ impl Host {
             presence: Some(crate::presence::access(&grants, &self.presence)),
             run: Some(run_access(&grants, &hub, &at)),
             agents: Some(agents_access(&grants, &hub, &at)),
+            history: Some(history_access(&grants, core, &hub, &at)),
             bypass: Some(bypass_access(&grants)),
             about: Some(h7_lua::About {
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -1667,13 +1877,13 @@ impl Host {
     /// goes to the runtime's threads (every window, for the global one);
     /// what they show inside `h7.with`, to that thread.
     fn run_timers(&mut self) {
-        let now = Instant::now();
         let mut ran = false;
         for key in self.keys() {
             let Some(scripts) = self.runtime(&key) else {
                 continue;
             };
-            if scripts.next_timer().is_none_or(|due| due > now) {
+            // Now after asking: work that is ready says it is due now.
+            if scripts.next_timer().is_none_or(|due| due > Instant::now()) {
                 continue;
             }
             ran = true;
@@ -1735,13 +1945,6 @@ impl Host {
         let Some(hub) = self.hub.upgrade() else {
             return;
         };
-        let rebuild = match disabled_plugins(&self.core) {
-            Some(disabled) if disabled != self.disabled => {
-                self.disabled = disabled;
-                true
-            }
-            _ => false,
-        };
         let gone: Vec<PathBuf> = (self.folders.keys())
             .filter(|folder| {
                 folder_scripts(&self.core, folder).is_none() || !self.core.folder_trusted(folder)
@@ -1760,6 +1963,22 @@ impl Host {
                 folder.display()
             ));
         }
+        // Defaults H7 could not seed at start (a plugin command held the
+        // folder) are seeded once it is free.
+        crate::seed::retry_pending(self.core.h7_home());
+        // A plugin command is changing the plugin folder: what is there
+        // may be half of it. Nothing reloads until it is done; the lock is
+        // held while the files are read, so none starts meanwhile.
+        let Some(_whole) = h7_core::plugins_lock::try_hold(self.core.h7_home()) else {
+            return;
+        };
+        let rebuild = match disabled_plugins(&self.core) {
+            Some(disabled) if disabled != self.disabled => {
+                self.disabled = disabled;
+                true
+            }
+            _ => false,
+        };
         // Whether a default is still H7's own is worked out again before
         // any changed code loads: the new code never runs on old trust.
         let mut changed = rebuild;
@@ -2006,5 +2225,87 @@ mod tests {
         assert!(grants.allowed(&other, "index"));
         assert!(!grants.allowed(&other, "notify"));
         assert!(!grants.allowed(&other, "history"));
+    }
+}
+
+#[cfg(test)]
+mod turn_facts_tests {
+    use super::*;
+
+    fn ended(cost_usd: f64, is_error: bool) -> Event {
+        Event::TurnEnded {
+            usage: serde_json::Value::Null,
+            cost_usd,
+            duration_ms: 1,
+            context_used: 0,
+            context_window: 0,
+            is_error,
+        }
+    }
+
+    #[test]
+    fn each_turn_gets_its_own_cost_count_and_id() {
+        let mut facts = TurnFacts::new(0.25, Some("opus".into()), Some("c1".into()), 3);
+        let first = facts.turn("s1-1", &ended(0.75, false), 10);
+        assert_eq!(first["cost_delta_usd"], 0.5);
+        assert_eq!(first["turn"], 1);
+        assert_eq!(first["id"], "s1-1:3:1");
+        assert_eq!(first["model"], "opus");
+        assert_eq!(first["chat_id"], "c1");
+        assert_eq!(first["at_ms"], 10);
+        assert_eq!(first["is_error"], false);
+        let second = facts.turn("s1-1", &ended(1.0, true), 20);
+        assert_eq!(second["cost_delta_usd"], 0.25);
+        assert_eq!(second["turn"], 2);
+        assert_eq!(second["is_error"], true);
+        assert_ne!(first["id"], second["id"]);
+        // Other events get nothing.
+        let text = Event::Text { text: "hi".into() };
+        assert!(facts.turn("s1-1", &text, 40).is_empty());
+        // Another server's turns have other ids.
+        let mut later = TurnFacts::new(1.0, None, None, 4);
+        assert_eq!(later.turn("s1-1", &ended(1.5, false), 10)["id"], "s1-1:4:1");
+    }
+
+    #[test]
+    fn a_missing_or_lower_total_costs_nothing_and_is_not_kept() {
+        let mut facts = TurnFacts::new(0.0, None, None, 1);
+        assert_eq!(
+            facts.turn("s", &ended(0.75, false), 1)["cost_delta_usd"],
+            0.75
+        );
+        assert_eq!(
+            facts.turn("s", &ended(0.0, false), 2)["cost_delta_usd"],
+            0.0
+        );
+        assert_eq!(
+            facts.turn("s", &ended(1.0, false), 3)["cost_delta_usd"],
+            0.25
+        );
+    }
+
+    #[test]
+    fn model_and_chat_follow_the_events_in_order() {
+        let mut facts = TurnFacts::new(0.0, Some("opus".into()), None, 1);
+        let started = Event::Started {
+            session_id: "chat-2".into(),
+            model: "sonnet".into(),
+            cwd: String::new(),
+            tools: Vec::new(),
+            mcp_servers: Vec::new(),
+            slash_commands: Vec::new(),
+        };
+        assert!(facts.turn("s", &started, 1).is_empty());
+        let first = facts.turn("s", &ended(0.1, false), 2);
+        assert_eq!(first["model"], "sonnet");
+        assert_eq!(first["chat_id"], "chat-2");
+        let status = Event::Status {
+            model: Some("haiku".into()),
+            mode: "default".into(),
+            effort: None,
+            busy: false,
+        };
+        assert!(facts.turn("s", &status, 3).is_empty());
+        assert_eq!(facts.turn("s", &ended(0.2, false), 4)["model"], "haiku");
     }
 }

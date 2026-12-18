@@ -40,7 +40,15 @@ COMMIT_URL = "https://api.github.com/repos/{repo}/commits/{ref}"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
 INDEX_FORMAT = 1
-LOCK_VERSION = 1
+#: The lockfile format written. Version 2 adds optional fields per entry
+#: (``explicit``, ``installed_at``, ``pinned``, ``dependencies``, ``commit``,
+#: ``api``, ``registry``); h7-server reads and writes the same (seed.rs).
+LOCK_VERSION = 2
+#: When a version-1 lock's plugins were installed: unknown.
+UNKNOWN_TIME = "1970-01-01T00:00:00Z"
+#: Entry fields about where its files came from: they go when the files
+#: are replaced. Every other field of an entry is kept.
+OF_THE_FILES = ("commit", "registry", "dependencies", "api", "pinned")
 FROM_DEFAULTS = "default"
 FROM_REGISTRY = "registry"
 
@@ -171,13 +179,53 @@ def read_lock(home: Path) -> dict:
     try:
         lock = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        lock = {}
+        lock = {"version": LOCK_VERSION}
     except (OSError, ValueError) as e:
         raise Failure(f"cannot read {path}: {e}") from e
-    lock.setdefault("version", LOCK_VERSION)
+    if not isinstance(lock, dict):
+        raise Failure(f"cannot read {path}: it is not a JSON object")
     lock.setdefault("plugins", {})
     lock.setdefault("removed", [])
+    if not isinstance(lock["plugins"], dict) or not isinstance(lock["removed"], list):
+        raise Failure(f"cannot read {path}: its plugins or removed list is malformed")
+    upgrade_lock(lock)
     return lock
+
+
+def upgrade_lock(lock: dict) -> None:
+    """A version-1 lock (or one without ``version``), as version 2: a
+    plugin that is not a default was asked for by the user (version 1
+    cannot tell), at an unknown time."""
+    version = lock.get("version", 1)
+    if isinstance(version, int) and version >= LOCK_VERSION:
+        return
+    for entry in lock["plugins"].values():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("source") != FROM_DEFAULTS:
+            entry.setdefault("explicit", True)
+        entry.setdefault("installed_at", UNKNOWN_TIME)
+    lock["version"] = LOCK_VERSION
+
+
+def now_utc() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def record(lock: dict, name: str, fresh: dict) -> dict:
+    """Records ``name`` as ``fresh`` says, keeping what its old entry had
+    that is not about its old files (fields a newer H7 wrote, say)."""
+    old = lock["plugins"].get(name)
+    old = old if isinstance(old, dict) else None
+    entry = {k: v for k, v in (old or {}).items() if k not in OF_THE_FILES}
+    entry.update(fresh)
+    # An entry an older H7 wrote: when, and whether asked for, unknown (as
+    # for a version-1 lock).
+    entry.setdefault("installed_at", UNKNOWN_TIME if old else now_utc())
+    if old and "explicit" not in old and old.get("source") != FROM_DEFAULTS:
+        entry.setdefault("explicit", True)
+    lock["plugins"][name] = entry
+    return entry
 
 
 def write_lock(home: Path, lock: dict, sleep=time.sleep) -> None:
@@ -562,7 +610,9 @@ def built_ref(env) -> str:
     return ref if REF.match(ref) else DEFAULT_REF
 
 
-def reset_defaults(names: list[str], server: str | None, *, force: bool = False) -> list[str]:
+def reset_defaults(
+    names: list[str], server: str | None, *, force: bool = False, home: Path | None = None
+) -> list[str]:
     """Asks h7-server, which carries the defaults, to bring them back
     (``h7-server seed --reset``): all of them without ``names``."""
     if not server or not Path(server).exists():
@@ -578,6 +628,9 @@ def reset_defaults(names: list[str], server: str | None, *, force: bool = False)
         capture_output=True,
         text=True,
         creationflags=flags,
+        # This command holds this home's plugin folder lock (WRITES):
+        # h7-server works on the same home and must not wait for it.
+        env={**os.environ, **({"H7_HOME": str(home), "H7_PLUGINS_LOCKED": str(home)} if home else {})},
     )
     if done.returncode != 0:
         raise Failure((done.stderr or done.stdout).strip().removeprefix("h7-server: "))
@@ -673,12 +726,17 @@ def install(
             if current and current.get("hash") == entry["hash"] and not force:
                 if not upgrade_only:
                     report.append(f"{step.name} {entry['version']} is already installed")
+                    # Asked for by name now, though it came as a dependency.
+                    recorded = home.lock["plugins"].get(step.name)
+                    if step.name in names and isinstance(recorded, dict) and recorded.get("explicit") is not True:
+                        recorded["explicit"] = True
+                        home.save()
                 continue
         downloads[step.name] = registry.download(step.name)
 
     for step in plan:
         if step.kind == "restore":
-            report.extend(reset_defaults([step.name], server))
+            report.extend(reset_defaults([step.name], server, home=home.path))
             home.lock = read_lock(home.path)  # h7-server wrote it
             continue
         if step.name not in downloads:
@@ -686,14 +744,24 @@ def install(
         entry = available[step.name]
         before = home.lock["plugins"].get(step.name)
         place(home, step.name, downloads[step.name])
-        home.lock["plugins"][step.name] = {
-            "version": entry["version"],
-            "hash": entry["hash"],
-            "source": FROM_REGISTRY,
-            "requires": list(entry.get("requires", [])),
-        }
+        recorded = record(
+            home.lock,
+            step.name,
+            {
+                "version": entry["version"],
+                "hash": entry["hash"],
+                "source": FROM_REGISTRY,
+                "requires": list(entry.get("requires", [])),
+            },
+        )
         if entry.get("default"):
-            home.lock["plugins"][step.name]["default"] = True
+            recorded["default"] = True
+        else:
+            recorded.pop("default", None)
+        if step.name in names and not upgrade_only:
+            recorded["explicit"] = True
+        else:
+            recorded.setdefault("explicit", False)
         home.lock["removed"] = [r for r in home.lock["removed"] if r != step.name]
         home.save()
         loose = plugins_dir(home.path) / f"{step.name}.luau"
@@ -722,8 +790,12 @@ def update(
     installed = home.installed()
     report: list[str] = []
     targets = names or sorted(
-        n for n, e in installed.items() if e.get("source") == FROM_REGISTRY
+        n for n, e in installed.items() if e.get("source") == FROM_REGISTRY and not e.get("pinned")
     )
+    if not names:
+        for n, e in sorted(installed.items()):
+            if e.get("source") == FROM_REGISTRY and e.get("pinned"):
+                report.append(f"{n}: kept at {e.get('version')} (pinned; h7 plugin update {n} updates it)")
     todo = []
     for name in targets:
         entry = home.lock["plugins"].get(name)
