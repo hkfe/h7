@@ -13,8 +13,9 @@ same cases, ``qa/fixtures/semver.json``.
 The rules, in short:
 
 - A version is ``MAJOR.MINOR.PATCH``, then optionally ``-PRE`` and
-  ``+BUILD``. Numbers have no leading zeros. Build metadata is kept but
-  never compared.
+  ``+BUILD``. Numbers have no leading zeros. Requirements ignore build
+  metadata; versions sort by it last, as Rust's do (``precedence`` leaves
+  it out).
 - A requirement is ``*`` (any release), or comparators separated by
   commas, all of which must match: ``=``, ``>``, ``>=``, ``<``, ``<=``,
   ``~``, ``^``, or none (the same as ``^``). Minor and patch may be left
@@ -75,6 +76,33 @@ def _cmp_pre(a: str, b: str) -> int:
         if key_l != key_r:
             return -1 if key_l < key_r else 1
     return -1 if len(left) < len(right) else 0
+
+
+def _cmp_build(a: str, b: str) -> int:
+    """Compare build metadata as the Rust crate does: 0 < 00 < 1 < 01 < 2
+    < 10, numbers before words, an empty one first."""
+    if a == b:
+        return 0
+    left = a.split(".")
+    right = b.split(".")
+    for i, lhs in enumerate(left):
+        if i >= len(right):
+            return 1
+        rhs = right[i]
+        ln = all("0" <= c <= "9" for c in lhs)
+        rn = all("0" <= c <= "9" for c in rhs)
+        if ln and rn:
+            lv, rv = lhs.lstrip("0"), rhs.lstrip("0")
+            key_l, key_r = (len(lv), lv, len(lhs)), (len(rv), rv, len(rhs))
+        elif ln:
+            return -1
+        elif rn:
+            return 1
+        else:
+            key_l, key_r = lhs, rhs
+        if key_l != key_r:
+            return -1 if key_l < key_r else 1
+    return 0 if len(left) == len(right) else -1
 
 
 # ------------------------------------------------------------------ parser
@@ -167,7 +195,7 @@ class Version:
     minor: int
     patch: int
     pre: str = ""
-    build: str = field(default="", compare=False)
+    build: str = ""
 
     @classmethod
     def parse(cls, text: str) -> "Version":
@@ -194,12 +222,16 @@ class Version:
             raise SemverError(f"unexpected character {t.peek()!r} after version")
         return cls(major, minor, patch, pre, build)
 
-    def _key_cmp(self, other: "Version") -> int:
+    def precedence(self, other: "Version") -> int:
+        """-1, 0 or 1, ignoring build metadata (semver's precedence)."""
         a = (self.major, self.minor, self.patch)
         b = (other.major, other.minor, other.patch)
         if a != b:
             return -1 if a < b else 1
         return _cmp_pre(self.pre, other.pre)
+
+    def _key_cmp(self, other: "Version") -> int:
+        return self.precedence(other) or _cmp_build(self.build, other.build)
 
     def __lt__(self, other: "Version") -> bool:
         return self._key_cmp(other) < 0
