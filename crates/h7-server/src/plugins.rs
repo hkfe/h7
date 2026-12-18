@@ -511,6 +511,7 @@ enum Job {
         cwd: PathBuf,
         key: String,
         view: Option<String>,
+        row: Option<String>,
         size: Size,
         session: Option<(String, Session)>,
         reply: Sender<Option<Shown>>,
@@ -524,6 +525,8 @@ pub struct Key {
     pub cwd: PathBuf,
     pub key: String,
     pub view: Option<String>,
+    /// The row selected in list `view`.
+    pub row: Option<String>,
     pub size: Size,
     pub session: Option<(String, Session)>,
 }
@@ -690,6 +693,7 @@ impl Plugins {
         let (reply, answer) = mpsc::channel();
         let _ = self.jobs.send(Job::Key {
             window: key.window,
+            row: key.row,
             cwd: key.cwd,
             key: key.key,
             view: key.view,
@@ -925,6 +929,7 @@ impl Host {
             }
             Job::Key {
                 window,
+                row,
                 cwd,
                 key,
                 view,
@@ -947,9 +952,14 @@ impl Host {
                 };
                 let shown = self.runtime(&runtime).and_then(|scripts| {
                     let handled = match &view {
-                        Some(view) => {
-                            scripts.view_key_from(Some(window), view, &key, session.as_ref(), size)
-                        }
+                        Some(view) => scripts.view_key_from(
+                            Some(window),
+                            view,
+                            &key,
+                            session.as_ref(),
+                            size,
+                            row.clone(),
+                        ),
                         None => scripts.key_from(Some(window), &key, session.as_ref(), size),
                     };
                     handled.then(|| scripts.take_output())

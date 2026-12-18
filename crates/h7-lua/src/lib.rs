@@ -413,6 +413,8 @@ struct Registry {
     window: Option<u64>,
     /// What was shown for one window, by `ui_id`: that window.
     windows: BTreeMap<String, u64>,
+    /// The row selected in the list a key is for (`ctx.row`).
+    row: Option<String>,
     /// Every script that may load, by name without `.luau`.
     sources: BTreeMap<String, Source>,
     /// What each loaded script returned: its module.
@@ -852,10 +854,12 @@ enum Entry {
 }
 
 /// Where an entry point comes from: a window's key (its size), or none.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Caller {
     size: Option<Size>,
     window: Option<u64>,
+    /// A list's selected row, with its key.
+    row: Option<String>,
 }
 
 /// The shortest `h7.every` period.
@@ -1156,7 +1160,10 @@ impl Scripts {
             &owner,
             &script,
             session,
-            Caller { size: None, window },
+            Caller {
+                window,
+                ..Caller::default()
+            },
             Entry::Call,
             |ctx| function.call((args, ctx)),
         );
@@ -1316,6 +1323,7 @@ impl Scripts {
             Caller {
                 size: Some(size),
                 window,
+                row: None,
             },
             Entry::Key,
             |ctx| function.call(ctx),
@@ -1333,11 +1341,12 @@ impl Scripts {
         session: Option<&Session>,
         size: Size,
     ) -> bool {
-        self.view_key_from(None, view, key, session, size)
+        self.view_key_from(None, view, key, session, size, None)
     }
 
     /// [`Scripts::view_key`] for a key window `window` sent: to its own
-    /// view `view`, else to one every window shares.
+    /// view `view`, else to one every window shares. `row` is the row
+    /// selected in a list (`ctx.row`).
     pub fn view_key_from(
         &mut self,
         window: Option<u64>,
@@ -1345,6 +1354,7 @@ impl Scripts {
         key: &str,
         session: Option<&Session>,
         size: Size,
+        row: Option<String>,
     ) -> bool {
         let found = {
             let mut registry = self.registry.borrow_mut();
@@ -1383,6 +1393,7 @@ impl Scripts {
             Caller {
                 size: Some(size),
                 window,
+                row,
             },
             entry,
             |ctx| function.call((key, ctx)),
@@ -1645,8 +1656,8 @@ impl Scripts {
         entry: Entry,
         f: impl FnOnce(mlua::Table) -> mlua::Result<()>,
     ) {
-        let Caller { size, window } = from;
-        let (outer, outer_session, outer_acting, outer_own, outer_window) = {
+        let Caller { size, window, row } = from;
+        let (outer, outer_session, outer_acting, outer_own, outer_window, outer_row) = {
             let mut r = self.registry.borrow_mut();
             (
                 std::mem::replace(&mut r.running, script.into()),
@@ -1654,6 +1665,7 @@ impl Scripts {
                 r.acting.replace(Rc::clone(owner)),
                 std::mem::replace(&mut r.own, session.cloned()),
                 std::mem::replace(&mut r.window, window),
+                std::mem::replace(&mut r.row, row),
             )
         };
         let budgets = &self.setup.budgets;
@@ -1672,6 +1684,7 @@ impl Scripts {
         r.acting = outer_acting;
         r.own = outer_own;
         r.window = outer_window;
+        r.row = outer_row;
         drop(r);
         // Errors from handlers are told at most every `quiet`; one the
         // user caused (a command, a key) always is.

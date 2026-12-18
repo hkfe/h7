@@ -455,7 +455,9 @@ fn the_status_line_counts_tasks_and_agents_and_the_keys_open_their_views() {
         pieces[1],
         UiPiece::Action {
             name: h7_protocol::Action::OpenAgent,
-            arg: Some("toolu_task1".into())
+            arg: Some("toolu_task1".into()),
+            session_id: None,
+            back: None,
         }
     );
 
@@ -1530,6 +1532,8 @@ fn the_dashboard_lists_background_sessions_and_enter_switches_to_one() {
             == UiPiece::Action {
                 name: h7_protocol::Action::OpenSession,
                 arg: Some("s9".into()),
+                session_id: None,
+                back: None,
             }),
         "{output:?}"
     );

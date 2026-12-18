@@ -408,6 +408,7 @@ pub fn context(
 ) -> Result<Table> {
     let ctx = lua.create_table()?;
     ctx.set("window", registry.borrow().window)?;
+    ctx.set("row", registry.borrow().row.clone())?;
     if let Some(session) = session {
         ctx.set(
             "session",
@@ -505,11 +506,44 @@ pub fn context(
     let r = Rc::clone(registry);
     ctx.set(
         "action",
-        lua.create_function(move |lua, (name, arg): (String, Option<String>)| {
-            let name = lua.from_value(Value::String(lua.create_string(&name)?))?;
-            r.borrow_mut().show(UiPiece::Action { name, arg });
-            Ok(())
-        })?,
+        lua.create_function(
+            move |lua, (name, arg, opts): (String, Option<String>, Option<Table>)| {
+                let name = lua.from_value(Value::String(lua.create_string(&name)?))?;
+                let (session_id, back) = match opts {
+                    Some(opts) => (opts.get("session_id")?, opts.get("back")?),
+                    None => (None, None),
+                };
+                r.borrow_mut().show(UiPiece::Action {
+                    name,
+                    arg,
+                    session_id,
+                    back,
+                });
+                Ok(())
+            },
+        )?,
+    )?;
+    let (r, plugin_id) = (Rc::clone(registry), Rc::clone(plugin));
+    let (owner, owner_session) = (script.to_string(), session.cloned());
+    ctx.set(
+        "list",
+        lua.create_function(
+            move |lua, (key, spec, on_key): (String, Table, Option<Function>)| {
+                let piece = ui::list(lua, key.clone(), spec)?;
+                let mut registry = r.borrow_mut();
+                let (by, script) = registrant(&registry, &plugin_id, &owner);
+                let view = View {
+                    script,
+                    owner: by,
+                    on_key,
+                    session: owner_session.clone(),
+                };
+                let window = registry.window;
+                registry.views.insert((window, key), view);
+                registry.show(piece);
+                Ok(())
+            },
+        )?,
     )?;
     let (r, plugin_id) = (Rc::clone(registry), Rc::clone(plugin));
     let (owner, owner_session) = (script.to_string(), session.cloned());

@@ -21,8 +21,8 @@ pub use message::{
 };
 pub use shapes::{Agent, AgentState, Background, Chat, Command, SessionInfo, Source, Todo};
 pub use ui::{
-    Action, Anim, AnimKind, KeyBinding, PickOption, ScreenView, Slot, Span, Style, Transition,
-    TransitionKind, UiPiece,
+    Action, Align, Anim, AnimKind, Cell, CellKind, Column, Hint, KeyBinding, PickOption, Placement,
+    Row, ScreenView, Slot, Span, Style, Transition, TransitionKind, UiPiece,
 };
 
 /// The protocol version both sides send in the handshake. 3: transcripts

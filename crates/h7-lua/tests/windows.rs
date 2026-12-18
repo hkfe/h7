@@ -120,11 +120,11 @@ fn a_view_a_key_opens_is_that_windows_alone() {
     );
     assert!(scripts.shows_in(Some(1), "board"));
     // Esc in window 2 closes its own, and window 1 keeps its.
-    assert!(scripts.view_key_from(Some(2), "board", "esc", None, SIZE));
+    assert!(scripts.view_key_from(Some(2), "board", "esc", None, SIZE, None));
     assert_eq!(shown(&mut scripts), [(Some(2), close())]);
     assert!(!scripts.shows_in(Some(2), "board"));
     assert!(scripts.shows_in(Some(1), "board"));
-    assert!(!scripts.view_key_from(Some(2), "board", "down", None, SIZE));
+    assert!(!scripts.view_key_from(Some(2), "board", "down", None, SIZE, None));
 }
 
 #[test]
@@ -188,6 +188,87 @@ end)
     assert_eq!(shared.len(), 1);
     assert_eq!(shared[0].0, None);
     assert!(scripts.shows_in(Some(1), "board"));
-    assert!(scripts.view_key_from(Some(1), "board", "esc", None, SIZE));
+    assert!(scripts.view_key_from(Some(1), "board", "esc", None, SIZE, None));
     assert_eq!(shown(&mut scripts), [(None, close())]);
+}
+
+const LIST: &str = r#"
+h7.key("ctrl+b", "threads", function(ctx)
+  ctx.list("threads", {
+    title = "threads",
+    columns = { { key = "name", min = 12, flex = true }, { key = "time", kind = "ago", align = "right", min = 3, drop = 1 } },
+    rows = {
+      { id = "t:a", mark = "▶", glyph = { text = "⠋", fg = "agent", spin = true }, cells = { name = "fix it", time = { ago_ms = 1000 } } },
+      { id = "h", heading = true, cells = { name = { { text = "other", fg = "t3" } } } },
+      { id = "t:b", depth = 1, dim = true, cells = { name = "old" } },
+    },
+    selected = "t:b",
+    keys = { { "enter", "open" }, { "esc", "back" } },
+    empty = "no threads yet",
+  }, function(key, ctx)
+    if key == "enter" then
+      ctx.action("open_agent", "toolu_1", { session_id = "s1-3", back = "ctrl+b" })
+      ctx.notify("row " .. tostring(ctx.row))
+    end
+  end)
+end)
+"#;
+
+#[test]
+fn ctx_list_shows_in_this_window_only() {
+    let world = World::new(LIST);
+    let mut scripts = world.scripts();
+    assert!(scripts.key_from(Some(2), "ctrl+b", None, SIZE));
+    let shown = shown(&mut scripts);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].0, Some(2));
+    let wire = serde_json::to_value(&shown[0].1).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({"kind":"list","key":"threads","title":"threads",
+            "columns":[{"key":"name","min":12,"flex":true},
+                       {"key":"time","kind":"ago","align":"right","min":3,"drop":1}],
+            "rows":[
+                {"id":"t:a","mark":{"text":"▶"},
+                 "glyph":{"text":"⠋","style":{"fg":"agent","spin":true}},
+                 "cells":{"name":[{"text":"fix it"}],"time":{"ago_ms":1000}}},
+                {"id":"h","heading":true,"cells":{"name":[{"text":"other","style":{"fg":"t3"}}]}},
+                {"id":"t:b","depth":1,"dim":true,"cells":{"name":[{"text":"old"}]}}],
+            "selected":"t:b",
+            "keys":[{"key":"enter","label":"open"},{"key":"esc","label":"back"}],
+            "empty":"no threads yet"})
+    );
+    assert!(scripts.shows_in(Some(2), "threads"));
+    assert!(!scripts.shows_in(Some(1), "threads"));
+}
+
+#[test]
+fn enter_on_a_list_gives_the_script_the_row_id_and_the_action_its_thread_and_back() {
+    let world = World::new(LIST);
+    let mut scripts = world.scripts();
+    assert!(scripts.key_from(Some(1), "ctrl+b", None, SIZE));
+    shown(&mut scripts);
+    let row = Some("t:b".to_string());
+    assert!(scripts.view_key_from(Some(1), "threads", "enter", None, SIZE, row));
+    assert_eq!(
+        shown(&mut scripts),
+        [
+            (
+                Some(1),
+                UiPiece::Action {
+                    name: h7_protocol::Action::OpenAgent,
+                    arg: Some("toolu_1".into()),
+                    session_id: Some("s1-3".into()),
+                    back: Some("ctrl+b".into()),
+                }
+            ),
+            (
+                Some(1),
+                UiPiece::Notice {
+                    text: "row t:b".into(),
+                    level: h7_lua::Level::Info,
+                }
+            ),
+        ]
+    );
 }
