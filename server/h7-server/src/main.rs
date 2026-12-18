@@ -105,6 +105,18 @@ fn main() -> ExitCode {
 }
 
 async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
+    // A new epoch, written before anything is held or served: no id this
+    // server gives was an earlier server's. One that cannot be written
+    // stops the start, or the next server would give the same ids again.
+    let held = match kept::start(home) {
+        Ok(held) => held,
+        Err(e) => {
+            return fail(format!(
+                "cannot record the server epoch in {}: {e}",
+                home.join(kept::FILE).display()
+            ));
+        }
+    };
     let endpoint = transport::endpoint(home);
     // The home's lock is held: nobody else binds or cleans up the pipe.
     let mut listener = match Listener::bind(&endpoint) {
@@ -123,9 +135,6 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
         endpoint.display(),
         std::process::id()
     ));
-    // A new epoch, written before anything is held: no id this server
-    // gives was an earlier server's.
-    let held = kept::start(home);
     let hub = Hub::new(core, &held);
     // The last server's threads are back before any client is served: one
     // that reopens its chat, or its thread by id, finds it as it was.
