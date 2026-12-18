@@ -29,7 +29,8 @@ local COLUMNS = {
 }
 local HINTS = { { "tab", "by day / by model" }, { "r", "read again" }, { "esc", "close" } }
 
--- What each window shows: {days, rows, by}. `rows` is nil while reading.
+-- What each window shows: {days, rows, by}. Nothing shows until the
+-- first rows come: H7 may first ask whether this plugin may read the chats.
 local shown: { [number]: any } = {}
 
 local function total(row): number
@@ -112,7 +113,7 @@ local key_of
 local function draw(ctx, view)
   local title = "usage · " .. view.days .. (if view.days == 1 then " day" else " days")
   local rows = {}
-  if view.rows then
+  do
     local groups = groups_of(view)
     local most, tokens, all = 0, 0, { cost = 0, priced = 0, rows = 0 }
     for _, group in groups do
@@ -143,7 +144,7 @@ local function draw(ctx, view)
     columns = COLUMNS,
     rows = rows,
     keys = HINTS,
-    empty = if view.rows then "no replies from Claude in these days" else "reading your chats…",
+    empty = "no replies from Claude in these days",
   }, key_of)
 end
 
@@ -159,11 +160,15 @@ local function redraw(window: number)
   end
 end
 
+-- Reads the view's days; the list shows (or changes) when they come.
+-- One read at a time: H7 runs one per plugin.
+local reading = false
+
 local function read(window: number, ctx)
   local view = shown[window]
-  view.rows = nil
-  draw(ctx, view)
+  reading = true
   local ok, err = pcall(h7.history.usage, { since_ms = math.max(0, h7.now_ms() - view.days * DAY_MS) }, function(rows, _)
+    reading = false
     if shown[window] ~= view then
       return
     end
@@ -179,6 +184,7 @@ local function read(window: number, ctx)
     redraw(window)
   end)
   if not ok then
+    reading = false
     shown[window] = nil
     ctx.close("usage")
     ctx.notify("usage: " .. tostring(err), "warn")
@@ -205,7 +211,7 @@ key_of = function(key, ctx)
     if view.rows then
       draw(ctx, view)
     end
-  elseif key == "r" and view.rows then
+  elseif key == "r" and view.rows and not reading then
     read(window, ctx)
   end
 end
@@ -220,6 +226,10 @@ h7.command("usage", "Tokens Claude used, by day and model: /usage [days]", funct
       return
     end
     days = math.min(n, MAX_DAYS)
+  end
+  if reading then
+    ctx.notify("usage: still reading your chats", "warn")
+    return
   end
   local window = ctx.window or 0
   shown[window] = { days = days, by = "day" }

@@ -229,7 +229,7 @@
         "plugin.toml",
         "prices.luau"
       ],
-      "hash": "b02c218308b995071afa1385b2eedf648b3d369c018e4a3ec2c570e4c1e8c82d",
+      "hash": "60772659f18237a69fbf6060c70383d90f8222948764e2f6191154969aad7ea6",
       "min_h7": "0.2.1",
       "requires": [],
       "version": "0.1.0"

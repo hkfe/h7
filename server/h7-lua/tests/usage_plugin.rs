@@ -14,7 +14,7 @@ use h7_lua::{
     HistoryAccess, HistoryAnswer, HistoryJob, Level, PluginId, Scripts, Setup, Size, UiPiece,
     UsageRow,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 const SIZE: Size = Size {
     columns: 100,
@@ -105,10 +105,16 @@ fn usage_by_day_and_by_model_with_bars_and_estimates() {
     let temp = tempfile::tempdir().unwrap();
     let (mut scripts, started) = load(temp.path());
     assert!(scripts.run_command_from(Some(1), "usage", "", None));
-    // It shows that it reads, and asks for the last 30 days.
-    let reading = list(&mut scripts);
-    assert!(reading.get("rows").is_none_or(|r| r == &json!([])));
-    assert_eq!(reading["empty"], "reading your chats…");
+    // It asks for the last 30 days, and shows nothing until they come (H7
+    // may first ask whether it may read the chats).
+    assert!(shown(&mut scripts).is_empty());
+    // A second /usage meanwhile waits for the first.
+    assert!(scripts.run_command_from(Some(1), "usage", "", None));
+    let busy = shown(&mut scripts);
+    assert!(
+        matches!(&busy[..], [(_, UiPiece::Notice { text, .. })] if text.contains("still reading")),
+        "{busy:?}"
+    );
     let started = started.lock().unwrap().clone();
     assert_eq!(started.len(), 1);
     let HistoryJob::Usage(Some(since)) = started[0].1 else {
@@ -192,14 +198,16 @@ fn a_bad_number_of_days_or_a_refusal_is_a_notice() {
     assert!(started.lock().unwrap().is_empty());
 
     assert!(scripts.run_command_from(Some(1), "usage", "7", None));
-    let reading = list(&mut scripts);
-    assert!(
-        reading["title"]
-            .as_str()
-            .unwrap()
-            .starts_with("usage · 7 days")
-    );
-    let id = started.lock().unwrap()[0].0;
+    assert!(shown(&mut scripts).is_empty());
+    let (id, job) = started.lock().unwrap()[0].clone();
+    let HistoryJob::Usage(Some(since)) = job else {
+        panic!("{job:?}");
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert!(since + 7 * 86_400_000 <= now + 1000);
     assert!(scripts.scanned(id, Err("not allowed to read your chats".into())));
     let after = shown(&mut scripts);
     assert!(
@@ -207,4 +215,13 @@ fn a_bad_number_of_days_or_a_refusal_is_a_notice() {
             if key == "usage" && text == "usage: not allowed to read your chats"),
         "{after:?}"
     );
+
+    // The next one reads again.
+    assert!(scripts.run_command_from(Some(1), "usage", "1", None));
+    assert_eq!(started.lock().unwrap().len(), 2);
+    let id = started.lock().unwrap()[1].0;
+    assert!(scripts.scanned(id, Ok(HistoryAnswer::Usage(vec![]))));
+    let empty = list(&mut scripts);
+    assert_eq!(empty["title"], "usage · 1 day · by day");
+    assert_eq!(empty["empty"], "no replies from Claude in these days");
 }
