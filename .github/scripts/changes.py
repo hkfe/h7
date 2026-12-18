@@ -74,6 +74,10 @@ GROUPS = {
         ".github/dispatch-app.json",
         # Shared fixtures (tools/test_contract_fixtures.py checks them).
         "qa/fixtures/*",
+        # The editor definitions and the reference made from them
+        # (tools/test_gen_plugin_docs.py checks it is up to date).
+        "server/h7-lua/types/*",
+        "docs/plugins/api.md",
     ],
     # registry.py checks schema-2 manifests with the h7-manifest binary.
     "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*", "server/h7-manifest/*"],
