@@ -47,6 +47,7 @@
 mod api;
 pub mod api_version;
 mod budget;
+pub mod bus;
 mod consent;
 mod env;
 pub mod error;
@@ -54,6 +55,7 @@ pub mod json;
 mod problems;
 pub mod scrub;
 mod settings;
+pub mod stats;
 mod task;
 mod testkit;
 mod ui;
@@ -63,6 +65,7 @@ pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
 pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 pub use scrub::{ScrubError, Scrubber};
+pub use stats::{PluginStats, StatsBook, Times};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};
 pub use testkit::TestResult;
 
@@ -234,6 +237,9 @@ pub struct Setup {
     /// Each plugin's faults, kept across reloads (and shared by every
     /// runtime H7 has). Without one, the runtime keeps its own.
     pub faults: Option<FaultBook>,
+    /// What each plugin costs, kept across reloads (and shared by every
+    /// runtime H7 has). Without one, the runtime keeps its own.
+    pub stats: Option<StatsBook>,
     /// The user's answers and open questions about permissions, kept
     /// across reloads (and shared by every runtime H7 has). Without one,
     /// the runtime keeps its own.
@@ -523,6 +529,10 @@ struct Registry {
     settings: settings::Book,
     /// The problems plugins raised (`ctx.problem`, `h7.fail`).
     problems: problems::Book,
+    /// What each plugin costs (shared with [`Scripts`]'s).
+    stats: StatsBook,
+    /// For each load under way, the time the loads it made took.
+    load_clock: Vec<Duration>,
     /// Schema-2 plugins whose `h7.config` read of another key was refused
     /// (said once each).
     config_private: BTreeSet<String>,
@@ -637,6 +647,12 @@ struct Registry {
     /// Where what a task shows goes when it runs in [`Scripts::settle`],
     /// after the entry point that started it: its thread's hub id.
     route: Option<String>,
+    /// Bus events emitted, not delivered yet.
+    bus: bus::Queue,
+    /// When each plugin emitted lately, by [`PluginId::key`].
+    bus_rate: BTreeMap<String, std::collections::VecDeque<Instant>>,
+    /// The depth of the bus event being handled (0: none).
+    bus_depth: u32,
     /// Futures not done yet, by the plugin that made them.
     pending: Vec<(Rc<PluginId>, std::rc::Weak<RefCell<task::FutureState>>)>,
     /// What runs once the entry point under way returns.
@@ -839,7 +855,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
     }
     let plugin = plugin_of(&file).to_string();
     let (id, env) = plugin_for(lua, registry, &plugin, origin)?;
-    let (outer, outer_acting) = {
+    let (outer, outer_acting, counted) = {
         let mut r = registry.borrow_mut();
         r.stack.push(name.to_string());
         let (wanted, runs) = permissions_of(&mut r, &id, name, &code);
@@ -851,6 +867,8 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             let plugin = plugin_of(&file).to_string();
             r.runs_declared.entry(plugin).or_default().extend(runs);
         }
+        // Its own load is counted (not a file it requires).
+        let counted = (name == plugin).then(|| Rc::clone(&id));
         // A library acts as the plugin that required it.
         let acting = match r.library(&id) {
             true => r.acting.clone(),
@@ -859,13 +877,28 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         (
             std::mem::replace(&mut r.loading, file.clone()),
             std::mem::replace(&mut r.acting, acting),
+            counted,
         )
     };
     let before = Registered::of(&registry.borrow());
+    registry.borrow_mut().load_clock.push(Duration::ZERO);
+    let started = Instant::now();
     let result = (lua.load(code).set_name(format!("@{file}")))
         .set_environment(env)
         .eval::<Value>();
+    let took = started.elapsed();
     let mut r = registry.borrow_mut();
+    let inner = r.load_clock.pop().unwrap_or_default();
+    if let Some(outer) = r.load_clock.last_mut() {
+        *outer += took;
+    }
+    if let Some(counted) = &counted {
+        r.stats.loaded(counted, took.saturating_sub(inner));
+        if result.is_err() {
+            r.stats.failed(counted);
+            r.stats.log(counted, &format!("error: {file} did not load"));
+        }
+    }
     r.loading = outer;
     r.acting = outer_acting;
     r.stack.pop();
@@ -926,6 +959,8 @@ impl Registered {
         r.handlers.retain(|(_, script, ..)| script != file);
         // What it spawned before it failed never runs.
         r.tasks.retain(|_, task| task.script != file);
+        // What it emitted is not delivered: it never loaded.
+        r.bus.retain(|emitted| emitted.script != file);
         r.keys.retain(|(_, script, ..)| script != file);
         r.approvals.retain(|(script, ..)| script != file);
         for entry in self.approvals {
@@ -1132,6 +1167,7 @@ pub struct Scripts {
     /// The deadline of the entry point that runs.
     gate: Rc<Gate>,
     faults: FaultBook,
+    stats: StatsBook,
     consent: Consent,
 }
 
@@ -1146,6 +1182,19 @@ pub(crate) enum Entry {
     /// An approvals hook: an event's budget, cut to the time left before
     /// the gate's deadline.
     Approval(Duration),
+}
+
+impl Entry {
+    /// Its name in a plugin's stats.
+    fn kind(&self) -> &'static str {
+        match self {
+            Entry::Event => "event",
+            Entry::Key => "key",
+            Entry::Call => "call",
+            Entry::Timer => "timer",
+            Entry::Approval(_) => "approval",
+        }
+    }
 }
 
 /// Where an entry point comes from: a window's key (its size), or none.
@@ -1191,6 +1240,7 @@ impl Scripts {
     }
 
     pub fn load_with(setup: Setup) -> Scripts {
+        let stats = setup.stats.clone().unwrap_or_default();
         // A test case can reset its own fault history without changing
         // the book other runtimes share.
         let faults = if setup.testkit {
@@ -1209,6 +1259,7 @@ impl Scripts {
             manifest_stamps: Vec::new(),
             gate: Rc::default(),
             faults,
+            stats,
             consent,
         };
         scripts.reload();
@@ -1401,6 +1452,12 @@ impl Scripts {
         self.registry.borrow_mut().problems = problems;
     }
 
+    /// What plugin `id` costs (load and entry times, overruns, errors, its
+    /// last log lines).
+    pub fn stats(&self, id: &PluginId) -> Option<PluginStats> {
+        self.stats.get(id)
+    }
+
     /// The last problems plugin `name` raised (`ctx.problem`, `h7.fail`),
     /// oldest first.
     pub fn problems(&self, name: &str) -> Vec<Problem> {
@@ -1544,6 +1601,7 @@ impl Scripts {
             output,
             windows,
             problems,
+            stats: self.stats.clone(),
             setup: Rc::clone(&self.setup),
             bypass: self.setup.bypass.clone(),
             consent: self.consent.clone(),
@@ -1971,6 +2029,7 @@ impl Scripts {
         let registry = self.registry.borrow();
         let mut kinds: BTreeSet<String> = (registry.handlers.iter())
             .map(|(kind, ..)| kind.clone())
+            .filter(|kind| !bus::is_bus_kind(kind))
             .collect();
         for (new, old) in LEGACY_KINDS {
             if kinds.contains(new) || kinds.contains(old) {
@@ -2356,7 +2415,7 @@ impl Scripts {
     /// ([`WALL`]), if one waits.
     pub fn next_timer(&self) -> Option<Instant> {
         let r = self.registry.borrow();
-        if !r.ready.is_empty() {
+        if !r.ready.is_empty() || !r.bus.is_empty() {
             // Left over from a settle that ran its fill.
             return Some(r.now());
         }
@@ -2487,6 +2546,8 @@ impl Scripts {
             window,
             row,
             within: None,
+            // An entry point from outside is no bus event.
+            depth: 0,
         };
         let parked = match self.lua.create_thread(function.clone()) {
             Ok(thread) => {
@@ -2547,9 +2608,14 @@ impl Scripts {
             Entry::Approval(left) => budgets.event.min(left),
         };
         let armed = self.gate.arm(budget);
+        let outer_entry = armed.is_some();
+        let started = Instant::now();
         let result =
             api::context(&self.lua, &self.registry, owner, script, session, None).and_then(f);
         let trip = armed.and_then(|a| a.end());
+        if outer_entry {
+            self.stats.entered(owner, entry.kind(), started.elapsed());
+        }
         {
             let mut r = self.registry.borrow_mut();
             let (running, session, acting, own, window, row) = outer;
@@ -2624,6 +2690,7 @@ impl Scripts {
                 std::mem::replace(&mut r.within, task.ctx.within.clone()),
                 r.current_task
                     .replace((id, task.thread.clone(), Rc::clone(&task.owner))),
+                std::mem::replace(&mut r.bus_depth, task.ctx.depth),
             )
         };
         let budgets = &self.setup.budgets;
@@ -2634,6 +2701,8 @@ impl Scripts {
             Entry::Approval(left) => budgets.event.min(left),
         };
         let armed = self.gate.arm(budget);
+        let outer_entry = armed.is_some();
+        let started = Instant::now();
         let ctx = match ctx {
             Some(size) => api::context(
                 &self.lua,
@@ -2650,10 +2719,26 @@ impl Scripts {
             .and_then(args)
             .and_then(|args| task.thread.resume::<MultiValue>(args));
         let trip = armed.and_then(|a| a.end());
+        if outer_entry {
+            self.stats
+                .entered(&task.owner, task.entry.kind(), started.elapsed());
+        }
         {
             let mut r = self.registry.borrow_mut();
-            let (route, resuming, running, session, acting, own, window, row, within, current) =
-                outer;
+            let (
+                route,
+                resuming,
+                running,
+                session,
+                acting,
+                own,
+                window,
+                row,
+                within,
+                current,
+                bus_depth,
+            ) = outer;
+            r.bus_depth = bus_depth;
             r.route = route;
             r.resuming = resuming;
             r.running = running;
@@ -2744,18 +2829,35 @@ impl Scripts {
             }
             r.settling = true;
         }
-        for _ in 0..SETTLE_SLICES {
-            let next = {
+        let mut slices = 0;
+        // Ready work and bus events take turns, so neither starves.
+        let mut bus_turn = false;
+        while slices < SETTLE_SLICES {
+            slices += 1;
+            bus_turn = !bus_turn;
+            let (next, emitted) = {
                 let mut r = self.registry.borrow_mut();
-                let Some(next) = r.ready.pop_front() else {
+                if r.ready.is_empty() && r.bus.is_empty() {
                     break;
-                };
+                }
                 if !r.test_step() {
                     // The case failed. Its queue must not run in the next case.
                     r.ready.clear();
+                    r.bus.clear();
                     break;
                 }
-                next
+                match (bus_turn || r.ready.is_empty()).then(|| r.bus.pop_front()) {
+                    Some(Some(emitted)) => (None, Some(emitted)),
+                    _ => (r.ready.pop_front(), None),
+                }
+            };
+            if let Some(emitted) = emitted {
+                // Each handler counts as a slice.
+                slices += self.deliver(emitted).saturating_sub(1);
+                continue;
+            }
+            let Some(next) = next else {
+                break;
             };
             let (id, args) = match next {
                 task::Ready::Start(id) => (id, MultiValue::new()),
@@ -2777,6 +2879,54 @@ impl Scripts {
             self.slice(id, task, None, |_| Ok(args));
         }
         self.registry.borrow_mut().settling = false;
+    }
+
+    /// Hands bus event `emitted` to every handler of its kind, each as a
+    /// task with its own read-only copy of the payload, and `ctx.from`
+    /// and `ctx.depth`.
+    /// How many handlers it ran: each counts as a slice.
+    fn deliver(&self, emitted: bus::Emitted) -> usize {
+        let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
+            .filter(|(wanted, ..)| *wanted == emitted.kind)
+            .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()))
+            .collect();
+        let count = handlers.len();
+        for (script, owner, function) in handlers {
+            let thread = match self.lua.create_thread(function) {
+                Ok(thread) => thread,
+                Err(e) => {
+                    self.error(&script, &e);
+                    continue;
+                }
+            };
+            let id = self.registry.borrow_mut().next_task_id();
+            let task = task::Task {
+                owner,
+                script,
+                thread,
+                ctx: task::EntryCtx {
+                    depth: emitted.depth,
+                    ..task::EntryCtx::default()
+                },
+                entry: Entry::Event,
+                wall: self.registry.borrow().now() + task::WALL,
+                future: None,
+            };
+            let (lua, from, payload, depth) =
+                (&self.lua, &emitted.from, &emitted.payload, emitted.depth);
+            self.slice(id, task, Some(None), |ctx| {
+                let payload = json::decode(lua, payload)?;
+                env::freeze_deep(&payload);
+                let mut args = MultiValue::from_vec(vec![payload]);
+                if let Some(ctx) = ctx {
+                    ctx.raw_set("from", bus::from_table(lua, from)?)?;
+                    ctx.raw_set("depth", depth)?;
+                    args.push_back(Value::Table(ctx));
+                }
+                Ok(args)
+            });
+        }
+        count
     }
 
     /// Runs a callback from [`Scripts::settle`] as a task of its own.
@@ -2879,6 +3029,8 @@ impl Scripts {
             api::script_of(&r, &id)
         });
         let why = format!("took longer than {} ms", trip.budget.as_millis());
+        self.stats.overran(&id);
+        self.stats.log(&id, &format!("overrun: {script}: {why}"));
         self.test_fault(&script, &why);
         if let Some(log) = &self.setup.log {
             log(format!("plugins: the {} plugin {why}", id.label()));
@@ -2893,6 +3045,8 @@ impl Scripts {
 
     /// An entry point of `id` raised an error.
     fn faulted(&self, id: &Rc<PluginId>, script: &str, error: &str, quiet: Duration) {
+        self.stats.failed(id);
+        self.stats.log(id, &stats::error_line(script, error));
         self.test_fault(script, error);
         match self.faults.error(id, self.stamps_of(&id.name), quiet) {
             Verdict::Off(more) => {
