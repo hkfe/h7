@@ -336,7 +336,20 @@ end)
   window moves the selection with the arrows (it skips headings and keeps
   it on its row id across redraws); other keys reach `fn`, and `ctx.row`
   is the selected row's id. `selected` counts when the list first shows.
-- `ctx.window` is the id of the window a key came from (nil for an
+- `h7.clients()` lists every connected client that has said hello. Each
+  entry has `conn` (the connection id), `kind`, `name`, `version`, `label`
+  (optional), `platform` (`os`, `arch`, optional `runtime` and `terminal`),
+  `caps` (the capabilities H7 granted), `instance` (kept across reconnects
+  on protocol 7), `protocol`, `session` (the thread id, or nil), `window`
+  and `since` (Unix time in milliseconds at hello). Plugins count `tui`,
+  `web`, `desktop`, `mobile`, `qa` and every protocol-6 client as windows.
+  A `debug` or `cli` client has `window = false`.
+- In a command or key handler, `ctx.client` is the caller's entry, if
+  known. Only global plugins hear `client_joined` and `client_left` through
+  `h7.on`. Both carry the entry in `event.client`. When a client leaves,
+  `event.client.session` names the thread it was showing at disconnect,
+  if any. By then `h7.clients()` no longer lists the client.
+- `ctx.window` is the id of the window a command or key came from (nil for an
   event); `h7.window(id, fn(ctx))` runs `fn` as in that window, its thread
   as `ctx.session`, so a timer can redraw one window's list. It returns
   false, and forgets that window's views, once the window is gone.

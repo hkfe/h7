@@ -11,9 +11,9 @@
 //!
 //! `h7` also has `theme(name, colors)`, `key(key, description, fn(ctx),
 //! opts?)`, `motion(spec)`, `working_words(words, {every_ms?, style?}?)`,
-//! `config(key)`, `sessions()`, `fs` (`read`, `parent`, `join`) and
-//! `require(name)`. `ctx` has `session` (nil
-//! without one), `size` (`{columns, rows}` when a key sent it),
+//! `config(key)`, `sessions()`, `clients()`, `fs` (`read`, `parent`, `join`) and
+//! `require(name)`. `ctx` has `session` (nil without one), `client` (the
+//! caller, if known), `size` (`{columns, rows}` when a key sent it),
 //! `notify(text, level?)`, `status(text_or_spans, style?, {slot?}?)`,
 //! `pick(title, options, fn(index))`, `panel(key, title, lines)`,
 //! `screen(key, lines, opts?)`, `popup(key, box, on_key?)`, `close(key)`,
@@ -172,6 +172,8 @@ pub struct Setup {
     pub core: Option<Arc<Core>>,
     /// Gives scripts `h7.sessions()`.
     pub sessions: Option<SessionList>,
+    /// The connected clients for `h7.clients()` and `ctx.client`.
+    pub clients: Option<Rc<dyn Fn() -> Vec<ClientView>>>,
     /// Gives scripts `h7.session(id)`: a thread by its hub id (`s1-2`) or
     /// its chat's id.
     pub session_by_id: Option<SessionById>,
@@ -222,6 +224,36 @@ pub struct About {
     pub git_ref: String,
     /// The H7 home.
     pub home: PathBuf,
+}
+
+/// One connection as scripts see it in `h7.clients()`, `ctx.client` and
+/// the `client_joined` and `client_left` events.
+#[derive(Debug, Clone, Serialize)]
+pub struct ClientView {
+    /// This connection's id, the same number as `ctx.window`.
+    pub conn: u64,
+    /// The kind of client it declared.
+    pub kind: h7_protocol::ClientKind,
+    /// The client program's name.
+    pub name: String,
+    /// The client program's version.
+    pub version: String,
+    /// An optional name for this instance.
+    pub label: Option<String>,
+    /// Where the client runs.
+    pub platform: h7_protocol::Platform,
+    /// The capabilities the server granted.
+    pub caps: Vec<String>,
+    /// The id the client keeps across reconnects.
+    pub instance: String,
+    /// The protocol negotiated at hello.
+    pub protocol: u32,
+    /// The hub id of the thread the client shows, if any.
+    pub session: Option<String>,
+    /// Whether this client acts as a window for plugins.
+    pub window: bool,
+    /// When the client said hello, in Unix milliseconds.
+    pub since: u64,
 }
 
 /// What lets plugins start background sessions (`h7.agents.start`):

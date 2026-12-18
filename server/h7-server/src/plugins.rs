@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -24,12 +25,13 @@ use std::time::{Duration, Instant};
 use h7_core::{Completion, Core, Session};
 use h7_discord::Presence;
 use h7_lua::{
-    AgentStart, AgentsAccess, Budgets, BypassAccess, Consent, FaultBook, ModelAccess, Origin,
-    PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, Ui,
-    UiPiece, next_ui_id,
+    AgentStart, AgentsAccess, Budgets, BypassAccess, ClientView, Consent, FaultBook, ModelAccess,
+    Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup,
+    Size, Ui, UiPiece, next_ui_id,
 };
-use h7_protocol::{Event, Level};
+use h7_protocol::{ClientKind, Event, Level};
 
+use crate::conn::Conn;
 use crate::hub::Hub;
 use crate::log;
 
@@ -56,6 +58,28 @@ fn folder_idle() -> Duration {
 pub enum RuntimeKey {
     Global,
     Folder(PathBuf),
+}
+
+/// What scripts see of a connection once it has said hello.
+pub fn client_view(conn: &Conn, session: Option<String>) -> Option<ClientView> {
+    let info = conn.info()?;
+    let declared = &info.declaration;
+    Some(ClientView {
+        conn: info.conn,
+        kind: declared.kind,
+        name: declared.name.clone(),
+        version: declared.version.clone(),
+        label: declared.label.clone(),
+        platform: declared.platform.clone(),
+        caps: info.caps.names(),
+        instance: declared.instance.clone(),
+        protocol: info.protocol,
+        session,
+        // QA plays a window for scripts, but leaves start-up warnings
+        // and the thread's window count to real windows.
+        window: conn.is_window() || declared.kind == ClientKind::Qa,
+        since: info.connected_ms,
+    })
 }
 
 /// The event kinds some runtime listens for, so the hub's threads do not
@@ -560,11 +584,11 @@ enum Job {
         event: serde_json::Value,
     },
     /// Something only scripts see, for one runtime and maybe one of its
-    /// sessions (`background_ended`).
+    /// sessions (`background_ended`, `client_joined`, `client_left`).
     About {
         runtime: RuntimeKey,
-        /// The folder it is about: the base of a relative `cwd`.
-        cwd: PathBuf,
+        /// The folder it is about, if any: the base of a relative `cwd`.
+        cwd: Option<PathBuf>,
         session: Option<(String, Session)>,
         event: serde_json::Value,
     },
@@ -720,13 +744,23 @@ impl Plugins {
         });
     }
 
+    /// Tells only the global runtime that a client joined or left. Its
+    /// last thread, if any, belongs to the record, not the handler's ctx.
+    pub fn client_event(&self, kind: &str, conn: &Conn, session: Option<String>) {
+        if self.wanted.wants(kind)
+            && let Some(client) = client_view(conn, session)
+        {
+            let event = serde_json::json!({"kind": kind, "client": client});
+            self.about(RuntimeKey::Global, None, None, event);
+        }
+    }
+
     /// Tells one runtime's scripts something only they see, as about
-    /// `session` if there is one: `background_ended` (see
-    /// [`Hub::background_ended`]).
+    /// `session` if there is one.
     pub fn about(
         &self,
         runtime: RuntimeKey,
-        cwd: PathBuf,
+        cwd: Option<PathBuf>,
         session: Option<(String, Session)>,
         event: serde_json::Value,
     ) {
@@ -962,7 +996,7 @@ impl Host {
                 event,
             } => {
                 let (session_id, session) = session.unzip();
-                self.at(Some(&cwd));
+                self.at(cwd.as_deref());
                 let Some(scripts) = self.runtime(&runtime) else {
                     return;
                 };
@@ -1442,6 +1476,10 @@ impl Host {
             sessions: Some(Arc::new({
                 let hub = hub.clone();
                 move || hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
+            })),
+            clients: Some(Rc::new({
+                let hub = hub.clone();
+                move || hub.upgrade().map(|hub| hub.clients()).unwrap_or_default()
             })),
             session_by_id: Some(Arc::new({
                 let hub = hub.clone();
