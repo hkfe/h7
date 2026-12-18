@@ -308,6 +308,16 @@ test("a command the server does not handle goes to Claude as typed", async () =>
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/h7probe alpha" })
 })
 
+test("a command whose plugin does not answer is an error, never sent to Claude", async () => {
+  w = await world({ ...demo, busy: ["h7slow"] })
+  type(w.app, "/h7slow now")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "/h7slow now", "the command back in the input")
+  expect(sent(w, "command.run")[0]).toMatchObject({ name: "h7slow", args: "now" })
+  expect(sent(w, "session.send")).toEqual([])
+  expect(hasText(w.app, "no answer from the plugins")).toBe(true)
+})
+
 test("Ctrl+R opens the chat picker and Enter opens a chat", async () => {
   w = await world()
   const fresh = w.app.session!.session_id

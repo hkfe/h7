@@ -1,0 +1,4 @@
+schema = 2
+name = "no-api"
+version = "0.1.0"
+description = "Fixture"
