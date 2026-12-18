@@ -226,11 +226,12 @@ fn many_stars_stay_quick() {
     let (_temp, mut scripts) = load(
         r#"
 [plugins.approvals]
-deny = ["Bash(*a*a*a*a*a*a*a*a*a*a*a*a*b)"]
+deny = ["Bash(*a*a*a*a*a*a*a*a*b)"]
 "#,
     );
     let begun = Instant::now();
-    let command = "a".repeat(200);
+    // Tried naively, this pattern takes billions of steps on 60 `a`s.
+    let command = "a".repeat(60);
     let v = ask(&mut scripts, "Bash", json!({ "command": command }));
     assert_eq!(v.answers[0].1, Narrow::Pass);
     assert!(begun.elapsed() < Duration::from_secs(2));

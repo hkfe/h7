@@ -51,55 +51,59 @@ end
 local function glob(pat: string, text: string, path: boolean): boolean
   local seen = {}
   local width = #text + 2
-  local function from(p: number, t: number): boolean
-    local key = p * width + t
-    local known = seen[key]
-    if known ~= nil then
-      return known
+  local from: (number, number) -> boolean
+
+  local function step(p: number, t: number): boolean
+    if p > #pat then
+      return t > #text
     end
-    local result = (function(): boolean
-      if p > #pat then
-        return t > #text
-      end
-      local c = string.sub(pat, p, p)
-      if c == "*" then
-        if string.sub(pat, p + 1, p + 1) == "*" then
-          local rest = p + 2
-          local whole = path
-            and (p == 1 or string.sub(pat, p - 1, p - 1) == "/")
-            and string.sub(pat, rest, rest) == "/"
-          if whole and from(rest + 1, t) then
-            return true
-          end
-          for k = t, #text + 1 do
-            if from(rest, k) then
-              return true
-            end
-          end
-          return false
+    local c = string.sub(pat, p, p)
+    if c == "*" then
+      if string.sub(pat, p + 1, p + 1) == "*" then
+        local rest = p + 2
+        local whole = path
+          and (p == 1 or string.sub(pat, p - 1, p - 1) == "/")
+          and string.sub(pat, rest, rest) == "/"
+        if whole and from(rest + 1, t) then
+          return true
         end
         for k = t, #text + 1 do
-          if from(p + 1, k) then
+          if from(rest, k) then
             return true
           end
-          if path and string.sub(text, k, k) == "/" then
-            return false
-          end
         end
-        return false
-      elseif c == "?" then
-        if t > #text or (path and string.sub(text, t, t) == "/") then
-          return false
-        end
-        return from(p + 1, after(text, t))
-      elseif string.sub(text, t, t) ~= c then
         return false
       end
-      return from(p + 1, t + 1)
-    end)()
-    seen[key] = result
-    return result
+      for k = t, #text + 1 do
+        if from(p + 1, k) then
+          return true
+        end
+        if path and string.sub(text, k, k) == "/" then
+          return false
+        end
+      end
+      return false
+    elseif c == "?" then
+      if t > #text or (path and string.sub(text, t, t) == "/") then
+        return false
+      end
+      return from(p + 1, after(text, t))
+    elseif string.sub(text, t, t) ~= c then
+      return false
+    end
+    return from(p + 1, t + 1)
   end
+
+  from = function(p: number, t: number): boolean
+    local key = p * width + t
+    local known = seen[key]
+    if known == nil then
+      known = step(p, t)
+      seen[key] = known
+    end
+    return known
+  end
+
   return from(1, 1)
 end
 
