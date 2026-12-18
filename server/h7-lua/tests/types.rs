@@ -289,6 +289,7 @@ fn protocol_events() -> Vec<Event> {
             duration_ms: 10,
             context_used: 1,
             context_window: 2,
+            is_error: true,
         },
         Event::Status {
             model: Some("sonnet".into()),

@@ -53,7 +53,7 @@ export type Event =
   | { "kind": "approval_cancelled", request_id: string }
   | { "kind": "approval_resolved", request_id: string }
   | { "kind": "session_updated", session: SessionInfo }
-  | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number }
+  | { "kind": "turn_ended", usage: unknown, cost_usd: number, duration_ms: number, context_used: number, context_window: number, is_error?: boolean }
   | { "kind": "status", model?: string, mode: string, effort?: string, busy: boolean }
   | { "kind": "ended", reason: string }
   | { "kind": "notice", text: string, level: Level }

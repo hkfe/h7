@@ -511,6 +511,9 @@ export type TurnEndedEvent = {
   --- Context window in tokens, zero if unknown.
   --- @since 1.0
   context_window: number,
+  --- True if the turn failed (a notice says why).
+  --- @since 1.0
+  is_error: boolean?,
 }
 
 --- The session's status changed or H7 reopened its chat.
@@ -1717,6 +1720,9 @@ declare h7: {
     --- Same as chat.
     get: (id: string) -> Chat?,
   },
+  --- The server's clock: Unix time in milliseconds.
+  --- @since 1.0
+  now_ms: () -> number,
   --- The JSON null: a value that stands for null in stored and sent data.
   --- @since 1.0
   null: any,
