@@ -26,13 +26,23 @@ def line_key(line):
         parts.append("subtype=" + subtype)
     if kind == "stream_event":
         parts.append("event=" + tag(line.get("event"), "type"))
+        # A subagent's events are parsed apart (and their ids matter).
+        if tag(line, "parent_tool_use_id"):
+            parts.append("nested")
     if kind == "control_request":
-        parts.append("request=" + tag(line.get("request"), "subtype"))
+        request = line.get("request")
+        parts.append("request=" + tag(request, "subtype"))
+        # Questions are read only from AskUserQuestion's input.
+        if tag(request, "tool_name") == "AskUserQuestion":
+            parts.append("tool=AskUserQuestion")
     message = line.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, list):
-        blocks = {tag(block, "type") for block in content}
-        parts.extend("block=" + name for name in sorted(blocks) if name)
+        names = [tag(block, "type") for block in content]
+        parts.extend("block=" + name for name in sorted(set(names)) if name)
+        # Text is read from a lone text block only.
+        if names.count("text") > 1:
+            parts.append("many=text")
     return "|".join(parts)
 
 
@@ -98,7 +108,7 @@ def read_paths(rules, key):
     read = set(rules.get(kind, ()))
     for part in parts:
         # user_line only looks for local command output in a lone text block.
-        if kind == "user" and part == "block=text" and key.count("|block=") > 1:
+        if kind == "user" and part == "block=text" and (key.count("|block=") > 1 or "|many=text" in key):
             continue
         read.update(rules.get(f"{kind}|{part}", ()))
     return read

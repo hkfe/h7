@@ -14,9 +14,11 @@ python -m unittest discover -s devtools/drift -p "test_*.py" -v
 ```
 
 `fingerprint` takes one or more JSONL files. Omit `--out` for stdout.
-It groups lines by `type`, `subtype`, `event.type` on stream events,
-`request.subtype` on control requests and the sorted, distinct block
-types in `message.content`. Each group lists the paths and JSON types
+It groups lines by `type`, `subtype`, `event.type` on stream events
+(and `nested` for a subagent's, with a `parent_tool_use_id`),
+`request.subtype` on control requests (and `tool=AskUserQuestion` for
+questions), the sorted, distinct block types in `message.content`, and
+`many=text` when there is more than one text block. Each group lists the paths and JSON types
 seen at least once, e.g. `message.content[].text:string`. A `*` stands
 for a model name in `modelUsage` or `model_usage_since_last_result`, or
 a call id in `wire_tool_inputs`.
@@ -54,3 +56,11 @@ cargo run -q -p h7-claude --example replay -- server/h7-claude/tests/fixtures/te
 Omit the file to read stdin. The example feeds each line to the same
 `h7_claude::Parser` and writes one JSON line per event. It starts no
 CLI and discards control replies.
+
+## Limits
+
+`server/h7-claude/tests/reads.rs` checks only that every field name the
+parser quotes (`["name"]`, `.get("name")`) appears somewhere in
+`reads.toml`. It does not check the path a name sits on, names the
+parser builds (`usage[k]`), or entries the parser no longer reads: a
+change to `reads.toml` still needs a look at `parse.rs`.

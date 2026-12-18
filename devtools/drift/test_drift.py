@@ -117,6 +117,34 @@ class CompareTest(unittest.TestCase):
             new = [{"type": "user", "message": {"content": [{"type": "text"}, *rest]}}]
             self.assertEqual(self.compare_files(old, new)[0], status)
 
+    def test_repeated_user_text_blocks_are_their_own_group(self):
+        text = {"type": "text", "text": "output"}
+        one = drift.line_key({"type": "user", "message": {"content": [text]}})
+        two = drift.line_key({"type": "user", "message": {"content": [text, text]}})
+        self.assertNotEqual(one, two)
+        # Text in many blocks is not read: losing it breaks nothing.
+        old = [{"type": "user", "message": {"content": [text, text]}}]
+        new = [{"type": "user", "message": {"content": [{"type": "text"}, {"type": "text"}]}}]
+        self.assertEqual(self.compare_files(old, new)[0], 0)
+
+    def test_questions_are_read_only_from_ask_user_question(self):
+        def ask(tool, input):
+            return {"type": "control_request", "request_id": "r",
+                    "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}}
+        asked = {"questions": [{"question": "q?"}]}
+        self.assertEqual(self.compare_files([ask("AskUserQuestion", asked)], [ask("AskUserQuestion", {"questions": [{}]})])[0], 1)
+        self.assertEqual(self.compare_files([ask("Other", asked)], [ask("Other", {"questions": [{}]})])[0], 0)
+
+    def test_a_subagent_s_stream_events_are_their_own_group(self):
+        start = {"type": "message_start", "message": {"id": "m"}}
+        main = {"type": "stream_event", "event": start}
+        nested = {"type": "stream_event", "parent_tool_use_id": "t", "event": start}
+        self.assertNotEqual(drift.line_key(main), drift.line_key(nested))
+        lost = {"type": "stream_event", "parent_tool_use_id": "t", "event": {"type": "message_start", "message": {}}}
+        old = drift.fingerprint([main, nested])
+        new = drift.fingerprint([main, lost])
+        self.assertNotEqual(old, new)
+
     def test_model_names_can_change_but_context_window_is_read(self):
         old = [{"type": "result", "modelUsage": {"a": {"contextWindow": 100}}}]
         new = [{"type": "result", "modelUsage": {"b": {"contextWindow": 200}}}]

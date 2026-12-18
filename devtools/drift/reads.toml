@@ -57,7 +57,9 @@
 ]
 "control_request" = ["type", "request_id", "request", "request.subtype"]
 "control_request|request=can_use_tool" = [
-    "request.tool_name", "request.tool_use_id", "request.input",
+    "request.tool_name", "request.tool_use_id", "request.input"
+]
+"control_request|tool=AskUserQuestion" = [
     "request.input.questions", "request.input.questions[]",
     "request.input.questions[].question", "request.input.questions[].header",
     "request.input.questions[].multiSelect", "request.input.questions[].options",
