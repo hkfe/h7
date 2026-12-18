@@ -340,8 +340,9 @@ fn compound(command: &str) -> bool {
 /// A program the shell expands (`$BASH`, `$env:x`, `py*`, `~/bin/x`,
 /// `%COMSPEC%`) is not known by its word, so it gets none either.
 fn whole_program(tool: &str, word: &str) -> bool {
-    !word.contains(['"', '\'', '$', '*', '?', '~', '%'])
-        && (word == "[" || !word.contains(['[', ']']))
+    !word.contains(['"', '\'', '$', '*', '?', '%'])
+        && !word.starts_with('~')
+        && (program_name(word) == "[" || !word.contains(['[', ']']))
         && (tool == "PowerShell" || !word.contains('\\'))
 }
 
@@ -351,7 +352,8 @@ fn runs_other_commands(tool: &str, program: &str) -> bool {
     let name = program_name(program);
     program.contains('=')
         || WRAPPERS.contains(&name.as_str())
-        || (tool != "PowerShell" && BASH_KEYWORDS.contains(&name.as_str()))
+        // A keyword only as the bare word: `./select` is a program.
+        || (tool != "PowerShell" && BASH_KEYWORDS.contains(&program))
 }
 
 /// The file a file tool writes, if a rule may cover it: NotebookEdit's
@@ -389,8 +391,12 @@ fn protected(name: &std::ffi::OsStr) -> bool {
     };
     let name = name.split(':').next().unwrap_or(name);
     let name = name.trim_end_matches(['.', ' ']);
+    // An 8.3 name: up to six characters, `~`, a number; eight at most.
     let short = name.split_once('~').filter(|(base, n)| {
-        !base.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
+        (1..=6).contains(&base.len())
+            && !n.is_empty()
+            && base.len() + 1 + n.len() <= 8
+            && n.chars().all(|c| c.is_ascii_digit())
     });
     PROTECTED.iter().any(|p| {
         name.eq_ignore_ascii_case(p)
@@ -403,12 +409,13 @@ fn protected(name: &std::ffi::OsStr) -> bool {
 
 /// The host of a WebFetch URL, lower-cased, with its port if it has one.
 fn host(input: &Value) -> Option<String> {
-    let url = input["url"].as_str()?.trim();
+    let url = input["url"].as_str()?;
     // URL parsers drop tabs and line breaks inside a URL: `https://\t/a.com`
     // is a.com's.
     if url.chars().any(char::is_control) {
         return None;
     }
+    let url = url.trim();
     let (scheme, rest) = url.split_once("://")?;
     if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
         return None;
@@ -418,33 +425,27 @@ fn host(input: &Value) -> Option<String> {
     has_name(&host).then_some(host)
 }
 
-/// True if a host is one name and nothing else: letters, digits, `-`,
-/// `.` and `_` (or an IPv6 address in brackets), then at most a port.
+/// True if a host is one name and nothing else: letters (any script),
+/// digits, `-`, `.` and `_`, or an IPv6 address in brackets; then at most
+/// a port.
 fn has_name(host: &str) -> bool {
     let (name_ok, port) = match host.strip_prefix('[') {
         Some(v6) => match v6.split_once(']') {
-            Some((addr, rest)) => (
-                !addr.is_empty()
-                    && addr
-                        .chars()
-                        .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.'),
-                rest,
-            ),
+            Some((addr, rest)) => (addr.parse::<std::net::Ipv6Addr>().is_ok(), rest),
             None => (false, ""),
         },
         None => {
             let end = host.find(':').unwrap_or(host.len());
             let name = &host[..end];
             let ok = !name.is_empty()
-                && (name.chars())
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+                && (name.chars()).all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_'));
             (ok, &host[end..])
         }
     };
     let port_ok = port.is_empty()
-        || port
-            .strip_prefix(':')
-            .is_some_and(|p| (1..=5).contains(&p.len()) && p.chars().all(|c| c.is_ascii_digit()));
+        || port.strip_prefix(':').is_some_and(|p| {
+            !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok()
+        });
     name_ok && port_ok
 }
 
@@ -911,6 +912,8 @@ mod tests {
             assert_eq!(rule, want);
             assert!(rule.allows(tool, &json!({ "command": same })));
         }
+        let usr = Rule::for_request("Bash", &json!({"command": "/usr/bin/git status"})).unwrap();
+        assert_eq!(usr.label(), "/usr/bin/git status");
         let git = Rule::for_request("Bash", &json!({"command": "git.exe status -s"})).unwrap();
         assert_eq!(git.label(), "git.exe status");
         assert!(git.allows("Bash", &json!({"command": "git.exe status"})));
@@ -937,6 +940,14 @@ mod tests {
 
     #[test]
     fn select_in_powershell_and_test_brackets_in_bash_keep_their_rules() {
+        for command in [
+            "/usr/bin/[ -f README.md ]",
+            "./select --help",
+            "./check~1 --version",
+        ] {
+            let rule = Rule::for_request("Bash", &json!({ "command": command }));
+            assert!(rule.is_some_and(|r| r.is_valid()), "{command}");
+        }
         let select = Rule::for_request(
             "PowerShell",
             &json!({"command": "select -InputObject foo -Property Length"}),
@@ -983,6 +994,7 @@ mod tests {
             "/repo/gitlab/x",
             "/repo/.github/x",
             "/repo/a~1/x",
+            "/repo/CLAUDE~10/x",
             "/repo/notes.txt",
         ] {
             assert!(
@@ -1001,6 +1013,10 @@ mod tests {
             "https://[::1]junk/x",
             "https://a.example:80x/x",
             "https://a b.example/x",
+            "https://[abcd]/x",
+            "https://[:::]/x",
+            "https://a.example:65536/x",
+            "https://docs.rs/\n",
         ] {
             assert!(host(&json!({ "url": url })).is_none(), "{url:?}");
         }
@@ -1009,6 +1025,8 @@ mod tests {
             ("http://A.Example:8080", "a.example:8080"),
             ("https://[::1]:443/x", "[::1]:443"),
             ("https://user@a.example/x", "a.example"),
+            ("https://bücher.example/x", "bücher.example"),
+            ("https://[2001:db8::1]/x", "[2001:db8::1]"),
         ] {
             assert_eq!(host(&json!({ "url": url })).as_deref(), Some(want), "{url}");
             let rule = Rule::for_request("WebFetch", &json!({ "url": url })).unwrap();

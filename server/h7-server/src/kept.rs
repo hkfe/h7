@@ -400,6 +400,10 @@ mod tests {
 
     #[test]
     fn threads_written_are_read_back() {
+        let fetch = serde_json::json!({"url": "https://[::1]:8080/docs"});
+        let web = Rule::for_request("WebFetch", &fetch).unwrap();
+        let edit = serde_json::json!({"file_path": "/work/src/a.rs"});
+        let file = Rule::for_request("Edit", &edit).unwrap();
         let home = tempfile::tempdir().unwrap();
         assert_eq!(read(home.path()).unwrap(), Held::default());
         let threads = vec![
@@ -420,6 +424,9 @@ mod tests {
                         tool: "Bash".into(),
                         words: vec!["cargo".into(), "test".into()],
                     },
+                    // Rules as approvals make them come back as they were.
+                    web.clone(),
+                    file.clone(),
                 ],
                 aliases: vec!["c0".into()],
                 cost_usd: 1.25,
@@ -448,7 +455,10 @@ mod tests {
             },
         ];
         write(home.path(), 3, &threads).unwrap();
-        assert_eq!(read(home.path()).unwrap(), Held { epoch: 3, threads });
+        let back = read(home.path()).unwrap();
+        assert!(back.threads[0].rules[2].allows("WebFetch", &fetch));
+        assert!(back.threads[0].rules[3].allows("Edit", &edit));
+        assert_eq!(back, Held { epoch: 3, threads });
         write(home.path(), 4, &[]).unwrap();
         assert_eq!(
             read(home.path()).unwrap(),
