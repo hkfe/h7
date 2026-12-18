@@ -28,6 +28,7 @@ const DEFAULTS: &[&str] = &[
     "working",
     "saver",
     "autotitle",
+    "approvals",
     "fork",
 ];
 

@@ -28,6 +28,7 @@ async fn the_server_seeds_the_defaults_which_then_load_from_the_home() {
         "working",
         "saver",
         "autotitle",
+        "approvals",
         "fork",
     ] {
         assert!(plugins.join(name).join("init.luau").is_file(), "{name}");

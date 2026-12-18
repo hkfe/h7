@@ -29,6 +29,7 @@ fn server(scripts: &[(&str, &str)]) -> Server {
         "working",
         "saver",
         "autotitle",
+        "approvals",
         "fork",
     ];
     let off = serde_json::to_string(&defaults).unwrap();
