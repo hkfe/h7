@@ -97,13 +97,10 @@ jobs:
           echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
           echo "Rust packages to test: \`$packages\`" >> "$GITHUB_STEP_SUMMARY"
 
-  # The matrix jobs below (rust, tui, e2e, python) always start, and their
-  # steps follow the plan (RUN): their per-OS checks are still required
-  # until the rulesets require only `ci`, and a matrix job skipped as a whole
-  # never reports the per-OS names.
   rust:
     name: rust (${{ matrix.os }})
     needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -112,36 +109,23 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     env:
-      RUN: ${{ needs.changes.outputs.rust }}
       PACKAGES: ${{ needs.changes.outputs.rust_packages }}
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
     steps:
-      - name: Not affected
-        if: env.RUN != 'true'
-        shell: bash
-        run: echo "No Rust inputs changed; nothing to do." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
-        if: env.RUN == 'true'
       - uses: dtolnay/rust-toolchain@stable
-        if: env.RUN == 'true'
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-        if: env.RUN == 'true'
-      - if: env.RUN == 'true'
-        run: cargo fmt --all -- --check
-      - if: env.RUN == 'true'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@v2
-        if: env.RUN == 'true'
         with:
           tool: cargo-nextest
       # The tests start fake-claude, which is not built for other packages.
-      - if: env.RUN == 'true'
-        run: cargo build --locked -p fake-claude
+      - run: cargo build --locked -p fake-claude
       - name: Packages
-        if: env.RUN == 'true'
         shell: bash
         run: |
           if [ "$PACKAGES" = all ]; then args="--workspace"; else args="$(printf -- '-p %s ' $PACKAGES)"; fi
@@ -151,15 +135,14 @@ jobs:
       # each crate's tests/. A failing test is retried once; a pass on retry
       # is reported as flaky (the report job).
       - name: Unit tests
-        if: env.RUN == 'true'
         shell: bash
         run: cargo nextest run --locked --profile ci-unit --no-tests=pass $NEXTEST_PACKAGES
       - name: Integration tests
-        if: ${{ !cancelled() && env.RUN == 'true' }}
+        if: ${{ !cancelled() }}
         shell: bash
         run: cargo nextest run --locked --profile ci-integration --no-tests=pass $NEXTEST_PACKAGES
       - name: Flaky tests
-        if: ${{ !cancelled() && env.RUN == 'true' }}
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           OS: ${{ matrix.os }}
@@ -174,7 +157,7 @@ jobs:
               --job "rust ($OS) $tier" --out "junit/flaky-rust-$tier.json"
           done
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && env.RUN == 'true' }}
+        if: ${{ !cancelled() }}
         with:
           name: junit-rust-${{ matrix.os }}
           path: junit/
@@ -186,43 +169,34 @@ jobs:
   tui:
     name: tui (${{ matrix.os }})
     needs: changes
+    if: needs.changes.outputs.tui == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    env:
-      RUN: ${{ needs.changes.outputs.tui }}
     defaults:
       run:
         shell: bash
     steps:
-      - name: Not affected
-        if: env.RUN != 'true'
-        run: echo "No TUI or protocol change; nothing to do." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
-        if: env.RUN == 'true'
       - uses: actions/setup-node@v4
-        if: env.RUN == 'true'
         with:
           node-version: 22
-      - if: env.RUN == 'true'
-        working-directory: tui
+      - working-directory: tui
         run: npm ci
-      - if: env.RUN == 'true'
-        working-directory: tui
+      - working-directory: tui
         run: npm run typecheck
       # Every TUI test (they are fast). A failed test file runs once more;
       # a test that passes then is reported as flaky.
       - name: Unit tests
-        if: env.RUN == 'true'
         working-directory: tui
         env:
           JOB: tui (${{ matrix.os }})
         run: ../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" tui
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && env.RUN == 'true' }}
+        if: ${{ !cancelled() }}
         with:
           name: junit-tui-${{ matrix.os }}
           path: ${{ runner.temp }}/junit/
@@ -235,6 +209,7 @@ jobs:
   e2e:
     name: e2e (${{ matrix.os }})
     needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -242,7 +217,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      RUN: ${{ needs.changes.outputs.e2e }}
       # Same as the rust job, so its cache key matches.
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
@@ -250,30 +224,20 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Not affected
-        if: env.RUN != 'true'
-        run: echo "No server or TUI change; nothing to do." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
-        if: env.RUN == 'true'
       - uses: dtolnay/rust-toolchain@stable
-        if: env.RUN == 'true'
       # Reuses the rust job's cache (same key); only the rust job saves it.
       - uses: Swatinem/rust-cache@v2
-        if: env.RUN == 'true'
         with:
           shared-key: rust
           save-if: false
-      - if: env.RUN == 'true'
-        run: cargo build --locked -p h7-server -p fake-claude
+      - run: cargo build --locked -p h7-server -p fake-claude
       - uses: actions/setup-node@v4
-        if: env.RUN == 'true'
         with:
           node-version: 22
-      - if: env.RUN == 'true'
-        run: npm ci
+      - run: npm ci
         working-directory: tui
       - name: bun test (e2e)
-        if: env.RUN == 'true'
         working-directory: tui
         env:
           H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
@@ -284,14 +248,14 @@ jobs:
           NO_SKIPS: "1"
         run: ../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" e2e e2e.test
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && env.RUN == 'true' }}
+        if: ${{ !cancelled() }}
         with:
           name: junit-e2e-${{ matrix.os }}
           path: ${{ runner.temp }}/junit/
           if-no-files-found: ignore
           retention-days: 14
       - name: Kill leftover servers
-        if: always() && env.RUN == 'true'
+        if: always()
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
             taskkill //F //IM h7-server.exe //T 2>/dev/null || true
@@ -304,6 +268,7 @@ jobs:
   python:
     name: python (${{ matrix.os }})
     needs: changes
+    if: needs.changes.outputs.python == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -316,32 +281,21 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     env:
-      RUN: ${{ needs.changes.outputs.python }}
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
-      - name: Not affected
-        if: env.RUN != 'true'
-        shell: bash
-        run: echo "No Python change; nothing to do." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@v4
-        if: env.RUN == 'true'
       # install.py, h7 update and the plugin handler promise Python 3.9;
       # the registry script (in the rest of the handler's tests) needs 3.11.
       - uses: actions/setup-python@v5
-        if: env.RUN == 'true'
         with:
           python-version: ${{ matrix.oldest }}
-      - if: env.RUN == 'true'
-        run: python -m unittest discover -s tools/h7up -t tools -v
+      - run: python -m unittest discover -s tools/h7up -t tools -v
       - name: The plugin handler on the oldest Python, without tomllib
-        if: env.RUN == 'true'
         run: python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v
       - uses: actions/setup-python@v5
-        if: env.RUN == 'true'
         with:
           python-version: "3.12"
-      - if: env.RUN == 'true'
-        run: python -m unittest discover -s tools -v
+      - run: python -m unittest discover -s tools -v
 
   # Lints the workflow files themselves (and their shell, with shellcheck).
   actionlint:
@@ -404,7 +358,10 @@ jobs:
   # sticky comment on the pull request and an entry in the `flaky` issue.
   report:
     needs: [changes, rust, tui, e2e]
-    if: ${{ !cancelled() && needs.changes.result == 'success' }}
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' &&
+      (needs.changes.outputs.rust == 'true' || needs.changes.outputs.tui == 'true' ||
+      needs.changes.outputs.e2e == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
