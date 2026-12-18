@@ -115,6 +115,26 @@ An exception goes in the script's `ALLOW`, with the reason.
 hand. The design is
 [`docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md`](docs/superpowers/specs/2026-12-13-h7-architecture-v2-design.md).
 
+## The docs site
+
+[h7.dev/docs](https://h7.dev/docs) is built from `docs/guide/*.md` by
+`devtools/docs/build.py` (Python 3.9, standard library only) in the
+landing page's look (`site/docs.css`). Each page starts with front
+matter (`title`, optional `order` and `description`); links to another
+guide page are written as `keys.md` and come out as `/docs/guide/keys`.
+Build and check it as Vercel does:
+
+```
+bash scripts/site-build.sh
+python -m unittest discover -s devtools/docs -t devtools/docs
+```
+
+The plugin pages (`/docs/plugins`) come from `plugin-registry/index.json`
+and each `plugin.toml`. `site/docs.js` adds search (`/`, over
+`/docs/search.json`) and keys (`[` `]` previous and next page, `g` the
+index, `?` the keys). The link check also checks `#anchors` under
+`/docs`. The output, `site/docs/`, is not committed.
+
 ## Tests
 
 From the repo root:

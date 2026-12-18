@@ -132,7 +132,7 @@ button:hover { border-color: var(--accent-dim); color: var(--t0); }
 .facts h2::before { content: "\25CF  "; color: var(--accent); }
 .facts p { color: var(--t2); }
 
-footer { margin-top: 56px; padding: 18px 0 40px; border-top: 1px solid var(--hair); color: var(--t3); font-size: 13px; }
+footer { margin-top: 56px; padding: 18px 0 40px; border-top: 1px solid var(--hair); color: var(--t2); font-size: 13px; }
 footer nav { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-bottom: 8px; font-size: 15px; }
 
 @media (prefers-reduced-motion: reduce) {
