@@ -82,6 +82,17 @@ the reason as text, or `true` for none (the prompt then says "no reason
 given"). `run` lists `programs` and `network` lists `hosts`, each with an
 optional `why`. A plugin with a hook permission loads eagerly.
 
+A schema-2 plugin's permissions are its `[permissions]`. Its `--!
+permissions:` and `--! run:` lines no longer count: when they disagree with
+the manifest, H7 says `h7/header_mismatch` and the manifest wins. When H7
+asks the user, the question ends with `(why: <reason>)` (its first line,
+at most 80 characters), or `(no reason given)`; a question about two
+permissions names each.
+
+`manage` is never asked for in the app. A project folder's plugin never
+gets it (H7 says so and drops it). A plugin in the user's folder gets it
+only from a shell, with `h7-server plugin allow <name> manage`.
+
 ### Settings
 
 Each `[settings.<key>]` has a `type`:

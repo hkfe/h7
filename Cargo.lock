@@ -379,6 +379,7 @@ dependencies = [
  "h7-core",
  "h7-discord",
  "h7-lua",
+ "h7-manifest",
  "h7-protocol",
  "proptest",
  "serde",
