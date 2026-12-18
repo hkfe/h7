@@ -1000,6 +1000,9 @@ impl Scripts {
         let found = scan(&self.dirs());
         self.stamps = stamps(&found);
         self.plugin_stamps = plugin_stamps(&found);
+        if let Err(e) = env::test_clock_and_seed(&self.lua) {
+            self.error("h7", &e);
+        }
         match env::sandbox(&self.lua) {
             Ok(globals) => self.registry.borrow_mut().globals = Some(globals),
             Err(e) => {
