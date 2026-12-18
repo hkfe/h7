@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use h7_core::gate::RuleScope;
 use h7_core::{Core, Event, Open, Rule, RuleHome, Session};
 
 fn fake_claude() -> PathBuf {
@@ -156,4 +157,93 @@ fn a_bad_rules_file_is_copied_aside_and_allows_nothing() {
         .collect();
     assert_eq!(copies.len(), 1);
     assert_eq!(fs::read_to_string(copies[0].path()).unwrap(), bad);
+}
+
+#[test]
+fn dont_ask_again_for_the_folder_keeps_the_rule_there() {
+    let world = World::new("");
+    let (a, b) = (world.folder("a"), world.folder("b"));
+    let session = world.session(&a);
+    let events: Receiver<Event> = session.subscribe();
+    session.send("run both").unwrap();
+    let first = loop {
+        match events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("event in time")
+        {
+            Event::ApprovalNeeded { request_id, .. } => break request_id,
+            Event::TurnEnded { .. } => panic!("nothing was asked"),
+            _ => {}
+        }
+    };
+    assert_eq!(
+        session.offer_scopes(&first),
+        [RuleScope::Session, RuleScope::Folder, RuleScope::Global]
+    );
+    // Only where it is offered.
+    assert!(
+        session
+            .approve_always_in(&first, RuleScope::Config)
+            .is_err()
+    );
+    session
+        .approve_always_in(&first, RuleScope::Folder)
+        .unwrap();
+    // The other call it covers goes too: fake-claude ends the turn only
+    // once both are answered, and nothing else answers the second.
+    loop {
+        if let Event::TurnEnded { .. } = events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the turn ends")
+        {
+            break;
+        }
+    }
+    let kept = world.core.kept_rules().unwrap();
+    assert_eq!(
+        kept.folders.values().flatten().collect::<Vec<_>>(),
+        [&cargo_test()]
+    );
+    assert!(kept.global.is_empty());
+    // Not a session rule: the folder's, for its next threads.
+    assert!(session.rules().is_empty());
+    assert!(!asked(&world.session(&a)));
+    assert!(asked(&world.session(&b)));
+}
+
+#[test]
+fn a_file_rule_of_a_relative_folder_is_not_offered_everywhere() {
+    let world = World::new("");
+    let dir = world.temp.path().join("files");
+    fs::create_dir_all(&dir).unwrap();
+    let ask = serde_json::json!({"type":"control_request","request_id":"req-w",
+        "request":{"subtype":"can_use_tool","tool_name":"Edit","display_name":"Edit",
+                   "input":{"file_path":"src/a.rs","old_string":"a","new_string":"b"},
+                   "tool_use_id":"toolu_w"}});
+    let init = serde_json::json!({"type":"system","subtype":"init","cwd":"REDACTED_PATH",
+        "session_id":"00000000-0000-0000-0000-0000000000f1","tools":["Edit"],
+        "mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"default",
+        "slash_commands":[]});
+    fs::write(dir.join("fake-claude.jsonl"), format!("{init}\n{ask}\n")).unwrap();
+    let session = world.session(&dir);
+    let events: Receiver<Event> = session.subscribe();
+    session.send("edit").unwrap();
+    let request = loop {
+        if let Event::ApprovalNeeded { request_id, .. } = events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("event in time")
+        {
+            break request_id;
+        }
+    };
+    assert_eq!(
+        session.offer_scopes(&request),
+        [RuleScope::Session, RuleScope::Folder]
+    );
+    assert!(
+        session
+            .approve_always_in(&request, RuleScope::Global)
+            .is_err()
+    );
+    assert!(!world.home().join("rules.json").exists());
 }
