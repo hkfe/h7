@@ -1,0 +1,11 @@
+schema = 2
+name = "bad-default"
+version = "0.1.0"
+description = "Fixture"
+
+[h7]
+api = "^1.0"
+[settings.count]
+type = "int"
+default = 200
+max = 100
