@@ -23,6 +23,34 @@ fn launches(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The argument lists of the chat launches.
+fn launch_args(dir: &Path) -> Vec<Vec<String>> {
+    (launches(dir).iter())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// The chat id the fixture's `init` line gives.
+fn chat_of(dir: &Path) -> String {
+    let script = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    let init: Value = serde_json::from_str(script.lines().next().unwrap()).unwrap();
+    init["session_id"].as_str().unwrap().to_string()
+}
+
+/// The first launch is new; the second resumes the first's chat.
+fn second_launch_resumes(dir: &Path) {
+    let launched = launch_args(dir);
+    assert_eq!(launched.len(), 2, "{launched:?}");
+    assert!(!launched[0].iter().any(|a| a == "--resume"), "{launched:?}");
+    let chat = chat_of(dir);
+    assert!(
+        launched[1]
+            .windows(2)
+            .any(|w| w[0] == "--resume" && w[1] == chat),
+        "{launched:?}"
+    );
+}
+
 fn chaos(dir: &Path, script: Value) {
     fs::write(dir.join("fake-claude.chaos.json"), script.to_string()).unwrap();
 }
@@ -73,10 +101,9 @@ fn notices<'a>(events: &'a [Value], part: &str) -> Vec<&'a str> {
 async fn next_message_resumes(client: &mut Client, id: &Value, dir: &Path) {
     calm(dir);
     send(client, id, "again").await;
-    client.events_until("turn_ended").await;
-    let launched = launches(dir);
-    assert_eq!(launched.len(), 2, "{launched:?}");
-    assert!(launched[1].contains("--resume"), "{launched:?}");
+    let events = client.events_until("turn_ended").await;
+    assert!(!kinds(&events).contains(&"ended"), "{events:?}");
+    second_launch_resumes(dir);
 }
 
 // Case 3: claude aborts mid-turn. Both windows hear `ended` with the
@@ -113,8 +140,12 @@ async fn claude_dying_mid_turn_is_told_to_every_window_and_resumed() {
 async fn claude_dying_with_an_approval_shown_leaves_nothing_to_answer() {
     let server = Server::start();
     let dir = server.folder("chat", "approval_allow.jsonl");
-    // Line 3 is the approval request.
-    chaos(&dir, json!({"abort_after_lines": 3}));
+    // Line 3 is the approval request: claude holds there until both
+    // windows show the card, then dies.
+    chaos(
+        &dir,
+        json!({"pause_after_lines": 3, "abort_after_lines": 3}),
+    );
     let mut a = server.client().await;
     let mut b = server.client().await;
     let id = open(&mut a, &dir).await;
@@ -122,13 +153,20 @@ async fn claude_dying_with_an_approval_shown_leaves_nothing_to_answer() {
     send(&mut a, &id, "create a file").await;
     let asked = a.events_until("approval_needed").await;
     let request = asked.last().unwrap()["event"]["request_id"].clone();
-    a.events_until("ended").await;
-    b.events_until("ended").await;
+    let seen = b.events_until("approval_needed").await;
+    assert_eq!(seen.last().unwrap()["event"]["request_id"], request);
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
+    for window in [&mut a, &mut b] {
+        let events = window.events_until("ended").await;
+        assert!(!kinds(&events).contains(&"turn_ended"), "{events:?}");
+    }
+    // The card is gone with the session's claude: not open any more.
     let answered = a
         .request(json!({"type":"session.approve","session_id":id,
                         "request_id":request,"decision":"allow"}))
-        .await;
-    assert!(answered.is_err(), "{answered:?}");
+        .await
+        .unwrap_err();
+    assert_eq!(answered["code"], "not_found", "{answered}");
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
     assert!(!log.contains("control_response"), "{log}");
     // The next message resumes in a new claude, which asks again: that
@@ -142,9 +180,19 @@ async fn claude_dying_with_an_approval_shown_leaves_nothing_to_answer() {
         .await
         .unwrap();
     a.events_until("turn_ended").await;
-    let launched = launches(&dir);
-    assert_eq!(launched.len(), 2, "{launched:?}");
-    assert!(launched[1].contains("--resume"), "{launched:?}");
+    second_launch_resumes(&dir);
+    // Only the new card was answered, allowed.
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let answers: Vec<Value> = (log.lines())
+        .filter(|l| l.contains("control_response"))
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(answers.len(), 1, "{log}");
+    assert_eq!(answers[0]["response"]["request_id"], again, "{log}");
+    assert_eq!(
+        answers[0]["response"]["response"]["behavior"], "allow",
+        "{log}"
+    );
 }
 
 // Case 5: half a line, then death. One notice for the half line, the
