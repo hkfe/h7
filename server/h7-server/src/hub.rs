@@ -29,7 +29,7 @@ use crate::conn::{self, Attach, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::kept::{self, Kept};
 use crate::log;
-use crate::plugins::{Plugins, RuntimeKey, Shown};
+use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts};
 
 /// How long a session stays with no client attached, no turn running and
 /// no approval or question open. Then it goes dormant: its `claude` stops,
@@ -393,6 +393,9 @@ impl Hub {
         let log = stored_log(&session);
         let reopened = !log.is_empty();
         let snapshot = session.snapshot();
+        let snapshot_cost = snapshot.status.cost_usd;
+        let snapshot_model = snapshot.status.model.clone();
+        let snapshot_chat = snapshot.status.session_id.clone();
         let naming = naming.unwrap_or_else(|| self.naming(snapshot.status.session_id.clone()));
         let status = Status {
             model: snapshot.status.model.clone(),
@@ -470,7 +473,8 @@ impl Hub {
             }
         }
         let (hub, session_id) = (Arc::clone(self), id.clone());
-        thread::spawn(move || hub.forward(&session_id, events, status));
+        let facts = TurnFacts::new(snapshot_cost, snapshot_model, snapshot_chat, self.epoch);
+        thread::spawn(move || hub.forward(&session_id, events, status, facts));
         id
     }
 
@@ -1755,7 +1759,13 @@ impl Hub {
     }
 
     /// Passes one session's core events on until the session is gone.
-    fn forward(&self, session_id: &str, updates: Receiver<Update>, mut status: Status) {
+    fn forward(
+        &self,
+        session_id: &str,
+        updates: Receiver<Update>,
+        mut status: Status,
+        mut facts: TurnFacts,
+    ) {
         let mut blocks = Blocks::default();
         for update in updates {
             let session = self.session(session_id);
@@ -1820,11 +1830,22 @@ impl Hub {
                     // The "don't ask again" offer as the approvals hooks
                     // left it.
                     if let Event::ApprovalNeeded {
-                        request_id, always, ..
+                        request_id,
+                        always,
+                        always_scopes,
+                        ..
                     } = event
-                        && let Some(offer) = session.offer(request_id)
                     {
-                        *always = offer;
+                        if let Some(offer) = session.offer(request_id) {
+                            *always = offer;
+                        }
+                        // None: the session only, as before scopes.
+                        *always_scopes = always.as_ref().and_then(|_| {
+                            let scopes: Vec<_> = (session.offer_scopes(request_id).into_iter())
+                                .filter_map(approve_scope)
+                                .collect();
+                            (!scopes.is_empty()).then_some(scopes)
+                        });
                     }
                 }
             }
@@ -1855,7 +1876,9 @@ impl Hub {
                 .collect();
             if let Some(session) = session {
                 for event in out {
-                    self.plugins.event(session_id, session.clone(), event);
+                    let more = facts.follow(session_id, &event);
+                    self.plugins
+                        .event_with(session_id, session.clone(), event, more);
                 }
             }
             if !ends.is_empty() {
@@ -1950,6 +1973,18 @@ fn stored_log(session: &Session) -> Vec<Event> {
         }));
     }
     log
+}
+
+/// A "don't ask again" scope as the protocol names it; none for those a
+/// click never makes.
+fn approve_scope(scope: h7_core::gate::RuleScope) -> Option<h7_protocol::ApproveScope> {
+    use h7_core::gate::RuleScope;
+    match scope {
+        RuleScope::Session => Some(h7_protocol::ApproveScope::Session),
+        RuleScope::Folder => Some(h7_protocol::ApproveScope::Folder),
+        RuleScope::Global => Some(h7_protocol::ApproveScope::Global),
+        RuleScope::Config => None,
+    }
 }
 
 /// What is kept of a session for the next server, with its status as

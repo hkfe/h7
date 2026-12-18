@@ -74,6 +74,10 @@ pub enum ClientMessage {
         /// What Claude is told (deny only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// Where `always` keeps the rule (always only): one of the
+        /// approval's `always_scopes`; `session` if none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<ApproveScope>,
     },
     #[serde(rename = "session.answer")]
     SessionAnswer {
@@ -297,6 +301,17 @@ pub const MAX_IMAGES: usize = 10;
 pub enum Scope {
     Here,
     All,
+}
+
+/// Where "don't ask again" keeps its rule: for the rest of this session,
+/// for every thread in this folder, or for every thread.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApproveScope {
+    Session,
+    Folder,
+    Global,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

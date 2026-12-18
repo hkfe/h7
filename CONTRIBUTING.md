@@ -310,6 +310,12 @@ end)
   `h7.sessions()` no longer lists it;
   `dormant` when an idle one with a chat stops its `claude` but stays
   listed, and `woke` when it reads its chat again; `*` for all).
+  Every event has `at_ms`, the Unix ms the server passed it on. A
+  `turn_ended` also has `is_error` (the turn failed), `cost_delta_usd`
+  (this turn's cost; `cost_usd` is the chat's total), `model`,
+  `chat_id`, `turn` (1, 2, ... in this thread since the server started)
+  and `id`, unique to the turn, to count it once. `session:history()`
+  rows have `at_ms` when their line said; `h7.now_ms()` is the clock.
 - `h7.approvals.on_request(fn(req, ctx))` reviews each tool approval
   before it is shown (one hook per plugin; no permission needed). `req`
   is read only: `tool`, `input`, `cwd`, `mode`, `agent_id`, `eligible`
@@ -454,6 +460,23 @@ end)
   H7's defaults have it), `history` (read every Claude Code chat on the
   computer; always asked, H7's defaults too) and `index` (a full-text
   index of the plugin's own, in H7's home; every home plugin has it).
+- `h7.history.scan(cursor, fn(batch, ctx))`, with `history`: what was
+  added to Claude's stored chats since `cursor` (nil: everything), at
+  most 4 MiB of chat lines a call, read off the plugin thread. `batch` is
+  `{cursor, done, restarted, reset, gone, items}` or `{error}`: call
+  again with `batch.cursor` until `done`. Clear the index if `restarted`,
+  a chat's items if it is in `reset` (they come again) or in `gone`.
+  Each item is `{chat_id, cwd, entry_id, at_ms, role, text}`, `role`
+  being `user`, `assistant` or `tool` (the tool's name). One scan at a
+  time per plugin; the cursor is opaque.
+- `h7.history.usage({since_ms}?, fn(rows, ctx))`, with `history`: the
+  tokens Claude used, from its stored chats, by day (UTC) and model,
+  oldest first: `{day, model, input_tokens, output_tokens,
+  cache_creation_tokens, cache_read_tokens, messages}` each, or
+  `{error}`. Subagents' transcripts count too. A reply is counted once
+  however many lines or chats repeat it, with the most tokens any of its
+  lines reports. `since_ms` is whole milliseconds since 1970
+  (`h7.now_ms()`). It shares the one-at-a-time limit with `scan`.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
