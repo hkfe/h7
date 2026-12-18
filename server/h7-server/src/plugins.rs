@@ -744,11 +744,15 @@ impl Plugins {
         });
     }
 
-    /// Tells only the global runtime that a client joined or left. Its
-    /// last thread, if any, belongs to the record, not the handler's ctx.
+    /// Tells only the global runtime that a window client joined or
+    /// left. Its last thread, if any, belongs to the record, not the
+    /// handler's ctx. A `debug` or `cli` client is no event: its joining
+    /// must not run plugin jobs (and take output meant for a window).
+    /// Sent whether or not a handler was known to listen: one can be
+    /// added at any time, and these are rare.
     pub fn client_event(&self, kind: &str, conn: &Conn, session: Option<String>) {
-        if self.wanted.wants(kind)
-            && let Some(client) = client_view(conn, session)
+        if let Some(client) = client_view(conn, session)
+            && client.window
         {
             let event = serde_json::json!({"kind": kind, "client": client});
             self.about(RuntimeKey::Global, None, None, event);
@@ -1480,6 +1484,10 @@ impl Host {
             clients: Some(Rc::new({
                 let hub = hub.clone();
                 move || hub.upgrade().map(|hub| hub.clients()).unwrap_or_default()
+            })),
+            client: Some(Rc::new({
+                let hub = hub.clone();
+                move |conn: u64| hub.upgrade().and_then(|hub| hub.client(conn))
             })),
             session_by_id: Some(Arc::new({
                 let hub = hub.clone();

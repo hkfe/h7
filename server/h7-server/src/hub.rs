@@ -833,6 +833,13 @@ impl Hub {
         }
     }
 
+    /// Client `conn_id` (once it said hello) and the thread it shows.
+    pub fn client(&self, conn_id: u64) -> Option<ClientView> {
+        let state = self.state();
+        let conn = state.conns.get(&conn_id)?;
+        client_view(conn, state.attached.get(&conn_id).cloned())
+    }
+
     /// Every client that said hello and the thread it shows, if any.
     pub fn clients(&self) -> Vec<ClientView> {
         let state = self.state();

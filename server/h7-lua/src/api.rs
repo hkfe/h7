@@ -428,8 +428,8 @@ pub fn context(
     let window = registry.borrow().window;
     ctx.set("window", window)?;
     if let Some(window) = window
-        && let Some(clients) = &registry.borrow().setup.clients
-        && let Some(client) = clients().into_iter().find(|c| c.conn == window)
+        && let Some(client_of) = &registry.borrow().setup.client
+        && let Some(client) = client_of(window)
     {
         ctx.set("client", to_lua(lua, &client)?)?;
     }

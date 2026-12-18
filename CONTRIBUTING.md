@@ -344,9 +344,12 @@ end)
   and `since` (Unix time in milliseconds at hello). Plugins count `tui`,
   `web`, `desktop`, `mobile`, `qa` and every protocol-6 client as windows.
   A `debug` or `cli` client has `window = false`.
+  Like `h7.sessions()`, every plugin sees every client, a folder's
+  plugins too: nothing in an entry is a secret, and the server grants
+  nothing on it.
 - In a command or key handler, `ctx.client` is the caller's entry, if
   known. Only global plugins hear `client_joined` and `client_left` through
-  `h7.on`. Both carry the entry in `event.client`. When a client leaves,
+  `h7.on`, and only for windows (a `debug` or `cli` client is no event). Both carry the entry in `event.client`. When a client leaves,
   `event.client.session` names the thread it was showing at disconnect,
   if any. By then `h7.clients()` no longer lists the client.
 - `ctx.window` is the id of the window a command or key came from (nil for an

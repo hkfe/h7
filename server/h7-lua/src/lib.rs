@@ -172,8 +172,10 @@ pub struct Setup {
     pub core: Option<Arc<Core>>,
     /// Gives scripts `h7.sessions()`.
     pub sessions: Option<SessionList>,
-    /// The connected clients for `h7.clients()` and `ctx.client`.
+    /// The connected clients for `h7.clients()`.
     pub clients: Option<Rc<dyn Fn() -> Vec<ClientView>>>,
+    /// One connected client by its connection id, for `ctx.client`.
+    pub client: Option<Rc<dyn Fn(u64) -> Option<ClientView>>>,
     /// Gives scripts `h7.session(id)`: a thread by its hub id (`s1-2`) or
     /// its chat's id.
     pub session_by_id: Option<SessionById>,

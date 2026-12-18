@@ -281,14 +281,21 @@ async fn a_plugin_hears_a_client_join_and_leave() {
              end
            end
            h7.on("client_joined", heard)
-           h7.on("client_left", heard)"#,
+           h7.on("client_left", heard)
+           h7.command("ready", "Loaded", function() end)"#,
     );
     let dir = server.folder("chat", "text.jsonl");
     let mut observer = server.client().await;
-    observer
-        .request(json!({"type":"commands.list","cwd":dir}))
-        .await
-        .unwrap();
+    // The script is written after the server started: wait until it runs.
+    let mut ready = false;
+    for _ in 0..50 {
+        if run(&mut observer, &Value::Null, &dir, "ready").await {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(ready, "the script never loaded");
     let (mut web, conn) = declared(&server, "web", "abcdef01").await;
     assert_eq!(
         next_ui(&mut observer).await["piece"]["text"],
