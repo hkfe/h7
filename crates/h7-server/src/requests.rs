@@ -193,10 +193,20 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             view,
             columns,
             rows,
+            row,
             ..
         } => {
             let size = h7_lua::Size { columns, rows };
-            ui_key(hub, conn, session_id, cwd, key, view, size)
+            let key = plugins::Key {
+                window: conn.id,
+                cwd: PathBuf::from(cwd),
+                key,
+                view,
+                row,
+                size,
+                session: None,
+            };
+            ui_key(hub, conn, session_id, key)
         }
         ClientMessage::ServerStop { .. } => {
             // Every window hears it is on purpose: none starts a new server.
@@ -410,10 +420,7 @@ fn ui_key(
     hub: &Hub,
     conn: &Conn,
     session_id: Option<String>,
-    cwd: String,
-    key: String,
-    view: Option<String>,
-    size: h7_lua::Size,
+    mut key: plugins::Key,
 ) -> Result<serde_json::Value, Failure> {
     let session = match session_id {
         Some(id) => {
@@ -422,18 +429,11 @@ fn ui_key(
         }
         None => None,
     };
-    let cwd = match &session {
-        Some((_, session)) => session.status().cwd,
-        None => PathBuf::from(cwd),
-    };
-    let shown = hub.plugins.key(plugins::Key {
-        window: conn.id,
-        cwd,
-        key,
-        view,
-        size,
-        session,
-    });
+    if let Some((_, session)) = &session {
+        key.cwd = session.status().cwd;
+    }
+    key.session = session;
+    let shown = hub.plugins.key(key);
     hub.settle();
     let handled = shown.is_some();
     if let Some(shown) = shown {

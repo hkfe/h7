@@ -300,6 +300,8 @@ fn server_messages() {
             piece: UiPiece::Action {
                 name: Action::ClearScreen,
                 arg: None,
+                session_id: None,
+                back: None,
             },
         },
         json!({"type":"ui","ui_id":"u1","piece":{"kind":"action","name":"clear_screen"}}),
@@ -607,6 +609,8 @@ fn ui_pieces() {
         UiPiece::Action {
             name: Action::OpenAgent,
             arg: Some("toolu_1".into()),
+            session_id: None,
+            back: None,
         },
         json!({"kind":"action","name":"open_agent","arg":"toolu_1"}),
     );
@@ -720,6 +724,7 @@ fn ui_pieces() {
             view: Some("saver".into()),
             columns: 80,
             rows: 24,
+            row: None,
         },
         json!({"type":"ui.key","id":3,"cwd":"/w","key":"tick","view":"saver","columns":80,"rows":24}),
     );

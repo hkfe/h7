@@ -151,6 +151,9 @@ pub enum ClientMessage {
         columns: u32,
         #[serde(default)]
         rows: u32,
+        /// The id of the row selected in list `view`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<String>,
     },
     #[serde(rename = "server.stop")]
     ServerStop { id: u64 },

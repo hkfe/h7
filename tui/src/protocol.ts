@@ -23,7 +23,7 @@ export type ClientMessage =
   | { "type": "command.run", id: number, session_id?: string, cwd: string, name: string, args: string }
   | { "type": "ui.reply", id: number, ui_id: string, value: number | null }
   | { "type": "ui.load", id: number, cwd: string }
-  | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number }
+  | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
   | { "type": "server.stop", id: number }
 
 export type ServerMessage =
@@ -66,11 +66,12 @@ export type UiPiece =
   | { "kind": "notice", text: string, level: Level }
   | { "kind": "pick", title: string, options: Array<PickOption> }
   | { "kind": "panel", key: string, title: string, lines: Array<Array<Span>> }
-  | { "kind": "action", name: Action, arg?: string }
+  | { "kind": "action", name: Action, arg?: string, session_id?: string, back?: string }
   | { "kind": "theme", name: string, colors: Record<string, string> }
   | { "kind": "keys", bindings: Array<KeyBinding> }
   | { "kind": "screen", key: string, lines: Array<Array<Span>>, view?: ScreenView, hint?: Array<Span>, tick_ms?: number, transition?: Transition }
   | { "kind": "popup", key: string, title: string, right?: string, footer?: string, lines: Array<Array<Span>>, width?: number, transition?: Transition }
+  | { "kind": "list", key: string, title: string, placement?: Placement, columns: Array<Column>, rows: Array<Row>, selected?: string, right?: string, keys?: Array<Hint>, empty?: string, width?: number, transition?: Transition }
   | { "kind": "close", key: string }
   | { "kind": "answered", ui_id: string }
   | { "kind": "label", target: string, text: string, style?: Style }
@@ -226,6 +227,41 @@ export type Transition = {
 export type TransitionKind = "fade" | "dissolve";
 
 export type Action = "resume" | "help" | "quit" | "clear_screen" | "open_agent" | "open_session" | "compose" | "toast";
+
+export type Placement = "screen" | "popup";
+
+export type Column = {
+  key: string,
+  align?: Align,
+  kind?: CellKind,
+  min: number,
+  max?: number,
+  flex?: boolean,
+  drop?: number,
+};
+
+export type Align = "left" | "right";
+
+export type CellKind = "text" | "ago";
+
+export type Row = {
+  id: string,
+  depth?: number,
+  mark?: Span,
+  glyph?: Span,
+  cells: Record<string, Cell>,
+  dim?: boolean,
+  heading?: boolean,
+};
+
+export type Cell =
+  | { ago_ms: number }
+  | Array<Span>
+
+export type Hint = {
+  key: string,
+  label: string,
+};
 
 export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal";
 
