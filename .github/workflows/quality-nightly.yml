@@ -6,9 +6,11 @@ name: Quality nightly
 # (label `nightly`); the next green night closes it. Not part of the `ci`
 # gate.
 #
-# Crashes stay private: a crashing input is kept only as a short-lived
-# artifact of the run (never in an issue or a log); triage it as
-# devtools/fuzz/README.md says.
+# A crashing input never reaches a log or an issue: the fuzzer's output
+# goes to a file kept with the input as a 3-day artifact of the run
+# (readable by anyone who can read the repository); triage it as
+# devtools/fuzz/README.md says. Only the default branch's runs touch the
+# issue.
 
 on:
   schedule:
@@ -38,6 +40,9 @@ jobs:
     outputs:
       fuzz: ${{ steps.last.outputs.fuzz }}
     steps:
+      # Skip only when the last finished run on this branch was green on
+      # this very commit; never on Sundays (the weekly full run keeps the
+      # corpus cache alive and minimizes it), never by hand.
       - name: Was this commit fuzzed already?
         id: last
         env:
@@ -45,11 +50,13 @@ jobs:
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          last=$(gh run list --repo "$REPO" --workflow quality-nightly.yml --status success \
-            --limit 1 --json headSha --jq '.[0].headSha // ""')
-          if [ "$EVENT" = "workflow_dispatch" ] || [ "$last" != "$SHA" ]; then
+          last=$(gh run list --repo "$REPO" --workflow quality-nightly.yml --branch "$BRANCH" \
+            --status completed --limit 1 --json headSha,conclusion \
+            --jq '.[0] | select(.conclusion == "success") | .headSha')
+          if [ "$EVENT" = "workflow_dispatch" ] || [ "$(date -u +%u)" = "7" ] || [ "$last" != "$SHA" ]; then
             echo "fuzz=true" >> "$GITHUB_OUTPUT"
           else
             echo "fuzz=false" >> "$GITHUB_OUTPUT"
@@ -85,16 +92,27 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: devtools/fuzz/corpus/${{ matrix.target }}
-          key: fuzz-${{ matrix.target }}-${{ github.run_id }}
+          key: fuzz-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fuzz-${{ matrix.target }}-
       - name: Fuzz for ten minutes
         env:
           TARGET: ${{ matrix.target }}
+        # libFuzzer prints a crashing input: its output goes to a file kept
+        # with the input, and only the final stats reach the log.
         run: |
-          set -euo pipefail
-          mkdir -p "devtools/fuzz/corpus/$TARGET"
+          set -uo pipefail
+          mkdir -p "devtools/fuzz/corpus/$TARGET" "devtools/fuzz/artifacts/$TARGET"
+          log="devtools/fuzz/artifacts/$TARGET/fuzz.log"
           cargo +nightly fuzz run "$TARGET" "devtools/fuzz/corpus/$TARGET" "devtools/fuzz/seeds/$TARGET" \
-            --fuzz-dir devtools/fuzz -- -max_total_time=600 -rss_limit_mb=2048 -print_final_stats=1
+            --fuzz-dir devtools/fuzz -- -max_total_time=600 -rss_limit_mb=2048 -print_final_stats=1 \
+            > "$log" 2>&1
+          code=$?
+          grep -E '^stat::' "$log" || true
+          if [ "$code" -ne 0 ]; then
+            echo "::error::$TARGET failed (exit $code): the input and the output are in the fuzz-crash-$TARGET artifact"
+            exit "$code"
+          fi
+          rm "$log"
       - name: Minimize the corpus on Sundays
         if: success()
         env:
@@ -102,16 +120,23 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$(date -u +%u)" = "7" ]; then
-            cargo +nightly fuzz cmin "$TARGET" "devtools/fuzz/corpus/$TARGET" --fuzz-dir devtools/fuzz
+            cargo +nightly fuzz cmin "$TARGET" "devtools/fuzz/corpus/$TARGET" --fuzz-dir devtools/fuzz \
+              > "$RUNNER_TEMP/cmin.log" 2>&1
+            # cmin can exit 0 when an input crashes it: look for one.
+            if [ -n "$(find "devtools/fuzz/artifacts/$TARGET" -type f 2>/dev/null)" ]; then
+              cp "$RUNNER_TEMP/cmin.log" "devtools/fuzz/artifacts/$TARGET/cmin.log"
+              echo "::error::$TARGET crashed while minimizing"
+              exit 1
+            fi
           fi
       - name: Keep the corpus
         if: always()
         uses: actions/cache/save@v4
         with:
           path: devtools/fuzz/corpus/${{ matrix.target }}
-          key: fuzz-${{ matrix.target }}-${{ github.run_id }}
-      - name: Keep a crashing input (private, 3 days)
-        if: failure()
+          key: fuzz-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Keep a crashing input and the fuzzer's output (3 days)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-crash-${{ matrix.target }}
@@ -134,19 +159,15 @@ jobs:
       - name: Property tests, many cases
         env:
           PROPTEST_CASES: "50000"
+        # A filter that matches nothing is not a green night.
         run: |
           set -euo pipefail
           cargo build --locked -p fake-claude
-          cargo nextest run --locked --workspace -E 'binary(/_props$/)' --no-fail-fast 2>&1 | tee nextest.log
-          # A filter that matches nothing is not a green night.
-          if ! grep -Eq '[1-9][0-9]* tests? run' nextest.log; then
-            echo "::error::no property test ran"
-            exit 1
-          fi
+          cargo nextest run --locked --workspace -E 'binary(/_props$/)' --no-fail-fast --no-tests=fail
 
   report:
     needs: [gate, fuzz, proptest-deep]
-    if: always()
+    if: always() && github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -169,8 +190,8 @@ jobs:
             echo "| proptest-deep | $DEEP |"
           } >> "$GITHUB_STEP_SUMMARY"
           title="Nightly quality broken"
-          number=$(gh issue list --repo "$REPO" --label nightly --state open --limit 1 \
-            --json number --jq '.[0].number // empty')
+          number=$(gh issue list --repo "$REPO" --label nightly --state open --limit 20 \
+            --json number,title --jq "[.[] | select(.title == \"$title\")][0].number // empty")
           red=false
           for result in "$GATE" "$FUZZ" "$DEEP"; do
             case "$result" in failure|cancelled) red=true ;; esac
@@ -185,6 +206,7 @@ jobs:
             else
               gh issue create --repo "$REPO" --label nightly --title "$title" --body "$body"
             fi
-          elif [ -n "$number" ]; then
+          # Green again only when the fuzzers ran too, not on a skipped night.
+          elif [ -n "$number" ] && [ "$FUZZ" = success ] && [ "$DEEP" = success ]; then
             gh issue close "$number" --repo "$REPO" --comment "Green again: $RUN"
           fi

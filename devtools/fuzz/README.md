@@ -22,10 +22,13 @@ Run `cargo test -p h7-fuzz-targets --test regressions` to replay it.
 ## Nightly
 
 `.github/workflows/quality-nightly.yml` fuzzes each target for ten
-minutes every night (not again on a commit it already fuzzed), keeping
-its corpus in the Actions cache and minimizing it on Sundays, and runs
-the property tests (`*_props` test binaries) with `PROPTEST_CASES=50000`.
-A crashing input is kept only as the run's `fuzz-crash-<target>`
-artifact, for three days: download it, triage it as above, and never
-paste it into an issue. A red night opens or updates the issue
-"Nightly quality broken" (label `nightly`); a green one closes it.
+minutes every night (not again on a commit whose last run was green,
+except on Sundays), keeping its corpus in the Actions cache and
+minimizing it on Sundays, and runs the property tests (`*_props` test
+binaries) with `PROPTEST_CASES=50000`. The fuzzer's output never reaches
+the log: a crashing input and that output are the run's
+`fuzz-crash-<target>` artifact for three days (anyone who can read the
+repository can download it). Download it, triage it as above, and never
+paste it into an issue. A red night on the default branch opens or
+updates the issue "Nightly quality broken" (label `nightly`); a night
+where the fuzzers and the property tests all ran green closes it.
