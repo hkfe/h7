@@ -681,6 +681,11 @@ enum Job {
         cwd: PathBuf,
         reply: Sender<Vec<ScriptCommand>>,
     },
+    /// A home plugin's health (`/plugin info`), one line per check.
+    Health {
+        name: String,
+        reply: Sender<Option<Vec<String>>>,
+    },
     Run {
         cwd: PathBuf,
         name: String,
@@ -826,6 +831,14 @@ impl Plugins {
         let (reply, answer) = mpsc::channel();
         let _ = self.jobs.send(Job::Commands { cwd, reply });
         wait(&answer, "commands").unwrap_or_default()
+    }
+
+    /// The health of plugin `name` in the user's plugin folder, one line
+    /// per check; `None` when it is not there (or no answer came in time).
+    pub fn health(&self, name: String) -> Option<Vec<String>> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.jobs.send(Job::Health { name, reply });
+        wait(&answer, "health").flatten()
     }
 
     /// Runs a command: [`Call::NotFound`] if no script has it.
@@ -1110,6 +1123,12 @@ impl Host {
             Job::Commands { cwd, reply } => {
                 self.at(Some(&cwd));
                 let _ = reply.send(self.commands(&cwd));
+            }
+            Job::Health { name, reply } => {
+                self.at(None);
+                let checks = self.global.health(&name);
+                let lines = checks.map(|c| c.iter().map(|c| c.line()).collect());
+                let _ = reply.send(lines);
             }
             Job::Run {
                 cwd,

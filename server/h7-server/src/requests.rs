@@ -426,6 +426,15 @@ fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args:
         {
             out.lines.push(line);
         }
+        // How the plugin is, as H7 sees it and as it says.
+        if let [info, name] = &words[..]
+            && info == "info"
+            && let Some(checks) = hub.plugins.health(name.clone())
+        {
+            out.lines.push("  health:".into());
+            out.lines
+                .extend(checks.into_iter().map(|c| format!("    {c}")));
+        }
         let marked = out.lines.iter().any(|l| l.starts_with("error"));
         let ui = out
             .lines

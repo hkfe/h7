@@ -1158,3 +1158,43 @@ end)"#,
     let texts = notices_until(&mut client, |t| t.starts_with("changed")).await;
     assert_eq!(texts.last().unwrap(), "changed greeting to yo");
 }
+
+/// `/plugin info <name>` ends with the plugin's health: H7's checks of it,
+/// then what its own `health()` says.
+#[tokio::test]
+async fn plugin_info_shows_the_plugins_health() {
+    let server = Server::start();
+    let plugin = server.home.join("scripts").join("pipe");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("init.luau"),
+        r#"h7.command("pipe", "x", function() end)
+return { health = function(check) check.warn("the pipe is slow", "pipe/slow") end }"#,
+    )
+    .unwrap();
+    let dir = server.temp.path().to_path_buf();
+    let mut client = server.client().await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        if (listed["commands"].as_array().unwrap().iter()).any(|c| c["name"] == "pipe") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "pipe never loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let run = json!({"type":"command.run","cwd":dir,"name":"plugin","args":"info pipe"});
+    let _ = client.request(run).await;
+    let texts = notices_until(&mut client, |t| t.contains("pipe/slow")).await;
+    assert!(texts.iter().any(|t| t == "  health:"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "    ok    loaded"), "{texts:?}");
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "    warn  the pipe is slow (pipe/slow)"),
+        "{texts:?}"
+    );
+}
