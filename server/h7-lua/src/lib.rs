@@ -52,6 +52,7 @@ pub mod bus;
 mod consent;
 mod env;
 pub mod error;
+pub mod health;
 pub mod json;
 mod problems;
 pub mod scrub;
@@ -65,6 +66,7 @@ mod ui;
 pub use api_version::API_VERSION;
 pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use consent::{Consent, Settled};
+pub use health::Check;
 pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 pub use scrub::{ScrubError, Scrubber};
 pub use stats::{PluginStats, StatsBook, Times};
@@ -1316,21 +1318,30 @@ impl Scripts {
             };
             match read {
                 settings::Read::Nothing => {}
-                settings::Read::Old(m) => set.push((Rc::new(*m), set_origin, file.clone())),
+                settings::Read::Old(m) => {
+                    book.read
+                        .insert(name.clone(), (m.schema, m.version.to_string()));
+                    set.push((Rc::new(*m), set_origin, file.clone()))
+                }
                 settings::Read::Invalid { schema_2, problems } => {
                     let then = if schema_2 {
                         "not loaded"
                     } else {
                         "loaded anyway"
                     };
-                    for p in problems {
+                    for p in &problems {
                         notices.push(format!("script {file}: {p} ({then})"));
                     }
                     if schema_2 {
                         refused.push(name.clone());
+                        let first = problems.first().map(ToString::to_string);
+                        let why = first.unwrap_or_else(|| "its plugin.toml is not valid".into());
+                        book.why_not.insert(name.clone(), why);
                     }
                 }
                 settings::Read::Valid(m) => {
+                    book.read
+                        .insert(name.clone(), (m.schema, m.version.to_string()));
                     let (values, problems) = settings::effective(&m, core.as_deref());
                     notices.extend(problems.iter().map(|p| format!("script {file}: {p}")));
                     book.problems.insert(name.clone(), problems);
@@ -1391,6 +1402,10 @@ impl Scripts {
                             "script {file}: h7/conflict: {} conflicts with {other}{why} (not loaded)",
                             m.name
                         ));
+                        book.why_not.insert(
+                            m.name.clone(),
+                            format!("h7/conflict: it conflicts with {other}{why}"),
+                        );
                         against_old.push((m.name.clone(), file.clone()));
                     }
                 }
@@ -1411,6 +1426,9 @@ impl Scripts {
                 };
                 for p in problems {
                     notices.push(format!("script {file}: {p} (not loaded)"));
+                }
+                if let Some(p) = problems.first() {
+                    book.why_not.insert(name.clone(), p.to_string());
                 }
                 refused.push(name.clone());
             }
@@ -1462,6 +1480,169 @@ impl Scripts {
     pub fn adopt_problems(&mut self, old: &Scripts) {
         let problems = std::mem::take(&mut old.registry.borrow_mut().problems);
         self.registry.borrow_mut().problems = problems;
+    }
+
+    /// Plugin `name`'s health: H7's checks, then its own `health()`'s.
+    /// `None` when there is no plugin of that name here.
+    pub fn health(&mut self, name: &str) -> Option<Vec<Check>> {
+        use health::SLOW_LOAD_MS;
+        let mut checks = Vec::new();
+        let (source, id) = {
+            let r = self.registry.borrow();
+            let source = r.sources.get(name).cloned()?;
+            (source, self.plugin_id(name))
+        };
+        {
+            let r = self.registry.borrow();
+            // The manifest.
+            match r.settings.read.get(name) {
+                Some((schema, version)) => checks.push(Check::ok(format!(
+                    "plugin.toml: schema {schema}, version {version}"
+                ))),
+                None => checks.push(Check::at(Level::Info, "no plugin.toml in use")),
+            }
+            // Whether it loaded.
+            match &source {
+                Source::Code(..) if r.failed.contains(name) => {
+                    checks.push(Check::at(Level::Error, "it did not load (see its notices)"))
+                }
+                Source::Code(..) if r.modules.contains_key(name) => {
+                    checks.push(Check::ok("loaded"))
+                }
+                Source::Code(..) => checks.push(Check::at(Level::Info, "not loaded yet")),
+                Source::Disabled => checks.push(Check::at(
+                    Level::Info,
+                    "turned off in config.toml (plugins.disabled)",
+                )),
+                Source::Off => checks.push(
+                    Check::at(Level::Error, "turned off after repeated errors").code("h7/faulted"),
+                ),
+                Source::Unreadable(why, _) => {
+                    checks.push(Check::at(Level::Error, format!("not loaded: {why}")))
+                }
+            }
+            // Its settings.
+            for problem in r.settings.problems.get(name).into_iter().flatten() {
+                let level = match problem.contains("h7/legacy_setting") {
+                    true => Level::Info,
+                    false => Level::Warn,
+                };
+                checks.push(Check::at(level, problem.clone()));
+            }
+            // Its permissions, and the programs it runs.
+            if let Some(declared) = r.declared.get(name).filter(|d| !d.is_empty()) {
+                let list: Vec<&str> = declared.iter().map(String::as_str).collect();
+                checks.push(Check::ok(format!("permissions: {}", list.join(", "))));
+            }
+            for program in r.runs_declared.get(name).into_iter().flatten() {
+                match h7_core::run::find(program, std::env::var_os("PATH")) {
+                    Some(_) => checks.push(Check::ok(format!("runs {program}: found"))),
+                    None => checks.push(Check::at(
+                        Level::Warn,
+                        format!("runs {program}: not found on PATH"),
+                    )),
+                }
+            }
+        }
+        // Its costs and its last problems.
+        let loaded = self.registry.borrow().modules.contains_key(name);
+        if let Some(stats) = self.stats.get(&id) {
+            if let Some(load) = stats.load.filter(|_| loaded) {
+                let ms = load.as_millis();
+                let text = format!("loads in {ms} ms");
+                checks.push(if ms > SLOW_LOAD_MS {
+                    Check::at(Level::Warn, text)
+                } else {
+                    Check::ok(text)
+                });
+            }
+            if stats.errors > 0 || stats.overruns > 0 {
+                checks.push(Check::at(
+                    Level::Warn,
+                    format!(
+                        "{} errors, {} overruns since H7 started",
+                        stats.errors, stats.overruns
+                    ),
+                ));
+            }
+        }
+        for problem in self.problems(name).iter().rev().take(3) {
+            checks
+                .push(Check::at(problem.level, problem.message.clone()).code(problem.code.clone()));
+        }
+        // What it says itself.
+        let hook = match self.registry.borrow().modules.get(name) {
+            Some(Value::Table(module)) => {
+                module.raw_get::<Option<Function>>("health").ok().flatten()
+            }
+            _ => None,
+        };
+        if let Some(hook) = hook {
+            checks.extend(self.own_health(&id, hook));
+        }
+        Some(checks)
+    }
+
+    /// Runs plugin `id`'s `health(check)` under the call budget.
+    fn own_health(&mut self, id: &Rc<PluginId>, hook: Function) -> Vec<Check> {
+        let said: Rc<RefCell<Vec<Check>>> = Rc::default();
+        let check = (|| -> mlua::Result<Table> {
+            let check = self.lua.create_table()?;
+            for (word, level) in [
+                ("ok", None),
+                ("info", Some(Level::Info)),
+                ("warn", Some(Level::Warn)),
+                ("error", Some(Level::Error)),
+            ] {
+                let said = Rc::clone(&said);
+                check.set(
+                    word,
+                    self.lua.create_function(
+                        move |_, (text, code): (String, Option<String>)| {
+                            let text: String = text.chars().take(200).collect();
+                            let mut line = Check {
+                                level,
+                                text,
+                                code: None,
+                            };
+                            line.code = code;
+                            let mut said = said.borrow_mut();
+                            if said.len() < 50 {
+                                said.push(line);
+                            }
+                            Ok(())
+                        },
+                    )?,
+                )?;
+            }
+            Ok(check)
+        })();
+        let check = match check {
+            Ok(check) => check,
+            Err(e) => return vec![Check::at(Level::Error, format!("health(): {}", clean(&e)))],
+        };
+        // What it shows meanwhile is dropped: health answers in checks only.
+        let shown = self.registry.borrow().output.len();
+        let armed = self.gate.arm(self.setup.budgets.call);
+        let result = hook.call::<()>(check);
+        let trip = armed.and_then(|a| a.end());
+        self.registry.borrow_mut().output.truncate(shown);
+        let mut checks = std::mem::take(&mut *said.borrow_mut());
+        match (trip, result) {
+            (Some(trip), _) => {
+                checks.push(Check::at(
+                    Level::Error,
+                    format!("health() took longer than {} ms", trip.budget.as_millis()),
+                ));
+                self.stats.overran(id);
+            }
+            (None, Err(e)) => {
+                checks.push(Check::at(Level::Error, format!("health(): {}", clean(&e))));
+                self.stats.failed(id);
+            }
+            (None, Ok(())) => {}
+        }
+        checks
     }
 
     /// What plugin `id` costs (load and entry times, overruns, errors, its
@@ -1775,7 +1956,8 @@ impl Scripts {
             if refused.iter().any(|r| r == plugin)
                 && let Source::Code(_, _, origin) = source
             {
-                let why = "its plugin.toml is not valid".to_string();
+                let why = (book.why_not.get(plugin).cloned())
+                    .unwrap_or_else(|| "its plugin.toml is not valid".to_string());
                 *source = Source::Unreadable(why, origin.clone());
             }
         }

@@ -18,7 +18,8 @@ h7 plugin <command> [options]
   info <name>            Show a plugin's details
   install <name>...      Install plugins and what they need
   update [name...]       Update registry plugins (all without names)
-  remove <name>...       Remove plugins (a removed default stays removed)
+  remove <name>...       Remove plugins and keep their data by default
+                         A removed default plugin stays removed
   list                   List installed plugins
   reset-defaults [name...]
                          Bring the default plugins back as H7 ships them
@@ -30,6 +31,9 @@ Options:
   --registry PATH|URL    Use this registry instead of GitHub's
   --ref REF              The h7 branch or tag to read the registry from
   --force                Replace or remove plugins even if you edited them
+  --purge                With remove, delete plugin data even if you already
+                         removed the plugin. If H7 is running, it deletes
+                         the data on its next write.
   --dev                  Reserved (no effect in this version)
 
 Options for new:
@@ -48,6 +52,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--registry")
     p.add_argument("--ref")
     p.add_argument("--force", action="store_true")
+    p.add_argument("--purge", action="store_true")
     p.add_argument("--template", choices=templates.TEMPLATES, default="minimal")
     p.add_argument("--dir", default=".")
     p.add_argument("--editor", choices=["vscode"])
@@ -60,11 +65,17 @@ def run(argv: list[str], env: dict[str, str] | None = None) -> tuple[int, list[s
     """Runs a command; returns its exit code and output lines."""
     env = dict(os.environ) if env is None else env
     try:
-        args = parser().parse_args(argv)
+        # Options may come anywhere: `remove --purge name` as `remove name --purge`.
+        args = parser().parse_intermixed_args(argv)
     except SystemExit:
         return 2, [USAGE.rstrip()]
     if args.help or not args.command or args.command == "help":
         return 0, [USAGE.rstrip()]
+    if args.purge and args.command != "remove":
+        return 2, ["--purge is only for h7 plugin remove"]
+    # argparse accepts long option prefixes. Deletion needs an explicit opt-in.
+    if args.purge and "--purge" not in argv:
+        return 2, ["spell out --purge to delete plugin data"]
     try:
         if args.command in WRITES:
             with core.exclusive(core.h7_home(env)):
@@ -133,8 +144,8 @@ def command(args, home: core.Home, registry, version, server) -> tuple[int, list
             )
         if command == "remove":
             if not names:
-                return 2, ["usage: h7 plugin remove <name>..."]
-            return 0, core.remove(names, home, force=args.force)
+                return 2, ["usage: h7 plugin remove <name>... [--purge]"]
+            return 0, core.remove(names, home, force=args.force, purge=args.purge)
         if command == "list":
             return 0, core.listing(home)
         if command == "reset-defaults":
