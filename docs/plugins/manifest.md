@@ -70,6 +70,17 @@ Unknown keys are errors, except tables and keys starting with `x-`, which
 are free for tools. `[exports]`, `[storage]` and `[events.<name>]` follow
 [`contract.md`](contract.md).
 
+When the plugins load, H7 checks each runtime's plugins together. Each
+plugin's `[h7] api` must match the plugin API (`h7.about().api`) and its
+`[h7] min` must be at most this H7. Its dependencies must be there, at
+versions that match, and it must not conflict with another (of two that
+conflict, the one whose name sorts later is blocked). A schema-2 plugin
+that fails a check does not load, and neither does any plugin that needs
+it. Each failure is a notice (`h7/api_mismatch`, `h7/h7_too_old`,
+`h7/dep_missing`, `h7/dep_version`, `h7/dep_blocked`, `h7/conflict`,
+`h7/dep_cycle`). The rest load each after what it needs. A plugin with an
+old manifest loads as it always has.
+
 Version ranges follow Cargo's rules: `^0.3` allows `0.3.x`, `^1.2` allows
 `1.x` from `1.2.0`, `~1.2` allows `1.2.x`, and ranges combine with commas
 (`>=1.0, <2.0`).
@@ -81,6 +92,17 @@ permissions `guard`, `context`, `prompt`, `alter` and `steer` each take
 the reason as text, or `true` for none (the prompt then says "no reason
 given"). `run` lists `programs` and `network` lists `hosts`, each with an
 optional `why`. A plugin with a hook permission loads eagerly.
+
+A schema-2 plugin's permissions are its `[permissions]`. Its `--!
+permissions:` and `--! run:` lines no longer count: when they disagree with
+the manifest, H7 says `h7/header_mismatch` and the manifest wins. When H7
+asks the user, the question ends with `(why: <reason>)` (its first line,
+at most 80 characters), or `(no reason given)`; a question about two
+permissions names each.
+
+`manage` is never asked for in the app. A project folder's plugin never
+gets it (H7 says so and drops it). A plugin in the user's folder gets it
+only from a shell, with `h7-server plugin allow <name> manage`.
 
 ### Settings
 
