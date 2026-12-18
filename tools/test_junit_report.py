@@ -104,6 +104,13 @@ class JunitTest(unittest.TestCase):
         entries = report.bun_flaky(self.write("1.xml", BUN_FIRST), self.write("2.xml", BUN_RETRY), "tui (windows-latest)")
         self.assertEqual(entries, [{"job": "tui (windows-latest)", "test": "test/connection.test.ts > connection > reconnects"}])
 
+    def test_timing_lists_the_slowest(self):
+        text = report.timing([self.write("n.xml", NEXTEST)], "rust unit", top=2)
+        self.assertIn("### rust unit", text)
+        self.assertIn("4 tests, 2.2 s of test time: 2 passed, 1 flaky, 1 failed, 0 skipped.", text)
+        self.assertLess(text.index("reconnects"), text.index("opens_a_chat"))
+        self.assertNotIn("allows", text)
+
     def test_collect_dedupes_across_artifacts(self):
         entry = [{"job": "j", "test": "t"}]
         self.write("junit-a/flaky-unit.json", json.dumps(entry))

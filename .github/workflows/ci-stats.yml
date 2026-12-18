@@ -1,0 +1,29 @@
+name: CI stats
+
+# Every Monday: the last week's CI runner minutes (per OS and per workflow)
+# and flaky tests, as a comment on the issue labelled `ci-stats`
+# (.github/scripts/ci_stats.py).
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  stats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Post the weekly report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python3 .github/scripts/ci_stats.py --repo "$REPO"

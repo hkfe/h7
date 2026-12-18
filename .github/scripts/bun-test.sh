@@ -52,6 +52,8 @@ if [ "$code" -ne 0 ]; then
     final="$retry"
 fi
 
+"$py" "$report" timing "$first" --title "${JOB:-$name}: tests"
+
 if [ "${NO_SKIPS:-}" = 1 ]; then
     read -r passed failed skipped < <("$py" "$report" counts "$first" | tr -d '\r')
     echo "first run: $passed passed, $failed failed, $skipped skipped"
