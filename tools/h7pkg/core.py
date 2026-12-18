@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -168,6 +169,15 @@ def h7_home(env: dict[str, str] | None = None) -> Path:
 def plugins_dir(home: Path) -> Path:
     """The user's plugin folder: loose scripts and plugin folders."""
     return home / "scripts"
+
+
+def directory_name(name: str) -> str:
+    """Plugin data folder name. Must match server/h7-lua/src/store.rs (directory_name)."""
+    if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name) and not re.fullmatch(
+        r"con|prn|aux|nul|(?:com|lpt)[1-9]", name
+    ):
+        return name
+    return "~" + name.encode("utf-8").hex()
 
 
 def lock_path(home: Path) -> Path:
@@ -834,14 +844,74 @@ def update(
     return report
 
 
-def remove(names: list[str], home: Home, *, force: bool = False) -> list[str]:
+def _data_size(folder: Path) -> str | None:
+    """Total file size, or None for an empty folder."""
+    if not any(folder.iterdir()):
+        return None
+    size = 0
+    for path in folder.rglob("*"):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue  # The server may have replaced a file while we counted.
+        if stat.S_ISREG(info.st_mode):
+            size += info.st_size
+    if size < 1024:
+        return f"{size} B"
+    for unit in ("KiB", "MiB", "GiB", "TiB"):
+        size /= 1024
+        if size < 1024:
+            break
+    return f"{size:.1f} {unit}"
+
+
+def _remove_readonly(func, path, exc_info):
+    """Retry a Windows deletion after clearing the read-only attribute."""
+    error = exc_info[1]
+    if (
+        sys.platform != "win32"
+        or not isinstance(error, PermissionError)
+        or func not in (os.unlink, os.rmdir)
+    ):
+        raise error
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def _purge_data(home: Path, name: str, folder: Path) -> str:
+    if folder.resolve() != home.resolve() / "plugin-data" / folder.name:
+        raise Failure(f"refusing to purge a linked data folder: {folder}")
+    # The server holds server.lock for its lifetime (h7-server/src/lock.rs).
+    # Keep it through deletion so a new server cannot start writing midway.
+    with (home / "server.lock").open("a+b") as handle:
+        if _try_lock(handle):
+            shutil.rmtree(folder, onerror=_remove_readonly)
+            return f"deleted {name}'s data in {folder}"
+        marker = folder / ".purge"
+        try:
+            marker.touch(exist_ok=False)
+        except FileExistsError:
+            if not marker.is_file():
+                raise
+        return (
+            f"marked {name}'s data in {folder} for deletion. H7 is running, so "
+            "the data is deleted when H7 next writes it; or run this again once H7 is stopped."
+        )
+
+
+def remove(
+    names: list[str], home: Home, *, force: bool = False, purge: bool = False
+) -> list[str]:
     """Removes plugins. Refuses if another installed plugin needs one, or
     if the user edited one, unless ``force``. A default stays removed:
-    seeding does not bring it back."""
+    seeding does not bring it back. With ``purge``, also remove data left
+    by a previously removed plugin."""
     installed = home.installed()
-    for name in names:
-        if name not in installed:
+    data = {name: home.path / "plugin-data" / directory_name(name) for name in names}
+    for name, folder in data.items():
+        if name not in installed and not (purge and folder.is_dir()):
             raise Failure(f"{name} is not installed")
+    names = [name for name in data if name in installed]
     if not force:
         for name in names:
             needing = sorted(
@@ -874,6 +944,18 @@ def remove(names: list[str], home: Home, *, force: bool = False) -> list[str]:
         else:
             report.append(f"removed {name}")
         home.save()
+    for name, folder in data.items():
+        if not folder.is_dir():
+            continue
+        if purge:
+            report.append(_purge_data(home.path, name, folder))
+        else:
+            size = _data_size(folder)
+            if size is not None:
+                report.append(
+                    f"kept {name}'s data ({size}) in {folder}. "
+                    f"You can remove it with h7 plugin remove {name} --purge"
+                )
     return report
 
 
