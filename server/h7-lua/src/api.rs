@@ -516,7 +516,9 @@ fn call_back(
 ) -> Result<()> {
     let arg = mlua::IntoLua::into_lua(arg, lua)?;
     let mut r = registry.borrow_mut();
+    // Its `ctx` is about the session it was asked in, as before.
     let mut ctx = r.entry_ctx();
+    ctx.session = waiting.session.clone();
     ctx.own = waiting.session.clone();
     let call = DoneCall {
         function: waiting.function,

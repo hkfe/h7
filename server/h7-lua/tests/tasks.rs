@@ -246,7 +246,8 @@ fn a_plugin_has_at_most_max_tasks() {
 end)"#,
         MAX_TASKS + 8
     ));
-    assert_eq!(w.run("many"), ["refused 8"]);
+    // The command's own task counts: 31 spawn, 9 are refused.
+    assert_eq!(w.run("many"), ["refused 9"]);
 }
 
 #[test]
