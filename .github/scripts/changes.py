@@ -173,7 +173,11 @@ def plan(event, files, labels, ref=""):
     result = {}
     for key in ["rust", "tui", "e2e", "python", "index", "luau", "actionlint"]:
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, GROUPS[key]) for f in files)
-    result["build"] = full or bool(labels & {"build", "preview"}) or any(matches(f, GROUPS["build"]) for f in files)
+    # A staging push builds only when a build input changed: the pull request
+    # already ran the tests, the nightly builds staging anyway, and four
+    # release builds per merge starved the pull requests' runners.
+    staging_push = event == "push" and ref == "refs/heads/staging"
+    result["build"] = (full and not staging_push) or bool(labels & {"build", "preview"}) or any(matches(f, GROUPS["build"]) for f in files)
     # Archives are uploaded except on pull requests, where `preview` asks
     # for them (h7 update --pr N fetches them).
     result["upload"] = result["build"] and (event != "pull_request" or "preview" in labels)
