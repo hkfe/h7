@@ -443,6 +443,16 @@ impl Hub {
             }
         };
         let extras = self.core.chat_extras();
+        // Rules the user wrote that allow nothing: the first window hears
+        // why, as it does of threads that could not be reopened.
+        for why in self.core.config_allow_errors() {
+            let notice = format!("[approvals] allow: {why}; it allows nothing");
+            log::write(format!("config.toml {notice}"));
+            self.state().unopened.push(notice);
+        }
+        if let Err(e) = self.core.kept_rules() {
+            self.state().unopened.push(e.to_string());
+        }
         for thread in threads {
             if kept::folder_gone(&thread.cwd) {
                 log::write(format!(

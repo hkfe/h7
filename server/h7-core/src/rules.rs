@@ -154,6 +154,69 @@ impl Rule {
         })
     }
 
+    /// The rule a written entry names (`[approvals] allow` in config.toml):
+    /// `Bash(cargo test)`, `Edit(src)`, `WebFetch(docs.rs)` or a bare tool
+    /// such as `Glob`. Only a rule "don't ask again" could have made, saying
+    /// exactly what it covers: never a compound command, a wrapper, a
+    /// protected folder, an MCP tool, or more words than the rule keeps.
+    pub fn parse_spec(spec: &str) -> Result<Rule, String> {
+        let spec = spec.trim();
+        let refuse = |why: &str| Err(format!("{spec:?}: {why}"));
+        let (tool, inner) = match spec.split_once('(') {
+            Some((tool, rest)) => match rest.strip_suffix(')') {
+                Some(inner) => (tool.trim(), Some(inner.trim())),
+                None => return refuse("a `(` with no closing `)`"),
+            },
+            None => (spec, None),
+        };
+        if tool.is_empty() || !tool.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return refuse("not a tool name");
+        }
+        let input = if SHELLS.contains(&tool) {
+            let Some(command) = inner.filter(|c| !c.is_empty()) else {
+                return refuse("a shell rule names its command: Bash(cargo test)");
+            };
+            serde_json::json!({ "command": command })
+        } else if FILE_TOOLS.contains(&tool) {
+            let Some(dir) = inner.filter(|d| !d.is_empty()) else {
+                return refuse("a file rule names its folder: Edit(src)");
+            };
+            let file = Path::new(dir).join("file");
+            serde_json::json!({ "file_path": file.to_string_lossy() })
+        } else if tool == "WebFetch" {
+            let Some(host) = inner.filter(|h| !h.is_empty()) else {
+                return refuse("a WebFetch rule names its host: WebFetch(docs.rs)");
+            };
+            serde_json::json!({ "url": format!("https://{host}/") })
+        } else if inner.is_some() {
+            return refuse("this tool's rule takes no argument");
+        } else {
+            serde_json::json!({})
+        };
+        let Some(rule) = Rule::for_request(tool, &input) else {
+            return refuse(
+                "H7 keeps no rule for this (a compound command, a wrapper, a protected folder or an MCP tool)",
+            );
+        };
+        // It must cover what it says, not more.
+        let exact = match (&rule, inner) {
+            (Rule::Command { words, .. }, Some(inner)) => inner
+                .split_whitespace()
+                .eq(words.iter().map(String::as_str)),
+            (Rule::Files { dir, .. }, Some(inner)) => dir == Path::new(inner),
+            (Rule::Host { host, .. }, Some(inner)) => *host == inner.to_ascii_lowercase(),
+            (Rule::Tool(_), None) => true,
+            _ => false,
+        };
+        if !exact {
+            return refuse(&format!(
+                "H7 would keep {:?}, which covers more",
+                rule.label()
+            ));
+        }
+        Ok(rule)
+    }
+
     /// How the approval box names it: `cargo test`, `psql`,
     /// `Edit in this folder`, `Write in C:\\code\\src`, `WebFetch of docs.rs`.
     pub fn label(&self) -> String {
@@ -285,6 +348,54 @@ fn plain_word(word: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_written_rule_is_one_dont_ask_again_could_have_made() {
+        let cargo = Rule::parse_spec("Bash(cargo test)").unwrap();
+        assert_eq!(
+            cargo,
+            Rule::Command {
+                tool: "Bash".into(),
+                words: vec!["cargo".into(), "test".into()],
+            }
+        );
+        assert_eq!(
+            Rule::parse_spec(" Edit(src) ").unwrap(),
+            Rule::Files {
+                tool: "Edit".into(),
+                dir: PathBuf::from("src"),
+            }
+        );
+        assert_eq!(
+            Rule::parse_spec("WebFetch(Docs.rs)").unwrap(),
+            Rule::Host {
+                tool: "WebFetch".into(),
+                host: "docs.rs".into(),
+            }
+        );
+        assert_eq!(Rule::parse_spec("Glob").unwrap(), Rule::Tool("Glob".into()));
+        for bad in [
+            "Bash(bash -c x)",
+            "Bash(cargo test && rm -rf /)",
+            "Bash(timeout 5 cargo test)",
+            "Bash(cargo test --release)",
+            "Bash(git)",
+            "Bash",
+            "Edit(.git)",
+            "Edit(src/../..)",
+            "Edit",
+            "Write(.ssh/keys)",
+            "mcp__github__create_issue",
+            "WebFetch",
+            "Glob(src)",
+            "Bash(cargo test",
+            "",
+            "Ba sh(ls)",
+            "ExitPlanMode",
+        ] {
+            assert!(Rule::parse_spec(bad).is_err(), "{bad} was accepted");
+        }
+    }
 
     #[test]
     fn bash_rules_take_the_command_and_its_subcommand() {

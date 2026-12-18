@@ -8,6 +8,8 @@ use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
+use crate::rules::Rule;
+
 /// `config.toml`. Keys H7 does not know are ignored: the folder may be
 /// shared with other H7 versions.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -337,6 +339,124 @@ pub fn folder_allow(home: &Path, dir: &Path, plugin: &str, permission: &str) -> 
     write_trusted(home, &value)
 }
 
+/// "Don't ask again" rules kept beyond one thread: `rules.json`, per
+/// folder (by [`folder_key`]) and everywhere. Session rules stay in
+/// `threads.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RulesFile {
+    pub format: u32,
+    #[serde(default)]
+    pub folders: BTreeMap<String, Vec<Rule>>,
+    #[serde(default)]
+    pub global: Vec<Rule>,
+}
+
+fn rules_path(home: &Path) -> PathBuf {
+    home.join("rules.json")
+}
+
+/// Held while `rules.json` is read, changed and written.
+static RULES: Mutex<()> = Mutex::new(());
+
+/// The kept rules. A missing file is none. One that does not parse is
+/// copied aside once (`rules.json.bad-<unix time>`) and is an error: its
+/// rules allow nothing, and nothing is written over it.
+pub fn read_rules(home: &Path) -> io::Result<RulesFile> {
+    let path = rules_path(home);
+    let raw = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RulesFile::default()),
+        Err(e) => return Err(e),
+    };
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    serde_json::from_str(text).map_err(|e| {
+        let kept = match copy_aside_as(home, &path, &raw, "rules.json.bad-") {
+            Ok(backup) => format!("a copy is at {}", backup.display()),
+            Err(copy) => format!("it could not be copied aside: {copy}"),
+        };
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} could not be read ({e}); {kept}. Its rules allow nothing, and H7 will not change it until it is fixed or removed",
+                path.display()
+            ),
+        )
+    })
+}
+
+/// The kept rules that apply in folder `cwd`: its own, then those for
+/// everywhere. None while the file cannot be read.
+pub fn scoped_rules(home: &Path, cwd: &Path) -> (Vec<Rule>, Vec<Rule>) {
+    let Ok(mut file) = read_rules(home) else {
+        return (Vec::new(), Vec::new());
+    };
+    let folder = file.folders.remove(&folder_key(cwd)).unwrap_or_default();
+    (folder, file.global)
+}
+
+/// Where a kept rule applies.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RuleHome<'a> {
+    /// Threads in this folder.
+    Folder(&'a Path),
+    /// Every thread.
+    Everywhere,
+}
+
+/// Keeps `rule` in `rules.json`. Refused, changing nothing, when the file
+/// cannot be read, and for a file rule of a relative folder everywhere
+/// (`Edit in src` would be every project's `src`).
+pub fn add_rule(home: &Path, at: RuleHome, rule: &Rule) -> io::Result<()> {
+    if at == RuleHome::Everywhere
+        && let Rule::Files { dir, .. } = rule
+        && !dir.has_root()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} is about a folder of each project; keep it for this folder",
+                rule.label()
+            ),
+        ));
+    }
+    let _held = RULES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut file = read_rules(home)?;
+    file.format = 1;
+    let rules = match at {
+        RuleHome::Folder(dir) => file.folders.entry(folder_key(dir)).or_default(),
+        RuleHome::Everywhere => &mut file.global,
+    };
+    if !rules.contains(rule) {
+        rules.push(rule.clone());
+    }
+    fs::create_dir_all(home)?;
+    let text = serde_json::to_string_pretty(&file).map_err(io::Error::other)?;
+    write_replacing(&rules_path(home), text.as_bytes())
+}
+
+/// `[approvals] allow` in the home's config.toml: the rules it names, and
+/// why each entry that names none was refused ([`Rule::parse_spec`]).
+pub fn config_allow(home: &Path) -> (Vec<Rule>, Vec<String>) {
+    let Some(value) = setting(home, "approvals.allow") else {
+        return (Vec::new(), Vec::new());
+    };
+    let Some(list) = value.as_array() else {
+        return (
+            Vec::new(),
+            vec!["[approvals] allow is a list of rules".into()],
+        );
+    };
+    let (mut rules, mut errors) = (Vec::new(), Vec::new());
+    for entry in list {
+        match entry.as_str().map(Rule::parse_spec) {
+            Some(Ok(rule)) => rules.push(rule),
+            Some(Err(why)) => errors.push(why),
+            None => errors.push(format!("{entry} is not a rule")),
+        }
+    }
+    (rules, errors)
+}
+
 /// What H7 keeps about a chat, keyed by Claude's session id in `chats.json`.
 /// Fields this version does not know are kept as they are: the folder may
 /// be shared with a newer H7.
@@ -403,9 +523,14 @@ fn read_extras_keeping(home: &Path, keep_bad: bool) -> io::Result<AllExtras> {
 /// Copies the bad `path` (holding `text`) aside, unless a copy of the same
 /// text is there already: then that copy.
 fn copy_aside(home: &Path, path: &Path, text: &str) -> io::Result<PathBuf> {
+    copy_aside_as(home, path, text, "chats.json.bad-")
+}
+
+/// [`copy_aside`], the copy named `<prefix><unix time>`.
+fn copy_aside_as(home: &Path, path: &Path, text: &str, prefix: &str) -> io::Result<PathBuf> {
     for entry in fs::read_dir(home)?.flatten() {
         let name = entry.file_name();
-        if name.to_string_lossy().starts_with("chats.json.bad-")
+        if name.to_string_lossy().starts_with(prefix)
             && fs::read(entry.path()).is_ok_and(|kept| kept == text.as_bytes())
         {
             return Ok(entry.path());
@@ -415,7 +540,7 @@ fn copy_aside(home: &Path, path: &Path, text: &str) -> io::Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let backup = home.join(format!("chats.json.bad-{stamp}"));
+    let backup = home.join(format!("{prefix}{stamp}"));
     fs::copy(path, &backup)?;
     Ok(backup)
 }
@@ -473,6 +598,78 @@ pub fn save_extras(home: &Path, extras: &AllExtras) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cargo_test() -> Rule {
+        Rule::Command {
+            tool: "Bash".into(),
+            words: vec!["cargo".into(), "test".into()],
+        }
+    }
+
+    #[test]
+    fn rules_are_kept_per_folder_and_everywhere() {
+        let home = tempfile::tempdir().unwrap();
+        let (home, a, b) = (home.path(), home.path().join("a"), home.path().join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        add_rule(home, RuleHome::Folder(&a), &cargo_test()).unwrap();
+        add_rule(home, RuleHome::Folder(&a), &cargo_test()).unwrap();
+        let web = Rule::Host {
+            tool: "WebFetch".into(),
+            host: "docs.rs".into(),
+        };
+        add_rule(home, RuleHome::Everywhere, &web).unwrap();
+        assert_eq!(
+            scoped_rules(home, &a),
+            (vec![cargo_test()], vec![web.clone()])
+        );
+        assert_eq!(scoped_rules(home, &b), (vec![], vec![web]));
+        let file = read_rules(home).unwrap();
+        assert_eq!(file.format, 1);
+        // A relative folder everywhere would be every project's: refused.
+        let src = Rule::Files {
+            tool: "Edit".into(),
+            dir: PathBuf::from("src"),
+        };
+        assert!(add_rule(home, RuleHome::Everywhere, &src).is_err());
+        add_rule(home, RuleHome::Folder(&a), &src).unwrap();
+    }
+
+    #[test]
+    fn a_bad_rules_file_allows_nothing_and_is_never_written_over() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let bad = r#"{"format":1,"global":[{"tool":"#;
+        fs::write(home.join("rules.json"), bad).unwrap();
+        assert_eq!(scoped_rules(home, home), (vec![], vec![]));
+        assert!(read_rules(home).is_err());
+        assert!(add_rule(home, RuleHome::Everywhere, &cargo_test()).is_err());
+        assert_eq!(fs::read_to_string(home.join("rules.json")).unwrap(), bad);
+        let copies = (fs::read_dir(home).unwrap().flatten())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("rules.json.bad-")
+            })
+            .count();
+        assert_eq!(copies, 1);
+    }
+
+    #[test]
+    fn config_allow_keeps_only_rules_dont_ask_again_could_make() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        fs::write(
+            home.join("config.toml"),
+            "[approvals]\nallow = [\"Bash(cargo test)\", \"Bash(bash -c x)\", \"WebFetch(docs.rs)\"]\n",
+        )
+        .unwrap();
+        let (rules, errors) = config_allow(home);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0], cargo_test());
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("bash -c x"), "{errors:?}");
+    }
 
     #[test]
     fn a_config_that_does_not_parse_keeps_the_last_values_that_did() {
