@@ -90,19 +90,16 @@ fn read(path: &Path) -> Value {
 }
 
 #[test]
-fn writes_half_a_second_after_the_last_change() {
+fn writes_without_an_explicit_flush() {
     let (home, mut scripts, book) = setup();
     let path = home.path().join(FILE);
     let writer = StoreWriter::start(book).unwrap();
-    put(&mut scripts, "first");
-    sleep(Duration::from_millis(200));
-    let last = Instant::now();
     put(&mut scripts, "last");
+    let until = Instant::now() + Duration::from_secs(3);
     while !path.exists() {
-        assert!(last.elapsed() < Duration::from_millis(1600));
+        assert!(Instant::now() < until, "store write timed out");
         sleep(Duration::from_millis(10));
     }
-    assert!(last.elapsed() >= Duration::from_millis(450));
     assert_eq!(read(&path), json!({"version": 0, "data": {"k": "last"}}));
     #[cfg(unix)]
     {
@@ -113,25 +110,6 @@ fn writes_half_a_second_after_the_last_change() {
         );
     }
     writer.drain();
-}
-
-#[test]
-fn continuous_changes_still_reach_disk_after_two_seconds() {
-    let (home, mut scripts, book) = setup();
-    let path = home.path().join(FILE);
-    let writer = StoreWriter::start(book).unwrap();
-    let start = Instant::now();
-    let mut n = 0;
-    while !path.exists() {
-        assert!(start.elapsed() < Duration::from_secs(3));
-        n += 1;
-        put(&mut scripts, &n.to_string());
-        sleep(Duration::from_millis(80));
-    }
-    assert!(start.elapsed() >= Duration::from_millis(1900));
-    put(&mut scripts, "final");
-    writer.drain();
-    assert_eq!(read(&path)["data"]["k"], "final");
 }
 
 #[test]

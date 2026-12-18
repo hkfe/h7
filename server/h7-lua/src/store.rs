@@ -63,6 +63,13 @@ struct Dirty {
     done: Completion,
 }
 
+struct Snapshot {
+    dir: PathBuf,
+    file: Arc<File>,
+    done: Completion,
+    draining: bool,
+}
+
 /// A plugin's latest data. It may change while a write is under way.
 struct Store {
     file: Arc<File>,
@@ -117,7 +124,8 @@ impl Store {
                 bytes -= usize::from(data.len() > 1);
             }
         }
-        if value.is_some() && bytes > self.quota {
+        // A store loaded over quota can still be reduced in steps.
+        if bytes > self.quota && bytes > self.bytes {
             return Ok(false);
         }
         let data = &mut Arc::make_mut(&mut self.file).data;
@@ -159,11 +167,47 @@ impl Store {
     }
 }
 
+#[derive(Default, PartialEq)]
+enum WriterState {
+    #[default]
+    Running,
+    Draining,
+    Stopped,
+}
+
 /// All the stores, keyed by their directories under `plugin-data`.
 #[derive(Default)]
 struct Book {
     stores: BTreeMap<PathBuf, Store>,
-    draining: bool,
+    writer: WriterState,
+}
+
+impl Book {
+    /// The next store and how long to wait for it. Keep overdue
+    /// stores in deadline order, even when several are ready at once.
+    fn next_write(
+        &self,
+        now: Instant,
+        delay: Duration,
+        max_age: Duration,
+    ) -> Option<(&Path, Duration)> {
+        if self.writer == WriterState::Stopped {
+            return None;
+        }
+        self.stores
+            .iter()
+            .filter_map(|(dir, store)| {
+                let dirty = store.dirty.as_ref()?;
+                let due = if self.writer == WriterState::Draining || dirty.flush {
+                    dirty.first
+                } else {
+                    (dirty.last + delay).min(dirty.first + max_age)
+                };
+                Some((dir.as_path(), due))
+            })
+            .min_by_key(|(_, due)| *due)
+            .map(|(dir, due)| (dir, due.saturating_duration_since(now)))
+    }
 }
 
 /// The state shared by runtimes and their writer.
@@ -198,6 +242,27 @@ fn folder_hash(folder: &Path) -> String {
     format!("{hash:032x}")
 }
 
+/// A leading `~` keeps escaped names separate from ordinary ones.
+/// Both forms are lowercase ASCII and avoid Windows device names.
+fn directory_name(name: &str) -> String {
+    let reserved = matches!(name, "con" | "prn" | "aux" | "nul")
+        || matches!(
+            name.as_bytes(),
+            [b'c', b'o', b'm', b'1'..=b'9'] | [b'l', b'p', b't', b'1'..=b'9']
+        );
+    if !reserved
+        && (1..=64).contains(&name.len())
+        && !name.starts_with(['-', '_'])
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'))
+    {
+        return name.to_owned();
+    }
+    let hex: String = name.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("~{hex}")
+}
+
 impl StoreBook {
     /// Stores below `home/plugin-data`, read on first use. The server
     /// runs [`Self::write_next`] on its writer thread.
@@ -208,28 +273,28 @@ impl StoreBook {
         }))
     }
 
+    /// The upper bound for syncing newly created directories.
+    pub fn home(&self) -> Option<&Path> {
+        self.0.root.as_deref()?.parent()
+    }
+
     /// The shared state, including the writer's stop request.
     fn book(&self) -> MutexGuard<'_, Book> {
         self.0.book.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A loose script's name also becomes a directory name. In particular
-    /// a script named `...luau` must never take us up a directory.
-    fn directory(&self, id: &PluginId) -> io::Result<PathBuf> {
-        let name = &id.name;
-        if name.is_empty()
-            || name.ends_with(['.', ' '])
-            || name.contains(['/', '\\', ':'])
-            || name.eq_ignore_ascii_case("@folders")
-        {
-            return Err(io::Error::other("invalid plugin directory name"));
-        }
+    fn directory(&self, id: &PluginId) -> PathBuf {
         let mut dir = self.0.root.clone().unwrap_or_default();
-        if let Origin::Folder(folder) = &id.origin {
-            dir.push("@folders");
-            dir.push(folder_hash(folder));
+        match &id.origin {
+            Origin::Home => {}
+            Origin::Builtin => dir.push("@builtin"),
+            Origin::Folder(folder) => {
+                dir.push("@folders");
+                dir.push(folder_hash(folder));
+            }
         }
-        Ok(dir.join(name))
+        dir.push(directory_name(&id.name));
+        dir
     }
 
     /// Load outside the lock. A runtime that got here first wins.
@@ -238,9 +303,9 @@ impl StoreBook {
         id: &PluginId,
         f: impl FnOnce(&mut Store, bool) -> io::Result<T>,
     ) -> io::Result<T> {
-        let dir = self.directory(id)?;
+        let dir = self.directory(id);
         let mut book = self.book();
-        let draining = book.draining;
+        let draining = book.writer != WriterState::Running;
         if let Some(store) = book.stores.get_mut(&dir) {
             return f(store, draining);
         }
@@ -248,7 +313,7 @@ impl StoreBook {
         let path = self.0.root.as_ref().map(|_| dir.join("store.json"));
         let loaded = Store::load(path.as_deref())?;
         let mut book = self.book();
-        let draining = book.draining;
+        let draining = book.writer != WriterState::Running;
         f(book.stores.entry(dir).or_insert(loaded), draining)
     }
 
@@ -293,7 +358,10 @@ impl StoreBook {
     /// Wake the writer to write all remaining changes and stop.
     pub fn begin_drain(&self) {
         let mut book = self.book();
-        book.draining = true;
+        if book.writer != WriterState::Running {
+            return;
+        }
+        book.writer = WriterState::Draining;
         for store in book.stores.values_mut() {
             if store.retry {
                 store.changed();
@@ -302,42 +370,41 @@ impl StoreBook {
         self.0.wake.notify_one();
     }
 
+    /// Report failed, queued and in-flight writes. If the server timed
+    /// out, the writer must take no further snapshots when it unblocks.
+    pub fn finish_drain(&self) -> Vec<PathBuf> {
+        let mut book = self.book();
+        book.writer = WriterState::Stopped;
+        book.stores
+            .iter()
+            .filter(|(_, s)| s.retry || s.dirty.is_some() || s.writing.is_some())
+            .map(|(dir, _)| dir.clone())
+            .collect()
+    }
+
     /// Wait for the next due store. A flush or drain bypasses both deadlines.
-    fn snapshot(
-        &self,
-        delay: Duration,
-        max_age: Duration,
-    ) -> Option<(PathBuf, Arc<File>, Completion)> {
+    fn snapshot(&self, delay: Duration, max_age: Duration) -> Option<Snapshot> {
         self.0.root.as_ref()?;
         let mut book = self.book();
         loop {
-            let draining = book.draining;
-            let next = book
-                .stores
-                .iter_mut()
-                .filter_map(|(dir, store)| {
-                    let dirty = store.dirty.as_ref()?;
-                    let due = if draining || dirty.flush {
-                        dirty.first
-                    } else {
-                        (dirty.last + delay).min(dirty.first + max_age)
-                    };
-                    Some((due, dir, store))
-                })
-                .min_by_key(|(due, ..)| *due);
-            let Some((due, dir, store)) = next else {
-                if draining {
+            let Some((dir, wait)) = book.next_write(Instant::now(), delay, max_age) else {
+                if book.writer != WriterState::Running {
                     return None;
                 }
                 book = self.0.wake.wait(book).unwrap_or_else(|e| e.into_inner());
                 continue;
             };
-            let wait = due.saturating_duration_since(Instant::now());
-            if wait.is_zero()
-                && let Some(dirty) = store.dirty.take()
-            {
+            if wait.is_zero() {
+                let dir = dir.to_owned();
+                let store = book.stores.get_mut(&dir)?;
+                let dirty = store.dirty.take()?;
                 store.writing = Some(Arc::clone(&dirty.done));
-                return Some((dir.clone(), Arc::clone(&store.file), dirty.done));
+                return Some(Snapshot {
+                    dir,
+                    file: Arc::clone(&store.file),
+                    done: dirty.done,
+                    draining: book.writer == WriterState::Draining,
+                });
             }
             book = self
                 .0
@@ -356,7 +423,13 @@ impl StoreBook {
         max_age: Duration,
         write: impl FnOnce(&Path, &[u8]) -> io::Result<StoreWrite>,
     ) -> bool {
-        let Some((dir, file, done)) = self.snapshot(delay, max_age) else {
+        let Some(Snapshot {
+            dir,
+            file,
+            done,
+            draining,
+        }) = self.snapshot(delay, max_age)
+        else {
             return false;
         };
         let bytes = serde_json::to_vec(file.as_ref());
@@ -377,10 +450,16 @@ impl StoreBook {
                 Err(why.into())
             }
             other => {
+                let drain_started = !draining && book.writer == WriterState::Draining;
                 if let Some(store) = book.stores.get_mut(&dir) {
                     store.writing = None;
                     // A newer change already includes this snapshot.
                     store.retry = other.is_err() && store.dirty.is_none();
+                    // begin_drain couldn't see this failure while the
+                    // snapshot was out of the lock. Retry it just once.
+                    if store.retry && drain_started {
+                        store.changed();
+                    }
                 }
                 other.map(|_| ()).map_err(|e| e.to_string())
             }
@@ -570,4 +649,123 @@ pub(crate) fn poll(lua: &Lua, r: &mut Registry, now: Instant) -> bool {
     });
     r.flushes = pending;
     resolved
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn plugin(name: &str) -> PluginId {
+        PluginId {
+            name: name.into(),
+            origin: Origin::Home,
+        }
+    }
+
+    #[test]
+    fn store_directories_are_distinct_even_when_case_is_ignored() {
+        let book = StoreBook::default();
+        let dir = |name| book.directory(&plugin(name));
+        assert_eq!(dir("foo"), Path::new("foo"));
+        assert_eq!(dir("Foo"), Path::new("~466f6f"));
+        assert_ne!(dir("Foo"), dir("~466f6f"));
+        let builtin = PluginId {
+            origin: Origin::Builtin,
+            ..plugin("foo")
+        };
+        assert_ne!(dir("foo"), book.directory(&builtin));
+        assert_eq!(dir("con"), Path::new("~636f6e"));
+        assert_eq!(dir("é"), Path::new("~c3a9"));
+        for name in [
+            "prn", "aux", "nul", "com1", "lpt9", "_p", "-p", "..", "@folders", "@builtin",
+        ] {
+            assert!(directory_name(name).starts_with('~'), "{name}");
+        }
+        for name in ["0_a-b", "com0", "lpt10"] {
+            assert_eq!(directory_name(name), name);
+        }
+        assert_eq!(directory_name(&"a".repeat(64)), "a".repeat(64));
+        assert!(directory_name(&"a".repeat(65)).starts_with('~'));
+    }
+
+    #[test]
+    fn earliest_write_follows_the_last_change_but_is_capped_by_the_first() {
+        fn next(book: &Book, now: Instant) -> Option<(&Path, Duration)> {
+            book.next_write(now, Duration::from_millis(500), Duration::from_secs(2))
+        }
+
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let at = |n| start + ms(n);
+        let changed = |first, last| {
+            let mut store = Store::load(None).unwrap();
+            store.dirty = Some(Dirty {
+                first: at(first),
+                last: at(last),
+                flush: false,
+                done: Completion::default(),
+            });
+            store
+        };
+        let mut book = Book::default();
+        let quiet = Path::new("quiet");
+        let busy = Path::new("busy");
+        book.stores.insert(quiet.into(), changed(1100, 1450));
+        book.stores.insert(busy.into(), changed(0, 1900));
+        assert_eq!(next(&book, at(1900)), Some((quiet, ms(50))));
+        assert_eq!(next(&book, at(1950)), Some((quiet, Duration::ZERO)));
+        assert_eq!(next(&book, at(2100)), Some((quiet, Duration::ZERO)));
+        book.stores.remove(quiet);
+        assert_eq!(next(&book, at(1900)), Some((busy, ms(100))));
+        assert_eq!(next(&book, at(2000)), Some((busy, Duration::ZERO)));
+        book.writer = WriterState::Draining;
+        assert_eq!(next(&book, at(1900)), Some((busy, Duration::ZERO)));
+    }
+
+    #[test]
+    fn drain_retries_a_preexisting_or_in_flight_failure_once() {
+        for in_flight in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let book = StoreBook::new(home.path());
+            let p = plugin("p");
+            assert!(book.edit(&p, "k".into(), Some(Json::Null)).unwrap());
+            let flush = book.flush(&p).unwrap().unwrap();
+            assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+                if in_flight {
+                    book.begin_drain();
+                }
+                Err(io::Error::other("first failure"))
+            }));
+            if !in_flight {
+                book.begin_drain();
+            }
+            assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+                Err(io::Error::other("still failing"))
+            }));
+            assert!(!book.write_next(Duration::ZERO, Duration::ZERO, |_, _| panic!("extra retry")));
+            assert_eq!(flush.get().unwrap(), &Err("first failure".into()));
+            assert_eq!(book.finish_drain(), [book.directory(&p)]);
+        }
+    }
+
+    #[test]
+    fn an_interrupted_drain_reports_in_flight_and_queued_stores() {
+        let home = tempfile::tempdir().unwrap();
+        let book = StoreBook::new(home.path());
+        let (p, q) = (plugin("p"), plugin("q"));
+        for id in [&p, &q] {
+            assert!(book.edit(id, "k".into(), Some(Json::Null)).unwrap());
+        }
+        book.begin_drain();
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+            assert_eq!(
+                book.finish_drain(),
+                [book.directory(&p), book.directory(&q)]
+            );
+            Ok(StoreWrite::Written)
+        }));
+        assert!(!book.write_next(Duration::ZERO, Duration::ZERO, |_, _| panic!("late write")));
+    }
 }

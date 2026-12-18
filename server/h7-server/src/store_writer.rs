@@ -3,9 +3,9 @@
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use h7_lua::{StoreBook, StoreWrite};
 
@@ -15,11 +15,12 @@ use crate::{kept, log};
 const QUIET: Duration = Duration::from_millis(500);
 const MAX_AGE: Duration = Duration::from_secs(2);
 /// A stalled filesystem must not hold up shutdown indefinitely.
-const DRAIN_WAIT: Duration = Duration::from_secs(2);
+const DRAIN_WAIT: Duration = Duration::from_secs(10);
 
 /// The server's handle to the writer. Only the book goes to runtimes.
 pub struct StoreWriter {
     book: StoreBook,
+    thread: JoinHandle<()>,
     stopped: Receiver<()>,
 }
 
@@ -28,27 +29,46 @@ impl StoreWriter {
     pub fn start(book: StoreBook) -> io::Result<Self> {
         let (stop, stopped) = mpsc::channel();
         let stores = book.clone();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("store-writer".into())
             .spawn(move || {
-                while stores.write_next(QUIET, MAX_AGE, write) {}
+                if let Some(home) = stores.home() {
+                    while stores.write_next(QUIET, MAX_AGE, |dir, bytes| write(home, dir, bytes)) {}
+                }
                 let _ = stop.send(());
             })?;
-        Ok(Self { book, stopped })
+        Ok(Self {
+            book,
+            thread,
+            stopped,
+        })
     }
 
     /// Write every dirty store now, then exit.
     pub fn drain(self) {
+        let deadline = Instant::now() + DRAIN_WAIT;
         self.book.begin_drain();
-        if let Err(e) = self.stopped.recv_timeout(DRAIN_WAIT) {
-            log::write(format!("could not finish writing plugin stores: {e}"));
+        let wait = deadline.saturating_duration_since(Instant::now());
+        let stopped = self.stopped.recv_timeout(wait);
+        let unwritten = self.book.finish_drain();
+        // A disconnected sender can also mean the writer panicked.
+        if stopped == Err(RecvTimeoutError::Timeout) && !self.thread.is_finished() {
+            log::write("timed out writing plugin stores at shutdown");
+        } else if self.thread.join().is_err() {
+            log::write("plugin store writer panicked");
+        }
+        for dir in unwritten {
+            log::write(format!(
+                "plugin store in {} left unwritten at shutdown",
+                dir.display()
+            ));
         }
     }
 }
 
 /// A purge requested while H7 holds the home lock takes precedence over
 /// writing even if the change was already waiting to go to disk.
-fn write(dir: &Path, bytes: &[u8]) -> io::Result<StoreWrite> {
+fn write(_home: &Path, dir: &Path, bytes: &[u8]) -> io::Result<StoreWrite> {
     let save = || {
         if dir.join(".purge").try_exists()? {
             fs::remove_dir_all(dir)?;
@@ -56,8 +76,14 @@ fn write(dir: &Path, bytes: &[u8]) -> io::Result<StoreWrite> {
         }
         fs::create_dir_all(dir)?;
         kept::write_synced(dir, "store.json", bytes)?;
+        // Persist the rename and each directory entry create_dir_all may
+        // have added, including plugin-data in the home.
         #[cfg(unix)]
-        fs::File::open(dir)?.sync_all()?;
+        for parent in dir.ancestors().take_while(|p| p.starts_with(_home)) {
+            if let Ok(folder) = fs::File::open(parent) {
+                let _ = folder.sync_all();
+            }
+        }
         Ok(StoreWrite::Written)
     };
     save().inspect_err(|e| log::write(format!("cannot save the store in {}: {e}", dir.display())))

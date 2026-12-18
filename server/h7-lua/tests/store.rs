@@ -100,6 +100,42 @@ fn quota_counts_encoded_data_and_a_failed_replacement_keeps_the_old_value() {
 }
 
 #[test]
+fn a_reloaded_store_over_quota_counts_compact_data_and_refuses_only_growth() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("plugin-data/p");
+    fs::create_dir_all(&dir).unwrap();
+    let file = serde_json::json!({
+        "version": 0,
+        "data": {"pad": "x".repeat(1024 * 1024), "k": "ab"}
+    });
+    fs::write(
+        dir.join("store.json"),
+        serde_json::to_vec_pretty(&file).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        home.path().join("p.luau"),
+        r#"h7.command("check", "", function(_, ctx)
+  local s = h7.store
+  local usage = s.usage()
+  assert(usage.bytes == usage.quota + #'{"k":"ab","pad":""}')
+  assert(table.concat(s.keys(), ",") == "k,pad")
+  local ok, err = s.set("k", "abc")
+  assert(ok == false and err.code == "h7/store_quota")
+  assert(s.get("k") == "ab" and s.usage().bytes == usage.bytes)
+  assert(s.set("k", "cd") and s.get("k") == "cd")
+  assert(s.set("k", "e") and s.usage().bytes == usage.bytes - 1)
+  s.delete("pad")
+  assert(s.usage().bytes == #'{"k":"e"}')
+  assert(s.set("k", "abc"))
+  ctx.notify("ok")
+end)"#,
+    )
+    .unwrap();
+    assert_eq!(run(&mut load(home.path()), "check", ""), ["ok"]);
+}
+
+#[test]
 fn an_unserializable_value_reports_its_path_and_changes_nothing() {
     probe(
         r#"assert(s.set("old", 1))

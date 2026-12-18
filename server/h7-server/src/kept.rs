@@ -306,9 +306,7 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
 /// The caller syncs the directory after the rename on Unix.
 pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let path = dir.join(name);
-    let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temp = dir.join(format!("{name}.{}-{n}.tmp", std::process::id()));
-    let mut file = private(&temp)?;
+    let (temp, mut file) = new_temp(dir, name, &NEXT_TEMP)?;
     let written = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -319,6 +317,20 @@ pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(
         let _ = fs::remove_file(&temp);
     }
     written
+}
+
+/// A crashed server with the same pid may have left its temporary file behind.
+fn new_temp(dir: &Path, name: &str, next: &AtomicU64) -> io::Result<(PathBuf, fs::File)> {
+    let mut retries = 0;
+    loop {
+        let n = next.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!("{name}.{}-{n}.tmp", std::process::id()));
+        match private(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if retries < 3 && e.kind() == io::ErrorKind::AlreadyExists => retries += 1,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// A new file only its owner reads (first messages and rules are in it).
@@ -756,6 +768,18 @@ mod tests {
                 host("docs.rs"),
             ]
         );
+    }
+
+    #[test]
+    fn a_stale_temporary_file_is_skipped_and_left_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let stale = home
+            .path()
+            .join(format!("{FILE}.{}-0.tmp", std::process::id()));
+        fs::write(&stale, "old").unwrap();
+        let (temp, _file) = new_temp(home.path(), FILE, &AtomicU64::new(0)).unwrap();
+        assert_ne!(temp, stale);
+        assert_eq!(fs::read_to_string(stale).unwrap(), "old");
     }
 
     #[test]
