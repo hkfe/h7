@@ -440,7 +440,8 @@ fn content_text(content: &Value) -> String {
     }
 }
 
-fn blocks(value: &Value) -> impl Iterator<Item = &Value> {
+/// The content blocks of a message, in order.
+pub(crate) fn blocks(value: &Value) -> impl Iterator<Item = &Value> {
     value["message"]["content"].as_array().into_iter().flatten()
 }
 
