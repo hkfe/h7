@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::event::{Event, Question, QuestionOption};
+use h7_backend::{Event, Question, QuestionOption};
 
 /// The tool Claude uses to ask the user questions.
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
@@ -33,6 +33,8 @@ pub struct Parser {
     /// Lines to write back to the CLI's stdin: the answers to control
     /// requests H7 does not handle (see [`Parser::take_replies`]).
     replies: Vec<String>,
+    /// Waiting for the answer to this process's optional `initialize`.
+    initializing: bool,
 }
 
 impl Parser {
@@ -57,6 +59,13 @@ impl Parser {
         std::mem::take(&mut self.replies)
     }
 
+    /// The first stdin line when initialization is enabled. Its answer
+    /// belongs to the driver, even if the CLI refuses the request.
+    pub(crate) fn initialize(&mut self) -> String {
+        self.initializing = true;
+        crate::wire::initialize(&[])
+    }
+
     /// The events in one stdout line.
     pub fn line(&mut self, line: &str) -> Vec<Event> {
         let line = line.trim();
@@ -66,12 +75,15 @@ impl Parser {
         let value = serde_json::from_str::<Value>(line)
             .or_else(|_| serde_json::from_str::<Value>(&replace_lone_surrogates(line)));
         let Ok(value) = value else {
-            return vec![Event::Notice {
-                text: format!(
-                    "skipped a line from claude that is not JSON: {}",
-                    cut(line, 120)
-                ),
-            }];
+            // A truncated initialize answer can contain private account
+            // details even when we cannot read its request id.
+            let message = "skipped a line from claude that is not JSON";
+            let text = if self.initializing {
+                message.to_owned()
+            } else {
+                format!("{message}: {}", cut(line, 120))
+            };
+            return vec![Event::Notice { text }];
         };
         match value["type"].as_str().unwrap_or_default() {
             "system" => self.system(&value),
@@ -155,6 +167,16 @@ impl Parser {
     }
 
     fn control_response(&mut self, response: &Value) -> Vec<Event> {
+        if self.initializing && response["request_id"] == crate::wire::INITIALIZE_ID {
+            self.initializing = false;
+            // The payload can include account details. Log only the outcome.
+            crate::log(match response["subtype"].as_str() {
+                Some("success") => "claude initialize: success",
+                Some("error") => "claude initialize: error",
+                _ => "claude initialize: unknown response",
+            });
+            return Vec::new();
+        }
         let events = control_response(response);
         for event in &events {
             match event {

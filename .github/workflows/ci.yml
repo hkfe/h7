@@ -274,7 +274,16 @@ jobs:
           JOB: e2e (${{ matrix.os }})
           # A skipped e2e test is a failure here: that is what this job is for.
           NO_SKIPS: "1"
+          # The snapshot scenes' frames (test/snap.e2e.test.ts).
+          SNAP_OUT: ${{ runner.temp }}/snap
         run: ../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" e2e e2e.test
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: snap-${{ matrix.os }}
+          path: ${{ runner.temp }}/snap/
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -312,12 +321,13 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
-      # install.py, h7 update and the plugin handler promise Python 3.9;
+      # install.py, h7 update, drift and the plugin handler promise Python 3.9;
       # the registry script (in the rest of the handler's tests) needs 3.11.
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.oldest }}
       - run: python -m unittest discover -s tools/h7up -t tools -v
+      - run: python -m unittest discover -s devtools/drift -p "test_*.py" -v
       # The docs generator runs on Vercel's Python 3.9.
       - name: The docs generator on the oldest Python
         run: python -m unittest discover -s devtools/docs -t devtools/docs -v

@@ -2,28 +2,46 @@
 
 use std::collections::BTreeMap;
 
+use h7_backend::{Approval, Image};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// How the user answered an approval.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Approval {
-    /// Run the tool with the input Claude asked about.
-    Allow,
-    /// Run the tool with this input instead.
-    AllowEdited(Value),
-    /// Do not run it; Claude sees the reason.
-    Deny(String),
+/// Sent once per process, distinct from the numbered `h7-1`, `h7-2`, ... requests.
+pub(crate) const INITIALIZE_ID: &str = "h7-initialize";
+
+/// Hook event names as the CLI spells them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum HookEvent {
+    PreToolUse,
+    PostToolUse,
+    UserPromptSubmit,
+    Stop,
+    SubagentStop,
+    PreCompact,
+    SessionStart,
+    SessionEnd,
+    Notification,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Starts the control protocol. Each event takes a list of matchers.
+/// H7 registers none yet, and sends `null` for no hooks, as the SDK does.
+pub fn initialize(hooks: &[HookEvent]) -> String {
+    let matchers: BTreeMap<_, _> = hooks
+        .iter()
+        .filter(|&&event| event != HookEvent::Unknown)
+        .map(|event| (event, json!([])))
+        .collect();
+    let hooks = (!matchers.is_empty()).then_some(matchers);
+    control_request(
+        INITIALIZE_ID,
+        json!({"subtype": "initialize", "hooks": hooks}),
+    )
 }
 
 pub fn user_message(text: &str) -> String {
     json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
-}
-
-/// An image sent with a message: its media type and its bytes, base64.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Image {
-    pub media_type: String,
-    pub data: String,
 }
 
 /// A message with images: content blocks, the images first, then the text.
@@ -112,6 +130,33 @@ mod tests {
 
     fn parsed(line: String) -> Value {
         serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn initialize_without_hooks() {
+        assert_eq!(
+            parsed(initialize(&[])),
+            json!({"type": "control_request", "request_id": "h7-initialize",
+                   "request": {"subtype": "initialize", "hooks": null}})
+        );
+    }
+
+    #[test]
+    fn hook_names_round_trip_and_unknown_events_are_skipped() {
+        let hooks: Vec<HookEvent> =
+            serde_json::from_str(r#"["PreToolUse","SubagentStop","FutureEvent"]"#).unwrap();
+        assert_eq!(
+            hooks,
+            [
+                HookEvent::PreToolUse,
+                HookEvent::SubagentStop,
+                HookEvent::Unknown
+            ]
+        );
+        assert_eq!(
+            parsed(initialize(&hooks))["request"]["hooks"],
+            json!({"PreToolUse": [], "SubagentStop": []})
+        );
     }
 
     #[test]

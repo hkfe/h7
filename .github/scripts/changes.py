@@ -36,6 +36,11 @@ RUST_INPUTS = [
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
     "devtools/h7-qa/*",
+    # Workspace tests run the fuzz targets on seeds and saved regressions.
+    "devtools/h7-fuzz-targets/*",
+    "devtools/fuzz/regressions/*",
+    # h7-claude's reads test checks the parser against it.
+    "devtools/drift/reads.toml",
     # h7-qa's scenarios and stored chats: its tests parse every one.
     "qa/scenarios/*",
     "qa/fixtures/*.jsonl",
@@ -59,7 +64,8 @@ GROUPS = {
     # generated protocol.ts.
     "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts", "qa/fixtures/*"],
     # The TUI, and the protocol it is generated from (ts-rs).
-    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*"],
+    # The snapshot corpus: the TUI's `.snap` writer must read and write it.
+    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.
@@ -69,6 +75,10 @@ GROUPS = {
     "python": [
         "install.py",
         "tools/*",
+        "devtools/drift/*",
+        # Drift checks the recorded lines against their fingerprint.
+        "server/h7-claude/tests/fixtures/*.jsonl",
+        "server/h7-claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "scripts/registry.py",
         ".github/workflows/dispatch-bot.yml",
@@ -107,6 +117,8 @@ GROUPS = {
 # tests read this list (every tracked path either plans a job or is here),
 # so a new top-level path is placed by a person, deliberately.
 NO_JOB = [
+    # Regressions plan jobs above. The rest of cargo-fuzz runs locally.
+    "devtools/fuzz/*",
     "docs/*",
     "*.md",
     "site/*",

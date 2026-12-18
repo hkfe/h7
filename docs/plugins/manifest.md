@@ -70,6 +70,17 @@ Unknown keys are errors, except tables and keys starting with `x-`, which
 are free for tools. `[exports]`, `[storage]` and `[events.<name>]` follow
 [`contract.md`](contract.md).
 
+When the plugins load, H7 checks each runtime's plugins together. Each
+plugin's `[h7] api` must match the plugin API (`h7.about().api`) and its
+`[h7] min` must be at most this H7. Its dependencies must be there, at
+versions that match, and it must not conflict with another (of two that
+conflict, the one whose name sorts later is blocked). A schema-2 plugin
+that fails a check does not load, and neither does any plugin that needs
+it. Each failure is a notice (`h7/api_mismatch`, `h7/h7_too_old`,
+`h7/dep_missing`, `h7/dep_version`, `h7/dep_blocked`, `h7/conflict`,
+`h7/dep_cycle`). The rest load each after what it needs. A plugin with an
+old manifest loads as it always has.
+
 Version ranges follow Cargo's rules: `^0.3` allows `0.3.x`, `^1.2` allows
 `1.x` from `1.2.0`, `~1.2` allows `1.2.x`, and ranges combine with commas
 (`>=1.0, <2.0`).
@@ -81,6 +92,17 @@ permissions `guard`, `context`, `prompt`, `alter` and `steer` each take
 the reason as text, or `true` for none (the prompt then says "no reason
 given"). `run` lists `programs` and `network` lists `hosts`, each with an
 optional `why`. A plugin with a hook permission loads eagerly.
+
+A schema-2 plugin's permissions are its `[permissions]`. Its `--!
+permissions:` and `--! run:` lines no longer count: when they disagree with
+the manifest, H7 says `h7/header_mismatch` and the manifest wins. When H7
+asks the user, the question ends with `(why: <reason>)` (its first line,
+at most 80 characters), or `(no reason given)`; a question about two
+permissions names each.
+
+`manage` is never asked for in the app. A project folder's plugin never
+gets it (H7 says so and drops it). A plugin in the user's folder gets it
+only from a shell, with `h7-server plugin allow <name> manage`.
 
 ### Settings
 
@@ -116,6 +138,32 @@ store: a secret's value is never read from `config.toml`.
 A plugin declares its error codes under `[errors.<code>]` (`<code>`:
 lowercase letters, digits and `_`), shown as `<plugin>/<code>`. H7's own
 codes are `h7/<code>`, listed in `server/h7-manifest/src/core_errors.toml`.
+
+Each has a `level` (`info`, `warn` or `error`), a `message` and a `help`.
+`{name}` in the message or help is filled from the call's `vars`.
+
+- `ctx.problem(code, vars?)` shows the problem (`<plugin>/<code>: message
+  help`) at its level, records it, and returns it as an error value.
+- `h7.fail(code, vars?)` does the same, then raises that value, so
+  `pcall` gets `err.code`.
+- `vars.message` replaces the catalog's message for that one call.
+
+A code that is not declared still shows, as a warning with `vars.message`
+or the code. In a development build, or for a project folder's plugin,
+H7 also says `h7/undeclared_code` once per code. Each plugin shows at most
+5 problems every 10 s; the rest are only recorded. The last 50 are kept,
+across reloads, for its health page.
+
+### Health
+
+`/plugin info <name>` ends with the plugin's health. H7's own checks come
+first: its `plugin.toml`, whether it loaded (and why not), its settings,
+its permissions, whether the programs it runs are on `PATH`, how long it
+takes to load, its errors and overruns, and its last problems. Then come
+the plugin's own checks: a module that has `health(check)` calls
+`check.ok`, `check.info`, `check.warn` or `check.error`, each with
+`(text, code?)`. That function runs under the call budget, and an error
+or an overrun shows as a failed check. Health never loads a plugin.
 
 ## Schema 1
 
