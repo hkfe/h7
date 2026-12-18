@@ -464,10 +464,14 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     hide_console(&mut command);
+    tree::own_group(&mut command);
     let Ok(mut child) = command.spawn() else {
         return false;
     };
+    // A `.cmd` shim's node, and whatever it starts, go with it.
+    let tree = Tree::of(&child);
     let Some(mut stdout) = child.stdout.take() else {
+        tree.kill();
         let _ = child.kill();
         let _ = child.wait();
         return false;
@@ -479,6 +483,7 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
         let _ = tx.send(text);
     });
     let text = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default();
+    tree.kill();
     let _ = child.kill();
     let _ = child.wait();
     text.split(|c: char| c.is_whitespace() || c == ',')
