@@ -24,6 +24,7 @@ import type { App } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
 import { box } from "./box"
 import { agentScreen } from "./agent"
+import { agoNext, counts } from "./list"
 import { pluginScreen, popupBox } from "./plugin"
 import { type Queue, approvalBox, questionBox } from "./cards"
 import { statusLine, topLine, workingLine } from "./chrome"
@@ -136,7 +137,8 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   const popupKey = app.popupOnTop()
   const popup = popupKey === undefined ? undefined : app.popups.get(popupKey)
   if (popup && overlay.length === 0) {
-    const drawn = popupBox(popup, columns, shown - 1)
+    if (popup.list && counts(popup.list.piece)) app.animator.need(agoNext(now))
+    const drawn = popupBox(popup, columns, shown - 1, now)
     const left = width(plain(drawn[0]!.slice(0, 1)))
     // The box without its margin, blending into new lines if it has a transition.
     const boxRows = app.blend(

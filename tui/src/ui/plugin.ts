@@ -5,6 +5,7 @@
 
 import type { App, PluginPopup, PluginScreen } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width } from "../view/text"
+import { agoNext, counts, footerText, listBody, listScreen } from "./list"
 import type { Screen } from "./screen"
 
 const T3: Style = { fg: "t3" }
@@ -16,6 +17,13 @@ const T4: Style = { fg: "t4" }
  * them, and its hint on the last row.
  */
 export function pluginScreen(app: App, piece: PluginScreen, columns: number, rows: number, now: number): Screen {
+  if (piece.list) {
+    if (counts(piece.list.piece)) app.animator.need(agoNext(now))
+    const { lines, hint } = listScreen(piece.list, columns, rows, now)
+    const chat = app.blend(`screen:${piece.key}`, lines, piece.transition, now).slice(0, Math.max(0, rows - hint.length))
+    while (chat.length < rows - hint.length) chat.push([])
+    return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom: hint, cursor: undefined }
+  }
   const hint = piece.hint ? [piece.hint] : []
   const lines = app.blend(`screen:${piece.key}`, piece.lines, piece.transition, now).slice(0, Math.max(0, rows - hint.length))
   const room = rows - lines.length - hint.length
@@ -61,9 +69,12 @@ function briefRows(prompt: string, n: number, total: number, columns: number): L
  * from the edge; its title and `right` on the top edge, its footer on the
  * bottom edge, its lines between. `width` is the box's, borders included.
  */
-export function popupBox(piece: PluginPopup, columns: number, room: number): Line[] {
+export function popupBox(piece: PluginPopup, columns: number, room: number, now = Date.now()): Line[] {
   const w = Math.max(12, Math.min(piece.width ?? 60, columns - 2))
   const inner = w - 2
+  if (piece.list) {
+    piece = { ...piece, lines: listBody(piece.list, inner, Math.max(1, room - 2), now), footer: footerText(piece.list.piece) }
+  }
   const left = Math.max(0, columns - 2 - w)
   const pad = span(" ".repeat(left))
   const title: Line = [span("─ ", T4), span(piece.title, { fg: "t1", bold: true }), span(" ", T4)]
