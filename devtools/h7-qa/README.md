@@ -1,8 +1,7 @@
 # h7-qa
 
-A scripted QA client for `h7-server`. It runs TOML scenarios, each against
-a fresh server on its own temp home, with fake-claude as `claude`. It is
-never installed or released.
+A scripted QA client for `h7-server`. Run TOML scenarios or drive the
+server from stdin with [`repl`](#repl). It is never installed or released.
 
 ```
 cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
@@ -20,13 +19,63 @@ target/debug/h7-qa run qa/scenarios/smoke/open-send.toml --keep --json
 
 It exits 0 when every scenario passed, 1 when one failed, 2 on bad usage.
 
+## REPL
+
+`h7-qa repl [--home DIR] [--client NAME]... [--server BIN]` reads one
+request or directive per line. Quote the heredoc delimiter so the shell
+leaves `$WORK` and saved values alone.
+
+```sh
+target/debug/h7-qa repl --client a --client b <<'EOF'
+# Open a thread from a, then attach b to the same thread.
+{"type":"session.open","cwd":"$WORK"}
+#wait {"type":"ok","result":{"session":{"session_id":"*"}}} 5000
+#save sid result.session.session_id
+#client b
+{"type":"session.open","session_id":"${sid}","cwd":""}
+#wait ok 5000
+{"type":"session.send","session_id":"${sid}","text":"ping"}
+#wait {"type":"event","event":{"kind":"text","text":"pong"}} 5000
+EOF
+```
+
+Each client connects and says hello. The first is current, or `a` if
+you gave no names. Every server message, including `hello_ok`, goes to
+stdout as one JSON line. With multiple clients each line starts with
+the client name and a tab.
+
+- A JSON object sends a request. The REPL adds an `id` if missing.
+  Use `$WORK` for the temporary chat folder, where fake-claude replays
+  the same `text.jsonl` fixture as `run`.
+- `#client NAME` switches to another client opened with `--client`.
+- `#wait ok 5000` and `#wait {"type":"ok"} 5000` both wait up to five
+  seconds for an `ok`. A wait uses the scenario subset matcher and
+  consumes messages through the match on this client only. Messages
+  already printed since its last match count too.
+- `#save NAME PATH` takes a dotted path from the last match. Use
+  `"${NAME}"` in later requests or waits, across clients. A whole value
+  keeps its JSON type. Inside a longer string it becomes text.
+- `#sleep MS` pauses input while messages keep printing. Blank lines
+  and lines starting with `# ` are ignored.
+
+EOF closes the clients, stops any server the REPL started and exits 0.
+A failed wait reports the last messages on stderr and exits 1. Bad JSON,
+unknown directives and invalid arguments exit 2. On failure the REPL
+keeps its server's temp folder and prints the path on stderr.
+
 ## Isolation
 
-Every server gets a temp folder holding its home (`H7_HOME`), Claude's
-folder (`CLAUDE_CONFIG_DIR`), its chat locks (`H7_LOCK_DIR`) and the work
-folder `$WORK`. `config.toml` sets `claude` to fake-claude. A scenario may
-not set `claude` or `discord` in its `config`, nor any of those variables
-in its `env`. There is no way to point h7-qa at a real home.
+Each scenario and the default REPL get a temp folder holding the server's
+home (`H7_HOME`), Claude's folder (`CLAUDE_CONFIG_DIR`), its chat locks
+(`H7_LOCK_DIR`) and the work folder `$WORK`. `config.toml` sets `claude`
+to fake-claude. A scenario may not set `claude` or `discord` in its
+`config`, nor any of those variables in its `env`. The REPL ignores
+inherited `H7_HOME`.
+
+`repl --home DIR` attaches to the server already listening for that
+home and leaves it running. It never starts one there, because that
+home's `config.toml` might run the real `claude`. Use it only with a QA
+home whose server uses fake-claude. The REPL refuses `~/.h7`.
 
 ## Scenarios
 
