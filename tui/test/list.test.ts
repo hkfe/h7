@@ -27,7 +27,7 @@ const rows: Row[] = [
   row("t:1", "fix the resize crash", { mark: { text: "▶" } }, { where: [{ text: "here" }], now: [{ text: "Edit tui/src/ui/screen.ts" }], time: { ago_ms: NOW - 120_000 } }),
   row("a:1", "trace the render path", { depth: 1 }, { now: [{ text: "Grep onResize" }], time: { ago_ms: NOW - 41_000 } }),
   row("a:2", "check the e2e suite", { depth: 1 }, { time: { ago_ms: NOW - 3_600_000 } }),
-  row("h", "other threads", { heading: true }),
+  row("h", "other threads", { heading: true, glyph: undefined }),
   row("t:2", "old refactor of the hub", { dim: true }, { where: [{ text: "h7" }], time: { ago_ms: NOW - 86_400_000 * 2 } }),
 ]
 
@@ -134,4 +134,18 @@ test("no rows: the list's empty text; a screen has its title, a rule and its key
   expect(plain(lines[0]!)).toBe(" threads")
   expect(plain(lines[1]!)).toBe("─".repeat(80))
   expect(plain(hint[1]!)).toBe(" enter open  esc back  ")
+})
+
+test("a heading with a glyph keeps the glyph column (a plan's todo); the selection still skips it", () => {
+  const plan: Row[] = [
+    { id: "todo:1", heading: true, glyph: { text: "◆" }, cells: { name: [{ text: "fix the layout math" }] } },
+    { id: "a:1", depth: 1, glyph: { text: "⠋" }, cells: { name: [{ text: "trace the render path" }] } },
+    { id: "h", heading: true, cells: { name: [{ text: "other agents" }] } },
+  ]
+  const view = adopt(undefined, piece({ rows: plan }))
+  expect(view.selected).toBe("a:1")
+  const out = text(view, 100, 5)
+  expect(out[0]).toStartWith("   ◆ fix the layout math")
+  expect(out[1]).toStartWith("▌  └ ⠋ trace the render path")
+  expect(out[2]).toStartWith("   other agents")
 })

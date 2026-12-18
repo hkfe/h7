@@ -237,10 +237,12 @@ function rowLine(rows: Row[], i: number, placed: Placed[], w: number, selected: 
     const last = !next || (next.depth ?? 0) < depth
     line.push(span(`${"  ".repeat(depth - 1)}${last ? "└" : "├"} `, T4))
   }
-  if (!row.heading) line.push(...one(row.glyph, 1), span(" "))
+  // A heading has no glyph column unless it brings a glyph (a plan's todo).
+  const glyph = !row.heading || row.glyph !== undefined
+  if (glyph) line.push(...one(row.glyph, 1), span(" "))
   placed.forEach((p, k) => {
     if (k > 0) line.push(span(" ".repeat(GAP)))
-    const lead = k === 0 ? 2 * depth + (row.heading ? -2 : 0) : 0
+    const lead = k === 0 ? 2 * depth + (glyph ? 0 : -2) : 0
     const cw = Math.max(0, p.width - lead)
     const text = cutSpans(cellSpans(row, p.column, now), cw)
     line.push(...pad(text, cw, p.column.align === "right"))
