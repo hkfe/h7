@@ -1,6 +1,6 @@
 //! The `presence` permission through a real server, against a fake
 //! Discord pipe or socket of the test's own. Never a real Discord.
-
+#![cfg(feature = "discord")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 mod support;
@@ -82,7 +82,7 @@ fn fake_discord(test: &str) -> (PathBuf, Log) {
 }
 
 /// Only the test's plugin, and the test's app id.
-const QUIET: &str = "[plugins]\ndisabled = [\"motion\", \"themes\", \"status\", \"agents\", \"thinking\", \"git\", \"chats\", \"models\", \"working\", \"saver\", \"autotitle\", \"approvals\"]\n\n[discord]\nclient_id = \"999\"\n";
+const QUIET: &str = "[plugins]\ndisabled = [\"motion\", \"themes\", \"status\", \"agents\", \"thinking\", \"git\", \"chats\", \"models\", \"working\", \"saver\", \"autotitle\", \"approvals\", \"fork\"]\n\n[discord]\nclient_id = \"999\"\n";
 
 async fn until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
