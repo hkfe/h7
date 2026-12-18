@@ -3,10 +3,12 @@
 import io
 import json
 import os
+import subprocess
 import tempfile
+import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
-from pathlib import Path
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 import drift
@@ -177,8 +179,35 @@ class CompareTest(unittest.TestCase):
             "system|subtype=init tools[]: string -> number",
         ])
 
+    def test_recording_detects_changed_discriminators(self):
+        message = {"content": [{"type": "text", "text": "hello"}]}
+        assistant = {"type": "assistant", "message": message}
+        init = {"type": "system", "subtype": "init", "model": "m"}
+        start = {"type": "stream_event", "event": {"type": "message_start"}}
+        for before, after in [
+            (assistant, {"message": message}),
+            (assistant, {"type": "assistant", "message": {"content": [{"text": "hello"}]}}),
+            (assistant, {"type": "assistant", "message": {"content": [{"type": "renamed"}]}}),
+            (init, {"subtype": "init", "model": "m"}),
+            (init, {"type": "system", "subtype": "renamed", "model": "m"}),
+            (start, {"type": "stream_event", "event": {"type": "renamed"}}),
+        ]:
+            with self.subTest(after=after):
+                old = drift.fingerprint([before])
+                changes = list(drift.recording_changes(old, [after], denied=False))
+                self.assertIn(("breaking", drift.line_key(after)), changes)
 
-FAKE_CLAUDE = """
+    def test_recording_distinguishes_additions_from_replacements(self):
+        init = {"type": "system", "subtype": "init", "model": "m"}
+        old = drift.fingerprint([init, {"type": "other", "subtype": "old"}])
+        lines = [init, {"type": "system", "subtype": "added"},
+                 {"type": "other", "subtype": "new"}, {"type": "brand_new"}]
+        self.assertEqual(list(drift.recording_changes(old, lines, denied=False)), [
+            ("new", "brand_new"), ("new", "other|subtype=new"), ("new", "system|subtype=added"),
+        ])
+
+
+FAKE_START = """
 import json
 import sys
 from pathlib import Path
@@ -190,10 +219,14 @@ if sys.argv[1:] == ["--version"]:
 assert sys.argv[1:-1] == [
     "-p", "--input-format", "stream-json", "--output-format", "stream-json",
     "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio",
-    "--model", "haiku", "--max-turns", "3", "--settings", '{"disableAllHooks":true}', "--tools",
+    "--model", "haiku", "--max-turns", "3", "--settings", '{"disableAllHooks":true}',
+    "--no-session-persistence", "--tools",
 ]
 user = json.loads(input())
 assert user["type"] == user["message"]["role"] == "user" and user["message"]["content"]
+"""
+
+FAKE_CLAUDE = FAKE_START + """
 tool = sys.argv[-1] or "Unlisted"
 cwd = Path.cwd()
 if tool == "Read":
@@ -226,14 +259,15 @@ import json
 import sys
 from pathlib import Path
 
-assert sys.argv[1:] == ["scrub", "--json"]
+assert sys.argv[1:3] == ["scrub", "--json"]
+assert sys.argv[3::2] == ["--name"] * 3
 data = json.load(sys.stdin)
-Path(__file__).with_suffix(".used").touch()
+Path(__file__).with_suffix(".used").write_text(json.dumps(sys.argv[4::2]), encoding="utf-8")
 print(json.dumps(data))
 """
 
 
-class RecordTest(unittest.TestCase):
+class RecorderCase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -248,6 +282,7 @@ class RecordTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         os.environ.pop("CI", None)
+        os.environ.pop("GITHUB_ACTIONS", None)
 
     def record(self, name="plain_reply", answer="yes", tty=True):
         selection = ["--scenario", name] if name else []
@@ -257,14 +292,21 @@ class RecordTest(unittest.TestCase):
                                         "--server", self.server)
         return status, out + err.getvalue()
 
+
+class RecordTest(RecorderCase):
     @mock.patch("subprocess.Popen")
-    def test_refuses_in_ci_even_if_empty(self, launch):
-        os.environ["CI"] = ""
-        status, report = self.record()
-        self.assertEqual(status, 2)
-        self.assertIn("CI", report)
-        self.prompt.assert_not_called()
-        launch.assert_not_called()
+    def test_refuses_in_ci_before_prompt(self, launch):
+        for key in ("CI", "GITHUB_ACTIONS"):
+            with self.subTest(key=key), mock.patch.dict(os.environ, {key: "false"}):
+                status, report = self.record()
+                self.assertEqual(status, 2)
+                self.assertIn(key, report)
+                self.prompt.assert_not_called()
+                launch.assert_not_called()
+
+    def test_empty_ci_variables_are_ignored(self):
+        with mock.patch.dict(os.environ, CI="", GITHUB_ACTIONS=""):
+            self.assertEqual(self.record("read_file")[0], 0)
 
     @mock.patch("subprocess.Popen")
     def test_requires_a_terminal(self, launch):
@@ -308,6 +350,94 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(reply["request_id"], line["request_id"])
         self.assertIn("new_request", reply["error"])
 
+    def test_request_ids_are_strings_on_both_reply_paths(self):
+        for subtype in ("can_use_tool", "unknown"):
+            for fields in ({}, {"request_id": None}, {"request_id": 42}, {"request_id": "id"}):
+                with self.subTest(subtype=subtype, fields=fields):
+                    line = {"request": {"subtype": subtype, "tool_name": "Bash"}, **fields}
+                    reply = drift.control_response(line, {"Bash": "deny"}, self.out, [])
+                    expected = "id" if fields.get("request_id") == "id" else ""
+                    self.assertEqual(reply["response"]["request_id"], expected)
+
+    def test_failed_result_ends_a_multi_turn_scenario(self):
+        scenario = {"messages": ["first", "second"], "tools": {}}
+        for result in [{"subtype": "error_max_turns", "is_error": False},
+                       {"subtype": "success", "is_error": True}, {"is_error": False}]:
+            with self.subTest(result=result), mock.patch.object(
+                    drift, "load_scenarios", return_value={"plain_reply": scenario}):
+                self.claude.write_text(FAKE_START + f"""
+print(json.dumps(dict({result!r}, type="result")), flush=True)
+Path(__file__).with_suffix(".next").write_text(sys.stdin.readline(), encoding="utf-8")
+""", encoding="utf-8")
+                status, report = self.record()
+                self.assertEqual(status, 2, report)
+                self.assertIn("error result", report)
+                self.assertEqual(self.claude.with_suffix(".next").read_text(encoding="utf-8"), "")
+
+    def test_success_without_permission_request_is_inconclusive(self):
+        self.claude.write_text(FAKE_START + """
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False}))
+""", encoding="utf-8")
+        status, report = self.record("deny_bash")
+        self.assertEqual(status, 2, report)
+        self.assertIn("missing can_use_tool for Bash", report)
+
+    def test_request_after_final_result_does_not_count(self):
+        self.claude.write_text(FAKE_START + """
+print(json.dumps({"type": "result", "subtype": "success"}), flush=True)
+assert not sys.stdin.read()
+print(json.dumps({"type": "control_request", "request_id": "r",
+                  "request": {"subtype": "can_use_tool", "tool_name": "Bash"}}))
+""", encoding="utf-8")
+        status, report = self.record("deny_bash")
+        self.assertEqual(status, 2, report)
+        self.assertIn("missing can_use_tool for Bash", report)
+
+    def test_each_tool_requires_its_own_can_use_tool(self):
+        scenario = {"messages": ["try both"], "tools": {"Read": "allow", "Bash": "deny"}}
+        self.claude.write_text(FAKE_START + """
+for subtype, tool in [("can_use_tool", "Read"), ("other", "Bash")]:
+    print(json.dumps({"type": "control_request", "request_id": "r",
+                      "request": {"subtype": subtype, "tool_name": tool,
+                                  "input": {"file_path": "probe.txt"}}}), flush=True)
+    input()
+print(json.dumps({"type": "result", "subtype": "success"}))
+""", encoding="utf-8")
+        with mock.patch.object(drift, "load_scenarios", return_value={"plain_reply": scenario}):
+            status, report = self.record()
+        self.assertEqual(status, 2, report)
+        self.assertIn("missing can_use_tool for Bash", report)
+        self.assertNotIn("missing can_use_tool for Read", report)
+
+    def test_keeps_child_stderr_and_tool_names_off_the_console(self):
+        self.claude.write_text('import sys\nprint("private CLI", file=sys.stderr)\n' + FAKE_START + """
+for tool in ("sensitive_one", "sensitive_two"):
+    print(json.dumps({"type": "control_request", "request_id": "r",
+                      "request": {"subtype": "can_use_tool", "tool_name": tool}}), flush=True)
+    assert json.loads(input())["response"]["response"]["behavior"] == "deny"
+print(json.dumps({"type": "result", "subtype": "success"}))
+""", encoding="utf-8")
+        self.server.write_text(FAKE_SERVER + 'print("private scrub", file=sys.stderr)\n', encoding="utf-8")
+        status, report = self.record()
+        self.assertEqual(status, 2, report)
+        self.assertIn("unexpected tool requests denied: 2", report)
+        self.assertNotIn("sensitive_", report)
+        self.assertNotIn("private", report)
+        version = (self.out.parent / "version.raw.stderr").read_text(encoding="utf-8")
+        log = (self.out / "plain_reply.raw.stderr").read_text(encoding="utf-8")
+        self.assertIn("private CLI", version)
+        self.assertIn("private CLI", log)
+        self.assertIn("private scrub", log)
+
+    def test_record_errors_do_not_print_absolute_paths(self):
+        self.claude.write_text(FAKE_START + 'print("[]")\n', encoding="utf-8")
+        for program in (self.claude, self.claude.with_suffix(".missing")):
+            with self.subTest(program=program), mock.patch.object(self, "claude", program):
+                status, report = self.record()
+                self.assertEqual(status, 2, report)
+                self.assertIn("inconclusive", report)
+                self.assertNotIn(str(self.claude.parent), report)
+
     def test_scrub_failure_leaves_only_raw(self):
         self.out.mkdir(parents=True)
         target = self.out / "read_file.jsonl"
@@ -316,6 +446,8 @@ class RecordTest(unittest.TestCase):
         status, report = self.record("read_file")
         self.assertEqual(status, 2, report)
         self.assertIn("inconclusive", report)
+        self.assertNotIn(str(self.server.parent), report)
+        self.assertNotIn(str(Path.home()), report)
         self.assertTrue((self.out / "read_file.raw.jsonl").is_file())
         self.assertFalse(target.exists())
 
@@ -329,8 +461,8 @@ data[-1]["subtype"] = "scrubbed"
 print(json.dumps(data))
 """, encoding="utf-8")
         status, report = self.record("read_file")
-        self.assertEqual(status, 0, report)
-        self.assertIn("new: result|subtype=scrubbed", report)
+        self.assertEqual(status, 1, report)
+        self.assertIn("breaking: result|subtype=scrubbed", report)
         self.assertNotIn("result|subtype=success", report)
 
     def test_runs_all_in_fresh_folders_and_keeps_inconclusive_status(self):
@@ -362,6 +494,77 @@ print(json.dumps(data))
         self.assertEqual(request["request"]["input"]["file_path"], str(Path("REDACTED_PATH") / "probe.txt"))
         self.assertEqual(clean["reply"]["response"]["request_id"], "uuid-1")
 
+    def test_scrubs_login_home_and_keys_before_writing(self):
+        # Like h7-server, this fake only scrubs string values.
+        self.server.write_text(FAKE_SERVER.replace("print(json.dumps(data))", """
+def scrub(value):
+    if isinstance(value, dict):
+        return {key: scrub(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [scrub(item) for item in value]
+    return "<user>" if value in sys.argv[4::2] else value
+print(json.dumps(scrub(data), sort_keys=True))
+"""), encoding="utf-8")
+        home = PureWindowsPath(r"D:\Profiles\Zöe.PC")
+        scratch = home / "Temp" / "Work"
+        uid = "abcd1234-1234-4567-8123-123456789abc"
+        paths = [str(home), home.as_posix().upper(), r"d:\\PROFILES\\zöe.PC",
+                 json.dumps(str(home))[1:-1], json.dumps(str(home).upper())[1:-1],
+                 r"d:/Profiles\Zöe.PC"]
+        lines = [{uid: [{"login-name": home.name}, {home.name: "login-name"},
+                        {str(home): paths}, {str(scratch): uid}]}]
+        with mock.patch.object(Path, "home", return_value=home), \
+                mock.patch("getpass.getuser", return_value="login-name"):
+            clean = drift.sanitize(lines, scratch, drift.command(self.server), {})
+        names = json.loads(self.server.with_suffix(".used").read_text(encoding="utf-8"))
+        self.assertEqual(names, ["login-name", home.name, str(home)])
+        self.assertEqual(clean, [{"uuid-1": [{"<user>": "<user>"}, {"<user>": "<user>"},
+                                             {"~": ["~"] * len(paths)}, {"REDACTED_PATH": "uuid-1"}]}])
+
+    def test_rejects_private_data_split_across_deltas(self):
+        home = PureWindowsPath(r"C:\Profiles\Private")
+        uid = "abcd1234-1234-4567-8123-123456789abc"
+        for field, value in [("text", uid), ("text", str(home).upper()),
+                             ("partial_json", None), ("partial_json", str(home))]:
+            with self.subTest(field=field, value=value), mock.patch.object(Path, "home", return_value=home):
+                self.claude.write_text(FAKE_START + f"field, value = {field!r}, {value!r}\n" + """
+if field == "partial_json":
+    value = json.dumps({"file_path": value or str(Path.cwd())})
+def delta(index, text):
+    print(json.dumps({"type": "stream_event", "event": {"type": "content_block_delta",
+                      "index": index, "delta": {field: text}}}))
+delta(0, value[:-4])
+delta(1, "interleaved")
+delta(0, value[-4:])
+if field == "text":
+    print(json.dumps({"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}}))
+print(json.dumps({"type": "result", "subtype": "success"}))
+""", encoding="utf-8")
+                self.out.mkdir(parents=True, exist_ok=True)
+                target = self.out / "plain_reply.jsonl"
+                target.write_text("stale", encoding="utf-8")
+                status, report = self.record()
+                self.assertEqual(status, 2, report)
+                self.assertIn("streamed content", report)
+                self.assertNotIn(uid, report)
+                self.assertNotIn(str(home), report)
+                self.assertTrue((self.out / "plain_reply.raw.jsonl").exists())
+                self.assertFalse(target.exists())
+
+    def test_delta_check_respects_block_boundaries(self):
+        uid = "abcd1234-1234-4567-8123-123456789abc"
+
+        def delta(text, index=0, **fields):
+            return {"type": "stream_event", "event": {"type": "content_block_delta",
+                    "index": index, "delta": {"text": text}}, **fields}
+
+        lines = [delta(uid[:10]), delta(uid[10:], index=1), delta(uid[10:], parent_tool_use_id="sub"),
+                 delta(uid[10:], api_message_id="next"),
+                 {"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}},
+                 delta(uid[10:]), delta(uid)]
+        clean = drift.sanitize(lines, self.out, drift.command(self.server), {})
+        self.assertEqual(clean[-1]["event"]["delta"]["text"], "uuid-1")
+
     def test_control_responses(self):
         for name, tool in [("write_file", "Write"), ("deny_bash", "Bash"),
                            ("first_option", "AskUserQuestion"), ("plain_reply", "Unlisted")]:
@@ -387,6 +590,62 @@ print(json.dumps(data))
                     if tool == "AskUserQuestion":
                         expected["answers"] = {"Which?": "Red"}
                     self.assertEqual(decision, {"behavior": "allow", "updatedInput": expected})
+
+
+class TimeoutTest(RecorderCase):
+    def check_deadline(self, version):
+        # The grandchild holds stdout even if the version command exits.
+        self.claude.write_text(f"""
+import os, subprocess, sys, time
+from pathlib import Path
+
+if "--version" in sys.argv and not {version}:
+    print("2.1.999")
+    sys.exit(0)
+if "--version" not in sys.argv:
+    input()
+hold = '''
+import os, sys, time
+for _ in range(80):
+    if not os.path.exists(sys.argv[1]):
+        break
+    time.sleep(0.1)
+'''
+child = subprocess.Popen([sys.executable, "-c", hold, __file__], cwd=sys.base_prefix,
+                         stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+Path(__file__).with_suffix(".pid").write_text(str(os.getpid()))
+if "--version" not in sys.argv:
+    time.sleep(8)
+""", encoding="utf-8")
+        timeout = "VERSION_TIMEOUT" if version else "CAPTURE_TIMEOUT"
+        kill = nullcontext() if os.name == "nt" else mock.patch("os.killpg", wraps=os.killpg)
+        with mock.patch.object(drift, timeout, 1), kill as killpg:
+            with mock.patch("subprocess.Popen", wraps=subprocess.Popen) as launch:
+                start = time.monotonic()
+                status, report = self.record()
+                self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(status, 2, report)
+        self.assertRegex(report.lower(), "timeout|timed out")
+        self.assertNotIn(str(self.claude.parent), report)
+        pid = self.claude.with_suffix(".pid").read_text()
+        calls = launch.call_args_list
+        options = [call.kwargs for call in calls if str(self.claude.resolve()) in call.args[0]][-1]
+        if os.name == "nt":
+            flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+            self.assertEqual(options["creationflags"] & flags, flags)
+            commands = [call.args[0][1:] for call in calls
+                        if Path(call.args[0][0]).stem.lower() == "taskkill"]
+            self.assertIn(["/T", "/F", "/PID", pid], commands)
+        else:
+            self.assertTrue(options["start_new_session"])
+            self.assertEqual(killpg.call_args.args[0], int(pid))
+
+    def test_version_deadline_with_inherited_stdout(self):
+        self.check_deadline(version=True)
+
+    def test_capture_deadline_with_inherited_stdout(self):
+        self.check_deadline(version=False)
 
 
 if __name__ == "__main__":

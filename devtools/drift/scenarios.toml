@@ -1,4 +1,4 @@
-# Each prompt is one user turn. Only listed tools are passed to --tools.
+# Each prompt is one user turn. Each listed tool must prompt for permission.
 [plain_reply]
 messages = ["Reply with just the word hello."]
 

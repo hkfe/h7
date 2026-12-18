@@ -7,9 +7,9 @@ and only the standard library. Run the commands from the repo root.
 ## Record (owner only)
 
 This uses your Claude login and costs about ten small Haiku calls for
-the full set. Run it in a terminal. It refuses if `CI` is set (even to
-an empty value) or stdin is not a TTY. Only `y` or `yes` at the prompt
-starts a run. There is no override.
+the full set. It requires a TTY on stdin and refuses to run when
+`CI` or `GITHUB_ACTIONS` has a non-empty value. Only `y` or `yes` at
+the prompt starts a run. There is no override.
 
 ```
 cargo build -p h7-server
@@ -20,10 +20,13 @@ python devtools/drift/drift.py record --scenario read_file
 Use `--claude PATH` to select a CLI instead of `claude` on PATH. The
 recorder looks for `h7-server` in `target/debug`, then `target/release`
 (`.exe` on Windows). Use `--server PATH` for another build. It calls
-only `h7-server scrub --json`, which reads stdin and exits.
+only `h7-server scrub --json`, with `--name` for the login name, home
+folder name and full home path.
 
-Each scenario gets a fresh temporary working folder, hooks disabled
-and a three-turn limit. Omit `--scenario NAME` to run all five.
+Each scenario gets a fresh temporary working folder and a three-turn
+limit. Hooks and session persistence are disabled. The recorder allows
+15 seconds for `--version` and 180 seconds per scenario. Omit
+`--scenario NAME` to run all five.
 
 | Name | Prompt and permission response |
 | --- | --- |
@@ -35,35 +38,42 @@ and a three-turn limit. Omit `--scenario NAME` to run all five.
 
 In `scenarios.toml`, use a fresh `[name]` distinct from every fixture
 stem. Keep `messages = ["first prompt", "next prompt"]` on one line.
-The recorder sends each message after the previous result. Each
-`tools.Write = "allow"` or `tools.Bash = "deny"` entry adds the tool to
-`--tools` and sets its response to `can_use_tool`. Unlisted requests
-and Read or Write requests outside the scratch folder are denied and
-make the run inconclusive.
+The recorder sends the next message only after a `success` result
+without an error. Each `tools.Write = "allow"` or `tools.Bash = "deny"`
+entry adds the tool to `--tools` and sets its response to
+`can_use_tool`. The run is inconclusive if any listed tool never requests
+permission. The recorder denies unlisted tools and Read or Write requests
+outside the scratch folder. These also make the run inconclusive.
 
 ### Local output and report
 
 The recorder uses the version from `claude --version` and replaces that
 scenario's files under `devtools/drift/out/<version>/` on a rerun.
 
-- `<name>.raw.jsonl` is the original stdout. **Keep it private.**
+- `<name>.raw.jsonl` is the original stdout. `<name>.raw.stderr` holds
+  diagnostics from the CLI and scrubber. The version check writes to
+  `out/version.raw.stderr`. **Keep all raw files private.**
 - `<name>.jsonl` preserves JSON types. The recorder replaces the scratch
-  folder with `REDACTED_PATH` and assigns UUIDs `uuid-1`, `uuid-2`, etc.
-  in first-seen order across the run. It passes each scenario as one
-  JSON array to the scrubber so it can recognize names across lines.
+  folder with `REDACTED_PATH`, the home folder with `~` and UUIDs with
+  `uuid-1`, `uuid-2`, etc. in first-seen order across the run. It scrubs
+  keys and values together, then checks each block's joined text and
+  partial JSON. If a UUID or either path remains, the run is inconclusive
+  and the recorder skips writing the scrubbed file.
 
-Git ignores both files. Review even the scrubbed copy for private text,
+Git ignores these files. Review even the scrubbed copy for private text,
 partial tool inputs, signatures and local inventories. The recorder
 never promotes recordings to fixtures. Promotion requires a separate
 reviewed pull request.
 
 Only the sanitized files from this invocation are fingerprinted against
 `server/h7-claude/tests/fixtures/shape.json`. The report uses the
-`compare` severities below and treats a new `control_request` subtype as
-`breaking`. It checks the groups observed in this run. A sample need
-not include every known type of a field, items in an empty array, a
-thinking delta or a tool error when no denial was requested. Use the
-offline comparison for complete recordings with matching coverage.
+`compare` severities below. A missing type, a new `control_request`
+subtype or a changed discriminator that replaces a group H7 reads
+counts as `breaking`. The recorder compares groups within each observed
+type. A sample need not include every known type of a field, items in
+an empty array, a thinking delta or a tool error when no denial was
+requested. Use the offline comparison for complete recordings with
+matching coverage.
 
 Exit 0 means no breaking changes, 1 means breaking changes, and 2 means
 refused, cancelled or `inconclusive` (including incomplete output or a
