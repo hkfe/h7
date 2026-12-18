@@ -25,11 +25,15 @@ default = ["discord"]
 # Discord Rich Presence (h7-discord). Without it the server never looks
 # for Discord, and plugins' `h7.presence` shows nothing.
 discord = ["dep:h7-discord", "h7-lua/discord"]
+# Chaos test hooks (h7_core::testkit): faults, a fixed clock, seeded
+# plugins. Never in a release build; `--version` says `+testkit`.
+testkit = ["h7-core/testkit", "h7-lua/testkit"]
 
 [build-dependencies]
 toml.workspace = true
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

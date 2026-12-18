@@ -19,6 +19,8 @@ default = ["discord"]
 # Discord Rich Presence's types come from h7-discord; without it,
 # `h7.presence` takes the same tables and the server shows nothing.
 discord = ["dep:h7-discord"]
+# Under H7_TEST_CLOCK and H7_TEST_SEED: os.time and math.random fixed.
+testkit = ["h7-core/testkit"]
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

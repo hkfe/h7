@@ -137,6 +137,7 @@ pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let temp = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
+    crate::testkit::fault("home.write")?;
     write_private(&temp, bytes)?;
     // The new file is as private as the one it replaces.
     #[cfg(unix)]
@@ -521,7 +522,7 @@ fn copy_aside_as(home: &Path, path: &Path, text: &str, prefix: &str) -> io::Resu
             return Ok(entry.path());
         }
     }
-    let stamp = std::time::SystemTime::now()
+    let stamp = crate::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);

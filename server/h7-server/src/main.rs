@@ -24,6 +24,8 @@ mod presence;
 mod requests;
 mod seed;
 
+use std::fs;
+use std::io;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -44,7 +46,9 @@ fn main() -> ExitCode {
         Some("scrub") => return scrub_command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
         Some("--version" | "-V") => {
-            println!("h7-server {}", env!("CARGO_PKG_VERSION"));
+            // A testkit build says so: a release must never be one.
+            let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
+            println!("h7-server {}{testkit}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Some("--registry-ref") => {
@@ -62,6 +66,7 @@ fn main() -> ExitCode {
     };
     private_home(&home);
     log::init(&home);
+    h7_core::testkit::set_home(&home);
     // The home is this server's before anything in it changes.
     let endpoint = transport::endpoint(&home);
     let _lock = match lock::take(&home, &endpoint, lock::WAIT) {
@@ -92,6 +97,9 @@ fn main() -> ExitCode {
             .for_each(|line| log::write(format!("default plugins: {line}"))),
         Err(e) => log::write(format!("cannot install the default plugins: {e}")),
     }
+    if let Err(e) = install_types(&home) {
+        log::write(format!("cannot install types/h7.d.luau: {e}"));
+    }
     let core = match Core::with_home(home.clone()) {
         Ok(core) => core,
         Err(e) => return fail(format!("cannot read the config: {e}")),
@@ -104,6 +112,21 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime.block_on(serve(&home, core, key)),
         Err(e) => fail(format!("cannot start: {e}")),
     }
+}
+
+/// Installs this server's plugin definitions for Luau editors. Leave an
+/// up-to-date file alone so a restart does not trigger a reload.
+fn install_types(home: &Path) -> io::Result<()> {
+    let dir = home.join("types");
+    let path = dir.join("h7.d.luau");
+    let types = h7_lua::TYPES.as_bytes();
+    match fs::read(&path) {
+        Ok(bytes) if bytes == types => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir_all(&dir)?,
+        Err(e) => return Err(e),
+    }
+    h7_core::write_replacing(&path, types)
 }
 
 async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
@@ -409,6 +432,28 @@ fn private_home(home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_types_are_written_only_when_missing_or_changed() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("types").join("h7.d.luau");
+        install_types(home.path())?;
+        assert_eq!(fs::read_to_string(&path)?, h7_lua::TYPES);
+
+        // Backdate the file so even a fast rewrite would be visible.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)?
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))?;
+        let modified = fs::metadata(&path)?.modified()?;
+        install_types(home.path())?;
+        assert_eq!(fs::metadata(&path)?.modified()?, modified);
+
+        fs::write(&path, "old definitions")?;
+        install_types(home.path())?;
+        assert_eq!(fs::read_to_string(&path)?, h7_lua::TYPES);
+        Ok(())
+    }
 
     // An accept that kept failing was retried at once, forever, with a log
     // line each time.

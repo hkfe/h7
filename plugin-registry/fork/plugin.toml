@@ -1,0 +1,7 @@
+name = "fork"
+version = "0.2.1"
+description = "/fork [name]: branch this thread into a new chat"
+author = "h7"
+requires = []
+min_h7 = "0.2.1"
+default = true
