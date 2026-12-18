@@ -79,7 +79,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The scrubber redacts a secret inside another key's value.
 - A "don't ask again" from a v0.2 window no longer strands the call.
 - `/plugin`: options before `reset-defaults` are read as options.
-- The snapshot check passes on Windows: the folder compares with `/`.
 
 ## [0.2.1] - 2026-12-18
 
