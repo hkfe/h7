@@ -152,8 +152,31 @@ pub fn get<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
 /// that value (of any JSON type); `${name}` inside a longer string is its
 /// text. A name nobody saved is an error.
 pub fn substitute(value: &Value, saved: &BTreeMap<String, Value>) -> Result<Value, String> {
+    substitute_with(value, saved, false)
+}
+
+/// In the REPL, a whole `${name}` also keeps its JSON type and `$WORK`
+/// can appear inside a string.
+pub fn substitute_line(value: &Value, saved: &BTreeMap<String, Value>) -> Result<Value, String> {
+    substitute_with(value, saved, true)
+}
+
+fn substitute_with(
+    value: &Value,
+    saved: &BTreeMap<String, Value>,
+    repl: bool,
+) -> Result<Value, String> {
     Ok(match value {
         Value::String(s) => {
+            if repl
+                && let Some(name) = s.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
+                && let Some(value) = saved.get(name)
+            {
+                return Ok(value.clone());
+            }
+            if repl && s.contains("$WORK") {
+                return interpolate(&s.replace("$WORK", "${WORK}"), saved).map(Value::String);
+            }
             if let Some(name) = s.strip_prefix('$')
                 && !name.is_empty()
                 && name
@@ -168,12 +191,12 @@ pub fn substitute(value: &Value, saved: &BTreeMap<String, Value>) -> Result<Valu
         Value::Array(items) => Value::Array(
             items
                 .iter()
-                .map(|v| substitute(v, saved))
+                .map(|v| substitute_with(v, saved, repl))
                 .collect::<Result<_, _>>()?,
         ),
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(k, v)| Ok((k.clone(), substitute(v, saved)?)))
+                .map(|(k, v)| Ok((k.clone(), substitute_with(v, saved, repl)?)))
                 .collect::<Result<_, String>>()?,
         ),
         other => other.clone(),
@@ -273,6 +296,11 @@ mod tests {
             json!({"session_id":"s1-2","count":7,"text":"in s1-2 at 7","x":"$"})
         );
         assert!(substitute(&json!("$nope"), &saved).is_err());
+        saved.insert("WORK".into(), json!(r"C:\work"));
+        assert_eq!(
+            substitute_line(&json!(["${n}", "in $WORK at ${n}"]), &saved).unwrap(),
+            json!([7, r"in C:\work at 7"])
+        );
     }
 
     #[test]
