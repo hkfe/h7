@@ -362,13 +362,36 @@ fn run_command(
         plugin_command(hub, conn, session.map(|(id, _)| id), args);
         return Ok(json!(CommandRunResult { handled: true }));
     }
-    let shown = hub.plugins.run(cwd, name, args, session, conn.id);
+    let call = hub.plugins.run(cwd, name.clone(), args, session, conn.id);
     hub.settle();
-    let handled = shown.is_some();
-    if let Some(shown) = shown {
-        hub.deliver(Some(conn), shown);
-    }
+    let handled = answered(hub, conn, call, || format!("/{name}"))?;
     Ok(json!(CommandRunResult { handled }))
+}
+
+/// Whether a script took a command or key, after what it showed went to
+/// the client. One the plugins did not answer in time is `busy`, never
+/// "not handled": a client would send a command it does not handle to
+/// Claude as typed.
+fn answered(
+    hub: &Hub,
+    conn: &Conn,
+    call: plugins::Call<plugins::Shown>,
+    what: impl FnOnce() -> String,
+) -> Result<bool, Failure> {
+    match call {
+        plugins::Call::Done(shown) => {
+            hub.deliver(Some(conn), shown);
+            Ok(true)
+        }
+        plugins::Call::NotFound => Ok(false),
+        plugins::Call::TimedOut => Err((
+            ErrorCode::Busy,
+            format!(
+                "{} got no answer from the plugins in time; it may still finish",
+                what()
+            ),
+        )),
+    }
 }
 
 /// The built-in `/plugin` command.
@@ -433,12 +456,10 @@ fn ui_key(
         key.cwd = session.status().cwd;
     }
     key.session = session;
-    let shown = hub.plugins.key(key);
+    let name = key.key.clone();
+    let call = hub.plugins.key(key);
     hub.settle();
-    let handled = shown.is_some();
-    if let Some(shown) = shown {
-        hub.deliver(Some(conn), shown);
-    }
+    let handled = answered(hub, conn, call, || format!("key {name}"))?;
     Ok(json!(UiKeyResult { handled }))
 }
 

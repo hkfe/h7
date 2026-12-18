@@ -37,3 +37,16 @@ An invalid manifest:
 `problem` is the code of the reported problem and `key` the path of the
 offending key, one array item per TOML key (so `"git.status"` stays one
 item). A validator may report more problems, but one of them must match.
+
+## The other cases
+
+`v1-*`, `v2-*` and the rest check the manifest itself (schema 1 read
+leniently, schema 2 strictly). Two additions to the format above:
+
+- `"warnings": ["h7/name_legacy"]` on a valid case lists the codes of the
+  warnings the validator must give, in order (none when it is absent).
+- A case may be a folder, `<case>/`, instead of `<case>.toml`: the
+  validator reads it as a plugin folder (its `plugin.toml`, or a stub from
+  the `--!` header lines of its `.luau` files).
+
+`server/h7-manifest/tests/fixtures.rs` runs every case.
