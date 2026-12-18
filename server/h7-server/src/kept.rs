@@ -169,7 +169,20 @@ pub fn read(home: &Path) -> io::Result<Held> {
         .unwrap_or(0);
     let threads = (stored.threads.into_iter())
         .filter_map(|thread| match serde_json::from_value::<Kept>(thread) {
-            Ok(kept) => Some(kept),
+            Ok(mut kept) => {
+                // A rule no approval could make now (a shell allowed whole,
+                // by an older build or a hand edit) is asked again instead.
+                let before = kept.rules.len();
+                kept.rules.retain(Rule::is_valid);
+                if kept.rules.len() < before {
+                    log::write(format!(
+                        "{FILE}: {} rule(s) of chat {} dropped: they would allow more than an approval can",
+                        before - kept.rules.len(),
+                        kept.chat_id
+                    ));
+                }
+                Some(kept)
+            }
             Err(e) => {
                 log::write(format!("{FILE}: a thread is skipped: {e}"));
                 None
@@ -222,8 +235,8 @@ fn id_epoch(id: &str) -> Option<u64> {
 /// (counters start at 1 and go up by one a start), or past the largest
 /// epoch or thread id still readable in it.
 fn unsure_epoch(text: &str) -> u64 {
-    let now = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
-        .map_or(0, |d| d.as_secs());
+    let now =
+        (h7_core::testkit::now().duration_since(std::time::UNIX_EPOCH)).map_or(0, |d| d.as_secs());
     now.max(salvage_epoch(text))
 }
 
@@ -284,6 +297,7 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let temp = home.join(format!("{FILE}.{}-{n}.tmp", std::process::id()));
     let written = (|| {
+        h7_core::testkit::fault("kept.write")?;
         let mut file = private(&temp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
@@ -362,6 +376,118 @@ mod tests {
 
     use super::*;
 
+    /// v0.2.0's thread, frozen: a server rolled back to v0.2.x must still
+    /// read every thread this one writes (it skips one that does not parse).
+    mod v020 {
+        #![allow(dead_code)]
+
+        use std::path::PathBuf;
+
+        use serde::Deserialize;
+
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Rule {
+            Tool(String),
+            Command { tool: String, words: Vec<String> },
+            Files { tool: String, dir: PathBuf },
+            Host { tool: String, host: String },
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Background {
+            pub by: String,
+            pub name: String,
+            pub started_at: u64,
+            #[serde(default)]
+            pub action: Option<String>,
+            #[serde(default)]
+            pub tools: u32,
+            #[serde(default)]
+            pub ended: bool,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Kept {
+            #[serde(default)]
+            pub id: Option<String>,
+            pub chat_id: String,
+            pub cwd: PathBuf,
+            #[serde(default)]
+            pub model: Option<String>,
+            #[serde(default)]
+            pub mode: Option<String>,
+            #[serde(default)]
+            pub effort: Option<String>,
+            #[serde(default)]
+            pub background: Option<Background>,
+            #[serde(default)]
+            pub title: Option<String>,
+            #[serde(default)]
+            pub plugin_bypass: bool,
+            #[serde(default)]
+            pub interrupted: bool,
+            #[serde(default)]
+            pub rules: Vec<Rule>,
+            #[serde(default)]
+            pub aliases: Vec<String>,
+            #[serde(default)]
+            pub cost_usd: f64,
+        }
+
+        #[derive(Debug, Deserialize)]
+        pub struct Stored {
+            #[serde(default)]
+            pub epoch: u64,
+            #[serde(default)]
+            pub threads: Vec<serde_json::Value>,
+        }
+    }
+
+    #[test]
+    fn a_v0_2_0_server_reads_every_thread_this_one_writes() {
+        let temp = tempfile::tempdir().unwrap();
+        let thread = Kept {
+            id: Some("t1".into()),
+            chat_id: "chat".into(),
+            cwd: temp.path().to_path_buf(),
+            model: Some("opus".into()),
+            mode: Some("plan".into()),
+            effort: Some("high".into()),
+            background: Some(Background {
+                by: "dispatch".into(),
+                name: "dispatch #1".into(),
+                started_at: 1,
+                action: Some("Bash ls".into()),
+                tools: 2,
+                ended: true,
+            }),
+            title: Some("A title".into()),
+            plugin_bypass: true,
+            interrupted: true,
+            rules: vec![
+                Rule::Tool("Glob".into()),
+                Rule::parse_spec("Bash(cargo test)").unwrap(),
+                Rule::parse_spec("Edit(src)").unwrap(),
+                Rule::parse_spec("WebFetch(docs.rs)").unwrap(),
+            ],
+            aliases: vec!["old".into()],
+            cost_usd: 1.5,
+            since_ms: Some(2),
+        };
+        write(temp.path(), 7, &[thread.clone(), thread]).unwrap();
+        let text = fs::read_to_string(temp.path().join(FILE)).unwrap();
+        let stored: v020::Stored = serde_json::from_str(&text).unwrap();
+        assert_eq!(stored.epoch, 7);
+        assert_eq!(stored.threads.len(), 2);
+        for value in stored.threads {
+            let old: v020::Kept = serde_json::from_value(value).unwrap();
+            assert_eq!(old.chat_id, "chat");
+            assert_eq!(old.rules.len(), 4);
+            assert!(old.background.is_some_and(|b| b.ended && b.tools == 2));
+        }
+    }
+
     // A thread whose folder could not be reached at start (a network or
     // WSL share, a USB drive) was forgotten for good.
     #[test]
@@ -387,6 +513,10 @@ mod tests {
 
     #[test]
     fn threads_written_are_read_back() {
+        let fetch = serde_json::json!({"url": "https://[::1]:8080/docs"});
+        let web = Rule::for_request("WebFetch", &fetch).unwrap();
+        let edit = serde_json::json!({"file_path": "/work/src/a.rs"});
+        let file = Rule::for_request("Edit", &edit).unwrap();
         let home = tempfile::tempdir().unwrap();
         assert_eq!(read(home.path()).unwrap(), Held::default());
         let threads = vec![
@@ -402,11 +532,14 @@ mod tests {
                 plugin_bypass: false,
                 interrupted: false,
                 rules: vec![
-                    Rule::Tool("Edit".into()),
+                    Rule::Tool("Glob".into()),
                     Rule::Command {
                         tool: "Bash".into(),
                         words: vec!["cargo".into(), "test".into()],
                     },
+                    // Rules as approvals make them come back as they were.
+                    web.clone(),
+                    file.clone(),
                 ],
                 aliases: vec!["c0".into()],
                 cost_usd: 1.25,
@@ -435,7 +568,10 @@ mod tests {
             },
         ];
         write(home.path(), 3, &threads).unwrap();
-        assert_eq!(read(home.path()).unwrap(), Held { epoch: 3, threads });
+        let back = read(home.path()).unwrap();
+        assert!(back.threads[0].rules[2].allows("WebFetch", &fetch));
+        assert!(back.threads[0].rules[3].allows("Edit", &edit));
+        assert_eq!(back, Held { epoch: 3, threads });
         write(home.path(), 4, &[]).unwrap();
         assert_eq!(
             read(home.path()).unwrap(),
@@ -682,6 +818,51 @@ mod tests {
         let read = read(home.path()).unwrap().threads;
         let ids: Vec<&str> = read.iter().map(|k| k.chat_id.as_str()).collect();
         assert_eq!(ids, ["c1", "c3"]);
+    }
+
+    #[test]
+    fn rules_no_approval_could_make_are_dropped_when_read() {
+        let home = tempfile::tempdir().unwrap();
+        let text = r#"{"threads":[{"chat_id":"c1","cwd":"/a","rules":[
+            {"tool":"Bash"},
+            {"tool":"Glob"},
+            {"command":{"tool":"Bash","words":["cargo","test"]}},
+            {"command":{"tool":"Bash","words":["bash"]}},
+            {"files":{"tool":"Write","dir":""}},
+            {"files":{"tool":"Write","dir":"/a/src"}},
+            {"files":{"tool":"NotebookEdit","dir":"/a/nb"}},
+            {"files":{"tool":"Write","dir":"/a/.git"}},
+            {"files":{"tool":"Write","dir":"/a/../b"}},
+            {"host":{"tool":"WebFetch","host":"[::1]:8080"}},
+            {"host":{"tool":"WebFetch","host":"docs.rs"}},
+            {"host":{"tool":"WebFetch","host":"[::1"}},
+            {"host":{"tool":"WebFetch","host":"\t"}}
+        ]}]}"#;
+        fs::write(home.path().join(FILE), text).unwrap();
+        let held = read(home.path()).unwrap();
+        let files = |tool: &str, dir: &str| Rule::Files {
+            tool: tool.into(),
+            dir: PathBuf::from(dir),
+        };
+        let host = |host: &str| Rule::Host {
+            tool: "WebFetch".into(),
+            host: host.into(),
+        };
+        assert_eq!(
+            held.threads[0].rules,
+            [
+                Rule::Tool("Glob".into()),
+                Rule::Command {
+                    tool: "Bash".into(),
+                    words: vec!["cargo".into(), "test".into()],
+                },
+                files("Write", ""),
+                files("Write", "/a/src"),
+                files("NotebookEdit", "/a/nb"),
+                host("[::1]:8080"),
+                host("docs.rs"),
+            ]
+        );
     }
 
     #[test]
