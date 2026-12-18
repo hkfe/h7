@@ -12,7 +12,7 @@
 pub const API_VERSION: &str = "1.0.0";
 
 /// The features this build has, from the contract's list.
-pub const FEATURES: &[&str] = &[];
+pub const FEATURES: &[&str] = &["scrub"];
 
 /// Whether this build has feature `name`.
 pub fn has(name: &str) -> bool {
@@ -39,6 +39,7 @@ pub const KNOWN: &[&str] = &[
     "intercept.tool_after",
     "intercept.turn_stop",
     "chats",
+    "scrub",
 ];
 
 #[cfg(test)]
