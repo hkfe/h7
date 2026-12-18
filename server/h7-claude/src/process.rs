@@ -2,8 +2,8 @@
 //! stdin, and a thread that turns its stdout into events.
 //!
 //! Nothing here blocks its caller on the process. The stdin writer takes
-//! control replies before bounded user input. Dropping a [`Claude`] lets
-//! it exit (or stops it) on a thread of its own.
+//! control replies and interrupts before bounded user input. Dropping a
+//! [`Claude`] lets it exit (or stops it) on a thread of its own.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -111,8 +111,8 @@ impl Launch {
     }
 }
 
-/// How many user messages and H7 requests may wait for `claude` to read
-/// them. More means it has stopped reading: it is stopped.
+/// How many user messages and model or mode changes may wait for `claude`
+/// to read them. More means it has stopped reading: it is stopped.
 pub const STDIN_QUEUE: usize = 64;
 
 /// Warn on crossing this many pending replies, but keep accepting them.
@@ -121,15 +121,24 @@ const REPLY_BACKLOG: usize = 1024;
 /// How long a `claude` whose stdin closed gets to exit before it is killed.
 const GRACE: Duration = Duration::from_secs(1);
 
-/// How long one line may wait for `claude` to read it. A `claude` that
-/// reads nothing for longer has stopped reading: it is stopped.
+/// How long the writer may spend on one line before the next enqueue
+/// to either queue stops `claude`.
 pub const STALL: Duration = Duration::from_secs(30);
+const STALLED: &str = "claude stopped reading its input and was stopped";
+
+enum Queue {
+    Input,
+    /// Interrupts go here too so a later approval cannot overtake them.
+    Reply,
+}
 
 /// One wakeup for either queue. Never hold the lock during pipe I/O.
 #[derive(Default)]
 struct Stdin {
     queues: Mutex<Queues>,
     ready: Condvar,
+    /// Either sender can stop a stalled process. Taken once for reaping.
+    child: Mutex<Option<(Child, Tree)>>,
 }
 
 #[derive(Default)]
@@ -138,15 +147,16 @@ struct Queues {
     replies: VecDeque<String>,
     /// When the writer began its current line, for STALL.
     writing: Option<Instant>,
+    stall_override: Option<Duration>,
     stopped: Option<Stopped>,
 }
 
-/// Why stdin no longer accepts new lines. Only a failed writer prevents
-/// already queued lines from draining.
+/// Why stdin no longer accepts new lines.
 #[derive(Clone, Copy, Debug)]
 enum Stopped {
     Closed,
     Failed,
+    Stalled,
 }
 
 impl Stdin {
@@ -154,15 +164,39 @@ impl Stdin {
         self.queues.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn child(&self) -> MutexGuard<'_, Option<(Child, Tree)>> {
+        self.child.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// The CLI can fill stdout with requests before reading any replies.
-    /// Waiting for space here would deadlock when both pipes fill.
-    fn reply(&self, line: String) -> Result<(), Stopped> {
+    /// Replies bypass the input limit, but a stuck writer stops both queues.
+    fn enqueue(&self, queue: Queue, line: String) -> Result<(), Stopped> {
         let mut queues = self.lock();
         if let Some(reason) = queues.stopped {
             return Err(reason);
         }
-        queues.replies.push_back(line);
-        let warn = queues.replies.len() == REPLY_BACKLOG + 1;
+        let stall = queues.stall_override.unwrap_or(STALL);
+        if queues.writing.is_some_and(|since| since.elapsed() >= stall)
+            || (matches!(queue, Queue::Input) && queues.input.len() >= STDIN_QUEUE)
+        {
+            queues.stopped = Some(Stopped::Stalled);
+            drop(queues);
+            if let Some((child, tree)) = self.child().as_mut() {
+                let _ = child.kill();
+                tree.kill();
+            }
+            return Err(Stopped::Stalled);
+        }
+        let warn = match queue {
+            Queue::Input => {
+                queues.input.push_back(line);
+                false
+            }
+            Queue::Reply => {
+                queues.replies.push_back(line);
+                queues.replies.len() == REPLY_BACKLOG + 1
+            }
+        };
         drop(queues);
         self.ready.notify_one();
         if warn {
@@ -201,12 +235,8 @@ impl Stdin {
 /// A running `claude`. Dropping it closes stdin and stops the process, on
 /// a thread of its own; [`Claude::stop`] waits for that.
 pub struct Claude {
-    /// Taken when it stops, with what it started.
-    child: Option<(Child, Tree)>,
     /// Shared with the stdout reader for automatic replies.
     stdin: Arc<Stdin>,
-    /// See [`STALL`].
-    stall: Duration,
     next_request: u64,
 }
 
@@ -240,22 +270,23 @@ impl Claude {
             .stderr
             .take()
             .ok_or_else(|| io::Error::other("no stderr"))?;
+        let stdin = Arc::new(Stdin {
+            child: Mutex::new(Some((child, tree))),
+            ..Stdin::default()
+        });
+        let mut parser = Parser::with_context(launch.context_tokens);
+        // Queue initialize before either thread starts. Even if the child
+        // already exited, the reader must report its stderr in Ended.
+        if std::env::var_os("H7_CLAUDE_INITIALIZE").is_some_and(|v| v == "1") {
+            stdin.lock().replies.push_back(parser.initialize());
+        }
+        let claude = Claude {
+            stdin: Arc::clone(&stdin),
+            next_request: 0,
+        };
         let (events, receiver) = mpsc::channel();
         let errors = Arc::new(Mutex::new(String::new()));
         let stderr_thread = drain_stderr(stderr, Arc::clone(&errors));
-        let stdin = Arc::new(Stdin::default());
-        let mut parser = Parser::with_context(launch.context_tokens);
-        let mut claude = Claude {
-            child: Some((child, tree)),
-            stdin: Arc::clone(&stdin),
-            stall: STALL,
-            next_request: 0,
-        };
-        // Put initialize at the head of the priority queue before starting
-        // the reader, so even an immediate reply cannot overtake it.
-        if std::env::var_os("H7_CLAUDE_INITIALIZE").is_some_and(|v| v == "1") {
-            claude.reply(parser.initialize())?;
-        }
         let lines = Arc::clone(&stdin);
         thread::spawn(move || writer(pipe, &lines));
         thread::spawn(move || read_stdout(stdout, parser, events, &stdin, stderr_thread, errors));
@@ -264,7 +295,7 @@ impl Claude {
 
     /// How long a line may wait for `claude` to read it (see [`STALL`]).
     pub fn set_stall_timeout(&mut self, stall: Duration) {
-        self.stall = stall;
+        self.stdin.lock().stall_override = Some(stall);
     }
 
     pub fn send(&mut self, text: &str) -> io::Result<()> {
@@ -320,25 +351,40 @@ impl Claude {
     }
 
     pub fn interrupt(&mut self) -> io::Result<()> {
-        self.request(json!({"subtype": "interrupt"}))
+        self.request(Queue::Reply, json!({"subtype": "interrupt"}))
     }
 
     pub fn set_model(&mut self, model: &str) -> io::Result<()> {
-        self.request(json!({"subtype": "set_model", "model": model}))
+        self.request(
+            Queue::Input,
+            json!({"subtype": "set_model", "model": model}),
+        )
     }
 
     pub fn set_mode(&mut self, mode: &str) -> io::Result<()> {
-        self.request(json!({"subtype": "set_permission_mode", "mode": mode}))
+        self.request(
+            Queue::Input,
+            json!({"subtype": "set_permission_mode", "mode": mode}),
+        )
     }
 
-    fn request(&mut self, request: Value) -> io::Result<()> {
+    fn request(&mut self, queue: Queue, request: Value) -> io::Result<()> {
         self.next_request += 1;
         let id = format!("h7-{}", self.next_request);
-        self.write(wire::control_request(&id, request))
+        self.enqueue(queue, wire::control_request(&id, request))
     }
 
-    fn check_running(&mut self) -> io::Result<()> {
-        let (child, _) = self.child.as_mut().ok_or_else(exited)?;
+    fn write(&self, line: String) -> io::Result<()> {
+        self.enqueue(Queue::Input, line)
+    }
+
+    fn reply(&self, line: String) -> io::Result<()> {
+        self.enqueue(Queue::Reply, line)
+    }
+
+    fn check_running(&self) -> io::Result<()> {
+        let mut process = self.stdin.child();
+        let (child, _) = process.as_mut().ok_or_else(exited)?;
         if matches!(child.try_wait(), Ok(None)) {
             Ok(())
         } else {
@@ -346,38 +392,14 @@ impl Claude {
         }
     }
 
-    fn reply(&mut self, line: String) -> io::Result<()> {
+    fn enqueue(&self, queue: Queue, line: String) -> io::Result<()> {
         self.check_running()?;
-        self.stdin.reply(line).map_err(|_| exited())
-    }
-
-    /// Queues a line for stdin; it never waits for `claude` to read. An
-    /// error if it has exited, or if it stopped reading: a line waited
-    /// longer than the stall timeout, or the queue is full (then it is
-    /// killed: its events end with [`Event::Ended`]).
-    fn write(&mut self, line: String) -> io::Result<()> {
-        self.check_running()?;
-        let mut queues = self.stdin.lock();
-        if queues.stopped.is_some() {
-            return Err(exited());
-        }
-        if queues.input.len() >= STDIN_QUEUE
-            || queues
-                .writing
-                .is_some_and(|since| since.elapsed() > self.stall)
-        {
-            drop(queues);
-            let (child, tree) = self.child.as_mut().ok_or_else(exited)?;
-            let _ = child.kill();
-            tree.kill();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "claude stopped reading its input and was stopped",
-            ));
-        }
-        queues.input.push_back(line);
-        self.stdin.ready.notify_one();
-        Ok(())
+        self.stdin
+            .enqueue(queue, line)
+            .map_err(|reason| match reason {
+                Stopped::Stalled => io::Error::new(io::ErrorKind::TimedOut, STALLED),
+                Stopped::Closed | Stopped::Failed => exited(),
+            })
     }
 
     /// Closes stdin and waits for the process to exit, stopping it after a
@@ -389,9 +411,10 @@ impl Claude {
     /// Closes stdin and waits up to `grace` for the process to exit (to
     /// finish writing its chat), then stops it. True if it had to be
     /// killed.
-    pub fn stop_within(mut self, grace: Duration) -> bool {
+    pub fn stop_within(self, grace: Duration) -> bool {
         self.stdin.close();
-        match self.child.take() {
+        let child = self.stdin.child().take();
+        match child {
             Some((child, tree)) => reap(child, &tree, grace),
             None => false,
         }
@@ -403,7 +426,7 @@ impl Drop for Claude {
     /// stopped, on a thread of its own so that nobody waits for it.
     fn drop(&mut self) {
         self.stdin.close();
-        if let Some((child, tree)) = self.child.take() {
+        if let Some((child, tree)) = self.stdin.child().take() {
             thread::spawn(move || reap(child, &tree, GRACE));
         }
     }
@@ -485,14 +508,16 @@ fn read_stdout(
         for reply in parser.take_replies() {
             // After close the CLI can still finish its turn. Keep reading
             // to EOF for the remaining events and the real exit reason.
-            if let Err(Stopped::Failed) = stdin.reply(reply) {
-                let reason = "claude stdin closed before a control reply";
-                crate::log(reason);
-                let _ = events.send(Event::Ended {
-                    reason: reason.into(),
-                });
-                return;
-            }
+            let reason = match stdin.enqueue(Queue::Reply, reply) {
+                Ok(()) | Err(Stopped::Closed) => continue,
+                Err(Stopped::Failed) => "claude stdin closed before a control reply",
+                Err(Stopped::Stalled) => STALLED,
+            };
+            crate::log(reason);
+            let _ = events.send(Event::Ended {
+                reason: reason.into(),
+            });
+            return;
         }
         for event in line_events {
             if events.send(event).is_err() {
@@ -651,7 +676,7 @@ mod tests {
     #[test]
     fn a_reply_after_a_failed_write_ends_the_stream() {
         let stdin = Stdin::default();
-        stdin.reply("first".into()).unwrap();
+        stdin.enqueue(Queue::Reply, "first".into()).unwrap();
         // A zero-length slice fails write_all.
         writer(&mut [][..], &stdin);
         assert_eq!(
@@ -660,6 +685,22 @@ mod tests {
                 reason: "claude stdin closed before a control reply".into()
             }]
         );
+    }
+
+    #[test]
+    fn an_automatic_reply_detects_a_stalled_writer() {
+        let stdin = Stdin::default();
+        stdin.enqueue(Queue::Input, "first".into()).unwrap();
+        // The writer took the line but hasn't finished it.
+        assert!(stdin.next().is_some());
+        stdin.lock().stall_override = Some(Duration::ZERO);
+        assert_eq!(
+            read_events(&stdin, LATE_REQUEST, b""),
+            [Event::Ended {
+                reason: STALLED.into()
+            }]
+        );
+        assert!(stdin.lock().replies.is_empty());
     }
 
     #[test]

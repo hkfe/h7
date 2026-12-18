@@ -137,10 +137,11 @@ async fn initialize_precedes_the_user_message_and_approvals_still_work() {
         "{server_log}"
     );
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
-    // Skip the arguments to get the stdin lines in order.
+    // Skip argv and stop before any later writes from autotitle.
     let lines: Vec<Value> = log
         .lines()
         .skip(1)
+        .take(3)
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(lines[0]["type"], "control_request");

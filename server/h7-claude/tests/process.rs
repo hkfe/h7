@@ -200,11 +200,11 @@ fn control_requests_get_ids_and_answers() {
     let (mut claude, events) = start(dir.path());
     claude.set_model("haiku").unwrap();
     claude.set_mode("plan").unwrap();
-    claude.interrupt().unwrap();
     let seen = until(&events, |e| matches!(e, Event::ModeChanged { .. }));
     assert!(seen.contains(&Event::ModelChanged {
         model: "haiku".into()
     }));
+    claude.interrupt().unwrap();
     claude.stop();
     let lines = logged(dir.path());
     assert_eq!(
@@ -212,6 +212,7 @@ fn control_requests_get_ids_and_answers() {
         json!({"subtype": "set_model", "model": "haiku"})
     );
     assert_eq!(lines[1]["request_id"], "h7-2");
+    assert_eq!(lines[2]["request_id"], "h7-3");
     assert_eq!(lines[2]["request"]["subtype"], "interrupt");
 }
 
@@ -262,6 +263,23 @@ fn a_claude_that_leaves_a_line_unread_too_long_is_stopped() {
     std::thread::sleep(Duration::from_millis(1500));
     let error = claude.send("hi").expect_err("a stalled claude is an error");
     assert!(error.to_string().contains("stopped reading"), "{error}");
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+}
+
+#[test]
+fn an_approval_also_stops_a_stalled_claude() {
+    let dir = chat_dir("text.jsonl");
+    std::fs::write(dir.path().join("fake-claude.stall"), "").unwrap();
+    let (mut claude, events) = start(dir.path());
+    // Fill the pipe with a reply. No further user input will arrive.
+    let input = json!({"content":"x".repeat(1024 * 1024)});
+    claude.approve("a", &input, Approval::Allow).unwrap();
+    claude.set_stall_timeout(Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(1500));
+    let error = claude
+        .approve("b", &json!({}), Approval::Allow)
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     until(&events, |e| matches!(e, Event::Ended { .. }));
 }
 
@@ -385,7 +403,7 @@ fn all_control_replies_arrive_when_both_pipes_fill() {
 }
 
 #[test]
-fn approvals_and_answers_bypass_a_full_input_queue() {
+fn interrupts_and_replies_keep_their_order_ahead_of_a_full_input_queue() {
     let dir = tempfile::tempdir().unwrap();
     // The first reply fills the pipe. Pause the fake before it starts
     // reading so the user messages stay queued until we release it.
@@ -413,9 +431,9 @@ fn approvals_and_answers_bypass_a_full_input_queue() {
     for _ in 0..h7_claude::STDIN_QUEUE {
         claude.send("queued").unwrap();
     }
-    // Neither the input limit nor the stall timeout applies to replies.
-    claude.set_stall_timeout(Duration::ZERO);
     claude.approve("a", &json!({}), Approval::Allow).unwrap();
+    // A later approval must not overtake cancellation while the writer waits.
+    claude.interrupt().unwrap();
     claude
         .approve_setting_mode("b", &json!({}), Approval::Allow, "default")
         .unwrap();
@@ -428,9 +446,11 @@ fn approvals_and_answers_bypass_a_full_input_queue() {
 
     let log = logged(dir.path());
     assert_eq!(log[1]["response"]["subtype"], "error");
-    for (line, id) in log[2..5].iter().zip(["a", "b", "q"]) {
-        assert_eq!(line["response"]["request_id"], id);
-    }
-    let queued = &log[5..5 + h7_claude::STDIN_QUEUE];
+    assert_eq!(log[2]["response"]["request_id"], "a");
+    assert_eq!(log[3]["type"], "control_request");
+    assert_eq!(log[3]["request"]["subtype"], "interrupt");
+    assert_eq!(log[4]["response"]["request_id"], "b");
+    assert_eq!(log[5]["response"]["request_id"], "q");
+    let queued = &log[6..6 + h7_claude::STDIN_QUEUE];
     assert!(queued.iter().all(|l| l["message"]["content"] == "queued"));
 }
