@@ -70,7 +70,7 @@ class Tree:
             self.files.append(rel)
 
     def rust(self):
-        return check.rust_problems(check.crates(self.dir, self.files), check.members(self.dir), self.files)
+        return check.rust_problems(self.dir, check.crates(self.dir, self.files), self.files)
 
     def ts(self):
         return check.ts_problems(self.dir, self.files)
@@ -170,6 +170,37 @@ class RustTest(Base):
         problems = self.tree(crates=crates, members=list(BASE)).rust()
         self.assertRule(problems, "R8")
         self.assertIn("crates/old/Cargo.toml", problems[0])
+
+    def test_r8_only_cargo_fuzz_can_be_excluded(self):
+        tree = self.tree()
+        tree.write("devtools/fuzz/Cargo.toml", crate("h7-fuzz", extra="\n[workspace]\n"))
+        self.assertRule(tree.rust(), "R8")
+        root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
+        tree.write("Cargo.toml", root + 'exclude = ["devtools/fuzz", "devtools/other"]\n')
+        self.assertEqual(tree.rust(), [])
+        tree.write("devtools/fuzz/Cargo.toml", crate("h7-fuzz", 'h7-core = "0.2"\n', "\n[workspace]\n"))
+        self.assertRule(tree.rust(), "R7")
+        tree.write("devtools/fuzz/Cargo.toml", crate("h7-fuzz", extra="\n[workspace]\n"))
+        tree.write("devtools/other/Cargo.toml", crate("other"))
+        self.assertRule(tree.rust(), "R8")
+
+    def test_cargo_fuzz_inherits_from_its_own_workspace(self):
+        tree = self.tree()
+        root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
+        tree.write("Cargo.toml", root + 'exclude = ["devtools/fuzz"]\n')
+        own = '\n[workspace]\n\n[workspace.dependencies]\n'
+        # A path through its own table is a path from its own folder.
+        tree.write(
+            "devtools/fuzz/Cargo.toml",
+            crate("h7-fuzz", "h7-core.workspace = true\n", own + 'h7-core = { path = "../../server/h7-core" }\n'),
+        )
+        self.assertEqual(tree.rust(), [])
+        # A registry h7-* crate through it is still R7.
+        tree.write(
+            "devtools/fuzz/Cargo.toml",
+            crate("h7-fuzz", "helper.workspace = true\n", own + 'helper = { package = "h7-core", version = "0.2" }\n'),
+        )
+        self.assertRule(tree.rust(), "R7")
 
     def test_a_renamed_dependency_is_an_edge(self):
         crates = dict(BASE)

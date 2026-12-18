@@ -73,6 +73,8 @@ fn generate() -> String {
         ClientKind::decl(&cfg),
         Platform::decl(&cfg),
         Limits::decl(&cfg),
+        BackendsListResult::decl(&cfg),
+        BackendEntry::decl(&cfg),
     ];
     let mut out = format!(
         "{HEADER}\nexport const PROTOCOL = {PROTOCOL}\nexport const MIN_PROTOCOL = {MIN_PROTOCOL}\n"

@@ -146,6 +146,10 @@ async fn an_idle_session_goes_dormant_and_a_message_resumes_it() {
 async fn a_message_wakes_a_dormant_session_no_window_shows() {
     let server = idle_server();
     let dir = server.folder("chat", "resume.jsonl");
+    // The launch can be logged while the hub still shows the old idle
+    // record. Hold the turn at init until the hub reports it busy.
+    let pause = json!({"pause_after_lines": 1});
+    fs::write(dir.join("fake-claude.chaos.json"), pause.to_string()).unwrap();
     stored_chat(&server, &dir);
     let mut a = server.client().await;
     let opened = a
@@ -162,6 +166,9 @@ async fn a_message_wakes_a_dormant_session_no_window_shows() {
     a.request(json!({"type":"session.send","session_id":id,"text":"more"}))
         .await
         .unwrap();
+    a.news_until(|s| s["session_id"] == id && s["busy"] == true)
+        .await;
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while record(&mut a, &id).await.unwrap()["busy"] == true
         || !fs::read_to_string(dir.join("fake-claude.log"))
