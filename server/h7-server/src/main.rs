@@ -46,7 +46,9 @@ fn main() -> ExitCode {
         Some("scrub") => return scrub_command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
         Some("--version" | "-V") => {
-            println!("h7-server {}", env!("CARGO_PKG_VERSION"));
+            // A testkit build says so: a release must never be one.
+            let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
+            println!("h7-server {}{testkit}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
         Some("--registry-ref") => {
@@ -64,6 +66,7 @@ fn main() -> ExitCode {
     };
     private_home(&home);
     log::init(&home);
+    h7_core::testkit::set_home(&home);
     // The home is this server's before anything in it changes.
     let endpoint = transport::endpoint(&home);
     let _lock = match lock::take(&home, &endpoint, lock::WAIT) {

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Agent, SessionInfo, Todo};
+use crate::{Agent, ApproveScope, SessionInfo, Todo};
 
 /// One event of a session; sent in `event` messages and in transcripts.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -72,6 +72,9 @@ pub enum Event {
         /// `cargo test`, `psql` or `Edit`; absent when it is not offered.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         always: Option<String>,
+        /// Where `always` may keep its rule; absent: this session only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        always_scopes: Option<Vec<ApproveScope>>,
         /// The subagent that asks, if not the main agent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,

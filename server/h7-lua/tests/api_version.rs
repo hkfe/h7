@@ -22,7 +22,7 @@ fn a_plugin_reads_the_api_version_and_probes_features() {
         dir.path().join("probe.luau"),
         r#"h7.command("probe", "probe", function(args, ctx)
   ctx.notify(h7.api.version)
-  ctx.notify(tostring(h7.api.has("no-such-feature")))
+  ctx.notify(tostring(h7.api.has("no-such-feature")) .. " " .. tostring(h7.api.has("future")))
   ctx.notify(tostring(pcall(function() h7.api.version = "9.9.9" end)))
 end)"#,
     )
@@ -30,7 +30,7 @@ end)"#,
     let mut scripts = Scripts::load(vec![dir.path().into()]);
     assert_eq!(notices(&mut scripts), Vec::<String>::new());
     assert!(scripts.run_command("probe", "", None));
-    assert_eq!(notices(&mut scripts), [API_VERSION, "false", "false"]);
+    assert_eq!(notices(&mut scripts), [API_VERSION, "false true", "false"]);
 }
 
 #[test]

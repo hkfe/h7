@@ -125,6 +125,11 @@ python scripts\registry.py check
 python -m unittest discover -s tools
 ```
 
+Discord Rich Presence is the `discord` feature of `h7-server` (on by
+default). `cargo build -p h7-server --no-default-features` builds a server
+that never looks for Discord; plugins' `h7.presence` then shows nothing.
+CI builds it so once, on Linux.
+
 Tests never run the real `claude`: they use `fake-claude`, which replays
 recorded output from `server/h7-claude/tests/fixtures`. Run the Rust tests
 with `--workspace` so that binary is built. The TUI's end-to-end test runs
@@ -348,6 +353,23 @@ end)
   window moves the selection with the arrows (it skips headings and keeps
   it on its row id across redraws); other keys reach `fn`, and `ctx.row`
   is the selected row's id. `selected` counts when the list first shows.
+- `h7.chat(id)` is `{name, pinned, named_by}` or nil. Its `:meta()` is
+  what this plugin keeps about the chat (a table, `{}` at first) and
+  `:set_meta(key, value, {inherit = true}?)` sets a key (`nil` removes
+  it; with `inherit`, a fork of the chat gets it too). A plugin sees only
+  its own, at most 4 KiB per chat; folder plugins keep none
+  (`E_META_FOLDER`). `ctx.session:meta()` and `:set_meta` do the same for
+  the thread's chat, once it has one.
+- `ctx.session:fork({name, at_entry}?)` opens a new thread with the
+  thread's transcript, named `name` or `fork: <the thread's name>`, and
+  returns `{session_id}` or `{error}`. Its first message starts a new
+  chat (`claude --fork-session`); the thread forked keeps its chat. The
+  fork keeps the mode (approvals turned off become `default`), model and
+  effort, not "don't ask again" rules, and of each plugin's meta only the
+  keys marked `inherit`. A fork that never ran is not held again after a
+  restart. `at_entry` (a message's id) needs a `claude` with
+  `--resume-session-at`, else it is an error. Another plugin's thread
+  only with what driving it needs (`sessions`).
 - `ctx.window` is the id of the window a key came from (nil for an
   event); `h7.window(id, fn(ctx))` runs `fn` as in that window, its thread
   as `ctx.session`, so a timer can redraw one window's list. It returns
