@@ -508,7 +508,7 @@ impl Client {
 }
 
 /// An `error` reply as a [`ServerError`]. A code this build does not know
-/// is `internal`.
+/// is [`ErrorCode::Unknown`].
 fn refused(reply: &Value) -> ServerError {
     let code = serde_json::from_value(reply["code"].clone()).unwrap_or(ErrorCode::Internal);
     let message = reply["message"].as_str().unwrap_or_default().to_string();
@@ -571,7 +571,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_reply_is_refused_with_its_code_and_an_unknown_code_is_internal() {
+    async fn an_error_reply_is_refused_with_its_code_and_an_unknown_code_decodes() {
         let (mut client, mut read, mut write) = pair();
         let server = async move {
             for code in ["busy", "a_code_from_later"] {
@@ -588,7 +588,7 @@ mod tests {
         };
         let ((busy, later), _write) = tokio::join!(asks, server);
         assert_eq!(busy.unwrap_err().code(), Some(ErrorCode::Busy));
-        assert_eq!(later.unwrap_err().code(), Some(ErrorCode::Internal));
+        assert_eq!(later.unwrap_err().code(), Some(ErrorCode::Unknown));
     }
 
     #[tokio::test]

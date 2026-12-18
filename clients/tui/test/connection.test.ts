@@ -453,6 +453,14 @@ describe("protocol 7", () => {
     }
   })
 
+  test("an unknown error code is internal, and errors.v2 hints are kept", () => {
+    expect(new ServerError("a_code_from_later", "x").code).toBe("internal")
+    expect(new ServerError("too_large", "x").code).toBe("too_large")
+    const hinted = new ServerError("overloaded", "x", true, 250, { limit: 4 })
+    expect([hinted.retry, hinted.afterMs, hinted.details]).toEqual([true, 250, { limit: 4 }])
+    expect(CAPS).toContain("errors.v2")
+  })
+
   test("text fields lose control characters and stay within the server's limit", () => {
     expect(clip("xterm\u001b[31m")).toBe("xterm[31m")
     expect([...clip("x".repeat(100))]).toHaveLength(64)
