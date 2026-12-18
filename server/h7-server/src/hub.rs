@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -54,7 +54,7 @@ pub struct Hub {
     pub core: Arc<Core>,
     pub plugins: Plugins,
     /// The Discord activity plugins with the `presence` permission show.
-    pub presence: Arc<h7_discord::Presence>,
+    pub presence: Arc<crate::presence::Presence>,
     state: Mutex<State>,
     /// Held while opening a stored chat, so two clients get one session,
     /// and while a session ends, so its chat never has two `claude`s: a
@@ -70,6 +70,48 @@ pub struct Hub {
     epoch: u64,
     /// A client asked the server to stop: no other request is served.
     stopping: AtomicBool,
+    /// Whether `claude` can fork at a message, once asked.
+    forks_at: OnceLock<bool>,
+}
+
+/// What a fork is (see [`Hub::fork`]).
+#[derive(Debug, Default, Clone)]
+pub struct ForkSpec {
+    /// The message the fork ends at (Claude's message `uuid`); the whole
+    /// chat if none.
+    pub at_entry: Option<String>,
+    /// The new thread's name; `fork: <the thread's name>` if none.
+    pub name: Option<String>,
+}
+
+/// Why there is no fork.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForkError {
+    /// No such thread.
+    NotFound,
+    /// The thread has no chat yet (nothing was sent), or is a fork that
+    /// has not started.
+    NoChat,
+    /// This `claude` cannot fork at a message.
+    AtUnsupported,
+    /// The chat could not be opened.
+    Failed(String),
+}
+
+impl std::fmt::Display for ForkError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ForkError::NotFound => write!(f, "no such thread"),
+            ForkError::NoChat => write!(f, "the thread has no chat to fork yet"),
+            ForkError::AtUnsupported => {
+                write!(
+                    f,
+                    "this claude cannot fork at a message (no --resume-session-at)"
+                )
+            }
+            ForkError::Failed(why) => write!(f, "{why}"),
+        }
+    }
 }
 
 /// What the hub keeps of its threads (see [`kept`]).
@@ -138,6 +180,9 @@ struct Live {
     naming: Naming,
     /// Ids the chat had before, if Claude gave it a new one on resume.
     aliases: Vec<String>,
+    /// A fork not started yet: the chat it forks. It has no chat id until
+    /// Claude gives it its own, so it is not kept and finds no chat.
+    fork_of: Option<String>,
     /// A plugin started it in the background, and what it does now.
     background: Option<Background>,
     /// For a background session: where it was started from, told when its
@@ -250,6 +295,7 @@ impl Hub {
                 memory: Mutex::new(memory),
                 epoch: held.epoch,
                 stopping: AtomicBool::new(false),
+                forks_at: OnceLock::new(),
             }
         })
     }
@@ -355,6 +401,7 @@ impl Hub {
             busy: snapshot.status.busy,
         };
         let first_user = log.iter().find_map(first_user);
+        let fork_of = session.forking();
         let log: Vec<Arc<Event>> = log.into_iter().map(Arc::new).collect();
         let seq = log.len() as u64;
         let log = match snapshot.asleep() {
@@ -390,6 +437,7 @@ impl Hub {
             },
             naming,
             aliases: Vec::new(),
+            fork_of,
             background,
             origin: None,
             plugin_bypass: false,
@@ -435,6 +483,14 @@ impl Hub {
     /// however many there are; a thread whose chat or folder is surely
     /// gone is not held again (one that cannot be reached now is).
     pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
+        // Asked now, off every other thread: a plugin's fork at a message
+        // then never waits for `claude --help`.
+        let prober = Arc::downgrade(self);
+        thread::spawn(move || {
+            if let Some(hub) = prober.upgrade() {
+                hub.probe_forks_at();
+            }
+        });
         // Claude's chats cannot be listed (its folder is missing or not
         // readable, or this server looks in another one): every thread is
         // held again, unchecked, rather than all dropped from threads.json.
@@ -448,6 +504,16 @@ impl Hub {
             }
         };
         let extras = self.core.chat_extras();
+        // Rules the user wrote that allow nothing: the first window hears
+        // why, as it does of threads that could not be reopened.
+        for why in self.core.config_allow_errors() {
+            let notice = format!("[approvals] allow: {why}; it allows nothing");
+            log::write(format!("config.toml {notice}"));
+            self.state().unopened.push(notice);
+        }
+        if let Err(e) = self.core.kept_rules() {
+            self.state().unopened.push(e.to_string());
+        }
         for thread in threads {
             if kept::folder_gone(&thread.cwd) {
                 log::write(format!(
@@ -624,6 +690,86 @@ impl Hub {
         }
         let session = self.core.open(h7_core::Open::Chat(chat_id.into()))?;
         Ok(self.add(session))
+    }
+
+    /// A new thread that forks thread `session_id`'s chat (see
+    /// [`ForkSpec`]): the same transcript, a new chat once its first
+    /// message goes, named `fork: <the thread's name>` or `spec.name`. The
+    /// thread forked is left as it was. Its rules and approvals turned off
+    /// are not copied; plan mode, the model and effort are. Its id.
+    pub fn fork(self: &Arc<Self>, session_id: &str, spec: ForkSpec) -> Result<String, ForkError> {
+        let (parent, title) = {
+            let state = self.state();
+            let live = state.sessions.get(session_id).ok_or(ForkError::NotFound)?;
+            // A fork not started yet has no chat of its own to fork.
+            if live.fork_of.is_some() {
+                return Err(ForkError::NoChat);
+            }
+            let title = (live.naming.name.clone())
+                .or_else(|| live.naming.claude_title.clone())
+                .or_else(|| live.first_user.clone());
+            (live.session.clone(), title)
+        };
+        let status = parent.status();
+        let chat = status.session_id.clone().ok_or(ForkError::NoChat)?;
+        if spec.at_entry.is_some() {
+            // Asked when the server started; never waited for here.
+            match self.forks_at.get() {
+                Some(true) => {}
+                Some(false) => return Err(ForkError::AtUnsupported),
+                None => {
+                    return Err(ForkError::Failed(
+                        "still finding out what this claude can do: try again in a moment".into(),
+                    ));
+                }
+            }
+        }
+        let fork = (self.core)
+            .fork(&chat, spec.at_entry)
+            .map_err(|e| ForkError::Failed(e.to_string()))?;
+        // Approvals turned off are not copied.
+        let mode = if status.mode == BYPASS {
+            "default"
+        } else {
+            &status.mode
+        };
+        let _ = fork.set_mode(mode);
+        if let Some(model) = &status.model {
+            let _ = fork.set_model(model);
+        }
+        // The parent's effort, or none (Claude's default) if it has none.
+        let _ = fork.set_effort(status.effort.as_deref().unwrap_or("default"));
+        let name = (spec.name.as_deref())
+            .and_then(h7_core::clean_name)
+            .or_else(|| {
+                let title = title.as_deref().map(h7_core::one_line).unwrap_or_default();
+                h7_core::clean_name(&format!("fork: {title}"))
+            });
+        let naming = Naming {
+            chat_id: None,
+            name,
+            pinned: false,
+            claude_title: None,
+        };
+        Ok(self.add_with(fork, None, Some(naming), None, None))
+    }
+
+    /// Whether this `claude` can fork at a message (`--resume-session-at`),
+    /// asked once.
+    fn probe_forks_at(&self) {
+        self.forks_at.get_or_init(|| {
+            h7_core::claude_help_has(&self.core.claude_program(), "--resume-session-at")
+        });
+    }
+
+    /// The id chat `chat_id` has now: a thread that resumed it under a
+    /// new one has it as an alias.
+    fn current_chat(&self, chat_id: &str) -> String {
+        let state = self.state();
+        (state.sessions.values())
+            .find(|live| live.aliases.iter().any(|a| a == chat_id))
+            .and_then(|live| live.naming.chat_id.clone())
+            .unwrap_or_else(|| chat_id.to_string())
     }
 
     /// The session that has chat `chat_id`. Found, it counts as used: the
@@ -1037,18 +1183,47 @@ impl Hub {
                 return;
             }
             let old = std::mem::replace(&mut live.naming.chat_id, new.clone());
-            if let (Some(old), Some(_)) = (&old, &new) {
+            // A fork's first id is its own: the chat it forks keeps its
+            // id, aliases, name and extras.
+            let forked = if new.is_some() && old.is_none() {
+                let name = live.naming.name.clone();
+                live.fork_of.take().map(|parent| (parent, name))
+            } else {
+                None
+            };
+            if forked.is_none()
+                && let (Some(old), Some(_)) = (&old, &new)
+            {
                 // Claude resumed the chat under a new id: the old one still
                 // finds this session.
                 live.aliases.push(old.clone());
             }
-            (old, new)
+            (old, new, forked)
         };
-        if let (Some(old), Some(new)) = &new_id
-            && let Err(e) = self.core.move_chat(old, new)
-        {
-            log::write(format!("session {session_id}: {old} -> {new}: {e}"));
+        match &new_id {
+            (_, Some(new), Some((parent, name))) => {
+                // The chat forked may have a new id by now.
+                let parent = self.current_chat(parent);
+                let parent = &parent;
+                if let Err(e) = self.core.copy_inheritable(parent, new) {
+                    log::write(format!("session {session_id}: fork of {parent}: {e}"));
+                }
+                if let Some(name) = name
+                    && let Err(e) = self.core.rename_chat(new, name)
+                {
+                    log::write(format!("session {session_id}: cannot name fork {new}: {e}"));
+                }
+                // Kept from now on.
+                self.news.wake();
+            }
+            (Some(old), Some(new), None) => {
+                if let Err(e) = self.core.move_chat(old, new) {
+                    log::write(format!("session {session_id}: {old} -> {new}: {e}"));
+                }
+            }
+            _ => {}
         }
+        let new_id = (new_id.0, new_id.1);
         let naming = self.naming(new_id.1.clone());
         let mut state = self.state();
         if let Some(live) = state.sessions.get_mut(session_id) {
@@ -1464,8 +1639,10 @@ impl Hub {
                 && live.active.elapsed() >= timeout
                 && snapshot.phase == Phase::Idle
         };
+        // A fork not started yet has no chat to sleep with, and is not
+        // empty: it stays as it is (no `claude` runs for it).
         let candidates: Vec<(String, Session)> = (self.state().sessions.iter())
-            .filter(|(_, live)| idle(live, &live.snapshot))
+            .filter(|(_, live)| live.fork_of.is_none() && idle(live, &live.snapshot))
             .map(|(id, live)| (id.clone(), live.session.clone()))
             .collect();
         // Their status now, read outside the hub's lock: a turn may have
@@ -1727,6 +1904,7 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
 fn empty(live: &Live) -> bool {
     live.naming.chat_id.is_none()
         && live.snapshot.status.session_id.is_none()
+        && live.fork_of.is_none()
         && live.first_user.is_none()
         && live.snapshot.phase == Phase::Idle
         && live.background.is_none()
@@ -1881,7 +2059,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
 
 /// Unix time in milliseconds.
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
+    h7_core::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
