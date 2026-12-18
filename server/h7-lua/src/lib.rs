@@ -49,6 +49,7 @@ pub mod api_version;
 mod budget;
 mod consent;
 mod env;
+mod settings;
 mod ui;
 
 pub use api_version::API_VERSION;
@@ -394,6 +395,11 @@ struct Pick {
 struct Registry {
     /// The script being loaded.
     loading: String,
+    /// The settings of every plugin that declares some, read now.
+    settings: settings::Book,
+    /// Schema-2 plugins whose `h7.config` read of another key was refused
+    /// (said once each).
+    config_private: BTreeSet<String>,
     /// The script whose callback runs.
     running: String,
     /// The plugin whose entry point H7 called (a handler, command, key,
@@ -846,6 +852,8 @@ pub struct Scripts {
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
     /// Each plugin's files and their change times, by plugin name.
     plugin_stamps: BTreeMap<String, Stamps>,
+    /// `config.toml`'s change time when the settings were last read.
+    config_stamp: Option<SystemTime>,
     /// The deadline of the entry point that runs.
     gate: Rc<Gate>,
     faults: FaultBook,
@@ -906,12 +914,116 @@ impl Scripts {
             registry: Rc::default(),
             stamps: Vec::new(),
             plugin_stamps: BTreeMap::new(),
+            config_stamp: None,
             gate: Rc::default(),
             faults,
             consent,
         };
         scripts.reload();
         scripts
+    }
+
+    /// The settings of the plugins in `order` (those that load) whose
+    /// folder has a `plugin.toml` with settings; what is wrong with one is
+    /// a notice.
+    fn read_settings(&mut self, found: &[Found], order: &[String]) -> settings::Book {
+        self.config_stamp = self.config_time();
+        let core = self.setup.core.clone();
+        let mut book = settings::Book::default();
+        let mut notices = Vec::new();
+        for f in found.iter().filter(|f| f.entry && order.contains(&f.name)) {
+            match settings::manifest_for(&f.path) {
+                None => {}
+                Some(Err(problems)) => {
+                    notices.extend(problems.into_iter().map(|p| (f.file.clone(), p)));
+                }
+                Some(Ok(m)) => {
+                    let (values, problems) = settings::effective(&m, core.as_deref());
+                    notices.extend(problems.into_iter().map(|p| (f.file.clone(), p)));
+                    book.plugins.insert(f.name.clone(), (Rc::new(m), values));
+                }
+            }
+        }
+        let mut r = self.registry.borrow_mut();
+        for (file, text) in notices {
+            r.show(UiPiece::Notice {
+                text: format!("script {file}: {text}"),
+                level: Level::Warn,
+            });
+        }
+        book
+    }
+
+    /// `config.toml`'s change time, with a core.
+    fn config_time(&self) -> Option<SystemTime> {
+        let core = self.setup.core.as_ref()?;
+        fs::metadata(core.h7_home().join("config.toml"))
+            .and_then(|m| m.modified())
+            .ok()
+    }
+
+    /// When `config.toml` changed: reads the plugins' settings again; one
+    /// whose values changed gets `settings_changed` (`{ kind, keys }`), and
+    /// all reload when a `reload = true` setting changed. True if they
+    /// reloaded.
+    pub fn settings_if_changed(&mut self) -> bool {
+        if self.registry.borrow().settings.plugins.is_empty() {
+            return false;
+        }
+        let now = self.config_time();
+        if now == self.config_stamp {
+            return false;
+        }
+        self.config_stamp = now;
+        let core = self.setup.core.clone();
+        let changes = self.registry.borrow_mut().settings.refresh(core.as_deref());
+        if changes
+            .values()
+            .any(|c| matches!(c, settings::Change::Reload))
+        {
+            self.reload();
+            return true;
+        }
+        #[derive(Serialize)]
+        struct Changed {
+            kind: &'static str,
+            keys: Vec<String>,
+        }
+        for (name, change) in changes {
+            let settings::Change::Keys(keys) = change else {
+                continue;
+            };
+            let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
+                .filter(|(wanted, _, owner, _)| wanted == "settings_changed" && owner.name == name)
+                .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()))
+                .collect();
+            if handlers.is_empty() {
+                continue;
+            }
+            let event = Changed {
+                kind: "settings_changed",
+                keys,
+            };
+            let value = match to_lua(&self.lua, &event) {
+                Ok(value) => value,
+                Err(e) => {
+                    self.error("h7", &e);
+                    continue;
+                }
+            };
+            env::freeze_deep(&value);
+            for (script, owner, function) in handlers {
+                self.call(
+                    &owner,
+                    &script,
+                    &function,
+                    None,
+                    Entry::Event,
+                    value.clone(),
+                );
+            }
+        }
+        false
     }
 
     /// Reloads all scripts when a file was added, changed or removed.
@@ -1065,10 +1177,12 @@ impl Scripts {
                 )
             });
         }
+        let book = self.read_settings(&found, &order);
         {
             let mut r = self.registry.borrow_mut();
             r.sources = sources;
             r.off = off;
+            r.settings = book;
         }
         // A script that needs another loads it first, from `h7.require`;
         // each loads once, and one that failed is not tried again.

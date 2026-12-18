@@ -1613,7 +1613,9 @@ impl Host {
             let Some(scripts) = self.runtime(&key) else {
                 continue;
             };
-            if !rebuild && !scripts.reload_if_changed() {
+            // Settings changed in config.toml: an event (what it shows goes
+            // out with the timers'), or a reload.
+            if !rebuild && !scripts.reload_if_changed() && !scripts.settings_if_changed() {
                 continue;
             }
             reloaded = true;

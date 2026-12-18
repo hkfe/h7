@@ -166,15 +166,61 @@ pub fn plugin_h7(
         )?,
     )?;
     let c = core.clone();
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
     h7.set(
         "config",
         lua.create_function(move |lua, key: String| {
+            // A schema-2 plugin reads its settings with h7.settings, and
+            // here only its own table and model, effort and theme.
+            let private = {
+                let r = r.borrow();
+                (r.settings.plugins.get(&owner.name)).is_some_and(|(m, _)| m.schema >= 2)
+                    && !crate::settings::config_key_allowed(&owner.name, &key)
+            };
+            if private {
+                let mut r = r.borrow_mut();
+                if r.config_private.insert(owner.name.clone()) {
+                    let script = script_of(&r, &owner);
+                    r.show(UiPiece::Notice {
+                        text: format!(
+                            "script {script}: h7/config_private: h7.config(\"{key}\") is not this \
+                             plugin's; it reads its own settings with h7.settings"
+                        ),
+                        level: Level::Warn,
+                    });
+                }
+                return Ok(Value::Nil);
+            }
             match c.as_ref().and_then(|core| core.setting(&key)) {
                 Some(value) => to_lua(lua, &value),
                 None => Ok(Value::Nil),
             }
         })?,
     )?;
+    // h7.settings: this plugin's settings, read-only.
+    let settings = lua.create_table()?;
+    let meta = lua.create_table()?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
+    meta.set(
+        "__index",
+        lua.create_function(move |lua, (_, key): (Value, String)| {
+            match r.borrow().settings.get(&owner.name, &key) {
+                Some(value) => to_lua(lua, &value),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    meta.set(
+        "__newindex",
+        lua.create_function(|_, _: mlua::MultiValue| -> Result<()> {
+            Err(mlua::Error::runtime(
+                "h7.settings is read-only: the user sets them in config.toml ([plugins.<name>])",
+            ))
+        })?,
+    )?;
+    meta.set("__metatable", false)?;
+    settings.set_metatable(Some(meta))?;
+    h7.set("settings", settings)?;
     h7.set("fs", fs_table(lua)?)?;
     let api = lua.create_table()?;
     api.set("version", crate::api_version::API_VERSION)?;
