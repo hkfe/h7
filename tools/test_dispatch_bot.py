@@ -53,29 +53,104 @@ Fixes #12
 """
 
 
+def pull(**over):
+    """A dispatch pull request as `gh api repos/hkfe/h7/pulls/40` gives it."""
+    value = {
+        "state": "open",
+        "title": "[Dispatch #12] Fix: resume loses the thread",
+        "node_id": "PR_node40",
+        "user": {"login": "ann"},
+        "head": {"ref": "dispatch/12", "sha": "abc123", "repo": {"full_name": "hkfe/h7"}},
+        "base": {"ref": "staging"},
+        "auto_merge": None,
+    }
+    value.update(over)
+    return value
+
+
 class FakeGh:
     """Answers `gh` like GitHub would; logs every call."""
 
-    def __init__(self, issue_body="", pr_body="", comments=(), checks=None):
+    def __init__(
+        self,
+        issue_body="",
+        pr_body="",
+        comments=(),
+        checks=None,
+        filer="ann",
+        pr=None,
+        reviews=(),
+        notes=(),
+        approval_comments=(),
+        perms=None,
+        collaborators=("hkfe",),
+        users=None,
+        auto_merge="false",
+        required=("rust (ubuntu-latest)",),
+        refuse=(),
+    ):
         self.calls = []
         self.issue_body = issue_body
         self.pr_body = pr_body
         self.comments = list(comments)
         # None: no checks yet; a list of lists: one per call; else the same each time.
         self.checks = checks
+        self.filer = filer
+        self.pr = pr if pr is not None else pull()
+        # (login, state, submitted_at)
+        self.reviews = list(reviews)
+        # (login, created_at, first line) of every comment
+        self.notes = list(notes)
+        self.approval_comments = list(approval_comments)
+        self.perms = perms or {"hkfe": "admin"}
+        self.collaborators = collaborators
+        self.users = users or {}
+        self.auto_merge = auto_merge
+        self.required = required
+        # Substrings of calls that fail.
+        self.refuse = refuse
 
-    def __call__(self, *args):
+    def __call__(self, *args, token=None):
         self.calls.append(list(args))
         out, err, code = "", "", 0
         joined = " ".join(args)
-        if joined.startswith("api repos/hkfe/h7/issues/12 "):
+        if any(r in joined for r in self.refuse):
+            return SimpleNamespace(returncode=1, stdout="", stderr="refused")
+        if joined == "api repos/hkfe/h7/issues/12 --jq .user.login":
+            out = self.filer + "\n"
+        elif joined.startswith("api repos/hkfe/h7/issues/12 "):
             out = self.issue_body
         elif joined.startswith("api repos/hkfe/h7/issues/") and " --jq" in joined:
             out, err, code = "", "Not Found", 1
+        elif list(args) == ["api", "repos/hkfe/h7/pulls/40"]:
+            out = json.dumps(self.pr)
+        elif joined == "api repos/hkfe/h7/pulls/40 --jq .user.login":
+            out = self.pr["user"]["login"] + "\n"
         elif joined.startswith("api repos/hkfe/h7/pulls/40 "):
             out = self.pr_body
+        elif joined.startswith("api --paginate repos/hkfe/h7/pulls/40/reviews"):
+            out = "".join("\t".join(r) + "\n" for r in self.reviews)
         elif joined.startswith("api --paginate"):
-            out = "".join(f"{c}\n" for c in self.comments)
+            if bot.APPROVAL_MARKER in joined:
+                out = "".join(f"{c}\n" for c in self.approval_comments)
+            elif bot.COMMENT_MARKER in joined:
+                out = "".join(f"{c}\n" for c in self.comments)
+            else:
+                out = "".join("\t".join(n) + "\n" for n in self.notes)
+        elif joined.startswith("api repos/hkfe/h7/collaborators/") and joined.endswith("/permission --jq .permission"):
+            login = args[1].split("/")[4]
+            out = self.perms.get(login, "read") + "\n"
+        elif joined.startswith("api repos/hkfe/h7/collaborators/"):
+            if args[1].split("/")[4] not in self.collaborators:
+                out, err, code = "", "Not Found", 1
+        elif joined.startswith("api users/"):
+            login = args[1].split("/")[1]
+            user_id, name = self.users.get(login, (1000, ""))
+            out = json.dumps({"login": login, "id": user_id, "name": name or None})
+        elif joined == "api repos/hkfe/h7 --jq .allow_auto_merge":
+            out = self.auto_merge + "\n"
+        elif joined.startswith("api repos/hkfe/h7/rules/branches/"):
+            out = "".join(f"{r}\n" for r in self.required)
         elif args[:2] == ("pr", "checks"):
             if self.checks is None:
                 out, err, code = "", "no checks reported on the 'dispatch/12' branch", 1
@@ -87,6 +162,9 @@ class FakeGh:
 
     def writes(self, what):
         return [c for c in self.calls if c[:2] == ["api", "--method"] and what in c[3]]
+
+    def mutations(self, name):
+        return [c for c in self.calls if c[:2] == ["api", "graphql"] and name in c[3]]
 
 
 class Patched(unittest.TestCase):
@@ -144,9 +222,9 @@ class Workflow(unittest.TestCase):
             self.assertRegex(use, r"@[0-9a-f]{40}$", f"{use} is not pinned to a commit")
         # Checkouts take the base commit's script only, without credentials.
         checkouts = re.findall(r"uses: actions/checkout@\S+.*\n        with:\n((?:          .*\n)+)", workflow)
-        self.assertEqual(len(checkouts), 2, checkouts)
+        self.assertEqual(len(checkouts), 3, checkouts)
         for block in checkouts:
-            self.assertIn("ref: ${{ github.event.pull_request.base.sha }}", block)
+            self.assertRegex(block, r"ref: \$\{\{ github\.event\.pull_request\.base\.sha( \|\| github\.sha)? \}\}\n")
             self.assertIn("sparse-checkout: .github/scripts", block)
             self.assertIn("persist-credentials: false", block)
         # Expressions reach scripts only through env.
@@ -169,11 +247,29 @@ class Workflow(unittest.TestCase):
         self.assertLess(ci.index("create-github-app-token"), ci.index("dispatch_bot.py report"))
         self.assertIn("GH_TOKEN: ${{ github.token }}", ci)
 
-    def test_the_manifest_asks_only_for_issues_and_pull_requests(self):
+    def test_approvals_come_from_reviews_and_comments_on_dispatch_branches_only(self):
+        code = re.sub(r"(?m)^\s*#.*$", "", self.text())
+        self.assertRegex(code, r"(?m)^  pull_request_review:\n    types: \[submitted, dismissed\]$")
+        self.assertRegex(code, r"(?m)^  issue_comment:\n    types: \[created\]$")
+        approve = code[code.index("\n  approve:") :]
+        self.assertIn("startsWith(github.event.pull_request.head.ref, 'dispatch/')", approve)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", approve)
+        self.assertIn("github.event.review.state == 'approved'", approve)
+        self.assertIn("startsWith(github.event.comment.body, '/approve')", approve)
+        # The merge token comes only when there is something to do.
+        merger = approve[approve.index("The App's token, to merge") :]
+        self.assertIn("if: steps.approve.outputs.act != ''", merger.split("uses:")[0])
+        self.assertIn("permission-contents: write", merger)
+        # Pull request jobs run on pull request events only.
+        for job in ("link", "ci"):
+            block = code[code.index(f"\n  {job}:") :]
+            self.assertIn("github.event_name == 'pull_request'" if job == "link" else "needs.link.outputs.issue", block.split("runs-on")[0])
+
+    def test_the_manifest_asks_only_for_issues_pull_requests_and_merging(self):
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
         self.assertEqual(
             manifest["default_permissions"],
-            {"metadata": "read", "issues": "write", "pull_requests": "write"},
+            {"metadata": "read", "contents": "write", "issues": "write", "pull_requests": "write"},
         )
         self.assertFalse(manifest["public"])
         self.assertFalse(manifest["hook_attributes"]["active"])
@@ -250,6 +346,210 @@ class Link(Patched):
             self.assertEqual(bot.main(["x", "link"]), 0)
             self.assertFalse([c for c in gh.calls if "--method" in c], (branch, gh.calls))
             self.assertEqual(self.output.read_text(), "")
+
+
+class Review(Patched):
+    def test_the_filer_is_assigned_and_asked_to_review(self):
+        collaborators = {"bea", "hkfe"}.__contains__
+        self.assertEqual(bot.pick_reviewer("bea", "ann", "hkfe", collaborators), ("bea", "bea"))
+
+    def test_a_filer_who_is_not_a_collaborator_falls_back_to_the_owner(self):
+        collaborators = {"hkfe"}.__contains__
+        self.assertEqual(bot.pick_reviewer("zed", "zed", "hkfe", collaborators), ("hkfe", "hkfe"))
+        self.assertEqual(bot.pick_reviewer("", "ann", "hkfe", collaborators), ("hkfe", "hkfe"))
+
+    def test_the_author_is_never_asked_to_review(self):
+        collaborators = {"ann", "hkfe"}.__contains__
+        self.assertEqual(bot.pick_reviewer("ann", "ann", "hkfe", collaborators), ("ann", "hkfe"))
+        self.assertEqual(bot.pick_reviewer("hkfe", "hkfe", "hkfe", collaborators), ("hkfe", None))
+        self.assertEqual(bot.pick_reviewer("hkfe", "HKFE", "hkfe", collaborators), ("hkfe", None))
+
+    def test_an_opened_pull_request_asks_the_filer(self):
+        os.environ["ACTION"] = "opened"
+        self.addCleanup(os.environ.pop, "ACTION", None)
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, pr_body=PR_BODY, filer="bea", collaborators=("bea", "hkfe")))
+        self.assertEqual(bot.main(["x", "link"]), 0)
+        self.assertIn(["api", "--method", "POST", "repos/hkfe/h7/issues/40/assignees", "-f", "assignees[]=bea"], gh.calls)
+        self.assertIn(["api", "--method", "POST", "repos/hkfe/h7/pulls/40/requested_reviewers", "-f", "reviewers[]=bea"], gh.calls)
+
+    def test_a_push_does_not_ask_again(self):
+        os.environ["ACTION"] = "synchronize"
+        self.addCleanup(os.environ.pop, "ACTION", None)
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, pr_body=PR_BODY))
+        bot.main(["x", "link"])
+        self.assertFalse(gh.writes("requested_reviewers"), gh.calls)
+        self.assertFalse(gh.writes("assignees"), gh.calls)
+
+
+class Approval(Patched):
+    WRITERS = {"hkfe", "bea", "cy"}.__contains__
+
+    def test_a_non_writers_approval_is_ignored(self):
+        reviews = [("eve", "APPROVED", "2026-12-18T10:00:00Z")]
+        self.assertEqual(bot.approval(reviews, [("mal", "2026-12-18T10:01:00Z")], self.WRITERS), ([], []))
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, perms={"eve": "read", "hkfe": "admin"}))
+        self.assertEqual(bot.main(["x", "approve"]), 0)
+        self.assertIn(["api", "repos/hkfe/h7/collaborators/eve/permission", "--jq", ".permission"], gh.calls)
+        self.assertFalse([c for c in gh.calls if "--method" in c], gh.calls)
+        self.assertEqual(self.output.read_text(), "")
+        # Nor does `merge` do anything with it.
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, perms={"eve": "read"}, checks=[{"name": "rust (ubuntu-latest)", "bucket": "pass", "workflow": "CI"}]))
+        bot.main(["x", "merge"])
+        self.assertFalse(gh.writes("/merge"), gh.calls)
+        self.assertFalse(gh.mutations("enablePullRequestAutoMerge"), gh.calls)
+
+    def test_approvals_by_review_or_comment_count_the_latest_word(self):
+        reviews = [
+            ("bea", "CHANGES_REQUESTED", "2026-12-18T10:00:00Z"),
+            ("bea", "APPROVED", "2026-12-18T11:00:00Z"),
+            ("cy", "APPROVED", "2026-12-18T10:30:00Z"),
+            ("cy", "COMMENTED", "2026-12-18T12:00:00Z"),
+        ]
+        self.assertEqual(bot.approval(reviews, [("hkfe", "2026-12-18T09:00:00Z")], self.WRITERS), (["hkfe", "cy", "bea"], []))
+        dismissed = reviews + [("cy", "DISMISSED", "2026-12-18T10:30:00Z")]
+        self.assertEqual(bot.approval(dismissed[:2] + dismissed[4:], [], self.WRITERS), (["bea"], []))
+
+    def test_the_comment_text(self):
+        self.assertEqual(bot.approval_text(["a"], []), f"{bot.APPROVAL_MARKER}\nApproved by @a. Merging when CI passes.\n")
+        self.assertIn("Approved by @a, @b. Merging when CI passes.", bot.approval_text(["a", "b"], []))
+        held = bot.approval_text(["a"], ["c"])
+        self.assertIn("Approved by @a. Changes requested by @c: not merging", held)
+        self.assertNotIn("Merging when CI passes", held)
+
+    def test_an_approval_posts_one_comment_and_goes(self):
+        reviews = [("bea", "APPROVED", "2026-12-18T10:00:00Z")]
+        notes = [("hkfe", "2026-12-18T10:05:00Z", "/approve"), ("eve", "2026-12-18T10:06:00Z", "/approve please"), ("cy", "2026-12-18T10:07:00Z", "lgtm")]
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, notes=notes, perms={"bea": "write", "hkfe": "admin", "cy": "write"}))
+        self.assertEqual(bot.main(["x", "approve"]), 0)
+        posted = gh.writes("/issues/40/comments")
+        self.assertEqual(len(posted), 1, gh.calls)
+        self.assertIn("Approved by @bea, @hkfe. Merging when CI passes.", posted[0][-1])
+        self.assertEqual(self.output.read_text(), "act=go\n")
+        # A second approval updates the same comment.
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, approval_comments=[77], perms={"bea": "write"}))
+        bot.main(["x", "approve"])
+        self.assertEqual(len(gh.writes("/issues/comments/77")), 1, gh.calls)
+        self.assertFalse(gh.writes("/issues/40/comments"), gh.calls)
+
+    def test_forks_and_other_pull_requests_are_left_alone(self):
+        reviews = [("hkfe", "APPROVED", "2026-12-18T10:00:00Z")]
+        fork = pull(head={"ref": "dispatch/12", "sha": "abc", "repo": {"full_name": "eve/h7"}})
+        for pr, issue in ((fork, ISSUE_V2), (pull(state="closed"), ISSUE_V2), (pull(), "a person's issue")):
+            gh = self.use(FakeGh(issue_body=issue, pr=pr, reviews=reviews))
+            bot.main(["x", "approve"])
+            bot.main(["x", "merge"])
+            self.assertFalse([c for c in gh.calls if "--method" in c or c[:2] == ["api", "graphql"]], gh.calls)
+
+
+class Merge(Patched):
+    GREEN = [
+        {"name": "rust (ubuntu-latest)", "bucket": "pass", "workflow": "CI"},
+        {"name": "cubic", "bucket": "skipping", "workflow": ""},
+        {"name": "dispatch-approve", "bucket": "pending", "workflow": "Dispatch bot"},
+    ]
+
+    def test_trailers_for_one_and_two_approvers(self):
+        title = "[Dispatch #12] Fix: resume"
+        self.assertEqual(
+            bot.commit_body(title, [("bea", 42, "Bea Ng")]),
+            "[Dispatch #12] Fix: resume\n\nCo-authored-by: Bea Ng <42+bea@users.noreply.github.com>",
+        )
+        self.assertEqual(
+            bot.commit_body(title, [("bea", 42, "Bea Ng"), ("hkfe", 7, "")]),
+            "[Dispatch #12] Fix: resume\n\n"
+            "Co-authored-by: Bea Ng <42+bea@users.noreply.github.com>\n"
+            "Co-authored-by: hkfe <7+hkfe@users.noreply.github.com>",
+        )
+        self.assertEqual(bot.trailer("x", 1, "Evil <a@b>\nCo-authored-by: y"), "Co-authored-by: Evil a@b Co-authored-by: y <1+x@users.noreply.github.com>")
+
+    def test_no_merge_while_changes_are_requested(self):
+        reviews = [("bea", "APPROVED", "2026-12-18T10:00:00Z"), ("cy", "CHANGES_REQUESTED", "2026-12-18T10:05:00Z")]
+        perms = {"bea": "write", "cy": "write"}
+        self.assertEqual(bot.approval(reviews, [], lambda u: u in perms), (["bea"], ["cy"]))
+        for allowed in ("true", "false"):
+            on = {"merge_method": "merge", "commit_message": "x"}
+            gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, perms=perms, auto_merge=allowed, checks=self.GREEN, pr=pull(auto_merge=on)))
+            self.assertEqual(bot.main(["x", "merge"]), 0)
+            self.assertFalse(gh.writes("/merge"), gh.calls)
+            self.assertFalse(gh.mutations("enablePullRequestAutoMerge"), gh.calls)
+            self.assertEqual(len(gh.mutations("disablePullRequestAutoMerge")), 1, gh.calls)
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, perms=perms))
+        bot.main(["x", "approve"])
+        self.assertEqual(self.output.read_text(), "act=hold\n")
+        self.assertIn("Changes requested by @cy", gh.writes("/issues/40/comments")[0][-1])
+
+    def test_auto_merge_is_enabled_with_the_trailers(self):
+        reviews = [("bea", "APPROVED", "2026-12-18T10:00:00Z")]
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, perms={"bea": "write"}, users={"bea": (42, "Bea Ng")}, auto_merge="true"))
+        self.assertEqual(bot.main(["x", "merge"]), 0)
+        enabled = gh.mutations("enablePullRequestAutoMerge")
+        self.assertEqual(len(enabled), 1, gh.calls)
+        self.assertIn("mergeMethod: MERGE", enabled[0][3])
+        self.assertIn("-f", enabled[0])
+        self.assertIn("id=PR_node40", enabled[0])
+        self.assertIn("body=[Dispatch #12] Fix: resume loses the thread\n\nCo-authored-by: Bea Ng <42+bea@users.noreply.github.com>", enabled[0])
+        self.assertFalse(gh.writes("/merge"), gh.calls)
+        self.assertFalse([c for c in gh.calls if c[:3] == ["api", "--method", "PATCH"] and c[3] == "repos/hkfe/h7"], "never changes settings")
+
+    def test_a_new_approver_updates_the_trailers(self):
+        reviews = [("bea", "APPROVED", "2026-12-18T10:00:00Z"), ("cy", "APPROVED", "2026-12-18T11:00:00Z")]
+        old = {"merge_method": "merge", "commit_message": "[Dispatch #12] Fix: resume loses the thread\n\nCo-authored-by: bea <1000+bea@users.noreply.github.com>"}
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, perms={"bea": "write", "cy": "write"}, auto_merge="true", pr=pull(auto_merge=old)))
+        bot.main(["x", "merge"])
+        self.assertEqual(len(gh.mutations("disablePullRequestAutoMerge")), 1, gh.calls)
+        enabled = gh.mutations("enablePullRequestAutoMerge")
+        self.assertEqual(len(enabled), 1, gh.calls)
+        self.assertTrue(enabled[0][-1].endswith("<1000+bea@users.noreply.github.com>\nCo-authored-by: cy <1000+cy@users.noreply.github.com>"), enabled[0])
+        # The same approvers again change nothing.
+        same = dict(old, commit_message=enabled[0][-1][len("body="):])
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, perms={"bea": "write", "cy": "write"}, auto_merge="true", pr=pull(auto_merge=same)))
+        bot.main(["x", "merge"])
+        self.assertFalse([c for c in gh.calls if c[:2] == ["api", "graphql"]], gh.calls)
+
+    def test_without_auto_merge_it_merges_itself_when_ci_is_green(self):
+        reviews = [("bea", "APPROVED", "2026-12-18T10:00:00Z")]
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, perms={"bea": "write"}, users={"bea": (42, "Bea Ng")}, checks=self.GREEN))
+        self.assertEqual(bot.main(["x", "merge"]), 0)
+        merged = gh.writes("/pulls/40/merge")
+        self.assertEqual(len(merged), 1, gh.calls)
+        self.assertEqual(merged[0][2], "PUT")
+        self.assertIn("merge_method=merge", merged[0])
+        self.assertIn("sha=abc123", merged[0])
+        self.assertIn("commit_title=Merge pull request #40 from hkfe/dispatch/12", merged[0])
+        self.assertIn("commit_message=[Dispatch #12] Fix: resume loses the thread\n\nCo-authored-by: Bea Ng <42+bea@users.noreply.github.com>", merged[0])
+
+    def test_refused_auto_merge_falls_back_to_merging(self):
+        reviews = [("bea", "APPROVED", "2026-12-18T10:00:00Z")]
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, perms={"bea": "write"}, auto_merge="true", checks=self.GREEN, refuse=("enablePullRequestAutoMerge",)))
+        bot.main(["x", "merge"])
+        self.assertEqual(len(gh.writes("/pulls/40/merge")), 1, gh.calls)
+
+    def test_pending_failed_or_missing_checks_do_not_merge(self):
+        reviews = [("bea", "APPROVED", "2026-12-18T10:00:00Z")]
+        pending = [{"name": "rust (ubuntu-latest)", "bucket": "pending", "workflow": "CI"}]
+        gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, perms={"bea": "write"}, checks=pending))
+        bot.main(["x", "merge"])
+        self.assertFalse(gh.writes("/merge"), gh.calls)
+        self.assertEqual(self.output.read_text(), "wait=1\n")
+        failed = [{"name": "rust (ubuntu-latest)", "bucket": "fail", "workflow": "CI"}]
+        missing = [{"name": "tui", "bucket": "pass", "workflow": "CI"}]
+        for found in (failed, missing):
+            gh = self.use(FakeGh(issue_body=ISSUE_V2, reviews=reviews, perms={"bea": "write"}, checks=found))
+            bot.main(["x", "merge"])
+            self.assertFalse(gh.writes("/merge"), gh.calls)
+        self.assertFalse(bot.green(missing, ["rust (ubuntu-latest)"]))
+        self.assertTrue(bot.green(self.GREEN[:2], ["rust (ubuntu-latest)"]))
+
+    def test_passing_ci_on_an_approved_pull_request_asks_to_merge(self):
+        self.result.write_text(json.dumps({"state": "pass", "failed": [], "total": 1}))
+        reviews = [("bea", "APPROVED", "2026-12-18T10:00:00Z")]
+        self.use(FakeGh(pr_body=PR_BODY, reviews=reviews, perms={"bea": "write"}))
+        bot.main(["x", "report"])
+        self.assertEqual(self.output.read_text(), "merge=1\n")
+        self.output.write_text("")
+        self.use(FakeGh(pr_body=PR_BODY, reviews=[("eve", "APPROVED", "2026-12-18T10:00:00Z")]))
+        bot.main(["x", "report"])
+        self.assertEqual(self.output.read_text(), "")
 
 
 class Wait(Patched):

@@ -1,7 +1,7 @@
 {
   "name": "H7 Dispatch",
   "url": "https://github.com/hkfe/h7/blob/master/docs/dispatch.md",
-  "description": "Labels pull requests that H7's /dispatch opened and links them to their issue.",
+  "description": "Labels pull requests that H7's /dispatch opened, links them to their issue, and merges them once approved and green.",
   "public": false,
   "hook_attributes": {
     "url": "https://github.com/hkfe/h7",
@@ -9,6 +9,7 @@
   },
   "default_permissions": {
     "metadata": "read",
+    "contents": "write",
     "issues": "write",
     "pull_requests": "write"
   },
