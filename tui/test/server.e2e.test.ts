@@ -127,7 +127,7 @@ test.skipIf(!SERVER)(
       await until(() => kinds().filter((k) => k === "turn_ended").length === 2, "the second turn")
       await until(() => hasReply(app, "pong"), "the reply")
 
-      // The agents plugin's ctrl+b threads list and ctrl+t popup, through ui.key.
+      // The agents plugin's ctrl+b threads list and ctrl+t plan, through ui.key.
       await until(() => app.bindings.some((b) => b.key === "ctrl+b"), "the bound keys")
       press(app, ctrl("b"))
       await until(() => app.screens.has("threads"), "the threads list")
@@ -138,9 +138,9 @@ test.skipIf(!SERVER)(
       press(app, "escape")
       await until(() => !app.screens.has("threads"), "the threads list to close")
       press(app, ctrl("t"))
-      await until(() => app.popups.has("tasks"), "the tasks popup")
+      await until(() => app.popups.has("plan"), "the plan")
       press(app, "escape")
-      await until(() => !app.popups.has("tasks"), "the tasks popup to close")
+      await until(() => !app.popups.has("plan"), "the plan to close")
 
       const count = (kind: string) => app.transcript.items.filter((item) => item.kind === kind).length
       const before = { user: count("user"), assistant: count("assistant") }
