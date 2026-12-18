@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "",
-  "buildCommand": "cp packaging/install/install.sh packaging/install/install.ps1 site/ && bash scripts/check-site-links.sh site",
+  "buildCommand": "bash scripts/site-build.sh",
   "outputDirectory": "site",
   "cleanUrls": true,
   "trailingSlash": false,

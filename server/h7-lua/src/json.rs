@@ -90,12 +90,23 @@ fn is_null(value: &Value) -> bool {
 
 /// Encodes a Lua value. `nil` and `h7.null` are `null`.
 pub fn encode(lua: &Lua, value: &Value) -> std::result::Result<Json, EncodeError> {
+    encode_with_depth(lua, value, MAX_DEPTH)
+}
+
+/// As [`encode`], leaving room for a containing document when reading
+/// the value back.
+pub(crate) fn encode_with_depth(
+    lua: &Lua,
+    value: &Value,
+    max_depth: usize,
+) -> std::result::Result<Json, EncodeError> {
     let arrays = arrays(lua).map_err(|e| EncodeError {
         path: String::new(),
         reason: e.to_string(),
     })?;
     let mut encoder = Encoder {
         arrays,
+        max_depth,
         path: Vec::new(),
         open: HashSet::new(),
         nodes: 0,
@@ -111,6 +122,7 @@ enum Step {
 
 struct Encoder {
     arrays: Table,
+    max_depth: usize,
     path: Vec<Step>,
     /// The tables being encoded, outermost first: one seen again is a cycle.
     open: HashSet<usize>,
@@ -183,8 +195,8 @@ impl Encoder {
     }
 
     fn table(&mut self, table: &Table) -> std::result::Result<Json, EncodeError> {
-        if self.path.len() >= MAX_DEPTH {
-            return Err(self.fail(format!("tables nested deeper than {MAX_DEPTH}")));
+        if self.path.len() >= self.max_depth {
+            return Err(self.fail(format!("tables nested deeper than {}", self.max_depth)));
         }
         let pointer = table.to_pointer() as usize;
         if !self.open.insert(pointer) {
