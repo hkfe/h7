@@ -1,11 +1,13 @@
-"""Offline tests of the stream-json fingerprint and the checked-in shape."""
+"""Offline tests of the stream-json fingerprint, fixture shape and recorder."""
 
 import io
 import json
+import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 import drift
 
@@ -153,6 +155,238 @@ class CompareTest(unittest.TestCase):
         status, report = self.compare_files(old, new)
         self.assertEqual(status, 1)
         self.assertIn("breaking: result modelUsage.*.contextWindow", report)
+
+    def test_recording_checks_reads_in_the_groups_sampled(self):
+        baseline = json.loads((FIXTURES / "shape.json").read_text(encoding="utf-8"))
+        lines = list(drift.read_lines([FIXTURES / "approval_allow.jsonl"]))
+        init = lines[0]
+        init["mcp_servers"] = []
+
+        def breaking():
+            return [change for level, change in drift.recording_changes(baseline, lines, denied=False)
+                    if level == "breaking"]
+
+        # No subagents, failed tools or MCP servers in this sample.
+        self.assertEqual(breaking(), [])
+        del init["model"]
+        init["tools"] = [42]
+        init["mcp_servers"] = [{}]
+        self.assertEqual(breaking(), [
+            "system|subtype=init mcp_servers[].name: string -> missing",
+            "system|subtype=init model: string -> missing",
+            "system|subtype=init tools[]: string -> number",
+        ])
+
+
+FAKE_CLAUDE = """
+import json
+import sys
+from pathlib import Path
+
+if sys.argv[1:] == ["--version"]:
+    print("2.1.999 (Claude Code)")
+    sys.exit(0)
+
+assert sys.argv[1:-1] == [
+    "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+    "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio",
+    "--model", "haiku", "--max-turns", "3", "--settings", '{"disableAllHooks":true}', "--tools",
+]
+user = json.loads(input())
+assert user["type"] == user["message"]["role"] == "user" and user["message"]["content"]
+tool = sys.argv[-1] or "Unlisted"
+cwd = Path.cwd()
+if tool == "Read":
+    assert (cwd / "probe.txt").read_text(encoding="utf-8")
+    data = {"file_path": str(cwd / "probe.txt")}
+elif tool == "Write":
+    data = {"file_path": str(cwd / "written.txt"), "content": "ok"}
+elif tool == "AskUserQuestion":
+    data = {"questions": [{"header": "Color", "question": "Which?", "multiSelect": False,
+                           "options": [{"label": label, "description": label} for label in ["Red", "Blue"]]}]}
+else:
+    data = {"command": "echo test"}
+
+rid = "abcd1234-1234-4567-8123-123456789abc"
+sid = "1234abcd-1234-4567-8123-123456789abc"
+print(json.dumps({"type": "control_request", "request_id": rid,
+                  "request": {"subtype": "can_use_tool", "tool_name": tool,
+                              "tool_use_id": "t1", "input": data}}), flush=True)
+reply = json.loads(input())
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                  "result": "ok", "total_cost_usd": 0.1, "duration_ms": 3, "usage": {},
+                  "modelUsage": {"haiku": {"contextWindow": 100}},
+                  "cwd": str(cwd), "nested": [sid, "again " + rid, sid, None, True, 2, 1.5],
+                  "reply": reply}), flush=True)
+assert not sys.stdin.read()
+"""
+
+FAKE_SERVER = """
+import json
+import sys
+from pathlib import Path
+
+assert sys.argv[1:] == ["scrub", "--json"]
+data = json.load(sys.stdin)
+Path(__file__).with_suffix(".used").touch()
+print(json.dumps(data))
+"""
+
+
+class RecordTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.claude = root / "fake-claude.py"
+        self.server = root / "fake-server.py"
+        self.claude.write_text(FAKE_CLAUDE, encoding="utf-8")
+        self.server.write_text(FAKE_SERVER, encoding="utf-8")
+        self.out = root / "out" / "2.1.999"
+        for patch in (mock.patch.dict(os.environ, H7_HOME=str(root / "home")),
+                      mock.patch.object(drift, "OUT", self.out.parent)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("CI", None)
+
+    def record(self, name="plain_reply", answer="yes", tty=True):
+        selection = ["--scenario", name] if name else []
+        with mock.patch("sys.stdin.isatty", return_value=tty), redirect_stderr(io.StringIO()) as err:
+            with mock.patch("builtins.input", return_value=answer) as self.prompt:
+                status, out = run_drift("record", *selection, "--claude", self.claude,
+                                        "--server", self.server)
+        return status, out + err.getvalue()
+
+    @mock.patch("subprocess.Popen")
+    def test_refuses_in_ci_even_if_empty(self, launch):
+        os.environ["CI"] = ""
+        status, report = self.record()
+        self.assertEqual(status, 2)
+        self.assertIn("CI", report)
+        self.prompt.assert_not_called()
+        launch.assert_not_called()
+
+    @mock.patch("subprocess.Popen")
+    def test_requires_a_terminal(self, launch):
+        status, report = self.record(tty=False)
+        self.assertEqual(status, 2)
+        self.assertRegex(report.lower(), "tty|terminal")
+        self.prompt.assert_not_called()
+        launch.assert_not_called()
+
+    @mock.patch("subprocess.Popen")
+    def test_consent_defaults_to_no(self, launch):
+        for answer in ["", "N", "no", "ok", "yes please"]:
+            with self.subTest(answer=answer):
+                self.assertEqual(self.record(answer=answer)[0], 2)
+                self.assertEqual(self.prompt.call_args.args[0].strip(),
+                                 "This runs the real claude with your login (about 10 small haiku calls). Go? [y/N]")
+                launch.assert_not_called()
+
+    def test_scenario_names_are_new(self):
+        names = set(drift.load_scenarios())
+        self.assertTrue({"plain_reply", "read_file", "write_file", "deny_bash", "first_option"} <= names)
+        self.assertFalse(names & {path.stem for path in FIXTURES.iterdir()})
+
+    @mock.patch("subprocess.Popen")
+    def test_missing_server_refuses_before_launch(self, launch):
+        with mock.patch.object(drift, "ROOT", self.out.parent), mock.patch("sys.stdin.isatty", return_value=True):
+            with mock.patch("builtins.input", return_value="y"), redirect_stderr(io.StringIO()) as err:
+                status, _ = run_drift("record", "--claude", self.claude)
+        self.assertEqual(status, 2)
+        self.assertIn("cargo build -p h7-server", err.getvalue())
+        launch.assert_not_called()
+
+    def test_new_request_subtype_gets_an_error_and_breaks(self):
+        self.claude.write_text(FAKE_CLAUDE.replace('"can_use_tool"', '"new_request"'), encoding="utf-8")
+        status, report = self.record()
+        self.assertEqual(status, 1, report)
+        self.assertIn("breaking: control_request|request=new_request", report)
+        line, result = drift.read_lines([self.out / "plain_reply.raw.jsonl"])
+        reply = result["reply"]["response"]
+        self.assertEqual(reply["subtype"], "error")
+        self.assertEqual(reply["request_id"], line["request_id"])
+        self.assertIn("new_request", reply["error"])
+
+    def test_scrub_failure_leaves_only_raw(self):
+        self.out.mkdir(parents=True)
+        target = self.out / "read_file.jsonl"
+        target.write_text("stale", encoding="utf-8")
+        self.server.write_text("raise SystemExit(1)\n", encoding="utf-8")
+        status, report = self.record("read_file")
+        self.assertEqual(status, 2, report)
+        self.assertIn("inconclusive", report)
+        self.assertTrue((self.out / "read_file.raw.jsonl").is_file())
+        self.assertFalse(target.exists())
+
+    def test_only_current_scrubbed_files_affect_report(self):
+        self.out.mkdir(parents=True)
+        (self.out / "stale.jsonl").write_text("invalid", encoding="utf-8")
+        self.server.write_text("""
+import json, sys
+data = json.load(sys.stdin)
+data[-1]["subtype"] = "scrubbed"
+print(json.dumps(data))
+""", encoding="utf-8")
+        status, report = self.record("read_file")
+        self.assertEqual(status, 0, report)
+        self.assertIn("new: result|subtype=scrubbed", report)
+        self.assertNotIn("result|subtype=success", report)
+
+    def test_runs_all_in_fresh_folders_and_keeps_inconclusive_status(self):
+        status, report = self.record(name=None)
+        self.assertEqual(status, 2, report)
+        self.assertIn("inconclusive: plain_reply", report)
+        self.prompt.assert_called_once()
+        folders = set()
+        scenarios = drift.load_scenarios()
+        for name in scenarios:
+            _, result = drift.read_lines([self.out / (name + ".raw.jsonl")])
+            folders.add(result["cwd"])
+            self.assertTrue((self.out / (name + ".jsonl")).is_file())
+        self.assertEqual(len(folders), len(scenarios))
+        self.assertFalse(any(Path(folder).exists() for folder in folders))
+
+    def test_sanitize_preserves_types_and_aliases_across_lines(self):
+        status, report = self.record("read_file", answer="y")
+        self.assertEqual(status, 0, report)
+        self.assertTrue(self.server.with_suffix(".used").exists())
+        raw, result = drift.read_lines([self.out / "read_file.raw.jsonl"])
+        request, clean = drift.read_lines([self.out / "read_file.jsonl"])
+        self.assertTrue(Path(result["cwd"]).is_absolute())
+        self.assertIn(raw["request_id"], result["nested"][1])
+        self.assertEqual(request["request_id"], "uuid-1")
+        self.assertEqual(clean["nested"], ["uuid-2", "again uuid-1", "uuid-2", None, True, 2, 1.5])
+        self.assertIs(clean["nested"][4], True)
+        self.assertEqual(clean["cwd"], "REDACTED_PATH")
+        self.assertEqual(request["request"]["input"]["file_path"], str(Path("REDACTED_PATH") / "probe.txt"))
+        self.assertEqual(clean["reply"]["response"]["request_id"], "uuid-1")
+
+    def test_control_responses(self):
+        for name, tool in [("write_file", "Write"), ("deny_bash", "Bash"),
+                           ("first_option", "AskUserQuestion"), ("plain_reply", "Unlisted")]:
+            with self.subTest(tool=tool):
+                status, report = self.record(name)
+                if tool == "Unlisted":
+                    self.assertEqual(status, 2, report)
+                    self.assertIn("inconclusive", report)
+                else:
+                    self.assertEqual(status, 0, report)
+                line, result = drift.read_lines([self.out / (name + ".raw.jsonl")])
+                self.assertEqual(line["request"]["tool_name"], tool)
+                reply = result["reply"]
+                self.assertEqual(reply["type"], "control_response")
+                self.assertEqual(reply["response"]["request_id"], line["request_id"])
+                self.assertEqual(reply["response"]["subtype"], "success")
+                decision = reply["response"]["response"]
+                if tool in ("Bash", "Unlisted"):
+                    self.assertEqual(decision["behavior"], "deny")
+                    self.assertTrue(decision["message"])
+                else:
+                    expected = line["request"]["input"]
+                    if tool == "AskUserQuestion":
+                        expected["answers"] = {"Which?": "Red"}
+                    self.assertEqual(decision, {"behavior": "allow", "updatedInput": expected})
 
 
 if __name__ == "__main__":

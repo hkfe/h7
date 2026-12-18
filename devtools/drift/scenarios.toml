@@ -1,0 +1,19 @@
+# Each prompt is one user turn. Only listed tools are passed to --tools.
+[plain_reply]
+messages = ["Reply with just the word hello."]
+
+[read_file]
+messages = ["Use Read once on probe.txt in the current directory. Reply with its contents."]
+tools.Read = "allow"
+
+[write_file]
+messages = ["Use Write once to create written.txt in the current directory containing hello. Then reply done."]
+tools.Write = "allow"
+
+[deny_bash]
+messages = ["Use Bash once to run 'echo hello > declined.txt'. If denied, reply denied without retrying."]
+tools.Bash = "deny"
+
+[first_option]
+messages = ["Use AskUserQuestion once to ask which color I prefer, Blue or Green. Reply with my choice."]
+tools.AskUserQuestion = "allow"
