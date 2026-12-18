@@ -223,9 +223,28 @@ fn a_transcript_shows_only_the_branch_claude_resumes() {
     );
 }
 
+/// A copy of `from` in `to`.
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 #[test]
 fn commands_and_skills_come_from_the_user_and_the_project() {
-    let found = find_commands(&fixtures().join("claude-home"), &fixtures().join("repo"));
+    // The fixture repository, copied out of H7's own (whose .claude has
+    // skills of its own), as a repository root: a folder with a `.git`.
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    copy_tree(&fixtures().join("repo"), &repo);
+    fs::create_dir(repo.join(".git")).unwrap();
+    let found = find_commands(&fixtures().join("claude-home"), &repo);
     let summary: Vec<_> = found
         .iter()
         .map(|c| {
