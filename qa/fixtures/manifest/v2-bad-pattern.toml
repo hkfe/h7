@@ -1,0 +1,11 @@
+schema = 2
+name = "bad-pattern"
+version = "0.1.0"
+description = "Fixture"
+
+[h7]
+api = "^1.0"
+[settings.id]
+type = "string"
+default = ""
+pattern = "(["

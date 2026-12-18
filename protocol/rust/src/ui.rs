@@ -471,6 +471,10 @@ pub enum Action {
     Compose,
     /// Show `arg` for a moment as a toast, outside the transcript.
     Toast,
+    /// Open a stored chat by Claude's id (`arg`), as picking it in
+    /// `/resume` does: a search hit, say. A client that does not know an
+    /// action ignores it.
+    OpenChat,
 }
 
 #[cfg(test)]
@@ -554,6 +558,19 @@ mod tests {
                             "dim":true}],
                    "selected":"t:s1-2","keys":[{"key":"enter","label":"open"}],
                    "empty":"no threads yet"}),
+        );
+    }
+
+    #[test]
+    fn open_chat_round_trips() {
+        round_trip(
+            UiPiece::Action {
+                name: Action::OpenChat,
+                arg: Some("0a1b".into()),
+                session_id: None,
+                back: None,
+            },
+            json!({"kind":"action","name":"open_chat","arg":"0a1b"}),
         );
     }
 

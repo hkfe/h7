@@ -1,0 +1,9 @@
+schema = 2
+name = "run-drive"
+version = "0.1.0"
+description = "Fixture"
+
+[h7]
+api = "^1.0"
+[permissions]
+run = { programs = ["C:tool"] }
