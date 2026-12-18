@@ -176,6 +176,14 @@ pub fn plugin_h7(
         })?,
     )?;
     h7.set("fs", fs_table(lua)?)?;
+    let api = lua.create_table()?;
+    api.set("version", crate::api_version::API_VERSION)?;
+    api.set(
+        "has",
+        lua.create_function(|_, name: String| Ok(crate::api_version::has(&name)))?,
+    )?;
+    api.set_readonly(true);
+    h7.set("api", api)?;
     let about = setup.about.clone().unwrap_or_else(|| crate::About {
         version: env!("CARGO_PKG_VERSION").into(),
         ..crate::About::default()
