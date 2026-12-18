@@ -11,35 +11,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The threads list (Ctrl+B).** Every live thread on the server: the one
+  you are in, other windows' threads and background ones such as
+  `/dispatch`'s agent. Threads that need you come first, each thread's
+  subagents sit under it, and Enter opens any thread or agent (Esc goes
+  back). The status line's "N need you" names the key.
+- **The plan (Ctrl+T).** The todo list, with each agent under the todo it
+  took.
 - **`h7 update` for release installs.** An H7 unpacked from a release
   archive updates itself from GitHub Releases: it downloads this
   platform's archive, checks it against `SHA256SUMS`, installs it into
   `~/.h7/versions/` and switches `~/.h7/bin`, leaving the unpacked folder
   as it is. `--check`, `--rollback`, `--pre` (take pre-releases) and
   `--path` (put `~/.h7/bin` on the PATH).
+- **Install in one line.** `curl -fsSL https://h7.dev/install.sh | sh` or
+  `irm https://h7.dev/install.ps1 | iex`: asks for a release or a build
+  from source and the folder, verifies the download, and sets up
+  `h7 update`. Needs Python 3.9 or newer.
+- **`/version`** shows H7's version and debug details.
+- **Dispatch approve-to-merge.** The person who filed a dispatch is asked
+  to review its pull request; an approval from someone with write access,
+  or a `/approve` comment, merges it once CI passes, crediting each
+  approver with a `Co-authored-by` line.
+- **h7.dev** is a terminal-first page that plays an H7 session.
 
 ### Changed
 
-- Move off preview-iteration02: staging is where H7 moves on (#440)
-- [Dispatch #441] Feature: Add /version command with debug info to the H7 TUI (#442)
-- h7 update updates installs made from a release archive (#443)
-- Tests: wait for the coalesced thread list before checking a cleared action (#444)
-- Plugins: views are per window, and h7.window draws in one (#445)
-- Dispatch bot: approve to merge (#446)
-- Core: resumed chats keep their times (#447)
-- CI: one ci gate check, and only the jobs a change needs (#448)
-- Server: background threads never vanish silently (#449)
-- Install scripts: curl | sh and irm | iex from h7.dev (#450)
-- Server: a thread says what it asks; an agent, which todo it took (protocol 6) (#451)
-- Protocol: the list piece, ui.key row, open_agent in another thread (#452)
-- CI: test only the affected crates, with nextest, and report flaky tests (#453)
-- TUI: draws lists, moves their selection, opens an agent in another thread (#454)
-- Site: h7.dev is an H7 window playing a session (#455)
-- Plugins: agents lists every thread on Ctrl+B (#456)
-- TUI: the need-you count names the threads list's key (#457)
-- CI: build the release archives on pull requests only when relevant (#458)
-- Plugins: Ctrl+T shows the plan, each agent under its todo (#460)
-- Docs: the threads list and the plan (#461)
+- Plugin views are per window: a screen or popup one window opens no
+  longer opens in the others.
+- Background threads never vanish silently; a thread that cannot reopen
+  after a restart is reported.
+- Resumed chats keep their real times.
+- Protocol 6 (the list piece, what a thread asks, which todo an agent
+  took). Windows and server from 0.2.0 do not mix: update both, which
+  `h7 update` does.
+- Development moved to `staging`. CI runs only the jobs a change needs,
+  behind one `ci` check, and reports flaky tests.
 
 ## [0.2.0] - 2026-12-18
 
