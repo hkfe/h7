@@ -306,6 +306,7 @@ pub enum ServerMessage {
 
 /// What one connection may cost the server (`hello_ok`, protocol 7).
 #[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     /// The longest line, in bytes, either way.
@@ -314,6 +315,12 @@ pub struct Limits {
     pub backlog: u64,
     /// Bytes waiting for the client at which it is disconnected.
     pub max_backlog: u64,
+    /// With `lanes`, the most requests queued or running at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_flight: Option<u32>,
+    /// With `lanes`, the most bytes in those requests' lines together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_flight_bytes: Option<u64>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
