@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`h7.plugins` for plugin managers.** A plugin with the `manage`
   permission lists every plugin and its state, reads each one's costs and
   log, looks up an error code, and turns plugins on or off.
+  release notes and reasons for yanking a version. `/plugin install` and
+  `/plugin update` read it, so schema-2 plugins install from the registry.
 - **Lazy plugins.** A schema-2 plugin with `[load] lazy = true` loads on
   first use: one of its declared commands or keys, an event in
   `load.events`, a session opening in a folder matching `load.files`, or
