@@ -196,6 +196,8 @@ export class App {
   private sentAt: number | undefined
   /** Goes up with each attach: only the latest one's reply is shown. */
   private attaches = 0
+  /** Goes up each time a thread shows (another, or the same one again): its subagents start over. */
+  private visits = 0
   /** The thread the server has this connection on, from its last attach reply. */
   private on: string | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
@@ -573,21 +575,25 @@ export class App {
 
   /** Moves the window to thread `sessionId`, then shows its subagent `id`. */
   private async openAgentIn(sessionId: string, id: string, back?: string) {
+    // The lookup belongs to this visit of the thread: after a switch away
+    // (and back: the same session id) its reply is old and its failure not
+    // this chat's.
+    let visit: number | undefined
+    const same = () => this.visits === visit && this.session?.session_id === sessionId
     try {
       await this.openSession(sessionId)
       if (this.session?.session_id !== sessionId) return
       if (!this.agents.has(id)) {
-        // A switch away and back (same session id) is another visit: its reply is old.
-        const visit = this.attaches
+        visit = this.visits
         const result = await this.server.request({ type: "session.agent", session_id: sessionId, agent_id: id })
-        if (this.attaches !== visit || this.session?.session_id !== sessionId) return
+        if (!same()) return
         // An `agent` event that came meanwhile is newer than the reply.
         if (!this.agents.has(id)) this.agents.set(id, result.agent)
       }
       this.openAgent(id)
       this.viewBack = this.viewing === id ? back : undefined
     } catch (error) {
-      this.fail("could not open that agent", error)
+      if (visit === undefined || same()) this.fail("could not open that agent", error)
     }
   }
 
@@ -837,6 +843,7 @@ export class App {
     this.context = { used: 0, window: 0 }
     this.agents.clear()
     this.agentTranscripts.clear()
+    this.visits++
     this.viewing = undefined
     this.transcript = new Transcript(session.cwd || this.cwd)
     this.recent = []
