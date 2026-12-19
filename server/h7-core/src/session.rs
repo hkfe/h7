@@ -184,11 +184,13 @@ struct State {
     /// The chat's cost before the running `claude` started: the CLI
     /// counts each process's cost from 0.
     cost_base: f64,
-    /// The effort changed while `claude` ran: the next message restarts it
-    /// with `--resume` and the new `--effort`.
+    /// The effort, or a mode the CLI takes only at launch, changed while
+    /// `claude` ran: the next message restarts it with `--resume` and them.
     relaunch: bool,
-    /// The user was told the new effort waits for running subagents.
+    /// The user was told the restart waits for running subagents.
     relaunch_told: bool,
+    /// The mode the running `claude` was launched in.
+    launched_mode: Option<String>,
     /// The mode was chosen (config, user, plugin) or Claude reported it:
     /// every launch passes it. Until then Claude starts in its own
     /// settings' mode.
@@ -277,6 +279,7 @@ impl Session {
             cost_base: 0.0,
             relaunch: false,
             relaunch_told: false,
+            launched_mode: None,
             mode_known: mode.is_some(),
             version: 0,
             life: Life::Awake,
@@ -557,11 +560,11 @@ impl Session {
         if state.life == Life::Closed {
             return Err(closed());
         }
-        // A new effort: between turns, the CLI restarts with it (it takes
-        // `--effort` only at launch), resuming the same chat. The old one
+        // A new effort (or a mode the CLI takes only at launch): between
+        // turns, the CLI restarts with it, resuming the same chat. The old one
         // exits before the new one starts, off the session's lock: two
         // `claude`s never have the chat open at once. Not while a subagent
-        // still works: that would kill it; the effort waits, and the user
+        // still works: that would kill it; the change waits, and the user
         // is told.
         if state.relaunch
             && !state.status.busy
@@ -572,7 +575,7 @@ impl Session {
                 if !state.relaunch_told {
                     state.relaunch_told = true;
                     state.broadcast(Event::Notice {
-                        text: "The new effort applies to the first message after the \
+                        text: "The new setting applies to the first message after the \
                                running agents finish."
                             .into(),
                     });
@@ -581,7 +584,7 @@ impl Session {
                 state.relaunch = false;
                 state.relaunch_told = false;
                 state.broadcast(Event::Notice {
-                    text: "Restarting Claude for the new effort…".into(),
+                    text: "Restarting Claude for the new setting…".into(),
                 });
                 state.status.running = false;
                 // Its last events (its exit) are not passed on.
@@ -793,9 +796,20 @@ impl Session {
         }
     }
 
-    /// Switches the permission mode now, or for the launch.
+    /// Switches the permission mode now, or for the launch. A mode the
+    /// running CLI cannot switch to (Claude's `bypassPermissions`) applies
+    /// from the next message, which restarts it, as for the effort.
     pub fn set_mode(&self, mode: &str) -> io::Result<()> {
         let mut state = self.state();
+        if state.claude.is_some()
+            && (self.inner.backend).mode_at_launch(state.launched_mode.as_deref(), mode)
+        {
+            state.relaunch = true;
+            state.status.mode = mode.into();
+            state.mode_known = true;
+            state.broadcast(Event::ModeChanged { mode: mode.into() });
+            return Ok(());
+        }
         match state.claude.as_mut() {
             // It changes when Claude confirms it.
             Some(claude) => claude.set_mode(mode),
@@ -856,6 +870,7 @@ impl Session {
         };
         let (claude, events) = self.inner.backend.spawn(&launch)?;
         state.claude = Some(claude);
+        state.launched_mode = launch.mode;
         // Requests of an earlier process are not answered any more.
         state.forget_gating();
         state.cost_base = state.status.cost_usd;
