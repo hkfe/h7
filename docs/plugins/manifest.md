@@ -146,7 +146,10 @@ emitted, and only `h7.http` accepts it, as a header value, for the hosts
 the setting lists in `hosts = [...]`. `secret:format("Bearer {}")` wraps
 the value. A secret setting without `hosts` is never sent anywhere.
 `h7.fs.read` does not read `secrets.toml`. Like `config.toml`, the file is
-yours: H7 reads it, it does not encrypt it.
+yours: H7 reads it, it does not encrypt it. The value is a string (a
+`renamed_from` key is read too); H7 reads the file each time, so read
+`h7.settings.<key>` when you need it rather than once at load. A secret's
+`pattern` and length checks are not applied to it.
 
 ### Errors
 

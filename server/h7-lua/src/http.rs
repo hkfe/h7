@@ -22,7 +22,7 @@ use h7_protocol::PickOption;
 use mlua::{Lua, Table, Value};
 
 use crate::error::{Code, H7Error, bad_argument};
-use crate::secret::{self, Secret};
+use crate::secret::Secret;
 use crate::task::{FutureState, LuaFuture};
 use crate::{PluginId, Registry, api, json, task};
 
@@ -251,7 +251,7 @@ fn header(r: &Registry, id: &PluginId, name: String, value: Value) -> mlua::Resu
         )));
     }
     let value = (r.setup.core.as_ref())
-        .and_then(|core| secret::value(core.h7_home(), &secret.owner.name, &secret.key))
+        .and_then(|core| secret.value(core.h7_home()))
         .ok_or_else(|| {
             bad_argument(format!(
                 "h7.http header {name}: the secret {} is not set",

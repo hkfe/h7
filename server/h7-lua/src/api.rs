@@ -557,15 +557,14 @@ fn secret_setting(
     let Some(core) = r.setup.core.as_ref() else {
         return Some(None);
     };
-    if crate::secret::value(core.h7_home(), &owner.name, key).is_none() {
-        return Some(None);
-    }
-    Some(Some(crate::secret::Secret {
+    let secret = crate::secret::Secret {
         owner: owner.clone(),
         key: key.to_string(),
+        renamed_from: setting.renamed_from.clone(),
         hosts: setting.hosts.clone(),
-        template: "{}".into(),
-    }))
+        wrap: Default::default(),
+    };
+    Some(secret.value(core.h7_home()).is_some().then_some(secret))
 }
 
 /// `h7.spawn(fn)`: runs `fn` as a task of its own, once the entry point

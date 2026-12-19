@@ -32,16 +32,26 @@ pub(crate) struct Secret {
     /// The plugin whose setting it is: only it may send it.
     pub owner: PluginId,
     pub key: String,
+    /// The key it had before, which `secrets.toml` may still use.
+    pub renamed_from: Option<String>,
     /// The only hosts its value may go to (normalized `hosts` entries).
     pub hosts: Vec<String>,
-    /// How the value is sent: `{}` is the value (`Bearer {}`).
-    pub template: String,
+    /// What goes before and after the value (`Bearer ` and nothing).
+    pub wrap: (String, String),
 }
 
 impl Secret {
-    /// The header value: the template with the value in it.
+    /// The header value: the value, wrapped.
     pub fn fill(&self, value: &str) -> String {
-        self.template.replacen("{}", value, 1)
+        format!("{}{value}{}", self.wrap.0, self.wrap.1)
+    }
+
+    /// Its value in the secrets file of `home`, if set.
+    pub fn value(&self, home: &Path) -> Option<String> {
+        value(home, &self.owner.name, &self.key).or_else(|| {
+            let old = self.renamed_from.as_deref()?;
+            value(home, &self.owner.name, old)
+        })
     }
 }
 
@@ -53,9 +63,12 @@ impl UserData for Secret {
                     "secret:format takes a template with one {} for the value, such as \"Bearer {}\"",
                 ));
             }
-            // Each template has one {}, so the result has one too.
+            let (before, after) = template.split_once("{}").unwrap_or_default();
             Ok(Secret {
-                template: template.replacen("{}", &this.template, 1),
+                wrap: (
+                    format!("{before}{}", this.wrap.0),
+                    format!("{}{after}", this.wrap.1),
+                ),
                 ..this.clone()
             })
         });
@@ -106,8 +119,9 @@ mod tests {
                 origin: Origin::Home,
             },
             key: "token".into(),
+            renamed_from: None,
             hosts: vec!["api.example.com".into()],
-            template: "{}".into(),
+            wrap: Default::default(),
         }
     }
 
@@ -126,21 +140,40 @@ mod tests {
     }
 
     #[test]
-    fn templates_wrap_the_value_once() {
+    fn wrapping_keeps_the_value_whole() {
         let s = secret();
         assert_eq!(s.fill("abc"), "abc");
         let bearer = Secret {
-            template: "Bearer {}".into(),
-            ..s
+            wrap: ("Bearer ".into(), String::new()),
+            ..s.clone()
         };
         assert_eq!(bearer.fill("a{}b"), "Bearer a{}b");
+        // format("}{}") then format("{{}}"): `{` + `}` + value + `}`.
+        let twice = Secret {
+            wrap: ("{}".into(), "}".into()),
+            ..s
+        };
+        assert_eq!(twice.fill("abc"), "{}abc}");
+    }
+
+    #[test]
+    fn a_renamed_key_is_still_read() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(path(home.path()), "[plugins.w]\nold_token = \"v\"\n").unwrap();
+        let s = Secret {
+            renamed_from: Some("old_token".into()),
+            ..secret()
+        };
+        assert_eq!(s.value(home.path()).as_deref(), Some("v"));
+        assert_eq!(secret().value(home.path()), None);
     }
 
     #[test]
     fn the_file_is_found_through_another_spelling() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(path(home.path()), "").unwrap();
-        let other = home.path().join(".").join(FILE);
+        std::fs::create_dir(home.path().join("sub")).unwrap();
+        let other = home.path().join("sub").join("..").join(FILE);
         assert!(is_secrets_file(home.path(), &other));
         assert!(!is_secrets_file(
             home.path(),
