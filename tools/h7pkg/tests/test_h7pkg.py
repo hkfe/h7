@@ -520,6 +520,8 @@ class InstallTest(Base):
 
     def test_unknown_plugins_and_missing_dependencies_are_clear(self):
         self.assertIn("no plugin nope in the registry", self.fails("install", "nope"))
+        # This index, not index.v2.json, is what is edited here.
+        (self.w.root / "plugin-registry/index.v2.json").unlink()
         self.w.plugin("needy", requires=["ghost"])
         index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
         index["plugins"]["needy"] = dict(index["plugins"]["sparkle"], requires=["ghost"])
@@ -527,6 +529,7 @@ class InstallTest(Base):
         self.assertIn("needy needs ghost, which is not in the registry", self.fails("install", "needy"))
 
     def test_unsafe_plugin_names_in_the_index_delete_nothing(self):
+        (self.w.root / "plugin-registry/index.v2.json").unlink()
         plugins = core.plugins_dir(self.w.home)
         (plugins / "mine.luau").write_text("-- mine\n")
         (self.w.home / "config.toml").write_text("# mine\n")
@@ -850,6 +853,8 @@ class ListingTest(Base):
             if url.startswith("https://api.github.com/"):
                 self.assertEqual(request.get_header("Accept"), "application/vnd.github.sha")
                 body = (sha + "\n").encode()
+            elif url.endswith("/index.v2.json"):
+                raise core.urllib.error.HTTPError(url, 404, "Not Found", {}, None)
             elif url.endswith("/index.json"):
                 body = json.dumps(index).encode()
             else:
@@ -861,7 +866,7 @@ class ListingTest(Base):
             self.assertEqual(r.download("one"), {"init.luau": b"return 1\n"})
         self.assertEqual(asked[0], "https://api.github.com/repos/hkfe/h7/commits/feature/x")
         raw = f"https://raw.githubusercontent.com/hkfe/h7/{sha}/plugin-registry/"
-        self.assertEqual(asked[1:], [raw + "index.json", raw + "one/init.luau"])
+        self.assertEqual(asked[1:], [raw + "index.v2.json", raw + "index.json", raw + "one/init.luau"])
 
         # No answer from the API: the branch, as before.
         asked.clear()
@@ -905,7 +910,7 @@ class ListingTest(Base):
 
         def urlopen(request, timeout=None):
             asked.append(request.full_url)
-            if "/master/" not in request.full_url:
+            if "/master/" not in request.full_url or request.full_url.endswith("/index.v2.json"):
                 raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
             return io.BytesIO(json.dumps({"format": core.INDEX_FORMAT, "plugins": {}}).encode())
 
@@ -1392,3 +1397,58 @@ help = "Retry"
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(TOOL is None, "needs the h7-manifest binary (cargo build -p h7-manifest, or H7_MANIFEST)")
+class InstallFromIndexV2Test(Base):
+    """The handler reads index.v2.json when the registry has one: schema-2
+    plugins install too; without one, index.json as before."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict("os.environ", {"H7_MANIFEST": str(TOOL)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        d = self.w.registry / "shiny"
+        d.mkdir()
+        extra = '[dependencies]\nmotion = "^0.2"\n'
+        (d / "plugin.toml").write_text(manifest_v2("shiny", extra=extra), encoding="utf-8")
+        (d / "init.luau").write_text("return {}\n", encoding="utf-8")
+        (d / "CHANGELOG.md").write_text("## 0.1.0\n\n- First.\n", encoding="utf-8")
+        self.w.plugin("sparkle", requires=["motion"])
+        self.w.build()
+        self.w.seed_defaults()
+
+    def test_a_schema_2_plugin_installs_with_its_dependencies_from_index_v2(self):
+        index = json.loads((self.w.registry / "index.json").read_text())
+        self.assertNotIn("shiny", index["plugins"])
+        self.assertEqual(self.ok("install", "shiny"), ["installed shiny 0.1.0"])
+        lock = self.w.lock()
+        build = self.w.index_v2()["plugins"]["shiny"]["versions"]["0.1.0"]["builds"][-1]
+        self.assertEqual(lock["plugins"]["shiny"]["hash"], build["hash"])
+        self.assertEqual(lock["plugins"]["shiny"]["requires"], ["motion"])
+        self.assertTrue((core.plugins_dir(self.w.home) / "shiny" / "CHANGELOG.md").is_file())
+        # A schema-1 plugin reads the same from either index.
+        self.assertEqual(self.ok("install", "sparkle"), ["installed sparkle 0.1.0"])
+
+    def test_without_index_v2_it_reads_index_json(self):
+        (self.w.registry / "index.v2.json").unlink()
+        self.assertIn("no plugin shiny in the registry", self.fails("install", "shiny"))
+        self.assertEqual(self.ok("install", "sparkle"), ["installed sparkle 0.1.0"])
+
+    def test_an_index_v2_of_another_format_is_refused(self):
+        (self.w.registry / "index.v2.json").write_text('{"format": 3, "plugins": {}}')
+        self.assertIn("this handler reads format 2: update H7", self.fails("install", "sparkle"))
+
+    def test_a_yanked_latest_version_is_not_offered(self):
+        path = self.w.registry / "index.v2.json"
+        index = json.loads(path.read_text())
+        index["plugins"]["shiny"]["versions"]["0.1.0"]["yanked"] = "broken"
+        path.write_text(json.dumps(index))
+        self.assertIn("no plugin shiny in the registry", self.fails("install", "shiny"))
+
+    def test_the_flattened_entries_match_index_json_for_schema_1(self):
+        v1 = json.loads((self.w.registry / "index.json").read_text())["plugins"]
+        v2 = core.flatten_v2(self.w.index_v2())
+        for name, entry in v1.items():
+            self.assertEqual({k: v2[name].get(k) for k in entry}, entry, name)

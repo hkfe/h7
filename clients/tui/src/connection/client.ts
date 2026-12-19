@@ -59,6 +59,7 @@ export interface Results {
   "commands.list": CommandsListResult
   "command.run": CommandRunResult
   "ui.reply": Record<string, never>
+  "ui.form.reply": Record<string, never>
   "ui.load": UiLoadResult
   "ui.key": UiKeyResult
   "server.stop": Record<string, never>
