@@ -73,7 +73,10 @@ fn queue() -> &'static Option<Queue> {
 fn admit(seen: &Mutex<BTreeMap<String, VecDeque<Instant>>>, plugin: &str, now: Instant) -> bool {
     let mut seen = seen.lock().unwrap_or_else(|e| e.into_inner());
     let times = seen.entry(plugin.to_string()).or_default();
-    while times.front().is_some_and(|t| now.duration_since(*t) >= WINDOW) {
+    while times
+        .front()
+        .is_some_and(|t| now.duration_since(*t) >= WINDOW)
+    {
         times.pop_front();
     }
     if times.len() >= BURST {

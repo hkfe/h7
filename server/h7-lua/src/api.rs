@@ -15,9 +15,9 @@ use crate::error::{Code, H7Error};
 use crate::task::{DoneCall, FutureState, LuaFuture, Ready};
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, HistoryAccess,
-    HistoryJob, ModelAccess, NotifyAccess, Origin, OsNote, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess,
-    SESSION_MODES, ScanBatch, ScriptCommand, Setup, Size, Source, UsageRow, View, plugin_of,
-    require, to_lua, ui,
+    HistoryJob, ModelAccess, NotifyAccess, Origin, OsNote, Pick, PluginId, PresenceAccess,
+    Registry, Run, RunAccess, SESSION_MODES, ScanBatch, ScriptCommand, Setup, Size, Source,
+    UsageRow, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -2210,15 +2210,21 @@ fn os_note(spec: &Table) -> Result<OsNote> {
         match spec.get::<Value>(key)? {
             Value::Nil => Ok(None),
             Value::String(s) => Ok(Some(s.to_str()?.to_string())),
-            _ => Err(crate::error::bad_argument(format!("{NOTE_USAGE} ({key} is not a string)"))),
+            _ => Err(crate::error::bad_argument(format!(
+                "{NOTE_USAGE} ({key} is not a string)"
+            ))),
         }
     };
     let Some(title) = text("title")?.filter(|t| !t.trim().is_empty()) else {
-        return Err(crate::error::bad_argument(format!("{NOTE_USAGE} (no title)")));
+        return Err(crate::error::bad_argument(format!(
+            "{NOTE_USAGE} (no title)"
+        )));
     };
     let urgency = text("urgency")?.unwrap_or_else(|| "normal".into());
     if !matches!(urgency.as_str(), "low" | "normal" | "critical") {
-        return Err(crate::error::bad_argument(format!("{NOTE_USAGE} (not {urgency})")));
+        return Err(crate::error::bad_argument(format!(
+            "{NOTE_USAGE} (not {urgency})"
+        )));
     }
     let tag = text("tag")?;
     if tag.as_ref().is_some_and(|t| t.len() > MAX_TAG) {
