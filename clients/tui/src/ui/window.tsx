@@ -11,7 +11,8 @@ import { onResize, useRenderer } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 
 import type { App } from "../state/app"
-import { type Line, plain } from "../view/text"
+import type { Line } from "../view/text"
+import { seesAll } from "../view/tools"
 import { type Clipboard, NO_CLIPBOARD } from "../input/clipboard"
 import { FrameClock } from "./clock"
 import { tabTitle } from "./chrome"
@@ -180,7 +181,7 @@ export function Window(props: {
     if (event.button !== 0 || renderer.getSelection()?.getSelectedText()) return
     const row = event.y - current().chatTop
     const owner = current().owners[row]
-    if (owner !== undefined) app.click(owner, plain(current().chat[row] ?? []))
+    if (owner !== undefined) app.click(owner, seesAll(current().chat[row] ?? []))
   }
   return (
     <box

@@ -68,6 +68,13 @@ export function approvalOptions(card: Approval): { label: string; answer: Approv
   ]
 }
 
+/** What allowing a cut input answers: `Yes, this once`, or the rule it keeps and where. */
+function confirmLabel(card: Approval, confirm: NonNullable<Approval["confirm"]>): string {
+  if (confirm.answer === "yes") return "Yes, this once"
+  const option = approvalOptions(card).find((o) => o.answer === confirm.answer && o.scope === confirm.scope)
+  return option?.label ?? `Yes, and don't ask again ${WHERE[confirm.scope ?? "session"]}`
+}
+
 /** `from agent 2 · audit the auth module`, for what an agent asks. */
 function fromAgent(agent: Agent | undefined): Line {
   if (!agent) return []
@@ -167,12 +174,18 @@ export function approvalBox(
   let body: Line[] = []
   // Some of the input is not drawn: the hint then says how to see all of it.
   let hidden = false
+  // Rows cut to fit the box: ctrl+o shows them (`e` stays where it did: not every tool takes an edited input).
+  let capped = false
+  const fit = (rows: Line[], max: number): Line[] => {
+    if (rows.length > max) capped = true
+    return cap(rows, max)
+  }
   if (tool === "Bash" || tool === "PowerShell") {
     title = tool === "Bash" ? "Bash command" : "PowerShell command"
     const command = str(input, "command").replace(/\r/g, "")
     const rows = command.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner))
     hidden = rows.length > room - 1
-    body = cap(rows, room - 1)
+    body = fit(rows, room - 1)
     const description = str(input, "description")
     if (description) body.push(...wrap([span(`  ${description}`, T3)], inner).slice(0, 1))
   } else if (tool === "Edit" || tool === "MultiEdit") {
@@ -207,7 +220,7 @@ export function approvalBox(
     body = [
       [span(`  ${path}`, T0B), span("   "), span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" }), ...scope],
       [],
-      ...cap(
+      ...fit(
         diff.map((row) => [span("  "), ...row]),
         room - 2,
       ),
@@ -223,7 +236,7 @@ export function approvalBox(
     body = [
       [span(`  ${path}`, T0B), span("   "), span(`${lines.length} line${lines.length === 1 ? "" : "s"}`, T3)],
       [],
-      ...cap(
+      ...fit(
         // Wrapped: a row cut at the edge would hide part of what is written.
         lines.flatMap((row, i) => wrapHanging([span(`  ${String(i + 1).padStart(w + 2)}  `, { fg: "lnum" }), span(row, T2)], inner)),
         room - 2,
@@ -235,18 +248,18 @@ export function approvalBox(
     const mode = str(input, "edit_mode")
     body = [
       [span(`  ${relative(str(input, "notebook_path"), cwd)}`, T0B), ...(mode ? [span("   "), span(mode, T3)] : [])],
-      ...(source ? [[], ...cap(source.split("\n").flatMap((row) => wrap([span(`  ${row}`, T2)], inner)), room - 2)] : []),
+      ...(source ? [[], ...fit(source.split("\n").flatMap((row) => wrap([span(`  ${row}`, T2)], inner)), room - 2)] : []),
     ]
   } else if (tool === "ExitPlanMode") {
     const plan = str(input, "plan").replace(/\r/g, "").replace(/\n$/, "")
-    body = cap((plan || tool).split("\n").flatMap((row) => wrap([span(`  ${row}`, T1)], inner)), room)
+    body = fit((plan || tool).split("\n").flatMap((row) => wrap([span(`  ${row}`, T1)], inner)), room)
   } else {
     const t = toolVerb(tool, input, cwd)
     if (t.kind === "mcp" && input !== null && typeof input === "object" && Object.keys(input).length > 0) {
       // An MCP or unknown tool: all of its input, not a cut first line.
       const json = JSON.stringify(input, null, 2)
-      body = cap(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)
-    } else body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
+      body = fit(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)
+    } else body = fit(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
   }
   // H7 cut the input to send it: what shows is not all of it.
   const cutNote: Line[] = card.cut
@@ -255,7 +268,9 @@ export function approvalBox(
   const confirm = card.confirm
   const asked: Line[] = confirm
     ? [
-        [span("Type ", T1), span("allow", ACCB), span(" and press enter to allow what is not shown", T1)],
+        // The answer it gives, and for how long: once, or a rule kept for this session, this folder or everywhere.
+        ...wrap([span("Type ", T1), span("allow", ACCB), span(" and press enter to answer, though not all of the input is shown:", T1)], inner),
+        ...wrap([span("  "), span(confirmLabel(card, confirm), T0B)], inner),
         [span("❯ ", ACCB), span(confirm.typed, T0B)],
       ]
     : [[span(question, T1)], ...options.map((o, i) => option(i + 1, [span(o.label, T1)], i === choice, dim))]
@@ -264,7 +279,7 @@ export function approvalBox(
   const hint = confirm
     ? [span("enter", T2), span(" allow · ", T3), span("esc", T2), span(" back", T3)]
     : [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
-  if (!confirm && (hidden || card.cut)) hint.push(span(" · ", T3), span("ctrl+o", T2), span(" see all", T3))
+  if (!confirm && (hidden || capped || card.cut)) hint.push(span(" · ", T3), span("ctrl+o", T2), span(" see all", T3))
   if (!confirm && hidden && !card.cut) hint.push(span(" · ", T3), span("e", T2), span(" edit", T3))
   return emberBox([span(title, ACCB)], right, hint, content, columns, rows, queue)
 }

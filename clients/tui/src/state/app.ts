@@ -15,7 +15,7 @@ import { Blends } from "../ui/blend"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
 import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
-import { SEE_ALL, running, toolVerb } from "../view/tools"
+import { running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
@@ -37,6 +37,7 @@ const HELP: [string, string][] = [
   ["/", "commands"],
   ["pgup, pgdn, ctrl+up, ctrl+down, wheel", "scroll the chat (ctrl+end: back to the bottom)"],
   ["ctrl+o, click", "unfold tools and thoughts"],
+  ["alt+o", "the newest tool's whole input and output; left, right: the tools before and after"],
   ["drag", "select chat text and copy it (shift+drag: the terminal's own selection)"],
   ["up, down (empty chat)", "pick a recent chat; enter opens it"],
   ["? (empty input)", "show the shortcuts"],
@@ -164,7 +165,7 @@ export interface PluginPopup {
 }
 
 /** Keys H7 itself uses, which scripts cannot take. */
-const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+v", "alt+v", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
+const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+v", "alt+v", "alt+o", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
 
 /**
  * Keys the cards, the lists and the composer answer to, and any plain
@@ -241,6 +242,8 @@ export class App {
   selection: Selection | undefined
   /** The pager, over the whole window while it is open. */
   pager: Pager | undefined
+  /** The tool the pager shows, by id: left and right step from it. */
+  private pagerTool: string | undefined
   /** Until when a second Ctrl+C quits. */
   private quitArmed: number | undefined
   /** This folder's latest chats, for the home screen, newest first. */
@@ -358,6 +361,12 @@ export class App {
   }
 
   changed() {
+    // An approval's page whose card is gone, answered elsewhere or withdrawn, says so.
+    const pager = this.pager
+    if (pager?.card !== undefined && !this.cards.some((c) => cardId(c) === pager.card)) {
+      pager.card = undefined
+      pager.tag = "no longer waiting"
+    }
     this.noteFront()
     this.listeners.forEach((listener) => listener())
   }
@@ -475,6 +484,11 @@ export class App {
     // Reading with the wheel is not idle.
     this.lastInput = this.now()
     this.idleSent.clear()
+    // The pager covers the chat: the wheel scrolls it.
+    if (this.pager) {
+      this.pager.scroll(direction === "up" ? -3 : 3)
+      return this.changed()
+    }
     ;(this.viewing !== undefined ? this.agentScroll : this.scroll).ease(direction === "up" ? -3 : 3)
     this.changed()
   }
@@ -1440,6 +1454,11 @@ export class App {
   }
 
   paste(text: string) {
+    // The pager takes it, into a search being typed, over whatever it covers.
+    if (this.pager) {
+      this.pager.paste(text)
+      return this.changed()
+    }
     // A paste goes where keys go. A script's screen or popup and a
     // subagent's view have no text field: it is dropped.
     // A settings form takes it into the field being typed in.
@@ -1772,6 +1791,7 @@ export class App {
     else if (key.ctrl && key.name === "home") scroll.by(-Number.MAX_SAFE_INTEGER)
     else if (key.ctrl && key.name === "end") scroll.toBottom()
     else if (key.ctrl && key.name === "char" && key.char === "o") this.toggleAll()
+    else if (key.alt && !key.ctrl && key.name === "char" && key.char === "o") this.openTool()
     else return false
     return true
   }
@@ -2055,7 +2075,38 @@ export class App {
   /** Opens `pager` over the whole window. */
   openPager(pager: Pager) {
     this.pager = pager
+    this.pagerTool = undefined
     this.changed()
+  }
+
+  /** The chat in view: a subagent's, or the main one. */
+  private shownTranscript(): Transcript {
+    return this.viewing !== undefined ? this.agentTranscript(this.viewing) : this.transcript
+  }
+
+  /**
+   * Tool `index` (the newest when none is given) in the pager, whole;
+   * left and right then step to the tools before and after it.
+   */
+  openTool(index?: number) {
+    const transcript = this.shownTranscript()
+    const at = index ?? transcript.items.findLastIndex((item) => item.kind === "tool")
+    const item = transcript.items[at]
+    if (item?.kind !== "tool") return this.showToast("No tool to show yet")
+    this.openPager(toolPage(item.tool, transcript.cwd, true))
+    this.pagerTool = item.tool.id
+  }
+
+  /** From the tool the pager shows to the one before (`step` -1) or after. */
+  private stepTool(step: 1 | -1) {
+    const items = this.shownTranscript().items
+    // By id: the chat may have been loaded again since it opened.
+    const from = items.findIndex((item) => item.kind === "tool" && item.tool.id === this.pagerTool)
+    if (from < 0) return this.showToast("That tool is no longer in the chat")
+    for (let i = from + step; i >= 0 && i < items.length; i += step) {
+      if (items[i]!.kind === "tool") return this.openTool(i)
+    }
+    this.showToast(step < 0 ? "This is the first tool" : "This is the newest tool")
   }
 
   /** A key in the pager: it closes, copies, or moves and searches itself. */
@@ -2063,6 +2114,7 @@ export class App {
     const pager = this.pager!
     const did = ctrlC ? "close" : pager.key(key)
     if (did === "close") this.pager = undefined
+    else if (did === "prev" || did === "next") return this.stepTool(did === "prev" ? -1 : 1)
     else if (did === "copy") {
       const copied = this.selection?.copy(pager.text()) ?? false
       this.showToast(copied ? `Copied ${pager.rows.length} lines to the clipboard` : "Could not copy: no clipboard to copy to")
@@ -2071,16 +2123,12 @@ export class App {
   }
 
   /**
-   * A click on a chat row of item `index`, which reads `text`: the row
-   * under a tool H7 cut opens the tool in the pager; any other folds or
-   * unfolds the item.
+   * A click on a chat row of item `index`. `seeAll`: the row is (part of)
+   * the row under a tool H7 cut, which opens the tool in the pager; any
+   * other row folds or unfolds the item.
    */
-  click(index: number, text: string) {
-    if (text.includes("[h7 cut]") && text.includes(SEE_ALL)) {
-      const transcript = this.viewing !== undefined ? this.agentTranscript(this.viewing) : this.transcript
-      const item = transcript.items[index]
-      if (item?.kind === "tool") return this.openPager(toolPage(item.tool, transcript.cwd))
-    }
+  click(index: number, seeAll = false) {
+    if (seeAll && this.shownTranscript().items[index]?.kind === "tool") return this.openTool(index)
     this.toggle(index)
   }
 

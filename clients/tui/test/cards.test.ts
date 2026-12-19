@@ -142,3 +142,26 @@ test("the typing cursor sits on the Other row, with another card waiting", () =>
     expect(rows[y]!.slice(0, x).endsWith("teal")).toBe(true)
   }
 })
+
+test("a capped plan, notebook cell or MCP input says ctrl+o sees all of it", () => {
+  const long = Array.from({ length: 60 }, (_, i) => `row ${i + 1}`).join("\n")
+  for (const [tool, input] of [
+    ["ExitPlanMode", { plan: long }],
+    ["NotebookEdit", { notebook_path: "/w/n.ipynb", new_source: long }],
+    ["mcp__mail__send", { body: long.split("\n") }],
+  ] as const) {
+    expect(`${tool}: ${box(tool, input, "/w", 24).at(-1)}`).toContain("ctrl+o see all")
+    // Not `e`: not every tool takes an edited input.
+    expect(`${tool}: ${box(tool, input, "/w", 24).at(-1)}`).not.toContain("e edit")
+    expect(`${tool}: ${box(tool, { ...input, ...(tool === "ExitPlanMode" ? { plan: "short" } : tool === "NotebookEdit" ? { new_source: "x" } : { body: ["x"] }) }, "/w", 24).at(-1)}`).not.toContain("see all")
+  }
+})
+
+test("typing allow for a cut input names the answer and how long it keeps", () => {
+  const card = { kind: "approval", requestId: "r", tool: "Bash", input: { command: "make" }, cut: true, always: "make", scopes: ["session", "folder", "global"] } as Approval
+  const once = approvalBox({ ...card, confirm: { typed: "", answer: "yes" } }, 0, 80, "", 24).map(plain).join("\n")
+  expect(once).toContain("Yes, this once")
+  const global = approvalBox({ ...card, confirm: { typed: "al", answer: "always", scope: "global" } }, 0, 80, "", 24).map(plain).join("\n")
+  expect(global).toContain("don't ask again for make everywhere")
+  expect(global).not.toContain("this once")
+})

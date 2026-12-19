@@ -72,10 +72,13 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   columns = Math.max(10, columns)
   rows = Math.max(3, rows)
   app.size = { columns, rows }
-  // The pager covers everything, the chat's text selectable in it.
+  // The pager covers everything, the chat's text selectable in it; a
+  // toast (copied, could not copy) shows under it while it lasts.
   if (app.pager) {
-    const chat = app.pager.view(columns, rows)
-    return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom: [], cursor: app.pager.cursor(rows) }
+    const toast = rows > 3 ? app.toastText() : undefined
+    const bottom: Line[] = toast ? [statusLine(app, columns)] : []
+    const chat = app.pager.view(columns, rows - bottom.length)
+    return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom, cursor: app.pager.cursor(rows - bottom.length) }
   }
   const script = app.screenOnTop()
   if (script) return pluginScreen(app, script, columns, rows, now)

@@ -22,7 +22,30 @@ import { type Line, type Style, clip, cut, cutTo, fill, plain, span, width, wrap
 /** The most lines an open tool shows; the pager shows all of them. */
 const OPEN_LINES = 200
 /** What the row under a cut tool says opens the pager. */
-export const SEE_ALL = "click to see all"
+export const SEE_ALL = "click or alt+o to see all"
+/** The style of that row's spans: a click on any of its screen rows, however wrapped, opens the pager. */
+const SEE_ALL_STYLE: Style = { fg: "t2", action: "see-all" }
+/** True for a screen row of the row under a cut tool. */
+export const seesAll = (row: Line) => row.some((s) => s.style?.action === "see-all")
+
+/** Who cut the text a row stands for: H7, or the CLI before it. */
+export type Mark = "h7" | "upstream"
+
+/** A row that says text was cut, and by whom; undefined for any other row. */
+export function markOf(line: string): Mark | undefined {
+  // The server's cut (`[N more bytes cut]`, `h7_cut`) and the TUI's own.
+  if (/\[\d+ more bytes cut\]/.test(line) || /"h7_cut"\s*:/.test(line) || line.startsWith("[h7 cut]")) return "h7"
+  const t = line.trim()
+  if (/^\(Results are truncated\b/.test(t)) return "upstream"
+  if (/\[\d+ (?:more )?(?:lines?|characters?|chars|bytes) truncated\]/i.test(t)) return "upstream"
+  if (/^<response clipped>/.test(t) || /^\[?Output (?:was )?truncated\b/i.test(t)) return "upstream"
+  return undefined
+}
+
+/** A row of output, `[cut upstream]` first where the CLI says it cut it. */
+function outputRow(text: string, style: Style = T2): Line {
+  return markOf(text) === "upstream" ? [span("[cut upstream] ", { fg: "t2", bold: true }), span(text, T3)] : [span(text, style)]
+}
 /** Diffs up to this many lines show under an edit without opening it. */
 export const INLINE_DIFF = 8
 /** Lines of a running command's output that show under it. */
@@ -180,11 +203,12 @@ function testCount(output: string): Line | undefined {
  * A Read or Grep result without what the CLI adds to it: its
  * `<system-reminder>` blocks, Grep's `Found N files` header and count
  * footer, and its `(Results are truncated…)` line. `found` is the CLI's
- * own count, when it said one.
+ * own count, when it said one; `cut` the line that says the CLI cut it.
  */
-export function cliOutput(output: string): { lines: string[]; found?: number } {
+export function cliOutput(output: string): { lines: string[]; found?: number; cut?: string } {
   const text = output.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").replace(/^\n+/, "").trimEnd()
   let found: number | undefined
+  let cut: string | undefined
   const lines = (text ? text.split("\n") : []).filter((line, i) => {
     // Only the first line is the CLI's header: a later one is a hit.
     const header = i === 0 ? /^Found (\d+) (?:files?|lines?|matches?)\b/.exec(line.trim()) : null
@@ -192,21 +216,30 @@ export function cliOutput(output: string): { lines: string[]; found?: number } {
       found ??= Number(header[1])
       return false
     }
-    return !/^Found \d+ total occurrences? across \d+ files?\.?$/.test(line.trim()) && !/^\(Results are truncated/.test(line.trim())
+    if (/^\(Results are truncated/.test(line.trim())) {
+      cut ??= line.trim()
+      return false
+    }
+    return !/^Found \d+ total occurrences? across \d+ files?\.?$/.test(line.trim())
   })
   while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop()
-  return { lines, found }
+  return cut === undefined ? { lines, found } : { lines, found, cut }
 }
 
 /**
- * At most `OPEN_LINES` of `rows`, from the start (or the end), and a row
- * that says how many more H7 left out and how to see them.
+ * At most `OPEN_LINES` of `items` drawn, from the start (or the end), and
+ * a row that says how many more H7 left out and how to see them. Only
+ * what shows is drawn: a 300,000-line output draws 200.
  */
-function capped(rows: Line[], fromEnd = false): Line[] {
-  if (rows.length <= OPEN_LINES) return rows
-  const more: Line = [span("[h7 cut] ", { fg: "accent", bold: true }), span(`${rows.length - OPEN_LINES} more lines · `, T3), span(SEE_ALL, T2)]
-  return fromEnd ? [more, ...rows.slice(-OPEN_LINES)] : [...rows.slice(0, OPEN_LINES), more]
+function capped<T>(items: T[], draw: (item: T, i: number) => Line, fromEnd = false): Line[] {
+  if (items.length <= OPEN_LINES) return items.map(draw)
+  const more: Line = [span("[h7 cut] ", { ...SEE_ALL_STYLE, fg: "accent", bold: true }), span(`${items.length - OPEN_LINES} more lines · `, { ...SEE_ALL_STYLE, fg: "t3" }), span(SEE_ALL, SEE_ALL_STYLE)]
+  const skip = items.length - OPEN_LINES
+  return fromEnd ? [more, ...items.slice(skip).map((item, i) => draw(item, skip + i))] : [...items.slice(0, OPEN_LINES).map(draw), more]
 }
+
+/** The CLI's own note that it cut a result, as a marked row. */
+const upstreamRow = (cut: string | undefined): Line[] => (cut ? [outputRow(cut)] : [])
 
 /** What came of a finished tool. */
 export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
@@ -217,7 +250,7 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
   if (!result) return { right: [span("interrupted", T3)], shown: [], open: [] }
   const output = stripAnsi(result.output).replace(/\r/g, "").trimEnd()
   const outLines = output ? output.split("\n") : []
-  const text = (rows: string[]) => capped(rows.map((l): Line => [span(l, T2)]))
+  const text = (rows: string[]) => capped(rows, (l) => outputRow(l))
   if (result.isError) {
     const code = /exit code (\d+)/i.exec(output)?.[1]
     const count = testCount(output)
@@ -225,7 +258,7 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
     const right: Line = code
       ? [span(`exit ${code}`, ERR), ...(count ? [span(" · ", ERR), span(plain(count), ERR)] : [])]
       : [span(cutTo(first.trim(), 48), ERR)]
-    return { right, shown: [], open: capped(outLines.map((l): Line => [span(l, T2)]), true) }
+    return { right, shown: [], open: capped(outLines, (l) => outputRow(l), true) }
   }
   switch (name) {
     case "Edit":
@@ -243,26 +276,26 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
       }
       const right: Line = [span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" })]
       if (name === "Edit" && input.replace_all === true) right.push(span(" · ", T4), span("replace all", T2))
-      return diff.length <= INLINE_DIFF ? { right, shown: diff, open: [] } : { right, shown: [], open: capped(diff) }
+      return diff.length <= INLINE_DIFF ? { right, shown: diff, open: [] } : { right, shown: [], open: capped(diff, (l) => l) }
     }
     case "Write": {
       const content = lines(input.content)
       return { right: [span(plural(content.length, "line"), T2)], shown: [], open: numbered(content) }
     }
     case "Read": {
-      const read = cliOutput(output).lines
+      const { lines: read, cut } = cliOutput(output)
       return {
         right: [span(plural(read.length, "line"), T2)],
         shown: [],
-        open: fileRows(read),
+        open: [...fileRows(read), ...upstreamRow(cut)],
       }
     }
     case "Grep":
     case "Glob": {
-      const { lines: hits, found } = cliOutput(output)
+      const { lines: hits, found, cut } = cliOutput(output)
       if (hits.length === 0 || /^no (files|matches) found/i.test(output.trim())) return { right: [span("0 hits", T2)], shown: [], open: [] }
       const files = name === "Glob" || field(input, "output_mode") !== "content"
-      return { right: [span(plural(found ?? hits.length, files ? "file" : "hit"), T2)], shown: [], open: text(hits) }
+      return { right: [span(plural(found ?? hits.length, files ? "file" : "hit"), T2)], shown: [], open: [...text(hits), ...upstreamRow(cut)] }
     }
     case "TodoWrite":
       return { right: [], shown: [], open: [] }
@@ -295,20 +328,22 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
  * without one follows on from the row before.
  */
 function fileRows(rows: string[]): Line[] {
+  // Only the rows that show are parsed: a number follows from the rows before it.
   let n = 0
-  const parsed = rows.map((l) => {
+  let w = 1
+  const parsed = rows.slice(0, OPEN_LINES).map((l) => {
     const m = /^\s*(\d+)[\t→]/.exec(l)
     n = m ? Number(m[1]) : n + 1
+    w = Math.max(w, String(n).length)
     return { n, text: m ? l.slice(m[0].length) : l }
   })
-  const w = Math.max(1, ...parsed.map((r) => String(r.n).length))
-  return capped(parsed.map((r) => [span(`${String(r.n).padStart(w)}  `, { fg: "lnum" }), span(r.text, T2)]))
+  return capped(rows, (_, i) => [span(`${String(parsed[i]!.n).padStart(w)}  `, { fg: "lnum" }), span(parsed[i]!.text, T2)])
 }
 
 /** Rows numbered from 1, the numbers dim. */
 function numbered(rows: string[]): Line[] {
   const w = String(rows.length).length
-  return capped(rows.map((l, i) => [span(`${String(i + 1).padStart(w)}  `, { fg: "lnum" }), span(l, T2)]))
+  return capped(rows, (l, i) => [span(`${String(i + 1).padStart(w)}  `, { fg: "lnum" }), span(l, T2)])
 }
 
 /**

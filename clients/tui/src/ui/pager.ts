@@ -1,8 +1,10 @@
 // The pager: one full-window view for everything that is too long to
 // show where it is, an approval's input, a tool's whole input and
 // output, a diff. Every line is numbered and wrapped, never cut at the
-// edge. `/` searches, `n` and `N` go to the next and previous hit, `c`
-// copies it all, `q` or esc closes it.
+// edge, and a long line's every screen row can be scrolled to. `/`
+// searches, `n` and `N` go to the next and previous hit, `c` copies it
+// all, `q` or esc closes it. Opened on a tool with alt+o, left and right
+// go to the tools before and after it.
 //
 // Where text was cut before it came here, the row says by whom: `[h7 cut]`
 // where H7 cut it to fit, `[cut upstream]` where the CLI did.
@@ -16,7 +18,9 @@
 import type { Key } from "../input/key"
 import type { Card } from "../state/app"
 import { type Line, type Style, fill, span, width, wrap } from "../view/text"
-import { type Tool, absolute, stripAnsi, startLine, taskResult, toolVerb } from "../view/tools"
+import { type Mark, type Tool, absolute, markOf, startLine, stripAnsi, taskResult, toolVerb } from "../view/tools"
+
+export { type Mark, markOf }
 
 type Approval = Extract<Card, { kind: "approval" }>
 type Input = Record<string, unknown>
@@ -30,22 +34,8 @@ const LNUM: Style = { fg: "lnum" }
 const HIT: Style = { fg: "accent", bg: "sel_bg", bold: true }
 const HEAD: Style = { fg: "t3", bold: true }
 
-/** Who cut the text a row stands for: H7, or the CLI before it. */
-export type Mark = "h7" | "upstream"
-
 const MARK_LABEL: Record<Mark, string> = { h7: "[h7 cut] ", upstream: "[cut upstream] " }
 const MARK_STYLE: Record<Mark, Style> = { h7: ACCB, upstream: { fg: "t2", bold: true } }
-
-/** A row that says text was cut, and by whom; undefined for any other row. */
-export function markOf(line: string): Mark | undefined {
-  // The server's cut (`[N more bytes cut]`, `h7_cut`) and the TUI's own.
-  if (/\[\d+ more bytes cut\]/.test(line) || /"h7_cut"\s*:/.test(line) || line.startsWith("[h7 cut]")) return "h7"
-  const t = line.trim()
-  if (/^\(Results are truncated\b/.test(t)) return "upstream"
-  if (/\[\d+ (?:more )?(?:lines?|characters?|chars|bytes) truncated\]/i.test(t)) return "upstream"
-  if (/^<response clipped>/.test(t) || /^\[?Output (?:was )?truncated\b/i.test(t)) return "upstream"
-  return undefined
-}
 
 /** One row of a page: its text, how it is drawn, and a mark when it says text was cut. */
 export interface PageRow {
@@ -59,23 +49,41 @@ const lines = (value: unknown): string[] =>
 
 const rowsOf = (text: string, style: Style = T2): PageRow[] => lines(text).map((t) => ({ text: t, style }))
 
+/** The rows as the screen shows them at one width: each screen row, and the row it is part of. */
+interface Layout {
+  columns: number
+  query: string
+  lines: Line[]
+  /** The page row each screen row is part of. */
+  owner: number[]
+  /** The first screen row of each page row. */
+  first: number[]
+}
+
 export class Pager {
-  /** The first row shown. */
+  /** The first screen row shown: a long row wraps to several, each reachable. */
   top = 0
   /** What is searched for, and the hit shown; `typing` while `/` is open. */
   query = ""
   typing: string | undefined
+  /** An approval's page: the request it shows, so the app can say when it is gone. */
+  card: string | undefined
+  /** After the title, never cut off by it: `approval`, `no longer waiting`. */
+  tag: string | undefined
   private hit = -1
   /** End was pressed: the last row stays at the bottom whatever the size. */
   private atEnd = false
   /** The size it was last drawn at: the keys page and stop by it. */
   private size = { columns: 80, rows: 24 }
+  private layout: Layout | undefined
 
   readonly rows: PageRow[]
 
+  /** `steps`: left and right go to the tool before and after. */
   constructor(
-    readonly title: string,
+    public title: string,
     rows: PageRow[],
+    readonly steps = false,
   ) {
     this.rows = rows.map((r) => ({ ...r, mark: r.mark ?? markOf(r.text) }))
   }
@@ -94,9 +102,10 @@ export class Pager {
 
   /**
    * A key, with `height` rows of text on screen. "close" and "copy" are
-   * for the app; anything else the pager does itself.
+   * for the app, and "prev" and "next" to step to another tool; anything
+   * else the pager does itself.
    */
-  key(k: Key, height = this.size.rows - 2): "close" | "copy" | undefined {
+  key(k: Key, height = this.size.rows - 2): "close" | "copy" | "prev" | "next" | undefined {
     const page = Math.max(1, height - 1)
     if (this.typing !== undefined) {
       if (k.name === "escape") this.typing = undefined
@@ -112,10 +121,11 @@ export class Pager {
     const c = k.name === "char" && !k.ctrl && !k.alt ? k.char : undefined
     if (k.name === "escape" || c === "q") return "close"
     if (c === "c") return "copy"
-    if (k.name === "up" || c === "k") this.scrollTo(this.top - 1)
-    else if (k.name === "down" || c === "j") this.scrollTo(this.top + 1)
-    else if (k.name === "pageup") this.scrollTo(this.top - page)
-    else if (k.name === "pagedown" || c === " ") this.scrollTo(this.top + page)
+    if (this.steps && (k.name === "left" || k.name === "right")) return k.name === "left" ? "prev" : "next"
+    if (k.name === "up" || c === "k") this.scroll(-1)
+    else if (k.name === "down" || c === "j") this.scroll(1)
+    else if (k.name === "pageup") this.scroll(-page)
+    else if (k.name === "pagedown" || c === " ") this.scroll(page)
     else if (k.name === "home" || c === "g") this.scrollTo(0)
     else if (k.name === "end" || c === "G") this.scrollTo(Number.MAX_SAFE_INTEGER)
     else if (c === "/") this.typing = ""
@@ -124,16 +134,39 @@ export class Pager {
     return undefined
   }
 
+  /** Down (or up, `by` below 0) by `by` screen rows: the arrows and the wheel. */
+  scroll(by: number) {
+    this.scrollTo(this.top + by)
+  }
+
+  /** Pasted text: into the search being typed, as one line; else nothing. */
+  paste(text: string) {
+    if (this.typing !== undefined) this.typing += text.replace(/\r\n?|\n/g, " ").replace(/\p{Cc}/gu, "")
+  }
+
   /** To the next (or previous) hit, round the end. */
   private next(step: 1 | -1) {
     const hits = this.hits()
     if (hits.length === 0) return
+    const layout = this.lay()
     if (this.hit < 0) {
       // The first hit from the row on top.
-      const at = hits.findIndex((h) => h >= this.top)
+      const top = layout.owner[this.top] ?? 0
+      const at = hits.findIndex((h) => h >= top)
       this.hit = step === 1 ? (at < 0 ? 0 : at) : (at <= 0 ? hits.length : at) - 1
     } else this.hit = (this.hit + step + hits.length) % hits.length
-    this.scrollTo(Math.max(0, hits[this.hit]! - 2))
+    // The screen row the hit is on, though a long row wraps it far down.
+    const row = hits[this.hit]!
+    const from = layout.first[row]!
+    const to = layout.first[row + 1] ?? layout.lines.length
+    let at = from
+    for (let i = from; i < to; i++) {
+      if (layout.lines[i]!.some((s) => s.style === HIT)) {
+        at = i
+        break
+      }
+    }
+    this.scrollTo(Math.max(0, at - 2))
   }
 
   /** The text column's width, and the gutter's. */
@@ -149,6 +182,30 @@ export class Pager {
     const body: Line = [...(row.mark ? [span(MARK_LABEL[row.mark], MARK_STYLE[row.mark])] : []), ...this.highlight(row)]
     const wrapped = wrap(body, text)
     return (wrapped.length > 0 ? wrapped : [[]]).map((r, n) => [span(n === 0 ? String(i + 1).padStart(gutter) : " ".repeat(gutter), LNUM), span("  "), ...r])
+  }
+
+  /**
+   * Every row as screen rows at the width last drawn. When the width
+   * changes, the row on top stays on top.
+   */
+  private lay(): Layout {
+    const { columns } = this.size
+    const old = this.layout
+    if (old && old.columns === columns && old.query === this.query) return old
+    const layout: Layout = { columns, query: this.query, lines: [], owner: [], first: [] }
+    for (let i = 0; i < this.rows.length; i++) {
+      layout.first.push(layout.lines.length)
+      for (const line of this.draw(i, columns)) {
+        layout.lines.push(line)
+        layout.owner.push(i)
+      }
+    }
+    if (old && old.columns !== columns) {
+      const row = old.owner[this.top]
+      this.top = row === undefined ? 0 : layout.first[row]!
+    }
+    this.layout = layout
+    return layout
   }
 
   /** The row's text, with what is searched for lit. */
@@ -168,15 +225,9 @@ export class Pager {
     return out
   }
 
-  /** The highest `top` that still fills the screen: the last row at the bottom. */
+  /** The highest `top` that still fills the screen: the last screen row at the bottom. */
   private maxTop(): number {
-    const height = Math.max(1, this.size.rows - 2)
-    let used = 0
-    for (let i = this.rows.length - 1; i >= 0; i--) {
-      used += this.draw(i, this.size.columns).length
-      if (used > height) return i + 1
-    }
-    return 0
+    return Math.max(0, this.lay().lines.length - Math.max(1, this.size.rows - 2))
   }
 
   private scrollTo(top: number) {
@@ -188,21 +239,20 @@ export class Pager {
   /** The whole window, `columns` by `rows`: the title, the rows, the keys. */
   view(columns: number, rows: number): Line[] {
     this.size = { columns, rows }
+    const layout = this.lay()
     const max = this.maxTop()
     this.top = this.atEnd ? max : Math.max(0, Math.min(this.top, max))
     const height = Math.max(1, rows - 2)
-    const body: Line[] = []
-    let last = this.top
-    for (let i = this.top; i < this.rows.length && body.length < height; i++) {
-      body.push(...this.draw(i, columns))
-      last = i
-    }
-    body.length = Math.min(body.length, height)
+    const body = layout.lines.slice(this.top, this.top + height)
+    const first = layout.owner[this.top] ?? 0
+    const last = layout.owner[this.top + body.length - 1] ?? first
     while (body.length < height) body.push([])
     const total = this.rows.length
-    const where = total === 0 ? "empty" : `lines ${this.top + 1}-${last + 1} of ${total}`
-    const room = Math.max(0, columns - width(where) - 2)
-    const title = this.title.length > room ? `${[...this.title].slice(0, Math.max(0, room - 1)).join("")}…` : this.title
+    const where = total === 0 ? "empty" : `lines ${first + 1}-${last + 1} of ${total}`
+    const tag = this.tag ? ` · ${this.tag}` : ""
+    const room = Math.max(0, columns - width(where) - width(tag) - 2)
+    const name = width(this.title) > room ? `${[...this.title].slice(0, Math.max(0, room - 1)).join("")}…` : this.title
+    const title = `${name}${tag}`
     const head = fill([span(title, ACCB), span(" ".repeat(Math.max(1, columns - width(title) - width(where))), T3), span(where, T3)], columns)
     return [head, ...body.map((l) => fill(l, columns)), fill(this.footer(), columns)]
   }
@@ -216,6 +266,7 @@ export class Pager {
       const n = hits.length === 0 ? "no hits" : `${Math.max(0, this.hit) + 1}/${hits.length}`
       keys.push(span(" · ", T3), span("n N", T2), span(` next ${n}`, T3))
     }
+    if (this.steps) keys.push(span(" · ", T3), span("←→", T2), span(" tools", T3))
     keys.push(span(" · ", T3), span("c", T2), span(" copy", T3), span(" · ", T3), span("q", T2), span(" close", T3))
     return keys
   }
@@ -231,45 +282,89 @@ const str = (input: unknown, key: string) => {
   return typeof value === "string" ? value : ""
 }
 
-/** An edit's rows: each removed line, then each added one, signed. */
-function diff(edits: Input[], path: string): PageRow[] {
+/** What changes in an edit that its lines do not show: the line endings, the last newline. */
+function endings(old: string, fresh: string): PageRow[] {
+  if (!old || !fresh) return []
+  const out: PageRow[] = []
+  // The text's own line ending, else its final one's; none when it has no line break.
+  const last = (t: string) => (t.endsWith("\r\n") ? "CRLF" : t.endsWith("\n") ? "LF" : undefined)
+  const kind = (t: string) => {
+    const body = t.replace(/\r?\n$/, "")
+    return body.includes("\n") ? (body.includes("\r\n") ? "CRLF" : "LF") : last(t)
+  }
+  const [from, to] = [kind(old), kind(fresh)]
+  if (from && to && from !== to) out.push({ text: `line endings change from ${from} to ${to}`, style: T3 })
+  if (!last(old) !== !last(fresh)) out.push({ text: last(old) ? "the final newline is removed" : "a final newline is added", style: T3 })
+  return out
+}
+
+/**
+ * An edit's rows: each removed line, then each added one, signed. `starts`
+ * are where a finished edit's parts start; before it runs, an edit starts
+ * where its old text is in the file.
+ */
+function diff(edits: Input[], path: string, starts?: number[]): PageRow[] {
   const out: PageRow[] = []
   edits.forEach((edit, i) => {
     if (i > 0) out.push({ text: "" })
     const old = str(edit, "old_string")
     const fresh = str(edit, "new_string")
-    const start = path ? startLine(path, fresh) : 1
+    const start = starts?.[i] ?? (path ? startLine(path, old) : 1)
     out.push({ text: `@@ line ${start}`, style: HEAD })
+    out.push(...endings(old, fresh))
     for (const l of lines(old)) out.push({ text: `- ${l}`, style: { fg: "del_fg" } })
     for (const l of lines(fresh)) out.push({ text: `+ ${l}`, style: { fg: "add_fg" } })
   })
   return out
 }
 
-/** What a tool was asked to do, whole: a command, a diff, a file, else its input as JSON. */
-function inputRows(tool: string, input: unknown, cwd: string): PageRow[] {
+/** The input's keys a branch did not draw, as JSON: nothing the tool was given is left out. */
+function others(input: Input, drawn: string[], before: PageRow[]): PageRow[] {
+  const left = Object.entries(input).filter(([k]) => !drawn.includes(k))
+  if (left.length === 0) return []
+  return [...(before.length > 0 ? [{ text: "" }] : []), ...rowsOf(JSON.stringify(Object.fromEntries(left), null, 2), T1)]
+}
+
+/** What a tool was asked to do, whole: a command, a diff, a file, and the rest of its input as JSON. */
+function inputRows(tool: string, input: unknown, cwd: string, starts?: number[]): PageRow[] {
+  if (typeof input === "string") return rowsOf(input, T1)
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return rowsOf(JSON.stringify(input ?? {}, null, 2), T1)
+  const given = input as Input
+  let drawn: string[]
+  let rows: PageRow[]
   switch (tool) {
     case "Bash":
     case "PowerShell": {
-      const description = str(input, "description")
-      return [...rowsOf(str(input, "command"), T1), ...(description ? [{ text: "" }, { text: description, style: T3 }] : [])]
+      const description = str(given, "description")
+      drawn = ["command", "description"]
+      rows = [...rowsOf(str(given, "command"), T1), ...(description ? [{ text: "" }, { text: description, style: T3 }] : [])]
+      break
     }
     case "Edit":
     case "MultiEdit": {
-      const edits = tool === "Edit" ? [input as Input] : Array.isArray((input as Input)?.edits) ? ((input as Input).edits as Input[]) : []
-      const path = str(input, "file_path")
-      const all = tool === "Edit" && (input as Input | null)?.replace_all === true
-      return [{ text: path + (all ? "   (replace all)" : ""), style: T1 }, { text: "" }, ...diff(edits, absolute(path, cwd))]
+      const edits = tool === "Edit" ? [given] : Array.isArray(given.edits) ? (given.edits as Input[]) : []
+      const path = str(given, "file_path")
+      const all = tool === "Edit" && given.replace_all === true
+      drawn = tool === "Edit" ? ["file_path", "old_string", "new_string", "replace_all"] : ["file_path", "edits"]
+      rows = [{ text: path + (all ? "   (replace all)" : ""), style: T1 }, { text: "" }, ...diff(edits, absolute(path, cwd), starts)]
+      break
     }
     case "Write":
-      return [{ text: str(input, "file_path"), style: T1 }, { text: "" }, ...rowsOf(str(input, "content"))]
+      drawn = ["file_path", "content"]
+      rows = [{ text: str(given, "file_path"), style: T1 }, { text: "" }, ...rowsOf(str(given, "content"))]
+      break
     case "NotebookEdit":
-      return [{ text: str(input, "notebook_path"), style: T1 }, { text: "" }, ...rowsOf(str(input, "new_source"))]
+      drawn = ["notebook_path", "new_source"]
+      rows = [{ text: str(given, "notebook_path"), style: T1 }, { text: "" }, ...rowsOf(str(given, "new_source"))]
+      break
     case "ExitPlanMode":
-      return rowsOf(str(input, "plan"), T1)
+      drawn = ["plan"]
+      rows = rowsOf(str(given, "plan"), T1)
+      break
     default:
-      return rowsOf(JSON.stringify(input ?? {}, null, 2), T1)
+      return rowsOf(JSON.stringify(given, null, 2), T1)
   }
+  return [...rows, ...others(given, drawn, rows)]
 }
 
 /** The title a tool's page has: its verb and what it works on. */
@@ -283,19 +378,29 @@ export function approvalPage(card: Approval, cwd: string): Pager {
   const note: PageRow[] = card.cut
     ? [{ text: "[h7 cut] this input was too large to send whole: what follows is not all of it. Claude gets the whole input if you allow it.", mark: "h7" }, { text: "" }]
     : []
-  return new Pager(`${titleOf(card.tool, card.input, cwd)} · approval`, [...note, ...inputRows(card.tool, card.input, cwd)])
+  const pager = new Pager(titleOf(card.tool, card.input, cwd), [...note, ...inputRows(card.tool, card.input, cwd)])
+  pager.card = card.requestId
+  pager.tag = "approval"
+  return pager
 }
 
-/** A tool's whole input and output: what an open tool shows, without H7's cut. */
-export function toolPage(tool: Tool, cwd: string): Pager {
+/**
+ * A tool's whole input and output: what an open tool shows, without H7's
+ * cut. `steps`: left and right go to the tools before and after it.
+ */
+export function toolPage(tool: Tool, cwd: string, steps = false): Pager {
   const output = tool.result ? stripAnsi(tool.result.output).replace(/\r/g, "").trimEnd() : (tool.live ?? []).map(stripAnsi).join("\n")
   const said = tool.name === "Task" || tool.name === "Agent" ? taskResult(output).text : output
+  // A finished edit starts where the card found it, else where the output's numbers say.
+  const input = tool.input as Input | null
+  const edits = tool.name === "Edit" ? [input] : tool.name === "MultiEdit" ? input?.edits : undefined
+  const starts = tool.result && Array.isArray(edits) ? (tool.starts ?? edits.map((e) => startLine("", str(e, "new_string"), output))) : undefined
   const rows: PageRow[] = [
     { text: "input", style: HEAD },
-    ...inputRows(tool.name, tool.input, cwd),
+    ...inputRows(tool.name, tool.input, cwd, starts),
     { text: "" },
     { text: tool.result?.isError ? "output (failed)" : tool.result ? "output" : "output so far", style: HEAD },
     ...rowsOf(said, tool.result?.isError ? { fg: "err" } : T2),
   ]
-  return new Pager(titleOf(tool.name, tool.input, cwd), rows)
+  return new Pager(titleOf(tool.name, tool.input, cwd), rows, steps)
 }
