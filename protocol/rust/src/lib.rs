@@ -20,14 +20,15 @@ pub use client::{ClientDeclaration, ClientKind, Platform};
 pub use event::{Event, Level, Question, QuestionOption};
 pub use message::{
     AgentResult, ApproveScope, Attachment, BackendEntry, BackendsListResult, ChatsListResult,
-    ClientMessage, CommandRunResult, CommandsListResult, Decision, ErrorCode, Limits,
+    ClientMessage, CommandRunResult, CommandsListResult, Decision, ErrorCode, FormOp, Limits,
     MAX_IMAGE_BYTES, MAX_IMAGES, Scope, ServerMessage, SessionResult, SessionsListResult, UiItem,
     UiKeyResult, UiLoadResult,
 };
 pub use shapes::{Agent, AgentState, Background, Chat, Command, SessionInfo, Source, Todo};
 pub use ui::{
-    Action, Align, Anim, AnimKind, BarCell, Cell, CellKind, Column, Hint, KeyBinding, PickOption,
-    Placement, Row, ScreenView, Slot, Span, Style, Transition, TransitionKind, UiPiece,
+    Action, Align, Anim, AnimKind, BarCell, Cell, CellKind, Choice, Column, FieldKind, FormField,
+    Hint, KeyBinding, PickOption, Placement, Row, ScreenView, Slot, Span, Style, Transition,
+    TransitionKind, UiPiece,
 };
 
 /// The protocol version both sides send in the handshake. 3: transcripts
