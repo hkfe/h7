@@ -130,8 +130,23 @@ order: that table's key, its `renamed_from` key, the old `[<name>]` table
 that does not check is replaced by the default, with `h7/setting_invalid`;
 a key the plugin does not declare gives `h7/setting_unknown`.
 
-`secret = true` masks a value in the UI and logs. It is not a secret
-store: a secret's value is never read from `config.toml`.
+`secret = true` masks a value in the UI and logs, and its value is never
+read from `config.toml`: it lives in `<home>/secrets.toml`, under the same
+`[plugins.<name>]` table:
+
+```toml
+[plugins.weather]
+api_key = "..."
+```
+
+The plugin never sees the value. `h7.settings.api_key` is a `Secret`
+handle (nil while unset, and always for a project folder's plugin):
+`tostring` gives `<secret api_key>`, it cannot be stored, encoded or
+emitted, and only `h7.http` accepts it, as a header value, for the hosts
+the setting lists in `hosts = [...]`. `secret:format("Bearer {}")` wraps
+the value. A secret setting without `hosts` is never sent anywhere.
+`h7.fs.read` does not read `secrets.toml`. Like `config.toml`, the file is
+yours: H7 reads it, it does not encrypt it.
 
 ### Errors
 
