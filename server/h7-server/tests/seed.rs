@@ -299,7 +299,13 @@ fn plugin_allow_from_a_shell_writes_the_config() {
             .status
             .success()
     );
+    // guard stays a permission.
+    let out = run(&["plugin", "allow", "discord", "guard"]);
+    assert!(out.status.success(), "{out:?}");
     let after = fs::read_to_string(temp.path().join("config.toml")).unwrap();
-    assert!(after.contains("discord = [\"manage\"]"), "{after}");
+    assert!(
+        after.contains("discord = [\"manage\", \"guard\"]"),
+        "{after}"
+    );
     assert!(after.contains("runner = [\"run:gh\"]"), "{after}");
 }
