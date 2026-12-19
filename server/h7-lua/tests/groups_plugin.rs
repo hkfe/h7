@@ -192,7 +192,7 @@ fn group_by_switches_the_grouping() {
     assert_eq!(ids, ["t:b", "t:a"]);
     assert!(scripts.run_command("group", "by tag", None));
     let _ = scripts.take_output();
-    assert!(scripts.key_from(Some(1), "esc", None, SIZE));
+    assert!(scripts.view_key_from(Some(1), "threads", "esc", None, SIZE, None));
     assert!(scripts.key_from(Some(1), "ctrl+b", None, SIZE));
     // Untagged threads are one group: no heading.
     let ids: Vec<String> = rows(&scripts.take_output())
