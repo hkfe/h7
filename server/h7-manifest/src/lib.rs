@@ -60,11 +60,10 @@ pub const RESERVED: &[&str] = &[
 /// `network`, which list what they allow.
 pub const SIMPLE_PERMISSIONS: &[&str] = &[
     "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage", "guard",
-    "context", "prompt", "alter", "steer",
 ];
 
 /// The hook permissions: a plugin holding one must load eagerly.
-pub const HOOK_PERMISSIONS: &[&str] = &["guard", "context", "prompt", "alter", "steer"];
+pub const HOOK_PERMISSIONS: &[&str] = &["guard"];
 
 /// A parsed manifest.
 #[derive(Debug, Clone)]

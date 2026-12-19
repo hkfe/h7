@@ -80,9 +80,11 @@ published as `<plugin>.<name>`. Only `doc` and `payload` are allowed.
 
 ### Hook permissions
 
-`[permissions]` gains `guard`, `context`, `prompt`, `alter` and `steer`,
-each a reason string or `true`, like the other permissions. A plugin that
-declares any of them must load eagerly: `[load] lazy = true` together with
-one of them is an error, so a guard can never be missed because it was not
-loaded yet. (Narrowers need no permission and are not covered by this
+`[permissions]` gains `guard`, a reason string or `true`, like the other
+permissions. A plugin that declares it must load eagerly: `[load] lazy =
+true` together with it is an error, so a guard can never be missed because
+it was not loaded yet. `context`, `prompt`, `alter` and `steer` are not
+permissions: nothing in H7 backed them, so a manifest that asks for one is
+refused. Context chips (the Prompt service) and `Sessions:Steer` replace
+them. (Narrowers need no permission and are not covered by this
 rule.)

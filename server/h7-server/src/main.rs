@@ -357,7 +357,7 @@ fn plugin_command(args: &[String]) -> ExitCode {
     // What plugins ask for: a known permission, or `run:<program>`.
     const KNOWN: &[&str] = &[
         "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage",
-        "guard", "context", "prompt", "alter", "steer", "network",
+        "guard", "network",
     ];
     let known =
         KNOWN.contains(&permission.as_str()) || permission.strip_prefix("run:").is_some_and(word);
