@@ -56,6 +56,8 @@ static TAPPERS: AtomicUsize = AtomicUsize::new(0);
 static CLAUDE_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 /// Tappers whose filter names `plugin`, likewise.
 static PLUGIN_TAPPERS: AtomicUsize = AtomicUsize::new(0);
+/// Tappers whose filter names `lock`: only then are locks timed.
+static LOCK_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 
 fn bus() -> &'static broadcast::Sender<Arc<TapRecord>> {
     BUS.get_or_init(|| broadcast::channel(CAPACITY).0)
@@ -183,6 +185,36 @@ fn plugin_record(plugin: &str, kind: &str, took: Option<Duration>) -> TapRecord 
         body["ms"] = json!((took.as_secs_f64() * 1000.0 * 100.0).round() / 100.0);
     }
     let mut record = record(TapKind::Plugin, None, None, body);
+    record.sensitive = false;
+    record
+}
+
+/// Whether anyone taps lock holds: when not, no lock is timed.
+pub fn locks_tapped() -> bool {
+    LOCK_TAPPERS.load(Ordering::Relaxed) > 0
+}
+
+/// A timed lock was let go: which, where it was taken, how long it was
+/// waited for and held.
+pub fn lock_held(held: crate::lock_timing::Held) {
+    if !locks_tapped() {
+        return;
+    }
+    emit(|| {
+        let site = crate::lock_timing::site_name(held.site);
+        lock_record(held.lock, &site, held.wait, held.hold)
+    });
+}
+
+fn lock_record(lock: &str, site: &str, wait: Duration, hold: Duration) -> TapRecord {
+    let body = json!({
+        "type": "lock.held",
+        "lock": lock,
+        "site": site,
+        "wait_us": wait.as_micros() as u64,
+        "hold_us": hold.as_micros() as u64,
+    });
+    let mut record = record(TapKind::Lock, None, None, body);
     record.sensitive = false;
     record
 }
@@ -407,6 +439,9 @@ impl Subscriber {
             if filter.wants(TapKind::Plugin) {
                 counted.push(&PLUGIN_TAPPERS);
             }
+            if filter.wants(TapKind::Lock) {
+                counted.push(&LOCK_TAPPERS);
+            }
         }
         for counter in &counted {
             counter.fetch_add(1, Ordering::Relaxed);
@@ -543,6 +578,38 @@ mod tests {
             failed.body,
             json!({"type": "plugin.error", "plugin": "git"})
         );
+    }
+
+    #[test]
+    fn a_lock_hold_names_the_lock_its_site_and_times() {
+        let held = lock_record(
+            "hub.state",
+            "server/h7-server/src/hub.rs:429",
+            Duration::from_micros(1_234),
+            Duration::from_micros(56),
+        );
+        assert_eq!(held.kind, TapKind::Lock);
+        assert!(!held.sensitive);
+        assert_eq!(
+            held.body,
+            json!({"type": "lock.held", "lock": "hub.state",
+                   "site": "server/h7-server/src/hub.rs:429", "wait_us": 1234, "hold_us": 56})
+        );
+    }
+
+    #[test]
+    fn locks_are_timed_only_while_a_tapper_names_them() {
+        assert!(!locks_tapped());
+        let wire = Subscriber::new(Some(&TapFilter::default()));
+        assert!(!locks_tapped());
+        let locks = Subscriber::new(Some(&TapFilter {
+            kinds: vec![TapKind::Lock],
+            ..TapFilter::default()
+        }));
+        assert!(locks_tapped());
+        drop(locks);
+        drop(wire);
+        assert!(!locks_tapped());
     }
 
     #[test]

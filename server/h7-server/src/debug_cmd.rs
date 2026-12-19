@@ -42,7 +42,9 @@ filters (each but --grep may repeat, or take a comma-separated list):
                      stdin, stdout and stderr: the chat itself; shown
                      only when named), claude_in, claude_out, claude_err;
                      plugin (each plugin event, key, call and timer, its
-                     time, errors and overruns; only when named)
+                     time, errors and overruns; only when named);
+                     lock (each time a server lock was taken: where,
+                     its wait and hold; only when named)
   --type GLOB        message type: session.*, *error*
   --grep TEXT        records whose body contains TEXT (any case)
   --self             this command's own requests too
@@ -225,6 +227,7 @@ fn kinds(name: &str) -> Result<Vec<TapKind>, String> {
         "claude_out" => vec![TapKind::ClaudeOut],
         "claude_err" => vec![TapKind::ClaudeErr],
         "plugin" => vec![TapKind::Plugin],
+        "lock" => vec![TapKind::Lock],
         other => return Err(format!("not a record kind: {other}")),
     })
 }
@@ -422,6 +425,24 @@ fn plugin(body: &Value) -> String {
     }
 }
 
+/// A lock hold: `hub.state hub.rs:429 wait 1.2 ms hold 0.04 ms`.
+fn lock(body: &Value) -> String {
+    let name = body["lock"].as_str().unwrap_or("?");
+    let site = body["site"].as_str().unwrap_or("?");
+    let site = site.rsplit('/').next().unwrap_or(site);
+    let ms = |key: &str| body[key].as_u64().map_or(0.0, |us| us as f64 / 1000.0);
+    format!(
+        "{name} {site} wait {} ms hold {} ms",
+        round(ms("wait_us")),
+        round(ms("hold_us"))
+    )
+}
+
+/// To two decimals.
+fn round(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
 /// A line to or from `claude`: `claude 4242 stream_event {...}`.
 fn claude(body: &Value) -> String {
     let line = &body["line"];
@@ -469,6 +490,7 @@ fn pretty(record: &TapRecord, me: Option<u64>, width: Option<usize>, color: bool
         TapKind::ClaudeOut => ("<<", claude(&record.body)),
         TapKind::ClaudeErr => ("!>", claude(&record.body)),
         TapKind::Plugin => ("fn", plugin(&record.body)),
+        TapKind::Lock => ("lk", lock(&record.body)),
         TapKind::Other => ("??", record.body.to_string()),
     };
     let mut line = format!("{time}  {who:<10} {session:<10} {mark}  {what}");
@@ -862,6 +884,24 @@ mod tests {
             json!({"type": "plugin.error", "plugin": "git"}),
         );
         assert!(pretty(&failed, None, None, false).ends_with("fn  git error"));
+    }
+
+    #[test]
+    fn kind_lock_shows_each_hold_by_its_site() {
+        let Action::Tap(locks) = parse(&args("--kind lock")).unwrap() else {
+            panic!("not a tap");
+        };
+        assert_eq!(locks.filter.kinds, [TapKind::Lock]);
+        let held = record(
+            TapKind::Lock,
+            json!({"type": "lock.held", "lock": "hub.state",
+                   "site": "server/h7-server/src/hub.rs:429", "wait_us": 1200, "hold_us": 35}),
+        );
+        let shown = pretty(&held, None, None, false);
+        assert!(
+            shown.ends_with("lk  hub.state hub.rs:429 wait 1.2 ms hold 0.04 ms"),
+            "{shown}"
+        );
     }
 
     #[test]

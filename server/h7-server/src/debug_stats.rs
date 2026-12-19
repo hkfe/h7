@@ -31,9 +31,20 @@ struct Plugin {
     overruns: u64,
 }
 
+/// What one lock call site did (`h7 debug --kind lock` records).
+#[derive(Debug, Default, PartialEq)]
+struct LockSite {
+    /// Microseconds each caller waited for the lock.
+    waits: Vec<u64>,
+    /// Microseconds each caller held it.
+    holds: Vec<u64>,
+}
+
 #[derive(Debug, Default)]
 pub struct Stats {
     plugins: BTreeMap<String, Plugin>,
+    /// By lock and call site.
+    locks: BTreeMap<(String, String), LockSite>,
     records: u64,
     by_kind: BTreeMap<&'static str, u64>,
     requests: BTreeMap<String, Kind>,
@@ -111,6 +122,20 @@ impl Stats {
                     }
                 }
             }
+            TapKind::Lock => {
+                let (Some(lock), Some(site)) = (
+                    body.get("lock").and_then(Value::as_str),
+                    body.get("site").and_then(Value::as_str),
+                ) else {
+                    return;
+                };
+                let us = |key: &str| body.get(key).and_then(Value::as_u64).unwrap_or(0);
+                let entry = (self.locks)
+                    .entry((lock.to_string(), site.to_string()))
+                    .or_default();
+                entry.waits.push(us("wait_us"));
+                entry.holds.push(us("hold_us"));
+            }
             _ => {}
         }
     }
@@ -185,7 +210,36 @@ impl Stats {
             "requests": requests,
             "unanswered": unanswered,
             "plugins": self.plugins_json(),
+            "locks": self.locks_json(),
         })
+    }
+
+    /// Per lock and call site, keyed `lock site`.
+    fn locks_json(&self) -> Value {
+        let locks: serde_json::Map<String, Value> = (self.locks.iter())
+            .map(|((lock, site), seen)| {
+                let mut waits = seen.waits.clone();
+                waits.sort_unstable();
+                let mut holds = seen.holds.clone();
+                holds.sort_unstable();
+                (
+                    format!("{lock} {site}"),
+                    json!({
+                        "lock": lock,
+                        "site": site,
+                        "count": holds.len(),
+                        "wait_p95_ms": percentile(&waits, 95).map(ms),
+                        "wait_max_ms": waits.last().copied().map(ms),
+                        "wait_total_ms": ms(waits.iter().sum()),
+                        "hold_p50_ms": percentile(&holds, 50).map(ms),
+                        "hold_p95_ms": percentile(&holds, 95).map(ms),
+                        "hold_max_ms": holds.last().copied().map(ms),
+                        "hold_total_ms": ms(holds.iter().sum()),
+                    }),
+                )
+            })
+            .collect();
+        Value::Object(locks)
     }
 
     fn plugins_json(&self) -> Value {
@@ -294,6 +348,47 @@ impl Stats {
                 ));
             }
         }
+        let locks = report["locks"].as_object().cloned().unwrap_or_default();
+        if !locks.is_empty() {
+            out.push_str(&format!(
+                "\n{:<12} {:<30} {:>6} {:>11} {:>11} {:>11} {:>11} {:>13}\n",
+                "lock",
+                "site",
+                "count",
+                "wait p95 ms",
+                "wait max ms",
+                "hold p95 ms",
+                "hold max ms",
+                "hold total ms"
+            ));
+            // The longest held first: where callers waited on each other.
+            let mut rows: Vec<&Value> = locks.values().collect();
+            rows.sort_by(|a, b| {
+                let total = |row: &Value| row["hold_total_ms"].as_f64().unwrap_or(0.0);
+                total(b).total_cmp(&total(a))
+            });
+            for row in rows {
+                let num = |key: &str| {
+                    row[key]
+                        .as_f64()
+                        .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"))
+                };
+                let site = row["site"].as_str().unwrap_or("?");
+                // The file name and line: the path adds nothing here.
+                let site = site.rsplit('/').next().unwrap_or(site);
+                out.push_str(&format!(
+                    "{:<12} {:<30} {:>6} {:>11} {:>11} {:>11} {:>11} {:>13}\n",
+                    row["lock"].as_str().unwrap_or("?"),
+                    site,
+                    row["count"].to_string(),
+                    num("wait_p95_ms"),
+                    num("wait_max_ms"),
+                    num("hold_p95_ms"),
+                    num("hold_max_ms"),
+                    num("hold_total_ms"),
+                ));
+            }
+        }
         let unanswered = report["unanswered"].as_array().cloned().unwrap_or_default();
         if !unanswered.is_empty() {
             out.push_str(&format!(
@@ -399,6 +494,46 @@ mod tests {
         let git = text.find("\ngit ").unwrap();
         let motion = text.find("\nmotion ").unwrap();
         assert!(git < motion, "{text}");
+    }
+
+    #[test]
+    fn lock_holds_are_summed_per_site_longest_held_first() {
+        let mut stats = Stats::default();
+        let held = |ts, lock: &str, site: &str, wait_us: u64, hold_us: u64| {
+            record(
+                ts,
+                TapKind::Lock,
+                None,
+                json!({"type": "lock.held", "lock": lock, "site": site,
+                       "wait_us": wait_us, "hold_us": hold_us}),
+            )
+        };
+        for r in [
+            held(1, "hub.state", "hub.rs:429", 0, 100),
+            held(2, "hub.state", "hub.rs:429", 2_000, 300),
+            held(3, "hub.state", "hub.rs:1966", 0, 9_000),
+            held(4, "hub.memory", "hub.rs:669", 500, 1_000),
+        ] {
+            stats.add(&r, true);
+        }
+        let report = stats.to_json();
+        let site = &report["locks"]["hub.state hub.rs:429"];
+        assert_eq!(site["lock"], "hub.state");
+        assert_eq!(site["site"], "hub.rs:429");
+        assert_eq!(site["count"], 2);
+        assert_eq!(site["wait_max_ms"], 2.0);
+        assert_eq!(site["hold_p50_ms"], 0.1);
+        assert_eq!(site["hold_max_ms"], 0.3);
+        assert_eq!(site["hold_total_ms"], 0.4);
+        assert_eq!(
+            report["locks"]["hub.memory hub.rs:669"]["wait_total_ms"],
+            0.5
+        );
+        let text = stats.to_text();
+        let long = text.find("hub.rs:1966").unwrap();
+        let short = text.find("hub.rs:429").unwrap();
+        assert!(long < short, "{text}");
+        assert!(text.contains("hold max ms"), "{text}");
     }
 
     fn sample() -> Stats {

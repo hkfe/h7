@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,7 @@ use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo
 use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
 use crate::kept::{self, Kept};
+use crate::lock_timing::{Timed, TimedMutex};
 use crate::log;
 use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts, client_view};
 
@@ -55,16 +56,16 @@ pub struct Hub {
     pub plugins: Plugins,
     /// The Discord activity plugins with the `presence` permission show.
     pub presence: Arc<crate::presence::Presence>,
-    state: Mutex<State>,
+    state: TimedMutex<State>,
     /// Held while opening a stored chat, so two clients get one session,
     /// and while a session ends, so its chat never has two `claude`s: a
     /// new session for it starts once the old `claude` has stopped.
-    opening: Mutex<()>,
+    opening: TimedMutex<()>,
     /// Wakes the thread that tells every client what changed.
     news: News,
     /// The threads as last kept. Taken before `state`, never while
     /// holding it.
-    memory: Mutex<Memory>,
+    memory: TimedMutex<Memory>,
     /// This server's epoch (see [`kept`]): its new threads' ids are
     /// `s{epoch}-{n}`.
     epoch: u64,
@@ -300,10 +301,10 @@ impl Hub {
                 ),
                 presence,
                 core,
-                state: Mutex::default(),
-                opening: Mutex::default(),
+                state: TimedMutex::new("hub.state", State::default()),
+                opening: TimedMutex::new("hub.opening", ()),
                 news: News(wake),
-                memory: Mutex::new(memory),
+                memory: TimedMutex::new("hub.memory", memory),
                 epoch: held.epoch,
                 stopping: AtomicBool::new(false),
                 forks_at: OnceLock::new(),
@@ -693,13 +694,14 @@ impl Hub {
         }
     }
 
-    fn memory(&self) -> MutexGuard<'_, Memory> {
-        self.memory.lock().unwrap_or_else(|p| p.into_inner())
+    #[track_caller]
+    fn memory(&self) -> Timed<'_, Memory> {
+        self.memory.lock()
     }
 
     /// Opens the stored chat `chat_id`, or finds the session that has it.
     pub fn open_chat(self: &Arc<Self>, chat_id: &str) -> std::io::Result<String> {
-        let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
+        let _opening = self.opening.lock();
         if let Some(id) = self.find_chat(chat_id) {
             return Ok(id);
         }
@@ -826,7 +828,7 @@ impl Hub {
     /// `if_empty`, only if it is empty (see [`empty`]) and no window is
     /// on it: what is left when the last window leaves. True if it ended.
     fn end(&self, session_id: &str, if_empty: bool) -> bool {
-        let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
+        let _opening = self.opening.lock();
         // Its status now, read outside the hub's lock: a message may have
         // just been sent.
         let Some(now) = self.session(session_id).map(|s| s.snapshot()) else {
@@ -1769,7 +1771,7 @@ impl Hub {
         if now.is_empty() {
             return;
         }
-        let opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
+        let opening = self.opening.lock();
         let mut state = self.state();
         let mut ended: Vec<(String, Live)> = Vec::new();
         for (id, snapshot) in now {
@@ -1963,8 +1965,9 @@ impl Hub {
         }
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    #[track_caller]
+    fn state(&self) -> Timed<'_, State> {
+        self.state.lock()
     }
 }
 

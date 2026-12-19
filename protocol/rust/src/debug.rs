@@ -63,6 +63,9 @@ pub enum TapKind {
     /// `plugin.call`, `plugin.timer`, `plugin.approval`, with `ms`), or
     /// failed (`plugin.error`) or overran its budget (`plugin.overrun`).
     Plugin,
+    /// A lock was taken and let go (`body.type` `lock.held`, with `lock`,
+    /// `site` (`file:line`), `wait_us` and `hold_us`).
+    Lock,
     /// A kind this build does not know.
     #[serde(other)]
     Other,
@@ -78,10 +81,10 @@ impl TapKind {
         )
     }
 
-    /// A kind a tapper gets only when its filter names it: Claude's lines
-    /// and plugin entries, which can come many times a second.
+    /// A kind a tapper gets only when its filter names it: Claude's lines,
+    /// plugin entries and lock holds, which can come many times a second.
     pub fn opt_in(self) -> bool {
-        self.is_claude() || self == TapKind::Plugin
+        self.is_claude() || matches!(self, TapKind::Plugin | TapKind::Lock)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -95,6 +98,7 @@ impl TapKind {
             TapKind::ClaudeOut => "claude_out",
             TapKind::ClaudeErr => "claude_err",
             TapKind::Plugin => "plugin",
+            TapKind::Lock => "lock",
             TapKind::Other => "other",
         }
     }
@@ -301,6 +305,21 @@ mod tests {
             ..TapFilter::default()
         };
         assert!(!wire.matches(&out, None));
+    }
+
+    #[test]
+    fn lock_records_pass_only_a_filter_that_names_them() {
+        let held = record(TapKind::Lock, None, json!({"type":"lock.held"}));
+        assert!(TapKind::Lock.opt_in());
+        assert!(!TapFilter::default().matches(&held, None));
+        let named = TapFilter {
+            kinds: vec![TapKind::Lock],
+            ..TapFilter::default()
+        };
+        assert!(named.wants(TapKind::Lock));
+        assert!(named.matches(&held, None));
+        assert_eq!(serde_json::to_value(TapKind::Lock).unwrap(), "lock");
+        assert_eq!(TapKind::Lock.as_str(), "lock");
     }
 
     #[test]
