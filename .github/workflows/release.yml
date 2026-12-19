@@ -105,6 +105,11 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # A Homebrew formula, a Scoop manifest, winget manifests and .debs,
+      # as release assets (docs/packages.md says how they are published).
+      - name: Package recipes
+        run: python3 .github/scripts/packages.py dist --version "$VERSION" --repo "$GH_REPO"
+
       - name: Checksums
         working-directory: dist
         run: |

@@ -440,6 +440,18 @@ class ReleaseUpdateTest(ReleaseCase):
             self.assertEqual(self.run_update(*argv), 2, argv)
         self.assertFalse(self.home.exists())
 
+    def test_a_package_managers_install_is_left_to_it(self):
+        self.github.publish("0.2.1")
+        (self.unpacked / "packaged-by").write_text("brew\n")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertIn("installed by brew", self.text())
+        self.assertIn("brew upgrade h7", self.text())
+        self.assertFalse(self.home.exists())
+        self.assertFalse([r for r in self.github.requests if r.startswith("/repos/")])
+        (self.unpacked / "packaged-by").write_text("pacman")
+        self.assertEqual(self.run_update("--check"), 0, self.text())
+        self.assertIn("installed by pacman", self.text())
+
     def test_rate_limit_is_named(self):
         self.github.rate_limited = True
         self.assertEqual(self.run_update("--check"), 1)
