@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A Claude command a plugin's shadows has a name of its own.** When a
+  plugin's command takes the name of a Claude command (a plugin's
+  `/usage` over Claude Code's), the `/` menu lists Claude's as
+  `/claude:usage`. Picked or typed, it sends `/usage` to Claude, so the
+  row you pick is the one that runs. (#684)
 - **Homebrew and Scoop install from hkfe/h7.** The formula is
   `HomebrewFormula/h7.rb` and the Scoop manifest
   `packaging/scoop/h7.json`, next to the winget manifests in

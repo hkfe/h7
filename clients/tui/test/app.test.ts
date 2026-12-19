@@ -335,10 +335,11 @@ test("a command typed in full runs itself, not the first one starting with it", 
   expect(sent(w, "command.run")[0]).toMatchObject({ name: "mode" })
 })
 
-// #684: a plugin's command took the name of Claude Code's, which could not be reached.
+// #684: a plugin's command took the name of Claude Code's, which could not be
+// reached. The server lists Claude's as /claude:status.
 const shadowedStatus = {
   ...demo,
-  commands: [{ name: "status", description: "Claude's status", source: "claude" as const, runs: false }],
+  commands: [{ name: "claude:status", description: "Claude's status", source: "claude" as const, runs: true }],
 }
 
 test("Claude's command picked in the menu under a plugin's of the same name goes to Claude", async () => {
@@ -346,10 +347,13 @@ test("Claude's command picked in the menu under a plugin's of the same name goes
   await waitFor(() => w.app.commands.length > 0, "the commands")
   type(w.app, "/status")
   const menu = w.app.menu()!
-  expect(menu.filter((c) => c.name === "status").map((c) => c.source)).toEqual(["script", "claude"])
+  expect(menu.filter((c) => c.name.endsWith("status")).map((c) => [c.name, c.source])).toEqual([
+    ["status", "script"],
+    ["claude:status", "claude"],
+  ])
   expect(menu[w.app.menuSelected]!.source).toBe("script")
   press(w.app, "down")
-  expect(menu[w.app.menuSelected]!.source).toBe("claude")
+  expect(menu[w.app.menuSelected]!.name).toBe("claude:status")
   press(w.app, "enter")
   await waitFor(() => sent(w, "session.send").length === 1, "the send")
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status" })
@@ -369,23 +373,20 @@ test("Claude's command completed with Tab under a plugin's goes to Claude with i
   expect(sent(w, "command.run")).toEqual([])
 })
 
-test("a shared name typed in full runs the plugin's, and a pick lasts only for its message", async () => {
+test("typed by hand, the plain name runs the plugin's and the claude: name goes to Claude", async () => {
   w = await world(shadowedStatus)
   await waitFor(() => w.app.commands.length > 0, "the commands")
+  // Typed in full, the plain name runs the plugin's.
   type(w.app, "/status")
-  press(w.app, "down")
-  press(w.app, "tab")
-  // Typing the name again undoes the pick.
-  press(w.app, "backspace")
-  press(w.app, "backspace")
-  type(w.app, "s")
   press(w.app, "enter")
   await waitFor(() => sent(w, "command.run").length === 1, "the command")
   expect(sent(w, "command.run")[0]).toMatchObject({ name: "status" })
-  type(w.app, "/status x")
+  // Typed by hand, the claude: name goes to Claude.
+  type(w.app, "/claude:status x")
   press(w.app, "enter")
-  await waitFor(() => sent(w, "command.run").length === 2, "the second command")
-  expect(sent(w, "session.send")).toEqual([])
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status x" })
+  expect(sent(w, "command.run")).toHaveLength(1)
 })
 
 test("a command the server does not handle goes to Claude as typed", async () => {

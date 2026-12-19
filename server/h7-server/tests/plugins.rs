@@ -112,6 +112,40 @@ async fn commands_list_has_the_built_ins_first_then_scripts() {
     );
 }
 
+// #684: a script's /deploy took the name of the project's Claude command,
+// which could not be reached. It is listed as /claude:deploy, and a
+// command.run of that name is not the script's: the client sends it on.
+#[tokio::test]
+async fn a_claude_command_a_script_shadows_is_listed_under_a_claude_name() {
+    let server = Server::start();
+    without_bundled(&server);
+    script(
+        &server,
+        "mine.luau",
+        r#"h7.command("deploy", "Mine", function() end)"#,
+    );
+    let dir = server.temp.path().join("repo");
+    fs::create_dir_all(dir.join(".claude/commands")).unwrap();
+    fs::write(
+        dir.join(".claude/commands/deploy.md"),
+        "---\ndescription: Deploy it\n---\nDeploy.\n",
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let listed = client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    let commands = listed["commands"].as_array().unwrap();
+    assert!(commands.contains(&json!(
+        {"name":"deploy","description":"Mine","source":"script","detail":"mine.luau","runs":true}
+    )));
+    assert!(commands.contains(&json!(
+        {"name":"claude:deploy","description":"Deploy it","source":"project","runs":true}
+    )));
+    assert!(!run(&mut client, &Value::Null, &dir, "claude:deploy now").await);
+}
+
 #[tokio::test]
 async fn built_ins_ask_the_client_for_ui_actions_and_drive_the_session() {
     let server = Server::start();

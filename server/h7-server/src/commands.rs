@@ -1,6 +1,10 @@
 //! The `/` commands a client can show: H7's own, then the user's Claude
 //! commands and skills and the ones the CLI reported. When two share a
-//! name, both are listed and only the one that runs has `runs: true`.
+//! name, both are listed and only the one that runs has `runs: true`;
+//! the Claude command one of H7's shadows is listed as `claude:name`,
+//! which reaches it.
+
+use std::collections::{HashMap, HashSet};
 
 use h7_core::{Kind, SlashCommand, Source as From, with_cli_commands};
 use h7_protocol::{Command, Source};
@@ -10,7 +14,7 @@ use h7_protocol::{Command, Source};
 pub fn list(h7: Vec<Command>, found: &[SlashCommand], cli: &[String]) -> Vec<Command> {
     let mut all = h7;
     all.extend(with_cli_commands(found, cli).iter().map(claude_command));
-    let mut best: std::collections::HashMap<String, u8> = Default::default();
+    let mut best: HashMap<String, u8> = HashMap::new();
     for command in &all {
         let rank = rank(command);
         best.entry(command.name.clone())
@@ -20,7 +24,51 @@ pub fn list(h7: Vec<Command>, found: &[SlashCommand], cli: &[String]) -> Vec<Com
     for command in &mut all {
         command.runs = best.get(&command.name) == Some(&rank(command));
     }
+    with_claude_names(&mut all, &best);
     all
+}
+
+/// The prefix of the name that reaches a Claude command H7's side shadows.
+const CLAUDE_PREFIX: &str = "claude:";
+
+/// Sources H7 runs itself (ranks 0 and 1); the others are Claude Code's.
+const H7_SIDE: [Source; 2] = [Source::H7, Source::Script];
+
+/// Gives the Claude command that Claude would run for a name H7's side
+/// takes a `claude:name` of its own, which runs it: picked or typed, it is
+/// sent to Claude as `/name`. Claude Code's own commands under an H7
+/// built-in are left shadowed: those built-ins stand in for them on
+/// purpose, as they do not work in a chat H7 drives. Claude plugins'
+/// commands have a `plugin:` name already, and a name that is taken is
+/// not given twice.
+fn with_claude_names(all: &mut [Command], best: &HashMap<String, u8>) {
+    let taken: HashSet<String> = all.iter().map(|c| c.name.clone()).collect();
+    // What Claude would run for each name: its first by rank.
+    let mut claude_best: HashMap<String, u8> = HashMap::new();
+    for command in all.iter().filter(|c| !H7_SIDE.contains(&c.source)) {
+        let rank = rank(command);
+        claude_best
+            .entry(command.name.clone())
+            .and_modify(|r| *r = (*r).min(rank))
+            .or_insert(rank);
+    }
+    for command in all.iter_mut() {
+        let Some(&first) = best.get(&command.name) else {
+            continue;
+        };
+        let qualified = format!("{CLAUDE_PREFIX}{}", command.name);
+        let reached = first <= 1
+            && claude_best.get(&command.name) == Some(&rank(command))
+            && command.source != Source::Plugin
+            && !(command.source == Source::Claude && first == 0)
+            && !taken.contains(&qualified);
+        if reached {
+            // Once: two of Claude's of one rank (folders) get one name.
+            claude_best.remove(&command.name);
+            command.name = qualified;
+            command.runs = true;
+        }
+    }
 }
 
 fn claude_command(c: &SlashCommand) -> Command {
@@ -98,7 +146,7 @@ mod tests {
             summary,
             [
                 ("review", Source::Script, Some("review.luau"), true),
-                ("review", Source::User, None, false),
+                ("claude:review", Source::User, None, true),
                 ("tidy", Source::Skill, Some("project"), true),
                 ("compact", Source::Claude, None, true),
                 ("x:y", Source::Plugin, None, true),
@@ -118,5 +166,84 @@ mod tests {
             .map(|c| (c.name.as_str(), c.source, c.detail.as_deref(), c.runs))
             .collect();
         assert_eq!(summary, [("commit", Source::User, Some("git"), true)]);
+    }
+
+    fn summary(all: &[Command]) -> Vec<(&str, Source, bool)> {
+        all.iter()
+            .map(|c| (c.name.as_str(), c.source, c.runs))
+            .collect()
+    }
+
+    fn h7(name: &str, source: Source) -> Command {
+        Command {
+            name: name.into(),
+            description: String::new(),
+            source,
+            detail: None,
+            runs: true,
+        }
+    }
+
+    // #684: a plugin's /usage took the name of Claude Code's, which could
+    // not be reached. It is listed as /claude:usage, which runs it.
+    #[test]
+    fn a_claude_command_under_a_script_gets_a_claude_name_that_runs_it() {
+        let found = [
+            slash("review", From::User, Kind::Command),
+            slash("review", From::Project, Kind::Command),
+        ];
+        let all = list(
+            vec![h7("usage", Source::Script), h7("review", Source::Script)],
+            &found,
+            &["usage".into(), "review".into()],
+        );
+        assert_eq!(
+            summary(&all),
+            [
+                ("usage", Source::Script, true),
+                ("review", Source::Script, true),
+                // Claude runs the user's /review, so only that one is reached.
+                ("claude:review", Source::User, true),
+                ("review", Source::Project, false),
+                ("claude:usage", Source::Claude, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn claudes_own_command_under_an_h7_built_in_stays_shadowed() {
+        let found = [slash("model", From::User, Kind::Skill)];
+        let all = list(
+            vec![h7("clear", Source::H7), h7("model", Source::H7)],
+            &found,
+            &["clear".into()],
+        );
+        assert_eq!(
+            summary(&all),
+            [
+                ("clear", Source::H7, true),
+                ("model", Source::H7, true),
+                // The user's own skill still works in Claude.
+                ("claude:model", Source::Skill, true),
+                ("clear", Source::Claude, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_claude_name_already_taken_is_not_given_twice() {
+        let all = list(
+            vec![h7("usage", Source::Script)],
+            &[],
+            &["usage".into(), "claude:usage".into()],
+        );
+        assert_eq!(
+            summary(&all),
+            [
+                ("usage", Source::Script, true),
+                ("usage", Source::Claude, false),
+                ("claude:usage", Source::Plugin, true),
+            ]
+        );
     }
 }
