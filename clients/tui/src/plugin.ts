@@ -6,8 +6,9 @@
 // Store and fail when run), and taking the first that runs and is
 // Python 3.9 or later.
 //
-// `reset-defaults` needs no Python: the default plugins ship in
-// h7-server, so it runs `h7-server seed --reset`.
+// Two commands need no Python and run h7-server instead (`serverArgs`):
+// `reset-defaults` (the default plugins ship in h7-server) and `tools`
+// (h7-server downloads the Luau toolchain).
 
 import { spawnSync } from "node:child_process"
 import { existsSync, lstatSync, statSync } from "node:fs"
@@ -105,15 +106,23 @@ function serverVersion(server: string): string | undefined {
   return done.status === 0 ? done.stdout.trim().split(/\s+/).pop() : undefined
 }
 
+/** h7-server's arguments for `h7 plugin <argv>`, when h7-server runs it rather than h7pkg. */
+export function serverArgs(argv: string[]): string[] | undefined {
+  if (argv[0] === "reset-defaults") return ["seed", "--reset", ...argv.slice(1)]
+  if (argv[0] === "tools") return ["plugin", ...argv]
+  return undefined
+}
+
 /** Runs `h7 plugin <argv>`; returns the exit code. Output goes to this terminal. */
 export function runPlugin(argv: string[], env: NodeJS.ProcessEnv = process.env): number {
   const server = serverPath(env)
-  if (argv[0] === "reset-defaults") {
+  const args = serverArgs(argv)
+  if (args) {
     if (!existsSync(server)) {
       process.stderr.write(`h7: h7-server not found at ${server} (set H7_SERVER)\n`)
       return 1
     }
-    const done = spawnSync(server, ["seed", "--reset", ...argv.slice(1)], { stdio: "inherit", windowsHide: true, env })
+    const done = spawnSync(server, args, { stdio: "inherit", windowsHide: true, env })
     return done.status ?? 1
   }
   const python = findPython(env.PATH ?? env.Path)

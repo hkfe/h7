@@ -1,6 +1,10 @@
 # H7's selene standard library (spec §13.2): Luau's, plus the `h7` global,
-# minus what the plugin sandbox does not have. `io` and `os.execute` are not
-# in Luau's library, so selene already reports them as undefined.
+# minus what the plugin sandbox does not have. Luau's `os` has no `execute`,
+# so selene already refuses `os.execute`.
+#
+# selene keeps a library table from the base while any of its fields is
+# left: removing `io` alone does nothing. So every field is removed too
+# (`debug` and `io` here), and then the global is gone.
 ---
 name: h7
 base: luau
@@ -12,6 +16,36 @@ globals:
   debug.info:
     removed: true
   debug.traceback:
+    removed: true
+  io:
+    removed: true
+  io.close:
+    removed: true
+  io.flush:
+    removed: true
+  io.input:
+    removed: true
+  io.lines:
+    removed: true
+  io.open:
+    removed: true
+  io.output:
+    removed: true
+  io.popen:
+    removed: true
+  io.read:
+    removed: true
+  io.stderr:
+    removed: true
+  io.stdin:
+    removed: true
+  io.stdout:
+    removed: true
+  io.tmpfile:
+    removed: true
+  io.type:
+    removed: true
+  io.write:
     removed: true
   getfenv:
     removed: true

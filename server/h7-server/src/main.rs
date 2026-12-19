@@ -59,6 +59,12 @@ fn main() -> ExitCode {
     match args.nth(1) {
         Some(arg) if arg == "plugin-test" => return plugin_test::command(args),
         Some(arg) if arg == "plugin-check" => return plugin_check_command(args),
+        Some(arg) if arg == "plugin" => {
+            let rest: Vec<std::ffi::OsString> = args.collect();
+            if rest.first().is_some_and(|verb| verb == "tools") {
+                return toolchain::command(&rest[1..]);
+            }
+        }
         _ => {}
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -343,9 +349,6 @@ fn plugin_check_command(args: impl Iterator<Item = std::ffi::OsString>) -> ExitC
 }
 
 fn plugin_command(args: &[String]) -> ExitCode {
-    if args.first().is_some_and(|verb| verb == "tools") {
-        return toolchain::command(&args[1..]);
-    }
     let usage = "usage: h7-server plugin allow <name> <permission> | tools [--offline <dir>]";
     let [verb, name, permission] = args else {
         eprintln!("{usage}");

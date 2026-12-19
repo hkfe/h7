@@ -1,10 +1,11 @@
 //! The toolchain against a fake download server on 127.0.0.1 and local
-//! folders; nothing leaves the computer.
+//! folders. Only the pinned selene test downloads (from GitHub).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -270,13 +271,63 @@ fn offline_refuses_a_mismatch_and_names_a_missing_archive() {
     fs::write(dir.path().join("fake.zip"), b"tampered").unwrap();
     let error = chain.install_offline(home.path(), dir.path()).unwrap_err();
     assert!(error.contains("SHA-256"), "{error}");
+    assert!(!binary_path(home.path(), "fake-tool", "1.0").exists());
+}
+
+#[test]
+fn offline_refuses_an_archive_over_the_limit() {
+    let chain = toolchain(NOWHERE, &sha256(b""));
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = fs::File::create(dir.path().join("fake.zip")).unwrap();
+    file.set_len(MAX_BYTES + 1).unwrap();
+    drop(file);
+
+    let error = chain.install_offline(home.path(), dir.path()).unwrap_err();
     assert!(
-        !home
-            .path()
-            .join("tools")
-            .join("fake-tool-1.0")
-            .join("fake-tool")
-            .exists()
+        error.contains("fake.zip") && error.contains("128 MiB"),
+        "{error}"
+    );
+    assert!(!binary_path(home.path(), "fake-tool", "1.0").exists());
+}
+
+/// The targets build.yml releases, as [`platform`] names them.
+const RELEASE_TARGETS: [&str; 6] = [
+    "windows-x86_64",
+    "windows-aarch64",
+    "linux-x86_64",
+    "linux-aarch64",
+    "macos-x86_64",
+    "macos-aarch64",
+];
+
+#[test]
+fn check_runs_where_its_tools_are_built_and_says_where_not() {
+    let pinned = pinned();
+    for tool in pinned.tools.values() {
+        for platform in tool.builds.keys() {
+            assert!(RELEASE_TARGETS.contains(&platform.as_str()), "{platform}");
+        }
+    }
+    let ready: Vec<(&str, Result<(), String>)> = (RELEASE_TARGETS.iter())
+        .map(|target| (*target, pinned.check_ready(target)))
+        .collect();
+    // luau-analyze and selene publish no build for these three.
+    let missing = |target: &str| {
+        Err(format!(
+            "`h7 plugin check` cannot run on {target}: no build of luau-analyze, selene"
+        ))
+    };
+    assert_eq!(
+        ready,
+        vec![
+            ("windows-x86_64", Ok(())),
+            ("windows-aarch64", missing("windows-aarch64")),
+            ("linux-x86_64", Ok(())),
+            ("linux-aarch64", missing("linux-aarch64")),
+            ("macos-x86_64", missing("macos-x86_64")),
+            ("macos-aarch64", Ok(())),
+        ]
     );
 }
 
@@ -298,6 +349,51 @@ fn the_configs_are_written_next_to_the_tools() {
             std.contains(&format!("  {gone}:\n    removed: true")),
             "{gone}"
         );
+    }
+}
+
+/// H7's selene config, run by the pinned selene: what the plugin sandbox
+/// lacks is refused, and plain H7 code passes.
+#[test]
+fn the_pinned_selene_refuses_what_the_sandbox_lacks() {
+    let chain = pinned();
+    if !chain.tools["selene"].builds.contains_key(&platform()) {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let selene = chain.ensure(home.path(), "selene").unwrap();
+    write_configs(home.path()).unwrap();
+    let tools = home.path().join("tools");
+    let lint = |code: &str| {
+        fs::write(tools.join("check.luau"), code).unwrap();
+        let out = Command::new(&selene)
+            .args(["--display-style", "quiet", "--no-summary", "check.luau"])
+            .current_dir(&tools)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+
+    let (ok, text) = lint(
+        "--!strict\nlocal version = h7.version\nprint(string.format(\"%s\", tostring(version)), os.time(), math.floor(1.5))\n",
+    );
+    assert!(ok, "{text}");
+    for (code, named) in [
+        ("print(io.open(\"x\"))\n", "`io`"),
+        ("local file = io\nprint(file)\n", "`io`"),
+        ("os.execute(\"x\")\n", "execute"),
+        ("loadstring(\"x\")\n", "loadstring"),
+        ("print(debug.traceback())\n", "`debug`"),
+        ("print(getfenv(1))\n", "getfenv"),
+        ("setfenv(1, {})\n", "setfenv"),
+        ("print(other)\n", "`other`"),
+        ("local unused = 1\n", "unused"),
+    ] {
+        let (ok, text) = lint(code);
+        assert!(!ok && text.contains(named), "{code}: {text}");
     }
 }
 

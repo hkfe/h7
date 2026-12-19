@@ -15,6 +15,7 @@
 //! `h7.yml` in its working folder.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -47,6 +48,9 @@ const CONFIGS: &[(&str, &str)] = &[
 
 /// The most an archive or a binary in it may be. Today's are under 30 MiB.
 const MAX_BYTES: u64 = 128 << 20;
+
+/// The tools `h7 plugin check` runs. luau-lsp is for editors only.
+pub const CHECK_TOOLS: &[&str] = &["luau-analyze", "stylua", "selene"];
 
 /// How long one download may take, all of it.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -165,13 +169,30 @@ impl Toolchain {
             let path = binary_path(home, tool, &spec.version);
             if !path.is_file() {
                 let file = archive_name(&build.url).unwrap_or_default();
-                let archive = fs::read(dir.join(file))
+                let archive = read_archive(&dir.join(file))
                     .map_err(|e| format!("cannot read {file} in {}: {e}", dir.display()))?;
                 install(&path, tool, build, &archive)?;
             }
             installed.push((tool.clone(), path));
         }
         Ok(installed)
+    }
+
+    /// Whether `h7 plugin check` can run on `platform`: an error naming
+    /// the tools it needs that have no build there.
+    pub fn check_ready(&self, platform: &str) -> Result<(), String> {
+        let missing: Vec<&str> = (CHECK_TOOLS.iter().copied())
+            .filter(|tool| {
+                !(self.tools.get(*tool)).is_some_and(|spec| spec.builds.contains_key(platform))
+            })
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "`h7 plugin check` cannot run on {platform}: no build of {}",
+            missing.join(", ")
+        ))
     }
 
     fn build(&self, tool: &str) -> Result<(&Tool, &Build), String> {
@@ -190,6 +211,21 @@ fn binary_path(home: &Path, tool: &str, version: &str) -> PathBuf {
     home.join("tools")
         .join(format!("{tool}-{version}"))
         .join(file)
+}
+
+/// An archive on disk, refused over [`MAX_BYTES`] as a download is.
+fn read_archive(path: &Path) -> io::Result<Vec<u8>> {
+    let too_big = || io::Error::other(format!("it is over {} MiB", MAX_BYTES >> 20));
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_BYTES {
+        return Err(too_big());
+    }
+    let mut archive = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut archive)?;
+    if archive.len() as u64 > MAX_BYTES {
+        return Err(too_big());
+    }
+    Ok(archive)
 }
 
 /// The archive's file name: the URL's last part.
@@ -257,8 +293,11 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     let config = ureq::config::Config::builder()
         .timeout_global(Some(DOWNLOAD_TIMEOUT))
         .user_agent(concat!("h7/", env!("CARGO_PKG_VERSION")))
-        .tls_config(tls)
-        .build();
+        .tls_config(tls);
+    // The tests' fake server is on 127.0.0.1: never send it to a proxy.
+    #[cfg(test)]
+    let config = config.proxy(None);
+    let config = config.build();
     let agent = ureq::Agent::new_with_config(config);
     let mut response = agent.get(url).call().map_err(|e| e.to_string())?;
     (response
@@ -338,8 +377,9 @@ pub fn extract(archive: &[u8], name: &str) -> Result<Vec<u8>, String> {
 
 /// `h7-server plugin tools [--offline <dir>]`: installs every tool built
 /// for this platform (from `<dir>`'s archives with `--offline`) and H7's
-/// configs, and prints where each tool is.
-pub fn command(args: &[String]) -> ExitCode {
+/// configs, and prints where each tool is. Fails when a tool `h7 plugin
+/// check` needs has no build for this platform.
+pub fn command(args: &[OsString]) -> ExitCode {
     let offline = match args {
         [] => None,
         [flag, dir] if flag == "--offline" => Some(PathBuf::from(dir)),
@@ -379,6 +419,10 @@ pub fn command(args: &[String]) -> ExitCode {
         if !spec.builds.contains_key(&platform()) {
             println!("{tool}: no build for {}", platform());
         }
+    }
+    if let Err(e) = chain.check_ready(&platform()) {
+        eprintln!("h7-server: {e}");
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }

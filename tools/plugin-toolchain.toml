@@ -12,7 +12,8 @@
 # release API gives each asset's `digest`).
 #
 # Platforms are <os>-<arch> as Rust names them. A platform without a build
-# here cannot run that tool; H7 says so.
+# here cannot run that tool; H7 says so, and `plugin tools` fails when
+# `h7 plugin check` cannot run (luau-analyze, StyLua or selene missing).
 
 [luau-analyze]
 version = "0.751"
