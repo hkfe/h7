@@ -1763,12 +1763,21 @@ export type H7Error = {
   details: any?,
 }
 
+--- A secret setting's handle (h7.settings.<key>). It never holds the
+--- value: tostring gives "<secret key>", and only h7.http accepts it, as a
+--- header value, for the hosts its setting lists. format wraps the value:
+--- h7.settings.token:format("Bearer {}").
+--- @since 1.0
+export type Secret = {
+  format: (self: Secret, template: string) -> Secret,
+}
+
 --- Options of h7.http.get and h7.http.post. timeout_ms covers the whole
 --- request, redirects included (default 30000, at most 120000); max_bytes
 --- caps the body after decoding (default 8 MiB, at most 32 MiB).
 --- @since 1.0
 export type HttpOptions = {
-  headers: {[string]: string}?,
+  headers: {[string]: string | Secret}?,
   timeout_ms: number?,
   max_bytes: number?,
 }
@@ -1779,7 +1788,7 @@ export type HttpOptions = {
 export type HttpRequest = {
   url: string,
   method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?,
-  headers: {[string]: string}?,
+  headers: {[string]: string | Secret}?,
   body: (string | {[string]: any})?,
   timeout_ms: number?,
   max_bytes: number?,
@@ -1924,12 +1933,15 @@ declare h7: {
   --- @since 1.0
   config: (key: string) -> any,
   --- This plugin's settings, as its plugin.toml declares them, read-only.
+  --- A secret = true setting reads as a Secret handle (nil when unset, and
+  --- always for a project folder's plugin); its value is in secrets.toml.
   --- @since 1.0
   settings: {[string]: any},
   --- Read small files and work with paths on the server.
   --- @since 1.0
   fs: {
-    --- Read a UTF-8 file of at most 1 MiB, or return nil on failure.
+    --- Read a UTF-8 file of at most 1 MiB, or return nil on failure (and
+    --- for the H7 home's secrets.toml).
     --- @since 1.0
     read: (path: string) -> string?,
     --- Parent directory, or nil if there is no nonempty parent.

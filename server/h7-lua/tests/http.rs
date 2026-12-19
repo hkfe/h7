@@ -296,3 +296,85 @@ fn without_a_network_requests_fail_unavailable() {
 fn http_is_a_feature() {
     assert!(h7_lua::api_version::has("http"));
 }
+
+const SECRET_MANIFEST: &str = "schema = 2\nname = \"gh\"\nversion = \"1.0.0\"\ndescription = \"x\"\n\n[h7]\napi = \"^1\"\n\n[permissions]\nnetwork = { hosts = [\"api.github.com\", \"example.com\"], why = \"reads pull requests\" }\n\n[settings.token]\ntype = \"string\"\noptional = true\nsecret = true\nhosts = [\"api.github.com\"]\ntitle = \"GitHub token\"\n\n[settings.spare]\ntype = \"string\"\noptional = true\nsecret = true\ntitle = \"No hosts\"\n";
+
+const SECRET_PLUGIN: &str = r#"
+h7.command("show", "", function(_, ctx)
+  local t = h7.settings.token
+  ctx.notify(tostring(t) .. " " .. type(t) .. " " .. tostring(h7.settings.spare))
+  local ok, stored = pcall(h7.store.set, "t", t)
+  ctx.notify(tostring(ok and stored))
+  ctx.notify(tostring(h7.fs.read(h7.about().home .. "/secrets.toml")))
+end)
+h7.command("send", "", function(url, ctx)
+  local ok, err = pcall(function()
+    return h7.http.get(url, { headers = { Authorization = h7.settings.token:format("Bearer {}") } })
+  end)
+  if not ok then ctx.notify(tostring(err)) end
+end)
+"#;
+
+/// A home with a secrets file, and the gh plugin that has one secret.
+fn secret_setup(net: &Arc<FakeNet>) -> (tempfile::TempDir, Scripts) {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("config.toml"), "claude = 'fake-claude'\n").unwrap();
+    fs::write(
+        home.path().join("secrets.toml"),
+        "[plugins.gh]\ntoken = \"s3cret-value\"\n",
+    )
+    .unwrap();
+    let scripts_dir = home.path().join("scripts");
+    let gh = scripts_dir.join("gh");
+    fs::create_dir_all(&gh).unwrap();
+    fs::write(gh.join("plugin.toml"), SECRET_MANIFEST).unwrap();
+    fs::write(gh.join("init.luau"), SECRET_PLUGIN).unwrap();
+    let core = h7_core::Core::new(home.path().into(), home.path().join("claude")).unwrap();
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![scripts_dir],
+        core: Some(Arc::new(core)),
+        about: Some(h7_lua::About {
+            home: home.path().into(),
+            ..h7_lua::About::default()
+        }),
+        net: Some(net.access()),
+        ..Setup::default()
+    });
+    let output = scripts.take_output();
+    assert!(
+        !output
+            .iter()
+            .any(|ui| matches!(&ui.piece, UiPiece::Notice { level, .. } if *level == h7_lua::Level::Error)),
+        "{output:?}"
+    );
+    (home, scripts)
+}
+
+#[test]
+fn a_secret_is_a_handle_that_never_shows_its_value() {
+    let net = Arc::new(FakeNet::default());
+    let (_home, mut scripts) = secret_setup(&net);
+    assert!(scripts.run_command("show", "", None));
+    let said = notices(&mut scripts);
+    assert_eq!(said[0], "<secret token> userdata nil");
+    assert_eq!(said[1], "false");
+    assert_eq!(said[2], "nil");
+    assert!(said.iter().all(|n| !n.contains("s3cret")), "{said:?}");
+}
+
+#[test]
+fn a_secret_goes_into_the_header_bound_to_its_hosts() {
+    let net = Arc::new(FakeNet::default());
+    let (_home, mut scripts) = secret_setup(&net);
+    assert!(scripts.run_command("send", "https://api.github.com/user", None));
+    allow(&mut scripts);
+    let started = net.started();
+    assert_eq!(started.len(), 1);
+    let header = &started[0].3.headers[0];
+    assert_eq!(header.name, "Authorization");
+    assert_eq!(header.value, "Bearer s3cret-value");
+    assert_eq!(
+        header.secret.as_deref(),
+        Some(&["api.github.com".to_string()][..])
+    );
+}

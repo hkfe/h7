@@ -134,7 +134,7 @@ Since 1.0.
 h7.settings: {[string]: any}
 ```
 
-This plugin's settings, as its plugin.toml declares them, read-only.
+This plugin's settings, as its plugin.toml declares them, read-only. A secret = true setting reads as a Secret handle (nil when unset, and always for a project folder's plugin); its value is in secrets.toml.
 
 Since 1.0.
 
@@ -154,7 +154,7 @@ Since 1.0.
 h7.fs.read: (path: string) -> string?
 ```
 
-Read a UTF-8 file of at most 1 MiB, or return nil on failure.
+Read a UTF-8 file of at most 1 MiB, or return nil on failure (and for the H7 home's secrets.toml).
 
 Since 1.0.
 
@@ -2958,11 +2958,23 @@ An error value from H7 or h7.error: `code` is `h7/<code>` or `<plugin>/<code>`. 
 
 Since 1.0.
 
+### `Secret`
+
+```luau
+export type Secret = {
+  format: (self: Secret, template: string) -> Secret,
+}
+```
+
+A secret setting's handle (h7.settings.<key>). It never holds the value: tostring gives "<secret key>", and only h7.http accepts it, as a header value, for the hosts its setting lists. format wraps the value: h7.settings.token:format("Bearer {}").
+
+Since 1.0.
+
 ### `HttpOptions`
 
 ```luau
 export type HttpOptions = {
-  headers: {[string]: string}?,
+  headers: {[string]: string | Secret}?,
   timeout_ms: number?,
   max_bytes: number?,
 }
@@ -2978,7 +2990,7 @@ Since 1.0.
 export type HttpRequest = {
   url: string,
   method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?,
-  headers: {[string]: string}?,
+  headers: {[string]: string | Secret}?,
   body: (string | {[string]: any})?,
   timeout_ms: number?,
   max_bytes: number?,
