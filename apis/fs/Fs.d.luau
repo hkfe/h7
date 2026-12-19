@@ -5,7 +5,7 @@
 --- @since 2.0
 export type DirEntry = { Name: string, Dir: boolean, Size: number }
 
-declare class Fs
+declare extern type Fs with
 	--- A UTF-8 file of at most 1 MiB, or nil.
 	--- @since 2.0
 	function Read(self, path: string): string?

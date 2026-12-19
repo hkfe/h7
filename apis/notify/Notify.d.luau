@@ -13,7 +13,7 @@ export type Note = {
 	Session: Session?,
 }
 
-declare class Notify
+declare extern type Notify with
 	--- true once handed to the OS; false and h7/too_many or h7/unavailable.
 	--- @since 2.0
 	function Send(self, note: Note): (boolean, H7Error?)

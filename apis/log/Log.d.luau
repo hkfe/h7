@@ -2,7 +2,7 @@
 -- Log: the plugin's log (in /plugins, `l`) and its declared problems.
 -- Log lines never show in the chat; problems do, rate-limited.
 
-declare class Log
+declare extern type Log with
 	--- @since 2.0
 	function Info(self, message: string, fields: { [string]: Json }?): ()
 	--- @since 2.0

@@ -142,7 +142,7 @@ export type WorkingWordsOptions = {
 	Anim: Preset?,
 }
 
-declare class UI
+declare extern type UI with
 	--- A segment in a bar, rendered once per window.
 	--- @since 2.0
 	function Segment(self, spec: SegmentSpec): Handle

@@ -28,7 +28,7 @@ export type Answer = {
 --- @since 2.0
 export type ModelInfo = { Id: string, Alias: string?, Label: string, Backend: string }
 
-declare class Model
+declare extern type Model with
 	--- Errors: h7/model_failed, h7/model_timeout, h7/limited (plan limit hit).
 	--- @since 2.0
 	function Complete(self, spec: CompleteSpec): Future<Answer>

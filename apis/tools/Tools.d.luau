@@ -37,7 +37,7 @@ export type ToolSpec = {
 	Handler: (input: any, cx: ToolContext) -> ToolOutput,
 }
 
-declare class Tools
+declare extern type Tools with
 	--- @since 2.0
 	function Register(self, spec: ToolSpec): Handle
 	--- Fires for every call of this plugin's tools, after the gate answered.

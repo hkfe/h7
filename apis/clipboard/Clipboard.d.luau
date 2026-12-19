@@ -1,7 +1,7 @@
 --!strict
 -- Clipboard: done by the window, so it works over SSH (OSC 52).
 
-declare class Clipboard
+declare extern type Clipboard with
 	--- Copy in this window (default: the focused one). false if it cannot.
 	--- @since 2.0
 	function Copy(self, text: string, win: Window?): Future<boolean>

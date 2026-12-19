@@ -26,7 +26,7 @@ export type RunResult = {
 	DurationMs: number,
 }
 
-declare class Exec
+declare extern type Exec with
 	--- Fails (no result) with h7/exec_denied, h7/exec_not_found, h7/exec_timeout.
 	--- A non-zero exit is a result, not an error.
 	--- @since 2.0

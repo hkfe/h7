@@ -107,7 +107,7 @@ export type BackgroundInfo = { By: string, Name: string, StartedAtMs: number }
 
 --- One thread. Fields that never change are plain; the rest are live.
 --- @since 2.0
-declare class Session
+declare extern type Session with
 	--- H7's thread id.
 	Id: string
 	--- The folder the thread runs in (fixed for its life).
@@ -163,7 +163,7 @@ declare class Session
 	function SetEffort(self, effort: string): ()
 end
 
-declare class Sessions
+declare extern type Sessions with
 	--- Every thread the server holds, dormant ones included.
 	--- @since 2.0
 	All: ReadValue<{ Session }>

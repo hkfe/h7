@@ -2,7 +2,7 @@
 -- Secrets: handles to secret settings (secret = true, in <home>/secrets.toml)
 -- and redaction of text before it leaves H7.
 
-declare class Secrets
+declare extern type Secrets with
 	--- The handle for a secret setting, or nil while unset (always nil for a
 	--- folder's view).
 	--- @since 2.0

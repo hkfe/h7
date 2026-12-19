@@ -42,7 +42,7 @@ export type HistoryBatch = {
 	Cursor: string?,
 }
 
-declare class History
+declare extern type History with
 	--- Scope usage.
 	--- @since 2.0
 	function Usage(self, opts: { SinceMs: number? }?): Future<{ UsageRow }>

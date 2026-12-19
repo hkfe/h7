@@ -33,7 +33,7 @@ export type BackendInfo = {
 --- @since 2.0
 export type RawHook = { Name: string, Payload: any }
 
-declare class Backends
+declare extern type Backends with
 	--- @since 2.0
 	All: ReadValue<{ BackendInfo }>
 	--- @since 2.0

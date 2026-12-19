@@ -645,7 +645,7 @@ jobs:
       LUAU_LSP_SHA256: 8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2
     steps:
       - uses: actions/checkout@v4
-      # luau-analyze cannot load definition files (`declare class`), so the
+      # luau-analyze cannot load definition files (`declare extern type`), so the
       # bundle is loaded by luau-lsp's analyze, which fails on any error in
       # it, and a probe gets every service through its GetService overload.
       - name: The apis/ type bundle

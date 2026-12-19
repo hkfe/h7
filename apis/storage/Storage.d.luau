@@ -45,7 +45,7 @@ export type Record<T> = {
 	Watch: (self: Record<T>, target: Session | string) -> ReadValue<T?>,
 }
 
-declare class Storage
+declare extern type Storage with
 	--- A store plugin.toml declares. Annotate the type:
 	---   local titles: Store<TitleState> = Storage:GetStore("titles")
 	--- @since 2.0

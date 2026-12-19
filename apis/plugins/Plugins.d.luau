@@ -62,7 +62,7 @@ export type Job = {
 	Done: Future<boolean>,
 }
 
-declare class Plugins
+declare extern type Plugins with
 	--- Publish this plugin's exports (once, at load). The table's shape must
 	--- match src/exports.luau.
 	--- @since 2.0

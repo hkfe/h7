@@ -35,7 +35,7 @@ export type PendingApproval = {
 	Seen: boolean,
 }
 
-declare class Approvals
+declare extern type Approvals with
 	--- Every request waiting for an answer, oldest first. Scope observe.
 	--- @since 2.0
 	Pending: ReadValue<{ PendingApproval }>

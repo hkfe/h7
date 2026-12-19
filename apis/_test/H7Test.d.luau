@@ -112,7 +112,7 @@ export type GitMock = {
 	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
 }
 
-declare class H7TestHarness
+declare extern type H7TestHarness with
 	Clock: FakeClock
 	Model: ModelMock
 	Exec: ExecMock

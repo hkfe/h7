@@ -15,7 +15,7 @@ export type SettingsView = {
 	List: (self: SettingsView, key: string) -> ReadValue<{ string }>,
 }
 
-declare class Settings
+declare extern type Settings with
 	--- @since 2.0
 	function Bool(self, key: string): ReadValue<boolean>
 	--- int and float settings.

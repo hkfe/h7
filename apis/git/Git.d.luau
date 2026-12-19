@@ -37,7 +37,7 @@ export type Worktree = {
 	Prunable: boolean,
 }
 
-declare class Git
+declare extern type Git with
 	--- Live status of the repository containing folder (nil outside one).
 	--- Updates on git changes and after each turn in a thread there.
 	--- @since 2.0

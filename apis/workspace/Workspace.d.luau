@@ -17,7 +17,7 @@ export type Folder = {
 	Threads: number,
 }
 
-declare class Workspace
+declare extern type Workspace with
 	--- Folders with at least one thread, live.
 	--- @since 2.0
 	Folders: ReadValue<{ Folder }>

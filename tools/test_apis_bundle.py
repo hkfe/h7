@@ -34,11 +34,11 @@ def fixture(root: Path) -> None:
     write(root, "_shared/Core.d.luau", "--!strict\n-- core\nexport type Json = any\n")
     write(root, "_test/T.d.luau", "--!strict\ndeclare function it(name: string): ()\n")
     write(root, "ui/service.toml", 'name = "UI"\nkey = "ui"\nversion = "2.0.0"\nset = "core"\n')
-    write(root, "ui/UI.d.luau", "--!strict\ndeclare class UI\nend\n")
+    write(root, "ui/UI.d.luau", "--!strict\ndeclare extern type UI with\nend\n")
     write(root, "ui/View.d.luau", "--!strict\nexport type Props = {}\n")
     write(root, "ui/CHANGELOG.md", "# UI\n\n## [2.0.0]\n\n### Added\n- UI.\n")
     write(root, "log/service.toml", 'name = "Log"\nkey = "log"\nversion = "2.0.0"\nset = "plugin"\n')
-    write(root, "log/Log.d.luau", "--!strict\ndeclare class Log\nend\n")
+    write(root, "log/Log.d.luau", "--!strict\ndeclare extern type Log with\nend\n")
     write(root, "log/CHANGELOG.md", "# Log\n\n## [2.0.0]\n\n### Added\n- Log.\n")
 
 
@@ -103,8 +103,14 @@ class CheckTest(unittest.TestCase):
         problems = apis_bundle.check(self.root)
         self.assertTrue(any("shared" in p and "top level" in p for p in problems), problems)
 
+    def test_declare_class_is_refused(self):
+        # Luau replaced it with `declare extern type <Name> with`.
+        write(self.root, "log/Log.d.luau", "--!strict\ndeclare class Log\nend\n")
+        problems = apis_bundle.check(self.root)
+        self.assertTrue(any("log/Log.d.luau" in p and "declare extern type" in p for p in problems), problems)
+
     def test_definition_must_be_strict(self):
-        write(self.root, "log/Log.d.luau", "declare class Log\nend\n")
+        write(self.root, "log/Log.d.luau", "declare extern type Log with\nend\n")
         self.assertTrue(any("--!strict" in p for p in apis_bundle.check(self.root)))
 
 
@@ -126,13 +132,13 @@ class BundleTest(unittest.TestCase):
         self.assertTrue(text.startswith("--!strict\n"))
         self.assertEqual(text.count("--!strict"), 1)
         self.assertIn("-- apis/ui/UI.d.luau", text)
-        self.assertLess(text.index("export type Json"), text.index("declare class UI"))
+        self.assertLess(text.index("export type Json"), text.index("declare extern type UI"))
         self.assertNotIn("declare function it", text)
 
     def test_test_bundle_appends_the_harness(self):
         text = apis_bundle.bundle(self.root, test=True)
         self.assertEqual(text.count("--!strict"), 1)
-        self.assertGreater(text.index("declare function it"), text.index("declare class Log"))
+        self.assertGreater(text.index("declare function it"), text.index("declare extern type Log"))
 
     def test_probe_gets_every_service(self):
         probe = apis_bundle.probe(self.root)

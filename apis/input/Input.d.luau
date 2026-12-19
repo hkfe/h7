@@ -63,7 +63,7 @@ export type Binding = {
 	Source: "default" | "user" | "folder",
 }
 
-declare class Input
+declare extern type Input with
 	--- The leader key ("ctrl+space" unless the user set [keys] leader).
 	--- @since 2.0
 	Leader: ReadValue<string>

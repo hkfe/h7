@@ -3,7 +3,7 @@
 -- GENERATED PART: the GetService overloads below are written by devtools/apigen
 -- from apis.toml; the rest of this file is hand-written.
 
-declare class H7
+declare extern type H7 with
 	--- The service named. Fails with h7/service_undeclared unless plugin.toml
 	--- [services] declares it, and with h7/service_version when this H7's
 	--- version of it does not match the declared range. Cheap: call it at the

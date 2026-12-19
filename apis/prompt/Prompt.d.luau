@@ -25,7 +25,7 @@ export type Chip = Handle & {
 --- @since 2.0
 export type ChipInfo = { Plugin: string, Title: string, Sticky: boolean }
 
-declare class Prompt
+declare extern type Prompt with
 	--- At most 8 chips per thread and 64 KiB per body (h7/prompt_full).
 	--- @since 2.0
 	function Attach(self, session: Session, block: Block): (Chip?, H7Error?)

@@ -40,7 +40,7 @@ export type StartSpec = {
 	NotifySession: Session?,
 }
 
-declare class Agents
+declare extern type Agents with
 	--- A thread's subagents, in start order.
 	--- @since 2.0
 	function For(self, session: Session): ReadValue<{ Subagent }>

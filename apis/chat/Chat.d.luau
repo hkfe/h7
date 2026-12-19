@@ -29,7 +29,7 @@ export type ForkOptions = {
 	AtEntry: string?,
 }
 
-declare class Chat
+declare extern type Chat with
 	--- @since 2.0
 	function Get(self, chatId: string): ChatInfo?
 	--- The chat behind a thread, once it has an id.

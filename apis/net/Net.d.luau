@@ -22,7 +22,7 @@ export type Response = {
 	Json: (self: Response) -> (any, H7Error?),
 }
 
-declare class Net
+declare extern type Net with
 	--- Errors: h7/net_host_denied, h7/net_timeout, h7/net_failed, h7/unavailable.
 	--- @since 2.0
 	function Request(self, req: Request): Future<Response>

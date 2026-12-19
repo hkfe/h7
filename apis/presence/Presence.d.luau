@@ -27,7 +27,7 @@ export type PresenceConnection = Handle & {
 	Status: ReadValue<PresenceStatus>,
 }
 
-declare class Presence
+declare extern type Presence with
 	--- Connect to a provider plugin.toml lists. AppId: the provider's app id
 	--- (empty: H7's own). Retries quietly while the app is not running.
 	--- @since 2.0

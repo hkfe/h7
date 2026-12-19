@@ -17,7 +17,7 @@ export type ClientInfo = {
 
 --- One window.
 --- @since 2.0
-declare class Window
+declare extern type Window with
 	--- Stable for the window's life; never reused while the server runs.
 	Id: number
 	Client: ClientInfo
@@ -49,7 +49,7 @@ declare class Window
 	function Resume(self): ()
 end
 
-declare class Windows
+declare extern type Windows with
 	--- Every open window.
 	--- @since 2.0
 	All: ReadValue<{ Window }>

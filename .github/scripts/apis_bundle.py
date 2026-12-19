@@ -19,6 +19,7 @@ server/h7-api/types/ bundles.
 
 from __future__ import annotations
 
+import re
 import sys
 import tomllib
 from dataclasses import dataclass
@@ -111,8 +112,13 @@ def check(apis: Path) -> list[str]:
         rel = path.relative_to(apis).as_posix()
         if not path.is_file():
             problems.append(f"apis/{rel}: missing")
-        elif path.read_text(encoding="utf-8").splitlines()[:1] != [STRICT]:
+            continue
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if lines[:1] != [STRICT]:
             problems.append(f"apis/{rel}: the first line must be {STRICT}")
+        for number, line in enumerate(lines, 1):
+            if re.match(r"\s*declare\s+class\b", line):
+                problems.append(f"apis/{rel}:{number}: Luau no longer parses `declare class`; write `declare extern type <Name> with`")
     return problems
 
 

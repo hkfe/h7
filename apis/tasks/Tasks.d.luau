@@ -2,7 +2,7 @@
 -- Tasks: timers and tasks. Every callback runs as a task under the plugin's
 -- budgets; Await yields only the task.
 
-declare class Tasks
+declare extern type Tasks with
 	--- Once, after ms.
 	--- @since 2.0
 	function Delay(self, ms: number, fn: () -> ()): Timer

@@ -5,7 +5,7 @@
 
 --- A subscription to a Signal. Disconnecting twice is harmless.
 --- @since 2.0
-declare class Connection
+declare extern type Connection with
 	--- False once disconnected, or once the plugin unloads.
 	Connected: boolean
 	--- Stop receiving the signal.

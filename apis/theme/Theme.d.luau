@@ -52,7 +52,7 @@ export type MotionSpec = {
 	Fps: number?,
 }
 
-declare class Theme
+declare extern type Theme with
 	--- The active palette's name and kind.
 	--- @since 2.0
 	Current: ReadValue<ThemeInfo>
