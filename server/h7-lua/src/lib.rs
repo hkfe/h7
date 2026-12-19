@@ -1605,29 +1605,32 @@ impl Scripts {
                 .unwrap_or(semver::Version::new(0, 0, 0));
             let check = h7_manifest::check_set(&pairs, &api, &h7);
             // A dependency that is installed but turned off is not
-            // missing: the plugin then fails to load saying so, as an old
+            // missing: the plugin is still not loaded, saying so as an old
             // plugin's `h7.require` does.
             let missing = h7_manifest::Code::core("dep_missing");
-            let off = |p: &h7_manifest::Problem| {
-                p.code == missing
-                    && (p.key.get(1)).is_some_and(|dep| {
-                        matches!(sources.get(dep), Some(Source::Disabled | Source::Off))
-                    })
+            let off = |p: &h7_manifest::Problem| -> Option<String> {
+                let dep = p.key.get(1)?;
+                (p.code == missing
+                    && matches!(sources.get(dep), Some(Source::Disabled | Source::Off)))
+                .then(|| {
+                    format!(
+                        "needs the {dep} plugin, which is turned off (plugins.disabled in config.toml)"
+                    )
+                })
             };
             for (name, problems) in &check.blocked {
                 let Some((_, _, file)) = members.iter().find(|(m, _, _)| m.name == *name) else {
                     continue;
                 };
-                let problems: Vec<&h7_manifest::Problem> =
-                    problems.iter().filter(|p| !off(p)).collect();
-                if problems.is_empty() {
-                    continue;
-                }
-                for p in &problems {
-                    notices.push(format!("script {file}: {p} (not loaded)"));
+                for p in problems {
+                    notices.push(match off(p) {
+                        Some(why) => format!("script {file}: {why}"),
+                        None => format!("script {file}: {p} (not loaded)"),
+                    });
                 }
                 if let Some(p) = problems.first() {
-                    book.why_not.insert(name.clone(), p.to_string());
+                    book.why_not
+                        .insert(name.clone(), off(p).unwrap_or_else(|| p.to_string()));
                 }
                 refused.push(name.clone());
             }

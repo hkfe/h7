@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "b9c0c1b19fbc2ebf4801ad56c610ed00b325ec33",
+  "generated_from": "9faa9ddcc9cc05b1ac9936adb70f1b9e0ef35641",
   "plugins": {
     "agents": {
       "authors": [
@@ -1212,12 +1212,12 @@
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "8233bdc1703ee8d018ee0c1514ed374f61b60802890a24052140ba2ca9dfab71"
+              "hash": "4da0017b146cdaaff716fead5f024c7593648a865c004d8153f7e34a8664fc0a"
             }
           ],
           "conflicts": {},
           "dependencies": {
-            "motion": "^0.3"
+            "motion": "*"
           },
           "errors": 0,
           "files": [
@@ -1374,12 +1374,12 @@
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "8634fdba90b939465ddc86703c69f4601902c56293200ad02c9278892398633e"
+              "hash": "9397d5ecda8eaacd79f3bb9b4de01c3d502b734a6d285d7ef26f8a4441563e57"
             }
           ],
           "conflicts": {},
           "dependencies": {
-            "motion": "^0.3"
+            "motion": "*"
           },
           "errors": 0,
           "files": [
@@ -1864,12 +1864,12 @@
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "9f1ca1022b2f4bcafed7f5632779c461f5a0eba3e7c7e80cf926e00c360fad61"
+              "hash": "f732449aba312d79965fb972b26ce14f9cfafb840de55ead70b8cd73c4a39d01"
             }
           ],
           "conflicts": {},
           "dependencies": {
-            "motion": "^0.3"
+            "motion": "*"
           },
           "errors": 0,
           "files": [

@@ -584,9 +584,12 @@ fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
         })
         .collect();
     let why = "needs the motion plugin, which is turned off (plugins.disabled in config.toml)";
+    // Schema-2 plugins are checked first, then the others as they load.
+    let mut notices = notices;
+    notices.sort();
     assert_eq!(
         notices,
-        ["status", "agents", "thinking", "working", "saver"]
+        ["agents", "saver", "status", "thinking", "working"]
             .map(|n| format!("script {n}.luau: {why}"))
     );
     // The theme still loads.

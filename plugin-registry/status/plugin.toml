@@ -12,12 +12,10 @@ api = "^1.0"
 min = "0.3.0"
 
 [dependencies]
-motion = "^0.3"
+motion = "*"
 
 [settings.done_seconds]
 type = "float"
 default = 4
-min = 0
-max = 600
 title = "Seconds \"done\" stays"
 help = "How long \"✓ 15 done\" stays after a batch of subagents finishes."

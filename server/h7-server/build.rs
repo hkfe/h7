@@ -54,8 +54,15 @@ fn main() {
                     .collect()
             })
             .unwrap_or_default();
+        // An optional one (`{ optional = true }`) is not required.
         if let Some(deps) = manifest.get("dependencies").and_then(|v| v.as_table()) {
-            requires.extend(deps.keys().map(|k| format!("{k:?}")));
+            let optional =
+                |v: &toml::Value| v.get("optional").and_then(|o| o.as_bool()) == Some(true);
+            requires.extend(
+                deps.iter()
+                    .filter(|(_, v)| !optional(v))
+                    .map(|(k, _)| format!("{k:?}")),
+            );
         }
         let mut files = Vec::new();
         collect(&dir, "", &mut files);

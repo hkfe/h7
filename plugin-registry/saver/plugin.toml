@@ -12,5 +12,5 @@ api = "^1.0"
 min = "0.3.0"
 
 [dependencies]
-motion = "^0.3"
+motion = "*"
 

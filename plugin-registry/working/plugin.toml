@@ -12,7 +12,7 @@ api = "^1.0"
 min = "0.3.0"
 
 [dependencies]
-motion = "^0.3"
+motion = "*"
 
 [settings.words]
 type = "list"
@@ -33,8 +33,6 @@ help = "These words as well as the built-in list."
 [settings.every_s]
 type = "float"
 default = 4
-min = 0
-max = 3600
 title = "Seconds per word"
 reload = true
-help = "A new word this often; 0: one word a turn."
+help = "A new word this often; 0 or less: one word a turn."

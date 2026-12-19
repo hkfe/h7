@@ -785,7 +785,7 @@ mod tests {
             fs::read_to_string(plugins_dir(home.path()).join("saver/plugin.toml")).unwrap();
         // saver is schema 2: it names motion under [dependencies].
         assert!(
-            manifest.contains("[dependencies]") && manifest.contains("motion = \"^"),
+            manifest.contains("[dependencies]") && manifest.contains("motion = "),
             "{manifest}"
         );
         // Again: nothing to do.
