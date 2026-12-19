@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "688712d818e015edf2c253bc80cab7179d887f3d",
+  "generated_from": "e7839c09e52183b909ff95268db046c2c0d9cd5e",
   "plugins": {
     "agents": {
       "authors": [
@@ -895,6 +895,52 @@
           "notes": "See H7's changelog.",
           "optional": {},
           "permissions": {},
+          "settings": 0,
+          "yanked": null
+        }
+      }
+    },
+    "manager": {
+      "authors": [
+        "h7"
+      ],
+      "default": true,
+      "description": "/plugins: every plugin, its state and costs, its log; turn plugins on or off",
+      "keywords": [],
+      "latest": "0.3.0",
+      "license": null,
+      "repository": null,
+      "versions": {
+        "0.3.0": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "678faf3352d9ea9dee988c83d151b882dbde643e8067917a3cd86c654bbeec86"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "CHANGELOG.md",
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.3.0"
+          },
+          "lazy": null,
+          "notes": "- First version: `/plugins` lists every plugin with its state, version and\n  load time (Installed), their costs (Profile), what is wrong\n  (Problems) and a plugin's log; `o` sorts Profile by load, total\n  time, p95 or problems; `d`\n  turns a plugin on or off, `s` opens its settings, `h` its health.",
+          "optional": {},
+          "permissions": {
+            "manage": true
+          },
           "settings": 0,
           "yanked": null
         }

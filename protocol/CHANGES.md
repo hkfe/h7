@@ -80,6 +80,11 @@ client declares (`protocol/rust/src/caps.rs`).
   `session`. A tapper gets them only when its filter's `kinds` names
   them, and the server makes them only while such a tapper exists, so a
   stream of tokens never crowds out other tappers' records.
+- Tap kind `plugin`, opt-in in the same way: each plugin entry H7 ran
+  (`body.type` `plugin.event`, `plugin.key`, `plugin.call`, `plugin.timer`
+  or `plugin.approval`, with `plugin` and `ms`), and each that failed
+  (`plugin.error`) or overran its budget (`plugin.overrun`). Not
+  sensitive: no text of the plugin's, nor its errors.
 - A client of kind `debug` is read-only: anything but `debug.*`,
   `sessions.list`, `chats.list` and `backends.list` is `forbidden`.
 - Capability `ui.form`: the `form` UI piece, typed fields (`toggle`,

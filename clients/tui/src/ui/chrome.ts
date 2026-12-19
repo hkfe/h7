@@ -10,6 +10,7 @@
 //   default                 opus 5.5 · ────── 8% · $0.02 · 2/5 tasks  ctrl+t   │   ...
 
 
+import { clip as clipText } from "../connection/declare"
 import type { App } from "../state/app"
 import { type Line, type Span, type Style, clip, cutTo, plain, span, width } from "../view/text"
 
@@ -46,20 +47,40 @@ export function shortModel(model: string | undefined): string {
   return name
 }
 
-/** The terminal tab's title: the chat's title, then `h7`. */
-export function tabTitle(app: App): string {
-  const title = app.title()
-  return title ? `${cutTo(title, 60)} · h7` : "h7"
+/**
+ * A window `h7 dev` started: `dev main@abc1234` (its `H7_DEV_LABEL`), so
+ * it never looks like the real one. `undefined` in a real window.
+ */
+export function devLabel(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (env.H7_DEV !== "1") return undefined
+  const label = clipText(env.H7_DEV_LABEL ?? "").trim()
+  if (!label) return "dev"
+  return label === "dev" || label.startsWith("dev ") ? label : `dev ${label}`
 }
 
-/** ` h7.dev  <title> ……… main`: on the right, the plugins' top segments (the git branch). */
-export function topLine(app: App, columns: number, _now?: number): Line {
+const DEV = devLabel()
+const BADGE: Style = { fg: "badge_fg", bg: "badge_bg", bold: true }
+
+/** The terminal tab's title: the chat's title, then `h7` (`h7 dev` in a dev window). */
+export function tabTitle(app: App, dev = DEV): string {
+  const title = app.title()
+  const h7 = dev ? "h7 dev" : "h7"
+  return title ? `${cutTo(title, 60)} · ${h7}` : h7
+}
+
+/**
+ * ` h7.dev  <title> ……… main`: on the right, the plugins' top segments
+ * (the git branch). A dev window shows its badge after the name:
+ * ` h7.dev  dev main@abc1234  <title>`.
+ */
+export function topLine(app: App, columns: number, _now?: number, dev = DEV): Line {
   const left: Line = [span(" "), span("h7", ACCB), span(".dev", { fg: "accent_dim" })]
+  if (dev) left.push(span("  "), span(` ${dev} `, BADGE))
   const corner = [...app.corner.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, s]) => s.spans)
   const fitted = fitParts(corner, Math.max(0, Math.floor(columns / 3)))
   const right: Line = fitted.length > 0 ? [...fitted, span("  ")] : []
   const title = app.title()
-  const room = columns - 9 - width(plain(right)) - 3
+  const room = columns - width(plain(left)) - 2 - width(plain(right)) - 3
   if (title && room > 4) left.push(span("  "), span(cutTo(title, room), T2))
   const gap = Math.max(1, columns - width(plain(left)) - width(plain(right)))
   return clip([...left, span(" ".repeat(gap)), ...right], columns)

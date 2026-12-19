@@ -428,4 +428,4 @@ export type TapRecord = {
   body: unknown,
 };
 
-export type TapKind = "wire_in" | "wire_out" | "life" | "log" | "lost" | "claude_in" | "claude_out" | "claude_err" | "other";
+export type TapKind = "wire_in" | "wire_out" | "life" | "log" | "lost" | "claude_in" | "claude_out" | "claude_err" | "plugin" | "other";
