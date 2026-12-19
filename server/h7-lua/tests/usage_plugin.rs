@@ -320,53 +320,6 @@ fn enter_shows_recent_turns_newest_first_and_esc_returns_to_the_thread() {
 }
 
 #[test]
-fn todays_cost_outlives_recent_turns_and_other_days_keep_their_estimates() {
-    let temp = tempfile::tempdir().unwrap();
-    let (mut scripts, started) = load(temp.path());
-    let now = now_ms();
-    let today = utc_day(now);
-    let yesterday = utc_day(now - 86_400_000);
-    for turn in 1..=51 {
-        scripts.dispatch(
-            &json!({"kind": "turn_ended", "session_id": "s1", "chat_id": "b",
-                    "id": format!("s1:1:{turn}"), "at_ms": now, "cost_delta_usd": 0.25,
-                    "usage": {"input_tokens": turn}}),
-            None,
-        );
-    }
-    let other = json!({"kind": "turn_ended", "session_id": "s2", "chat_id": "a",
-                       "id": "s2:1:1", "at_ms": now, "cost_delta_usd": 0.25});
-    scripts.dispatch(&other, None);
-    scripts.dispatch(&other, None);
-    let answer = vec![
-        row(&yesterday, "claude-opus-5-5", 1_000_000, 0),
-        row(&today, "claude-opus-5-5", 500_000, 0),
-        row(&today, "mystery-model", 0, 100_000),
-    ];
-    let by_day = usage(&mut scripts, &started, "", answer);
-    let days = rows(&by_day);
-    assert_eq!(days[0].0, today);
-    assert_eq!(days[0].2, "$13.00");
-    assert_eq!(days[1].0, yesterday);
-    assert_eq!(days[1].2, "est. $4.00");
-    assert_eq!(
-        by_day["title"],
-        "usage · 30 days · by day · 1.6M tokens · est. $17.00"
-    );
-    let by_model = tab(&mut scripts);
-    assert_eq!(rows(&by_model)[0].2, "est. $6.00");
-    let threads = tab(&mut scripts);
-    assert_eq!(rows(&threads)[0].2, "$12.75");
-    let selected = Some("b".to_string());
-    assert!(scripts.view_key_from(Some(1), "usage", "enter", None, SIZE, selected));
-    let turns = list(&mut scripts);
-    let recent = turns["rows"].as_array().unwrap();
-    assert_eq!(recent.len(), 50);
-    assert_eq!(text(&recent[0]["cells"]["tokens"]), "51");
-    assert_eq!(text(&recent[49]["cells"]["tokens"]), "2");
-}
-
-#[test]
 fn a_turn_without_a_chat_is_ignored_and_old_chats_stay_out_of_the_window() {
     let temp = tempfile::tempdir().unwrap();
     let (mut scripts, started) = load(temp.path());
@@ -395,7 +348,7 @@ fn a_turn_without_a_chat_is_ignored_and_old_chats_stay_out_of_the_window() {
 }
 
 #[test]
-fn the_newest_300_chats_and_400_days_are_kept_independently() {
+fn the_newest_300_chats_are_kept() {
     let temp = tempfile::tempdir().unwrap();
     let (mut scripts, started) = load(temp.path());
     let start = now_ms() - 400_u64 * 86_400_000;
@@ -409,13 +362,7 @@ fn the_newest_300_chats_and_400_days_are_kept_independently() {
             None,
         );
     }
-    let answer = vec![
-        row(&utc_day(start), "claude-opus-5-5", 500_000, 0),
-        row(&utc_day(start + 86_400_000), "claude-opus-5-5", 500_000, 0),
-    ];
-    let days = rows(&usage(&mut scripts, &started, "401", answer));
-    assert_eq!(days[0].2, "$1.00");
-    assert_eq!(days[1].2, "est. $2.00");
+    usage(&mut scripts, &started, "401", vec![]);
     tab(&mut scripts);
     let chats = rows(&tab(&mut scripts));
     assert_eq!(chats.len(), 300);
@@ -457,7 +404,32 @@ fn a_full_store_drops_the_50_oldest_chats_and_retries_the_turn() {
     assert_eq!(chats[0].0, "new");
     assert_eq!(chats[0].2, "$2.00");
     assert_eq!(chats[1].0, "c0");
-    assert_eq!(rows(&tab(&mut scripts))[0].2, "$2.00");
+    // Days keep their estimates.
+    assert_eq!(rows(&tab(&mut scripts))[0].2, "est. $2.00");
+}
+
+#[test]
+fn a_replayed_older_turn_counts_once_and_recent_turns_count_cache_tokens() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut scripts, started) = load(temp.path());
+    let now = now_ms();
+    let a = json!({"kind": "turn_ended", "session_id": "s1", "chat_id": "b", "id": "s1:1:1",
+                   "at_ms": now - 1_000, "cost_delta_usd": 0.5,
+                   "usage": {"input_tokens": 10, "cache_read_input_tokens": 90}});
+    let b = json!({"kind": "turn_ended", "session_id": "s1", "chat_id": "b", "id": "s1:1:2",
+                   "at_ms": now, "cost_delta_usd": 0.25});
+    scripts.dispatch(&a, None);
+    scripts.dispatch(&b, None);
+    scripts.dispatch(&a, None);
+    usage(&mut scripts, &started, "", vec![]);
+    tab(&mut scripts);
+    let threads = tab(&mut scripts);
+    assert_eq!(rows(&threads)[0].2, "$0.75");
+    assert_eq!(text(&threads["rows"][0]["cells"]["turns"]), "2 turns");
+    let selected = Some("b".to_string());
+    assert!(scripts.view_key_from(Some(1), "usage", "enter", None, SIZE, selected));
+    let turns = list(&mut scripts);
+    assert_eq!(text(&turns["rows"][1]["cells"]["tokens"]), "100");
 }
 
 #[test]

@@ -2,10 +2,10 @@
 -- /usage [days] shows tokens and costs for the last 30 days by default.
 --
 -- Day and model tokens come from Claude's chat files (h7.history.usage).
--- H7 asks permission to read them the first time. Model costs and days
--- without recorded turns use list prices from usage/prices.luau ("est.",
--- or "?" for an unknown price). Other costs are CLI-reported turn deltas
--- recorded while this plugin runs. A missing delta counts as $0. Days are UTC.
+-- H7 asks permission to read them the first time. Their costs are list
+-- prices from usage/prices.luau ("est.", or "?" for an unknown price).
+-- Thread costs are what Claude reported for each turn (cost_delta_usd),
+-- recorded while this plugin runs; a missing one counts as $0. Days are UTC.
 --
 -- The thread view shows recorded totals for chats active in these days.
 -- Its bars compare costs. Day and model bars compare token counts.
@@ -134,14 +134,6 @@ local function groups_of(view)
   local groups = rollup(view.rows, function(row)
     return row.day
   end)
-  -- A day's recorded cost replaces its estimate unless it is lower than a
-  -- fully priced estimate: then some of that day's turns ran outside H7.
-  for _, group in groups do
-    local cost = turns.day_cost(group.name)
-    if cost ~= nil and (group.cost == nil or group.partial or cost >= group.cost) then
-      group.cost, group.estimated, group.partial = cost, false, false
-    end
-  end
   -- Newest day first.
   table.sort(groups, function(a, b)
     return a.name > b.name
@@ -162,7 +154,7 @@ local function draw_turns(ctx, chat)
         model = turn.model,
         duration = if turn.ms < 1000 then turn.ms .. "ms"
           else string.format("%.1fs", turn.ms / 1000),
-        tokens = short(turn.input + turn.output),
+        tokens = short(turn.input + turn.output + (turn.cache or 0)),
         cost = string.format("$%.4f", turn.cost),
       },
     })
