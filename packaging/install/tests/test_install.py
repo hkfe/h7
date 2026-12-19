@@ -318,6 +318,12 @@ class InstallTest(InstallCase):
         # h7 update follows the nightly from then on.
         self.assertIn(f"H7 is up to date: {NIGHTLY}", self.update_check())
 
+    @unittest.skipUnless(WINDOWS, "install.ps1 only: PowerShell matches -Channel case-blind")
+    def test_a_channel_in_capitals_is_recorded_in_lowercase(self):
+        done = self.run_script(*self.args("--yes", "--channel", "Nightly", "--dir", str(self.home), "--no-path"))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.check_installed(NIGHTLY, channel="nightly")
+
     def test_nightly_takes_no_version(self):
         done = self.run_script(*self.args("--yes", "--channel", "nightly", "--version", "0.8.0", "--dir", str(self.home)))
         self.assertNotEqual(done.returncode, 0)

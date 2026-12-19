@@ -88,7 +88,8 @@ function Install-H7 {
     if ($Help) { Write-H7Usage; return }
     $fromSrc = [bool]$FromSource
     $ver = $Version
-    $chan = $Channel
+    # PowerShell matches -Channel case-blind; h7up takes it in lowercase.
+    $chan = $Channel.ToLowerInvariant()
     $ask = (-not $Yes) -and (Test-H7Console)
     if (-not $Yes -and -not $ask) {
         Write-Host 'note: no console to ask on, so taking the defaults (see -Help for the options)'
