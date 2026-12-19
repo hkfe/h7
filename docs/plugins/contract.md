@@ -85,6 +85,6 @@ permissions. A plugin that declares it must load eagerly: `[load] lazy =
 true` together with it is an error, so a guard can never be missed because
 it was not loaded yet. `context`, `prompt`, `alter` and `steer` are not
 permissions: nothing in H7 backed them, so a manifest that asks for one is
-refused. Context chips (the Prompt service) and `Sessions:Steer` replace
-them. (Narrowers need no permission and are not covered by this
+refused. The planned v2 replacements are Prompt context chips and
+`Session:Steer`. (Narrowers need no permission and are not covered by this
 rule.)

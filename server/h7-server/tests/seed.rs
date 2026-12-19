@@ -284,6 +284,16 @@ fn plugin_allow_from_a_shell_writes_the_config() {
         run(&["plugin", "allow", "discord", "modle"]).status.code(),
         Some(2)
     );
+    // The removed hook permissions are refused the same way.
+    for gone in ["context", "prompt", "alter", "steer"] {
+        assert_eq!(
+            run(&["plugin", "allow", "discord", gone]).status.code(),
+            Some(2),
+            "{gone}"
+        );
+        let now = fs::read_to_string(temp.path().join("config.toml")).unwrap();
+        assert_eq!(now, config, "{gone}");
+    }
     assert!(
         run(&["plugin", "allow", "runner", "run:gh"])
             .status
