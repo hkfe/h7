@@ -42,6 +42,9 @@ COMMIT_URL = "https://api.github.com/repos/{repo}/commits/{ref}"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
 INDEX_FORMAT = 1
+#: index.v2.json's format: every version of every plugin, both manifest
+#: schemas (scripts/registry.py writes it).
+INDEX_V2_FORMAT = 2
 #: The lockfile format written. Version 2 adds optional fields per entry
 #: (``explicit``, ``installed_at``, ``pinned``, ``dependencies``, ``commit``,
 #: ``api``, ``registry``); h7-server reads and writes the same (seed.rs).
@@ -466,17 +469,64 @@ class Registry:
             reason = getattr(e, "reason", e)
             raise Failure(f"could not fetch {url}: {reason}") from e
 
+    def fetch_optional(self, rel: str) -> bytes | None:
+        """A file, or None when the registry has no such file (an older
+        registry without ``index.v2.json``)."""
+        if not self.remote:
+            path = Path(self.base) / Path(*safe_path(rel).parts)
+            if not path.is_file():
+                return None
+            return self.fetch(rel)
+        self._pin()
+        url = self.base + "/" + urllib.parse.quote(rel)
+        request = urllib.request.Request(url, headers={"User-Agent": "h7-plugin"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise Failure(f"could not fetch {url}: HTTP {e.code}") from e
+        except (urllib.error.URLError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            raise Failure(f"could not fetch {url}: {reason}") from e
+
+    def _index_v2(self) -> dict | None:
+        """``index.v2.json`` as the entries the handler reads, or None
+        without one."""
+        raw = self.fetch_optional("index.v2.json")
+        if raw is None:
+            return None
+        try:
+            index = json.loads(raw.decode("utf-8"))
+        except ValueError as e:
+            raise Failure(f"the registry index (index.v2.json) is not valid JSON: {e}") from e
+        if not isinstance(index, dict) or index.get("format") != INDEX_V2_FORMAT:
+            got = index.get("format") if isinstance(index, dict) else None
+            raise Failure(
+                f"the registry index.v2.json has format {got!r};"
+                f" this handler reads format {INDEX_V2_FORMAT}: update H7"
+            )
+        return {"format": INDEX_FORMAT, "plugins": flatten_v2(index)}
+
     def index(self) -> dict:
         if self._index is None:
-            try:
-                index = json.loads(self.fetch("index.json").decode("utf-8"))
-            except ValueError as e:
-                raise Failure(f"the registry index is not valid JSON: {e}") from e
-            if index.get("format") != INDEX_FORMAT:
-                raise Failure(
-                    f"the registry index has format {index.get('format')!r};"
-                    f" this handler reads format {INDEX_FORMAT}: update H7"
-                )
+            could_fall_back = self.fallback is not None
+            index = self._index_v2()
+            if index is None:
+                try:
+                    index = json.loads(self.fetch("index.json").decode("utf-8"))
+                except ValueError as e:
+                    raise Failure(f"the registry index is not valid JSON: {e}") from e
+                if index.get("format") != INDEX_FORMAT:
+                    raise Failure(
+                        f"the registry index has format {index.get('format')!r};"
+                        f" this handler reads format {INDEX_FORMAT}: update H7"
+                    )
+                # Read from the default branch instead (the built one is
+                # not on GitHub): it may have the newer index.
+                if could_fall_back and self.fallback is None:
+                    index = self._index_v2() or index
             self._index = index
         return self._index
 
@@ -499,6 +549,44 @@ class Registry:
                 " nothing was installed"
             )
         return files
+
+
+def flatten_v2(index: dict) -> dict[str, dict]:
+    """Each plugin of an ``index.v2.json`` as an ``index.json`` entry: its
+    latest version, and that version's build at the registry's own commit
+    (the files the registry serves)."""
+    out: dict[str, dict] = {}
+    plugins = index.get("plugins")
+    if not isinstance(plugins, dict):
+        raise Failure("the registry index.v2.json has no plugins table")
+    for name, plugin in plugins.items():
+        if not isinstance(plugin, dict):
+            continue
+        latest = plugin.get("latest")
+        version = (plugin.get("versions") or {}).get(latest) if isinstance(latest, str) else None
+        if not isinstance(version, dict) or version.get("yanked"):
+            continue
+        builds = [b for b in version.get("builds") or [] if isinstance(b, dict)]
+        # The registry's own files: the build without a commit, else the
+        # newest (the same files, tagged).
+        build = next((b for b in builds if b.get("commit") is None), builds[-1] if builds else None)
+        if build is None or not isinstance(build.get("hash"), str):
+            continue
+        h7 = version.get("h7") or {}
+        entry = {
+            "version": latest,
+            "description": plugin.get("description", ""),
+            "author": ", ".join(plugin.get("authors") or []),
+            "files": list(build.get("files") or version.get("files") or []),
+            "hash": build["hash"],
+            "requires": sorted((version.get("dependencies") or {}).keys()),
+        }
+        if isinstance(h7, dict) and h7.get("min"):
+            entry["min_h7"] = h7["min"]
+        if plugin.get("default"):
+            entry["default"] = True
+        out[name] = entry
+    return out
 
 
 # ------------------------------------------------------------------ state

@@ -68,5 +68,101 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(release.next_version("patch", current, True), current)
 
 
+
+def pr(number, title, labels=(), body=None, oid=None):
+    return {"number": number, "title": title, "labels": [{"name": l} for l in labels], "body": body,
+            "mergeCommit": {"oid": oid or f"c{number}"}}
+
+
+class ChangelogFromLabelsTest(unittest.TestCase):
+    def test_sections_by_label(self):
+        grouped = release.group_entries([
+            pr(5, "Fix the crash", ["type:fix", "area:tui"]),
+            pr(3, "Add search", ["type:feature"]),
+            pr(4, "CI: faster", ["type:ci"]),
+            pr(6, "Docs: guide", ["type:docs"]),
+            pr(7, "No label at all"),
+            pr(8, "Drop the old flag", ["type:removal", "breaking"]),
+            pr(9, "Noise", ["type:feature", "changelog:skip"]),
+            pr(10, "Release v1.2.3", ["type:release"]),
+            pr(11, "Back-merge v1.2.3 into staging"),
+            pr(12, "A fix done in CI", ["type:ci", "type:fix"]),
+        ])
+        self.assertEqual(grouped["Added"], ["- Add search (#3)"])
+        self.assertEqual(grouped["Fixed"], ["- Fix the crash (#5)", "- A fix done in CI (#12)"])
+        self.assertEqual(grouped["Changed"], ["- No label at all (#7)"])
+        self.assertEqual(grouped["Removed"], ["- **Breaking:** Drop the old flag (#8)"])
+        self.assertEqual(set(grouped), {"Added", "Fixed", "Changed", "Removed"})
+
+    def test_the_body_changelog_section_wins_over_the_title(self):
+        body = (
+            "## Summary\n\nStuff.\n\n## Changelog\n<!-- one line per user-visible change -->\n"
+            "- `h7 update --channel nightly` follows nightly builds,\n  and goes back with stable.\n"
+            "* A second line.\n\n## Tests\n\n- not this\n"
+        )
+        grouped = release.group_entries([pr(1, "Title", ["type:feature"], body)])
+        self.assertEqual(grouped["Added"], [
+            "- `h7 update --channel nightly` follows nightly builds, and goes back with stable. (#1)",
+            "- A second line. (#1)",
+        ])
+        # "None" leaves it out; an empty or comment-only section falls back to the title.
+        self.assertEqual(release.group_entries([pr(2, "T", ["type:fix"], "## Changelog\n\nNone.\n")]), {})
+        self.assertEqual(
+            release.group_entries([pr(3, "T", ["type:fix"], "## Changelog\n<!-- help -->\n\n## Tests\n")]),
+            {"Fixed": ["- T (#3)"]},
+        )
+        # A fenced example, a later heading of any level, and a comment that
+        # mentions a heading are no part of it.
+        body = (
+            "## Summary\n\n```md\n## Changelog\n- not this\n```\n\n<!-- ## Changelog\n- nor this -->\n"
+            "## Changelog\n\n- This.\n\n# Tests\n\n- not this\n"
+        )
+        self.assertEqual(release.changelog_lines(body), ["This."])
+        self.assertEqual(release.changelog_lines("## Changelog\n- A\n  ## Tests\n- B\n"), ["A"])
+        self.assertEqual(release.changelog_lines("## Changelog\n- A\n<!-- unclosed\n- B\n"), ["A"])
+        self.assertIsNone(release.changelog_lines(None))
+        self.assertIsNone(release.changelog_lines("## Summary\n- x\n"))
+
+    def test_merging_into_the_hand_written_notes(self):
+        body = "### Added\n\n- By hand.\n\n### Fixed\n\n- A hand fix.\n"
+        merged = release.merge_sections(body, {"Added": ["- PR (#1)"], "Changed": ["- C (#2)"], "Security": ["- S (#3)"]})
+        self.assertEqual(
+            merged,
+            "### Added\n\n- By hand.\n- PR (#1)\n\n### Changed\n\n- C (#2)\n\n"
+            "### Fixed\n\n- A hand fix.\n\n### Security\n\n- S (#3)",
+        )
+        self.assertEqual(release.merge_sections("", {"Fixed": ["- F (#4)"]}), "### Fixed\n\n- F (#4)")
+        # An empty heading at the very end is filled, not doubled.
+        self.assertEqual(release.merge_sections("### Fixed", {"Fixed": ["- F (#4)"]}), "### Fixed\n- F (#4)")
+        self.assertEqual(
+            release.render_sections({"Fixed": ["- F (#4)"], "Added": ["- A (#1)"]}),
+            "### Added\n\n- A (#1)\n\n### Fixed\n\n- F (#4)",
+        )
+
+    def test_write_changelog_with_a_last_tag(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        changelog = tmp / "CHANGELOG.md"
+        changelog.write_text("# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- By hand.\n\n## [1.0.0] - 2026-01-01\n\n- Old.\n",
+                             encoding="utf-8")
+        prs = tmp / "prs.json"
+        prs.write_text(json.dumps([
+            pr(1, "In the last tag", ["type:feature"], oid="old"),
+            pr(2, "New feature", ["type:feature"], oid="new"),
+            pr(3, "New fix", ["type:fix"], oid="new"),
+            pr(4, "Not merged here", ["type:fix"], oid="elsewhere"),
+        ]), encoding="utf-8")
+
+        def ancestor(commit, of):
+            return {("old", "HEAD"): True, ("old", "v1.0.0"): True, ("new", "HEAD"): True}.get((commit, of), False)
+
+        old = (release.CHANGELOG, release.git_is_ancestor)
+        release.CHANGELOG, release.git_is_ancestor = changelog, ancestor
+        self.addCleanup(lambda: (setattr(release, "CHANGELOG", old[0]), setattr(release, "git_is_ancestor", old[1])))
+        release.write_changelog("1.1.0", "2026-02-02", prs, "v1.0.0")
+        section = release.changelog_section("1.1.0")
+        self.assertEqual(section, "### Added\n\n- New feature (#2)\n\n### Fixed\n\n- By hand.\n- New fix (#3)")
+        self.assertIn("## [1.0.0] - 2026-01-01\n\n- Old.", changelog.read_text(encoding="utf-8"))
+
 if __name__ == "__main__":
     unittest.main()
