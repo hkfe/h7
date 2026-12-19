@@ -25,6 +25,7 @@ mod listener;
 mod lock;
 mod log;
 mod net;
+mod notify;
 mod pkg;
 mod plugin_test;
 mod plugins;
@@ -313,8 +314,8 @@ fn plugin_command(args: &[String]) -> ExitCode {
     }
     // What plugins ask for: a known permission, or `run:<program>`.
     const KNOWN: &[&str] = &[
-        "model", "presence", "agents", "bypass", "sessions", "manage", "guard", "context",
-        "prompt", "alter", "steer", "network",
+        "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage",
+        "guard", "context", "prompt", "alter", "steer", "network",
     ];
     let known =
         KNOWN.contains(&permission.as_str()) || permission.strip_prefix("run:").is_some_and(word);
