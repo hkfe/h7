@@ -855,7 +855,10 @@ fn the_debug_section_is_tried_again_at_the_next_turns_end() {
         .map(|(id, r)| (*id, r.args.clone()))
         .unwrap();
     assert!(!args.iter().any(|a| a == "--author"), "{args:?}");
-    assert!(args.iter().any(|a| a.contains(r#".author.login == "ann""#)), "{args:?}");
+    assert!(
+        args.iter().any(|a| a.contains(r#".author.login == "ann""#)),
+        "{args:?}"
+    );
     // No pull request yet.
     answer(&mut h, list, "");
 
