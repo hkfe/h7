@@ -1736,7 +1736,7 @@ Since 1.0.
 ### `PermissionMode`
 
 ```luau
-export type PermissionMode = "default" | "acceptEdits" | "plan" | "bypassPermissions"
+export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions"
 ```
 
 Permission modes accepted by session:set_mode and h7.agents.start.

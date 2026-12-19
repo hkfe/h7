@@ -365,7 +365,7 @@ pub struct AgentStart {
     /// What it is, for the dashboard.
     pub name: String,
     pub model: Option<String>,
-    /// `default`, `acceptEdits` or `plan`; [`BYPASS_MODE`] only for a
+    /// `default`, `acceptEdits`, `plan` or `auto`; [`BYPASS_MODE`] only for a
     /// plugin with the `bypass` permission.
     pub mode: Option<String>,
 }
@@ -373,10 +373,10 @@ pub struct AgentStart {
 /// The permission modes a session may have: `session:set_mode` takes
 /// only these ([`BYPASS_MODE`] only for a plugin with the `bypass`
 /// permission).
-pub const SESSION_MODES: [&str; 4] = ["default", "acceptEdits", "plan", BYPASS_MODE];
+pub const SESSION_MODES: [&str; 5] = ["default", "acceptEdits", "plan", "auto", BYPASS_MODE];
 
 /// The permission modes a plugin may start a session in.
-pub const AGENT_MODES: [&str; 4] = SESSION_MODES;
+pub const AGENT_MODES: [&str; 5] = SESSION_MODES;
 
 /// The permission mode in which Claude runs every tool without asking:
 /// only a plugin with the `bypass` permission may set it.
