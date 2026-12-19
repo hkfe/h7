@@ -48,6 +48,8 @@ pub const MAX_PARKED: usize = 256;
 /// row, and the session of `h7.with` around it.
 #[derive(Clone, Default)]
 pub(crate) struct EntryCtx {
+    /// The load counter when this task or callback was registered.
+    pub load_number: u64,
     pub session: Option<Session>,
     pub own: Option<Session>,
     pub window: Option<u64>,
@@ -257,7 +259,7 @@ fn prepare(
     let (Some((task, thread, _)), Some(running)) = (&r.current_task, running) else {
         return Err(throw(
             Code::NotAsync,
-            "await works only in a handler, command, key, timer, callback or h7.spawn, not while a file loads; use :on_done",
+            "cannot wait on a future while a file loads or inside an approvals hook or an exported function. Use :on_done instead",
         ));
     };
     if thread.to_pointer() != running.to_pointer() {
@@ -269,7 +271,7 @@ fn prepare(
     if !yieldable {
         return Err(throw(
             Code::NotAsync,
-            "cannot wait inside table.sort, a metamethod, h7.with, h7.window or another call H7 makes for you",
+            "cannot wait on a future inside an exported function, table.sort, a metamethod, h7.with, h7.window or another synchronous call",
         ));
     }
     let task = *task;
@@ -331,6 +333,7 @@ impl Registry {
     /// The entry state now, for a task or callback started from here.
     pub(crate) fn entry_ctx(&self) -> EntryCtx {
         EntryCtx {
+            load_number: self.load_number,
             session: self.session.clone(),
             own: self.own.clone(),
             window: self.window,

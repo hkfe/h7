@@ -188,6 +188,10 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 None => Err((ErrorCode::NotFound, format!("no pick-list {ui_id}"))),
             }
         }
+        // Forms come with the settings flow; none is open yet.
+        ClientMessage::UiFormReply { ui_id, .. } => {
+            Err((ErrorCode::NotFound, format!("no form {ui_id}")))
+        }
         ClientMessage::UiLoad { cwd, .. } => {
             hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
             let pieces = hub
@@ -226,6 +230,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ui_key(hub, conn, session_id, key)
         }
         ClientMessage::BackendsList { .. } => Ok(json!(backends(hub))),
+        // The connection answers these itself (it holds the tap).
+        ClientMessage::DebugTap { .. }
+        | ClientMessage::DebugUntap { .. }
+        | ClientMessage::DebugState { .. } => Err((
+            ErrorCode::BadRequest,
+            "not here: the connection answers it".into(),
+        )),
         ClientMessage::ServerStop { .. } => {
             // Every window hears it is on purpose: none starts a new server.
             hub.stopping();

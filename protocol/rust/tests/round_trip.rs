@@ -243,6 +243,37 @@ fn client_messages() {
         json!({"type":"backends.list","id":31}),
     );
     check(
+        C::DebugTap {
+            id: 32,
+            filter: Some(debug::TapFilter {
+                kinds: vec![debug::TapKind::WireIn],
+                conns: vec![3],
+                client_kinds: vec![ClientKind::Tui],
+                sessions: vec!["s1-2".into()],
+                types: vec!["session.*".into()],
+                include_self: true,
+            }),
+        },
+        json!({"type":"debug.tap","id":32,"filter":{"kinds":["wire_in"],"conns":[3],
+               "client_kinds":["tui"],"sessions":["s1-2"],"types":["session.*"],
+               "include_self":true}}),
+    );
+    check(
+        C::DebugTap {
+            id: 33,
+            filter: None,
+        },
+        json!({"type":"debug.tap","id":33}),
+    );
+    check(
+        C::DebugUntap { id: 34 },
+        json!({"type":"debug.untap","id":34}),
+    );
+    check(
+        C::DebugState { id: 35 },
+        json!({"type":"debug.state","id":35}),
+    );
+    check(
         C::CommandsList {
             id: 13,
             session_id: None,
@@ -276,6 +307,33 @@ fn client_messages() {
             value: None,
         },
         json!({"type":"ui.reply","id":15,"ui_id":"u1","value":null}),
+    );
+    check(
+        C::UiFormReply {
+            id: 17,
+            ui_id: "u2".into(),
+            rev: "r1".into(),
+            op: FormOp::Save,
+            values: BTreeMap::from([
+                ("every".to_string(), json!(5)),
+                ("id".to_string(), Value::Null),
+            ]),
+        },
+        json!({"type":"ui.form.reply","id":17,"ui_id":"u2","rev":"r1","op":{"kind":"save"},
+               "values":{"every":5,"id":null}}),
+    );
+    check(
+        C::UiFormReply {
+            id: 18,
+            ui_id: "u2".into(),
+            rev: "r1".into(),
+            op: FormOp::Reset {
+                field: "every".into(),
+            },
+            values: BTreeMap::new(),
+        },
+        json!({"type":"ui.form.reply","id":18,"ui_id":"u2","rev":"r1",
+               "op":{"kind":"reset","field":"every"}}),
     );
     check(
         C::ServerStop { id: 16 },
@@ -325,10 +383,22 @@ fn server_messages() {
                 max_line: 16,
                 backlog: 4,
                 max_backlog: 64,
+                in_flight: None,
+                in_flight_bytes: None,
             }),
         },
         json!({"type":"hello_ok","id":1,"protocol":7,"server_version":"0.3.0","epoch":7,"conn":17,
                "caps":["ui.list"],"limits":{"max_line":16,"backlog":4,"max_backlog":64}}),
+    );
+    check(
+        Limits {
+            max_line: 16,
+            backlog: 4,
+            max_backlog: 64,
+            in_flight: Some(64),
+            in_flight_bytes: Some(32),
+        },
+        json!({"max_line":16,"backlog":4,"max_backlog":64,"in_flight":64,"in_flight_bytes":32}),
     );
     check(S::ServerStopping {}, json!({"type":"server_stopping"}));
     check(
@@ -448,6 +518,22 @@ fn server_messages() {
         },
         json!({"type":"transcript","id":4,"session_id":"s1",
                "events":[{"kind":"user","text":"hi"}],"last":true}),
+    );
+    check(
+        S::Tap {
+            record: debug::TapRecord {
+                ts_us: 7,
+                kind: debug::TapKind::WireOut,
+                conn: Some(2),
+                client_kind: Some(ClientKind::Qa),
+                session: None,
+                bytes: Some(40),
+                sensitive: true,
+                body: json!({"type":"ok","id":1,"result":{}}),
+            },
+        },
+        json!({"type":"tap","record":{"ts_us":7,"kind":"wire_out","conn":2,"client_kind":"qa",
+               "bytes":40,"sensitive":true,"body":{"type":"ok","id":1,"result":{}}}}),
     );
 }
 

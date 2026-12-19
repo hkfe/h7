@@ -55,6 +55,10 @@ fn generate() -> String {
         Cell::decl(&cfg),
         BarCell::decl(&cfg),
         Hint::decl(&cfg),
+        FormField::decl(&cfg),
+        FieldKind::decl(&cfg),
+        Choice::decl(&cfg),
+        FormOp::decl(&cfg),
         ErrorCode::decl(&cfg),
         Scope::decl(&cfg),
         Attachment::decl(&cfg),
@@ -75,6 +79,9 @@ fn generate() -> String {
         Limits::decl(&cfg),
         BackendsListResult::decl(&cfg),
         BackendEntry::decl(&cfg),
+        debug::TapFilter::decl(&cfg),
+        debug::TapRecord::decl(&cfg),
+        debug::TapKind::decl(&cfg),
     ];
     let mut out = format!(
         "{HEADER}\nexport const PROTOCOL = {PROTOCOL}\nexport const MIN_PROTOCOL = {MIN_PROTOCOL}\n"

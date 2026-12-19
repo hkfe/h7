@@ -15,6 +15,8 @@ mod bug;
 mod commands;
 mod conn;
 mod crash;
+mod debug_cmd;
+mod debug_stats;
 mod events;
 mod hub;
 mod job;
@@ -23,6 +25,7 @@ mod listener;
 mod lock;
 mod log;
 mod net;
+mod notify;
 mod pkg;
 mod plugin_test;
 mod plugins;
@@ -30,6 +33,7 @@ mod presence;
 mod requests;
 mod seed;
 mod store_writer;
+mod tap;
 
 use std::fs;
 use std::io;
@@ -59,6 +63,7 @@ fn main() -> ExitCode {
         Some("scrub") => return scrub_command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
         Some("plugin") => return plugin_command(&args[1..]),
+        Some("debug") => return debug_cmd::command(&args[1..]),
         Some("--version" | "-V") => {
             // A testkit build says so: a release must never be one.
             let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
@@ -126,7 +131,13 @@ fn main() -> ExitCode {
         .enable_all()
         .build();
     match runtime {
-        Ok(runtime) => runtime.block_on(serve(&home, core, key)),
+        Ok(runtime) => {
+            let code = runtime.block_on(serve(&home, core, key));
+            // A request handler stuck on the blocking pool must not keep
+            // a stopped server alive.
+            runtime.shutdown_timeout(Duration::from_secs(5));
+            code
+        }
         Err(e) => fail(format!("cannot start: {e}")),
     }
 }
@@ -189,6 +200,8 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
         endpoint.display(),
         std::process::id()
     ));
+    // Kept for the server's life: dropping a JoinHandle does not stop it.
+    let _trace = tap::trace_to_dir();
     let hub = Hub::new(core, &held, stores);
     // The last server's threads are back before any client is served: one
     // that reopens its chat, or its thread by id, finds it as it was.
@@ -228,9 +241,13 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     log::write("stopping");
     let bound = listener.close();
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
-    writer.drain();
+    let saved = writer.drain();
     bound.cleanup();
     crash::stopped(home);
+    // Some plugin data did not reach the disk.
+    if !saved {
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
@@ -299,8 +316,8 @@ fn plugin_command(args: &[String]) -> ExitCode {
     }
     // What plugins ask for: a known permission, or `run:<program>`.
     const KNOWN: &[&str] = &[
-        "model", "presence", "agents", "bypass", "sessions", "manage", "guard", "context",
-        "prompt", "alter", "steer", "network",
+        "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage",
+        "guard", "context", "prompt", "alter", "steer", "network",
     ];
     let known =
         KNOWN.contains(&permission.as_str()) || permission.strip_prefix("run:").is_some_and(word);

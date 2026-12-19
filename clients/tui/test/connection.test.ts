@@ -23,6 +23,8 @@ async function mock() {
 
 test("the handshake, then requests answered by id", async () => {
   const { address, server } = await mock()
+  // With lanes, the second request can finish first.
+  server.slow.set("session.open", 50)
   const client = await Client.connect(address)
   try {
     expect(client.serverVersion).toBe("0.1.0-mock")
@@ -112,6 +114,30 @@ test("a protocol mismatch is refused", async () => {
     expect((error as Error).message).toContain("h7 stop")
     expect((error as Error).message).toContain("need protocol 2")
   } finally {
+    server.close()
+  }
+})
+
+test("a server that accepts but never answers hello is given up on, and its connection closed", async () => {
+  const address = freshAddress()
+  let closed = false
+  // Reads (and drops) the hello, so it sees the client's end.
+  const server = createServer((socket) => {
+    socket.resume()
+    socket.on("end", () => (closed = true))
+  })
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const before = Client.handshakeMs
+  Client.handshakeMs = 200
+  try {
+    const started = Date.now()
+    const error = await Client.connect(address).catch((e) => e)
+    expect((error as Error).message).toContain("did not answer hello")
+    expect((error as Error).message).toContain("h7 stop")
+    expect(Date.now() - started).toBeLessThan(5_000)
+    await waitFor(() => closed)
+  } finally {
+    Client.handshakeMs = before
     server.close()
   }
 })
@@ -421,7 +447,7 @@ describe("protocol 7", () => {
       const declared = hello.declaration
       expect(declared.kind).toBe("tui")
       expect(declared.name).toBe("h7-tui")
-      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2"])
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form"])
       expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
       expect(declared.pid).toBe(process.pid)
       expect((declared.platform as { os: string }).os).not.toBe("")

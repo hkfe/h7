@@ -6,6 +6,7 @@
 mod support;
 
 use std::fs;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use support::Server;
@@ -189,7 +190,11 @@ async fn a_question_too_large_to_show_is_skipped_with_a_reason() {
         .request(json!({"type":"session.send","session_id":id,"text":"ask me"}))
         .await
         .unwrap();
-    let events = client.events_until("question").await;
+    // The server reads and cuts a question of some 13 MB first: a debug
+    // build on a Windows runner can take more than the usual 10 s.
+    let events = client
+        .events_until_within("question", Duration::from_secs(60))
+        .await;
     let asked = events.last().unwrap()["event"].clone();
     assert_eq!(asked["cut"], true);
     let shown = asked["questions"][0]["question"]

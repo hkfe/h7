@@ -134,7 +134,7 @@ Since 1.0.
 h7.settings: {[string]: any}
 ```
 
-This plugin's settings, as its plugin.toml declares them, read-only.
+This plugin's settings, as its plugin.toml declares them, read-only. A secret = true setting reads as a Secret handle (nil when unset, and always for a project folder's plugin); its value is in secrets.toml.
 
 Since 1.0.
 
@@ -154,7 +154,7 @@ Since 1.0.
 h7.fs.read: (path: string) -> string?
 ```
 
-Read a UTF-8 file of at most 1 MiB, or return nil on failure.
+Read a UTF-8 file of at most 1 MiB, or return nil on failure (and for the H7 home's secrets.toml).
 
 Since 1.0.
 
@@ -258,6 +258,26 @@ Read the connection state and a description.
 
 Since 1.0.
 
+### `h7.os`
+
+```luau
+h7.os: {...}
+```
+
+Operating-system services.
+
+Since 1.0.
+
+### `h7.os.notify`
+
+```luau
+h7.os.notify: (note: OsNote) -> (boolean, H7Error?)
+```
+
+Show an OS notification with the notify permission; never for a folder's plugins. True once handed on, else false and h7/perm_pending (the first call asks the user and shows nothing), h7/perm_denied, h7/too_many or h7/unavailable.
+
+Since 1.0.
+
 ### `h7.agents`
 
 ```luau
@@ -295,6 +315,26 @@ h7.require: (name: string) -> any
 ```
 
 Load a plugin or module by name and return its value.
+
+Since 1.0.
+
+### `h7.provide`
+
+```luau
+h7.provide: (interface: string, version: string, api: {[string]: any}) -> ()
+```
+
+Publish an interface such as "git.status" at a version such as "1.3.0". A schema-2 plugin declares the name and version in [exports] provides. Exported functions answer at once and cannot wait on a future. They run as the caller. H7 copies JSON data in the API, arguments and results and makes the copies read-only.
+
+Since 1.0.
+
+### `h7.use`
+
+```luau
+h7.use: (interface: string, range: string?) -> ({[string]: any}?, H7Error?)
+```
+
+Get the highest matching version from plugins loaded in this runtime. The first plugin name alphabetically wins ties. Pass a semver range such as "^1" or omit it for any version. Call inside a handler to include plugins loaded after yours. Returns nil and h7/export_missing if nobody provides the interface, or h7/export_version if no version fits.
 
 Since 1.0.
 
@@ -443,6 +483,44 @@ h7.store.flush: () -> Future<boolean>
 ```
 
 A future resolved once what was set is on disk.
+
+Since 1.0.
+
+### `h7.http`
+
+```luau
+h7.http: {...}
+```
+
+HTTP requests, only to the hosts in the plugin's [permissions] network (the user is asked once per host). H7 checks every host, redirects included, before connecting; bare and wildcard hosts never reach a private address. Failures are h7/net_* errors, h7/perm_denied when the user said no, and h7/unavailable without a network.
+
+### `h7.http.request`
+
+```luau
+h7.http.request: (req: HttpRequest) -> Future<HttpResponse>
+```
+
+Send a request; its future gets the response or an error.
+
+Since 1.0.
+
+### `h7.http.get`
+
+```luau
+h7.http.get: (url: string, opts: HttpOptions?) -> Future<HttpResponse>
+```
+
+A GET request.
+
+Since 1.0.
+
+### `h7.http.post`
+
+```luau
+h7.http.post: (url: string, body: string | {[string]: any}, opts: HttpOptions?) -> Future<HttpResponse>
+```
+
+A POST request; a table body is sent as JSON.
 
 Since 1.0.
 
@@ -2720,6 +2798,29 @@ Status of the local Discord connection.
 
 Since 1.0.
 
+### `OsNote`
+
+```luau
+export type OsNote = {
+  --- First line, at most 120 characters are shown.
+  --- @since 1.0
+  title: string,
+  --- Text under the title, at most 400 characters are shown.
+  --- @since 1.0
+  body: string?,
+  --- Notes with the same tag are about the same thing, such as a thread. At most 64 bytes.
+  --- @since 1.0
+  tag: string?,
+  --- How much the note asks for attention. Defaults to "normal".
+  --- @since 1.0
+  urgency: ("low" | "normal" | "critical")?,
+}
+```
+
+An OS notification for h7.os.notify.
+
+Since 1.0.
+
 ### `AgentStart`
 
 ```luau
@@ -2917,6 +3018,65 @@ export type H7Error = {
 ```
 
 An error value from H7 or h7.error: `code` is `h7/<code>` or `<plugin>/<code>`. tostring gives "<code>: <message>". The table is read-only.
+
+Since 1.0.
+
+### `Secret`
+
+```luau
+export type Secret = {
+  format: (self: Secret, template: string) -> Secret,
+}
+```
+
+A secret setting's handle (h7.settings.<key>). It never holds the value: tostring gives "<secret key>", and only h7.http accepts it, as a header value, for the hosts its setting lists. format wraps the value: h7.settings.token:format("Bearer {}").
+
+Since 1.0.
+
+### `HttpOptions`
+
+```luau
+export type HttpOptions = {
+  headers: {[string]: string | Secret}?,
+  timeout_ms: number?,
+  max_bytes: number?,
+}
+```
+
+Options of h7.http.get and h7.http.post. timeout_ms covers the whole request, redirects included (default 30000, at most 60000); max_bytes caps the body after decoding (default 8 MiB, at most 32 MiB).
+
+Since 1.0.
+
+### `HttpRequest`
+
+```luau
+export type HttpRequest = {
+  url: string,
+  method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?,
+  headers: {[string]: string | Secret}?,
+  body: (string | {[string]: any})?,
+  timeout_ms: number?,
+  max_bytes: number?,
+}
+```
+
+A request for h7.http.request. A table body is sent as JSON, with Content-Type: application/json unless a header sets it.
+
+Since 1.0.
+
+### `HttpResponse`
+
+```luau
+export type HttpResponse = {
+  status: number,
+  headers: {[string]: string},
+  body: string,
+  url: string,
+  json: (self: HttpResponse) -> (any, H7Error?),
+}
+```
+
+A response. A 4xx or 5xx is a response too. Header names are lowercase. :json() decodes the body: (value, nil) or (nil, error).
 
 Since 1.0.
 

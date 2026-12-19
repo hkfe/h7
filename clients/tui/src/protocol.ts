@@ -23,10 +23,14 @@ export type ClientMessage =
   | { "type": "commands.list", id: number, session_id?: string, cwd: string }
   | { "type": "command.run", id: number, session_id?: string, cwd: string, name: string, args: string }
   | { "type": "ui.reply", id: number, ui_id: string, value: number | null }
+  | { "type": "ui.form.reply", id: number, ui_id: string, rev: string, op: FormOp, values?: Record<string, unknown> }
   | { "type": "ui.load", id: number, cwd: string }
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
   | { "type": "server.stop", id: number }
   | { "type": "backends.list", id: number }
+  | { "type": "debug.tap", id: number, filter?: TapFilter }
+  | { "type": "debug.untap", id: number }
+  | { "type": "debug.state", id: number }
 
 export type ServerMessage =
   | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }
@@ -38,6 +42,7 @@ export type ServerMessage =
   | { "type": "sessions_changed", sessions: Array<SessionInfo>, removed?: Array<string>, full?: boolean }
   | { "type": "server_stopping" }
   | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
+  | { "type": "tap", record: TapRecord }
 
 export type Event =
   | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }
@@ -74,6 +79,7 @@ export type UiPiece =
   | { "kind": "screen", key: string, lines: Array<Array<Span>>, view?: ScreenView, hint?: Array<Span>, tick_ms?: number, transition?: Transition }
   | { "kind": "popup", key: string, title: string, right?: string, footer?: string, lines: Array<Array<Span>>, width?: number, transition?: Transition }
   | { "kind": "list", key: string, title: string, placement?: Placement, columns: Array<Column>, rows: Array<Row>, selected?: string, right?: string, keys?: Array<Hint>, empty?: string, width?: number, transition?: Transition }
+  | { "kind": "form", key: string, title: string, fields: Array<FormField>, note?: string, rev: string }
   | { "kind": "close", key: string }
   | { "kind": "answered", ui_id: string }
   | { "kind": "label", target: string, text: string, style?: Style }
@@ -272,6 +278,39 @@ export type Hint = {
   label: string,
 };
 
+export type FormField = {
+  id: string,
+  label: string,
+  help?: string,
+  group?: string,
+  advanced?: boolean,
+  kind: FieldKind,
+  value: unknown,
+  default: unknown,
+  error?: string,
+  secret?: boolean,
+  optional?: boolean,
+};
+
+export type FieldKind =
+  | { "type": "toggle" }
+  | { "type": "number", min?: number, max?: number, integer?: boolean }
+  | { "type": "text", pattern?: string, max_len?: number }
+  | { "type": "choice", options: Array<Choice>, free?: boolean }
+  | { "type": "multi", options: Array<Choice> }
+  | { "type": "text_list", max_items?: number }
+  | { "type": "path", dir?: boolean }
+
+export type Choice = {
+  value: string,
+  label: string,
+};
+
+export type FormOp =
+  | { "kind": "save" }
+  | { "kind": "reset", field: string }
+  | { "kind": "cancel" }
+
 export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal" | "unauthorized" | "forbidden" | "overloaded" | "deadline_exceeded" | "cancelled" | "too_large" | "unavailable" | "unknown";
 
 export type Scope = "here" | "all";
@@ -353,6 +392,8 @@ export type Limits = {
   max_line: number,
   backlog: number,
   max_backlog: number,
+  in_flight?: number,
+  in_flight_bytes?: number,
 };
 
 export type BackendsListResult = {
@@ -366,3 +407,25 @@ export type BackendEntry = {
   experimental: boolean,
   why?: string,
 };
+
+export type TapFilter = {
+  kinds: Array<TapKind>,
+  conns: Array<number>,
+  client_kinds: Array<ClientKind>,
+  sessions: Array<string>,
+  types: Array<string>,
+  include_self: boolean,
+};
+
+export type TapRecord = {
+  ts_us: number,
+  kind: TapKind,
+  conn?: number,
+  client_kind?: ClientKind,
+  session?: string,
+  bytes?: number,
+  sensitive: boolean,
+  body: unknown,
+};
+
+export type TapKind = "wire_in" | "wire_out" | "life" | "log" | "lost" | "other";
