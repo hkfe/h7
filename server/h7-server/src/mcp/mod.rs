@@ -19,15 +19,12 @@ pub mod shim;
 /// `h7-server mcp --thread <id>`.
 pub fn command(args: &[String]) -> ExitCode {
     // The thread is checked by the hub, with the launch's token (M7.3).
-    let [flag, thread] = args else {
+    let Some(_thread) = thread_arg(args) else {
         eprintln!("usage: h7-server mcp --thread <id>");
         return ExitCode::from(2);
     };
-    if flag != "--thread" || thread.is_empty() {
-        eprintln!("usage: h7-server mcp --thread <id>");
-        return ExitCode::from(2);
-    }
-    match shim::serve(io::stdin().lock(), io::stdout().lock(), NoTools) {
+    // Not `stdout().lock()`: answers are written from the call threads.
+    match shim::serve(io::stdin().lock(), io::stdout(), NoTools) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("h7-server mcp: {e}");
@@ -36,15 +33,46 @@ pub fn command(args: &[String]) -> ExitCode {
     }
 }
 
+/// The thread id from `--thread <id>`, or `None` for any other arguments.
+fn thread_arg(args: &[String]) -> Option<&str> {
+    match args {
+        [flag, thread] if flag == "--thread" && !thread.is_empty() => Some(thread),
+        _ => None,
+    }
+}
+
 /// The host until the hub serves tools: no tools at all.
 struct NoTools;
 
 impl ToolHost for NoTools {
-    fn list(&mut self) -> Result<Vec<Tool>, String> {
+    fn list(&self) -> Result<Vec<Tool>, String> {
         Ok(Vec::new())
     }
 
-    fn call(&mut self, _name: &str, _arguments: Value) -> Result<CallOutput, CallError> {
+    fn call(&self, _name: &str, _arguments: Value) -> Result<CallOutput, CallError> {
         Err(CallError::UnknownTool)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thread_arg;
+
+    fn args(args: &[&str]) -> Vec<String> {
+        args.iter().map(|&a| a.to_owned()).collect()
+    }
+
+    #[test]
+    fn thread_arg_takes_only_thread_and_an_id() {
+        assert_eq!(thread_arg(&args(&["--thread", "t1"])), Some("t1"));
+        for bad in [
+            &[][..],
+            &["--thread"],
+            &["--thred", "t1"],
+            &["--thread", ""],
+            &["--thread", "t1", "extra"],
+        ] {
+            assert_eq!(thread_arg(&args(bad)), None, "{bad:?}");
+        }
     }
 }

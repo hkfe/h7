@@ -3,18 +3,51 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+use std::io;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use super::*;
 
+/// The shim and its host, run one line at a time.
+struct Session<H> {
+    shim: Shim,
+    host: H,
+}
+
+impl<H: ToolHost> Session<H> {
+    fn new(host: H) -> Self {
+        Self {
+            shim: Shim::new(),
+            host,
+        }
+    }
+
+    fn handle(&mut self, line: &str) -> Option<String> {
+        self.shim.handle(&self.host, line)
+    }
+
+    fn host(&self) -> &H {
+        &self.host
+    }
+}
+
 /// Two tools; `fail` answers with an error; every call is recorded.
 #[derive(Default)]
 struct TwoTools {
-    calls: Vec<(String, Value)>,
+    calls: Mutex<Vec<(String, Value)>>,
+}
+
+impl TwoTools {
+    fn calls(&self) -> Vec<(String, Value)> {
+        self.calls.lock().unwrap().clone()
+    }
 }
 
 impl ToolHost for TwoTools {
-    fn list(&mut self) -> Result<Vec<Tool>, String> {
+    fn list(&self) -> Result<Vec<Tool>, String> {
         Ok(vec![
             Tool {
                 name: "git_status".into(),
@@ -29,8 +62,11 @@ impl ToolHost for TwoTools {
         ])
     }
 
-    fn call(&mut self, name: &str, arguments: Value) -> Result<CallOutput, CallError> {
-        self.calls.push((name.to_owned(), arguments));
+    fn call(&self, name: &str, arguments: Value) -> Result<CallOutput, CallError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((name.to_owned(), arguments));
         match name {
             "git_status" => Ok(CallOutput::Text("clean".into())),
             "git_fail" => Ok(CallOutput::Error("not a git folder".into())),
@@ -40,13 +76,13 @@ impl ToolHost for TwoTools {
 }
 
 /// Sends one line and parses the answer, if any.
-fn send(shim: &mut Shim<TwoTools>, line: &str) -> Option<Value> {
+fn send(shim: &mut Session<TwoTools>, line: &str) -> Option<Value> {
     shim.handle(line)
         .map(|out| serde_json::from_str(&out).expect("the answer is JSON"))
 }
 
-fn initialized() -> Shim<TwoTools> {
-    let mut shim = Shim::new(TwoTools::default());
+fn initialized() -> Session<TwoTools> {
+    let mut shim = Session::new(TwoTools::default());
     let init = json!({
         "jsonrpc": "2.0", "id": 0, "method": "initialize",
         "params": {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -65,7 +101,7 @@ fn initialized() -> Shim<TwoTools> {
 
 #[test]
 fn initialize_names_the_server_and_offers_tools() {
-    let mut shim = Shim::new(TwoTools::default());
+    let mut shim = Session::new(TwoTools::default());
     let out = send(
         &mut shim,
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#,
@@ -84,7 +120,7 @@ fn initialize_names_the_server_and_offers_tools() {
 
 #[test]
 fn initialize_keeps_a_supported_older_version_and_answers_ours_otherwise() {
-    let mut shim = Shim::new(TwoTools::default());
+    let mut shim = Session::new(TwoTools::default());
     let out = send(
         &mut shim,
         r#"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
@@ -93,10 +129,21 @@ fn initialize_keeps_a_supported_older_version_and_answers_ours_otherwise() {
     assert_eq!(out["id"], "a");
     assert_eq!(out["result"]["protocolVersion"], "2024-11-05");
 
-    let mut shim = Shim::new(TwoTools::default());
+    let mut shim = Session::new(TwoTools::default());
     let out = send(
         &mut shim,
         r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#,
+    )
+    .unwrap();
+    assert_eq!(out["result"]["protocolVersion"], LATEST_VERSION);
+}
+
+#[test]
+fn initialize_does_not_offer_2025_03_26_which_needs_batches() {
+    let mut shim = Session::new(TwoTools::default());
+    let out = send(
+        &mut shim,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
     )
     .unwrap();
     assert_eq!(out["result"]["protocolVersion"], LATEST_VERSION);
@@ -139,7 +186,7 @@ fn tools_call_returns_text_content() {
         json!({"content": [{"type": "text", "text": "clean"}], "isError": false})
     );
     assert_eq!(
-        shim.host().calls,
+        shim.host().calls(),
         [("git_status".to_owned(), json!({"path": "."}))]
     );
 }
@@ -152,7 +199,7 @@ fn tools_call_without_arguments_passes_an_empty_object() {
         r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"git_status"}}"#,
     )
     .unwrap();
-    assert_eq!(shim.host().calls[0].1, json!({}));
+    assert_eq!(shim.host().calls()[0].1, json!({}));
 }
 
 #[test]
@@ -195,21 +242,21 @@ fn a_call_without_a_name_is_invalid_params_and_reaches_no_tool() {
         let out = send(&mut shim, &line).unwrap();
         assert_eq!(out["error"]["code"], INVALID_PARAMS, "{params}");
     }
-    assert!(shim.host().calls.is_empty());
+    assert!(shim.host().calls().is_empty());
 }
 
 #[test]
 fn a_host_that_cannot_list_answers_an_internal_error() {
     struct Down;
     impl ToolHost for Down {
-        fn list(&mut self) -> Result<Vec<Tool>, String> {
+        fn list(&self) -> Result<Vec<Tool>, String> {
             Err("the H7 server is not running".into())
         }
-        fn call(&mut self, _: &str, _: Value) -> Result<CallOutput, CallError> {
+        fn call(&self, _: &str, _: Value) -> Result<CallOutput, CallError> {
             Err(CallError::Failed("the H7 server is not running".into()))
         }
     }
-    let mut shim = Shim::new(Down);
+    let mut shim = Session::new(Down);
     shim.handle(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#);
     let out: Value = serde_json::from_str(
         &shim
@@ -236,14 +283,14 @@ fn a_host_that_cannot_list_answers_an_internal_error() {
 
 #[test]
 fn ping_answers_an_empty_result_even_before_initialize() {
-    let mut shim = Shim::new(TwoTools::default());
+    let mut shim = Session::new(TwoTools::default());
     let out = send(&mut shim, r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#).unwrap();
     assert_eq!(out, json!({"jsonrpc": "2.0", "id": 9, "result": {}}));
 }
 
 #[test]
 fn tools_before_initialize_are_refused() {
-    let mut shim = Shim::new(TwoTools::default());
+    let mut shim = Session::new(TwoTools::default());
     let out = send(
         &mut shim,
         r#"{"jsonrpc":"2.0","id":10,"method":"tools/list"}"#,
@@ -256,7 +303,7 @@ fn tools_before_initialize_are_refused() {
     )
     .unwrap();
     assert_eq!(out["error"]["code"], INVALID_REQUEST);
-    assert!(shim.host().calls.is_empty());
+    assert!(shim.host().calls().is_empty());
 }
 
 #[test]
@@ -295,11 +342,14 @@ fn bad_input_gets_the_json_rpc_error_codes() {
         r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
         r#"{"jsonrpc":"2.0","id":1}"#,
         r#"{"jsonrpc":"2.0","id":{"x":1},"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":null,"method":"tools/call","params":{"name":"git_status"}}"#,
+        r#"{"jsonrpc":"2.0","id":1.5,"method":"tools/call","params":{"name":"git_status"}}"#,
         r#""ping""#,
     ] {
         let out = send(&mut shim, line).unwrap();
         assert_eq!(out["error"]["code"], INVALID_REQUEST, "{line}");
     }
+    assert!(shim.host().calls().is_empty());
 }
 
 #[test]
@@ -313,6 +363,13 @@ fn responses_from_the_client_are_ignored() {
         send(
             &mut shim,
             r#"{"jsonrpc":"2.0","id":1,"error":{"code":1,"message":"x"}}"#
+        ),
+        None
+    );
+    assert_eq!(
+        send(
+            &mut shim,
+            r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"x"}}"#
         ),
         None
     );
@@ -332,12 +389,14 @@ fn serve_answers_line_by_line_and_skips_blank_lines() {
     let mut out = Vec::new();
     serve(input.as_bytes(), &mut out, TwoTools::default()).unwrap();
     let out = String::from_utf8(out).unwrap();
-    let lines: Vec<Value> = out
+    let mut lines: Vec<Value> = out
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(lines.len(), 3, "{out}");
     assert!(out.ends_with('\n'));
+    // Host requests run on their own threads, so answers come in any order.
+    lines.sort_by_key(|l| l["id"].as_i64());
     assert_eq!(
         lines.iter().map(|l| l["id"].clone()).collect::<Vec<_>>(),
         [json!(1), json!(2), json!(3)]
@@ -349,10 +408,10 @@ fn serve_answers_line_by_line_and_skips_blank_lines() {
 fn an_answer_is_always_one_line() {
     struct Multiline;
     impl ToolHost for Multiline {
-        fn list(&mut self) -> Result<Vec<Tool>, String> {
+        fn list(&self) -> Result<Vec<Tool>, String> {
             Ok(Vec::new())
         }
-        fn call(&mut self, _: &str, _: Value) -> Result<CallOutput, CallError> {
+        fn call(&self, _: &str, _: Value) -> Result<CallOutput, CallError> {
             Ok(CallOutput::Text("a\nb\r\nc".into()))
         }
     }
@@ -368,4 +427,100 @@ fn an_answer_is_always_one_line() {
     assert_eq!(out.lines().count(), 2, "{out}");
     let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
     assert_eq!(last["result"]["content"][0]["text"], "a\nb\r\nc");
+}
+
+/// Parses every answer `serve` wrote.
+fn answers(out: &[u8]) -> Vec<Value> {
+    std::str::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_line_that_is_not_utf8_is_a_parse_error_and_serving_goes_on() {
+    let mut input = b"\xff\n".to_vec();
+    input.extend_from_slice(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+    input.push(b'\n');
+    let mut out = Vec::new();
+    serve(&input[..], &mut out, TwoTools::default()).unwrap();
+    let lines = answers(&out);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0]["error"]["code"], PARSE_ERROR);
+    assert_eq!(lines[0]["id"], Value::Null);
+    assert_eq!(lines[1], json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+}
+
+/// Holds every call until the gate opens, or fails after ten seconds.
+struct Gate {
+    open: Mutex<mpsc::Receiver<()>>,
+}
+
+impl ToolHost for Gate {
+    fn list(&self) -> Result<Vec<Tool>, String> {
+        Ok(Vec::new())
+    }
+
+    fn call(&self, _: &str, _: Value) -> Result<CallOutput, CallError> {
+        match self
+            .open
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(10))
+        {
+            Ok(()) => Ok(CallOutput::Text("done".into())),
+            Err(_) => Ok(CallOutput::Error("the ping was never answered".into())),
+        }
+    }
+}
+
+/// Keeps every answer; opens the gate once request 3 is answered.
+struct Watch {
+    answers: Arc<Mutex<Vec<Value>>>,
+    open: mpsc::Sender<()>,
+}
+
+impl Write for Watch {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let answer: Value = serde_json::from_slice(buf).unwrap();
+        if answer["id"] == 3 {
+            self.open.send(()).unwrap();
+        }
+        self.answers.lock().unwrap().push(answer);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn ping_answers_while_a_call_is_still_running() {
+    let (open, gate) = mpsc::channel();
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let output = Watch {
+        answers: Arc::clone(&answers),
+        open,
+    };
+    let host = Gate {
+        open: Mutex::new(gate),
+    };
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"slow"}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+        "\n",
+    );
+    serve(input.as_bytes(), output, host).unwrap();
+    let answers = answers.lock().unwrap();
+    assert_eq!(
+        answers.iter().map(|a| a["id"].clone()).collect::<Vec<_>>(),
+        [json!(1), json!(3), json!(2)]
+    );
+    assert_eq!(answers[2]["result"]["content"][0]["text"], "done");
+    assert_eq!(answers[2]["result"]["isError"], false);
 }
