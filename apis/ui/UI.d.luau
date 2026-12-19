@@ -89,7 +89,8 @@ export type SplitSpec = {
 	MinColumns: number?,
 	Title: CanBeState<string>?,
 	Keys: SurfaceKeys?,
-	Render: (scope: Scope, win: Window) -> Rendered,
+	--- props is what Open or Toggle passed.
+	Render: (scope: Scope, win: Window, props: any) -> Rendered,
 }
 
 --- @since 2.0
@@ -104,7 +105,7 @@ export type FloatSpec = {
 	--- True (default): takes the keys until closed.
 	Focus: boolean?,
 	Keys: SurfaceKeys?,
-	--- props is what Open passed.
+	--- props is what Open or Toggle passed.
 	Render: (scope: Scope, win: Window, props: any) -> Rendered,
 }
 

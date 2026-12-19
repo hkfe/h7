@@ -40,7 +40,7 @@ SCOPE_TAG = re.compile(r"^\s*--- @scope ([a-z_]+)(?:\.([a-z_]+))?(?: if \S.*)?$"
 SIGNAL_TAG = re.compile(r"^\s*--- @signal$")
 # A member of a `declare extern type ... with` block: one tab in.
 MEMBER = re.compile(r"^\t(?:function\s+)?[A-Za-z_]\w*\s*[:(]")
-SIGNAL_MEMBER = re.compile(r"^\t[A-Za-z_]\w*: Signal<")
+SIGNAL_MEMBER = re.compile(r"^\t[A-Za-z_]\w*\s*:\s*Signal\s*<")
 EXPECT = re.compile(r"^-- expect: (\S.*)$", re.M)
 
 
@@ -111,6 +111,17 @@ def bundle_files(apis: Path, test: bool = False) -> list[Path]:
     if test:
         files.extend(apis / rel for rel in strings(idx.get("test")))
     return files
+
+
+def exact_case(apis: Path, path: Path) -> bool:
+    """True when path exists under apis/ spelled exactly as given, folder by
+    folder: Windows finds _Shared/ui.d.luau as _shared/UI.d.luau, Linux not."""
+    folder = apis
+    for part in path.relative_to(apis).parts:
+        if not folder.is_dir() or part not in {p.name for p in folder.iterdir()}:
+            return False
+        folder = folder / part
+    return path.is_file()
 
 
 def strings(value: object) -> list[str]:
@@ -206,6 +217,7 @@ def _check(apis: Path) -> list[str]:
             elif isinstance(base, str) and base in rank and rank[level] < rank[base]:
                 problems.append(f"{where}/service.toml: [scopes.{scope}] sensitivity {level!r} is lower than the service's {base!r}")
         scopes[svc.key] = set(named) | set(params)
+        problems.extend(check_implies(where, named))
         version = meta.get("version", "")
         if not isinstance(version, str):
             problems.append(f"{where}/service.toml: version must be a string like \"2.0.0\", not {version!r}")
@@ -222,8 +234,7 @@ def _check(apis: Path) -> list[str]:
             problems.append(f"apis/{folder.name}: not listed in apis.toml [sets]")
     for path in bundle_files(apis, test=True):
         rel = path.relative_to(apis).as_posix()
-        # By exact name: Windows finds UI.d.luau as ui.d.luau.
-        if not path.is_file() or path.name not in {p.name for p in path.parent.iterdir()}:
+        if not exact_case(apis, path):
             problems.append(f"apis/{rel}: missing")
             continue
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -244,6 +255,39 @@ def _check(apis: Path) -> list[str]:
     return problems
 
 
+def check_implies(where: str, named: dict) -> list[str]:
+    """`implies` lists other named scopes of the same service, with no cycle."""
+    problems = []
+    graph: dict[str, list[str]] = {}
+    for scope, spec in named.items():
+        implies = spec.get("implies", []) if isinstance(spec, dict) else []
+        if not isinstance(implies, list) or not all(isinstance(i, str) for i in implies):
+            problems.append(f"{where}/service.toml: [scopes.{scope}] implies must be a list of scope names")
+            continue
+        graph[scope] = []
+        for implied in implies:
+            if implied not in named:
+                problems.append(f"{where}/service.toml: [scopes.{scope}] implies {implied!r}, which is not a scope of this service")
+            else:
+                graph[scope].append(implied)
+    done: set[str] = set()
+
+    def visit(scope: str, path: list[str]) -> None:
+        if scope in path:
+            cycle = " -> ".join(path[path.index(scope):] + [scope])
+            problems.append(f"{where}/service.toml: implies has a cycle: {cycle}")
+            return
+        if scope in done:
+            return
+        for implied in graph.get(scope, []):
+            visit(implied, path + [scope])
+        done.add(scope)
+
+    for scope in graph:
+        visit(scope, [])
+    return problems
+
+
 def check_tags(apis: Path, svc: Service, scopes: dict[str, set[str]]) -> list[str]:
     """@scope names a scope or parameter of the service (or <key>.<scope> of
     another); every scope and parameter is named by at least one @scope; a
@@ -256,7 +300,7 @@ def check_tags(apis: Path, svc: Service, scopes: dict[str, set[str]]) -> list[st
         rel = path.relative_to(apis).as_posix()
         in_type = False
         tagged_signal = 0
-        pending: list[tuple[int, str]] = []  # @scope tags waiting for their member
+        pending: list[tuple[int, str, str]] = []  # @scope tags waiting for their member
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if line.startswith("declare extern type"):
                 in_type = True
@@ -271,8 +315,8 @@ def check_tags(apis: Path, svc: Service, scopes: dict[str, set[str]]) -> list[st
                 if name not in scopes.get(key, set()):
                     problems.append(f"apis/{rel}:{number}: @scope {match.group(0).split('@scope ')[1]}: "
                                     f"apis/{key}/service.toml has no scope or parameter {name!r}")
-                elif key == svc.key:
-                    pending.append((number, name))
+                else:
+                    pending.append((number, key, name))
             elif SIGNAL_TAG.match(line):
                 tagged_signal = number
             elif in_type and MEMBER.match(line):
@@ -281,15 +325,15 @@ def check_tags(apis: Path, svc: Service, scopes: dict[str, set[str]]) -> list[st
                     problems.append(f"apis/{rel}:{number}: a Signal member needs `--- @signal` in its doc comment")
                 if tagged_signal and not signal:
                     problems.append(f"apis/{rel}:{tagged_signal}: @signal on a member that is not a Signal")
-                used.update(name for _, name in pending)
+                used.update(name for _, key, name in pending if key == svc.key)
                 tagged_signal, pending = 0, []
             elif not line.lstrip().startswith("---"):
-                for tag_line, _ in pending:
+                for tag_line, _, _ in pending:
                     problems.append(f"apis/{rel}:{tag_line}: @scope is not in the doc comment of a member")
                 if tagged_signal:
                     problems.append(f"apis/{rel}:{tagged_signal}: @signal is not in the doc comment of a member")
                 tagged_signal, pending = 0, []
-        for tag_line, _ in pending:
+        for tag_line, _, _ in pending:
             problems.append(f"apis/{rel}:{tag_line}: @scope is not in the doc comment of a member")
     for name in sorted(scopes.get(svc.key, set()) - used):
         problems.append(f"apis/{svc.key}: scope or parameter {name!r} has no `--- @scope {name}` on any member")

@@ -93,6 +93,36 @@ class LayoutTest(unittest.TestCase):
         self.assertIn('--- @scope bypass if mode is "bypassPermissions"', text)
         self.assertIn("--- @signal", text)
 
+    def test_session_fields_need_read(self):
+        # A Session reaches plugins through Window.Session and others, so
+        # every field but Id carries the read scope itself.
+        lines = (APIS / "sessions" / "Sessions.d.luau").read_text(encoding="utf-8").splitlines()
+        start = lines.index("declare extern type Session with")
+        doc: list[str] = []
+        fields = 0
+        for line in lines[start + 1:lines.index("end", start)]:
+            if line.lstrip().startswith("---"):
+                doc.append(line.strip())
+                continue
+            if line.startswith("\t") and ":" in line and not line.lstrip().startswith("function"):
+                name = line.strip().split(":")[0]
+                fields += 1
+                if name != "Id":
+                    self.assertIn("--- @scope read", doc, name)
+            doc = []
+        self.assertGreater(fields, 10)
+
+    def test_usage_limits_have_both_reset_times(self):
+        text = (APIS / "sessions" / "Sessions.d.luau").read_text(encoding="utf-8")
+        self.assertIn("SessionResetsAtMs: number?", text)
+        self.assertIn("WeeklyResetsAtMs: number?", text)
+
+
+    def test_profiler_has_what_the_profile_tab_sorts_by(self):
+        text = (APIS / "plugins" / "Plugins.d.luau").read_text(encoding="utf-8")
+        for field in ("Trigger: string?", "TotalMs: number", "RecomputesPerSec: number", "MemoryBytes: number"):
+            self.assertIn(field, text)
+
 
 class CheckTest(unittest.TestCase):
     """What check() refuses, on a fixture."""
@@ -235,6 +265,41 @@ class CheckMoreTest(unittest.TestCase):
         problems = self.problems()
         self.assertTrue(any("not in the doc comment of a member" in p for p in problems), problems)
         self.assertTrue(any("'write' has no `--- @scope write`" in p for p in problems), problems)
+
+    def test_detached_cross_service_tag(self):
+        write(self.root, "ui/UI.d.luau", "--!strict\ndeclare extern type UI with\nend\n--- @scope log.write\n")
+        self.assertProblem("UI.d.luau:4", "not in the doc comment of a member")
+        write(self.root, "ui/UI.d.luau", "--!strict\n--- @scope log.write\n\ndeclare extern type UI with\nend\n")
+        self.assertProblem("UI.d.luau:2", "not in the doc comment of a member")
+
+    def test_implies_must_name_a_scope_of_the_service(self):
+        write(self.root, "log/service.toml", LOG_TOML + 'implies = ["read"]\n')
+        self.assertProblem("[scopes.write] implies 'read'", "not a scope of this service")
+        write(self.root, "log/service.toml", LOG_TOML + 'implies = "write"\n')
+        self.assertProblem("[scopes.write] implies must be a list")
+
+    def test_implies_has_no_cycle(self):
+        write(self.root, "log/service.toml", LOG_TOML + 'implies = ["read"]\n'
+              '[scopes.read]\nplain = "Reads"\nimplies = ["write"]\n')
+        write(self.root, "log/Log.d.luau", LOG.replace("\t--- @signal\n", "\t--- @scope read\n\t--- @signal\n"))
+        self.assertProblem("implies has a cycle")
+        write(self.root, "log/service.toml", LOG_TOML + 'implies = ["write"]\n')
+        self.assertProblem("implies has a cycle: write -> write")
+        write(self.root, "log/service.toml", LOG_TOML.replace("[scopes.write]", '[scopes.read]\nplain = "R"\n[scopes.write]')
+              + 'implies = ["read"]\n')
+        self.assertEqual(self.problems(), [])
+
+    def test_signal_tag_ignores_spacing(self):
+        write(self.root, "log/Log.d.luau", LOG.replace("Written: Signal<string>", "Written:  Signal <string>"))
+        self.assertEqual(self.problems(), [])
+        write(self.root, "log/Log.d.luau", LOG.replace("Written: Signal<string>", "Written :Signal<string>")
+              .replace("\t--- @signal\n", ""))
+        self.assertProblem("needs `--- @signal`")
+
+    def test_folder_names_by_exact_case(self):
+        # Windows opens _Shared/Core.d.luau as _shared/Core.d.luau; Linux not.
+        (self.root / "_shared").rename(self.root / "_Shared")
+        self.assertProblem("apis/_shared/Core.d.luau", "missing")
 
     def test_scope_cannot_lower_sensitivity(self):
         write(self.root, "apis.toml", INDEX.replace('basic = "listed together"\n', 'basic = "a"\nsensitive = "b"\n'))

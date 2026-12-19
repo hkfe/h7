@@ -14,18 +14,28 @@ end
 
 --- A one-off event, Roblox style. Handlers run as tasks of the plugin, under
 --- the event budget, after the code that fired the signal has returned.
---- Signal and ReadValue fields are `read` and `self` is untyped so both are
---- covariant: a ReadValue<number> is accepted where a ReadValue<number?> or
---- a CanBeState<Length> is expected.
+--- Signal and ReadValue fields are `read`, and `self` does not name T, so
+--- both are covariant: a ReadValue<number> is accepted where a
+--- ReadValue<number?> or a CanBeState<Length> is expected. The cost: `self`
+--- is checked by shape only (AnySignal, AnyReadValue), so a call without a
+--- receiver is an error but another signal or value of a different T is not.
 --- @since 2.0
 export type Signal<T...> = {
 	--- Call fn every time the signal fires, until disconnected or unload.
-	read Connect: (self: any, fn: (T...) -> ()) -> Connection,
+	read Connect: (self: AnySignal, fn: (T...) -> ()) -> Connection,
 	--- Call fn the next time only.
-	read Once: (self: any, fn: (T...) -> ()) -> Connection,
+	read Once: (self: AnySignal, fn: (T...) -> ()) -> Connection,
 	--- Yield the current task until the signal fires; returns its arguments.
 	--- Only inside a task (a handler, command, Tasks:Spawn); errors elsewhere.
-	read Wait: (self: any) -> T...,
+	read Wait: (self: AnySignal) -> T...,
+}
+
+--- The receiver of a Signal's methods: any signal, whatever it carries.
+--- @since 2.0
+export type AnySignal = {
+	read Connect: (self: any, fn: any) -> Connection,
+	read Once: (self: any, fn: any) -> Connection,
+	read Wait: (self: any) -> ...any,
 }
 
 --- Live state owned by H7 or another plugin. Read with :Get() or with use()
@@ -33,15 +43,25 @@ export type Signal<T...> = {
 --- @since 2.0
 export type ReadValue<T> = {
 	--- The current value. Never yields.
-	read Get: (self: any) -> T,
+	read Get: (self: AnyReadValue) -> T,
 	--- Fires after the value changed, with the new value.
 	read Changed: Signal<T>,
 }
 
---- State a plugin owns. Setting an equal value (==, or deep-equal for plain
---- tables) does not fire Changed.
+--- The receiver of ReadValue.Get: any live value, whatever it holds.
 --- @since 2.0
-export type Value<T> = ReadValue<T> & {
+export type AnyReadValue = {
+	read Get: (self: any) -> unknown,
+	read Changed: AnySignal,
+}
+
+--- State a plugin owns. Setting an equal value (==, or deep-equal for plain
+--- tables) does not fire Changed. It is a ReadValue with Set, spelled out
+--- because Luau rejects w:Get() on an intersection with ReadValue<T>.
+--- @since 2.0
+export type Value<T> = {
+	read Get: (self: AnyReadValue) -> T,
+	read Changed: Signal<T>,
 	Set: (self: Value<T>, value: T) -> (),
 }
 
@@ -52,7 +72,7 @@ export type CanBeState<T> = T | ReadValue<T>
 --- Reads a value and records it as a dependency of the running Computed,
 --- ForValues/ForPairs callback or render function.
 --- @since 2.0
-export type Use = <T>(value: CanBeState<T>) -> T
+export type Use = <T>(value: ReadValue<T>) -> T
 
 --- Watches values for changes outside rendering.
 --- @since 2.0
@@ -161,6 +181,8 @@ export type SelfInfo = {
 	Tier: "official" | "verified" | "community" | "unverified",
 	--- True while loaded from a local folder with `h7 plugin dev`.
 	Dev: boolean,
-	--- The services and versions it declared, by manifest key.
+	--- The services it was granted, by manifest key, each with the exact
+	--- version H7 provides ("2.1.0"), not the range it declared. This is the
+	--- feature probe: compare it before calling a member added later.
 	Services: { [string]: string },
 }

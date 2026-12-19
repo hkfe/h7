@@ -25,12 +25,29 @@ export type PluginInfo = {
 	LoadMs: number?,
 }
 
+--- One entry point (a handler, command, render...), since load.
 --- @since 2.0
-export type EntryCost = { Kind: string, Name: string, Count: number, P95Ms: number?, MaxMs: number }
+export type EntryCost = {
+	Kind: string,
+	Name: string,
+	Count: number,
+	P95Ms: number?,
+	MaxMs: number,
+	--- Time spent in it in all, for "slowest handlers".
+	TotalMs: number,
+}
 
+--- What the profiler shows for one plugin (/plugins -> Profile).
 --- @since 2.0
 export type PluginCost = {
 	LoadMs: number?,
+	--- What loaded it: "start (eager)", "command:/usage", "key:saver.idle"...
+	--- nil while lazy and not loaded yet.
+	Trigger: string?,
+	--- Time spent in all its entries, for sorting by total.
+	TotalMs: number,
+	--- Reactive recomputes per second, averaged over the last few seconds.
+	RecomputesPerSec: number,
 	--- Bytes of Luau heap now, and the limit.
 	MemoryBytes: number,
 	MemoryLimit: number,

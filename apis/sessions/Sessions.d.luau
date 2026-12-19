@@ -28,8 +28,10 @@ export type UsageLimits = {
 	Session: number?,
 	--- The weekly window, 0 to 1.
 	Weekly: number?,
-	--- When the binding limit resets, Unix ms; set once a limit is hit.
-	ResetsAtMs: number?,
+	--- When the 5-hour window resets, Unix ms, once the backend reported it.
+	SessionResetsAtMs: number?,
+	--- When the weekly window resets, Unix ms, once the backend reported it.
+	WeeklyResetsAtMs: number?,
 	--- True while the backend refuses turns until the reset.
 	Limited: boolean,
 }
@@ -106,39 +108,61 @@ export type SessionNotice = { Level: Level, Text: string }
 export type BackgroundInfo = { By: string, Name: string, StartedAtMs: number }
 
 --- One thread. Fields that never change are plain; the rest are live.
+--- A plugin can hold a Session from Window.Session, Invocation.Session or
+--- PendingApproval.Session without Sessions; reading anything but Id still
+--- needs sessions.read.
 --- @since 2.0
 declare extern type Session with
 	--- H7's thread id.
 	Id: string
 	--- The folder the thread runs in (fixed for its life).
+	--- @scope read
 	Cwd: string
 	--- The backend id: "claude", "codex"...
+	--- @scope read
 	Backend: string
+	--- @scope read
 	Background: BackgroundInfo?
 	--- The backend's chat id once known.
+	--- @scope read
 	ChatId: ReadValue<string?>
 	--- The display title: the H7 name, else the first message.
+	--- @scope read
 	Title: ReadValue<string>
 	--- The name given in H7 (by you or a plugin), if any.
+	--- @scope read
 	Name: ReadValue<string?>
+	--- @scope read
 	Model: ReadValue<string?>
 	--- The permission mode id, as the backend names it ("default", "plan"...).
+	--- @scope read
 	Mode: ReadValue<string>
+	--- @scope read
 	Effort: ReadValue<string?>
+	--- @scope read
 	State: ReadValue<SessionState>
 	--- The current tool action ("Run cargo test"), while busy.
+	--- @scope read
 	Action: ReadValue<string?>
 	--- Summary of the oldest pending approval or question, while waiting.
+	--- @scope read
 	Asks: ReadValue<string?>
 	--- When it became busy, waiting or idle (Unix ms).
+	--- @scope read
 	SinceMs: ReadValue<number>
+	--- @scope read
 	Context: ReadValue<ContextUse>
+	--- @scope read
 	CostUsd: ReadValue<number>
+	--- @scope read
 	Todos: ReadValue<{ Todo }>
 	--- How many windows show it.
+	--- @scope read
 	Windows: ReadValue<number>
+	--- @scope read
 	Limits: ReadValue<UsageLimits?>
 	--- Messages waiting to be sent after the turn (the persistent queue).
+	--- @scope read
 	Queued: ReadValue<{ string }>
 
 	--- Send a message: now if idle, else queued.
