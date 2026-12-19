@@ -28,7 +28,7 @@ usage: h7 debug [filters] [--out FILE] [--json] [--redact] [--count N]
        h7 debug clients
        h7 debug view FILE [filters] [--json] [--redact]
        h7 debug stats FILE [filters] [--json]
-       h7 debug chrome FILE [filters] [--out TRACE.json]
+       h7 debug chrome FILE [filters but --grep] [--out TRACE.json]
 
 Watches what this home's H7 server does, live: every line each client
 sends and gets, clients coming and going, and server.log lines. Bodies are
@@ -52,8 +52,8 @@ filters (each but --grep may repeat, or take a comma-separated list):
   --count N          stop after N records
 
 chrome writes a recording as a Chrome trace for ui.perfetto.dev or
-chrome://tracing: each request a slice from send to reply, the rest
-marks in time; names, ids and error codes only, no message text.";
+chrome://tracing: each request a span from send to reply, the rest marks
+in time; names, ids and error codes only, no message or log text.";
 
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq)]

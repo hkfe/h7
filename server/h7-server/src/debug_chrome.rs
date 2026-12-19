@@ -1,13 +1,15 @@
 //! `h7 debug chrome FILE [--out OUT]`: a recording as a Chrome trace (the
 //! Trace Event Format), to open in Perfetto (ui.perfetto.dev) or
-//! `chrome://tracing`. Each request is a slice on its connection's track,
-//! from when the client sent it to its reply; everything else is a mark
-//! in time: what the server sent, clients coming and going, `server.log`
-//! lines, Claude's lines (a track per `claude` process) and plugin
-//! entries (a slice per entry, a track per plugin).
+//! `chrome://tracing`. Each request is a span from when the client sent
+//! it to its reply (an async span, so requests in flight together never
+//! nest wrongly); everything else is a mark in time on its track: what
+//! the server sent, clients coming and going, log lines, Claude's lines
+//! (a track per `claude` process) and plugin entries (a slice per entry,
+//! a track per plugin).
 //!
-//! Only names, ids, thread ids and error codes go in: no message text,
-//! so a trace of a private chat shows its shape, not its words.
+//! Only names, ids and error codes go in, and only when they look like
+//! names (`session.send`, `s3-1`, `not_found`): no message text and no
+//! log text, so a trace of a private chat shows its shape, not its words.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::File;
@@ -22,18 +24,28 @@ const SERVER: u64 = 1;
 const CLAUDE: u64 = 2;
 const PLUGINS: u64 = 3;
 
-/// The longest name a mark gets.
-const NAME: usize = 80;
+/// Track ids: Perfetto takes track 0 for its process's own, so the
+/// server's track is 1 and a connection's is its number past [`CONNS`].
+const SERVER_TRACK: u64 = 1;
+const CONNS: u64 = 100;
+
+/// The longest name kept.
+const NAME: usize = 64;
 
 /// A request waiting for its reply.
 struct Open {
     name: String,
     ts: u64,
     session: Option<String>,
+    /// Whether the filter kept it: one it left out still pairs, so a
+    /// reused id pairs the right reply.
+    kept: bool,
 }
 
 #[derive(Default)]
 pub struct Chrome {
+    /// With times in µs since the epoch; [`Chrome::finish`] makes them
+    /// relative to the earliest.
     events: Vec<Value>,
     /// (conn, id) to requests sent, oldest first.
     open: HashMap<(u64, u64), VecDeque<Open>>,
@@ -41,134 +53,161 @@ pub struct Chrome {
     tracks: BTreeMap<(u64, u64), String>,
     /// Plugin names to their tracks.
     plugins: BTreeMap<String, u64>,
-    first: Option<u64>,
+    /// For async span ids.
+    spans: u64,
 }
 
-fn text(body: &Value, key: &str) -> Option<String> {
-    body.get(key)
-        .and_then(Value::as_str)
-        .map(|s| s.chars().filter(|c| !c.is_control()).take(NAME).collect())
+/// `text` if it looks like a name or id (letters, digits, `.`, `_`, `-`,
+/// `/`, `:`, `*`), cut to [`NAME`]; else `None`.
+fn name_like(text: &str) -> Option<String> {
+    let ok = !text.is_empty()
+        && text.len() <= NAME
+        && (text.chars()).all(|c| c.is_ascii_alphanumeric() || "._-/:*".contains(c));
+    ok.then(|| text.to_string())
+}
+
+fn name_of(body: &Value, key: &str) -> Option<String> {
+    body.get(key).and_then(Value::as_str).and_then(name_like)
+}
+
+fn conn_track(conn: u64) -> u64 {
+    CONNS + conn
 }
 
 impl Chrome {
-    /// Adds `record`. One the filter left out (`kept` false) still ends a
-    /// request that was kept.
+    /// Adds `record`, which the filter kept or not: one left out still
+    /// pairs requests with replies, and nothing else.
     pub fn add(&mut self, record: &TapRecord, kept: bool) {
         let body = &record.body;
-        let kind = text(body, "type").unwrap_or_default();
+        let kind = name_of(body, "type").unwrap_or_else(|| "?".into());
         let reply =
             record.kind == TapKind::WireOut && matches!(kind.as_str(), "ok" | "error" | "hello_ok");
-        if !kept {
-            if reply {
-                self.reply(record, &kind);
-            }
+        let request = record.kind == TapKind::WireIn && body.get("id").is_some_and(Value::is_u64);
+        if !kept && !reply && !request {
             return;
         }
-        let first = *self.first.get_or_insert(record.ts_us);
-        let ts = record.ts_us.saturating_sub(first);
+        let ts = record.ts_us;
         let conn = record.conn.unwrap_or(0);
-        if let Some(c) = record.conn {
+        if kept && let Some(c) = record.conn {
             let client = record.client_kind.map_or("?", |k| k.as_str());
             self.tracks
-                .insert((SERVER, c), format!("conn {c} {client}"));
+                .insert((SERVER, conn_track(c)), format!("conn {c} {client}"));
         }
         match record.kind {
-            TapKind::WireIn => match body.get("id").and_then(Value::as_u64) {
-                Some(id) if !kind.is_empty() => {
-                    let open = Open {
-                        name: kind,
-                        ts,
-                        session: record.session.clone(),
-                    };
-                    self.open.entry((conn, id)).or_default().push_back(open);
-                }
-                _ => self.mark(SERVER, conn, ts, &format!("-> {kind}"), json!({})),
-            },
-            TapKind::WireOut if reply => self.reply(record, &kind),
-            TapKind::WireOut => {
-                let name = match body.pointer("/event/kind").and_then(Value::as_str) {
-                    Some(event) => format!("event {event}"),
-                    None => format!("<- {kind}"),
+            TapKind::WireIn if request => {
+                let id = body.get("id").and_then(Value::as_u64).unwrap_or(0);
+                let open = Open {
+                    name: kind,
+                    ts,
+                    session: record.session.as_deref().and_then(name_like),
+                    kept,
                 };
+                self.open.entry((conn, id)).or_default().push_back(open);
+            }
+            TapKind::WireIn => {
                 self.mark(
                     SERVER,
-                    conn,
+                    conn_track(conn),
+                    ts,
+                    &format!("-> {kind}"),
+                    json!({}),
+                );
+            }
+            TapKind::WireOut if reply => self.reply(record, &kind, kept),
+            TapKind::WireOut => {
+                let name = match body.pointer("/event/kind").and_then(Value::as_str) {
+                    Some(event) => format!("event {}", name_like(event).unwrap_or("?".into())),
+                    None => format!("<- {kind}"),
+                };
+                let session = record.session.as_deref().and_then(name_like);
+                self.mark(
+                    SERVER,
+                    conn_track(conn),
                     ts,
                     &name,
-                    json!({ "session": record.session }),
+                    json!({ "session": session }),
                 );
             }
             TapKind::Life => {
-                let event = text(body, "event").unwrap_or_else(|| "life".into());
-                self.mark(SERVER, conn, ts, &event, json!({}));
+                let event = name_of(body, "event").unwrap_or_else(|| "life".into());
+                self.mark(SERVER, conn_track(conn), ts, &event, json!({}));
             }
-            TapKind::Log => {
-                self.tracks.insert((SERVER, 0), "server".into());
-                let msg = text(body, "msg").unwrap_or_default();
-                self.mark(SERVER, 0, ts, &msg, json!({}));
-            }
+            // A log line's text can hold anything: only that there was one.
+            TapKind::Log => self.server_mark(ts, "log"),
             TapKind::Lost => {
-                self.tracks.insert((SERVER, 0), "server".into());
                 let lost = body.get("lost").and_then(Value::as_u64).unwrap_or(0);
-                self.mark(SERVER, 0, ts, &format!("lost {lost} records"), json!({}));
+                self.server_mark(ts, &format!("lost {lost} records"));
             }
             TapKind::ClaudeIn | TapKind::ClaudeOut | TapKind::ClaudeErr => {
-                let pid = body.get("pid").and_then(Value::as_u64).unwrap_or(0);
+                let pid = body.get("pid").and_then(Value::as_u64).unwrap_or(0).max(1);
                 self.tracks.insert((CLAUDE, pid), format!("claude {pid}"));
                 let name = match record.kind {
                     TapKind::ClaudeIn => format!("in {kind}"),
                     TapKind::ClaudeOut => format!("out {kind}"),
                     _ => "stderr".into(),
                 };
-                self.mark(CLAUDE, pid, ts, name.trim_end(), json!({}));
+                self.mark(CLAUDE, pid, ts, &name, json!({}));
             }
             // A plugin entry (`plugin.event`, with `ms`) or another kind
             // this build has no track for.
-            _ => match text(body, "plugin") {
+            _ => match name_of(body, "plugin") {
                 Some(plugin) => self.plugin(&plugin, &kind, ts, body),
-                None => {
-                    self.tracks.insert((SERVER, 0), "server".into());
-                    let name = format!("{} {kind}", record.kind.as_str());
-                    self.mark(SERVER, 0, ts, name.trim_end(), json!({}));
-                }
+                None => self.server_mark(ts, &format!("{} {kind}", record.kind.as_str())),
             },
         }
     }
 
-    fn reply(&mut self, record: &TapRecord, kind: &str) {
-        let Some(first) = self.first else {
-            return;
-        };
-        let ts = record.ts_us.saturating_sub(first);
+    fn reply(&mut self, record: &TapRecord, kind: &str, kept: bool) {
         let body = &record.body;
-        let (Some(conn), Some(id)) = (record.conn, body.get("id").and_then(Value::as_u64)) else {
+        let conn = record.conn.unwrap_or(0);
+        let id = body.get("id").and_then(Value::as_u64);
+        let open = id.and_then(|id| {
+            let waiting = self.open.get_mut(&(conn, id))?;
+            let open = waiting.pop_front();
+            if waiting.is_empty() {
+                self.open.remove(&(conn, id));
+            }
+            open
+        });
+        let code =
+            (kind == "error").then(|| name_of(body, "code").unwrap_or_else(|| "error".into()));
+        let Some(open) = open else {
+            // A reply to no request in the recording.
+            if kept {
+                let name = match &code {
+                    Some(code) => format!("<- error {code}"),
+                    None => format!("<- {kind}"),
+                };
+                self.mark(
+                    SERVER,
+                    conn_track(conn),
+                    record.ts_us,
+                    &name,
+                    json!({ "id": id }),
+                );
+            }
             return;
         };
-        let Some(waiting) = self.open.get_mut(&(conn, id)) else {
+        if !open.kept {
             return;
-        };
-        let Some(open) = waiting.pop_front() else {
-            return;
-        };
-        if waiting.is_empty() {
-            self.open.remove(&(conn, id));
         }
         let mut args = json!({ "id": id });
         if let Some(session) = open.session {
             args["session"] = json!(session);
         }
-        if kind == "error" {
-            args["error"] = json!(text(body, "code").unwrap_or_else(|| "error".into()));
+        if let Some(code) = code {
+            args["error"] = json!(code);
         }
+        self.spans += 1;
+        let span = format!("{conn}-{}", self.spans);
+        let tid = conn_track(conn);
         self.events.push(json!({
-            "name": open.name,
-            "cat": "request",
-            "ph": "X",
-            "ts": open.ts,
-            "dur": ts.saturating_sub(open.ts),
-            "pid": SERVER,
-            "tid": conn,
-            "args": args,
+            "name": open.name, "cat": "request", "ph": "b", "id": span,
+            "ts": open.ts, "pid": SERVER, "tid": tid, "args": args,
+        }));
+        self.events.push(json!({
+            "name": open.name, "cat": "request", "ph": "e", "id": span,
+            "ts": record.ts_us.max(open.ts), "pid": SERVER, "tid": tid,
         }));
     }
 
@@ -177,22 +216,28 @@ impl Chrome {
         let tid = *self.plugins.entry(plugin.to_string()).or_insert(next);
         self.tracks.insert((PLUGINS, tid), plugin.to_string());
         let what = kind.strip_prefix("plugin.").unwrap_or(kind);
-        match body.get("ms").and_then(Value::as_f64) {
+        // At most a minute: a bad value never makes a slice from before
+        // the recording.
+        match body
+            .get("ms")
+            .and_then(Value::as_f64)
+            .filter(|ms| ms.is_finite())
+        {
             // The record comes when the entry ended.
             Some(ms) => {
-                let dur = (ms * 1000.0).max(0.0) as u64;
+                let dur = (ms * 1000.0).clamp(0.0, 60_000_000.0) as u64;
                 self.events.push(json!({
-                    "name": what,
-                    "cat": "plugin",
-                    "ph": "X",
-                    "ts": ts.saturating_sub(dur),
-                    "dur": dur,
-                    "pid": PLUGINS,
-                    "tid": tid,
+                    "name": what, "cat": "plugin", "ph": "X",
+                    "ts": ts.saturating_sub(dur), "dur": dur, "pid": PLUGINS, "tid": tid,
                 }));
             }
             None => self.mark(PLUGINS, tid, ts, what, json!({})),
         }
+    }
+
+    fn server_mark(&mut self, ts: u64, name: &str) {
+        self.tracks.insert((SERVER, SERVER_TRACK), "server".into());
+        self.mark(SERVER, SERVER_TRACK, ts, name, json!({}));
     }
 
     fn mark(&mut self, pid: u64, tid: u64, ts: u64, name: &str, args: Value) {
@@ -208,21 +253,26 @@ impl Chrome {
     }
 
     /// The trace: requests still open end as marks (`<type> (no reply)`),
-    /// and each process and track is named.
+    /// each process and track is named, and times start at 0.
     pub fn finish(mut self) -> Value {
         let mut open: Vec<((u64, u64), Open)> = (self.open.drain())
             .flat_map(|(key, waiting)| waiting.into_iter().map(move |o| (key, o)))
+            .filter(|(_, o)| o.kept)
             .collect();
         open.sort_by_key(|(_, o)| o.ts);
         for ((conn, id), o) in open {
             let name = format!("{} (no reply)", o.name);
-            self.mark(
-                SERVER,
-                conn,
-                o.ts,
-                &name,
-                json!({ "id": id, "session": o.session }),
-            );
+            let args = json!({ "id": id, "session": o.session });
+            self.mark(SERVER, conn_track(conn), o.ts, &name, args);
+        }
+        let start = (self.events.iter())
+            .filter_map(|e| e["ts"].as_u64())
+            .min()
+            .unwrap_or(0);
+        for event in &mut self.events {
+            if let Some(ts) = event["ts"].as_u64() {
+                event["ts"] = json!(ts - start);
+            }
         }
         let mut events = Vec::new();
         for (pid, name) in [
@@ -318,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_is_one_complete_event_from_in_to_reply() {
+    fn a_request_is_one_span_from_in_to_reply() {
         let mut chrome = Chrome::default();
         let send =
             json!({"type": "session.send", "id": 4, "session_id": "s1-1", "text": "secret words"});
@@ -327,24 +377,31 @@ mod tests {
         chrome.add(&record(1_500, TapKind::WireOut, Some(7), event), true);
         let ok = json!({"type": "ok", "id": 4, "result": {}});
         chrome.add(&record(3_500, TapKind::WireOut, Some(7), ok), true);
+        let log = json!({"msg": "a log line with private words"});
+        chrome.add(&record(4_000, TapKind::Log, None, log), true);
         let trace = chrome.finish();
-        let slices = named(&trace, "session.send");
-        assert_eq!(slices.len(), 1, "{trace}");
-        let slice = slices[0];
-        assert_eq!(slice["ph"], "X");
-        assert_eq!(slice["ts"], 0);
-        assert_eq!(slice["dur"], 2_500);
-        assert_eq!(slice["tid"], 7);
-        assert_eq!(slice["args"], json!({"id": 4, "session": "s1-1"}));
-        assert_eq!(named(&trace, "event text")[0]["ts"], 500);
-        let track = named(&trace, "thread_name");
-        assert_eq!(track[0]["args"]["name"], "conn 7 tui");
-        // No words of the chat.
-        let text = trace.to_string();
-        assert!(
-            !text.contains("secret") && !text.contains("more words"),
-            "{text}"
+        let span = named(&trace, "session.send");
+        assert_eq!(span.len(), 2, "{trace}");
+        assert_eq!(
+            (span[0]["ph"].as_str(), span[1]["ph"].as_str()),
+            (Some("b"), Some("e"))
         );
+        assert_eq!(span[0]["id"], span[1]["id"]);
+        assert_eq!(
+            (span[0]["ts"].as_u64(), span[1]["ts"].as_u64()),
+            (Some(0), Some(2_500))
+        );
+        assert_eq!(span[0]["tid"], conn_track(7));
+        assert_eq!(span[0]["args"], json!({"id": 4, "session": "s1-1"}));
+        assert_eq!(named(&trace, "event text")[0]["ts"], 500);
+        assert_eq!(named(&trace, "log")[0]["tid"], SERVER_TRACK);
+        let tracks: Vec<&Value> = (named(&trace, "thread_name").iter())
+            .map(|e| &e["args"]["name"])
+            .collect();
+        assert_eq!(tracks, [&json!("server"), &json!("conn 7 tui")]);
+        // No words of the chat, nor of the log.
+        let text = trace.to_string();
+        assert!(!text.contains("words"), "{text}");
     }
 
     #[test]
@@ -356,6 +413,8 @@ mod tests {
         chrome.add(&record(20, TapKind::WireIn, Some(2), list), true);
         let failed = json!({"type": "error", "id": 1, "code": "not_found", "message": "x"});
         chrome.add(&record(50, TapKind::WireOut, Some(2), failed), true);
+        let stray = json!({"type": "error", "id": 99, "code": "busy"});
+        chrome.add(&record(60, TapKind::WireOut, Some(2), stray), true);
         let trace = chrome.finish();
         assert_eq!(
             named(&trace, "session.open")[0]["args"]["error"],
@@ -365,30 +424,41 @@ mod tests {
         assert_eq!(lost.len(), 1, "{trace}");
         assert_eq!(lost[0]["ph"], "i");
         assert_eq!(lost[0]["args"]["id"], 2);
+        assert_eq!(named(&trace, "<- error busy")[0]["args"]["id"], 99);
     }
 
     #[test]
-    fn a_filtered_out_reply_still_ends_its_request() {
+    fn filtered_records_still_pair_requests_and_replies() {
         let mut chrome = Chrome::default();
-        let send = json!({"type": "sessions.list", "id": 9});
-        chrome.add(&record(0, TapKind::WireIn, Some(1), send), true);
+        // A reused id: the first request (left out) takes the first reply.
+        let open = json!({"type": "session.open", "id": 9});
+        chrome.add(&record(0, TapKind::WireIn, Some(1), open), false);
+        let list = json!({"type": "sessions.list", "id": 9});
+        chrome.add(&record(10, TapKind::WireIn, Some(1), list), true);
         let ok = json!({"type": "ok", "id": 9});
-        chrome.add(&record(40, TapKind::WireOut, Some(1), ok), false);
+        chrome.add(&record(20, TapKind::WireOut, Some(1), ok.clone()), false);
+        chrome.add(&record(90, TapKind::WireOut, Some(1), ok), false);
         let trace = chrome.finish();
-        assert_eq!(named(&trace, "sessions.list")[0]["dur"], 40);
+        assert!(named(&trace, "session.open").is_empty(), "{trace}");
+        let span = named(&trace, "sessions.list");
+        assert_eq!(
+            (span[0]["ts"].as_u64(), span[1]["ts"].as_u64()),
+            (Some(0), Some(80))
+        );
     }
 
     #[test]
     fn plugin_entries_and_claude_lines_get_their_own_tracks() {
         let mut chrome = Chrome::default();
-        let log = json!({"msg": "h7-server listening"});
-        chrome.add(&record(100, TapKind::Log, None, log), true);
         let entry = json!({"type": "plugin.event", "plugin": "motion", "ms": 0.03});
         chrome.add(&record(200, TapKind::Other, None, entry), true);
         let out =
             json!({"pid": 42, "type": "result", "line": {"type": "result", "result": "words"}});
         chrome.add(&record(300, TapKind::ClaudeOut, None, out), true);
+        let odd = json!({"type": "a type with words"});
+        chrome.add(&record(400, TapKind::WireIn, Some(3), odd), true);
         let trace = chrome.finish();
+        // The slice that ended first starts the trace.
         let slice = named(&trace, "event")[0];
         assert_eq!(
             (slice["ph"].as_str(), slice["pid"].as_u64()),
@@ -396,16 +466,16 @@ mod tests {
         );
         assert_eq!(
             (slice["ts"].as_u64(), slice["dur"].as_u64()),
-            (Some(70), Some(30))
+            (Some(0), Some(30))
         );
         assert_eq!(named(&trace, "out result")[0]["tid"], 42);
-        let names: Vec<&Value> = named(&trace, "thread_name")
-            .iter()
+        assert_eq!(named(&trace, "-> ?").len(), 1, "{trace}");
+        let names: Vec<&Value> = (named(&trace, "thread_name").iter())
             .map(|e| &e["args"]["name"])
             .collect();
         assert_eq!(
             names,
-            [&json!("server"), &json!("claude 42"), &json!("motion")]
+            [&json!("conn 3 tui"), &json!("claude 42"), &json!("motion")]
         );
         assert!(!trace.to_string().contains("words"));
     }
