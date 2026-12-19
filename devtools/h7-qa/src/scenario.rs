@@ -86,6 +86,20 @@ pub struct Step {
     /// A request: `id` is added, and the step waits for its reply.
     #[serde(default)]
     pub send: Option<Value>,
+    /// With `send`: send it and go on at once, naming the request; a
+    /// later `await` step takes its reply. Other steps run meanwhile.
+    #[serde(default, rename = "as")]
+    pub send_as: Option<String>,
+    /// The reply to the request an earlier step named with `as` (sent by
+    /// the same client), as it came, even before steps in between: a
+    /// reply-shaped `expect` is matched against it, and an error fails
+    /// the step unless it expects one.
+    #[serde(default, rename = "await")]
+    pub await_reply: Option<String>,
+    /// With `await`: that reply came before the reply to this named
+    /// request, which may not have come yet.
+    #[serde(default)]
+    pub before: Option<String>,
     /// A line sent as it is, with no id and no wait for a reply.
     #[serde(default)]
     pub send_raw: Option<String>,
@@ -192,8 +206,60 @@ impl Scenario {
                 return Err(format!("[client.{name}] is not in clients"));
             }
         }
+        if self.clients.is_empty() {
+            return Err("a scenario needs a client".into());
+        }
+        // Request names (`as`) and the client that sent each.
+        let mut named: BTreeMap<&str, &str> = BTreeMap::new();
         for (i, step) in self.steps.iter().enumerate() {
             let n = i + 1;
+            let client = self.client_of(step);
+            if let Some(name) = &step.send_as {
+                if step.send.is_none() {
+                    return Err(format!("step {n}: as names a send"));
+                }
+                if !plain_name(name) {
+                    return Err(format!("step {n}: as {name:?} is not a plain name"));
+                }
+                if step.expect.is_some() || !step.save.is_empty() || !step.expect_absent.is_empty()
+                {
+                    return Err(format!(
+                        "step {n}: expect, save and expect_absent go on the await step"
+                    ));
+                }
+                if named.insert(name, client).is_some() {
+                    return Err(format!("step {n}: as {name:?} is taken"));
+                }
+            }
+            if let Some(name) = &step.await_reply {
+                match named.get(name.as_str()) {
+                    None => return Err(format!("step {n}: await {name:?}: no earlier as")),
+                    Some(by) if *by != client => {
+                        return Err(format!("step {n}: await {name:?}: client {by} sent it"));
+                    }
+                    Some(_) => {}
+                }
+                if step
+                    .expect
+                    .as_ref()
+                    .is_some_and(|e| !crate::runner::is_reply_shape(e))
+                {
+                    return Err(format!("step {n}: await expects a reply (ok or error)"));
+                }
+            }
+            if let Some(other) = &step.before {
+                if step.await_reply.is_none() {
+                    return Err(format!("step {n}: before goes with await"));
+                }
+                if Some(other) == step.await_reply.as_ref() {
+                    return Err(format!("step {n}: before names the awaited request"));
+                }
+                if named.get(other.as_str()) != Some(&client) {
+                    return Err(format!(
+                        "step {n}: before {other:?}: no earlier as of this client"
+                    ));
+                }
+            }
             if let Some(tap) = &step.expect_tap {
                 if !tap.is_object() {
                     return Err(format!("step {n}: expect_tap is a table"));
@@ -204,6 +270,7 @@ impl Scenario {
                     || step.restart_server
                     || step.disconnect
                     || step.reconnect
+                    || step.await_reply.is_some()
                     || step.expect_closed;
                 if step.expect.is_some() || acts {
                     return Err(format!(
@@ -223,27 +290,23 @@ impl Scenario {
                 step.restart_server,
                 step.disconnect,
                 step.reconnect,
+                step.await_reply.is_some(),
             ];
             if actions.iter().filter(|a| **a).count() > 1 {
                 return Err(format!(
-                    "step {n}: one of send, send_raw, sleep_ms, restart_server, disconnect, reconnect"
+                    "step {n}: one of send, send_raw, sleep_ms, restart_server, disconnect, reconnect, await"
                 ));
             }
             if step.send.as_ref().is_some_and(|s| !s.is_object()) {
                 return Err(format!("step {n}: send is a table"));
             }
-            if !step.save.is_empty() && Scenario::expected(step).is_none() && step.send.is_none() {
+            let replied = step.send.is_some() || step.await_reply.is_some();
+            if !step.save.is_empty() && Scenario::expected(step).is_none() && !replied {
                 return Err(format!("step {n}: save needs a send or an expect"));
             }
-            if !step.expect_absent.is_empty()
-                && Scenario::expected(step).is_none()
-                && step.send.is_none()
-            {
+            if !step.expect_absent.is_empty() && Scenario::expected(step).is_none() && !replied {
                 return Err(format!("step {n}: expect_absent needs a send or an expect"));
             }
-        }
-        if self.clients.is_empty() {
-            return Err("a scenario needs a client".into());
         }
         Ok(())
     }
@@ -337,6 +400,74 @@ expect = { type = "ok" }
         .unwrap();
         assert_eq!(scenario.clients, ["a"]);
         assert_eq!(scenario.steps.len(), 1);
+    }
+
+    #[test]
+    fn named_sends_and_awaits_are_checked() {
+        let ok = Scenario::parse(
+            r#"
+name = "x"
+clients = ["a", "b"]
+[[step]]
+send = { type = "command.run", cwd = "", name = "slow", args = "" }
+as = "slow"
+[[step]]
+send = { type = "sessions.list" }
+as = "list"
+[[step]]
+await = "list"
+before = "slow"
+expect = { type = "ok" }
+save = { n = "result.sessions" }
+[[step]]
+await = "slow"
+"#,
+        )
+        .unwrap();
+        assert_eq!(ok.steps[0].send_as.as_deref(), Some("slow"));
+        assert_eq!(ok.steps[2].before.as_deref(), Some("slow"));
+        // No clients is an error, not a panic, whatever the steps.
+        let none = Scenario::parse("name = \"x\"\nclients = []\n[[step]]\nsleep_ms = 1\n");
+        assert!(none.unwrap_err().contains("needs a client"));
+        let send = "send = { type = \"sessions.list\" }";
+        for (steps, why) in [
+            ("as = \"x\"", "as names a send"),
+            (
+                &*format!("{send}\nas = \"x\"\nexpect = {{ type = \"ok\" }}"),
+                "go on the await",
+            ),
+            (
+                &*format!("{send}\nas = \"x\"\n[[step]]\n{send}\nas = \"x\""),
+                "taken",
+            ),
+            ("await = \"x\"", "no earlier as"),
+            (
+                &*format!("{send}\nas = \"x\"\n[[step]]\nclient = \"b\"\nawait = \"x\""),
+                "client a sent it",
+            ),
+            (
+                &*format!(
+                    "{send}\nas = \"x\"\n[[step]]\nawait = \"x\"\nexpect = {{ type = \"event\" }}"
+                ),
+                "expects a reply",
+            ),
+            (
+                &*format!("{send}\nas = \"x\"\n[[step]]\nawait = \"x\"\nbefore = \"x\""),
+                "names the awaited",
+            ),
+            (
+                &*format!("{send}\nbefore = \"x\""),
+                "before goes with await",
+            ),
+            (
+                &*format!("{send}\nas = \"x\"\n[[step]]\nawait = \"x\"\nsleep_ms = 5"),
+                "one of",
+            ),
+        ] {
+            let text = format!("name = \"x\"\nclients = [\"a\", \"b\"]\n[[step]]\n{steps}\n");
+            let err = Scenario::parse(&text).unwrap_err();
+            assert!(err.contains(why), "{steps}: {err}");
+        }
     }
 
     #[test]

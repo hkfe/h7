@@ -20,17 +20,23 @@ end)
 send = { type = "hello", protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "qa", name = "h7-qa", version = "0.3.0", caps = ["lanes"], instance = "0123456789abcdef" } }
 expect = { type = "hello_ok", protocol = 7, caps = ["lanes"], limits = { in_flight = 64, in_flight_bytes = 33554432 } }
 
-# Send both without waiting. Matching 102 advances past anything before it,
-# so a reply to 101 that came first would fail the last step.
+# Send both without waiting; the read's reply must come first.
 [[step]]
-send_raw = '{"id":101,"type":"command.run","cwd":"","name":"slow","args":""}'
+send = { type = "command.run", cwd = "", name = "slow", args = "" }
+as = "slow"
 
 [[step]]
-send_raw = '{"id":102,"type":"sessions.list"}'
-expect = { type = "ok", id = 102, result = { sessions = [] } }
+send = { type = "sessions.list" }
+as = "list"
 
 [[step]]
-expect = { type = "ok", id = 101, result = { handled = true } }
+await = "list"
+before = "slow"
+expect = { type = "ok", result = { sessions = [] } }
+
+[[step]]
+await = "slow"
+expect = { type = "ok", result = { handled = true } }
 
 [assert]
 never = [{ type = "error" }]
