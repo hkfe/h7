@@ -1970,6 +1970,20 @@ declare h7: {
   --- Load a plugin or module by name and return its value.
   --- @since 1.0
   require: (name: string) -> any,
+  --- Publish an interface such as "git.status" at a version such as "1.3.0".
+  --- A schema-2 plugin declares the name and version in [exports] provides.
+  --- Exported functions answer at once and cannot wait on a future.
+  --- They run as the caller. H7 copies JSON data in the API, arguments
+  --- and results and makes the copies read-only.
+  --- @since 1.0
+  provide: (interface: string, version: string, api: {[string]: any}) -> (),
+  --- Get the highest matching version from plugins loaded in this runtime.
+  --- The first plugin name alphabetically wins ties. Pass a semver range
+  --- such as "^1" or omit it for any version. Call inside a handler to
+  --- include plugins loaded after yours. Returns nil and h7/export_missing
+  --- if nobody provides the interface, or h7/export_version if no version fits.
+  --- @since 1.0
+  use: (interface: string, range: string?) -> ({[string]: any}?, H7Error?),
   --- List all sessions the server holds, including dormant ones.
   --- @since 1.0
   sessions: () -> {SessionInfo},

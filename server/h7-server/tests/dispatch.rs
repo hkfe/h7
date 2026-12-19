@@ -899,25 +899,24 @@ async fn clean_removes_finished_worktrees_and_keeps_the_rest() {
         "Dispatch cleanup: removed #21; kept #22 (pull request open), #23 (uncommitted changes), #24 (2 commits not in its pull request)"
     );
 
-    // Each pull request is looked up by its branch, among the user's own
-    // (`--head` alone matches a fork's branch of that name too).
-    assert!(called(
-        &log(&paths[0]),
-        json!([
-            "pr",
-            "list",
-            "--repo",
-            "hkfe/h7",
-            "--head",
-            "dispatch/21",
-            "--author",
-            "@me",
-            "--state",
-            "all",
-            "--json",
-            "state,headRefOid"
-        ])
-    ));
+    // Each pull request is looked up by its branch, among those from the
+    // repo's own branch (the App's) or the user's own (`--head` alone
+    // matches a fork's branch of that name too).
+    let lookup = json!([
+        "pr",
+        "list",
+        "--repo",
+        "hkfe/h7",
+        "--head",
+        "dispatch/21",
+        "--state",
+        "all",
+        "--json",
+        "state,headRefOid,isCrossRepository,author",
+        "--jq",
+        "[.[] | select((.isCrossRepository | not))]"
+    ]);
+    assert!(called(&log(&paths[0]), lookup), "{:?}", log(&paths[0]));
     // Its commits are checked against the pull request's head.
     assert!(called(
         &log(&paths[0]),
