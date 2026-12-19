@@ -16,6 +16,7 @@ mod commands;
 mod conn;
 mod crash;
 mod debug_cmd;
+mod debug_stats;
 mod events;
 mod hub;
 mod job;
