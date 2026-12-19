@@ -3,11 +3,13 @@
 # One row per behaviour. A pull request ticks rows with `Parity: P-GIT-01,
 # P-GIT-02` lines in its body; each ticked row needs an automated test that
 # names it in a comment (`-- parity: P-GIT-01`). The PR also sets the row's
-# status to "done" and adds its number to `prs`.
+# status to "done" and adds its number to `prs`: a ticked row that is not
+# done, or does not list the PR, fails.
 #
 # `[areas.<name>] v1` lists the v1 code of an area: a pull request that
-# deletes a file there fails while the area has rows that are not done and
-# not ticked by that pull request. qa/parity/coverage.py checks all this
+# deletes a file there, or renames it out of every area's v1 paths, fails
+# while the area has rows that are not done. The base branch's ledger counts
+# too: dropping a path or a row here does not let the deletion through. qa/parity/coverage.py checks all this
 # (README.md in this folder).
 #
 # Row fields: id, area, given, when, then, status ("open" or "done"), prs

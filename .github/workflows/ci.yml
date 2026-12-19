@@ -597,11 +597,13 @@ jobs:
         run: ./actionlint -color
 
   # The parity ledger (qa/parity, spec §22.1). Every run checks the ledger.
-  # A pull request's `Parity:` lines tick rows, which must have tests, and
-  # it may delete an area's v1 code only once the area's rows are done or
-  # ticked. It runs on every change: it takes seconds, and a deletion or a
-  # Parity line can come with any path. The body is read when the job
-  # starts: after editing it, re-run this job.
+  # A pull request's `Parity:` lines tick rows, which must be done in the
+  # ledger with its number in prs, and it may delete (or rename away) an
+  # area's v1 code only once the area's rows are done. The base branch's
+  # ledger counts too, so dropping a v1 path or a row does not get past it.
+  # It runs on every change: it takes seconds, and a deletion or a Parity
+  # line can come with any path. The body is read when the job starts;
+  # parity-body.yml re-runs this job when the body is edited.
   parity:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -619,12 +621,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$RUNNER_TEMP/body"
+          dir="$RUNNER_TEMP"
+          gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$dir/body"
           gh api --paginate "repos/$REPO/pulls/$PR/files" \
-            --jq '.[] | select(.status == "removed") | .filename' > "$RUNNER_TEMP/removed"
-          python3 qa/parity/coverage.py pr --body "$RUNNER_TEMP/body" --removed "$RUNNER_TEMP/removed"
+            --jq '.[] | select(.status == "removed") | .filename' > "$dir/removed"
+          gh api --paginate "repos/$REPO/pulls/$PR/files" \
+            --jq '.[] | select(.status == "renamed") | "\(.previous_filename)\t\(.filename)"' > "$dir/renamed"
+          # The base branch's ledger; empty while the base has none.
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if git cat-file -e "$BASE_SHA:qa/parity/ledger.toml" 2>/dev/null; then
+            git show "$BASE_SHA:qa/parity/ledger.toml" > "$dir/base-ledger.toml"
+          else
+            : > "$dir/base-ledger.toml"
+          fi
+          python3 qa/parity/coverage.py pr --body "$dir/body" --removed "$dir/removed" \
+            --renamed "$dir/renamed" --base-ledger "$dir/base-ledger.toml" --pr "$PR"
 
   # The plugin registry and the install handler: the index is up to date,
   # names are unique, dependencies resolve without cycles
