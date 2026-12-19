@@ -113,7 +113,15 @@ class RollingAssetsTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             release.rolling_assets(self.dir, v, "pr:7", "abc")  # wrong .sha256
         (self.dir / f"h7-{v}-aarch64-apple-darwin.tar.gz.sha256").unlink()
-        self.archive("h7-0.3.0-aarch64-apple-darwin.tar.gz", b"old", listed=False)
+        with self.assertRaises(SystemExit):
+            release.rolling_assets(self.dir, v, "pr:7", "abc")  # no .sha256
+        self.archive(f"h7-{v}-aarch64-apple-darwin.tar.gz", b"mac")
+        self.archive(f"h7-{v}-aarch64-apple-darwin.zip", b"mac2")
+        with self.assertRaises(SystemExit):
+            release.rolling_assets(self.dir, v, "pr:7", "abc")  # two for one target
+        (self.dir / f"h7-{v}-aarch64-apple-darwin.zip").unlink()
+        (self.dir / f"h7-{v}-aarch64-apple-darwin.zip.sha256").unlink()
+        self.archive("h7-0.3.0-x86_64-apple-darwin.tar.gz", b"old")
         with self.assertRaises(SystemExit):
             release.rolling_assets(self.dir, v, "pr:7", "abc")  # another version
         with self.assertRaises(SystemExit):

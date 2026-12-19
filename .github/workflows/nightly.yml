@@ -11,9 +11,11 @@ name: Nightly
 #   Cargo.toml is not touched: the binaries' --version says 0.3.0.
 # - It skips a night when staging has not moved since the last nightly
 #   (the `nightly` tag), unless run by hand with `force`.
-# - The release is replaced whole (deleted, then created at the new
-#   commit), never edited in place, so it never holds two builds at once.
-#   The `nightly` tag moves with it; only v* tags are protected.
+# - The release is replaced whole by .github/scripts/rolling-release.sh:
+#   uploaded as a draft first, so it never holds two builds and a failed
+#   upload leaves the last nightly in place. The `nightly` tag moves with
+#   it; only v* tags are protected. A run older than the published
+#   nightly (a re-run) publishes nothing.
 # - A red night opens or updates the issue "Nightly build broken" (label
 #   `nightly`); the next green night closes it.
 #
@@ -133,13 +135,13 @@ jobs:
             echo "A build of \`staging\` at $COMMIT, made $(date -u '+%Y-%m-%d %H:%M') UTC. Not a release: it may be broken."
             echo
             echo "Follow it: \`h7 update --channel nightly\`. Back to the releases: \`h7 update --channel stable\`."
-            echo "Install it: \`curl -fsSL https://h7.dev/install.sh | sh -s -- --channel nightly\`, or on Windows \`& ([scriptblock]::Create((irm https://h7.dev/install.ps1))) -Channel nightly\`."
             echo
             if [ -n "$SINCE" ]; then
               echo "## Merged since $SINCE"
               echo
+              # awk, not head: head would stop the pipe early (SIGPIPE).
               git log --first-parent --format='%s' "$SINCE..$COMMIT" \
-                | sed -n 's/^Merge pull request #\([0-9]*\) from .*/- #\1/p' | head -n 200
+                | sed -n 's/^Merge pull request #\([0-9]*\) from .*/- #\1/p' | awk 'NR <= 200' 
             fi
           } > "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"
@@ -147,17 +149,15 @@ jobs:
       - name: Replace the nightly release
         run: |
           set -euo pipefail
-          if gh release view nightly >/dev/null 2>&1; then
-            gh release delete nightly --cleanup-tag --yes
-          elif git ls-remote --exit-code origin refs/tags/nightly >/dev/null; then
-            git push origin :refs/tags/nightly
+          # A re-run of an older night must not replace a newer nightly.
+          published="$(gh release download nightly --pattern manifest.json --output - 2>/dev/null \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])' 2>/dev/null || true)"
+          if [ -n "$published" ] && [ "${published##*.}" -gt "${VERSION##*.}" ] 2>/dev/null; then
+            echo "::notice::The published nightly ($published) is newer than $VERSION: nothing to do."
+            exit 0
           fi
-          gh release create nightly dist/* \
-            --target "$COMMIT" \
-            --prerelease \
-            --latest=false \
-            --title "h7 nightly $VERSION" \
-            --notes-file "$RUNNER_TEMP/notes.md"
+          bash .github/scripts/rolling-release.sh nightly "h7 nightly $VERSION" "$COMMIT" \
+            "$RUNNER_TEMP/notes.md" dist
 
   report:
     needs: [plan, build, publish]

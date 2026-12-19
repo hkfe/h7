@@ -291,13 +291,16 @@ def rolling_assets(folder: Path, version: str, channel: str, commit: str, now: d
         assert m
         if m.group("version") != version:
             fail(f"{archive.name} is not of version {version}")
+        if m.group("target") in assets:
+            fail(f"two archives for {m.group('target')}: {assets[m.group('target')]['name']} and {archive.name}")
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         listed = folder / (archive.name + ".sha256")
-        if listed.exists():
-            said = listed.read_text(encoding="utf-8").split()
-            if not said or said[0].lower() != digest:
-                fail(f"{archive.name} does not match {listed.name}")
-            listed.unlink()
+        if not listed.exists():
+            fail(f"{archive.name} has no {listed.name} from its build")
+        said = listed.read_text(encoding="utf-8").split()
+        if not said or said[0].lower() != digest:
+            fail(f"{archive.name} does not match {listed.name}")
+        listed.unlink()
         lines.append(f"{digest}  {archive.name}\n")
         assets[m.group("target")] = {"name": archive.name, "sha256": digest, "size": archive.stat().st_size}
     left = sorted(p.name for p in folder.glob("*.sha256"))

@@ -91,7 +91,8 @@ jobs:
       - name: Version
         id: version
         env:
-          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          # A caller's version wins over the tag the event ran on.
+          TAG: ${{ inputs.tag || (!inputs.version && github.ref_type == 'tag' && github.ref_name) || '' }}
           WANTED: ${{ inputs.version }}
         run: |
           set -euo pipefail
@@ -109,7 +110,8 @@ jobs:
             version="$base"
           elif [ -n "$WANTED" ]; then
             # A pre-release version: it goes into file names and h7up sorts it.
-            if ! printf '%s' "$WANTED" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+$'; then
+            id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+            if ! printf '%s' "$WANTED" | grep -Eq "^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-$id(\.$id)*\$"; then
               echo "::error::version '$WANTED' is not X.Y.Z-<pre-release>."
               exit 1
             fi
