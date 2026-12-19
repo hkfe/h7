@@ -175,6 +175,19 @@
       "requires": [],
       "version": "0.3.0"
     },
+    "notifications": {
+      "author": "h7",
+      "default": true,
+      "description": "OS notifications when a thread needs you, finishes a long turn while you are away, or fails",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "8e9dc81e15c58b7a8dd69ab65528a63c7ac8e46797b9787106878541b9075f6b",
+      "min_h7": "0.3.0",
+      "requires": [],
+      "version": "0.3.0"
+    },
     "saver": {
       "author": "h7",
       "default": true,

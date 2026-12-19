@@ -235,6 +235,12 @@ pub fn plugin_h7(
     meta.set(
         "__index",
         lua.create_function(move |lua, (_, key): (Value, String)| {
+            let secret = secret_setting(&r.borrow(), &owner, &key);
+            match secret {
+                Some(Some(secret)) => return Ok(Value::UserData(lua.create_userdata(secret)?)),
+                Some(None) => return Ok(Value::Nil),
+                None => {}
+            }
             match r.borrow().settings.get(&owner.name, &key) {
                 Some(value) => {
                     // A list it holds is read-only too.
@@ -259,7 +265,8 @@ pub fn plugin_h7(
     settings.set_metatable(Some(meta))?;
     settings.set_readonly(true);
     h7.set("settings", settings)?;
-    h7.set("fs", fs_table(lua)?)?;
+    let home = (setup.core.as_ref()).map(|core| core.h7_home().to_path_buf());
+    h7.set("fs", fs_table(lua, home)?)?;
     h7.set("store", crate::store::table(lua, registry)?)?;
     h7.set(
         "now_ms",
@@ -533,6 +540,32 @@ pub fn plugin_h7(
         h7.set("chats", chats)?;
     }
     Ok(h7)
+}
+
+/// For a `secret = true` setting `key` of plugin `owner`: `Some` of its
+/// handle when `secrets.toml` sets it (never for a project folder's
+/// plugin), `Some(None)` when it does not. `None` for any other key.
+fn secret_setting(
+    r: &Registry,
+    owner: &PluginId,
+    key: &str,
+) -> Option<Option<crate::secret::Secret>> {
+    let (m, _) = r.settings.plugins.get(&owner.name)?;
+    let setting = (m.settings.iter()).find(|s| s.key == key && s.secret)?;
+    if matches!(owner.origin, Origin::Folder(_)) {
+        return Some(None);
+    }
+    let Some(core) = r.setup.core.as_ref() else {
+        return Some(None);
+    };
+    let secret = crate::secret::Secret {
+        owner: owner.clone(),
+        key: key.to_string(),
+        renamed_from: setting.renamed_from.clone(),
+        hosts: setting.hosts.clone(),
+        wrap: Default::default(),
+    };
+    Some(secret.value(core.h7_home()).is_some().then_some(secret))
 }
 
 /// `h7.spawn(fn)`: runs `fn` as a task of its own, once the entry point
@@ -1725,15 +1758,19 @@ pub(crate) fn ask_again(r: &mut Registry, id: &PluginId, kind: &str) {
 /// Files a script reads: `h7.fs.read(path)` (the text, at most 1 MiB, or
 /// nil; nil too for a network share or a device, see [`readable`]),
 /// `h7.fs.parent(path)` (nil at the root) and `h7.fs.join(dir, path)`
-/// (`path` itself when it is absolute).
-fn fs_table(lua: &Lua) -> Result<Table> {
+/// (`path` itself when it is absolute). The secrets file of `home` is
+/// never read.
+fn fs_table(lua: &Lua, home: Option<std::path::PathBuf>) -> Result<Table> {
     const MAX: u64 = 1 << 20;
     let fs = lua.create_table()?;
     fs.set(
         "read",
-        lua.create_function(|_, path: String| {
+        lua.create_function(move |_, path: String| {
             let path = std::path::Path::new(&path);
             if !readable(path) {
+                return Ok(None);
+            }
+            if (home.as_deref()).is_some_and(|home| crate::secret::is_secrets_file(home, path)) {
                 return Ok(None);
             }
             let small = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX);

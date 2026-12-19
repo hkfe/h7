@@ -13,7 +13,7 @@ pub const API_VERSION: &str = "1.0.0";
 
 /// The features this build has, from the contract's list.
 pub const FEATURES: &[&str] = &[
-    "bus", "chats", "exports", "future", "http", "scrub", "store",
+    "bus", "chats", "exports", "future", "http", "scrub", "secret", "store",
 ];
 
 /// Whether this build has feature `name`.

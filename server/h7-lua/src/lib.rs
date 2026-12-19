@@ -60,6 +60,7 @@ mod lazy;
 mod manage;
 mod problems;
 pub mod scrub;
+pub mod secret;
 mod settings;
 pub mod stats;
 mod store;
