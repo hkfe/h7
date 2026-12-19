@@ -54,6 +54,7 @@ mod env;
 pub mod error;
 pub mod health;
 pub mod json;
+mod lazy;
 mod problems;
 pub mod scrub;
 mod settings;
@@ -678,6 +679,9 @@ struct Registry {
     ready: std::collections::VecDeque<task::Ready>,
     /// Whether [`Scripts::settle`] runs.
     settling: bool,
+    /// Lazy plugins (`[load] lazy = true`) left out at load: each loads on
+    /// first use.
+    lazy: BTreeSet<String>,
 }
 
 /// The plugin a script file belongs to: `autotitle/init.luau` and
@@ -1078,6 +1082,47 @@ fn clean(error: &mlua::Error) -> String {
 }
 
 impl Registry {
+    /// The lazy plugins that have not loaded (nor failed to), with their
+    /// manifests.
+    fn waiting(&self) -> Vec<(String, Rc<h7_manifest::Manifest>)> {
+        (self.lazy.iter())
+            .filter(|name| {
+                !self.modules.contains_key(*name)
+                    && !self.failed.contains(*name)
+                    && !self.stack.contains(name)
+            })
+            .filter_map(|name| {
+                let (m, _) = self.settings.plugins.get(name)?;
+                Some((name.clone(), Rc::clone(m)))
+            })
+            .collect()
+    }
+
+    /// The entry file of plugin `name`, e.g. `chats/init.luau`.
+    fn file_of(&self, name: &str) -> String {
+        match self.sources.get(name) {
+            Some(Source::Code(file, ..)) => file.clone(),
+            _ => format!("{name}.luau"),
+        }
+    }
+
+    /// Whether plugin `owner` is a lazy plugin loading now: what it sets
+    /// then that lasts (`h7/lazy_lasting`) is refused, with a notice.
+    fn lazy_lasting(&mut self, owner: &PluginId, call: &str) -> bool {
+        if !self.lazy.contains(&owner.name) || !self.stack.contains(&owner.name) {
+            return false;
+        }
+        let file = self.file_of(&owner.name);
+        self.show(UiPiece::Notice {
+            text: format!(
+                "script {file}: h7/lazy_lasting: a lazy plugin cannot call {call} as it \
+                 loads (it would not show until its first use); remove lazy = true"
+            ),
+            level: Level::Warn,
+        });
+        true
+    }
+
     /// Only global handlers need to opt in to a folder's events.
     fn bus_handlers<'a>(&'a self, event: &'a BusEvent) -> impl Iterator<Item = &'a Handler> {
         let needs_opt_in =
@@ -1201,6 +1246,11 @@ pub struct Scripts {
     stats: StatsBook,
     consent: Consent,
     store: StoreBook,
+    /// Lazy plugins that have loaded once: they load at start from then on,
+    /// across reloads.
+    loaded_lazy: BTreeSet<String>,
+    /// A lazy plugin loaded since [`Scripts::take_activated`] last ran.
+    activated: bool,
 }
 
 /// Which kind of entry point runs, for its budget.
@@ -1299,6 +1349,8 @@ impl Scripts {
             stats,
             consent,
             store,
+            loaded_lazy: BTreeSet::new(),
+            activated: false,
         };
         scripts.reload();
         scripts
@@ -1532,6 +1584,9 @@ impl Scripts {
                 }
                 Source::Code(..) if r.modules.contains_key(name) => {
                     checks.push(Check::ok("loaded"))
+                }
+                Source::Code(..) if r.lazy.contains(name) => {
+                    checks.push(Check::ok("lazy: it loads on first use"))
                 }
                 Source::Code(..) => checks.push(Check::at(Level::Info, "not loaded yet")),
                 Source::Disabled => checks.push(Check::at(
@@ -2001,8 +2056,17 @@ impl Scripts {
             }
         }
         order.retain(|name| !refused.contains(name));
+        // A lazy plugin waits for its first use, unless it has had one.
+        let lazy: BTreeSet<String> = (book.plugins.iter())
+            .filter(|(name, (m, _))| {
+                m.schema >= 2 && m.load.lazy && !self.loaded_lazy.contains(*name)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        order.retain(|name| !lazy.contains(name));
         {
             let mut r = self.registry.borrow_mut();
+            r.lazy = lazy;
             r.sources = sources;
             r.off = off;
             r.settings = book;
@@ -2171,9 +2235,134 @@ impl Scripts {
     }
 
     /// Commands in the order a name is resolved in: built-ins first.
+    /// The lazy plugins that have not loaded yet.
+    pub fn lazy(&self) -> BTreeSet<String> {
+        let registry = self.registry.borrow();
+        registry
+            .waiting()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// Whether a lazy plugin loaded since the last call: the events this
+    /// runtime listens for may have changed.
+    pub fn take_activated(&mut self) -> bool {
+        std::mem::take(&mut self.activated)
+    }
+
+    /// Loads lazy plugin `name` now, for `trigger` (a command, key, event
+    /// kind or folder), under its own load budget and before the entry
+    /// point that needs it is armed. A declared command or key it did not
+    /// add is said (`h7/lazy_undeclared`).
+    fn activate(&mut self, name: &str, trigger: &str) {
+        let armed = self.gate.arm(self.setup.budgets.load);
+        let loaded = load_module(&self.lua, &self.registry, name);
+        let trip = armed.and_then(|a| a.end());
+        if let Err(e) = loaded
+            && self.registry.borrow_mut().failed.insert(name.to_string())
+        {
+            self.error(&format!("{name}.luau"), &e);
+        }
+        let owner = self.plugin_id(name);
+        if let Some(trip) = trip {
+            self.tripped(&owner, trip, None);
+        }
+        self.activated = true;
+        {
+            let mut r = self.registry.borrow_mut();
+            r.stats
+                .log(&owner, &format!("loaded on first use: {trigger}"));
+            if r.modules.contains_key(name) {
+                self.loaded_lazy.insert(name.to_string());
+                let declared = (r.settings.plugins.get(name)).map(|(m, _)| Rc::clone(m));
+                let file = r.file_of(name);
+                if let Some(m) = declared {
+                    let mut missing: Vec<String> = (m.commands.keys())
+                        .filter(|c| {
+                            !(r.commands.iter()).any(|(n, o, _)| n.name == **c && o.name == name)
+                        })
+                        .map(|c| format!("/{c}"))
+                        .collect();
+                    missing.extend(
+                        (m.keys.keys())
+                            .filter(|k| {
+                                !(r.keys.iter()).any(|(b, _, o, _)| b.key == **k && o.name == name)
+                            })
+                            .map(|k| format!("the key {k}")),
+                    );
+                    for what in missing {
+                        r.show(UiPiece::Notice {
+                            text: format!(
+                                "script {file}: h7/lazy_undeclared: plugin.toml declares {what}, \
+                                 but the plugin did not add it"
+                            ),
+                            level: Level::Warn,
+                        });
+                    }
+                }
+            }
+        }
+        // What it spawned as it loaded runs now.
+        self.settle();
+    }
+
+    /// Loads the lazy plugins `event` is a trigger for: its kind is in
+    /// their `load.events`, or a session opened in a folder whose root
+    /// matches their `load.files`.
+    fn activate_for(&mut self, event: &impl Serialize) {
+        let waiting = self.registry.borrow().waiting();
+        if waiting.is_empty() {
+            return;
+        }
+        let Ok(value) = serde_json::to_value(event) else {
+            return;
+        };
+        let text = |name: &str| value.get(name).and_then(|v| v.as_str()).map(str::to_string);
+        let kind = text("kind").or_else(|| text("type")).unwrap_or_default();
+        let alias = (LEGACY_KINDS.iter()).find_map(|&(new, old)| match kind.as_str() {
+            k if k == new => Some(old),
+            k if k == old => Some(new),
+            _ => None,
+        });
+        let cwd = (kind == OPENED).then(|| text("cwd")).flatten();
+        for (name, m) in waiting {
+            let trigger = if lazy::hears(&m, &kind, alias) {
+                Some(kind.clone())
+            } else {
+                (cwd.as_deref())
+                    .filter(|cwd| lazy::opens_at(&m, Path::new(cwd)))
+                    .map(|cwd| format!("a session in {cwd}"))
+            };
+            if let Some(trigger) = trigger
+                && self
+                    .registry
+                    .borrow()
+                    .waiting()
+                    .iter()
+                    .any(|(n, _)| *n == name)
+            {
+                self.activate(&name, &trigger);
+            }
+        }
+    }
+
     pub fn commands(&self) -> Vec<ScriptCommand> {
         let registry = self.registry.borrow();
         let mut commands: Vec<_> = registry.commands.iter().map(|(c, ..)| c.clone()).collect();
+        // A lazy plugin's commands are there before it loads.
+        for (name, m) in registry.waiting() {
+            for (command, decl) in &m.commands {
+                if !commands.iter().any(|c| c.name == *command) {
+                    commands.push(ScriptCommand {
+                        name: command.clone(),
+                        description: decl.description.clone(),
+                        script: registry.file_of(&name),
+                        builtin: false,
+                    });
+                }
+            }
+        }
         commands.sort_by_key(|c| !c.builtin);
         commands
     }
@@ -2193,6 +2382,12 @@ impl Scripts {
         args: &str,
         session: Option<&Session>,
     ) -> bool {
+        let lazy = (self.registry.borrow().waiting().into_iter())
+            .find(|(_, m)| m.commands.contains_key(name))
+            .map(|(plugin, _)| plugin);
+        if let Some(plugin) = lazy {
+            self.activate(&plugin, &format!("/{name}"));
+        }
         let found = {
             let registry = self.registry.borrow();
             let mut matching: Vec<_> = registry
@@ -2230,7 +2425,18 @@ impl Scripts {
     /// does not stay.
     pub fn lasting(&self) -> Vec<Ui> {
         let registry = self.registry.borrow();
-        let bindings = registry.keys.iter().map(|(b, ..)| b.clone()).collect();
+        let mut bindings: Vec<KeyBinding> = registry.keys.iter().map(|(b, ..)| b.clone()).collect();
+        for (_, m) in registry.waiting() {
+            for (key, decl) in &m.keys {
+                if !bindings.iter().any(|b| b.key == *key) {
+                    bindings.push(KeyBinding {
+                        key: key.clone(),
+                        description: decl.description.clone(),
+                        after_ms: decl.after_ms,
+                    });
+                }
+            }
+        }
         let theme = registry.theme.clone().unwrap_or(UiPiece::Theme {
             name: String::new(),
             colors: BTreeMap::new(),
@@ -2265,6 +2471,13 @@ impl Scripts {
             .map(|(kind, ..)| kind.clone())
             .filter(|kind| !bus::is_bus_kind(kind))
             .collect();
+        // What loads a lazy plugin: its events, and a session opening.
+        for (_, m) in registry.waiting() {
+            kinds.extend(m.load.events.iter().cloned());
+            if !m.load.files.is_empty() {
+                kinds.insert(OPENED.to_string());
+            }
+        }
         for (new, old) in LEGACY_KINDS {
             if kinds.contains(new) || kinds.contains(old) {
                 kinds.extend([new.to_string(), old.to_string()]);
@@ -2312,11 +2525,9 @@ impl Scripts {
 
     /// A plugin here binds `key`.
     pub fn binds(&self, key: &str) -> bool {
-        self.registry
-            .borrow()
-            .keys
-            .iter()
-            .any(|(b, ..)| b.key == key)
+        let registry = self.registry.borrow();
+        registry.keys.iter().any(|(b, ..)| b.key == key)
+            || (registry.waiting().iter()).any(|(_, m)| m.keys.contains_key(key))
     }
 
     /// Screen or popup `view` is open here.
@@ -2360,6 +2571,12 @@ impl Scripts {
         session: Option<&Session>,
         size: Size,
     ) -> bool {
+        let lazy = (self.registry.borrow().waiting().into_iter())
+            .find(|(_, m)| m.keys.contains_key(key))
+            .map(|(plugin, _)| plugin);
+        if let Some(plugin) = lazy {
+            self.activate(&plugin, key);
+        }
         let found = self
             .registry
             .borrow()
@@ -2466,6 +2683,7 @@ impl Scripts {
     /// next one sees. A renamed kind ([`LEGACY_KINDS`]) also reaches the
     /// handlers of its other name, under that name.
     pub fn dispatch(&mut self, event: &impl Serialize, session: Option<&Session>) {
+        self.activate_for(event);
         if self.registry.borrow().handlers.is_empty() {
             return;
         }
@@ -3617,6 +3835,9 @@ fn narrowing(value: Value) -> mlua::Result<(Narrow, OfferChoice, bool)> {
 /// (`agent_event`) come many to a turn, and most plugins want the main
 /// agent's finished blocks.
 pub const OPT_IN_KINDS: [&str; 3] = ["text_delta", "thinking_delta", "agent_event"];
+
+/// The event a session opening sends (`{kind = "opened", cwd}`).
+pub const OPENED: &str = "opened";
 
 /// What [`Scripts::settings_if_changed`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
