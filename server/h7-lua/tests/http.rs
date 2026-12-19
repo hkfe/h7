@@ -389,6 +389,8 @@ fn a_secret_goes_into_the_header_bound_to_its_hosts() {
     assert_eq!(
         header.secret.as_deref(),
         Some(&["api.github.com".to_string()][..])
+    );
+}
 
 #[test]
 fn a_request_cancelled_while_asking_is_never_sent() {
