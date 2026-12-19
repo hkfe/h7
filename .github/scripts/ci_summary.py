@@ -7,8 +7,8 @@ Standard library only.
 ARTIFACTS is the folder the test harness copies a failed test's evidence
 into (``H7_ARTIFACTS``; server/h7-server/tests/support/mod.rs). For each
 test folder under ``ARTIFACTS/<job>/`` it prints the first error line of
-its ``server.log``, the end of that log, crash records, and the end of
-each ``fake-claude-*.log``. The whole output stays under ``MAX_BYTES`` so
+its ``server.log``, the end of that log, crash records, the last tap
+records of each server's trace, and the end of each ``fake-claude-*.log``. The whole output stays under ``MAX_BYTES`` so
 the summary is never refused; the folder itself is uploaded too.
 """
 
@@ -21,6 +21,7 @@ from typing import List
 MAX_BYTES = 60_000
 LOG_LINES = 30
 FAKE_LINES = 10
+TRACE_RECORDS = 20
 ERROR = re.compile(r"\b(error|panic|panicked|failed)\b", re.IGNORECASE)
 
 
@@ -55,6 +56,25 @@ def crash_line(path: Path) -> str:
     return f"{path.name}: {str(what)[:200]} {where}".rstrip()
 
 
+def trace_lines(path: Path) -> List[str]:
+    """The last tap records of a server's trace (``H7_TRACE_DIR``), one
+    short line each: time, kind, connection, message type or event."""
+    out = []
+    for line in tail(path, TRACE_RECORDS):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        body = record.get("body") if isinstance(record.get("body"), dict) else {}
+        what = body.get("type") or body.get("event") or body.get("msg") or body.get("lost") or ""
+        conn = record.get("conn")
+        out.append(f"{record.get('ts_us', '?')} {record.get('kind', '?'):<8} "
+                   f"{'c' + str(conn) if conn is not None else '-':<5} {str(what)[:160]}")
+    return out
+
+
 def fence(lines: List[str]) -> List[str]:
     # A log line with ``` would end the block early.
     return ["```text", *(line.replace("```", "'''") for line in lines), "```"]
@@ -72,6 +92,10 @@ def test_section(folder: Path) -> List[str]:
     if log.exists():
         out += ["", f"<details><summary>server.log (last {LOG_LINES} lines)</summary>", ""]
         out += fence(tail(log, LOG_LINES))
+        out += ["", "</details>"]
+    for trace in sorted(folder.glob("trace-*.jsonl")):
+        out += ["", f"<details><summary>{trace.name} (last {TRACE_RECORDS} records)</summary>", ""]
+        out += fence(trace_lines(trace))
         out += ["", "</details>"]
     for fake in sorted(folder.glob("fake-claude-*.log")):
         out += ["", f"<details><summary>{fake.name} (last {FAKE_LINES} lines)</summary>", ""]

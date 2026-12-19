@@ -1,0 +1,450 @@
+//! `h7 debug stats FILE`: what a recording says about the server, at a
+//! glance. Each request a client sent is paired with its reply (same
+//! connection, same id), so it shows how long each kind of request took,
+//! which failed and how, which never got a reply, and whether the
+//! recording itself lost records. A `--redact`ed recording works as well:
+//! types, ids and codes are all it needs.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+
+use h7_protocol::debug::{TapFilter, TapKind, TapRecord};
+use serde_json::{Value, json};
+
+/// What one request type did.
+#[derive(Debug, Default, PartialEq)]
+struct Kind {
+    count: u64,
+    errors: BTreeMap<String, u64>,
+    /// Microseconds from the request to its reply.
+    latencies: Vec<u64>,
+}
+
+#[derive(Debug, Default)]
+pub struct Stats {
+    records: u64,
+    by_kind: BTreeMap<&'static str, u64>,
+    requests: BTreeMap<String, Kind>,
+    /// Requests sent but not answered in the recording: (conn, id) to
+    /// (type, when), oldest first (a client may reuse an id while its
+    /// first request runs; replies then pair in order).
+    open: HashMap<(u64, u64), VecDeque<(String, u64)>>,
+    lost: u64,
+    connections: u64,
+    first_us: Option<u64>,
+    last_us: Option<u64>,
+}
+
+impl Stats {
+    /// Counts `record`. One the filter left out (`kept` false) still
+    /// pairs a reply with a request that was counted, so `--type
+    /// sessions.list` still sees those requests answered.
+    pub fn add(&mut self, record: &TapRecord, kept: bool) {
+        let is_reply = record.kind == TapKind::WireOut
+            && matches!(
+                record.body.get("type").and_then(Value::as_str),
+                Some("ok" | "error")
+            );
+        if !kept {
+            if is_reply {
+                self.pair(record);
+            }
+            return;
+        }
+        self.records += 1;
+        self.by_kind
+            .entry(record.kind.as_str())
+            .and_modify(|n| *n += 1)
+            .or_insert(1);
+        self.first_us = Some(self.first_us.map_or(record.ts_us, |t| t.min(record.ts_us)));
+        self.last_us = Some(self.last_us.map_or(record.ts_us, |t| t.max(record.ts_us)));
+        let body = &record.body;
+        let kind = body.get("type").and_then(Value::as_str).unwrap_or("");
+        match record.kind {
+            TapKind::Lost => {
+                self.lost += body.get("lost").and_then(Value::as_u64).unwrap_or(0);
+            }
+            TapKind::Life => {
+                if body.get("event").and_then(Value::as_str) == Some("connected") {
+                    self.connections += 1;
+                }
+            }
+            TapKind::WireIn => {
+                let (Some(conn), Some(id)) = (record.conn, body.get("id").and_then(Value::as_u64))
+                else {
+                    return;
+                };
+                if kind.is_empty() || kind == "hello" {
+                    return;
+                }
+                self.requests.entry(kind.to_string()).or_default().count += 1;
+                let waiting = self.open.entry((conn, id)).or_default();
+                waiting.push_back((kind.to_string(), record.ts_us));
+            }
+            TapKind::WireOut if is_reply => self.pair(record),
+            _ => {}
+        }
+    }
+
+    /// Pairs a reply with the oldest open request of its connection and id.
+    fn pair(&mut self, record: &TapRecord) {
+        let body = &record.body;
+        let (Some(conn), Some(id)) = (record.conn, body.get("id").and_then(Value::as_u64)) else {
+            return;
+        };
+        let Some(waiting) = self.open.get_mut(&(conn, id)) else {
+            return;
+        };
+        let Some((request, sent)) = waiting.pop_front() else {
+            return;
+        };
+        if waiting.is_empty() {
+            self.open.remove(&(conn, id));
+        }
+        let entry = self.requests.entry(request).or_default();
+        entry.latencies.push(record.ts_us.saturating_sub(sent));
+        if body.get("type").and_then(Value::as_str) == Some("error") {
+            let code = body
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("error")
+                .to_string();
+            *entry.errors.entry(code).or_default() += 1;
+        }
+    }
+
+    /// The report as JSON, for tools.
+    pub fn to_json(&self) -> Value {
+        let requests: serde_json::Map<String, Value> = self
+            .requests
+            .iter()
+            .map(|(name, kind)| {
+                let mut sorted = kind.latencies.clone();
+                sorted.sort_unstable();
+                (
+                    name.clone(),
+                    json!({
+                        "count": kind.count,
+                        "answered": sorted.len(),
+                        "errors": kind.errors,
+                        "p50_ms": percentile(&sorted, 50).map(ms),
+                        "p95_ms": percentile(&sorted, 95).map(ms),
+                        "max_ms": sorted.last().copied().map(ms),
+                    }),
+                )
+            })
+            .collect();
+        let mut unanswered: Vec<Value> = self
+            .open
+            .iter()
+            .flat_map(|((conn, id), waiting)| {
+                waiting.iter().map(
+                    move |(kind, at)| json!({"conn": conn, "id": id, "type": kind, "ts_us": at}),
+                )
+            })
+            .collect();
+        unanswered.sort_by_key(|v| v["ts_us"].as_u64());
+        json!({
+            "records": self.records,
+            "kinds": self.by_kind,
+            "span_ms": match (self.first_us, self.last_us) {
+                (Some(a), Some(b)) => Some(ms(b - a)),
+                _ => None,
+            },
+            "connections": self.connections,
+            "lost": self.lost,
+            "requests": requests,
+            "unanswered": unanswered,
+        })
+    }
+
+    /// The report for a person.
+    pub fn to_text(&self) -> String {
+        let report = self.to_json();
+        let mut out = String::new();
+        let span = report["span_ms"].as_f64().unwrap_or(0.0);
+        out.push_str(&format!(
+            "{} records over {:.1} s, {} connection(s) came",
+            self.records,
+            span / 1000.0,
+            self.connections
+        ));
+        if self.lost > 0 {
+            out.push_str(&format!(
+                "; the recording LOST {} records, so the numbers below are partial",
+                self.lost
+            ));
+        }
+        out.push('\n');
+        if self.requests.is_empty() {
+            out.push_str("no requests in it\n");
+        } else {
+            out.push_str(&format!(
+                "\n{:<22} {:>6} {:>8} {:>9} {:>9} {:>9}  errors\n",
+                "request", "count", "answered", "p50 ms", "p95 ms", "max ms"
+            ));
+            for (name, row) in report["requests"].as_object().into_iter().flatten() {
+                let num = |key: &str| {
+                    row[key]
+                        .as_f64()
+                        .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"))
+                };
+                let errors: Vec<String> = row["errors"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(code, n)| format!("{code} {n}"))
+                    .collect();
+                out.push_str(&format!(
+                    "{:<22} {:>6} {:>8} {:>9} {:>9} {:>9}  {}\n",
+                    name,
+                    row["count"].to_string(),
+                    row["answered"].to_string(),
+                    num("p50_ms"),
+                    num("p95_ms"),
+                    num("max_ms"),
+                    if errors.is_empty() {
+                        "-".to_string()
+                    } else {
+                        errors.join(", ")
+                    }
+                ));
+            }
+        }
+        let unanswered = report["unanswered"].as_array().cloned().unwrap_or_default();
+        if !unanswered.is_empty() {
+            out.push_str(&format!(
+                "\n{} request(s) with no reply in the recording:\n",
+                unanswered.len()
+            ));
+            for item in unanswered.iter().take(20) {
+                out.push_str(&format!(
+                    "  conn {} id {} {}\n",
+                    item["conn"],
+                    item["id"],
+                    item["type"].as_str().unwrap_or("?")
+                ));
+            }
+            if unanswered.len() > 20 {
+                out.push_str(&format!("  ... and {} more\n", unanswered.len() - 20));
+            }
+        }
+        out
+    }
+}
+
+/// The `p`th percentile of sorted values (nearest rank).
+fn percentile(sorted: &[u64], p: usize) -> Option<u64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let rank = (p * sorted.len()).div_ceil(100).max(1);
+    sorted.get(rank - 1).copied()
+}
+
+fn ms(us: u64) -> f64 {
+    (us as f64 / 100.0).round() / 10.0
+}
+
+/// Reads a recording and reports on the records `filter` lets through.
+pub fn stats(path: &Path, filter: &TapFilter, json_out: bool) -> Result<(), String> {
+    let file = File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut stats = Stats::default();
+    for (n, line) in BufReader::new(file).lines().enumerate() {
+        let line = line.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let record: TapRecord = serde_json::from_str(&line)
+            .map_err(|e| format!("{}:{}: not a tap record: {e}", path.display(), n + 1))?;
+        let kept = filter.matches(&record, None);
+        stats.add(&record, kept);
+    }
+    if json_out {
+        println!("{}", stats.to_json());
+    } else {
+        print!("{}", stats.to_text());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn record(ts_us: u64, kind: TapKind, conn: Option<u64>, body: Value) -> TapRecord {
+        TapRecord {
+            ts_us,
+            kind,
+            conn,
+            client_kind: None,
+            session: None,
+            bytes: None,
+            sensitive: false,
+            body,
+        }
+    }
+
+    fn sample() -> Stats {
+        let mut stats = Stats::default();
+        let records = [
+            record(0, TapKind::Life, Some(1), json!({"event":"connected"})),
+            record(10, TapKind::WireIn, Some(1), json!({"type":"hello","id":0})),
+            record(
+                1_000,
+                TapKind::WireIn,
+                Some(1),
+                json!({"type":"sessions.list","id":1}),
+            ),
+            record(
+                3_000,
+                TapKind::WireOut,
+                Some(1),
+                json!({"type":"ok","id":1}),
+            ),
+            // The same id on another connection is another request.
+            record(
+                4_000,
+                TapKind::WireIn,
+                Some(2),
+                json!({"type":"sessions.list","id":1}),
+            ),
+            record(
+                14_000,
+                TapKind::WireOut,
+                Some(2),
+                json!({"type":"ok","id":1}),
+            ),
+            record(
+                20_000,
+                TapKind::WireIn,
+                Some(1),
+                json!({"type":"session.open","id":2}),
+            ),
+            record(
+                21_000,
+                TapKind::WireOut,
+                Some(1),
+                json!({"type":"error","id":2,"code":"busy"}),
+            ),
+            record(
+                30_000,
+                TapKind::WireIn,
+                Some(1),
+                json!({"type":"command.run","id":3}),
+            ),
+            record(31_000, TapKind::Lost, None, json!({"lost": 5})),
+        ];
+        for r in &records {
+            stats.add(r, true);
+        }
+        stats
+    }
+
+    #[test]
+    fn a_filter_keeps_the_replies_of_the_requests_it_keeps() {
+        let mut stats = Stats::default();
+        let request = record(
+            0,
+            TapKind::WireIn,
+            Some(1),
+            json!({"type":"sessions.list","id":1}),
+        );
+        let reply = record(
+            5_000,
+            TapKind::WireOut,
+            Some(1),
+            json!({"type":"ok","id":1}),
+        );
+        // `--type sessions.list`: the reply (type ok) is not kept, but pairs.
+        stats.add(&request, true);
+        stats.add(&reply, false);
+        let report = stats.to_json();
+        assert_eq!(report["requests"]["sessions.list"]["answered"], 1);
+        assert_eq!(report["unanswered"], json!([]));
+        assert_eq!(report["records"], 1);
+    }
+
+    #[test]
+    fn a_reused_id_pairs_in_order() {
+        let mut stats = Stats::default();
+        for r in [
+            record(
+                0,
+                TapKind::WireIn,
+                Some(1),
+                json!({"type":"backends.list","id":7}),
+            ),
+            record(
+                1_000,
+                TapKind::WireIn,
+                Some(1),
+                json!({"type":"sessions.list","id":7}),
+            ),
+            record(
+                2_000,
+                TapKind::WireOut,
+                Some(1),
+                json!({"type":"ok","id":7}),
+            ),
+            record(
+                9_000,
+                TapKind::WireOut,
+                Some(1),
+                json!({"type":"ok","id":7}),
+            ),
+        ] {
+            stats.add(&r, true);
+        }
+        let report = stats.to_json();
+        assert_eq!(report["requests"]["backends.list"]["max_ms"], 2.0);
+        assert_eq!(report["requests"]["sessions.list"]["max_ms"], 8.0);
+        assert_eq!(report["unanswered"], json!([]));
+    }
+
+    #[test]
+    fn requests_are_paired_with_their_replies_per_connection() {
+        let report = sample().to_json();
+        assert_eq!(report["records"], 10);
+        assert_eq!(report["connections"], 1);
+        assert_eq!(report["lost"], 5);
+        let list = &report["requests"]["sessions.list"];
+        assert_eq!(list["count"], 2);
+        assert_eq!(list["answered"], 2);
+        assert_eq!(list["p50_ms"], 2.0);
+        assert_eq!(list["max_ms"], 10.0);
+        assert_eq!(report["requests"]["session.open"]["errors"]["busy"], 1);
+        assert!(report["requests"].get("hello").is_none());
+        assert_eq!(
+            report["unanswered"],
+            json!([{"conn":1,"id":3,"type":"command.run","ts_us":30000}])
+        );
+    }
+
+    #[test]
+    fn the_text_says_what_was_lost_and_left_unanswered() {
+        let text = sample().to_text();
+        assert!(text.contains("LOST 5 records"), "{text}");
+        assert!(text.contains("sessions.list"), "{text}");
+        assert!(text.contains("busy 1"), "{text}");
+        assert!(text.contains("conn 1 id 3 command.run"), "{text}");
+    }
+
+    #[test]
+    fn percentiles_by_nearest_rank() {
+        assert_eq!(percentile(&[], 50), None);
+        assert_eq!(percentile(&[7], 95), Some(7));
+        let values: Vec<u64> = (1..=100).collect();
+        assert_eq!(percentile(&values, 50), Some(50));
+        assert_eq!(percentile(&values, 95), Some(95));
+    }
+
+    #[test]
+    fn an_empty_recording_says_so() {
+        assert!(Stats::default().to_text().contains("no requests"));
+    }
+}
