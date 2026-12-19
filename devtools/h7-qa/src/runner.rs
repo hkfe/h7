@@ -63,11 +63,22 @@ struct Window {
     next_id: u64,
 }
 
+impl Window {
+    /// Where in what it has seen the reply to request `id` is.
+    fn reply_index(&self, id: u64) -> Option<usize> {
+        (self.seen.iter()).position(|m| {
+            matches!(m["type"].as_str(), Some("ok" | "error" | "hello_ok")) && m["id"] == json!(id)
+        })
+    }
+}
+
 struct Run<'a> {
     scenario: &'a Scenario,
     sandbox: Sandbox,
     windows: Vec<Window>,
     saved: BTreeMap<String, Value>,
+    /// Requests sent with `as`: name to request id.
+    named: BTreeMap<String, u64>,
 }
 
 /// Runs the scenario in `file`.
@@ -168,6 +179,7 @@ impl<'a> Run<'a> {
             sandbox,
             windows,
             saved,
+            named: BTreeMap::new(),
         };
         for i in 0..run.windows.len() {
             if let Err(why) = run.connect(i).await {
@@ -269,7 +281,34 @@ impl<'a> Run<'a> {
             None => None,
         };
         let mut matched = None;
-        if let Some(send) = &step.send {
+        if let (Some(send), Some(name)) = (&step.send, &step.send_as) {
+            let send = matcher::substitute(send, &self.saved).map_err(plain)?;
+            let id = self.send_only(at, send).await.map_err(plain)?;
+            self.named.insert(name.clone(), id);
+        } else if let Some(name) = &step.await_reply {
+            let id = self.named[name];
+            let (reply, index) = self.reply_to(at, id, within).await.map_err(plain)?;
+            match &expect {
+                Some(want) => {
+                    if let Some(why) = matcher::mismatch(want, &reply) {
+                        return Err((format!("the reply: {why}; got {reply}"), expect.clone()));
+                    }
+                }
+                None if reply["type"] == "error" => {
+                    return Err((format!("the request failed: {reply}"), None));
+                }
+                None => {}
+            }
+            if let Some(other) = &step.before {
+                let other_id = self.named[other];
+                if let Some(first) = self.windows[at].reply_index(other_id)
+                    && first < index
+                {
+                    return Err(plain(format!("the reply to {other} came first")));
+                }
+            }
+            matched = Some(reply);
+        } else if let Some(send) = &step.send {
             let send = matcher::substitute(send, &self.saved).map_err(plain)?;
             let reply = self.request(at, send, within).await.map_err(plain)?;
             let for_reply = expect.as_ref().is_some_and(is_reply_shape);
@@ -289,6 +328,7 @@ impl<'a> Run<'a> {
             matched = Some(reply);
         }
         if let Some(want) = &expect
+            && step.await_reply.is_none()
             && (step.send.is_none() || !is_reply_shape(want))
         {
             let found = self.expect(at, want, within).await;
@@ -355,6 +395,46 @@ impl<'a> Run<'a> {
             if reply {
                 // What came before it stays for the steps after.
                 return Ok(message);
+            }
+        }
+    }
+
+    /// Sends a request with an id of its own and returns the id, without
+    /// waiting for its reply.
+    async fn send_only(&mut self, at: usize, mut send: Value) -> Result<u64, String> {
+        spawn::inside_work(&self.sandbox.work, &send)?;
+        let window = &mut self.windows[at];
+        window.next_id += 1;
+        let id = window.next_id;
+        send["id"] = json!(id);
+        let Some(client) = window.client.as_mut() else {
+            return Err(format!("client {} is not connected", window.name));
+        };
+        client.send(&send).await.map_err(|e| e.to_string())?;
+        Ok(id)
+    }
+
+    /// The reply to request `id` and where it is in what client `at` has
+    /// seen: already read, or read within `within`.
+    async fn reply_to(
+        &mut self,
+        at: usize,
+        id: u64,
+        within: Duration,
+    ) -> Result<(Value, usize), String> {
+        let deadline = tokio::time::Instant::now() + within;
+        let window = &mut self.windows[at];
+        loop {
+            if let Some(index) = window.reply_index(id) {
+                return Ok((window.seen[index].clone(), index));
+            }
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let Some(client) = window.client.as_mut() else {
+                return Err(format!("client {} is not connected", window.name));
+            };
+            match client.next_value_within(left).await {
+                Ok(message) => window.seen.push(message),
+                Err(e) => return Err(format!("the request got no reply: {e}")),
             }
         }
     }
@@ -473,7 +553,7 @@ impl<'a> Run<'a> {
 
 /// Whether an `expect` is about a reply: `ok`, `error`, `hello_ok`, or no
 /// `type` at all.
-fn is_reply_shape(expect: &Value) -> bool {
+pub(crate) fn is_reply_shape(expect: &Value) -> bool {
     match expect.get("type").and_then(Value::as_str) {
         None => true,
         Some(kind) => matches!(kind, "ok" | "error" | "hello_ok"),
