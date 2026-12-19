@@ -96,7 +96,7 @@ pub fn access(grants: &Grants, provider: &Arc<dyn PresenceProvider>) -> Presence
 #[cfg(feature = "discord")]
 mod discord {
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::time::Duration;
 
     use h7_discord::{Options, Presence};
@@ -111,57 +111,51 @@ mod discord {
 
     pub struct Discord {
         presence: Presence,
-        /// The app id of the latest activity; empty: H7's own.
-        app_id: Arc<Mutex<String>>,
     }
 
     impl Discord {
         /// `endpoints`: where to look for Discord; `None`: its own places.
         pub fn start(endpoints: Option<Vec<PathBuf>>) -> Discord {
-            let app_id = Arc::new(Mutex::<String>::default());
-            let id = Arc::clone(&app_id);
-            let client_id = move || {
-                let id = id.lock().unwrap_or_else(|p| p.into_inner());
-                h7_discord::client_id(Some(&id))
-            };
-            let mut options = Options::new(Arc::new(client_id));
+            // H7's own app, for an activity that names none.
+            let mut options = Options::new(Arc::new(|| h7_discord::client_id(None)));
             if let Some(endpoints) = endpoints {
                 options.endpoints = endpoints;
             }
             Discord {
                 presence: Presence::start(options),
-                app_id,
             }
         }
 
         /// The app id the next connection uses.
         #[cfg(test)]
         pub fn app_id(&self) -> String {
-            let id = self.app_id.lock().unwrap_or_else(|p| p.into_inner());
-            h7_discord::client_id(Some(&id))
+            self.presence.app_id()
         }
     }
 
     impl PresenceProvider for Discord {
         fn set(&self, activity: Activity) {
-            // Set before the activity, so the connection it starts uses it.
-            *self.app_id.lock().unwrap_or_else(|p| p.into_inner()) =
-                activity.app_id.clone().unwrap_or_default();
-            self.presence.set(h7_discord::Activity {
-                details: activity.details,
-                state: activity.state,
-                start: activity.start,
-                large_image: activity.large_image,
-                large_text: activity.large_text,
-                small_image: activity.small_image,
-                small_text: activity.small_text,
-                buttons: (activity.buttons.into_iter())
-                    .map(|b| h7_discord::Button {
-                        label: b.label,
-                        url: b.url,
-                    })
-                    .collect(),
-            });
+            // The app id goes with the activity, so it is never shown
+            // under another app.
+            let app_id = activity.app_id.as_deref();
+            self.presence.set_as(
+                app_id,
+                h7_discord::Activity {
+                    details: activity.details,
+                    state: activity.state,
+                    start: activity.start,
+                    large_image: activity.large_image,
+                    large_text: activity.large_text,
+                    small_image: activity.small_image,
+                    small_text: activity.small_text,
+                    buttons: (activity.buttons.into_iter())
+                        .map(|b| h7_discord::Button {
+                            label: b.label,
+                            url: b.url,
+                        })
+                        .collect(),
+                },
+            );
         }
 
         fn clear(&self) {

@@ -219,8 +219,8 @@ impl Status {
 /// How [`Presence`] connects; [`Options::new`] is Discord's.
 #[derive(Clone)]
 pub struct Options {
-    /// The app id, asked again before each connection, so a new one from
-    /// the plugin applies without a restart. Empty: none.
+    /// The app id when the activity names none ([`Presence::set_as`]),
+    /// asked again before each connection. Empty: none.
     pub client_id: Arc<dyn Fn() -> String + Send + Sync>,
     /// Tried in order; the first that answers is used.
     pub endpoints: Vec<PathBuf>,
@@ -246,6 +246,10 @@ impl Options {
 struct Shared {
     /// The latest activity asked for; `None` clears.
     wanted: Option<Activity>,
+    /// The app id `wanted` is for; `None`: [`Options::client_id`]. Set
+    /// with `wanted`, under the same lock, so an activity is never sent
+    /// over another app's connection. A clear keeps it.
+    app_id: Option<String>,
     /// `wanted` is not on Discord yet.
     dirty: bool,
     /// An activity was set once: connect from now on.
@@ -296,18 +300,36 @@ impl Presence {
         self.shared.1.notify_all();
     }
 
-    /// Shows `activity`, now or as soon as Discord and the rate limit let.
+    /// Shows `activity` with [`Options::client_id`]'s app id, now or as
+    /// soon as Discord and the rate limit let.
     pub fn set(&self, activity: Activity) {
+        self.set_as(None, activity);
+    }
+
+    /// Shows `activity` under the app `app_id` (empty or `None`:
+    /// [`Options::client_id`]'s). Another app id than the connection's
+    /// reconnects first.
+    pub fn set_as(&self, app_id: Option<&str>, activity: Activity) {
+        let app_id = (app_id.map(str::trim))
+            .filter(|id| !id.is_empty())
+            .map(String::from);
         let mut shared = self.lock();
         if shared.stop {
             return;
         }
         shared.used = true;
-        if shared.wanted.as_ref() != Some(&activity) {
+        if shared.wanted.as_ref() != Some(&activity) || shared.app_id != app_id {
             shared.wanted = Some(activity);
+            shared.app_id = app_id;
             shared.dirty = true;
         }
         self.changed(shared);
+    }
+
+    /// The app id the next connection uses.
+    pub fn app_id(&self) -> String {
+        let app_id = self.lock().app_id.clone();
+        app_id.unwrap_or_else(|| (self.client_id)())
     }
 
     /// Clears what shows.
@@ -330,7 +352,7 @@ impl Presence {
 
     /// Whether an app id is set (the plugin's or [`DEFAULT_CLIENT_ID`]).
     pub fn has_client_id(&self) -> bool {
-        !(self.client_id)().is_empty()
+        !self.app_id().is_empty()
     }
 
     /// One line for `/plugin info`: how to set the app id when none is.
@@ -385,38 +407,42 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
     let (lock, wake) = shared;
     let locked = || lock.lock().unwrap_or_else(|p| p.into_inner());
     let mut conn: Option<(ipc::Conn, String)> = None;
+    // The app id last tried, connected or not: a new one is tried at once,
+    // even after a refusal.
+    let mut tried: Option<String> = None;
     let mut next_try = Instant::now();
     let mut limiter = Limiter::new(options.min_interval);
     let mut shown = false;
     // When the last update went out; the next check of an idle
     // connection is `retry` after it.
     let mut last_sent = Instant::now();
+    let app_id = |s: &Shared| s.app_id.clone().unwrap_or_else(|| (options.client_id)());
     loop {
-        let (used, seen) = {
+        let (used, seen, id) = {
             let s = locked();
             if s.stop {
                 break;
             }
-            (s.used, s.changes)
+            (s.used, s.changes, app_id(&*s))
         };
         let now = Instant::now();
         // How long to sleep, unless something changes.
         let mut sleep = options.retry;
         if used {
-            let id = (options.client_id)();
             if id.is_empty() {
                 if let Some((c, _)) = conn.take() {
                     c.close();
                 }
                 locked().status = Some(Status::NoClientId);
             } else {
-                if conn.as_ref().is_some_and(|(_, old)| *old != id) {
+                if tried.as_deref() != Some(id.as_str()) {
                     if let Some((c, _)) = conn.take() {
                         c.close();
                     }
                     next_try = now;
                 }
                 if conn.is_none() && now >= next_try {
+                    tried = Some(id.clone());
                     let status = match ipc::Conn::connect(&options.endpoints, &id) {
                         Ok(c) => {
                             conn = Some((c, id));
@@ -434,8 +460,13 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                 }
                 match &mut conn {
                     None => sleep = next_try.saturating_duration_since(Instant::now()),
-                    Some((c, _)) => {
+                    Some((c, connected)) => {
                         let mut s = locked();
+                        // The app id changed during the handshake: this
+                        // connection is the old app's. Reconnect first.
+                        if app_id(&*s) != *connected {
+                            continue;
+                        }
                         // Discord that quits or restarts closes the
                         // connection without a word, and an unchanged
                         // activity is never sent: send it again every

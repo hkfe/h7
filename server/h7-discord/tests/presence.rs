@@ -23,6 +23,10 @@ enum Answer {
     Refuse(&'static str),
     /// Ready, but answers `evt: ERROR` to an activity with these details.
     RefuseDetails(&'static str),
+    /// Ready only after this many milliseconds.
+    SlowReady(u64),
+    /// Refuses this app id; ready for any other.
+    RefuseId(&'static str),
 }
 
 struct FakeDiscord {
@@ -63,7 +67,17 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, conn: usize, log: Lo
     while let Some((op, body)) = read_frame(&mut s).await {
         log.lock().unwrap().push((conn, op, body.clone()));
         match (op, &answer) {
-            (HANDSHAKE, Answer::Ready | Answer::RefuseDetails(_)) => {
+            (HANDSHAKE, Answer::SlowReady(ms)) => {
+                tokio::time::sleep(Duration::from_millis(*ms)).await;
+                let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}});
+                write_frame(&mut s, FRAME, ready).await;
+            }
+            (HANDSHAKE, Answer::RefuseId(bad)) if body["client_id"] == *bad => {
+                let close = json!({"code": 4000, "message": "Invalid Client ID"});
+                write_frame(&mut s, CLOSE, close).await;
+                return;
+            }
+            (HANDSHAKE, Answer::Ready | Answer::RefuseDetails(_) | Answer::RefuseId(_)) => {
                 let ready = json!({"cmd": "DISPATCH", "evt": "READY", "data": {"v": 1}});
                 write_frame(&mut s, FRAME, ready).await;
             }
@@ -443,4 +457,76 @@ fn a_refused_update_clears_the_card_instead_of_leaving_the_old_one() {
     // On stop, what shows is cleared once.
     presence.stop(Duration::from_secs(5));
     assert_eq!(discord.activities().len(), 5);
+}
+
+/// The SET_ACTIVITY details each connection got, by the app id it shook
+/// hands with.
+fn sent_per_app(discord: &FakeDiscord) -> Vec<(String, Value)> {
+    let frames = discord.frames();
+    let app = |conn: usize| {
+        (frames.iter())
+            .find(|(c, op, _)| *c == conn && *op == HANDSHAKE)
+            .map(|(_, _, body)| body["client_id"].as_str().unwrap_or("").to_string())
+            .unwrap_or_default()
+    };
+    (frames.iter())
+        .filter(|(_, op, body)| *op == FRAME && body["cmd"] == "SET_ACTIVITY")
+        .map(|(c, _, body)| (app(*c), body["args"]["activity"]["details"].clone()))
+        .collect()
+}
+
+// A new app id that comes while the old one's handshake waits for READY
+// must not send its activity over the old app's connection.
+#[test]
+fn an_app_id_that_changes_during_the_handshake_is_never_shown_under_the_old_app() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::SlowReady(400));
+    let presence = Presence::start(Options {
+        // A wrong send would hold the right one back this long.
+        min_interval: Duration::from_secs(3),
+        retry: Duration::from_secs(30),
+        ..options(vec![at], "1234")
+    });
+    presence.set_as(Some("111"), working("one"));
+    wait_until("the first handshake", || {
+        discord.frames().iter().any(|f| f.1 == HANDSHAKE)
+    });
+    let changed = Instant::now();
+    presence.set_as(Some("222"), working("two"));
+    assert_eq!(presence.app_id(), "222");
+    wait_until("the activity under 222", || {
+        sent_per_app(&discord).contains(&("222".into(), json!("two")))
+    });
+    assert!(
+        changed.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        changed.elapsed()
+    );
+    assert_eq!(sent_per_app(&discord), [("222".into(), json!("two"))]);
+}
+
+// After a refusal, a corrected app id is tried at once, not after `retry`.
+#[test]
+fn a_corrected_app_id_does_not_wait_out_the_refusal() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::RefuseId("bad"));
+    let presence = Presence::start(Options {
+        retry: Duration::from_secs(30),
+        ..options(vec![at], "1234")
+    });
+    presence.set_as(Some("bad"), working("one"));
+    wait_until("refused", || {
+        presence.status() == Status::Refused("Invalid Client ID".into())
+    });
+    let fixed = Instant::now();
+    presence.set_as(Some("good"), working("one"));
+    wait_until("the activity under good", || {
+        sent_per_app(&discord).contains(&("good".into(), json!("one")))
+    });
+    assert!(
+        fixed.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        fixed.elapsed()
+    );
+    assert_eq!(presence.status(), Status::Connected);
 }
