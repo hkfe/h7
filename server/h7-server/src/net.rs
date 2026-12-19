@@ -21,9 +21,6 @@
 //! A [`Net`] runs requests on a few worker threads behind a bounded
 //! queue, with a cap on each plugin's requests in flight and per minute.
 
-// `h7.http` uses it in the next change.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
 use std::net::IpAddr;
@@ -41,11 +38,9 @@ use url::Url;
 
 /// The most redirects one request follows.
 pub const MAX_HOPS: usize = 5;
-/// The default and largest time a request may take, redirects included.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The largest time a request may take, redirects included.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(120);
-/// The default and largest body a response may have, after decoding.
-pub const DEFAULT_MAX_BYTES: u64 = 8 << 20;
+/// The largest body a response may have, after decoding.
 pub const MAX_BYTES: u64 = 32 << 20;
 /// The methods a plugin may use.
 pub const METHODS: [&str; 6] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
@@ -89,6 +84,7 @@ pub struct Header {
     pub secret: Option<Vec<String>>,
 }
 
+#[cfg(test)]
 impl Header {
     pub fn plain(name: impl Into<String>, value: impl Into<String>) -> Header {
         Header {

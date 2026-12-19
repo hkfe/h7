@@ -83,7 +83,7 @@ fn get(url: String) -> Request {
         headers: Vec::new(),
         body: None,
         timeout: Duration::from_secs(10),
-        max_bytes: DEFAULT_MAX_BYTES,
+        max_bytes: 8 << 20,
     }
 }
 

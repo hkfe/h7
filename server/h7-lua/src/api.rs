@@ -359,6 +359,10 @@ pub fn plugin_h7(
     )?;
     h7.set("approvals", approvals_table(lua, registry, &id)?)?;
     h7.set(
+        "http",
+        crate::http::table(lua, registry, &id, setup.net.clone())?,
+    )?;
+    h7.set(
         "agents",
         agents_table(lua, registry, &id, setup.agents.clone())?,
     )?;
@@ -719,7 +723,7 @@ pub(crate) fn script_of(registry: &Registry, id: &PluginId) -> String {
 /// The plugin whose entry point runs now must be `owner`: a plugin's
 /// permissions work only from its own code, never from a function another
 /// plugin calls or a handle another plugin holds.
-fn acting_owner(registry: &Registry, owner: &PluginId, api: &str) -> Result<()> {
+pub(crate) fn acting_owner(registry: &Registry, owner: &PluginId, api: &str) -> Result<()> {
     match &registry.acting {
         Some(acting) if **acting == *owner => Ok(()),
         Some(acting) => Err(mlua::Error::runtime(format!(
@@ -1674,7 +1678,7 @@ fn each<T>(items: impl IntoIterator<Item = T>, mut f: impl FnMut(T) -> Result<()
 /// Asks the user whether `id` may have `kind` (Allow grants `grants`),
 /// once: a question still open, even one asked before a reload, is not
 /// asked again. Its `ui_id`.
-fn ask(
+pub(crate) fn ask(
     r: &mut Registry,
     id: &PluginId,
     kind: &str,
@@ -1701,7 +1705,7 @@ fn ask(
 /// A call that waits on the open question whether `id` may have `kind`
 /// shows it again: a pick no window answered (the window closed, or never
 /// showed it) would otherwise leave every later call waiting.
-fn ask_again(r: &mut Registry, id: &PluginId, kind: &str) {
+pub(crate) fn ask_again(r: &mut Registry, id: &PluginId, kind: &str) {
     if let Some((ui_id, piece)) = r.consent.open(id, kind) {
         r.show_again(ui_id, piece);
     }
@@ -2349,7 +2353,7 @@ fn run(
 }
 
 /// `a`, `a and b`, `a, b and c`.
-fn and_list(items: &[String]) -> String {
+pub(crate) fn and_list(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),

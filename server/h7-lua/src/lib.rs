@@ -53,6 +53,7 @@ mod consent;
 mod env;
 pub mod error;
 pub mod health;
+mod http;
 pub mod json;
 mod problems;
 pub mod scrub;
@@ -68,6 +69,7 @@ pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use bus::BusEvent;
 pub use consent::{Consent, Settled};
 pub use health::Check;
+pub use http::{HttpHeader, HttpRequest, HttpResponse, NetAccess, StartFetch};
 pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 pub use scrub::{ScrubError, Scrubber};
 pub use stats::{PluginStats, StatsBook, Times};
@@ -233,6 +235,9 @@ pub struct Setup {
     pub agents: Option<AgentsAccess>,
     /// Gives scripts that declare the `history` permission `h7.history`.
     pub history: Option<HistoryAccess>,
+    /// Gives plugins whose manifest declares `[permissions] network`
+    /// `h7.http`.
+    pub net: Option<NetAccess>,
     /// Lets scripts that declare the `bypass` permission turn Claude's
     /// approvals off (`bypassPermissions`).
     pub bypass: Option<BypassAccess>,
@@ -620,6 +625,11 @@ struct Registry {
     runs_declared: BTreeMap<String, BTreeSet<String>>,
     /// Runs under way: id to the callback.
     runs: BTreeMap<u64, Pick>,
+    /// HTTP requests under way, by id.
+    fetches: BTreeMap<u64, http::Waiting>,
+    /// Plugins the user is being asked about for `network`, and the
+    /// requests that wait.
+    net_asking: BTreeMap<String, Vec<(HttpRequest, http::Waiting)>>,
     /// Plugins the user is being asked about for `run`, and the runs that wait.
     run_asking: BTreeMap<String, Vec<(Run, Pick)>>,
     /// Plugins the user is being asked about for `agents`, and the starts
@@ -2640,6 +2650,40 @@ impl Scripts {
         true
     }
 
+    /// Hands an HTTP request's response (or its error) to the plugin
+    /// that made it, as its future's result. False if no request waits
+    /// under `id` (its plugin was reloaded or turned off).
+    pub fn fetched(
+        &mut self,
+        id: u64,
+        result: std::result::Result<HttpResponse, error::H7Error>,
+    ) -> bool {
+        let Some(waiting) = self.registry.borrow_mut().fetches.remove(&id) else {
+            return false;
+        };
+        let values = match result {
+            Ok(response) => {
+                http::response(&self.lua, response).map(|t| (Value::Table(t), Value::Nil))
+            }
+            Err(e) => task::failure(&self.lua, &e),
+        };
+        match values {
+            Ok((value, error)) => {
+                task::resolve(
+                    &mut self.registry.borrow_mut(),
+                    &waiting.state,
+                    value,
+                    error,
+                );
+            }
+            Err(e) => {
+                let script = api::script_of(&self.registry.borrow(), &waiting.owner);
+                self.error(&script, &e);
+            }
+        }
+        true
+    }
+
     /// What scripts showed since the last call, errors as `error` notices.
     pub fn take_output(&mut self) -> Vec<Ui> {
         self.take_output_for(|| true)
@@ -3402,6 +3446,7 @@ impl Scripts {
         r.picks.retain(|_, pick| !mine(&pick.owner));
         r.completions.retain(|_, pick| !mine(&pick.owner));
         r.runs.retain(|_, pick| !mine(&pick.owner));
+        r.fetches.retain(|_, waiting| !mine(&waiting.owner));
         r.timers.retain(|_, timer| !mine(&timer.owner));
         r.tasks.retain(|_, task| !mine(&task.owner));
         let pending = r.take_pending(id);
@@ -3444,6 +3489,7 @@ impl Scripts {
         r.asking.remove(&name);
         r.presence_asking.remove(&name);
         r.run_asking.remove(&name);
+        r.net_asking.remove(&name);
         r.agents_asking.remove(&name);
         r.history_asking.remove(&name);
         r.bypass_asking.remove(&name);

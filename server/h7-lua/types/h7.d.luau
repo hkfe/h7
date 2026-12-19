@@ -1763,6 +1763,39 @@ export type H7Error = {
   details: any?,
 }
 
+--- Options of h7.http.get and h7.http.post. timeout_ms covers the whole
+--- request, redirects included (default 30000, at most 120000); max_bytes
+--- caps the body after decoding (default 8 MiB, at most 32 MiB).
+--- @since 1.0
+export type HttpOptions = {
+  headers: {[string]: string}?,
+  timeout_ms: number?,
+  max_bytes: number?,
+}
+
+--- A request for h7.http.request. A table body is sent as JSON, with
+--- Content-Type: application/json unless a header sets it.
+--- @since 1.0
+export type HttpRequest = {
+  url: string,
+  method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?,
+  headers: {[string]: string}?,
+  body: (string | {[string]: any})?,
+  timeout_ms: number?,
+  max_bytes: number?,
+}
+
+--- A response. A 4xx or 5xx is a response too. Header names are
+--- lowercase. :json() decodes the body: (value, nil) or (nil, error).
+--- @since 1.0
+export type HttpResponse = {
+  status: number,
+  headers: {[string]: string},
+  body: string,
+  url: string,
+  json: (self: HttpResponse) -> (any, H7Error?),
+}
+
 
 --- Subscribe by kind. Literal names select the corresponding payload type.
 --- Global handlers hear a folder plugin's bus events only with {from_folders = true}.
@@ -1990,6 +2023,21 @@ declare h7: {
     --- A future resolved once what was set is on disk.
     --- @since 1.0
     flush: () -> Future<boolean>,
+  },
+  --- HTTP requests, only to the hosts in the plugin's [permissions] network
+  --- (the user is asked once per host). H7 checks every host, redirects
+  --- included, before connecting; bare and wildcard hosts never reach a
+  --- private address. Failures are h7/net_* errors.
+  http: {
+    --- Send a request; its future gets the response or an error.
+    --- @since 1.0
+    request: (req: HttpRequest) -> Future<HttpResponse>,
+    --- A GET request.
+    --- @since 1.0
+    get: (url: string, opts: HttpOptions?) -> Future<HttpResponse>,
+    --- A POST request; a table body is sent as JSON.
+    --- @since 1.0
+    post: (url: string, body: string | {[string]: any}, opts: HttpOptions?) -> Future<HttpResponse>,
   },
   --- Publish "<plugin>.<name>". Built-in and home plugins reach every runtime.
   --- Folder plugins reach their own folder and global handlers that opt in.

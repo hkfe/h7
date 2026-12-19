@@ -1,0 +1,298 @@
+//! `h7.http` from a plugin's side, with a stand-in for the network.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use h7_lua::error::{Code, H7Error};
+use h7_lua::{HttpRequest, HttpResponse, NetAccess, PluginId, Scripts, Setup, UiPiece};
+
+/// Records what plugins were let reach and the requests started.
+#[derive(Default)]
+struct FakeNet {
+    allowed: Mutex<Vec<(String, String)>>,
+    started: Mutex<Vec<(u64, String, Vec<String>, HttpRequest)>>,
+    /// The next start fails with this.
+    refuse: Mutex<Option<H7Error>>,
+}
+
+impl FakeNet {
+    fn access(self: &Arc<Self>) -> NetAccess {
+        let (a, b, c) = (self.clone(), self.clone(), self.clone());
+        NetAccess {
+            allowed: Arc::new(move |p: &PluginId, host: &str| {
+                (a.allowed.lock().unwrap().iter()).any(|(x, y)| *x == p.name && y == host)
+            }),
+            allow: Arc::new(move |p: &PluginId, hosts: &[String]| {
+                let mut allowed = b.allowed.lock().unwrap();
+                allowed.extend(hosts.iter().map(|h| (p.name.clone(), h.clone())));
+            }),
+            start: Arc::new(move |id, p: &PluginId, hosts, request| {
+                if let Some(error) = c.refuse.lock().unwrap().take() {
+                    return Err(error);
+                }
+                (c.started.lock().unwrap()).push((id, p.name.clone(), hosts, request));
+                Ok(())
+            }),
+        }
+    }
+
+    fn started(&self) -> Vec<(u64, String, Vec<String>, HttpRequest)> {
+        self.started.lock().unwrap().clone()
+    }
+}
+
+const MANIFEST: &str = "schema = 2\nname = \"web\"\nversion = \"1.0.0\"\ndescription = \"x\"\n\n[h7]\napi = \"^1\"\n\n[permissions]\nnetwork = { hosts = [\"api.example.com\", \"*.example.org\"], why = \"reads the weather\" }\n";
+
+const PLUGIN: &str = r#"
+local function show(ctx, response, err)
+  if err then
+    ctx.notify(err.code)
+  else
+    ctx.notify(response.status .. " " .. response.body)
+  end
+end
+h7.command("get", "", function(url, ctx)
+  show(ctx, h7.http.get(url, { headers = { Accept = "text/plain" } }):await())
+end)
+h7.command("post", "", function(url, ctx)
+  show(ctx, h7.http.post(url, { a = 1, list = h7.array() }):await())
+end)
+h7.command("raw", "", function(_, ctx)
+  show(ctx, h7.http.request({
+    url = "https://api.example.com/x",
+    method = "put",
+    body = "plain",
+    headers = { ["X-B"] = "2", ["X-A"] = "1" },
+    timeout_ms = 999999999,
+    max_bytes = 10,
+  }):await())
+end)
+h7.command("json", "", function(_, ctx)
+  local response = h7.http.get("https://api.example.com/j"):await()
+  local data, err = response:json()
+  if err then
+    ctx.notify(err.code)
+  else
+    ctx.notify(tostring(data.a) .. " " .. tostring(data.b == h7.null) .. " " .. tostring(#data.c))
+  end
+end)
+"#;
+
+fn setup(net: &Arc<FakeNet>) -> (tempfile::TempDir, Scripts) {
+    let dir = tempfile::tempdir().unwrap();
+    let web = dir.path().join("web");
+    fs::create_dir_all(&web).unwrap();
+    fs::write(web.join("plugin.toml"), MANIFEST).unwrap();
+    fs::write(web.join("init.luau"), PLUGIN).unwrap();
+    fs::write(
+        dir.path().join("loose.luau"),
+        r#"h7.command("loose", "", function(_, ctx) h7.http.get("https://api.example.com/") end)"#,
+    )
+    .unwrap();
+    let scripts = load(dir.path(), Some(net.access()));
+    (dir, scripts)
+}
+
+fn load(dir: &Path, net: Option<NetAccess>) -> Scripts {
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![dir.to_path_buf()],
+        net,
+        ..Setup::default()
+    });
+    let output = scripts.take_output();
+    assert!(output.is_empty(), "{output:?}");
+    scripts
+}
+
+fn notices(scripts: &mut Scripts) -> Vec<String> {
+    (scripts.take_output().into_iter())
+        .filter_map(|ui| match ui.piece {
+            UiPiece::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ok(body: &str) -> HttpResponse {
+    HttpResponse {
+        status: 200,
+        headers: BTreeMap::from([("content-type".to_string(), "text/plain".to_string())]),
+        body: body.as_bytes().to_vec(),
+        url: "https://api.example.com/".into(),
+    }
+}
+
+/// Lets the web plugin reach its hosts.
+fn allow(scripts: &mut Scripts) {
+    let output = scripts.take_output();
+    let ui = output
+        .iter()
+        .find(|ui| matches!(ui.piece, UiPiece::Pick { .. }))
+        .unwrap_or_else(|| panic!("no question: {output:?}"));
+    assert!(scripts.reply(&ui.ui_id, Some(0)));
+}
+
+#[test]
+fn a_plugin_without_network_hosts_may_not() {
+    let net = Arc::new(FakeNet::default());
+    let (_dir, mut scripts) = setup(&net);
+    assert!(scripts.run_command("loose", "", None));
+    let said = notices(&mut scripts);
+    assert!(
+        said.iter()
+            .any(|n| n.contains("h7.http is only for plugins that ask for it")),
+        "{said:?}"
+    );
+    assert!(net.started().is_empty());
+}
+
+#[test]
+fn the_user_is_asked_once_for_every_declared_host() {
+    let net = Arc::new(FakeNet::default());
+    let (_dir, mut scripts) = setup(&net);
+    assert!(scripts.run_command("get", "https://api.example.com/a", None));
+    assert!(scripts.run_command("get", "https://api.example.com/b", None));
+    let output = scripts.take_output();
+    let picks: Vec<&String> = (output.iter())
+        .filter_map(|ui| match &ui.piece {
+            UiPiece::Pick { title, .. } => Some(title),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(picks.len(), 1, "{output:?}");
+    assert!(
+        picks[0].starts_with(
+            "Let the web plugin reach api.example.com and *.example.org over the network?"
+        ),
+        "{}",
+        picks[0]
+    );
+    assert!(picks[0].contains("reads the weather"), "{}", picks[0]);
+    assert!(net.started().is_empty());
+    let ui_id = output
+        .iter()
+        .find(|ui| matches!(ui.piece, UiPiece::Pick { .. }))
+        .unwrap()
+        .ui_id
+        .clone();
+    assert!(scripts.reply(&ui_id, Some(0)));
+    assert_eq!(
+        *net.allowed.lock().unwrap(),
+        [
+            ("web".to_string(), "api.example.com".to_string()),
+            ("web".to_string(), "*.example.org".to_string())
+        ]
+    );
+    let started = net.started();
+    assert_eq!(started.len(), 2);
+    let (id, plugin, hosts, request) = &started[0];
+    assert_eq!(plugin, "web");
+    assert_eq!(hosts, &["api.example.com", "*.example.org"]);
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.url, "https://api.example.com/a");
+    assert_eq!(request.headers[0].name, "Accept");
+    assert_eq!(request.timeout, Duration::from_secs(30));
+    assert_eq!(request.max_bytes, 8 << 20);
+    assert!(scripts.fetched(*id, Ok(ok("first"))));
+    let failed = H7Error::new(Code::NetHostDenied, "not declared");
+    assert!(scripts.fetched(started[1].0, Err(failed)));
+    assert_eq!(notices(&mut scripts), ["200 first", "h7/net_host_denied"]);
+    // Each answer is delivered once.
+    assert!(!scripts.fetched(*id, Ok(ok("again"))));
+
+    // Allowed now: no question.
+    assert!(scripts.run_command("get", "https://api.example.com/c", None));
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    assert_eq!(net.started().len(), 3);
+}
+
+#[test]
+fn a_refusal_fails_every_waiting_request_without_asking_again() {
+    let net = Arc::new(FakeNet::default());
+    let (_dir, mut scripts) = setup(&net);
+    assert!(scripts.run_command("get", "https://api.example.com/a", None));
+    let output = scripts.take_output();
+    let ui = output
+        .iter()
+        .find(|ui| matches!(ui.piece, UiPiece::Pick { .. }))
+        .unwrap();
+    assert!(scripts.reply(&ui.ui_id, Some(1)));
+    assert_eq!(notices(&mut scripts), ["h7/perm_denied"]);
+    assert!(scripts.run_command("get", "https://api.example.com/b", None));
+    assert_eq!(notices(&mut scripts), ["h7/perm_denied"]);
+    assert!(net.started().is_empty());
+    assert!(net.allowed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_request_that_cannot_start_fails_its_future() {
+    let net = Arc::new(FakeNet::default());
+    let (_dir, mut scripts) = setup(&net);
+    assert!(scripts.run_command("get", "https://api.example.com/a", None));
+    allow(&mut scripts);
+    let started = net.started();
+    assert!(scripts.fetched(started[0].0, Ok(ok("x"))));
+    assert_eq!(notices(&mut scripts), ["200 x"]);
+    *net.refuse.lock().unwrap() =
+        Some(H7Error::new(Code::NetTooMany, "8 requests are still going").retry(Some(1000)));
+    assert!(scripts.run_command("get", "https://api.example.com/b", None));
+    assert_eq!(notices(&mut scripts), ["h7/net_too_many"]);
+}
+
+#[test]
+fn bodies_headers_and_limits_are_read_from_the_request() {
+    let net = Arc::new(FakeNet::default());
+    let (_dir, mut scripts) = setup(&net);
+    assert!(scripts.run_command("post", "https://api.example.com/p", None));
+    allow(&mut scripts);
+    assert!(scripts.run_command("raw", "", None));
+    let started = net.started();
+    let post = &started[0].3;
+    assert_eq!(post.method, "POST");
+    let body: serde_json::Value = serde_json::from_slice(post.body.as_ref().unwrap()).unwrap();
+    assert_eq!(body, serde_json::json!({"a": 1, "list": []}));
+    assert_eq!(post.headers.len(), 1);
+    assert_eq!(post.headers[0].name, "Content-Type");
+    assert_eq!(post.headers[0].value, "application/json");
+    let raw = &started[1].3;
+    assert_eq!(raw.method, "PUT");
+    assert_eq!(raw.body.as_deref(), Some(&b"plain"[..]));
+    let names: Vec<&str> = raw.headers.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, ["X-A", "X-B"]);
+    assert_eq!(raw.timeout, Duration::from_secs(120));
+    assert_eq!(raw.max_bytes, 10);
+}
+
+#[test]
+fn json_decodes_the_body_with_nulls_kept() {
+    let net = Arc::new(FakeNet::default());
+    let (_dir, mut scripts) = setup(&net);
+    assert!(scripts.run_command("json", "", None));
+    allow(&mut scripts);
+    let id = net.started()[0].0;
+    assert!(scripts.fetched(id, Ok(ok(r#"{"a": 5, "b": null, "c": [1, null, 3]}"#))));
+    assert_eq!(notices(&mut scripts), ["5 true 3"]);
+    assert!(scripts.run_command("json", "", None));
+    let id = net.started()[1].0;
+    assert!(scripts.fetched(id, Ok(ok("not json"))));
+    assert_eq!(notices(&mut scripts), ["h7/bad_argument"]);
+}
+
+#[test]
+fn without_a_network_requests_fail_unavailable() {
+    let net = Arc::new(FakeNet::default());
+    let (dir, _) = setup(&net);
+    let mut scripts = load(dir.path(), None);
+    assert!(scripts.run_command("get", "https://api.example.com/a", None));
+    assert_eq!(notices(&mut scripts), ["h7/unavailable"]);
+}
+
+#[test]
+fn http_is_a_feature() {
+    assert!(h7_lua::api_version::has("http"));
+}
