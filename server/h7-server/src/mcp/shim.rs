@@ -17,8 +17,11 @@
 //!   the end and still answers, and the client drops that answer. A call
 //!   whose host panics, or whose thread cannot start, answers an internal
 //!   error.
+//! - A line longer than [`MAX_LINE`] is read past without being stored,
+//!   and answered with an invalid-request error.
+//! - An error the shim cannot match to a request has no `id`.
 
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -40,6 +43,9 @@ pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
+
+/// The longest line the shim reads, without its line end.
+pub const MAX_LINE: usize = 16 * 1024 * 1024;
 
 /// One tool as `tools/list` shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -205,12 +211,13 @@ impl Shim {
     fn request(&mut self, id: Value, method: &str, params: Value) -> Step {
         let result = match method {
             "ping" => Ok(json!({})),
-            "initialize" => {
-                self.initialized = true;
-                Ok(initialize(&params))
-            }
+            "initialize" => initialize(&params).inspect(|_| self.initialized = true),
             "tools/list" | "tools/call" if !self.initialized => {
                 Err((INVALID_REQUEST, "initialize first".to_owned()))
+            }
+            // The shim never gives out a cursor, so any cursor is invalid.
+            "tools/list" if params.get("cursor").is_some() => {
+                Err((INVALID_PARAMS, "invalid cursor".to_owned()))
             }
             "tools/list" => {
                 return Step::Run(Job {
@@ -231,11 +238,22 @@ impl Shim {
 /// Serves one client: reads lines from `input` until it ends, and writes
 /// each answer as one line to `output`. Host requests run on their own
 /// threads; it returns once input has ended and every one has answered.
-pub fn serve<W, H>(mut input: impl BufRead, output: W, host: H) -> io::Result<()>
+pub fn serve<W, H>(input: impl BufRead, output: W, host: H) -> io::Result<()>
 where
     W: Write + Send,
     H: ToolHost + Sync,
 {
+    serve_lines(input, output, host, MAX_LINE)
+}
+
+/// [`serve`] with lines of at most `max_line` bytes.
+fn serve_lines<W, H>(mut input: impl BufRead, output: W, host: H, max_line: usize) -> io::Result<()>
+where
+    W: Write + Send,
+    H: ToolHost + Sync,
+{
+    // Room for CRLF; the rest of a longer line is read past, not stored.
+    let limit = (max_line as u64).saturating_add(2);
     let mut shim = Shim::new();
     let output = Mutex::new(output);
     let broken: Mutex<Option<io::Error>> = Mutex::new(None);
@@ -244,10 +262,24 @@ where
         let mut line = Vec::new();
         loop {
             line.clear();
-            if input.read_until(b'\n', &mut line)? == 0 {
+            let n = input.by_ref().take(limit).read_until(b'\n', &mut line)?;
+            if n == 0 {
                 return Ok(());
             }
-            match shim.read(&line) {
+            let long = if !line.ends_with(b"\n") && n as u64 == limit {
+                input.skip_until(b'\n')?;
+                true
+            } else {
+                let end = line.strip_suffix(b"\n").unwrap_or(&line[..]);
+                end.strip_suffix(b"\r").unwrap_or(end).len() > max_line
+            };
+            let step = if long {
+                let text = format!("a line is longer than {max_line} bytes");
+                Step::Answer(error(&Value::Null, INVALID_REQUEST, &text))
+            } else {
+                shim.read(&line)
+            };
+            match step {
                 Step::Quiet => {}
                 Step::Answer(answer) => send(output_ref, &answer)?,
                 Step::Run(job) => {
@@ -293,17 +325,23 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// The `initialize` result: the client's version when the shim speaks it,
-/// its own otherwise (the client then decides).
-fn initialize(params: &Value) -> Value {
-    let asked = params.get("protocolVersion").and_then(Value::as_str);
-    let version = asked
-        .filter(|asked| VERSIONS.contains(asked))
-        .unwrap_or(LATEST_VERSION);
-    json!({
+/// its own otherwise (the client then decides). The params must be an
+/// object with a string `protocolVersion`, as the MCP schema requires.
+fn initialize(params: &Value) -> Result<Value, (i64, String)> {
+    let Some(asked) = params.get("protocolVersion").and_then(Value::as_str) else {
+        let text = "initialize needs params with a string protocolVersion";
+        return Err((INVALID_PARAMS, text.to_owned()));
+    };
+    let version = if VERSIONS.contains(&asked) {
+        asked
+    } else {
+        LATEST_VERSION
+    };
+    Ok(json!({
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}},
         "serverInfo": {"name": "h7", "version": env!("CARGO_PKG_VERSION")},
-    })
+    }))
 }
 
 fn call_params(params: Value) -> Result<Work, (i64, String)> {
@@ -356,8 +394,15 @@ fn reply(id: &Value, result: Result<Value, (i64, String)>) -> Value {
     }
 }
 
+/// An error answer. `Value::Null` means no request matched: MCP ids are
+/// never null, so the `id` is left out.
 fn error(id: &Value, code: i64, message: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+    let error = json!({"code": code, "message": message});
+    if id.is_null() {
+        json!({"jsonrpc": "2.0", "error": error})
+    } else {
+        json!({"jsonrpc": "2.0", "id": id, "error": error})
+    }
 }
 
 #[cfg(test)]

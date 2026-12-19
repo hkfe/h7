@@ -150,6 +150,39 @@ fn initialize_does_not_offer_2025_03_26_which_needs_batches() {
 }
 
 #[test]
+fn a_malformed_initialize_is_invalid_params_and_enables_no_tools() {
+    let mut shim = Session::new(TwoTools::default());
+    for line in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":[]}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":20251125}}"#,
+    ] {
+        let out = send(&mut shim, line).unwrap();
+        assert_eq!(out["id"], 1, "{line}");
+        assert_eq!(out["error"]["code"], INVALID_PARAMS, "{line}");
+    }
+    let out = send(
+        &mut shim,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+    )
+    .unwrap();
+    assert_eq!(out["error"]["code"], INVALID_REQUEST);
+}
+
+#[test]
+fn tools_list_with_a_cursor_is_invalid_params() {
+    let mut shim = initialized();
+    let out = send(
+        &mut shim,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"cursor":"x"}}"#,
+    )
+    .unwrap();
+    assert_eq!(out["id"], 3);
+    assert_eq!(out["error"]["code"], INVALID_PARAMS);
+}
+
+#[test]
 fn tools_list_returns_each_tool_with_its_schema() {
     let mut shim = initialized();
     let out = send(
@@ -257,7 +290,7 @@ fn a_host_that_cannot_list_answers_an_internal_error() {
         }
     }
     let mut shim = Session::new(Down);
-    shim.handle(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}"#);
+    shim.handle(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#);
     let out: Value = serde_json::from_str(
         &shim
             .handle(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
@@ -335,7 +368,8 @@ fn bad_input_gets_the_json_rpc_error_codes() {
     let mut shim = initialized();
     let out = send(&mut shim, "{not json").unwrap();
     assert_eq!(out["error"]["code"], PARSE_ERROR);
-    assert_eq!(out["id"], Value::Null);
+    // MCP ids are never null: an error with no request has no id.
+    assert_eq!(out.get("id"), None);
 
     for line in [
         r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#,
@@ -348,6 +382,7 @@ fn bad_input_gets_the_json_rpc_error_codes() {
     ] {
         let out = send(&mut shim, line).unwrap();
         assert_eq!(out["error"]["code"], INVALID_REQUEST, "{line}");
+        assert_ne!(out.get("id"), Some(&Value::Null), "{line}");
     }
     assert!(shim.host().calls().is_empty());
 }
@@ -417,7 +452,7 @@ fn an_answer_is_always_one_line() {
     }
     let mut out = Vec::new();
     let input = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
         "\n",
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}"#,
         "\n",
@@ -448,7 +483,7 @@ fn a_line_that_is_not_utf8_is_a_parse_error_and_serving_goes_on() {
     let lines = answers(&out);
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert_eq!(lines[0]["error"]["code"], PARSE_ERROR);
-    assert_eq!(lines[0]["id"], Value::Null);
+    assert_eq!(lines[0].get("id"), None);
     assert_eq!(lines[1], json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
 }
 
@@ -508,7 +543,7 @@ fn ping_answers_while_a_call_is_still_running() {
         open: Mutex::new(gate),
     };
     let input = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
         "\n",
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"slow"}}"#,
         "\n",
@@ -537,7 +572,7 @@ fn a_host_that_panics_answers_an_internal_error_and_serving_goes_on() {
         }
     }
     let input = concat!(
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
         "\n",
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}"#,
         "\n",
@@ -552,4 +587,74 @@ fn a_host_that_panics_answers_an_internal_error_and_serving_goes_on() {
     assert_eq!(lines[1]["id"], 2);
     assert_eq!(lines[1]["error"]["code"], INTERNAL_ERROR);
     assert_eq!(lines[2], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
+}
+
+#[test]
+fn a_line_over_the_limit_is_read_past_and_serving_goes_on() {
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let max = ping.len();
+    let long = format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"ping","x":"{}"}}"#,
+        "a".repeat(64)
+    );
+    let input = format!("{ping}\r\n{long}\n{ping}");
+    let mut out = Vec::new();
+    serve_lines(input.as_bytes(), &mut out, TwoTools::default(), max).unwrap();
+    let lines = answers(&out);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[0], json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+    assert_eq!(lines[1]["error"]["code"], INVALID_REQUEST);
+    assert_eq!(lines[1].get("id"), None);
+    assert_eq!(lines[2], json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+}
+
+/// Fails every write, or only the answer to one request id.
+struct Broken {
+    id: Option<i64>,
+}
+
+impl Write for Broken {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let answer: Value = serde_json::from_slice(buf).unwrap();
+        match self.id {
+            Some(id) if answer["id"] != id => Ok(buf.len()),
+            _ => Err(io::Error::new(io::ErrorKind::BrokenPipe, "gone")),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn serve_fails_when_the_output_is_broken() {
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"git_status"}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+        "\n",
+    );
+    let err = serve(input.as_bytes(), Broken { id: None }, TwoTools::default()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+}
+
+#[test]
+fn serve_fails_when_only_a_call_answer_cannot_be_written() {
+    // Input ends right after the call, so the error is seen after the end.
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"git_status"}}"#,
+        "\n",
+    );
+    let err = serve(
+        input.as_bytes(),
+        Broken { id: Some(2) },
+        TwoTools::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
 }
