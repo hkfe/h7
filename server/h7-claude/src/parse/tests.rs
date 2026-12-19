@@ -450,6 +450,71 @@ fn a_rate_limit_event_without_its_info_says_nothing() {
     );
 }
 
+/// `rate_limit`'s event with the given `rate_limit_info` fields replaced.
+fn rate_limit_with(status: &str, fields: Value) -> String {
+    let mut event: Value = serde_json::from_str(&rate_limit(status, Some(1.0))).unwrap();
+    for (key, value) in fields.as_object().unwrap() {
+        event["rate_limit_info"][key] = value.clone();
+    }
+    event.to_string()
+}
+
+#[test]
+fn a_rejected_plan_window_on_extra_usage_is_not_limited() {
+    let mut parser = Parser::new();
+    let overage = json!({"isUsingOverage": true, "overageStatus": "allowed"});
+    let seen = limits(parser.line(&rate_limit_with("rejected", overage)));
+    assert!(!seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, None);
+    let warning = json!({"isUsingOverage": false, "overageStatus": "allowed_warning"});
+    assert!(
+        parser
+            .line(&rate_limit_with("rejected", warning))
+            .is_empty()
+    );
+    // Extra usage runs out too: now turns are refused.
+    let refused = json!({"isUsingOverage": false, "overageStatus": "rejected"});
+    let seen = limits(parser.line(&rate_limit_with("rejected", refused)));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(1_796_593_800_000));
+}
+
+#[test]
+fn the_top_level_utilization_counts_for_its_window() {
+    let mut parser = Parser::new();
+    let session = json!({"unifiedWindows": null, "utilization": 0.4});
+    let seen = limits(parser.line(&rate_limit_with("allowed", session)));
+    assert_eq!(seen[0].session, Some(0.4));
+    assert_eq!(seen[0].weekly, None);
+    let weekly = json!({"unifiedWindows": null, "utilization": 0.7, "rateLimitType": "seven_day"});
+    let seen = limits(parser.line(&rate_limit_with("allowed", weekly)));
+    assert_eq!((seen[0].session, seen[0].weekly), (Some(0.4), Some(0.7)));
+    // A window H7 does not show is ignored.
+    let other =
+        json!({"unifiedWindows": null, "utilization": 0.9, "rateLimitType": "seven_day_opus"});
+    assert!(parser.line(&rate_limit_with("allowed", other)).is_empty());
+}
+
+#[test]
+fn a_malformed_rate_limit_keeps_a_rejection() {
+    let mut parser = Parser::new();
+    let rejected = limits(parser.line(&rate_limit("rejected", Some(1.0))));
+    assert!(rejected[0].limited);
+    assert!(
+        parser
+            .line(r#"{"type":"rate_limit_event","rate_limit_info":{}}"#)
+            .is_empty()
+    );
+    assert!(
+        parser
+            .line(&rate_limit_with("rejected", json!({"status": "unknown"})))
+            .is_empty()
+    );
+    let seen = limits(parser.line(&rate_limit("allowed", Some(0.0))));
+    assert!(!seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, None);
+}
+
 #[test]
 fn a_utilization_out_of_range_is_clamped() {
     let mut parser = Parser::new();

@@ -168,26 +168,45 @@ impl Parser {
 
     /// A `rate_limit_event`'s `rate_limit_info`, merged into the limits
     /// known so far: a window it leaves out keeps its last value. Reported
-    /// only when it changes them. `status` is `allowed`, `allowed_warning`
-    /// or `rejected` (refused until `resetsAt`, Unix seconds); only
-    /// `allowed` has been recorded so far.
+    /// only when it changes them. A window's use is
+    /// `unifiedWindows.<window>.utilization`, or the top-level
+    /// `utilization` when `rateLimitType` names that window. `status` is
+    /// `allowed`, `allowed_warning` or `rejected` (refused until
+    /// `resetsAt`, Unix seconds); only `allowed` has been recorded so far.
+    /// A rejected plan window still serves turns while extra usage
+    /// (overage) is in use or allowed. Any other status leaves `limited`
+    /// as it was.
     fn limits(&mut self, info: &Value) -> Vec<Event> {
         if !info.is_object() {
             return Vec::new();
         }
         let mut limits = self.limits.clone().unwrap_or_default();
-        let windows = &info["unifiedWindows"];
-        let used = |window: &str| {
-            (windows[window]["utilization"].as_f64())
+        let fraction = |value: &Value| {
+            (value.as_f64())
                 .filter(|u| u.is_finite())
                 .map(|u| u.clamp(0.0, 1.0))
         };
+        let used = |window: &str| {
+            fraction(&info["unifiedWindows"][window]["utilization"]).or_else(|| {
+                (info["rateLimitType"] == window)
+                    .then(|| fraction(&info["utilization"]))
+                    .flatten()
+            })
+        };
         limits.session = used("five_hour").or(limits.session);
         limits.weekly = used("seven_day").or(limits.weekly);
-        limits.limited = info["status"] == "rejected";
-        limits.resets_at_ms = (info["resetsAt"].as_u64())
-            .filter(|_| limits.limited)
-            .map(|s| s.saturating_mul(1000));
+        let status = info["status"].as_str();
+        if matches!(status, Some("allowed" | "allowed_warning" | "rejected")) {
+            let overage = info["isUsingOverage"] == true
+                || matches!(
+                    info["overageStatus"].as_str(),
+                    Some("allowed" | "allowed_warning")
+                );
+            limits.limited = status == Some("rejected") && !overage;
+            limits.resets_at_ms = (info["resetsAt"].as_u64())
+                .filter(|_| limits.limited)
+                .map(|s| s.saturating_mul(1000));
+        }
         if self.limits.as_ref() == Some(&limits) {
             return Vec::new();
         }
