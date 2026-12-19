@@ -14,10 +14,27 @@ pub use backend::{ClaudeBackend, catalog};
 pub use complete::Completion;
 pub use h7_backend::{Approval, Event, Image, Question, QuestionOption};
 pub use parse::{Parser, QUESTION_TOOL, content_text};
-pub use process::{Claude, Launch, STALL, STDIN_QUEUE, help_has};
+pub use process::{Claude, ClaudeLine, Direction, Launch, STALL, STDIN_QUEUE, help_has};
 pub use wire::{HookEvent, initialize};
 
 static LOG: OnceLock<fn(&str)> = OnceLock::new();
+static TAP: OnceLock<fn(&ClaudeLine<'_>)> = OnceLock::new();
+
+/// Shows every line to and from each `claude` process to `tap` (the
+/// server's debug tap). Set once; `tap` must be cheap when nobody looks.
+pub fn set_line_tap(tap: fn(&ClaudeLine<'_>)) {
+    let _ = TAP.set(tap);
+}
+
+fn tap_line(direction: Direction, pid: u32, line: &str) {
+    if let Some(tap) = TAP.get() {
+        tap(&ClaudeLine {
+            direction,
+            pid,
+            line,
+        });
+    }
+}
 
 /// Sends process diagnostics to the server's log instead of stderr.
 pub fn set_log(write: fn(&str)) {

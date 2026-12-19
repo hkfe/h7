@@ -16,6 +16,7 @@ mod commands;
 mod conn;
 mod crash;
 mod debug_cmd;
+mod debug_stats;
 mod events;
 mod hub;
 mod job;
@@ -85,6 +86,7 @@ fn main() -> ExitCode {
     private_home(&home);
     log::init(&home);
     h7_core::set_claude_log(|text| log::write(text));
+    h7_core::set_claude_tap(tap::claude_line);
     h7_core::testkit::set_home(&home);
     // A panic from here on leaves a record in <home>/crashes.
     crash::install_hook(home.clone());
@@ -199,6 +201,8 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
         endpoint.display(),
         std::process::id()
     ));
+    // Kept for the server's life: dropping a JoinHandle does not stop it.
+    let _trace = tap::trace_to_dir();
     let hub = Hub::new(core, &held, stores);
     // The last server's threads are back before any client is served: one
     // that reopens its chat, or its thread by id, finds it as it was.

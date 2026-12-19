@@ -11,6 +11,8 @@ pub const UI_SCREEN: &str = "ui.screen";
 pub const UI_KEYS: &str = "ui.keys";
 /// `list` UI pieces.
 pub const UI_LIST: &str = "ui.list";
+/// `form` UI pieces, and `ui.form.reply`.
+pub const UI_FORM: &str = "ui.form";
 /// Image attachments.
 pub const IMAGES: &str = "images";
 /// The error codes after `internal`, and `retry`, `after_ms` and
@@ -25,7 +27,9 @@ pub const LANES: &str = "lanes";
 pub const DEBUG: &str = "debug";
 
 /// Every capability this build can grant.
-pub const ALL: &[&str] = &[UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES, DEBUG];
+pub const ALL: &[&str] = &[
+    UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES, DEBUG, UI_FORM,
+];
 
 /// A set of capabilities from [`ALL`], one bit each.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

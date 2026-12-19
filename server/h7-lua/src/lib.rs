@@ -61,6 +61,7 @@ mod problems;
 pub mod scrub;
 pub mod secret;
 mod settings;
+mod settings_form;
 pub mod stats;
 mod store;
 mod task;
@@ -75,6 +76,7 @@ pub use health::Check;
 pub use http::{HttpHeader, HttpRequest, HttpResponse, NetAccess, StartFetch};
 pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 pub use scrub::{ScrubError, Scrubber};
+pub use settings_form::{FormAnswer, form_key};
 pub use stats::{PluginStats, StatsBook, Times};
 pub use store::{StoreBook, StoreWrite};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};
@@ -92,7 +94,7 @@ use std::time::{Duration, Instant, SystemTime};
 use budget::{Gate, Stamps, Trip, Verdict};
 use h7_core::gate::{GateRequest, Narrow, OfferChoice, RuleScope, Verdicts};
 use h7_core::{Completion, Core, Session};
-pub use h7_protocol::{KeyBinding, Level, SessionInfo, UiPiece};
+pub use h7_protocol::{FieldKind, FormField, FormOp, KeyBinding, Level, SessionInfo, UiPiece};
 use mlua::thread::ThreadStatus;
 use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Table, Value};
 use serde::Serialize;
@@ -580,6 +582,8 @@ type Handler = (String, String, Rc<PluginId>, Function, bool);
 struct Registry {
     /// The script being loaded.
     loading: String,
+    /// Increases at the start of each file, including nested requires.
+    load_number: u64,
     /// The settings of every plugin that declares some, read now.
     settings: settings::Book,
     /// The problems plugins raised (`ctx.problem`, `h7.fail`).
@@ -724,6 +728,7 @@ struct Registry {
     /// Store writes whose futures this runtime resolves.
     flushes: Vec<store::Flush>,
     store: StoreBook,
+    store_generations: store::Generations,
     /// What runs once the entry point under way returns.
     ready: std::collections::VecDeque<task::Ready>,
     /// Whether [`Scripts::settle`] runs.
@@ -930,6 +935,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
     let (outer, outer_acting, counted) = {
         let mut r = registry.borrow_mut();
         r.stack.push(name.to_string());
+        r.load_number += 1;
         let (wanted, runs) = permissions_of(&mut r, &id, name, &code);
         if !wanted.is_empty() {
             let plugin = plugin_of(&file).to_string();
@@ -944,7 +950,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         // A library acts as the plugin that required it.
         let acting = match r.library(&id) {
             true => r.acting.clone(),
-            false => Some(id),
+            false => Some(Rc::clone(&id)),
         };
         (
             std::mem::replace(&mut r.loading, file.clone()),
@@ -952,7 +958,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             counted,
         )
     };
-    let before = Registered::of(&registry.borrow());
+    let before = Registered::of(&registry.borrow(), id);
     registry.borrow_mut().load_clock.push(Duration::ZERO);
     let started = Instant::now();
     let result = (lua.load(code).set_name(format!("@{file}")))
@@ -992,8 +998,14 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             // What it registered before the error goes: it did not load.
             r.exports
                 .retain(|export| export.script != file && export.owner.name != name);
-            before.restore(&mut r, &file);
+            let futures = before.restore(&mut r, &file);
             drop(r);
+            // A cached submodule can still hand out a removed task's future.
+            let cancelled =
+                error::H7Error::new(error::Code::Cancelled, "the script failed to load");
+            for future in futures {
+                let _ = task::cancel_with(lua, registry, &future, &cancelled);
+            }
             // Its own error goes under its own name, once.
             registry.borrow_mut().show(UiPiece::Notice {
                 text: format!("script {file}: {}", clean(&e)),
@@ -1007,6 +1019,8 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
 /// What scripts had registered before one loads, to take back what that
 /// one registered if it fails part-way.
 struct Registered {
+    load_number: u64,
+    owner: Rc<PluginId>,
     commands: Vec<(ScriptCommand, Rc<PluginId>, Function)>,
     approvals: Vec<(String, Rc<PluginId>, Function)>,
     keys: Vec<(KeyBinding, String, Rc<PluginId>, Function)>,
@@ -1016,8 +1030,10 @@ struct Registered {
 }
 
 impl Registered {
-    fn of(r: &Registry) -> Registered {
+    fn of(r: &Registry, plugin: Rc<PluginId>) -> Registered {
         Registered {
+            load_number: r.load_number,
+            owner: r.acting.clone().unwrap_or(plugin),
             commands: r.commands.clone(),
             approvals: r.approvals.clone(),
             keys: r.keys.clone(),
@@ -1029,11 +1045,32 @@ impl Registered {
 
     /// Drops the commands, handlers and keys of `file`, puts back what
     /// they replaced, and the theme, motion and words as they were.
-    fn restore(self, r: &mut Registry, file: &str) {
+    /// Returns the futures to cancel once its callbacks are gone.
+    fn restore(self, r: &mut Registry, file: &str) -> Vec<Rc<RefCell<task::FutureState>>> {
         r.commands.retain(|(c, ..)| c.script != file);
         r.handlers.retain(|(_, script, ..)| script != file);
-        // What it spawned before it failed never runs.
-        r.tasks.retain(|_, task| task.script != file);
+        // Roll back only work registered during this load for the plugin
+        // it acted as. A folder's libraries act as their caller. Earlier
+        // registrations and dependencies with their own owners survive.
+        let keep =
+            |number: u64, owner: &Rc<PluginId>| number < self.load_number || self.owner != *owner;
+        r.timers.retain(|_, t| keep(t.load_number, &t.owner));
+        let futures = r
+            .tasks
+            .extract_if(.., |_, t| !keep(t.ctx.load_number, &t.owner))
+            .filter_map(|(_, t)| t.future)
+            .collect();
+        // An on_done callback may already be queued or still on its future.
+        let keep_call = |call: &task::DoneCall| keep(call.ctx.load_number, &call.owner);
+        r.ready.retain(|ready| match ready {
+            task::Ready::Call(call, ..) => keep_call(call),
+            task::Ready::Start(id) | task::Ready::Resume(id, ..) => r.tasks.contains_key(id),
+        });
+        for (_, future) in &r.pending {
+            if let Some(state) = future.upgrade() {
+                state.borrow_mut().on_done.retain(keep_call);
+            }
+        }
         // What it emitted is not delivered: it never loaded.
         r.bus
             .retain(|emitted| emitted.script.as_deref() != Some(file));
@@ -1058,6 +1095,7 @@ impl Registered {
         r.theme = self.theme;
         r.motion = self.motion;
         r.words = self.words;
+        futures
     }
 }
 
@@ -1380,6 +1418,7 @@ struct Timer {
     /// An `h7.after` callback continues the bus event that scheduled it.
     depth: u32,
     script: String,
+    load_number: u64,
     owner: Rc<PluginId>,
     function: Function,
     /// The task of its last run, while that waits: an `h7.every` timer
@@ -1969,6 +2008,7 @@ impl Scripts {
             ..Registry::default()
         }));
         let found = scan(&self.dirs());
+        self.registry.borrow_mut().store_generations = self.store.generations(&found);
         self.stamps = stamps(&found);
         self.manifest_stamps = manifest_stamps(&found);
         self.plugin_stamps = plugin_stamps(&found);
@@ -3186,8 +3226,8 @@ impl Scripts {
             own: session.cloned(),
             window: from.window,
             row: from.row,
-            within: None,
             depth: from.depth,
+            ..task::EntryCtx::default()
         };
         let parked = match self.lua.create_thread(function.clone()) {
             Ok(thread) => {

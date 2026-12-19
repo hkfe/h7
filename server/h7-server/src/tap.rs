@@ -6,6 +6,9 @@
 //! Records are bounded and redacted here, always: a body is at most
 //! [`MAX_BODY`] bytes of JSON, secrets (`nonce`, `proof`, `token`, ...)
 //! become `"…"`, and image data becomes its size and hash.
+//!
+//! With `H7_TRACE_DIR` set (tests and CI do), every record also goes to a
+//! file there: [`trace_to_dir`].
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -48,6 +51,9 @@ const SECRETS: &[&str] = &[
 
 static BUS: OnceLock<broadcast::Sender<Arc<TapRecord>>> = OnceLock::new();
 static TAPPERS: AtomicUsize = AtomicUsize::new(0);
+/// Tappers whose filter names Claude's lines: only then are they made,
+/// so a flood of tokens never crowds out what other tappers watch.
+static CLAUDE_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 
 fn bus() -> &'static broadcast::Sender<Arc<TapRecord>> {
     BUS.get_or_init(|| broadcast::channel(CAPACITY).0)
@@ -122,6 +128,41 @@ pub fn wire(
     Some(record)
 }
 
+/// A line to or from a `claude` process: always sensitive (it is the
+/// chat itself). A JSON line is nested under `line`, so Claude's own
+/// `session_id` is not taken for an H7 thread, with its `type` beside it
+/// for `--type` and for what redaction keeps. Any other line (stderr) is
+/// kept as text, cut to [`LONG`] characters.
+pub fn claude_line(seen: &h7_core::ClaudeLine<'_>) {
+    if CLAUDE_TAPPERS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    emit(|| claude_record(seen.direction, seen.pid, seen.line));
+}
+
+fn claude_record(direction: h7_core::ClaudeDirection, pid: u32, line: &str) -> TapRecord {
+    let kind = match direction {
+        h7_core::ClaudeDirection::In => TapKind::ClaudeIn,
+        h7_core::ClaudeDirection::Out => TapKind::ClaudeOut,
+        h7_core::ClaudeDirection::Err => TapKind::ClaudeErr,
+    };
+    let parsed = serde_json::from_str::<Value>(line).ok();
+    let line_type = parsed
+        .as_ref()
+        .and_then(|v| v.get("type"))
+        .and_then(Value::as_str)
+        .map(|t| cut(t, ID));
+    let line_value = parsed.unwrap_or_else(|| Value::String(cut(line, LONG)));
+    let mut body = json!({ "pid": pid, "line": line_value });
+    if let Some(line_type) = line_type {
+        body["type"] = json!(line_type);
+    }
+    let mut record = record(kind, None, None, body);
+    record.sensitive = true;
+    record.bytes = Some(line.len() as u64);
+    record
+}
+
 /// The thread a message is about, where it says.
 fn session_of(body: &Value) -> Option<String> {
     let found = body
@@ -176,7 +217,7 @@ pub fn bound(body: Value) -> Value {
     }
     // Only short strings and numbers are kept: what is left always fits.
     let mut summary = Map::new();
-    for key in ["type", "id", "kind", "session_id", "code"] {
+    for key in ["type", "id", "kind", "session_id", "code", "pid"] {
         match body.get(key) {
             Some(Value::String(text)) => {
                 summary.insert(key.into(), json!(cut(text, ID)));
@@ -265,19 +306,84 @@ impl Drop for Tapping {
 /// comes to carry the news.
 const LOST_EVERY: Duration = Duration::from_millis(500);
 
-/// Counts a tapper while it lives.
-struct Subscriber(broadcast::Receiver<Arc<TapRecord>>);
+/// `H7_TRACE_DIR`: when set and not empty, every record also goes to
+/// `<dir>/server-<pid>.jsonl`, one JSON line each, written out whenever
+/// the bus is drained, so a test that fails, or a server that dies, still
+/// leaves what it did. For tests and CI: the records are bounded and
+/// redacted as for any tapper, but a person's words are in them. `None`
+/// when it is not set or the file cannot be made (said in the log).
+pub fn trace_to_dir() -> Option<JoinHandle<()>> {
+    use std::io::Write;
+
+    let dir = std::env::var_os("H7_TRACE_DIR").filter(|d| !d.is_empty())?;
+    let path = std::path::Path::new(&dir).join(format!("server-{}.jsonl", std::process::id()));
+    let opened = std::fs::create_dir_all(&dir).and_then(|()| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+    });
+    let file = match opened {
+        Ok(file) => file,
+        Err(e) => {
+            crate::log::write(format!(
+                "H7_TRACE_DIR: cannot write {}: {e}",
+                path.display()
+            ));
+            return None;
+        }
+    };
+    crate::log::write(format!("tracing every record to {}", path.display()));
+    // Not Claude's lines: a trace is for H7's own side, and parsing every
+    // token would slow the tests it is there to explain.
+    let mut listener = Subscriber::new(false);
+    Some(tokio::spawn(async move {
+        let mut out = std::io::BufWriter::new(file);
+        loop {
+            let record = match listener.0.recv().await {
+                Ok(record) => record,
+                Err(RecvError::Lagged(n)) => Arc::new(TapRecord {
+                    ts_us: now_us(),
+                    kind: TapKind::Lost,
+                    conn: None,
+                    client_kind: None,
+                    session: None,
+                    bytes: None,
+                    sensitive: false,
+                    body: json!({ "lost": n }),
+                }),
+                Err(RecvError::Closed) => break,
+            };
+            if serde_json::to_writer(&mut out, &*record).is_ok() {
+                let _ = out.write_all(b"\n");
+            }
+            if listener.0.is_empty() {
+                let _ = out.flush();
+            }
+        }
+        let _ = out.flush();
+    }))
+}
+
+/// Counts a tapper while it lives (and whether it wants Claude's lines).
+struct Subscriber(broadcast::Receiver<Arc<TapRecord>>, bool);
 
 impl Subscriber {
-    fn new() -> Subscriber {
+    fn new(claude: bool) -> Subscriber {
         TAPPERS.fetch_add(1, Ordering::Relaxed);
-        Subscriber(bus().subscribe())
+        if claude {
+            CLAUDE_TAPPERS.fetch_add(1, Ordering::Relaxed);
+        }
+        Subscriber(bus().subscribe(), claude)
     }
 }
 
 impl Drop for Subscriber {
     fn drop(&mut self) {
         TAPPERS.fetch_sub(1, Ordering::Relaxed);
+        if self.1 {
+            CLAUDE_TAPPERS.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -289,7 +395,7 @@ impl Tapping {
     /// Subscribes at once, but forwards only after [`Tapping::go`]: what
     /// happens in between waits, so the `ok` to `debug.tap` can go first.
     pub fn start(conn: Conn, filter: TapFilter) -> Tapping {
-        let mut listener = Subscriber::new();
+        let mut listener = Subscriber::new(filter.wants_claude());
         let open = Arc::new(Mutex::new(true));
         let gate = Arc::clone(&open);
         let (go, started) = oneshot::channel::<()>();
@@ -378,6 +484,30 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_claude_line_is_sensitive_redacted_and_typed() {
+        use h7_core::ClaudeDirection;
+        let out = claude_record(
+            ClaudeDirection::Out,
+            7,
+            r#"{"type":"system","session_id":"c-1","api_key":"sk-x"}"#,
+        );
+        assert_eq!(out.kind, TapKind::ClaudeOut);
+        assert!(out.sensitive);
+        assert_eq!(out.body["type"], "system");
+        assert_eq!(out.body["pid"], 7);
+        assert_eq!(out.body["line"]["api_key"], "…");
+        // Claude's own session id is not an H7 thread.
+        assert_eq!(out.session, None);
+        let err = claude_record(ClaudeDirection::Err, 7, &"e".repeat(5000));
+        assert_eq!(err.kind, TapKind::ClaudeErr);
+        assert!(err.body.get("type").is_none());
+        let text = err.body["line"].as_str().unwrap();
+        assert!(text.starts_with(&"e".repeat(LONG)), "{text}");
+        assert!(text.ends_with("…(+3976 bytes)"), "{text}");
+        assert_eq!(err.bytes, Some(5000));
+    }
 
     #[test]
     fn emit_builds_nothing_when_nobody_listens() {

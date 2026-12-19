@@ -27,6 +27,7 @@ usage: h7 debug [filters] [--out FILE] [--json] [--redact] [--count N]
        h7 debug state [--json]
        h7 debug clients
        h7 debug view FILE [filters] [--json] [--redact]
+       h7 debug stats FILE [filters] [--json]
 
 Watches what this home's H7 server does, live: every line each client
 sends and gets, clients coming and going, and server.log lines. Bodies are
@@ -36,7 +37,9 @@ filters (each but --grep may repeat, or take a comma-separated list):
   --session ID       one thread
   --conn N           one connection (h7 debug clients lists them)
   --client-kind K    tui, web, qa, debug, cli, ...
-  --kind K           in, out, wire (both), life, log
+  --kind K           in, out, wire (both), life, log; claude (its
+                     stdin, stdout and stderr: the chat itself; shown
+                     only when named), claude_in, claude_out, claude_err
   --type GLOB        message type: session.*, *error*
   --grep TEXT        records whose body contains TEXT (any case)
   --self             this command's own requests too
@@ -61,9 +64,14 @@ struct Options {
 #[derive(Debug, PartialEq)]
 enum Action {
     Tap(Box<Options>),
-    State { json: bool },
+    State {
+        json: bool,
+    },
     Clients,
     View(PathBuf, Box<Options>),
+    /// `h7 debug stats FILE`: request counts, latencies, errors and
+    /// unanswered requests in a recording.
+    Stats(PathBuf, Box<Options>),
     Help,
 }
 
@@ -81,6 +89,9 @@ pub fn command(args: &[String]) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Action::View(path, options) => view(&path, &options),
+        Action::Stats(path, options) => {
+            crate::debug_stats::stats(&path, &options.filter, options.json)
+        }
         live => live_command(live),
     };
     match run {
@@ -97,6 +108,7 @@ fn parse(args: &[String]) -> Result<Action, String> {
         Some("state") => ("state", &args[1..]),
         Some("clients") => ("clients", &args[1..]),
         Some("view") => ("view", &args[1..]),
+        Some("stats") => ("stats", &args[1..]),
         Some("help" | "-h" | "--help") => return Ok(Action::Help),
         _ => ("tap", args),
     };
@@ -149,7 +161,11 @@ fn parse(args: &[String]) -> Result<Action, String> {
                 }
                 options.count = Some(count);
             }
-            other if verb == "view" && file.is_none() && !other.starts_with('-') => {
+            other
+                if matches!(verb, "view" | "stats")
+                    && file.is_none()
+                    && !other.starts_with('-') =>
+            {
                 file = Some(PathBuf::from(other));
             }
             other => return Err(format!("unknown argument: {other}")),
@@ -159,6 +175,10 @@ fn parse(args: &[String]) -> Result<Action, String> {
         "state" => Action::State { json: options.json },
         "clients" => Action::Clients,
         "view" => Action::View(file.ok_or("view needs a file")?, Box::new(options)),
+        "stats" if options.grep.is_some() || options.out.is_some() || options.redact => {
+            return Err("stats takes filters and --json only".into());
+        }
+        "stats" => Action::Stats(file.ok_or("stats needs a file")?, Box::new(options)),
         _ => Action::Tap(Box::new(options)),
     })
 }
@@ -178,6 +198,10 @@ fn kinds(name: &str) -> Result<Vec<TapKind>, String> {
         "life" => vec![TapKind::Life],
         "log" => vec![TapKind::Log],
         "lost" => vec![TapKind::Lost],
+        "claude" => vec![TapKind::ClaudeIn, TapKind::ClaudeOut, TapKind::ClaudeErr],
+        "claude_in" => vec![TapKind::ClaudeIn],
+        "claude_out" => vec![TapKind::ClaudeOut],
+        "claude_err" => vec![TapKind::ClaudeErr],
         other => return Err(format!("not a record kind: {other}")),
     })
 }
@@ -237,7 +261,7 @@ fn live_command(action: Action) -> Result<(), String> {
                 Ok(())
             }
             Action::Tap(options) => tap(&mut server, &options).await,
-            Action::View(..) | Action::Help => Ok(()),
+            Action::View(..) | Action::Stats(..) | Action::Help => Ok(()),
         }
     })
 }
@@ -351,7 +375,7 @@ fn redact(mut record: TapRecord) -> TapRecord {
         return record;
     }
     let mut kept = Map::new();
-    for key in ["type", "id", "session_id", "code", "ui_id", "seq"] {
+    for key in ["type", "id", "session_id", "code", "ui_id", "seq", "pid"] {
         if let Some(value) = record.body.get(key) {
             kept.insert(key.into(), value.clone());
         }
@@ -362,6 +386,22 @@ fn redact(mut record: TapRecord) -> TapRecord {
     kept.insert("redacted".into(), json!(true));
     record.body = Value::Object(kept);
     record
+}
+
+/// A line to or from `claude`: `claude 4242 stream_event {...}`.
+fn claude(body: &Value) -> String {
+    let line = &body["line"];
+    let what = match line {
+        Value::String(text) => text.clone(),
+        Value::Object(map) => {
+            let kind = map.get("type").and_then(Value::as_str).unwrap_or("?");
+            format!("{kind} {line}")
+        }
+        // Redacted: only its type is left.
+        Value::Null => body["type"].as_str().unwrap_or("…").to_string(),
+        other => other.to_string(),
+    };
+    format!("claude {} {what}", body["pid"])
 }
 
 /// One line: `10:02:03.123  17 tui   s3-1    ->  session.send #4  {"text":"hi"}`.
@@ -391,6 +431,9 @@ fn pretty(record: &TapRecord, me: Option<u64>, width: Option<usize>, color: bool
             "!!",
             format!("lost {} records (reading too slowly)", record.body["lost"]),
         ),
+        TapKind::ClaudeIn => (">>", claude(&record.body)),
+        TapKind::ClaudeOut => ("<<", claude(&record.body)),
+        TapKind::ClaudeErr => ("!>", claude(&record.body)),
         TapKind::Other => ("??", record.body.to_string()),
     };
     let mut line = format!("{time}  {who:<10} {session:<10} {mark}  {what}");
@@ -717,6 +760,15 @@ mod tests {
         assert_eq!(file, PathBuf::from("t.jsonl"));
         assert_eq!(options.filter.kinds, [TapKind::Log]);
         assert!(parse(&args("view")).is_err());
+        assert!(parse(&args("stats")).is_err());
+        assert!(parse(&args("stats t.jsonl --grep x")).is_err());
+        let Action::Stats(file, options) = parse(&args("stats t.jsonl --conn 3 --json")).unwrap()
+        else {
+            panic!("not stats");
+        };
+        assert_eq!(file, PathBuf::from("t.jsonl"));
+        assert_eq!(options.filter.conns, [3]);
+        assert!(options.json);
         assert!(parse(&args("--kind teleport")).is_err());
         assert!(parse(&args("--client-kind robot")).is_err());
         assert!(parse(&args("--conn x")).is_err());
@@ -728,6 +780,30 @@ mod tests {
             "--out needs a value"
         );
         assert!(parse(&args("--count 0")).is_err());
+    }
+
+    #[test]
+    fn claude_lines_show_only_when_asked() {
+        let Action::Tap(asked) = parse(&args("--kind claude")).unwrap() else {
+            panic!("not a tap");
+        };
+        assert_eq!(
+            asked.filter.kinds,
+            [TapKind::ClaudeIn, TapKind::ClaudeOut, TapKind::ClaudeErr]
+        );
+        let line = record(
+            TapKind::ClaudeOut,
+            json!({"pid": 4242, "type": "result", "line": {"type": "result", "result": "hi"}}),
+        );
+        let shown = pretty(&line, None, None, false);
+        assert!(shown.contains("<<  claude 4242 result"), "{shown}");
+        let kept = redact(line);
+        assert_eq!(
+            kept.body,
+            json!({"type": "result", "pid": 4242, "redacted": true})
+        );
+        let shown = pretty(&kept, None, None, false);
+        assert!(shown.ends_with("<<  claude 4242 result"), "{shown}");
     }
 
     #[test]
