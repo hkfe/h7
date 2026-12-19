@@ -7,7 +7,8 @@
 --              slowest and the 95th percentile, errors and overruns
 --
 --   tab    next view          enter  the plugin's log
---   d      turn it on or off  s      its settings (/plugin settings)
+--   d      turn it on or off (the plugins reload; the list closes)
+--   s      its settings (/plugin settings)
 --   r      read again         esc    close
 --
 -- It reads and changes plugins with h7.plugins (the manage permission,
@@ -263,7 +264,14 @@ key_of = function(key, ctx)
     end
     local on = target.state == "disabled"
     h7.plugins.enable(target.name, on)
-    ctx.notify(if on then target.name .. " turned on" else target.name .. " turned off (plugins.disabled)")
+    -- The plugins load again with it, this one too: the list closes
+    -- rather than wait on a view the new runtime does not have.
+    shown[window] = nil
+    ctx.close(KEY)
+    ctx.notify(
+      (if on then target.name .. " turned on" else target.name .. " turned off (plugins.disabled)")
+        .. "; /plugins shows it once the plugins reload"
+    )
   end
 end
 

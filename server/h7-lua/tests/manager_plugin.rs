@@ -162,9 +162,15 @@ fn d_turns_a_plugin_off_and_on_but_never_the_manager() {
     );
     let notes: Vec<Value> = shown(&mut w.scripts);
     assert!(
+        notes.iter().any(|p| p["text"]
+            == "git turned off (plugins.disabled); /plugins shows it once the plugins reload"),
+        "{notes:?}"
+    );
+    // The plugins rebuild: the list closes rather than outlive its runtime.
+    assert!(
         notes
             .iter()
-            .any(|p| p["text"] == "git turned off (plugins.disabled)"),
+            .any(|p| p["kind"] == "close" && p["key"] == "plugins"),
         "{notes:?}"
     );
     let text = fs::read_to_string(w.home.join("config.toml")).unwrap();
@@ -173,15 +179,19 @@ fn d_turns_a_plugin_off_and_on_but_never_the_manager() {
         "{text}"
     );
     // sleepy is off: d turns it on.
+    assert!(w.scripts.run_command_from(Some(1), "plugins", "", None));
+    shown(&mut w.scripts);
     assert!(
         w.scripts
             .view_key_from(Some(1), "plugins", "d", None, SIZE, Some("sleepy".into()))
     );
-    assert!(
-        shown(&mut w.scripts)
-            .iter()
-            .any(|p| p["text"] == "sleepy turned on")
-    );
+    assert!(shown(&mut w.scripts).iter().any(|p| {
+        p["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("sleepy turned on"))
+    }));
+    assert!(w.scripts.run_command_from(Some(1), "plugins", "", None));
+    shown(&mut w.scripts);
     assert!(
         w.scripts
             .view_key_from(Some(1), "plugins", "d", None, SIZE, Some("manager".into()))
