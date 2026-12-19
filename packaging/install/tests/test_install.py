@@ -393,8 +393,9 @@ class InstallTest(InstallCase):
             # The PATH a new terminal reads from the registry has it, and so
             # does this PowerShell, checked before it says so.
             # (Or, off CI, the h7 on this PC's PATH that comes first, named.)
+            # The home may be spelled with 8.3 names (RUNNER~1) or in full.
             self.assertTrue(
-                f"new terminals run h7 from {self.home / 'bin'}" in done.stdout
+                "new terminals run h7 from " in done.stdout
                 or "comes first on your PATH" in done.stdout,
                 done.stdout,
             )
