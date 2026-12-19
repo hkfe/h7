@@ -1629,6 +1629,23 @@ export type PresenceStatus = {
   text: string,
 }
 
+--- An OS notification for h7.os.notify.
+--- @since 1.0
+export type OsNote = {
+  --- First line, at most 120 characters are shown.
+  --- @since 1.0
+  title: string,
+  --- Text under the title, at most 400 characters are shown.
+  --- @since 1.0
+  body: string?,
+  --- Notes with the same tag are about the same thing, such as a thread. At most 64 bytes.
+  --- @since 1.0
+  tag: string?,
+  --- How much the note asks for attention. Defaults to "normal".
+  --- @since 1.0
+  urgency: ("low" | "normal" | "critical")?,
+}
+
 --- A background session to start.
 --- @since 1.0
 export type AgentStart = {
@@ -1773,7 +1790,7 @@ export type Secret = {
 }
 
 --- Options of h7.http.get and h7.http.post. timeout_ms covers the whole
---- request, redirects included (default 30000, at most 120000); max_bytes
+--- request, redirects included (default 30000, at most 60000); max_bytes
 --- caps the body after decoding (default 8 MiB, at most 32 MiB).
 --- @since 1.0
 export type HttpOptions = {
@@ -1976,6 +1993,15 @@ declare h7: {
     --- @since 1.0
     status: () -> PresenceStatus,
   },
+  --- Operating-system services.
+  --- @since 1.0
+  os: {
+    --- Show an OS notification with the notify permission; never for a folder's plugins.
+    --- True once handed on, else false and h7/perm_pending (the first call asks the user
+    --- and shows nothing), h7/perm_denied, h7/too_many or h7/unavailable.
+    --- @since 1.0
+    notify: (note: OsNote) -> (boolean, H7Error?),
+  },
   --- Start background sessions with the agents permission.
   --- @since 1.0
   agents: {
@@ -1989,6 +2015,20 @@ declare h7: {
   --- Load a plugin or module by name and return its value.
   --- @since 1.0
   require: (name: string) -> any,
+  --- Publish an interface such as "git.status" at a version such as "1.3.0".
+  --- A schema-2 plugin declares the name and version in [exports] provides.
+  --- Exported functions answer at once and cannot wait on a future.
+  --- They run as the caller. H7 copies JSON data in the API, arguments
+  --- and results and makes the copies read-only.
+  --- @since 1.0
+  provide: (interface: string, version: string, api: {[string]: any}) -> (),
+  --- Get the highest matching version from plugins loaded in this runtime.
+  --- The first plugin name alphabetically wins ties. Pass a semver range
+  --- such as "^1" or omit it for any version. Call inside a handler to
+  --- include plugins loaded after yours. Returns nil and h7/export_missing
+  --- if nobody provides the interface, or h7/export_version if no version fits.
+  --- @since 1.0
+  use: (interface: string, range: string?) -> ({[string]: any}?, H7Error?),
   --- List all sessions the server holds, including dormant ones.
   --- @since 1.0
   sessions: () -> {SessionInfo},
@@ -2039,7 +2079,8 @@ declare h7: {
   --- HTTP requests, only to the hosts in the plugin's [permissions] network
   --- (the user is asked once per host). H7 checks every host, redirects
   --- included, before connecting; bare and wildcard hosts never reach a
-  --- private address. Failures are h7/net_* errors.
+  --- private address. Failures are h7/net_* errors, h7/perm_denied when
+  --- the user said no, and h7/unavailable without a network.
   http: {
     --- Send a request; its future gets the response or an error.
     --- @since 1.0

@@ -75,6 +75,14 @@ h7.command("raw", "", function(_, ctx)
     max_bytes = 10,
   }):await())
 end)
+h7.command("cancel", "", function(url, ctx)
+  local f = h7.http.post(url, "x")
+  f:cancel()
+end)
+h7.command("status", "", function(url, ctx)
+  local response = h7.http.get(url):await()
+  ctx.notify(response.status .. " " .. response.url .. " " .. response.headers["x-kind"])
+end)
 h7.command("json", "", function(_, ctx)
   local response = h7.http.get("https://api.example.com/j"):await()
   local data, err = response:json()
@@ -219,14 +227,16 @@ fn a_refusal_fails_every_waiting_request_without_asking_again() {
     let net = Arc::new(FakeNet::default());
     let (_dir, mut scripts) = setup(&net);
     assert!(scripts.run_command("get", "https://api.example.com/a", None));
+    assert!(scripts.run_command("get", "https://api.example.com/b", None));
     let output = scripts.take_output();
     let ui = output
         .iter()
         .find(|ui| matches!(ui.piece, UiPiece::Pick { .. }))
         .unwrap();
     assert!(scripts.reply(&ui.ui_id, Some(1)));
-    assert_eq!(notices(&mut scripts), ["h7/perm_denied"]);
-    assert!(scripts.run_command("get", "https://api.example.com/b", None));
+    // Both were waiting for the answer.
+    assert_eq!(notices(&mut scripts), ["h7/perm_denied", "h7/perm_denied"]);
+    assert!(scripts.run_command("get", "https://api.example.com/c", None));
     assert_eq!(notices(&mut scripts), ["h7/perm_denied"]);
     assert!(net.started().is_empty());
     assert!(net.allowed.lock().unwrap().is_empty());
@@ -267,7 +277,7 @@ fn bodies_headers_and_limits_are_read_from_the_request() {
     assert_eq!(raw.body.as_deref(), Some(&b"plain"[..]));
     let names: Vec<&str> = raw.headers.iter().map(|h| h.name.as_str()).collect();
     assert_eq!(names, ["X-A", "X-B"]);
-    assert_eq!(raw.timeout, Duration::from_secs(120));
+    assert_eq!(raw.timeout, Duration::from_secs(60));
     assert_eq!(raw.max_bytes, 10);
 }
 
@@ -379,5 +389,35 @@ fn a_secret_goes_into_the_header_bound_to_its_hosts() {
     assert_eq!(
         header.secret.as_deref(),
         Some(&["api.github.com".to_string()][..])
+
+#[test]
+fn a_request_cancelled_while_asking_is_never_sent() {
+    let net = Arc::new(FakeNet::default());
+    let (_dir, mut scripts) = setup(&net);
+    assert!(scripts.run_command("cancel", "https://api.example.com/a", None));
+    assert!(scripts.run_command("get", "https://api.example.com/b", None));
+    allow(&mut scripts);
+    let started = net.started();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].3.url, "https://api.example.com/b");
+}
+
+#[test]
+fn an_error_status_is_a_response_with_its_url_and_headers() {
+    let net = Arc::new(FakeNet::default());
+    let (_dir, mut scripts) = setup(&net);
+    assert!(scripts.run_command("status", "https://api.example.com/gone", None));
+    allow(&mut scripts);
+    let started = net.started();
+    let response = HttpResponse {
+        status: 404,
+        headers: BTreeMap::from([("x-kind".to_string(), "missing".to_string())]),
+        body: b"no".to_vec(),
+        url: "https://api.example.com/moved".into(),
+    };
+    assert!(scripts.fetched(started[0].0, Ok(response)));
+    assert_eq!(
+        notices(&mut scripts),
+        ["404 https://api.example.com/moved missing"]
     );
 }

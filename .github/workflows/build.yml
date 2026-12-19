@@ -5,7 +5,9 @@ name: Build
 # SHA-256. Releases are published by release.yml, which calls this one.
 #
 # Archives are named h7-<version>-<target>.(zip|tar.gz), each in an
-# artifact named h7-<target>. The version is the workspace version in
+# artifact named h7-<target>, next to the server-only archive
+# h7-server-<version>-<target>.(zip|tar.gz) (h7-server, h7pkg/ and, outside
+# Windows, a systemd user unit). The version is the workspace version in
 # Cargo.toml; untagged builds add the short commit sha (0.2.0-1a2b3c4).
 #
 # release.yml calls this one (workflow_call) with the tag, downloads the
@@ -229,21 +231,44 @@ jobs:
 
           https://github.com/${GITHUB_REPOSITORY}
           EOF
+          # The server only: for a machine that runs H7 with no terminal
+          # client (a home server, a VM, a container).
+          server="h7-server-$VERSION-$TARGET"
+          mkdir -p "$out/$server"
+          cp "dist/h7-server$exe" LICENSE "$out/$server/"
+          cp -R dist/h7pkg "$out/$server/h7pkg"
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            cp packaging/systemd/h7-server.service "$out/$server/"
+          fi
+          cat > "$out/$server/README.txt" <<EOF
+          h7-server $VERSION ($TARGET), the server only
+
+          h7-server   the server: clients (h7) connect to it on this machine,
+                      at ~/.h7/h7.sock (a named pipe on Windows), or over SSH
+          h7pkg/      the plugin install handler (needs Python 3.9+)
+
+          The full archive, h7-$VERSION-$TARGET, adds the terminal client
+          and h7 update.
+
+          https://github.com/${GITHUB_REPOSITORY}
+          EOF
           cd "$out"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            archive="$name.zip"
-            7z a -tzip "$archive" "$name" > /dev/null
-          else
-            archive="$name.tar.gz"
-            tar -czf "$archive" "$name"
-          fi
-          if command -v sha256sum > /dev/null; then
-            sha256sum "$archive" > "$archive.sha256"
-          else
-            shasum -a 256 "$archive" > "$archive.sha256"
-          fi
-          rm -rf "$name"
-          cat "$archive.sha256"
+          for folder in "$name" "$server"; do
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              archive="$folder.zip"
+              7z a -tzip "$archive" "$folder" > /dev/null
+            else
+              archive="$folder.tar.gz"
+              tar -czf "$archive" "$folder"
+            fi
+            if command -v sha256sum > /dev/null; then
+              sha256sum "$archive" > "$archive.sha256"
+            else
+              shasum -a 256 "$archive" > "$archive.sha256"
+            fi
+            rm -rf "$folder"
+            cat "$archive.sha256"
+          done
           ls -l
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
