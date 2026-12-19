@@ -300,6 +300,17 @@ impl Rewrite<'_> {
                 self.edit(chain.start, callee_end, format!("{service}:{method}"));
                 self.todo(chain.start, format!("{service}:{method} {why}"));
             }
+            // Passed as a value, as in `pcall(h7.complete, spec, fn)`.
+            (p, None) if renamed(p).is_some() || reshaped(p).is_some() => {
+                let (service, method) = renamed(p)
+                    .or_else(|| reshaped(p).map(|(s, m, _)| (s, m)))
+                    .unwrap_or_default();
+                self.use_service(service);
+                self.todo(
+                    chain.start,
+                    format!("h7.{p} passed as a value: call {service}:{method} instead"),
+                );
+            }
             (p, Some(_)) if p.starts_with("store.") => self.store(chain, p, callee_end),
             (p, None) if p.starts_with("settings.") && chain.fields.len() == 2 => {
                 let key = chain.fields[1].0.clone();
@@ -867,8 +878,8 @@ mod tests {
 
     #[test]
     fn what_is_not_mechanical_gets_a_todo_above_its_line() {
-        let (out, _) = run(
-            "local function f()\n  h7.on(\"*\", f)\n  local c = \"#ff0000\"\n  h7.window()\nend\n",
+        let (out, found) = run(
+            "local function f()\n  h7.on(\"*\", f)\n  local c = \"#ff0000\"\n  h7.window()\n  pcall(h7.complete, {})\nend\n",
         );
         assert!(
             out.contains("  -- TODO(migrate): h7.on(\"*\"): v2 has no wildcard"),
@@ -876,7 +887,11 @@ mod tests {
         );
         assert!(out.contains("  -- TODO(migrate): raw colour \"#ff0000\""));
         assert!(out.contains("  -- TODO(migrate): h7.window has no mechanical v2 equivalent"));
-        assert_eq!(out.matches(TODO).count(), 3);
+        assert!(out.contains(
+            "  -- TODO(migrate): h7.complete passed as a value: call Model:Complete instead"
+        ));
+        assert!(found.services.contains("model"));
+        assert_eq!(out.matches(TODO).count(), 4);
     }
 
     #[test]

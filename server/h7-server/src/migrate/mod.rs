@@ -258,7 +258,7 @@ fn changelog(existing: Option<&str>, name: &str, version: &str) -> String {
     let entry = format!("## {version}\n\n- Plugin API v2 (`h7 plugin migrate`).\n\n");
     match existing {
         Some(text) => match text.find("\n## ") {
-            Some(at) => format!("{}\n{entry}{}", &text[..at + 1], &text[at + 1..]),
+            Some(at) => format!("{}{entry}{}", &text[..at + 1], &text[at + 1..]),
             None => format!("{}\n\n{entry}", text.trim_end()),
         },
         None => format!("# {name}\n\n{entry}"),
