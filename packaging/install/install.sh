@@ -28,8 +28,9 @@ Installs H7 (https://h7.dev).
   curl -fsSL https://h7.dev/install.sh | sh -s -- [options]
 
   --yes            Ask nothing: take the defaults and the options given
-  --channel NAME   stable (the latest release; the default). nightly is
-                   not published yet: it installs stable
+  --channel NAME   stable (the latest release; the default), or nightly
+                   (a build of staging, every night; h7 update then
+                   follows it)
   --version X      Install release X (0.3.0) instead of the latest
   --dir PATH       Install into PATH (default: $H7_HOME, else ~/.h7)
   --from-source    Clone the staging branch and build it (needs git,
@@ -115,10 +116,7 @@ fi
 
 case $channel in
     '' | stable) ;;
-    nightly)
-        note "nightly builds are not published yet; installing the latest stable release"
-        channel=stable
-        ;;
+    nightly) ;;
     source) from_source=1 ;;
     *) die "unknown channel $channel (stable or nightly)" ;;
 esac
@@ -126,17 +124,20 @@ esac
 if [ "$from_source" = 0 ] && [ -z "$channel" ] && [ -z "$version" ] && [ "$tty" = 1 ]; then
     say "How do you want to install H7?"
     say "  1) stable   the latest release (recommended)"
-    say "  2) nightly  (coming soon)"
+    say "  2) nightly  a build of staging, every night (may be broken)"
     say "  3) source   clone staging and build it (needs git, Rust, Node.js)"
     while :; do
         ask "Choice [1]:" 1
         case $answer in
             1 | stable) break ;;
+            2 | nightly)
+                channel=nightly
+                break
+                ;;
             3 | source)
                 from_source=1
                 break
                 ;;
-            2 | nightly) say "Nightly builds are not published yet. Choose 1 or 3." ;;
             *) say "Choose 1, 2 or 3." ;;
         esac
     done
@@ -144,6 +145,9 @@ fi
 [ -n "$channel" ] || channel=stable
 if [ "$from_source" = 1 ] && [ -n "$version" ]; then
     die "--version picks a release; it does not go with --from-source"
+fi
+if [ "$channel" = nightly ] && [ -n "$version" ]; then
+    die "--version picks a release; it does not go with --channel nightly"
 fi
 
 default_dir=${H7_HOME:-$HOME/.h7}
@@ -267,27 +271,45 @@ install_release() {
         MINGW* | MSYS* | CYGWIN*) die "on Windows, install from PowerShell: irm https://h7.dev/install.ps1 | iex" ;;
     esac
     target=$(target) || die "there is no release build of H7 for $(uname -s) $(uname -m) (builds: Linux x86-64 and arm64 with glibc 2.28 or newer, macOS). Build it from source instead: --from-source"
-    if [ -z "$version" ]; then
-        fetch "$API/releases/latest" "$tmp/latest.json" ||
-            die "cannot ask $API for the latest release (offline, or GitHub's limit of 60 requests an hour is used up). Try again later, or pass --version X"
-        tag=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/latest.json" | head -n 1)
-        [ -n "$tag" ] || die "$API/releases/latest named no release"
-        version=${tag#v}
+    if [ "$channel" = nightly ]; then
+        # The rolling release `nightly`: its SHA256SUMS names this
+        # target's archive, and so its version. No API call.
+        base=$DOWNLOAD/nightly
+        fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" ||
+            die "cannot download $base/SHA256SUMS: is a nightly build published? See https://github.com/$REPO/releases/tag/nightly"
+        name=$(awk -v t="-$target.tar.gz" '{
+            n = $2; sub(/^\*/, "", n)
+            if (substr(n, 1, 3) == "h7-" && substr(n, 1, 10) != "h7-server-" && length(n) > length(t) &&
+                substr(n, length(n) - length(t) + 1) == t) print n
+        }' "$tmp/SHA256SUMS" | head -n 1)
+        [ -n "$name" ] || die "the nightly build has no archive for $target"
+        version=${name#h7-}
+        version=${version%"-$target.tar.gz"}
+        release="the nightly build"
+    else
+        if [ -z "$version" ]; then
+            fetch "$API/releases/latest" "$tmp/latest.json" ||
+                die "cannot ask $API for the latest release (offline, or GitHub's limit of 60 requests an hour is used up). Try again later, or pass --version X"
+            tag=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmp/latest.json" | head -n 1)
+            [ -n "$tag" ] || die "$API/releases/latest named no release"
+            version=${tag#v}
+        fi
+        version=${version#v}
+        name=h7-$version-$target.tar.gz
+        base=$DOWNLOAD/v$version
+        release="release v$version"
+        fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" ||
+            die "cannot download $base/SHA256SUMS: is there a release v$version? See https://github.com/$REPO/releases"
     fi
-    version=${version#v}
-    name=h7-$version-$target.tar.gz
-    base=$DOWNLOAD/v$version
     say "installing h7 $version ($target) into $dir"
-    fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" ||
-        die "cannot download $base/SHA256SUMS: is there a release v$version? See https://github.com/$REPO/releases"
     expected=$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1 }' "$tmp/SHA256SUMS" | head -n 1)
-    [ -n "$expected" ] || die "release v$version has no build for $target (SHA256SUMS does not list $name)"
+    [ -n "$expected" ] || die "$release has no build for $target (SHA256SUMS does not list $name)"
     say "downloading $name"
     fetch "$base/$name" "$tmp/$name" || die "cannot download $base/$name"
     got=$(sha256 "$tmp/$name")
     if [ "$got" != "$expected" ]; then
         printf '%s\n' \
-            "error: SHA-256 MISMATCH: $name is not the file release v$version lists." \
+            "error: SHA-256 MISMATCH: $name is not the file $release lists." \
             "  downloaded: $got" \
             "  SHA256SUMS: $expected" \
             "Nothing was installed. Try again later; if it happens again, report it at https://github.com/$REPO/issues" >&2

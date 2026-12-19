@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub use json::{index_entry, to_json};
-pub use parse::{lazy_lasting, parse, parse_dir, parse_loose, valid_name};
+pub use parse::{interface_name, lazy_lasting, parse, parse_dir, parse_loose, valid_name};
 pub use problem::{Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, valid_local_code};
 pub use set::{SetCheck, check_set};
 pub use settings::{
@@ -59,8 +59,8 @@ pub const RESERVED: &[&str] = &[
 /// Permissions that are a reason (or `true`): everything but `run` and
 /// `network`, which list what they allow.
 pub const SIMPLE_PERMISSIONS: &[&str] = &[
-    "model", "presence", "agents", "bypass", "sessions", "history", "manage", "guard", "context",
-    "prompt", "alter", "steer",
+    "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage", "guard",
+    "context", "prompt", "alter", "steer",
 ];
 
 /// The hook permissions: a plugin holding one must load eagerly.

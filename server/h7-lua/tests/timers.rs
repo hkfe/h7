@@ -54,6 +54,40 @@ fn after_runs_once_with_no_session() {
 }
 
 #[test]
+fn timers_set_by_a_library_use_the_callers_store() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "lib.luau",
+        r#"assert(h7.store.set("who", "library"))
+h7.command("lib", "", function(_, ctx) ctx.notify(h7.store.get("who")) end)
+return {start = function()
+  h7.after(0, function(ctx)
+    ctx.notify(h7.store.get("who"))
+    assert(h7.store.set("who", "changed"))
+  end)
+  local t
+  t = h7.every(1, function(ctx)
+    ctx.notify(h7.store.get("who"))
+    t:cancel()
+  end)
+end}"#,
+    );
+    write(
+        dir.path(),
+        "p.luau",
+        r#"local lib = h7.require("lib")
+assert(h7.store.set("who", "caller"))
+lib.start()"#,
+    );
+    let mut scripts = Scripts::load(vec![dir.path().into()]);
+    let said = run_until(&mut scripts, |s| s.len() >= 2);
+    assert_eq!(said, ["caller", "changed"]);
+    assert!(scripts.run_command("lib", "", None));
+    assert_eq!(notices(&scripts.take_output()), ["library"]);
+}
+
+#[test]
 fn every_repeats_no_faster_than_the_minimum_until_cancelled() {
     let dir = tempfile::tempdir().unwrap();
     write(

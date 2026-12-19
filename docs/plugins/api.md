@@ -258,6 +258,26 @@ Read the connection state and a description.
 
 Since 1.0.
 
+### `h7.os`
+
+```luau
+h7.os: {...}
+```
+
+Operating-system services.
+
+Since 1.0.
+
+### `h7.os.notify`
+
+```luau
+h7.os.notify: (note: OsNote) -> (boolean, H7Error?)
+```
+
+Show an OS notification with the notify permission; never for a folder's plugins. True once handed on, else false and h7/perm_pending (the first call asks the user and shows nothing), h7/perm_denied, h7/too_many or h7/unavailable.
+
+Since 1.0.
+
 ### `h7.agents`
 
 ```luau
@@ -295,6 +315,26 @@ h7.require: (name: string) -> any
 ```
 
 Load a plugin or module by name and return its value.
+
+Since 1.0.
+
+### `h7.provide`
+
+```luau
+h7.provide: (interface: string, version: string, api: {[string]: any}) -> ()
+```
+
+Publish an interface such as "git.status" at a version such as "1.3.0". A schema-2 plugin declares the name and version in [exports] provides. Exported functions answer at once and cannot wait on a future. They run as the caller. H7 copies JSON data in the API, arguments and results and makes the copies read-only.
+
+Since 1.0.
+
+### `h7.use`
+
+```luau
+h7.use: (interface: string, range: string?) -> ({[string]: any}?, H7Error?)
+```
+
+Get the highest matching version from plugins loaded in this runtime. The first plugin name alphabetically wins ties. Pass a semver range such as "^1" or omit it for any version. Call inside a handler to include plugins loaded after yours. Returns nil and h7/export_missing if nobody provides the interface, or h7/export_version if no version fits.
 
 Since 1.0.
 
@@ -2747,6 +2787,29 @@ export type PresenceStatus = {
 ```
 
 Status of the local Discord connection.
+
+Since 1.0.
+
+### `OsNote`
+
+```luau
+export type OsNote = {
+  --- First line, at most 120 characters are shown.
+  --- @since 1.0
+  title: string,
+  --- Text under the title, at most 400 characters are shown.
+  --- @since 1.0
+  body: string?,
+  --- Notes with the same tag are about the same thing, such as a thread. At most 64 bytes.
+  --- @since 1.0
+  tag: string?,
+  --- How much the note asks for attention. Defaults to "normal".
+  --- @since 1.0
+  urgency: ("low" | "normal" | "critical")?,
+}
+```
+
+An OS notification for h7.os.notify.
 
 Since 1.0.
 

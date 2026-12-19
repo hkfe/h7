@@ -27,6 +27,9 @@ export type ClientMessage =
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
   | { "type": "server.stop", id: number }
   | { "type": "backends.list", id: number }
+  | { "type": "debug.tap", id: number, filter?: TapFilter }
+  | { "type": "debug.untap", id: number }
+  | { "type": "debug.state", id: number }
 
 export type ServerMessage =
   | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }
@@ -38,6 +41,7 @@ export type ServerMessage =
   | { "type": "sessions_changed", sessions: Array<SessionInfo>, removed?: Array<string>, full?: boolean }
   | { "type": "server_stopping" }
   | { "type": "transcript", id: number, session_id: string, events: Array<Event>, last: boolean }
+  | { "type": "tap", record: TapRecord }
 
 export type Event =
   | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }
@@ -353,6 +357,8 @@ export type Limits = {
   max_line: number,
   backlog: number,
   max_backlog: number,
+  in_flight?: number,
+  in_flight_bytes?: number,
 };
 
 export type BackendsListResult = {
@@ -366,3 +372,25 @@ export type BackendEntry = {
   experimental: boolean,
   why?: string,
 };
+
+export type TapFilter = {
+  kinds: Array<TapKind>,
+  conns: Array<number>,
+  client_kinds: Array<ClientKind>,
+  sessions: Array<string>,
+  types: Array<string>,
+  include_self: boolean,
+};
+
+export type TapRecord = {
+  ts_us: number,
+  kind: TapKind,
+  conn?: number,
+  client_kind?: ClientKind,
+  session?: string,
+  bytes?: number,
+  sensitive: boolean,
+  body: unknown,
+};
+
+export type TapKind = "wire_in" | "wire_out" | "life" | "log" | "lost" | "other";
