@@ -282,6 +282,40 @@ h7.on("user", function() x.ask() end)
 }
 
 #[test]
+fn an_export_cannot_lend_its_providers_permission() {
+    let world = World::new();
+    world
+        .script(
+            "provider.luau",
+            r#"--! permissions: model
+h7.provide("model.ask", "1.0.0", {
+  ask = function() h7.complete({ prompt = "from provider" }, function() end) end,
+})
+"#,
+        )
+        .script(
+            "caller.luau",
+            r#"h7.on("user", function()
+  local api = h7.use("model.ask")
+  api.ask()
+end)
+"#,
+        );
+    let recorder = Recorder::new(&["provider"]);
+    let mut scripts = world.load(&recorder);
+    world.event(&mut scripts, "user");
+    let shown = notices(&mut scripts);
+    assert!(
+        shown
+            .iter()
+            .any(|n| n.contains("caller called the provider plugin's h7.complete")),
+        "{shown:?}"
+    );
+    assert_eq!(recorder.calls(), []);
+    assert!(recorder.started.lock().unwrap().is_empty());
+}
+
+#[test]
 fn no_getfenv_setfenv_loadstring_load() {
     let world = World::new();
     support::add_globals_probe(&world);

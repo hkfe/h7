@@ -16,9 +16,11 @@ pub const IMAGES: &str = "images";
 /// The error codes after `internal`, and `retry`, `after_ms` and
 /// `details` on errors.
 pub const ERRORS_V2: &str = "errors.v2";
+/// Protocol 7: concurrent request lanes. Replies can arrive out of order.
+pub const LANES: &str = "lanes";
 
 /// Every capability this build can grant.
-pub const ALL: &[&str] = &[UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2];
+pub const ALL: &[&str] = &[UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES];
 
 /// A set of capabilities from [`ALL`], one bit each.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
