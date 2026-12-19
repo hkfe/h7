@@ -22,6 +22,7 @@ pub mod hosts;
 mod json;
 mod parse;
 mod problem;
+pub mod services;
 mod set;
 mod settings;
 
@@ -55,15 +56,6 @@ pub const RESERVED: &[&str] = &[
     "manager-core",
     "claude",
 ];
-
-/// Permissions that are a reason (or `true`): everything but `run` and
-/// `network`, which list what they allow.
-pub const SIMPLE_PERMISSIONS: &[&str] = &[
-    "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage", "guard",
-];
-
-/// The hook permissions: a plugin holding one must load eagerly.
-pub const HOOK_PERMISSIONS: &[&str] = &["guard"];
 
 /// A parsed manifest.
 #[derive(Debug, Clone)]
@@ -135,7 +127,7 @@ pub struct KeyDecl {
 /// What a plugin may ask for, each with the reason shown when it asks.
 #[derive(Debug, Clone, Default)]
 pub struct Permissions {
-    /// The permissions of [`SIMPLE_PERMISSIONS`] it declares: the reason,
+    /// The services declared with a reason ([`services::Form::Reason`]): the reason,
     /// or `None` when it gave none (`= true`).
     pub simple: BTreeMap<String, Option<String>>,
     /// `run`: the programs.

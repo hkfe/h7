@@ -8,10 +8,11 @@ use toml::{Table, Value};
 use crate::doc::Doc;
 use crate::hosts::{host_covered, normalize_host, parse_size};
 use crate::problem::{ErrorDoc, Level, Problem, valid_local_code};
+use crate::services;
 use crate::settings::{Kind, Pattern, Setting, validate_value};
 use crate::{
-    Conflict, Decl, Dep, EventDecl, Exports, H7Req, HOOK_PERMISSIONS, KeyDecl, Listed, Load,
-    Manifest, Permissions, RESERVED, SIMPLE_PERMISSIONS, Storage,
+    Conflict, Decl, Dep, EventDecl, Exports, H7Req, KeyDecl, Listed, Load, Manifest, Permissions,
+    RESERVED, Storage,
 };
 
 /// The largest `plugin.toml` read.
@@ -694,12 +695,11 @@ fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
 
     // [permissions]
     if let Some(perms) = ck.table(t, &[], "permissions") {
-        let mut allowed: Vec<&str> = SIMPLE_PERMISSIONS.to_vec();
-        allowed.extend(["run", "network"]);
+        let allowed: Vec<&str> = services::keys().collect();
         ck.only(perms, &["permissions".to_string()], &allowed);
         for (perm, v) in perms
             .iter()
-            .filter(|(k, _)| SIMPLE_PERMISSIONS.contains(&k.as_str()))
+            .filter(|(k, _)| services::with_reason().any(|r| r == k.as_str()))
         {
             let p = path!["permissions", perm];
             match v {
@@ -752,9 +752,10 @@ fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
             }
         }
         if m.load.lazy
-            && let Some(hook) = HOOK_PERMISSIONS
-                .iter()
-                .find(|h| m.permissions.simple.contains_key(**h))
+            && let Some(hook) = (services::SERVICES.iter())
+                .filter(|s| s.hook)
+                .map(|s| s.key)
+                .find(|h| m.permissions.simple.contains_key(*h))
         {
             ck.bad(
                 at.iter().cloned().chain(["lazy".to_string()]).collect(),
