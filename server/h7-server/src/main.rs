@@ -10,6 +10,8 @@
 //! itself at every start.
 //! `h7-server plugin-test <dir> [--json]` runs one plugin's specs in
 //! temporary homes (see [`plugin_test`]).
+//! `h7-server plugin-migrate [--out <dir>] [dir]` rewrites a v1 plugin for
+//! API v2 (see [`migrate`]).
 
 mod bug;
 mod commands;
@@ -25,6 +27,7 @@ mod kept;
 mod listener;
 mod lock;
 mod log;
+mod migrate;
 mod net;
 mod notify;
 mod pkg;
@@ -56,6 +59,7 @@ fn main() -> ExitCode {
     match args.nth(1) {
         Some(arg) if arg == "plugin-test" => return plugin_test::command(args),
         Some(arg) if arg == "plugin-check" => return plugin_check_command(args),
+        Some(arg) if arg == "plugin-migrate" => return migrate::command(args),
         _ => {}
     }
     let args: Vec<String> = std::env::args().skip(1).collect();

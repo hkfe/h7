@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`h7 plugin migrate [path]`** rewrites a v1 plugin for plugin API v2
+  (H7 0.5.0): the `src/` layout, a schema 3 manifest with `[services]`,
+  and the calls that have a direct v2 form. The rest is marked
+  `-- TODO(migrate): ...` and listed by file and line.
+
 ### Changed
 
 - **Homebrew and Scoop install from hkfe/h7.** The formula is

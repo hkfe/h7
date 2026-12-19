@@ -14,6 +14,9 @@ h7-manifest = { path = "../h7-manifest" }
 h7-notify = { path = "../h7-notify" }
 h7-protocol = { path = "../../protocol/rust" }
 h7-search = { path = "../h7-search" }
+# `h7 plugin migrate`: a lossless Luau parser, to rewrite v1 plugins in place.
+# Its default `serde` feature stays on: 3.2 does not build without it.
+full_moon = { version = "3.2", features = ["luau"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
