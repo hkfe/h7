@@ -86,6 +86,46 @@ they downloaded.
 
 Ask = Callable[[str], bool]
 
+#: What a package manager's ``packaged-by`` file (next to h7) says -> how
+#: that package manager updates H7 (.github/scripts/packages.py, the
+#: Docker image).
+PACKAGED_BY = {
+    "brew": "brew upgrade h7",
+    "scoop": "close H7, run h7 stop, then scoop update h7",
+    "winget": "winget upgrade hkfe.H7",
+    "deb": "download the new .deb from https://github.com/hkfe/h7/releases and run: sudo apt install ./h7_<version>_<arch>.deb",
+    "docker": "pull the new ghcr.io/hkfe/h7-server image and recreate the container",
+}
+
+
+def packaged_by(system: System) -> Optional[str]:
+    """The package manager that installed the h7 that runs, from the
+    ``packaged-by`` file next to it (through a symlink such as
+    /usr/bin/h7 too); None when there is none."""
+    folders = [system.unpacked()]
+    exe = system.env.get("H7_UPDATE_EXE")
+    if exe:
+        try:
+            folders.append(Path(exe).resolve().parent)
+        except OSError:
+            pass
+    for folder in folders:
+        if folder is None:
+            continue
+        # winget's portable packages keep the zip as it is: no packaged-by.
+        if core.WINDOWS and "\\winget\\packages\\" in str(folder).lower() + "\\":
+            return "winget"
+        try:
+            text = (folder / "packaged-by").read_text(encoding="utf-8", errors="replace").strip()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            # There, but unreadable: still not ours to update.
+            return "a package manager"
+        if text:
+            return text.split()[0]
+    return None
+
 
 def ask_terminal(question: str) -> bool:
     if not sys.stdin or not sys.stdin.isatty():
@@ -259,6 +299,15 @@ def update(argv: list[str], system: System, say: Say) -> int:
             say(f"h7 update: --pr takes a pull request number, not {args.pr!r}")
             return 2
         args.want = f"pr:{number}"
+    manager = packaged_by(system)
+    if manager is not None:
+        how = PACKAGED_BY.get(manager, f"update it with {manager}")
+        say(f"h7 update: this H7 was installed by {manager}, which keeps it up to date: {how}")
+        asked = [flag for flag, given in (("--rollback", args.rollback), ("--path", args.path)) if given]
+        if args.want or asked:
+            say(f"h7 update: {(asked or ['--channel, --pre and --pr'])[0]} cannot change an install {manager} manages")
+            return 2
+        return 0
     home = Home(core.h7_home(system.env))
     state = home.load()
     if state is None and not args.rollback:

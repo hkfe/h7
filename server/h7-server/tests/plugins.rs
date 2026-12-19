@@ -30,6 +30,7 @@ const DEFAULTS: &[&str] = &[
     "autotitle",
     "approvals",
     "fork",
+    "groups",
     "search",
 ];
 

@@ -179,9 +179,12 @@ impl H7Error {
             table.raw_set("after_ms", after_ms)?;
         }
         if let Some(details) = &self.details {
-            table.raw_set("details", crate::json::decode(lua, details)?)?;
+            let details = crate::json::decode(lua, details)?;
+            crate::env::freeze_deep(&details);
+            table.raw_set("details", details)?;
         }
         table.set_metatable(Some(meta(lua)?))?;
+        table.set_readonly(true);
         Ok(table)
     }
 }
@@ -190,7 +193,7 @@ const META: &str = "h7.error.meta";
 
 /// The metatable every error table shares: read-only and hidden, so no
 /// plugin can change how another's errors print.
-fn meta(lua: &Lua) -> Result<Table> {
+pub(super) fn meta(lua: &Lua) -> Result<Table> {
     if let Ok(Some(meta)) = lua.named_registry_value::<Option<Table>>(META) {
         return Ok(meta);
     }
