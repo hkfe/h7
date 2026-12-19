@@ -182,7 +182,12 @@ pub fn record(home: &Path, crash: &Crash) -> io::Result<PathBuf> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&path)?;
-    file.write_all(&text)?;
+    if let Err(e) = file.write_all(&text) {
+        // A full disk: no half record is left.
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
     drop(file);
     prune(&dir, KEEP);
     Ok(path)
@@ -282,11 +287,7 @@ fn unclean(state: &str) -> Option<(u32, String)> {
 }
 
 fn write_state(path: &Path, text: &str) -> io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(text.as_bytes())
+    h7_core::atomic::write(path, text.as_bytes())
 }
 
 /// Runs `f`; a panic in it is caught, its record marked `recovered`, and
@@ -311,18 +312,7 @@ fn recovered(home: &Path, id: &str) -> io::Result<()> {
         serde_json::from_slice(&std::fs::read(&path)?).map_err(io::Error::other)?;
     crash.recovered = true;
     let text = serde_json::to_vec_pretty(&crash).map_err(io::Error::other)?;
-    let temp = dir.join(format!(".{id}.tmp"));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options
-        .open(&temp)
-        .and_then(|mut file| file.write_all(&text));
-    let replaced = written.and_then(|()| std::fs::rename(&temp, &path));
-    if replaced.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
+    let replaced = h7_core::atomic::write(&path, &text);
     // Newer records may have come meanwhile: this one is not brought back
     // past the limit.
     prune(&dir, KEEP);

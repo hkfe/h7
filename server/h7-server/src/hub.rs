@@ -72,6 +72,9 @@ pub struct Hub {
     stopping: AtomicBool,
     /// Whether `claude` can fork at a message, once asked.
     forks_at: OnceLock<bool>,
+    /// The disk became full (`true`) or has room again, and the windows
+    /// have not been told yet (see [`Hub::disk_changed`]).
+    disk: Mutex<Option<bool>>,
 }
 
 /// What a fork is (see [`Hub::fork`]).
@@ -122,6 +125,9 @@ struct Memory {
     /// Threads are written: the last server's are all held again, and
     /// this one does not stop.
     serving: bool,
+    /// Why the last write failed, if it did: it is tried again, and the
+    /// same error is logged once.
+    failed: Option<String>,
 }
 
 /// Wakes the news thread; wakes that come while it waits are one.
@@ -284,6 +290,7 @@ impl Hub {
         let memory = Memory {
             written: held.threads.clone(),
             serving: false,
+            failed: None,
         };
         Arc::new_cyclic(|hub| {
             let sweeper = hub.clone();
@@ -307,6 +314,7 @@ impl Hub {
                 epoch: held.epoch,
                 stopping: AtomicBool::new(false),
                 forks_at: OnceLock::new(),
+                disk: Mutex::new(None),
             }
         })
     }
@@ -664,11 +672,12 @@ impl Hub {
     /// each as its session is now (its status read outside the hub's
     /// lock), so a change its events have not brought to the hub yet is
     /// kept too. Only the news thread calls it, after each change (see
-    /// [`tell`]), and [`Hub::shutdown`] once more.
-    fn save(&self) {
+    /// [`tell`]), and [`Hub::shutdown`] once more. False if the write
+    /// failed: the threads stay in memory, to be written again soon.
+    fn save(&self) -> bool {
         let mut memory = self.memory();
         if !memory.serving {
-            return;
+            return true;
         }
         let sessions: Vec<(String, Session)> = (self.state().sessions.iter())
             .map(|(id, live)| (id.clone(), live.session.clone()))
@@ -685,11 +694,56 @@ impl Hub {
             })
             .collect();
         if threads == memory.written {
-            return;
+            return true;
         }
         match kept::write(self.core.h7_home(), self.epoch, &threads) {
-            Ok(()) => memory.written = threads,
-            Err(e) => log::write(format!("cannot keep the threads: {e}")),
+            Ok(()) => {
+                memory.written = threads;
+                memory.failed = None;
+                true
+            }
+            Err(e) => {
+                let why = e.to_string();
+                // A full disk is said once, by [`Hub::disk_changed`].
+                if !h7_core::atomic::is_disk_full(&e) && memory.failed.as_ref() != Some(&why) {
+                    log::write(format!("cannot keep the threads: {why}"));
+                }
+                memory.failed = Some(why);
+                false
+            }
+        }
+    }
+
+    /// H7's writes started failing for lack of room (`full`), or one
+    /// succeeded again: logged now, and every window is told once, by
+    /// the news thread. Called on whichever thread wrote, so it takes no
+    /// lock but its own.
+    pub fn disk_changed(&self, full: bool) {
+        log::write(disk_text(full).to_string());
+        *self.disk.lock().unwrap_or_else(|p| p.into_inner()) = Some(full);
+        self.news.wake();
+    }
+
+    /// Tells every window of the disk's last change, if it has not heard.
+    fn tell_disk(&self) {
+        let Some(full) = self.disk.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+            return;
+        };
+        let level = if full {
+            h7_protocol::Level::Warn
+        } else {
+            h7_protocol::Level::Info
+        };
+        let state = self.state();
+        for conn in state.conns.values().filter(|c| c.is_window()) {
+            conn.send(ServerMessage::Ui {
+                ui_id: h7_lua::next_ui_id(),
+                session_id: None,
+                piece: UiPiece::Notice {
+                    text: disk_text(full).into(),
+                    level,
+                },
+            });
         }
     }
 
@@ -1985,15 +2039,46 @@ fn idle_timeout_from(ms: Option<String>) -> Duration {
 /// threads for the next server, at most once each [`COALESCE`], until the
 /// hub is gone: the one place threads.json is written while serving.
 fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
+    let mut retry = false;
     // The hub holds the sender: once it is gone, this ends.
-    while woken.recv().is_ok() {
+    while woken_or_retry(&woken, retry) {
         thread::sleep(COALESCE);
         let Some(hub) = hub.upgrade() else {
             return;
         };
         // Kept first: what a window has heard of survives a crash.
-        hub.save();
+        retry = !hub.save();
         hub.tell();
+        hub.tell_disk();
+    }
+}
+
+/// Waits for news, or, after a failed write, at most [`RETRY`]: false
+/// once the hub is gone.
+fn woken_or_retry(woken: &Receiver<()>, retry: bool) -> bool {
+    if !retry {
+        return woken.recv().is_ok();
+    }
+    !matches!(
+        woken.recv_timeout(RETRY),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    )
+}
+
+/// How often threads that could not be kept are tried again.
+const RETRY: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(5)
+};
+
+/// What H7 says when the disk becomes full, or has room again.
+fn disk_text(full: bool) -> &'static str {
+    if full {
+        "The disk is full: H7 cannot save its files. Nothing is lost: \
+         what it holds stays in memory and is saved once there is room."
+    } else {
+        "The disk has room again: H7 saves its files."
     }
 }
 
@@ -2368,6 +2453,17 @@ mod tests {
             },
         );
         assert_eq!(texts(&log), [(*notice).clone()]);
+    }
+
+    #[test]
+    fn after_a_failed_write_the_news_thread_wakes_to_try_again() {
+        let (wake, woken) = sync_channel(1);
+        assert!(woken_or_retry(&woken, true), "a retry is due");
+        wake.send(()).unwrap();
+        assert!(woken_or_retry(&woken, false));
+        drop(wake);
+        assert!(!woken_or_retry(&woken, true), "the hub is gone");
+        assert!(!woken_or_retry(&woken, false));
     }
 
     #[test]

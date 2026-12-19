@@ -37,7 +37,7 @@ impl StoreWriter {
                         QUIET,
                         MAX_AGE,
                         |dir, bytes| write(home, dir, bytes),
-                        log::write,
+                        report,
                     ) {}
                 }
                 let _ = stop.send(());
@@ -84,6 +84,15 @@ impl StoreWriter {
             ));
         }
         joined && unwritten.is_empty()
+    }
+}
+
+/// Logs a store that could not be written, unless the disk is full:
+/// that is said once (see [`h7_core::atomic::on_change`]), and the store
+/// stays in memory and is tried again.
+fn report(message: String) {
+    if !h7_core::atomic::disk_full() {
+        log::write(message);
     }
 }
 

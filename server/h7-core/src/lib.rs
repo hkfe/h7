@@ -2,6 +2,7 @@
 //! they never run `claude` or read Claude's files themselves.
 
 pub mod agents;
+pub mod atomic;
 #[cfg(test)]
 mod backend_tests;
 pub mod backends;

@@ -111,21 +111,6 @@ pub fn allow(home: &Path, plugin: &str, permission: &str) -> io::Result<()> {
     .map_err(io::Error::from)
 }
 
-/// Writes a new file only its owner can read (on Unix; elsewhere a plain
-/// write).
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)
-}
-
 /// `error` about `path`, saying that nothing was changed.
 fn unchanged(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(
@@ -134,39 +119,10 @@ fn unchanged(path: &Path, error: io::Error) -> io::Error {
     )
 }
 
-/// Writes `path` whole: through a temporary file of this writer's own,
-/// renamed over it, so a reader never sees half of it and two writers
-/// never share a temporary file. On Windows a program that has `path` open
-/// for a moment (an indexer, an antivirus, an editor) makes the rename
-/// fail: it is tried again a few times.
+/// Writes `path` whole (see [`crate::atomic`]): a full disk keeps the
+/// old file.
 pub fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temp = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
-    crate::testkit::fault("home.write")?;
-    write_private(&temp, bytes)?;
-    // The new file is as private as the one it replaces.
-    #[cfg(unix)]
-    if let Ok(meta) = fs::metadata(path) {
-        let _ = fs::set_permissions(&temp, meta.permissions());
-    }
-    let mut tries = 0;
-    loop {
-        match fs::rename(&temp, path) {
-            Ok(()) => return Ok(()),
-            Err(e)
-                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20 * tries));
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&temp);
-                return Err(e);
-            }
-        }
-    }
+    crate::atomic::write_checked(path, bytes, || crate::testkit::fault("home.write"))
 }
 
 /// A folder as `trusted.json` keys it: resolved, without Windows' `\\?\`

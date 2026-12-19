@@ -19,9 +19,8 @@
 //! forgotten (or one dropped before it ever had a chat).
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use h7_core::Rule;
 use h7_protocol::Background;
@@ -108,9 +107,6 @@ pub struct Held {
     pub threads: Vec<Kept>,
 }
 
-/// Tells temporary files of one server apart.
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
 /// The threads kept in `home`, and an epoch no server of the home has
 /// passed: the file's, or a kept thread id's if that is higher. None and
 /// 0 if the file is missing. A thread that does not parse is skipped
@@ -152,7 +148,7 @@ pub fn read(home: &Path) -> io::Result<Held> {
     let stored = match serde_json::from_str::<Stored>(&text) {
         Ok(stored) => stored,
         Err(e) => {
-            keep_aside(home, &bad, &text)?;
+            keep_aside(&bad, &text)?;
             log::write(format!(
                 "{FILE} does not parse ({e}): no thread is held again; a copy is in {}",
                 bad.display()
@@ -208,20 +204,8 @@ fn missing(path: &Path) -> io::Result<bool> {
 /// Writes `text` as `bad`, the way the list itself is written: a new file
 /// of this server's own renamed over it, so a link or another name for
 /// the same file at `bad` is replaced, never written through.
-fn keep_aside(home: &Path, bad: &Path, text: &str) -> io::Result<()> {
-    let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    let temp = home.join(format!("{FILE}.bad.{}-{n}.tmp", std::process::id()));
-    let written = (|| {
-        let mut file = private(&temp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        replace(&temp, bad)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    written
+fn keep_aside(bad: &Path, text: &str) -> io::Result<()> {
+    h7_core::atomic::write(bad, text.as_bytes())
 }
 
 /// The epoch in a thread id `s{epoch}-{n}`.
@@ -304,36 +288,13 @@ pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     Ok(())
 }
 
-/// Replaces a file with a new private one, synced before renaming it.
-/// The caller syncs the directory after the rename on Unix.
+/// Replaces a file with a new private one, synced before renaming it
+/// (see [`h7_core::atomic`]): a full disk keeps the old file. The caller
+/// syncs the directory after the rename on Unix.
 pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let path = dir.join(name);
-    let (temp, mut file) = new_temp(dir, name, &NEXT_TEMP)?;
-    let written = (|| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        h7_core::testkit::fault("kept.rename")?;
-        replace(&temp, &path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    written
-}
-
-/// A crashed server with the same pid may have left its temporary file behind.
-fn new_temp(dir: &Path, name: &str, next: &AtomicU64) -> io::Result<(PathBuf, fs::File)> {
-    let mut retries = 0;
-    loop {
-        let n = next.fetch_add(1, Ordering::Relaxed);
-        let temp = dir.join(format!("{name}.{}-{n}.tmp", std::process::id()));
-        match private(&temp) {
-            Ok(file) => return Ok((temp, file)),
-            Err(e) if retries < 3 && e.kind() == io::ErrorKind::AlreadyExists => retries += 1,
-            Err(e) => return Err(e),
-        }
-    }
+    h7_core::atomic::write_checked(&dir.join(name), bytes, || {
+        h7_core::testkit::fault("kept.rename")
+    })
 }
 
 /// Removes the temporary files of servers that died writing (killed
@@ -362,34 +323,6 @@ fn is_temp(name: &str) -> bool {
     };
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     digits(pid) && digits(n)
-}
-
-/// A new file only its owner reads (first messages and rules are in it).
-fn private(path: &Path) -> io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
-}
-
-/// Renames `from` over `to`. On Windows a program that has `to` open (an
-/// indexer, an antivirus, an editor) makes that fail for a moment: it is
-/// tried again a few times.
-fn replace(from: &Path, to: &Path) -> io::Result<()> {
-    let mut tries = 0;
-    loop {
-        match fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e)
-                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20 * tries));
-            }
-            Err(e) => return Err(e),
-        }
-    }
 }
 
 /// Whether the folder `dir` is surely gone: it is not a folder, or it is
@@ -931,18 +864,6 @@ mod tests {
                 host("docs.rs"),
             ]
         );
-    }
-
-    #[test]
-    fn a_stale_temporary_file_is_skipped_and_left_alone() {
-        let home = tempfile::tempdir().unwrap();
-        let stale = home
-            .path()
-            .join(format!("{FILE}.{}-0.tmp", std::process::id()));
-        fs::write(&stale, "old").unwrap();
-        let (temp, _file) = new_temp(home.path(), FILE, &AtomicU64::new(0)).unwrap();
-        assert_ne!(temp, stale);
-        assert_eq!(fs::read_to_string(stale).unwrap(), "old");
     }
 
     #[test]
