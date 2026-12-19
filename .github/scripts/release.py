@@ -15,13 +15,29 @@
     release.py changelog V DATE PRS_JSON [--last-tag TAG]
         Prepend a `## [V] - DATE` section to CHANGELOG.md. Text under
         `## [Unreleased]` moves into the new section. With TAG, the PRs
-        merged since TAG are added under `### Changed`: PRS_JSON is the
-        output of `gh pr list --json number,title,mergeCommit`, and a PR is
-        listed when its merge commit is in HEAD and not in TAG. Without TAG
-        (the first release) no PRs are listed: the history before it
-        includes iteration 01's, and the hand-written notes cover it.
+        merged since TAG are added to it, sorted into sections by label
+        (see "The changelog from pull requests" below): PRS_JSON is the
+        output of `gh pr list --json number,title,mergeCommit,labels,body`,
+        and a PR is listed when its merge commit is in HEAD and not in TAG.
+        Without TAG (the first release) no PRs are listed: the history
+        before it includes iteration 01's, and the hand-written notes
+        cover it.
+    release.py notes PRS_JSON [--since TAG] [--until REF]
+        Print the changelog sections of the PRs merged after TAG up to REF
+        (default HEAD), as `changelog` would add them, without touching
+        CHANGELOG.md. For release notes and checks.
     release.py section V
         Print the body of the `## [V]` section of CHANGELOG.md.
+
+The changelog from pull requests (git-cliff style, from labels):
+    type:feature -> Added      type:change -> Changed    type:fix -> Fixed
+    type:removal -> Removed    type:security -> Security
+    type:docs, type:ci, type:chore, type:test, type:release: left out
+    no type: label -> Changed (as before labels existed)
+    changelog:skip leaves any PR out; breaking puts "**Breaking:**" first.
+The entry is the bullets of the PR body's `## Changelog` section, else its
+title, followed by (#N). A `## Changelog` section that says only "none"
+(or "-") leaves the PR out too.
 
 Version rules (Semantic Versioning, https://semver.org):
     patch  X.Y.Z -> X.Y.(Z+1)
@@ -204,19 +220,137 @@ def is_release_plumbing(title: str) -> bool:
     return bool(re.match(r"^(Release v\d|Back-merge v\d)", title))
 
 
-def pr_entries(prs_json: Path, last_tag: str | None) -> list[str]:
-    prs = json.loads(prs_json.read_text(encoding="utf-8"))
-    entries = []
+#: Keep a Changelog's sections, in its order.
+SECTIONS = ["Added", "Changed", "Deprecated", "Removed", "Fixed", "Security"]
+SECTION_OF_LABEL = {
+    "type:feature": "Added",
+    "type:change": "Changed",
+    "type:deprecation": "Deprecated",
+    "type:removal": "Removed",
+    "type:fix": "Fixed",
+    "type:security": "Security",
+}
+LEFT_OUT_LABELS = {"type:docs", "type:ci", "type:chore", "type:test", "type:release", "changelog:skip"}
+
+
+def label_names(pr: dict) -> set[str]:
+    return {str(label.get("name") if isinstance(label, dict) else label) for label in pr.get("labels") or []}
+
+
+def changelog_lines(body: str | None) -> list[str] | None:
+    """The bullets of a PR body's `## Changelog` section: None when it has
+    no such section (the title is used), [] when it says none."""
+    if not body:
+        return None
+    # Comments first (an unclosed one hides the rest), then the lines
+    # outside code fences, from a `## Changelog` heading to the next
+    # heading of level 1 or 2.
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL)
+    section: list[str] | None = None
+    fence = None
+    for line in text.splitlines():
+        marker = re.match(r"^\s{0,3}(```|~~~)", line)
+        if marker:
+            fence = None if fence == marker.group(1) else (fence or marker.group(1))
+            if section is not None:
+                section.append(line)
+            continue
+        if fence is None and re.match(r"^\s{0,3}#{1,2}(?:\s|$)", line):
+            if section is not None:
+                break
+            if re.match(r"^\s{0,3}##\s+changelog\s*$", line, re.IGNORECASE):
+                section = []
+            continue
+        if section is not None:
+            section.append(line)
+    if section is None:
+        return None
+    bullets: list[str] = []
+    for line in section:
+        line = line.rstrip()
+        m = re.match(r"^\s*[-*+]\s+(.*)$", line)
+        if m:
+            bullets.append(m.group(1).strip())
+        elif line.strip() and bullets:
+            # A wrapped bullet goes on.
+            bullets[-1] += " " + line.strip()
+        elif line.strip():
+            bullets.append(line.strip())
+    if [b.lower().rstrip(".") for b in bullets] in (["none"], ["-"], ["n/a"]):
+        return []
+    return [b for b in bullets if b] or None
+
+
+def group_entries(prs: list[dict]) -> dict[str, list[str]]:
+    """Changelog lines by section (``SECTIONS``) for these PRs."""
+    grouped: dict[str, list[str]] = {}
     for pr in sorted(prs, key=lambda p: p["number"]):
+        title = str(pr.get("title") or "").strip()
+        if is_release_plumbing(title):
+            continue
+        labels = label_names(pr)
+        if labels & LEFT_OUT_LABELS and not labels & set(SECTION_OF_LABEL):
+            continue
+        if "changelog:skip" in labels:
+            continue
+        section = next((SECTION_OF_LABEL[l] for l in sorted(labels) if l in SECTION_OF_LABEL), "Changed")
+        lines = changelog_lines(pr.get("body"))
+        if lines == []:
+            continue
+        prefix = "**Breaking:** " if "breaking" in labels else ""
+        for line in lines or [title]:
+            grouped.setdefault(section, []).append(f"- {prefix}{line} (#{pr['number']})")
+    return grouped
+
+
+def merged_prs(prs_json: Path, since: str | None, until: str = "HEAD") -> list[dict]:
+    """The PRs of PRS_JSON whose merge commit is in ``until`` and not in
+    ``since``."""
+    prs = json.loads(prs_json.read_text(encoding="utf-8"))
+    taken = []
+    for pr in prs:
         commit = (pr.get("mergeCommit") or {}).get("oid")
-        if not commit or is_release_plumbing(pr["title"]):
+        if not commit or not git_is_ancestor(commit, until):
             continue
-        if not git_is_ancestor(commit, "HEAD"):
+        if since and git_is_ancestor(commit, since):
             continue
-        if last_tag and git_is_ancestor(commit, last_tag):
+        taken.append(pr)
+    return taken
+
+
+def pr_entries(prs_json: Path, last_tag: str | None) -> dict[str, list[str]]:
+    return group_entries(merged_prs(prs_json, last_tag))
+
+
+def render_sections(grouped: dict[str, list[str]]) -> str:
+    return "\n\n".join(f"### {s}\n\n" + "\n".join(grouped[s]) for s in SECTIONS if grouped.get(s))
+
+
+def merge_sections(body: str, grouped: dict[str, list[str]]) -> str:
+    """Adds each section's lines to the hand-written ``body``: after its
+    own `### Section` list when it has one, else as a new section in Keep a
+    Changelog's order."""
+    for section in SECTIONS:
+        lines = grouped.get(section)
+        if not lines:
             continue
-        entries.append(f"- {pr['title'].strip()} (#{pr['number']})")
-    return entries
+        bullets = "\n".join(lines)
+        found = re.search(rf"^### {section}[^\n]*(?:\n|\Z)", body, re.MULTILINE)
+        if found:
+            after = body[found.end() :]
+            nxt = re.search(r"^### ", after, re.MULTILINE)
+            cut = found.end() + (nxt.start() if nxt else len(after))
+            body = body[:cut].rstrip() + "\n" + bullets + "\n\n" + body[cut:].lstrip()
+            continue
+        # Before the first later section, else at the end.
+        later = [m for m in re.finditer(r"^### (\w+)", body, re.MULTILINE)
+                 if m.group(1) in SECTIONS and SECTIONS.index(m.group(1)) > SECTIONS.index(section)]
+        block = f"### {section}\n\n{bullets}\n\n"
+        if later:
+            body = body[: later[0].start()] + block + body[later[0].start() :]
+        else:
+            body = (body.rstrip() + "\n\n" if body.strip() else "") + block
+    return body.strip()
 
 
 def split_changelog(text: str) -> tuple[str, str, str]:
@@ -235,18 +369,9 @@ def write_changelog(version: str, date: str, prs_json: Path, last_tag: str | Non
         fail(f"CHANGELOG.md already has a section for {version}")
     head, unreleased, rest = split_changelog(text)
     body = unreleased.strip()
-    entries = pr_entries(prs_json, last_tag) if last_tag else []
-    if entries:
-        bullets = "\n".join(entries)
-        changed = re.search(r"^### Changed[^\n]*\n", body, re.MULTILINE)
-        if changed:
-            # Append to the hand-written Changed list, before the next subsection.
-            after = body[changed.end() :]
-            nxt = re.search(r"^### ", after, re.MULTILINE)
-            cut = changed.end() + (nxt.start() if nxt else len(after))
-            body = body[:cut].rstrip() + "\n" + bullets + "\n\n" + body[cut:].lstrip()
-        else:
-            body = (body + "\n\n" if body else "") + "### Changed\n\n" + bullets
+    grouped = pr_entries(prs_json, last_tag) if last_tag else {}
+    if grouped:
+        body = merge_sections(body, grouped)
     if not body.strip():
         body = "No user-facing changes."
     section = f"## [{version}] - {date}\n\n{body.strip()}\n\n"
@@ -282,6 +407,10 @@ def main() -> None:
     p_log.add_argument("--last-tag")
     p_sec = sub.add_parser("section")
     p_sec.add_argument("version")
+    p_notes = sub.add_parser("notes")
+    p_notes.add_argument("prs_json", type=Path)
+    p_notes.add_argument("--since")
+    p_notes.add_argument("--until", default="HEAD")
     args = parser.parse_args()
 
     if args.command == "current":
@@ -294,6 +423,12 @@ def main() -> None:
         write_changelog(args.version, args.date, args.prs_json, args.last_tag or None)
     elif args.command == "section":
         print(changelog_section(args.version))
+    elif args.command == "notes":
+        for ref in [r for r in (args.since, args.until) if r]:
+            if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                              cwd=ROOT, capture_output=True).returncode != 0:
+                fail(f"{ref} is no commit, tag or branch here")
+        print(render_sections(group_entries(merged_prs(args.prs_json, args.since or None, args.until))))
 
 
 if __name__ == "__main__":
