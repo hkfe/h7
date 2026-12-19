@@ -130,6 +130,16 @@ order: that table's key, its `renamed_from` key, the old `[<name>]` table
 that does not check is replaced by the default, with `h7/setting_invalid`;
 a key the plugin does not declare gives `h7/setting_unknown`.
 
+`/plugin settings <name>` opens the plugin's settings as a form in the
+window: each setting with its title, help, value and default, the
+advanced ones on `a`. `ctrl+s` saves the values changed: H7 checks each
+one first and writes nothing while one is wrong (the error shows on its
+field), refuses a save when `config.toml` changed since the form opened
+(`h7/stale_form`; the form shows the file as it is now), and removes a
+value equal to the default, with its `renamed_from` key and the old
+table's key. `r` resets a field. A window that cannot draw forms says to
+edit `config.toml` instead.
+
 `secret = true` masks a value in the UI and logs. It is not a secret
 store: a secret's value is never read from `config.toml`.
 

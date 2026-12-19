@@ -137,7 +137,11 @@ impl<'a> Run<'a> {
             let dir = sandbox.home.join("scripts");
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             for (name, code) in &scenario.scripts {
-                fs::write(dir.join(name), code).map_err(|e| e.to_string())?;
+                let path = dir.join(name);
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                }
+                fs::write(path, code).map_err(|e| e.to_string())?;
             }
         }
         // Started once its chats and scripts are there.

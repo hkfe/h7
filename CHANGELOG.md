@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Settings forms.** `/plugin settings <name>` opens a schema-2 plugin's
+  settings as a form: typed fields, errors next to each one, `ctrl+s`
+  saves to `[plugins.<name>]` in `config.toml`, and a save from a second
+  window that would overwrite the first is refused.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
