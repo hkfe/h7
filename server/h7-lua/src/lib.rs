@@ -448,7 +448,19 @@ pub struct PresenceAccess {
 pub struct NotifyAccess {
     pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
     pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
-    pub show: Arc<dyn Fn(&PluginId, OsNote) + Send + Sync>,
+    pub show: ShowNote,
+}
+
+/// Hands plugin `id`'s note on, or says why it will not be shown.
+pub type ShowNote = Arc<dyn Fn(&PluginId, OsNote) -> Result<(), NoteRefused> + Send + Sync>;
+
+/// Why a note is not shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteRefused {
+    /// The plugin sent too many lately.
+    TooMany(String),
+    /// Nothing can show it now.
+    Unavailable(String),
 }
 
 /// A notification a plugin asked for (`h7.os.notify`).

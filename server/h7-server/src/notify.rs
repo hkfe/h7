@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_lua::{NotifyAccess, OsNote, PluginId};
+use h7_lua::{NoteRefused, NotifyAccess, OsNote, PluginId};
 use h7_notify::{Note, Urgency};
 
 use crate::log;
@@ -97,38 +97,61 @@ fn note_of(plugin: &PluginId, note: OsNote) -> Note {
     .tidy()
 }
 
+/// Each plugin's recent notes, for every runtime: rebuilding one (a plugin
+/// turned off) keeps the count.
+fn seen() -> &'static Mutex<BTreeMap<String, VecDeque<Instant>>> {
+    static SEEN: OnceLock<Mutex<BTreeMap<String, VecDeque<Instant>>>> = OnceLock::new();
+    SEEN.get_or_init(Mutex::default)
+}
+
+/// Queues plugin `id`'s note for the worker.
+fn show(id: &PluginId, note: OsNote) -> Result<(), NoteRefused> {
+    let plugin = id.label();
+    if !admit(seen(), &plugin, Instant::now()) {
+        return Err(NoteRefused::TooMany(format!(
+            "more than {BURST} notifications a minute"
+        )));
+    }
+    let Some(queue) = queue() else {
+        return Err(NoteRefused::Unavailable(
+            "the notification thread did not start".into(),
+        ));
+    };
+    {
+        let mut n = queue.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        if *n >= QUEUED {
+            return Err(NoteRefused::Unavailable(format!(
+                "{QUEUED} notifications are waiting to be shown"
+            )));
+        }
+        *n += 1;
+    }
+    let tx = queue.tx.lock().unwrap_or_else(|e| e.into_inner());
+    if tx.send(note_of(id, note)).is_err() {
+        let mut n = queue.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+        return Err(NoteRefused::Unavailable(
+            "the notification thread has stopped".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// How the plugins of a runtime show notifications.
 pub fn access(grants: &Grants) -> NotifyAccess {
     let (a, b) = (grants.clone(), grants.clone());
-    let seen: Arc<Mutex<BTreeMap<String, VecDeque<Instant>>>> = Arc::default();
     NotifyAccess {
         allowed: Arc::new(move |id: &PluginId| a.allowed(id, "notify")),
         allow: Arc::new(move |id: &PluginId| b.allow(id, "notify", "show notifications")),
-        show: Arc::new(move |id: &PluginId, note: OsNote| {
-            let plugin = id.label();
-            if !admit(&seen, &plugin, Instant::now()) {
+        show: Arc::new(|id: &PluginId, note: OsNote| {
+            let shown = show(id, note);
+            if let Err(why) = &shown {
                 log::write(format!(
-                    "notification from {plugin} dropped: more than {BURST} a minute"
+                    "notification from {} not shown: {why:?}",
+                    id.label()
                 ));
-                return;
             }
-            let Some(queue) = queue() else {
-                return;
-            };
-            {
-                let mut n = queue.waiting.lock().unwrap_or_else(|e| e.into_inner());
-                if *n >= QUEUED {
-                    log::write(format!(
-                        "notification from {plugin} dropped: {QUEUED} are waiting"
-                    ));
-                    return;
-                }
-                *n += 1;
-            }
-            let tx = queue.tx.lock().unwrap_or_else(|e| e.into_inner());
-            if tx.send(note_of(id, note)).is_err() {
-                log::write("the notification thread has stopped");
-            }
+            shown
         }),
     }
 }

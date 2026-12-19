@@ -27,7 +27,8 @@ impl FakeNotifier {
                 b.allowed.lock().unwrap().push(p.name.clone())
             }),
             show: Arc::new(move |p: &h7_lua::PluginId, note| {
-                c.shown.lock().unwrap().push((p.name.clone(), note))
+                c.shown.lock().unwrap().push((p.name.clone(), note));
+                Ok(())
             }),
         }
     }
@@ -40,8 +41,8 @@ impl FakeNotifier {
 /// `/note <title>` shows a note and says what came back.
 const NOTER: &str = r#"--! permissions: notify
 h7.command("note", "Note", function(args, ctx)
-  local r = h7.os.notify({ title = args, body = "the body", tag = "h7-s1", urgency = "critical" })
-  ctx.notify(r.ok and "ok" or ("error: " .. r.error))
+  local ok, err = h7.os.notify({ title = args, body = "the body", tag = "h7-s1", urgency = "critical" })
+  ctx.notify(if ok then "ok" else ("error: " .. err.code .. ": " .. err.message))
 end)
 h7.command("bad", "Bad", function(args, ctx)
   local ok, err = pcall(function()
@@ -50,6 +51,7 @@ h7.command("bad", "Bad", function(args, ctx)
     if args == "loud" then return h7.os.notify({ title = "t", urgency = "loud" }) end
     if args == "tag" then return h7.os.notify({ title = "t", tag = string.rep("x", 65) }) end
     if args == "body" then return h7.os.notify({ title = "t", body = {} }) end
+    if args == "nul" then return h7.os.notify({ title = "\0 \n" }) end
   end)
   ctx.notify(ok and "no error" or tostring(err))
 end)"#;
@@ -134,8 +136,8 @@ fn the_user_is_asked_once_and_the_note_that_asked_is_dropped() {
     assert_eq!(
         said,
         [
-            "error: asking the user to allow notifications",
-            "error: waiting for the user to allow notifications"
+            "error: h7/perm_pending: asking the user to allow notifications",
+            "error: h7/perm_pending: waiting for the user to allow notifications"
         ]
     );
     assert!(notifier.shown().is_empty());
@@ -166,7 +168,7 @@ fn a_plugin_the_user_did_not_allow_shows_nothing_and_is_not_asked_again() {
     assert_eq!(
         notices(&mut scripts),
         [(
-            "error: not allowed to show notifications".to_string(),
+            "error: h7/perm_denied: not allowed to show notifications".to_string(),
             Level::Info
         )]
     );
@@ -199,6 +201,7 @@ fn bad_notes_are_errors() {
         ("loud", "not loud"),
         ("tag", "at most 64 bytes"),
         ("body", "body is not a string"),
+        ("nul", "no title"),
     ] {
         assert!(scripts.run_command("bad", args, None));
         let said = notices(&mut scripts);
@@ -219,6 +222,9 @@ fn without_a_notifier_it_says_so() {
     assert!(scripts.run_command("note", "hi", None));
     assert_eq!(
         notices(&mut scripts),
-        [("error: no notifications here".to_string(), Level::Info)]
+        [(
+            "error: h7/unavailable: no notifications here".to_string(),
+            Level::Info
+        )]
     );
 }

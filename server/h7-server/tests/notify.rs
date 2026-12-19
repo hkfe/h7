@@ -16,14 +16,31 @@ const QUIET: &str = "[plugins]\ndisabled = [\"motion\", \"themes\", \"status\", 
 
 const NOTER: &str = r#"--! permissions: notify
 h7.command("note", "Note", function(args, ctx)
-  local r = h7.os.notify({ title = args, body = "the body", tag = "h7-test" })
-  ctx.notify(r.ok and "ok" or ("error: " .. r.error))
+  local ok, err = h7.os.notify({ title = args, body = "the body", tag = "h7-test" })
+  ctx.notify(if ok then "ok" else ("error: " .. err.message))
 end)"#;
 
 fn notes(path: &Path) -> Vec<Value> {
     (fs::read_to_string(path).unwrap_or_default().lines())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
+}
+
+/// Runs `/note <title>` until the server has loaded the script (it may
+/// have looked before the test wrote it).
+async fn note(client: &mut support::Client, dir: &Path, title: &str) {
+    let start = Instant::now();
+    loop {
+        let run = json!({"type":"command.run","cwd":dir,"name":"note","args":title});
+        if client.request(run).await.unwrap()["handled"] == true {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the script never loaded"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 async fn until(what: &str, done: impl Fn() -> bool) {
@@ -53,8 +70,7 @@ async fn an_allowed_plugin_notifies_and_the_note_goes_to_the_sink() {
     let dir = server.temp.path().join("work");
     fs::create_dir_all(&dir).unwrap();
     let mut client = server.client().await;
-    let run = json!({"type":"command.run","cwd":dir,"name":"note","args":"Needs you"});
-    client.request(run).await.unwrap();
+    note(&mut client, &dir, "Needs you").await;
     let sink = server.temp.path().join("notes.jsonl");
     until("the note", || notes(&sink).len() == 1).await;
     let note = &notes(&sink)[0];
@@ -77,8 +93,7 @@ async fn a_plugin_is_asked_for_first_and_shows_nothing_meanwhile() {
     let dir = server.temp.path().join("work");
     fs::create_dir_all(&dir).unwrap();
     let mut client = server.client().await;
-    let run = json!({"type":"command.run","cwd":dir,"name":"note","args":"first"});
-    client.request(run.clone()).await.unwrap();
+    note(&mut client, &dir, "first").await;
     let pick = loop {
         let message = client.next().await.expect("connection closed");
         if message["type"] == "ui" && message["piece"]["kind"] == "pick" {
@@ -101,8 +116,7 @@ async fn a_plugin_is_asked_for_first_and_shows_nothing_meanwhile() {
     .await;
     let sink = server.temp.path().join("notes.jsonl");
     assert!(notes(&sink).is_empty(), "the note that asked is dropped");
-    let run = json!({"type":"command.run","cwd":dir,"name":"note","args":"second"});
-    client.request(run).await.unwrap();
+    note(&mut client, &dir, "second").await;
     until("the note", || notes(&sink).len() == 1).await;
     assert_eq!(notes(&sink)[0]["title"], "second");
 }

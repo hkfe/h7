@@ -2170,9 +2170,9 @@ fn show_presence(
 
 /// `h7.os`: `notify({title, body?, tag?, urgency?})` shows an OS
 /// notification for a plugin that declares `--! permissions: notify`,
-/// never one a folder brings. It returns `{ok = true}` once the note is
-/// handed on, else `{error}`: not allowed yet (the first call asks the
-/// user), refused, or nothing to show it with.
+/// never one a folder brings. It returns `true` once the note is handed
+/// on, else `false` and an error: `h7/perm_pending` (the first call asks
+/// the user), `h7/perm_denied`, `h7/too_many` or `h7/unavailable`.
 fn os_table(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -2188,12 +2188,10 @@ fn os_table(
                 return Err(crate::error::bad_argument(NOTE_USAGE));
             };
             let note = os_note(&spec)?;
-            let answer = lua.create_table()?;
             match notify(lua, &r, &owner, access.as_ref(), note)? {
-                Ok(()) => answer.set("ok", true)?,
-                Err(why) => answer.set("error", why)?,
+                Ok(()) => Ok((true, Value::Nil)),
+                Err(e) => Ok((false, Value::Table(e.to_lua(lua)?))),
             }
-            Ok(answer)
         })?,
     )?;
     Ok(os)
@@ -2215,7 +2213,8 @@ fn os_note(spec: &Table) -> Result<OsNote> {
             ))),
         }
     };
-    let Some(title) = text("title")?.filter(|t| !t.trim().is_empty()) else {
+    let shown = |t: &String| t.chars().any(|c| !c.is_control() && !c.is_whitespace());
+    let Some(title) = text("title")?.filter(shown) else {
         return Err(crate::error::bad_argument(format!(
             "{NOTE_USAGE} (no title)"
         )));
@@ -2241,14 +2240,14 @@ fn os_note(spec: &Table) -> Result<OsNote> {
 }
 
 /// Hands `note` on once the user lets the plugin; asks the first time.
-/// The inner error is the reason nothing is shown.
+/// The inner error says why nothing is shown.
 fn notify(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
     id: &Rc<PluginId>,
     access: Option<&NotifyAccess>,
     note: OsNote,
-) -> Result<std::result::Result<(), String>> {
+) -> Result<std::result::Result<(), H7Error>> {
     {
         let r = registry.borrow();
         if !(r.declared.get(&id.name)).is_some_and(|d| d.contains("notify")) {
@@ -2264,25 +2263,37 @@ fn notify(
         acting_owner(&r, id, "h7.os.notify")?;
     }
     if matches!(id.origin, Origin::Folder(_)) {
-        return Ok(Err(
-            "a folder's plugins may not show OS notifications; install it in H7's home".into(),
-        ));
+        return Ok(Err(H7Error::new(
+            Code::PermDenied,
+            "a folder's plugins may not show OS notifications; install it in H7's home",
+        )));
     }
     let Some(access) = access else {
-        return Ok(Err("no notifications here".into()));
+        return Ok(Err(H7Error::new(
+            Code::Unavailable,
+            "no notifications here",
+        )));
     };
     let mut r = registry.borrow_mut();
     if (access.allowed)(id) {
         drop(r);
-        (access.show)(id, note);
-        return Ok(Ok(()));
+        return Ok((access.show)(id, note).map_err(|refused| match refused {
+            crate::NoteRefused::TooMany(why) => H7Error::new(Code::TooMany, why),
+            crate::NoteRefused::Unavailable(why) => H7Error::new(Code::Unavailable, why),
+        }));
     }
     if r.consent.denied(id, "notify") {
-        return Ok(Err("not allowed to show notifications".into()));
+        return Ok(Err(H7Error::new(
+            Code::PermDenied,
+            "not allowed to show notifications",
+        )));
     }
     if r.consent.open(id, "notify").is_some() {
         ask_again(&mut r, id, "notify");
-        return Ok(Err("waiting for the user to allow notifications".into()));
+        return Ok(Err(H7Error::new(
+            Code::PermPending,
+            "waiting for the user to allow notifications",
+        )));
     }
     // Ask once. The note that asked is not shown later: it would be stale.
     let title = format!(
@@ -2325,7 +2336,10 @@ fn notify(
             session,
         },
     );
-    Ok(Err("asking the user to allow notifications".into()))
+    Ok(Err(H7Error::new(
+        Code::PermPending,
+        "asking the user to allow notifications",
+    )))
 }
 
 /// `h7.run({cmd, args, cwd, timeout, input}, fn(result, ctx))`: runs a

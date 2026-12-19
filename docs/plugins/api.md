@@ -271,10 +271,10 @@ Since 1.0.
 ### `h7.os.notify`
 
 ```luau
-h7.os.notify: (note: OsNote) -> OsNoteResult
+h7.os.notify: (note: OsNote) -> (boolean, H7Error?)
 ```
 
-Show an OS notification with the notify permission. Never for a folder's plugins. The first call asks the user and shows nothing; errors say why nothing was shown.
+Show an OS notification with the notify permission; never for a folder's plugins. True once handed on, else false and h7/perm_pending (the first call asks the user and shows nothing), h7/perm_denied, h7/too_many or h7/unavailable.
 
 Since 1.0.
 
@@ -2760,16 +2760,6 @@ export type OsNote = {
 ```
 
 An OS notification for h7.os.notify.
-
-Since 1.0.
-
-### `OsNoteResult`
-
-```luau
-export type OsNoteResult = { ok: boolean, error: nil } | { ok: nil, error: string }
-```
-
-Whether h7.os.notify handed the note on, or why not.
 
 Since 1.0.
 

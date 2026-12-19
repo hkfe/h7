@@ -59,8 +59,8 @@ pub const RESERVED: &[&str] = &[
 /// Permissions that are a reason (or `true`): everything but `run` and
 /// `network`, which list what they allow.
 pub const SIMPLE_PERMISSIONS: &[&str] = &[
-    "model", "presence", "agents", "bypass", "sessions", "history", "manage", "guard", "context",
-    "prompt", "alter", "steer",
+    "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage", "guard",
+    "context", "prompt", "alter", "steer",
 ];
 
 /// The hook permissions: a plugin holding one must load eagerly.

@@ -1646,10 +1646,6 @@ export type OsNote = {
   urgency: ("low" | "normal" | "critical")?,
 }
 
---- Whether h7.os.notify handed the note on, or why not.
---- @since 1.0
-export type OsNoteResult = { ok: boolean, error: nil } | { ok: nil, error: string }
-
 --- A background session to start.
 --- @since 1.0
 export type AgentStart = {
@@ -1955,10 +1951,11 @@ declare h7: {
   --- Operating-system services.
   --- @since 1.0
   os: {
-    --- Show an OS notification with the notify permission. Never for a folder's plugins.
-    --- The first call asks the user and shows nothing; errors say why nothing was shown.
+    --- Show an OS notification with the notify permission; never for a folder's plugins.
+    --- True once handed on, else false and h7/perm_pending (the first call asks the user
+    --- and shows nothing), h7/perm_denied, h7/too_many or h7/unavailable.
     --- @since 1.0
-    notify: (note: OsNote) -> OsNoteResult,
+    notify: (note: OsNote) -> (boolean, H7Error?),
   },
   --- Start background sessions with the agents permission.
   --- @since 1.0

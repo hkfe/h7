@@ -5,8 +5,9 @@
 //! Which [`Notifier`] runs is [`from_env`]'s choice:
 //!
 //! - `H7_NOTIFY_SINK=<file>`: each note is a JSON line appended to the
-//!   file, and nothing is shown. Tests and h7-qa use it, so no test ever
-//!   shows a real notification.
+//!   file (owner-only), and nothing is shown. Tests and h7-qa use it, so
+//!   no test ever shows a real notification. Set but empty, nothing is
+//!   shown at all.
 //! - `H7_NOTIFY=off`: nothing is shown; showing fails with a reason.
 //! - otherwise the system's.
 
@@ -101,9 +102,12 @@ impl Notifier for Sink {
     fn show(&self, note: &Note) -> Result<(), String> {
         let mut line = serde_json::to_string(note).map_err(|e| e.to_string())?;
         line.push('\n');
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        // Notes may quote a chat: only the owner reads them.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options
             .open(&self.0)
             .map_err(|e| format!("{}: {e}", self.0.display()))?;
         file.write_all(line.as_bytes())
@@ -149,7 +153,13 @@ impl Notifier for System {
             });
         }
         let mut n = notify_rust::Notification::new();
-        n.summary(&note.title).body(&note.body).appname("H7");
+        // Some Linux desktops read the body as markup, links included:
+        // a note's text is shown as text.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let body = escape_markup(&note.body);
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let body = note.body.clone();
+        n.summary(&note.title).body(&body).appname("H7");
         #[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
         n.urgency(match note.urgency {
             Urgency::Low => notify_rust::Urgency::Low,
@@ -180,22 +190,53 @@ impl Notifier for System {
     }
 }
 
-/// The notifier the environment picks (see the crate docs).
-pub fn from_env() -> Box<dyn Notifier> {
-    pick(
-        std::env::var_os(SINK_ENV).map(PathBuf::from),
-        std::env::var(SWITCH_ENV).ok(),
-    )
+/// `&`, `<` and `>` as XML entities.
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "freebsd", test)),
+    allow(dead_code)
+)]
+fn escape_markup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
-fn pick(sink: Option<PathBuf>, switch: Option<String>) -> Box<dyn Notifier> {
-    if let Some(path) = sink.filter(|p| !p.as_os_str().is_empty()) {
-        return Box::new(Sink(path));
+/// Which notifier the environment asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Choice {
+    Sink(PathBuf),
+    Off,
+    System,
+}
+
+/// The notifier the environment picks (see the crate docs).
+pub fn from_env() -> Box<dyn Notifier> {
+    let choice = choose(
+        std::env::var_os(SINK_ENV).map(PathBuf::from),
+        std::env::var(SWITCH_ENV).ok(),
+    );
+    match choice {
+        Choice::Sink(path) => Box::new(Sink(path)),
+        Choice::Off => Box::new(Off),
+        Choice::System => Box::new(System),
     }
-    if switch.is_some_and(|s| s.trim().eq_ignore_ascii_case("off")) {
-        return Box::new(Off);
+}
+
+fn choose(sink: Option<PathBuf>, switch: Option<String>) -> Choice {
+    match sink {
+        // Set but empty: someone meant no screen, so nothing is shown.
+        Some(path) if path.as_os_str().is_empty() => Choice::Off,
+        Some(path) => Choice::Sink(path),
+        None if switch.is_some_and(|s| s.trim().eq_ignore_ascii_case("off")) => Choice::Off,
+        None => Choice::System,
     }
-    Box::new(System)
 }
 
 #[cfg(test)]
@@ -204,20 +245,42 @@ mod tests {
 
     use super::*;
 
+    // No test here calls `System`: a test must never put a notification on
+    // the screen. Choices are checked as values, and only `Sink` and `Off`
+    // are shown to.
+
     #[test]
     fn a_sink_wins_over_everything() {
+        let path = PathBuf::from("notes.jsonl");
+        assert_eq!(
+            choose(Some(path.clone()), Some("off".into())),
+            Choice::Sink(path.clone())
+        );
+        assert_eq!(choose(Some(path.clone()), None), Choice::Sink(path));
+    }
+
+    #[test]
+    fn an_empty_sink_or_off_shows_nothing() {
+        assert_eq!(choose(Some(PathBuf::new()), None), Choice::Off);
+        assert_eq!(choose(None, Some(" OFF ".into())), Choice::Off);
+        assert_eq!(choose(None, None), Choice::System);
+        assert_eq!(choose(None, Some("on".into())), Choice::System);
+    }
+
+    #[test]
+    fn the_sink_writes_json_lines() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.jsonl");
-        let notifier = pick(Some(path.clone()), Some("off".into()));
+        let sink = Sink(path.clone());
         let note = Note {
             title: "Needs you".into(),
             body: "s1 asks to run cargo test".into(),
             tag: Some("h7-s1".into()),
             urgency: Urgency::Critical,
-            plugin: Some("notify".into()),
+            plugin: Some("notifications".into()),
         };
-        notifier.show(&note).unwrap();
-        notifier.show(&note).unwrap();
+        sink.show(&note).unwrap();
+        sink.show(&note).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         let lines: Vec<serde_json::Value> = text
             .lines()
@@ -227,25 +290,20 @@ mod tests {
         assert_eq!(lines[0]["title"], "Needs you");
         assert_eq!(lines[0]["tag"], "h7-s1");
         assert_eq!(lines[0]["urgency"], "critical");
-        assert_eq!(lines[0]["plugin"], "notify");
-        assert!(notifier.describe().contains("notes.jsonl"));
+        assert_eq!(lines[0]["plugin"], "notifications");
+        assert!(sink.describe().contains("notes.jsonl"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{mode:o}");
+        }
     }
 
     #[test]
-    fn off_shows_nothing_and_says_why() {
-        let notifier = pick(None, Some(" OFF ".into()));
-        let err = notifier.show(&Note::default()).unwrap_err();
+    fn off_says_why() {
+        let err = Off.show(&Note::default()).unwrap_err();
         assert!(err.contains("off"), "{err}");
-        // An empty sink is no sink.
-        let notifier = pick(Some(PathBuf::new()), Some("off".into()));
-        assert!(notifier.show(&Note::default()).is_err());
-    }
-
-    #[test]
-    fn otherwise_the_system_is_picked_but_not_called() {
-        // Never shown here: a test must not put a toast on the screen.
-        assert_eq!(pick(None, None).describe(), System.describe());
-        assert_eq!(pick(None, Some("on".into())).describe(), System.describe());
     }
 
     #[test]
@@ -260,6 +318,14 @@ mod tests {
         assert!(note.title.starts_with("abx"));
         assert!(note.title.ends_with('…'));
         assert_eq!(note.body, "line\nnext\ttab[31m");
+    }
+
+    #[test]
+    fn markup_is_escaped() {
+        assert_eq!(
+            escape_markup("<a href=\"x\">a & b</a>"),
+            "&lt;a href=\"x\"&gt;a &amp; b&lt;/a&gt;"
+        );
     }
 
     #[test]
