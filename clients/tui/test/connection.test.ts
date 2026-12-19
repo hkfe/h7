@@ -121,7 +121,11 @@ test("a protocol mismatch is refused", async () => {
 test("a server that accepts but never answers hello is given up on, and its connection closed", async () => {
   const address = freshAddress()
   let closed = false
-  const server = createServer((socket) => socket.on("close", () => (closed = true)))
+  // Reads (and drops) the hello, so it sees the client's end.
+  const server = createServer((socket) => {
+    socket.resume()
+    socket.on("end", () => (closed = true))
+  })
   await new Promise<void>((r) => server.listen(address, () => r()))
   const before = Client.handshakeMs
   Client.handshakeMs = 200
