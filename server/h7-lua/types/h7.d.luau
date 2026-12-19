@@ -1960,6 +1960,32 @@ export type HealthCheck = {
   code: string?,
 }
 
+--- A plugin in the registry (h7.plugins.registry).
+--- @since 1.1
+export type RegistryPlugin = {
+  name: string,
+  --- Its latest version.
+  version: string,
+  description: string,
+  --- H7 ships it.
+  default: boolean,
+  requires: {string},
+  min_h7: string?,
+  --- The latest version's release notes.
+  notes: string?,
+  --- The version installed ("?" for one H7 did not install); nil when not.
+  installed: string?,
+  --- Its files differ from what was installed.
+  edited: boolean?,
+}
+
+--- What h7.plugins.registry read.
+--- @since 1.1
+export type RegistryRead = {
+  plugins: {RegistryPlugin}?,
+  error: string?,
+}
+
 --- What h7.plugins.health found.
 --- @since 1.1
 export type HealthReport = {
@@ -2203,6 +2229,11 @@ declare h7: {
     --- passed), or {name, error}. At most 8 wait at once.
     --- @since 1.1
     health: (name: string, done: (report: HealthReport, ctx: Context) -> ()) -> (),
+    --- What the plugin registry has, later (the install handler reads it,
+    --- and may fetch it): done gets {plugins = {...}} or {error}. One read
+    --- at a time.
+    --- @since 1.1
+    registry: (done: (found: RegistryRead, ctx: Context) -> ()) -> (),
     --- Turn a plugin on or off (plugins.disabled in config.toml); the
     --- plugins reload with it.
     --- @since 1.1

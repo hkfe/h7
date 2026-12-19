@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release notes and reasons for yanking a version.
 - **`/plugins`, the plugin manager** (a default plugin). It lists every
   plugin with its state, version and load time, problems first; `tab`
-  shows what each costs (`o` sorts), then what is wrong; `enter` opens a
+  shows the registry's plugins (`enter` composes the install), the
+  updates with their release notes, what each costs (`o` sorts), then what
+  is wrong; `enter` opens a
   plugin's log, `h` its health; `d` turns a plugin on or off; `s` opens its
   settings.
 - **`h7.plugins` for plugin managers.** A plugin with the `manage`

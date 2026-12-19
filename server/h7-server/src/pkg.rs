@@ -53,6 +53,7 @@ static RUNNING: Mutex<()> = Mutex::new(());
 /// refused before Python runs.
 pub const ALLOWED: &[&str] = &[
     "search",
+    "available",
     "info",
     "install",
     "update",

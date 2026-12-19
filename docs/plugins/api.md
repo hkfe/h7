@@ -624,6 +624,16 @@ H7's checks of a plugin and its own health(), later: done gets {name, checks = {
 
 Since 1.1.
 
+### `h7.plugins.registry`
+
+```luau
+h7.plugins.registry: (done: (found: RegistryRead, ctx: Context) -> ()) -> ()
+```
+
+What the plugin registry has, later (the install handler reads it, and may fetch it): done gets {plugins = {...}} or {error}. One read at a time.
+
+Since 1.1.
+
 ### `h7.plugins.enable`
 
 ```luau
@@ -3334,6 +3344,44 @@ export type HealthCheck = {
 ```
 
 One check of a plugin's health.
+
+Since 1.1.
+
+### `RegistryPlugin`
+
+```luau
+export type RegistryPlugin = {
+  name: string,
+  --- Its latest version.
+  version: string,
+  description: string,
+  --- H7 ships it.
+  default: boolean,
+  requires: {string},
+  min_h7: string?,
+  --- The latest version's release notes.
+  notes: string?,
+  --- The version installed ("?" for one H7 did not install); nil when not.
+  installed: string?,
+  --- Its files differ from what was installed.
+  edited: boolean?,
+}
+```
+
+A plugin in the registry (h7.plugins.registry).
+
+Since 1.1.
+
+### `RegistryRead`
+
+```luau
+export type RegistryRead = {
+  plugins: {RegistryPlugin}?,
+  error: string?,
+}
+```
+
+What h7.plugins.registry read.
 
 Since 1.1.
 

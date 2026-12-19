@@ -1447,6 +1447,17 @@ class InstallFromIndexV2Test(Base):
         path.write_text(json.dumps(index))
         self.assertIn("no plugin shiny in the registry", self.fails("install", "shiny"))
 
+    def test_available_lists_every_plugin_as_json_with_its_notes(self):
+        self.ok("install", "shiny")
+        items = {i["name"]: i for i in map(json.loads, self.ok("available"))}
+        self.assertEqual(items["shiny"]["version"], "0.1.0")
+        self.assertEqual(items["shiny"]["installed"], "0.1.0")
+        self.assertFalse(items["shiny"]["edited"])
+        self.assertEqual(items["shiny"]["requires"], ["motion"])
+        self.assertIn("First.", items["shiny"]["notes"])
+        self.assertNotIn("installed", items["sparkle"])
+        self.assertTrue(items["motion"]["default"])
+
     def test_the_flattened_entries_match_index_json_for_schema_1(self):
         v1 = json.loads((self.w.registry / "index.json").read_text())["plugins"]
         v2 = core.flatten_v2(self.w.index_v2())

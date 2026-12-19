@@ -405,6 +405,10 @@ pub struct ManageAccess {
     /// Whether plugin `id` may manage plugins (H7's own defaults may;
     /// others once allowed from a shell).
     pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    /// Starts reading the plugin registry for `h7.plugins.registry` call
+    /// `id` (the host answers with [`Scripts::registry_read`]); `None`:
+    /// this H7 cannot.
+    pub registry: Option<Arc<dyn Fn(u64) + Send + Sync>>,
 }
 
 /// What lets plugins turn Claude's approvals off ([`BYPASS_MODE`], from
@@ -679,6 +683,8 @@ struct Registry {
     /// `h7.plugins.health` calls waiting for the host: the plugin each is
     /// about, and the callback.
     health_asks: Vec<(String, Pick)>,
+    /// `h7.plugins.registry` calls waiting for the registry, by id.
+    registry_reads: BTreeMap<u64, Pick>,
     /// HTTP requests under way, by id.
     fetches: BTreeMap<u64, http::Waiting>,
     /// Plugins the user is being asked about for `network`, and the
@@ -2938,6 +2944,58 @@ impl Scripts {
                 Ok(t)
             })(),
         };
+        match answer {
+            Ok(answer) => self.call(
+                &waiting.owner,
+                &waiting.script,
+                &waiting.function,
+                waiting.session.as_ref(),
+                Entry::Call,
+                answer,
+            ),
+            Err(e) => self.error(&waiting.script, &e),
+        }
+        true
+    }
+
+    /// Answers `h7.plugins.registry` call `id` with what the registry has
+    /// (one JSON object a line, as `h7 plugin available` writes them), or
+    /// why not: the callback gets `{ plugins = {...} }` or `{ error }`.
+    /// False if no call waits under `id` (its script was reloaded).
+    pub fn registry_read(
+        &mut self,
+        id: u64,
+        result: std::result::Result<Vec<String>, String>,
+    ) -> bool {
+        let Some(waiting) = self.registry.borrow_mut().registry_reads.remove(&id) else {
+            return false;
+        };
+        if self.registry.borrow().failed.contains(&waiting.script) {
+            return true;
+        }
+        let answer = (|| {
+            let t = self.lua.create_table()?;
+            match result {
+                Ok(lines) => {
+                    let list = self.lua.create_table()?;
+                    for line in lines {
+                        // Notes from the handler (a fallback branch, say)
+                        // are not plugins.
+                        let Ok(json) = serde_json::from_str::<serde_json::Value>(&line) else {
+                            continue;
+                        };
+                        if json.get("name").and_then(|n| n.as_str()).is_none() {
+                            continue;
+                        }
+                        list.push(json::decode(&self.lua, &json)?)?;
+                    }
+                    json::mark_array(&self.lua, &list)?;
+                    t.set("plugins", list)?;
+                }
+                Err(why) => t.set("error", why)?,
+            }
+            Ok(t)
+        })();
         match answer {
             Ok(answer) => self.call(
                 &waiting.owner,

@@ -61,6 +61,19 @@ h7.command("doctor", "Health", function(args, ctx)
   end)
   ctx.notify("asked")
 end)
+h7.command("browse", "Registry", function(args, ctx)
+  h7.plugins.registry(function(found, ctx)
+    if found.error then
+      ctx.notify("registry " .. found.error)
+      return
+    end
+    for _, p in found.plugins do
+      ctx.notify(p.name .. " " .. p.version .. " " .. tostring(p.installed))
+    end
+  end)
+  local ok, err = pcall(h7.plugins.registry, function() end)
+  ctx.notify("again " .. tostring(ok) .. " " .. tostring(err))
+end)
 h7.command("sloppy", "Enable without saying on", function(args, ctx)
   local ok, err = pcall(h7.plugins.enable, args)
   local ok2, err2 = pcall(h7.plugins.enable, args, "false")
@@ -85,6 +98,8 @@ struct World {
     _temp: tempfile::TempDir,
     home: PathBuf,
     core: Arc<Core>,
+    /// The registry reads the plugins started, by id.
+    reads: Arc<std::sync::Mutex<Vec<u64>>>,
 }
 
 impl World {
@@ -123,6 +138,7 @@ impl World {
             _temp: temp,
             home,
             core,
+            reads: Arc::default(),
         }
     }
 
@@ -132,6 +148,10 @@ impl World {
             core: Some(Arc::clone(&self.core)),
             manage: Some(ManageAccess {
                 allowed: Arc::new(|id| id.name == "mgr"),
+                registry: Some(Arc::new({
+                    let reads = Arc::clone(&self.reads);
+                    move |id| reads.lock().unwrap().push(id)
+                })),
             }),
             ..Setup::default()
         });
@@ -329,4 +349,33 @@ end)"#,
     assert_eq!(closes.len(), 1);
     // In the window that had it.
     assert_eq!(new.take_windows().get(&closes[0].ui_id), Some(&3));
+}
+
+#[test]
+fn registry_answers_later_with_the_plugins() {
+    let world = World::new();
+    let mut scripts = world.scripts();
+    let text = run(&mut scripts, "browse", "").join("\n");
+    // One read at a time.
+    assert!(
+        text.starts_with("again false ") && text.contains("busy"),
+        "{text}"
+    );
+    let id = *world.reads.lock().unwrap().first().expect("a read started");
+    let lines = vec![
+        "registry: fell back to master".to_string(),
+        r#"{"name":"shiny","version":"0.2.0","description":"","default":false,"requires":[],"installed":"0.1.0","edited":false}"#.to_string(),
+        r#"{"name":"plain2","version":"1.0.0","description":"","default":false,"requires":[]}"#.to_string(),
+    ];
+    assert!(scripts.registry_read(id, Ok(lines)));
+    assert_eq!(
+        notices(&mut scripts),
+        ["shiny 0.2.0 0.1.0", "plain2 1.0.0 nil"]
+    );
+    // Answered once.
+    assert!(!scripts.registry_read(id, Ok(vec![])));
+    run(&mut scripts, "browse", "");
+    let id = *world.reads.lock().unwrap().last().unwrap();
+    assert!(scripts.registry_read(id, Err("no Python".into())));
+    assert_eq!(notices(&mut scripts), ["registry no Python"]);
 }
