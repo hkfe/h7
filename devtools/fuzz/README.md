@@ -13,6 +13,10 @@ cargo test -p h7-fuzz-targets --test seeds
 cargo +nightly fuzz run <target> devtools/fuzz/seeds/<target> --fuzz-dir devtools/fuzz
 ```
 
+A prebuilt cargo-fuzz (for example from `taiki-e/install-action`) is a
+musl binary and builds for musl by default, where the sanitizer cannot
+link: add `--target x86_64-unknown-linux-gnu`, as the nightly does.
+
 Triage a crash privately. Keep the original input in the ignored
 `artifacts/<target>/` folder. For a security issue, follow
 [SECURITY.md](../../SECURITY.md). Minimize the input, remove any private
