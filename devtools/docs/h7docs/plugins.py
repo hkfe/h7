@@ -58,13 +58,43 @@ def read_manifest(path: Path) -> Dict[str, object]:
     return found
 
 
+def _from_v2(index: dict) -> Dict[str, dict]:
+    """Each plugin of an `index.v2.json` as an `index.json` entry: its
+    latest version (a yanked one is left out)."""
+    out = {}
+    for name, plugin in (index.get("plugins") or {}).items():
+        if not isinstance(plugin, dict):
+            continue
+        latest = plugin.get("latest")
+        version = (plugin.get("versions") or {}).get(latest) if isinstance(latest, str) else None
+        if not isinstance(version, dict) or version.get("yanked"):
+            continue
+        h7 = version.get("h7") or {}
+        entry = {
+            "version": latest,
+            "description": plugin.get("description", ""),
+            "author": ", ".join(plugin.get("authors") or []),
+            "requires": sorted((version.get("dependencies") or {}).keys()),
+            "default": bool(plugin.get("default")),
+        }
+        if isinstance(h7, dict) and h7.get("min"):
+            entry["min_h7"] = h7["min"]
+        out[name] = entry
+    return out
+
+
 def load_index(registry: Path) -> Dict[str, dict]:
     """{name: entry}, from format 1 (an object keyed by name) or a list of
-    entries that carry their `name`."""
+    entries that carry their `name`. With an `index.v2.json` next to it,
+    its plugins too: schema-2 plugins are only there."""
     data = json.loads((registry / "index.json").read_text(encoding="utf-8"))
     plugins = data.get("plugins") or {}
     if isinstance(plugins, list):
         plugins = {p["name"]: p for p in plugins if isinstance(p, dict) and p.get("name")}
+    v2_path = registry / "index.v2.json"
+    if v2_path.is_file():
+        for name, entry in _from_v2(json.loads(v2_path.read_text(encoding="utf-8"))).items():
+            plugins.setdefault(name, entry)
     out = {}
     for name, entry in plugins.items():
         entry = dict(entry)
