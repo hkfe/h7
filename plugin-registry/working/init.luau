@@ -4,8 +4,8 @@
 -- `fade_in`). What Claude is doing with a tool ("Reading main.rs",
 -- "Running cargo") and the finished line stay as they are.
 --
--- In config.toml:
---   [working]
+-- In config.toml (or `/plugin settings working`):
+--   [plugins.working]
 --   words = ["Thinking", "Plotting"]   -- these instead of the list below
 --   extra_words = ["Yak-shaving"]      -- these as well as the list
 --   every_s = 4                        -- a new word every 4s; 0: one a turn
@@ -35,15 +35,15 @@ local function list(value: any): { string }
   return out
 end
 
-local words = WORDS
-if h7.config("working.words") ~= nil then
-  words = list(h7.config("working.words"))
+local words = table.clone(WORDS)
+if h7.settings.words ~= nil then
+  words = list(h7.settings.words)
 end
-for _, word in list(h7.config("working.extra_words")) do
+for _, word in list(h7.settings.extra_words) do
   table.insert(words, word)
 end
 
-local every = h7.config("working.every_s")
+local every = h7.settings.every_s
 if type(every) ~= "number" then
   every = 4
 end

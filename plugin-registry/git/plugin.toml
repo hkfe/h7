@@ -1,7 +1,13 @@
+schema = 2
 name = "git"
 version = "0.3.0"
 description = "The folder's git branch at the top right"
-author = "h7"
-requires = []
-min_h7 = "0.3.0"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
 default = true
+
+[h7]
+api = "^1.0"
+min = "0.3.0"
+

@@ -152,10 +152,30 @@ fn the_server_seeds_exactly_the_registry_defaults_as_the_index_has_them() {
         seeded, defaults,
         "seeded vs default = true in plugin-registry/"
     );
+    let v2: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(repo().join("plugin-registry/index.v2.json")).unwrap(),
+    )
+    .unwrap();
     for name in &defaults {
+        let seeded = &lock["plugins"][name];
+        // A schema-1 plugin is in index.json too, as it is in the tree.
         let entry = &index["plugins"][name];
-        assert_eq!(entry["default"], true, "{name} in index.json");
-        assert_eq!(lock["plugins"][name]["hash"], entry["hash"], "{name}");
-        assert_eq!(lock["plugins"][name]["version"], entry["version"], "{name}");
+        if !entry.is_null() {
+            assert_eq!(entry["default"], true, "{name} in index.json");
+            assert_eq!(seeded["hash"], entry["hash"], "{name}");
+            assert_eq!(seeded["version"], entry["version"], "{name}");
+        }
+        // Every one is in index.v2.json: its latest version's build of the
+        // tree as it is (commit null) is what H7 seeded.
+        let plugin = &v2["plugins"][name];
+        assert_eq!(plugin["default"], true, "{name} in index.v2.json");
+        assert_eq!(seeded["version"], plugin["latest"], "{name}");
+        let version = plugin["latest"].as_str().unwrap();
+        let builds = plugin["versions"][version]["builds"].as_array().unwrap();
+        let tree = (builds.iter())
+            .find(|b| b["commit"].is_null())
+            .or(builds.last())
+            .unwrap();
+        assert_eq!(seeded["hash"], tree["hash"], "{name} in index.v2.json");
     }
 }

@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "692b404ae7db04b24371f9705f632701e2a26bc0",
+  "generated_from": "397ab56e00a0f17af176db0a56170fbd1d2d300c",
   "plugins": {
     "agents": {
       "authors": [
@@ -756,8 +756,8 @@
       "description": "The folder's git branch at the top right",
       "keywords": [],
       "latest": "0.3.0",
-      "license": null,
-      "repository": null,
+      "license": "MIT",
+      "repository": "https://github.com/hkfe/h7",
       "versions": {
         "0.2.0": {
           "builds": [
@@ -820,27 +820,37 @@
         "0.3.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "da3e07219dfb2aa2b7017bf129185aec06873b88",
               "files": [
                 "init.luau",
                 "plugin.toml"
               ],
               "hash": "ed3a16b6d8bb7dd17f532619adba7330fae55099da595a33bdf556c8917c1480"
+            },
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "abc49845edf6f63ed6dda311d8da8ceb514a346dd7fa7d047100e11ce9e6100e"
             }
           ],
           "conflicts": {},
           "dependencies": {},
           "errors": 0,
           "files": [
+            "CHANGELOG.md",
             "init.luau",
             "plugin.toml"
           ],
           "h7": {
-            "api": "^1",
+            "api": "^1.0",
             "min": "0.3.0"
           },
           "lazy": null,
-          "notes": "See H7's changelog.",
+          "notes": "- The manifest moves to schema 2.",
           "optional": {},
           "permissions": {},
           "settings": 0,
@@ -1202,8 +1212,8 @@
       "description": "The Game of Life screensaver",
       "keywords": [],
       "latest": "0.3.0",
-      "license": null,
-      "repository": null,
+      "license": "MIT",
+      "repository": "https://github.com/hkfe/h7",
       "versions": {
         "0.2.0": {
           "builds": [
@@ -1270,12 +1280,21 @@
         "0.3.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "da3e07219dfb2aa2b7017bf129185aec06873b88",
               "files": [
                 "init.luau",
                 "plugin.toml"
               ],
               "hash": "38b365ba6368ad94e3d434f6ffda631d04a53cec14b5ab22aed9ea760488b0d2"
+            },
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "4da0017b146cdaaff716fead5f024c7593648a865c004d8153f7e34a8664fc0a"
             }
           ],
           "conflicts": {},
@@ -1284,15 +1303,16 @@
           },
           "errors": 0,
           "files": [
+            "CHANGELOG.md",
             "init.luau",
             "plugin.toml"
           ],
           "h7": {
-            "api": "^1",
+            "api": "^1.0",
             "min": "0.3.0"
           },
           "lazy": null,
-          "notes": "See H7's changelog.",
+          "notes": "- The manifest moves to schema 2.",
           "optional": {},
           "permissions": {},
           "settings": 0,
@@ -1398,8 +1418,8 @@
       "description": "The status line: model, context, cost, tasks and agents",
       "keywords": [],
       "latest": "0.3.0",
-      "license": null,
-      "repository": null,
+      "license": "MIT",
+      "repository": "https://github.com/hkfe/h7",
       "versions": {
         "0.2.0": {
           "builds": [
@@ -1466,12 +1486,21 @@
         "0.3.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "da3e07219dfb2aa2b7017bf129185aec06873b88",
               "files": [
                 "init.luau",
                 "plugin.toml"
               ],
               "hash": "91b3c67c43a113b4bcd4a9c47e118af878bfab25abb95e2c10a40cece44a04dd"
+            },
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "9397d5ecda8eaacd79f3bb9b4de01c3d502b734a6d285d7ef26f8a4441563e57"
             }
           ],
           "conflicts": {},
@@ -1480,18 +1509,19 @@
           },
           "errors": 0,
           "files": [
+            "CHANGELOG.md",
             "init.luau",
             "plugin.toml"
           ],
           "h7": {
-            "api": "^1",
+            "api": "^1.0",
             "min": "0.3.0"
           },
           "lazy": null,
-          "notes": "See H7's changelog.",
+          "notes": "- The manifest moves to schema 2: `done_seconds` is declared, read from `[plugins.status]` (the old `[status]` still counts until 0.5), and editable with `/plugin settings status`.",
           "optional": {},
           "permissions": {},
-          "settings": 0,
+          "settings": 1,
           "yanked": null
         }
       }
@@ -1504,8 +1534,8 @@
       "description": "The ember palette",
       "keywords": [],
       "latest": "0.3.0",
-      "license": null,
-      "repository": null,
+      "license": "MIT",
+      "repository": "https://github.com/hkfe/h7",
       "versions": {
         "0.2.0": {
           "builds": [
@@ -1568,27 +1598,37 @@
         "0.3.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "da3e07219dfb2aa2b7017bf129185aec06873b88",
               "files": [
                 "init.luau",
                 "plugin.toml"
               ],
               "hash": "bfd87949314927ca53ae8a995dc52077043d132bd6d63a61b185f1be10b6197c"
+            },
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "49cb72e5739c7953977dac7c6a7fde4a9a9d8b58b2174e69e58534d07f98d003"
             }
           ],
           "conflicts": {},
           "dependencies": {},
           "errors": 0,
           "files": [
+            "CHANGELOG.md",
             "init.luau",
             "plugin.toml"
           ],
           "h7": {
-            "api": "^1",
+            "api": "^1.0",
             "min": "0.3.0"
           },
           "lazy": null,
-          "notes": "See H7's changelog.",
+          "notes": "- The manifest moves to schema 2.",
           "optional": {},
           "permissions": {},
           "settings": 0,
@@ -1868,8 +1908,8 @@
       "description": "Playful words on the working line while Claude thinks",
       "keywords": [],
       "latest": "0.3.0",
-      "license": null,
-      "repository": null,
+      "license": "MIT",
+      "repository": "https://github.com/hkfe/h7",
       "versions": {
         "0.2.0": {
           "builds": [
@@ -1936,12 +1976,21 @@
         "0.3.0": {
           "builds": [
             {
-              "commit": null,
+              "commit": "da3e07219dfb2aa2b7017bf129185aec06873b88",
               "files": [
                 "init.luau",
                 "plugin.toml"
               ],
               "hash": "91252781a51f61a51df164249c035c60e0c0a68a149ef9544277d3ac09621638"
+            },
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "f732449aba312d79965fb972b26ce14f9cfafb840de55ead70b8cd73c4a39d01"
             }
           ],
           "conflicts": {},
@@ -1950,18 +1999,19 @@
           },
           "errors": 0,
           "files": [
+            "CHANGELOG.md",
             "init.luau",
             "plugin.toml"
           ],
           "h7": {
-            "api": "^1",
+            "api": "^1.0",
             "min": "0.3.0"
           },
           "lazy": null,
-          "notes": "See H7's changelog.",
+          "notes": "- The manifest moves to schema 2: its settings (`words`, `extra_words`, `every_s`) are declared, read from `[plugins.working]` (the old `[working]` still counts until 0.5), and editable with `/plugin settings working`.",
           "optional": {},
           "permissions": {},
-          "settings": 0,
+          "settings": 3,
           "yanked": null
         }
       }

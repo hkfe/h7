@@ -1378,6 +1378,9 @@ pub struct Scripts {
     plugin_stamps: BTreeMap<String, Stamps>,
     /// `config.toml`'s change time when the settings were last read.
     config_stamp: Option<SystemTime>,
+    /// The `h7/legacy_setting` notes already said: each is said once, not
+    /// again at every reload (`/plugin info` keeps showing it).
+    legacy_said: RefCell<BTreeSet<String>>,
     /// Each plugin folder's `plugin.toml` and its change time (none: no
     /// such file): adding, editing or removing one reloads.
     manifest_stamps: Vec<(PathBuf, Option<SystemTime>)>,
@@ -1485,6 +1488,7 @@ impl Scripts {
             stamps: Vec::new(),
             plugin_stamps: BTreeMap::new(),
             config_stamp: None,
+            legacy_said: RefCell::default(),
             manifest_stamps: Vec::new(),
             gate: Rc::default(),
             faults,
@@ -1565,7 +1569,13 @@ impl Scripts {
                     book.about
                         .insert(name.clone(), (m.description.clone(), m.default));
                     let (values, problems) = settings::effective(&m, core.as_deref());
-                    notices.extend(problems.iter().map(|p| format!("script {file}: {p}")));
+                    for p in &problems {
+                        let text = format!("script {file}: {p}");
+                        let legacy = p.contains("h7/legacy_setting");
+                        if !legacy || self.legacy_said.borrow_mut().insert(text.clone()) {
+                            notices.push(text);
+                        }
+                    }
                     book.problems.insert(name.clone(), problems);
                     let m = Rc::new(*m);
                     set.push((Rc::clone(&m), set_origin, file.clone()));
@@ -1642,15 +1652,33 @@ impl Scripts {
             let h7 = semver::Version::parse(env!("CARGO_PKG_VERSION"))
                 .unwrap_or(semver::Version::new(0, 0, 0));
             let check = h7_manifest::check_set(&pairs, &api, &h7);
+            // A dependency that is installed but turned off is not
+            // missing: the plugin is still not loaded, saying so as an old
+            // plugin's `h7.require` does.
+            let missing = h7_manifest::Code::core("dep_missing");
+            let off = |p: &h7_manifest::Problem| -> Option<String> {
+                let dep = p.key.get(1)?;
+                (p.code == missing
+                    && matches!(sources.get(dep), Some(Source::Disabled | Source::Off)))
+                .then(|| {
+                    format!(
+                        "needs the {dep} plugin, which is turned off (plugins.disabled in config.toml)"
+                    )
+                })
+            };
             for (name, problems) in &check.blocked {
                 let Some((_, _, file)) = members.iter().find(|(m, _, _)| m.name == *name) else {
                     continue;
                 };
                 for p in problems {
-                    notices.push(format!("script {file}: {p} (not loaded)"));
+                    notices.push(match off(p) {
+                        Some(why) => format!("script {file}: {why}"),
+                        None => format!("script {file}: {p} (not loaded)"),
+                    });
                 }
                 if let Some(p) = problems.first() {
-                    book.why_not.insert(name.clone(), p.to_string());
+                    book.why_not
+                        .insert(name.clone(), off(p).unwrap_or_else(|| p.to_string()));
                 }
                 refused.push(name.clone());
             }
@@ -1702,6 +1730,10 @@ impl Scripts {
     pub fn adopt_problems(&mut self, old: &Scripts) {
         let problems = std::mem::take(&mut old.registry.borrow_mut().problems);
         self.registry.borrow_mut().problems = problems;
+        // And the legacy-setting notes it said.
+        self.legacy_said
+            .borrow_mut()
+            .extend(old.legacy_said.borrow().iter().cloned());
     }
 
     /// Closes what `old`'s plugins had open (a runtime built again in its

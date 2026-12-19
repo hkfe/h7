@@ -174,10 +174,12 @@ fn the_theme_is_ember() {
     let UiPiece::Keys { bindings } = &lasting[2] else {
         panic!("no keys: {lasting:?}");
     };
-    let keys: Vec<(&str, Option<u64>)> = bindings
+    // In the plugins' load order, which is not this test's business.
+    let mut keys: Vec<(&str, Option<u64>)> = bindings
         .iter()
         .map(|b| (b.key.as_str(), b.after_ms))
         .collect();
+    keys.sort();
     assert_eq!(
         keys,
         [("ctrl+b", None), ("ctrl+t", None), ("idle", Some(300000))]
@@ -582,9 +584,12 @@ fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
         })
         .collect();
     let why = "needs the motion plugin, which is turned off (plugins.disabled in config.toml)";
+    // Schema-2 plugins are checked first, then the others as they load.
+    let mut notices = notices;
+    notices.sort();
     assert_eq!(
         notices,
-        ["status", "agents", "thinking", "working", "saver"]
+        ["agents", "saver", "status", "thinking", "working"]
             .map(|n| format!("script {n}.luau: {why}"))
     );
     // The theme still loads.
@@ -1167,7 +1172,7 @@ fn status_text(scripts: &mut Scripts, session: &Session) -> String {
 // result briefly, fading out.
 #[test]
 fn the_status_line_shows_agents_at_work_then_the_batch_briefly() {
-    let world = World::new("[status]\ndone_seconds = 0\n");
+    let world = World::new("[plugins.status]\ndone_seconds = 0\n");
     let mut scripts = world.scripts();
     let running = world.session_of(&agents_turn(3, false));
     let text = status_text(&mut scripts, &running);
@@ -1235,16 +1240,40 @@ fn working_words_take_thinkings_place_and_fade_in() {
 #[test]
 fn working_words_come_from_config_toml() {
     // Replaced, then one a turn.
-    let config = "[working]\nwords = [\"Plotting\", \"Scheming\"]\nevery_s = 0\n";
+    let config = "[plugins.working]\nwords = [\"Plotting\", \"Scheming\"]\nevery_s = 0\n";
     let (words, every_ms, _) = words_piece(&World::new(config).scripts());
     assert_eq!(words, ["Plotting", "Scheming"]);
     assert_eq!(every_ms, None);
+    // Below zero, as before: one a turn; and no upper bound.
+    let config = "[plugins.working]\nevery_s = -1\n";
+    let (_, every_ms, _) = words_piece(&World::new(config).scripts());
+    assert_eq!(every_ms, None);
+    let config = "[plugins.working]\nevery_s = 7200\n";
+    let (_, every_ms, _) = words_piece(&World::new(config).scripts());
+    assert_eq!(every_ms, Some(7_200_000));
     // Extended, every 2.5s.
-    let config = "[working]\nextra_words = [\"Yak-shaving\"]\nevery_s = 2.5\n";
+    let config = "[plugins.working]\nextra_words = [\"Yak-shaving\"]\nevery_s = 2.5\n";
     let (words, every_ms, _) = words_piece(&World::new(config).scripts());
     assert_eq!(words.last().map(String::as_str), Some("Yak-shaving"));
     assert!(words.contains(&"Pondering".to_string()));
     assert_eq!(every_ms, Some(2500));
+    // One word for a list; the old [working] table still counts.
+    let config = "[working]\nwords = \"Plotting\"\n";
+    let world = World::new(config);
+    let mut scripts = Scripts::load_with(Setup {
+        bundled: bundled(),
+        manifests: manifests(),
+        core: Some(Arc::clone(&world.core)),
+        ..Setup::default()
+    });
+    let notes = format!("{:?}", scripts.take_output());
+    assert!(
+        notes.contains("h7/legacy_setting: words is read from [working]"),
+        "{notes}"
+    );
+    let (words, every_ms, _) = words_piece(&scripts);
+    assert_eq!(words, ["Plotting"]);
+    assert_eq!(every_ms, Some(4000));
 }
 
 #[test]
