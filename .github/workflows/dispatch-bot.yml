@@ -1,41 +1,56 @@
 name: Dispatch bot
 
-# Pull requests that /dispatch opened, from a `dispatch/<n>` branch of this
-# repo for an issue /dispatch filed, get the `dispatch` label and one status
-# comment by the H7 Dispatch GitHub App: the issue, the branch, the agent's
-# run (from the pull request's Debug section) and the CI result. The comment
-# is updated when the pull request's CI finishes, with links to the jobs
-# that failed (.github/scripts/dispatch_bot.py). The person who filed the
-# issue is assigned and asked to review (dispatch-link).
+# Opening (dispatch-open): the local /dispatch agent pushes its
+# `dispatch/<n>` branch with the pull request's title and body as its last
+# commit's message, and does not open the pull request. On that push, for
+# an issue /dispatch filed (the `<!-- h7-dispatch v2 -->` marker), the H7
+# Dispatch GitHub App opens it into the branch the issue's Debug details
+# name (else the default branch), unless the branch has one already. The
+# App is then its author, so the person who filed the issue, usually the
+# owner of the `gh` that pushed, can be asked to review and can approve:
+# GitHub never lets a pull request's author do either. If the App has not
+# opened it within 3 minutes, the agent opens it itself, as before. A pull
+# request an App opens starts `pull_request` workflows (only the
+# workflow's own GITHUB_TOKEN does not), so CI and the jobs below run.
+#
+# Pull requests from a `dispatch/<n>` branch of this repo for an issue
+# /dispatch filed get the `dispatch` label and one status comment by the
+# App (dispatch-link): the issue, the branch, the agent's run (from the
+# pull request's Debug section) and the CI result. The comment is updated
+# when the pull request's CI finishes, with links to the jobs that failed
+# (.github/scripts/dispatch_bot.py). The person who filed the issue is
+# assigned and asked to review.
 #
 # Approving (dispatch-approve): a review that approves or requests changes,
-# a dismissed review, or a `/approve` comment (for the person who opened the
-# pull request, whom GitHub does not let approve their own). Only people
-# with write access count, checked through the API. The bot then updates
-# its approval comment and, unless someone with write access has changes
-# requested, merges with a merge commit crediting each approver: GitHub's
-# auto-merge when the repo allows it, else it waits for CI and merges
-# itself; dispatch-ci also merges an approved pull request when its CI
-# passes. Merging takes an App token with contents: write, minted only
-# when there is something to merge.
+# a dismissed review, or a `/approve` comment (the fallback for whoever
+# opened the pull request, when the agent had to: GitHub does not let them
+# approve their own). Only people with write access count, checked through
+# the API. The bot then updates its approval comment and, unless someone
+# with write access has changes requested, merges with a merge commit
+# crediting each approver: GitHub's auto-merge when the repo allows it,
+# else it waits for CI and merges itself; dispatch-ci also merges an
+# approved pull request when its CI passes. Merging takes an App token
+# with contents: write, minted only when there is something to merge.
 #
 # Why `pull_request`: GitHub runs `pull_request_target` and `workflow_run`
 # workflows only from the default branch, so they never ran here. A
 # `pull_request` workflow runs from the pull request's branch and gets this
 # repo's secrets when the branch is in this repo, which is where /dispatch
-# pushes. Forks are skipped. Waiting for CI is the second job: it watches
-# the other checks with the workflow's read-only token and asks for the
-# App's token only after (App tokens last an hour).
+# pushes. Forks are skipped (a push to a fork never runs here; the agent
+# opens that pull request itself). Waiting for CI is the second job: it
+# watches the other checks with the workflow's read-only token and asks
+# for the App's token only after (App tokens last an hour).
 #
-# Safety: no job checks out the pull request's code, and the script is
-# taken from the base commit; every value from the pull request reaches it
-# through `env`. This file itself is not protected that way: on
-# `pull_request` GitHub runs the workflow file as the pull request has it,
-# with this repo's secrets, so a dispatch/* branch that edits this file can
-# read the App's private key. The dispatch agent is told never to change
-# anything under .github/, and the key is safer in an environment whose
-# deployment branches exclude dispatch/* (docs/dispatch.md). Without the
-# App's secrets the job fails, saying which.
+# Safety: no job checks out the pull request's or the pushed branch's
+# code, and the script is taken from the base commit (for a push, the
+# default branch); every value from the pull request or the push reaches
+# it through `env`. This file itself is not protected that way: on
+# `pull_request` and `push` GitHub runs the workflow file as the branch
+# has it, with this repo's secrets, so a dispatch/* branch that edits this
+# file can read the App's private key. The dispatch agent is told never to
+# change anything under .github/, and the key is safer in an environment
+# whose deployment branches exclude dispatch/* (docs/dispatch.md). Without
+# the App's secrets the job fails, saying which.
 #
 # Setup and how to check it: docs/dispatch.md.
 
@@ -45,6 +60,8 @@ name: Dispatch bot
 # branch has it, for forks too, so the script itself checks that the pull
 # request is a dispatch one from this repo before it does anything.
 on:
+  push:
+    branches: ["dispatch/**"]
   pull_request:
     types: [opened, reopened, synchronize, edited]
   pull_request_review:
@@ -54,16 +71,70 @@ on:
 
 permissions: {}
 
-# Pull request events replace the run before them; approvals have their own
-# group (on the job), so a comment or review never cancels the CI wait.
+# Pull request events replace the run before them; pushes to one branch
+# queue, so the first push opens the pull request and the next ones find it;
+# approvals have their own group (on the job), so a comment or review never
+# cancels the CI wait.
 concurrency:
   group: >-
     ${{ github.event_name == 'pull_request'
     && format('dispatch-bot-{0}', github.event.pull_request.number)
+    || github.event_name == 'push'
+    && format('dispatch-bot-open-{0}', github.ref)
     || format('dispatch-bot-run-{0}', github.run_id) }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  open:
+    name: dispatch-open
+    if: >-
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/heads/dispatch/') &&
+      !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: The App's secrets are set
+        env:
+          APP_ID: ${{ secrets.DISPATCH_APP_ID }}
+          APP_KEY: ${{ secrets.DISPATCH_APP_PRIVATE_KEY }}
+        run: |
+          missing=""
+          [ -n "$APP_ID" ] || missing="$missing DISPATCH_APP_ID"
+          [ -n "$APP_KEY" ] || missing="$missing DISPATCH_APP_PRIVATE_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error title=Dispatch bot::the H7 Dispatch App's secrets are not set:$missing (docs/dispatch.md, The dispatch bot)"
+            exit 1
+          fi
+
+      - name: The bot's script, from the default branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: The App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.DISPATCH_APP_ID }}
+          private-key: ${{ secrets.DISPATCH_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Open the pull request as the App
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.event.after }}
+        run: python3 .github/scripts/dispatch_bot.py open
+
   link:
     name: dispatch-link
     if: >-
