@@ -175,7 +175,8 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
     // One message goes on with the chat.
     let went = send(&mut b, &id, "continue", "w2-1").await;
     assert_eq!(went["state"], "accepted", "{went}");
-    b.events_until("user_message").await;
+    b.events_until("user").await;
+    until("claude gets the message", || users(&dir).len() >= 2).await;
     let launched = launches(&dir);
     assert_eq!(launched.len(), 2, "{launched:?}");
     assert!(launched[1].contains("--resume"), "{launched:?}");
