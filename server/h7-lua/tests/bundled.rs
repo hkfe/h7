@@ -1244,6 +1244,13 @@ fn working_words_come_from_config_toml() {
     let (words, every_ms, _) = words_piece(&World::new(config).scripts());
     assert_eq!(words, ["Plotting", "Scheming"]);
     assert_eq!(every_ms, None);
+    // Below zero, as before: one a turn; and no upper bound.
+    let config = "[plugins.working]\nevery_s = -1\n";
+    let (_, every_ms, _) = words_piece(&World::new(config).scripts());
+    assert_eq!(every_ms, None);
+    let config = "[plugins.working]\nevery_s = 7200\n";
+    let (_, every_ms, _) = words_piece(&World::new(config).scripts());
+    assert_eq!(every_ms, Some(7_200_000));
     // Extended, every 2.5s.
     let config = "[plugins.working]\nextra_words = [\"Yak-shaving\"]\nevery_s = 2.5\n";
     let (words, every_ms, _) = words_piece(&World::new(config).scripts());

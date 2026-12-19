@@ -1344,6 +1344,9 @@ pub struct Scripts {
     plugin_stamps: BTreeMap<String, Stamps>,
     /// `config.toml`'s change time when the settings were last read.
     config_stamp: Option<SystemTime>,
+    /// The `h7/legacy_setting` notes already said: each is said once, not
+    /// again at every reload (`/plugin info` keeps showing it).
+    legacy_said: RefCell<BTreeSet<String>>,
     /// Each plugin folder's `plugin.toml` and its change time (none: no
     /// such file): adding, editing or removing one reloads.
     manifest_stamps: Vec<(PathBuf, Option<SystemTime>)>,
@@ -1451,6 +1454,7 @@ impl Scripts {
             stamps: Vec::new(),
             plugin_stamps: BTreeMap::new(),
             config_stamp: None,
+            legacy_said: RefCell::default(),
             manifest_stamps: Vec::new(),
             gate: Rc::default(),
             faults,
@@ -1527,7 +1531,13 @@ impl Scripts {
                     book.read
                         .insert(name.clone(), (m.schema, m.version.to_string()));
                     let (values, problems) = settings::effective(&m, core.as_deref());
-                    notices.extend(problems.iter().map(|p| format!("script {file}: {p}")));
+                    for p in &problems {
+                        let text = format!("script {file}: {p}");
+                        let legacy = p.contains("h7/legacy_setting");
+                        if !legacy || self.legacy_said.borrow_mut().insert(text.clone()) {
+                            notices.push(text);
+                        }
+                    }
                     book.problems.insert(name.clone(), problems);
                     let m = Rc::new(*m);
                     set.push((Rc::clone(&m), set_origin, file.clone()));
@@ -1682,6 +1692,10 @@ impl Scripts {
     pub fn adopt_problems(&mut self, old: &Scripts) {
         let problems = std::mem::take(&mut old.registry.borrow_mut().problems);
         self.registry.borrow_mut().problems = problems;
+        // And the legacy-setting notes it said.
+        self.legacy_said
+            .borrow_mut()
+            .extend(old.legacy_said.borrow().iter().cloned());
     }
 
     /// Plugin `name`'s health: H7's checks, then its own `health()`'s.
