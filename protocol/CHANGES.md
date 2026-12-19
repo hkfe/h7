@@ -60,6 +60,20 @@ client declares (`protocol/rust/src/caps.rs`).
   finish before the connection closes. A client that closes its write half
   still gets every reply. Requests on other connections end with their
   connection, as before.
+- Capability `debug`: `debug.tap {filter}` streams `tap` messages, one
+  record each (`ts_us`, `kind`, `conn`, `client_kind`, `session`, `bytes`,
+  `sensitive`, `body`) of what the server does: lines in and out
+  (`wire_in`, `wire_out`), clients coming, saying hello and going
+  (`life`), and `server.log` lines (`log`). A `filter` narrows by kind,
+  connection, client kind, thread and message type (globs). Bodies are at
+  most 32 KiB, and secrets and image data are replaced. A slow tapper
+  gets `lost {lost}` records rather than being disconnected. The tap
+  never shows its own `tap` lines, nor (unless `include_self`) the
+  tapper's own requests. `debug.untap` stops it; `debug.state` lists the
+  server and every client. A client without `debug` is refused
+  (`forbidden`).
+- A client of kind `debug` is read-only: anything but `debug.*`,
+  `sessions.list`, `chats.list` and `backends.list` is `forbidden`.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 

@@ -1,0 +1,23 @@
+[package]
+name = "h7-notify"
+description = "OS notifications (toasts) for the notify permission, with a file sink for tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+# Windows: a WinRT toast in-process; macOS: the notification center;
+# Linux: the desktop's notification service over D-Bus. None of them
+# starts a process.
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux", target_os = "freebsd"))'.dependencies]
+notify-rust = "4"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

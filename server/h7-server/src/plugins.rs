@@ -2005,6 +2005,7 @@ impl Host {
             })),
             model: Some(model_access(&grants, core, &hub, &at)),
             presence: Some(crate::presence::access(&grants, &self.presence)),
+            notify: Some(crate::notify::access(&grants)),
             run: Some(run_access(&grants, &hub, &at)),
             agents: Some(agents_access(&grants, &hub, &at)),
             history: Some(history_access(&grants, core, &hub, &at)),

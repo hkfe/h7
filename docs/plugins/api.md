@@ -258,6 +258,26 @@ Read the connection state and a description.
 
 Since 1.0.
 
+### `h7.os`
+
+```luau
+h7.os: {...}
+```
+
+Operating-system services.
+
+Since 1.0.
+
+### `h7.os.notify`
+
+```luau
+h7.os.notify: (note: OsNote) -> (boolean, H7Error?)
+```
+
+Show an OS notification with the notify permission; never for a folder's plugins. True once handed on, else false and h7/perm_pending (the first call asks the user and shows nothing), h7/perm_denied, h7/too_many or h7/unavailable.
+
+Since 1.0.
+
 ### `h7.agents`
 
 ```luau
@@ -2767,6 +2787,29 @@ export type PresenceStatus = {
 ```
 
 Status of the local Discord connection.
+
+Since 1.0.
+
+### `OsNote`
+
+```luau
+export type OsNote = {
+  --- First line, at most 120 characters are shown.
+  --- @since 1.0
+  title: string,
+  --- Text under the title, at most 400 characters are shown.
+  --- @since 1.0
+  body: string?,
+  --- Notes with the same tag are about the same thing, such as a thread. At most 64 bytes.
+  --- @since 1.0
+  tag: string?,
+  --- How much the note asks for attention. Defaults to "normal".
+  --- @since 1.0
+  urgency: ("low" | "normal" | "critical")?,
+}
+```
+
+An OS notification for h7.os.notify.
 
 Since 1.0.
 
