@@ -139,13 +139,11 @@ pub(crate) fn emit(
     name: &str,
     payload: serde_json::Value,
 ) -> mlua::Result<Result<(), H7Error>> {
-    if h7_manifest::RESERVED.contains(&from.name.as_str()) {
+    // `claude.*` kinds are Claude's hook calls, which only H7 sends.
+    if from.name == "claude" {
         return Ok(Err(H7Error::new(
             Code::BadArgument,
-            format!(
-                "{} is H7's own name: a plugin of that name cannot emit",
-                from.name
-            ),
+            "claude is H7's own name: a plugin of that name cannot emit",
         )));
     }
     let size = serde_json::to_vec(&payload).map(|v| v.len()).unwrap_or(0);
