@@ -1,0 +1,1 @@
+{"valid": true, "normalized": {"schema": 3, "name": "git", "services.git.scopes": ["read"], "load.on": ["event:Sessions.Opened"], "settings.show_counts.folder": true, "settings.show_ahead_behind.folder": true}}
