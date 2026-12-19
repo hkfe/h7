@@ -384,10 +384,11 @@ where
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     log::write(format!("client {} connected", conn.id));
     // A stalled outbox can drop the reader while a blocking server.stop
-    // is already running. Keep its result until we can notify the server.
-    let mut pending_stop = None;
+    // is already running, or while the lanes drain after one. Keep what
+    // is known of it until we can notify the server.
+    let mut signal = StopSignal::default();
     let stopping = tokio::select! {
-        stopping = read_all(read, &conn, &hub, &key, &mut pending_stop) => Some(stopping),
+        stopping = read_all(read, &conn, &hub, &key, &mut signal) => Some(stopping),
         _ = backlog.stalled() => None,
     };
     // What is queued goes out, unless the client stops reading: then it
@@ -418,24 +419,42 @@ where
             writer.abort();
         }
     }
-    let stopping = match pending_stop {
-        Some(wait) => matches!(wait.await, Ok(Flow::Stop)),
-        None => stopping.unwrap_or(false),
-    };
+    let stopping = signal.asked
+        || match signal.wait {
+            Some(wait) => matches!(wait.await, Ok(Flow::Stop)),
+            None => stopping.unwrap_or(false),
+        };
     let hub_for_disconnect = Arc::clone(&hub);
     let id = conn.id;
     let _ = tokio::task::spawn_blocking(move || hub_for_disconnect.disconnect(id)).await;
     drop(conn);
     // A handler still running holds the connection, and a client that
     // stopped reading holds the writer: neither may keep a stop waiting.
+    // Otherwise a detached handler's reply still goes out when it ends.
     let mut writer = writer;
-    if tokio::time::timeout(FLUSH_TIMEOUT, &mut writer).await.is_err() {
-        writer.abort();
+    if stopping {
+        if tokio::time::timeout(FLUSH_TIMEOUT, &mut writer)
+            .await
+            .is_err()
+        {
+            writer.abort();
+        }
+    } else {
+        let _ = writer.await;
     }
     log::write(format!("client {id} disconnected"));
     if stopping {
         stop.notify_one();
     }
+}
+
+/// What the reader knows of a `server.stop` it admitted.
+#[derive(Default)]
+struct StopSignal {
+    /// Its outcome, while a lane runs it.
+    wait: Option<oneshot::Receiver<Flow>>,
+    /// It ran and the server is stopping.
+    asked: bool,
 }
 
 /// Reads requests until the client goes. True if it asked to stop.
@@ -446,10 +465,10 @@ async fn read_all(
     conn: &Conn,
     hub: &Arc<Hub>,
     key: &str,
-    pending_stop: &mut Option<oneshot::Receiver<Flow>>,
+    signal: &mut StopSignal,
 ) -> bool {
     let mut lanes = None;
-    let stop = read_requests(read, conn, hub, key, pending_stop, &mut lanes).await;
+    let stop = read_requests(read, conn, hub, key, signal, &mut lanes).await;
     if let Some(lanes) = lanes {
         lanes.drain(stop || hub.is_stopping()).await;
     }
@@ -461,7 +480,7 @@ async fn read_requests(
     conn: &Conn,
     hub: &Arc<Hub>,
     key: &str,
-    pending_stop: &mut Option<oneshot::Receiver<Flow>>,
+    signal: &mut StopSignal,
     lanes: &mut Option<Lanes>,
 ) -> bool {
     let mut reader = BufReader::new(read);
@@ -626,9 +645,10 @@ async fn read_requests(
         if let Some(lanes) = lanes.as_mut() {
             if let Some(wait) = lanes.dispatch(conn, message, line.len() as u64) {
                 // Don't let EOF or another request race the stop notification.
-                let result = pending_stop.insert(wait).await;
-                *pending_stop = None;
+                let result = signal.wait.insert(wait).await;
+                signal.wait = None;
                 if matches!(result, Ok(Flow::Stop)) {
+                    signal.asked = true;
                     return true;
                 }
             }
@@ -895,6 +915,10 @@ impl Lanes {
     }
 }
 
+fn unavailable(conn: &Conn, id: u64) {
+    conn.error(Some(id), ErrorCode::Unavailable, "the server is stopping");
+}
+
 /// Take a permit before spawning and keep it through the blocking call.
 /// With one permit the next handler cannot start until this one finishes.
 async fn worker(
@@ -918,14 +942,7 @@ async fn worker(
         let Some(permit) = permit.filter(|_| !hub.is_stopping()) else {
             // Its threads are being closed: run now, it would hear they
             // are gone. Answered all the same, so no client waits for it.
-            conn.send(ServerMessage::Error {
-                id: Some(request.message.id()),
-                code: ErrorCode::Unavailable,
-                message: "the server is stopping".into(),
-                retry: false,
-                after_ms: None,
-                details: None,
-            });
+            unavailable(&conn, request.message.id());
             let _ = finished.send(request.ticket);
             continue;
         };
@@ -933,6 +950,12 @@ async fn worker(
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let ticket = request.ticket;
+            // The pool can start it after the server began to stop.
+            if hub.is_stopping() {
+                unavailable(&conn, request.message.id());
+                let _ = finished.send(ticket);
+                return;
+            }
             let flow = handle(&hub, &conn, request.message);
             let _ = finished.send(ticket);
             if let Some(stop) = request.stop {

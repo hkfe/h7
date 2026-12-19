@@ -68,6 +68,8 @@ async fn setup(caps: &[&str]) -> (Server, Client, PathBuf) {
             .iter()
             .any(|c| c["name"] == "slow")
         {
+            // The last list's slot is given back just after its reply.
+            tokio::time::sleep(Duration::from_millis(200)).await;
             return (server, client, dir);
         }
         assert!(Instant::now() < deadline, "the slow command never loaded");
@@ -218,13 +220,19 @@ async fn server_stop_replies_and_stops_with_lanes() {
 }
 
 /// Opens a thread in `dir` and starts the slow command on it: once this
-/// returns, the command holds the plugin thread (and the UI lane).
+/// returns, the command holds the plugin thread (and the UI lane). The
+/// thread has a turn waiting for an approval, so it has a chat to pin.
 async fn running_slow(client: &mut Client, dir: &Path, id: u64) -> Value {
     let opened = client
         .request(json!({"type":"session.open","cwd":dir}))
         .await
         .unwrap();
     let session = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":session,"text":"write it"}))
+        .await
+        .unwrap();
+    client.events_until("approval_needed").await;
     let mut command = slow(id, dir);
     command["session_id"] = session.clone();
     client.send_line(&encode(&command)).await;
@@ -358,7 +366,8 @@ async fn an_id_may_be_reused_while_its_first_request_runs() {
 async fn server_stop_answers_every_admitted_request() {
     let (mut server, mut client, dir) = setup(&["lanes", "errors.v2"]).await;
     running_slow(&mut client, &dir, 100).await;
-    // Queued behind the running command, and a read that waits on it.
+    // Queued behind the running command, and a read that waits on it
+    // (or, if the stop comes first, is refused).
     client.send_line(&encode(&slow(101, &dir))).await;
     let list = json!({"id":102,"type":"commands.list","cwd":dir});
     client.send_line(&encode(&list)).await;
@@ -366,27 +375,37 @@ async fn server_stop_answers_every_admitted_request() {
     client
         .send_line(&encode(&json!({"id":103,"type":"server.stop"})))
         .await;
-    // The stop and the refusal of what had not started come at once.
-    let early = replies(&mut client, 2).await;
-    assert_eq!(early[0]["id"], 101, "{early:?}");
-    assert_eq!(early[0]["code"], "unavailable", "{early:?}");
-    assert_eq!(early[1]["id"], 103, "{early:?}");
-    assert_eq!(early[1]["type"], "ok", "{early:?}");
-    // What was running finishes and is answered.
+    // The stop and the refusal of what had not started come while the
+    // command still runs.
+    let mut seen = Vec::new();
+    while !(seen.iter().any(|m: &Value| m["id"] == 101) && seen.iter().any(|m| m["id"] == 103)) {
+        seen.push(reply(&mut client).await);
+    }
     fs::write(dir.join("release"), "").unwrap();
-    let late = replies(&mut client, 2).await;
-    assert_eq!(late[0]["id"], 100, "{late:?}");
-    assert_eq!(late[0]["result"]["handled"], true, "{late:?}");
-    assert_eq!(late[1]["id"], 102, "{late:?}");
-    assert_eq!(late[1]["type"], "ok", "{late:?}");
+    while seen.len() < 4 {
+        seen.push(reply(&mut client).await);
+    }
+    seen.sort_by_key(|m| m["id"].as_u64());
+    assert_eq!(seen[0]["id"], 100, "{seen:?}");
+    assert_eq!(seen[0]["result"]["handled"], true, "{seen:?}");
+    assert_eq!(seen[1]["id"], 101, "{seen:?}");
+    assert_eq!(seen[1]["code"], "unavailable", "{seen:?}");
+    assert_eq!(seen[2]["id"], 102, "{seen:?}");
+    assert!(
+        seen[2]["type"] == "ok" || seen[2]["code"] == "unavailable",
+        "{seen:?}"
+    );
+    assert_eq!(seen[3]["id"], 103, "{seen:?}");
+    assert_eq!(seen[3]["type"], "ok", "{seen:?}");
     assert!(server.wait_exit().success());
 }
 
 /// Many long descriptions: one `commands.list` reply is megabytes, far
 /// more than a pipe holds for a client that does not read.
 const BIG: &str = r#"
-for i = 1, 3000 do
-    h7.command("big" .. i, string.rep("x", 2000), function() end)
+local text = string.rep("x", 10000)
+for i = 1, 600 do
+    h7.command("big" .. i, text, function() end)
 end
 "#;
 
@@ -409,7 +428,7 @@ async fn a_stop_does_not_wait_for_a_client_that_stopped_reading() {
             .await
             .unwrap();
         let names: Vec<_> = list["commands"].as_array().unwrap().iter().collect();
-        if names.iter().any(|c| c["name"] == "slow") && names.iter().any(|c| c["name"] == "big3000")
+        if names.iter().any(|c| c["name"] == "slow") && names.iter().any(|c| c["name"] == "big600")
         {
             break;
         }

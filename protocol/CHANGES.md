@@ -54,10 +54,12 @@ client declares (`protocol/rust/src/caps.rs`).
   `session.approve`, `session.answer` and `session.interrupt` have 16
   more slots of their own (lines up to 256 KiB), so a full connection can
   still let a waiting turn go.
-- With `lanes`, `server.stop` answers every request it admitted: what had
-  not started is refused with `unavailable` (`busy` without `errors.v2`),
-  and what was running gets a few seconds to finish. A client that closes
-  its write half still gets every reply.
+- With `lanes`, a `server.stop` answers the other requests its own
+  connection admitted: what had not started is refused with `unavailable`
+  (`busy` without `errors.v2`), and what was running gets a few seconds to
+  finish before the connection closes. A client that closes its write half
+  still gets every reply. Requests on other connections end with their
+  connection, as before.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 
