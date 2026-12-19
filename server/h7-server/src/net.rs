@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
 use std::net::IpAddr;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -266,7 +267,12 @@ impl Resolver for Pinned {
         config: &Config,
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let all = DefaultResolver::default().resolve(uri, config, timeout)?;
+        // The system's lookup fails with an I/O error for an unknown name.
+        let all =
+            (DefaultResolver::default().resolve(uri, config, timeout)).map_err(|e| match e {
+                ureq::Error::Io(_) => ureq::Error::HostNotFound,
+                other => other,
+            })?;
         let mut kept = self.empty();
         for addr in all.iter() {
             if self.private || public(addr.ip()) {
@@ -365,11 +371,22 @@ fn user_agent(plugin: &str, headers: &[Header]) -> String {
 
 /// Runs `request` for plugin `plugin`, whose `[permissions] network`
 /// hosts are `hosts`, on this thread.
-pub fn fetch(plugin: &str, hosts: &[String], mut request: Request) -> Result<Response, H7Error> {
+pub fn fetch(plugin: &str, hosts: &[String], request: Request) -> Result<Response, H7Error> {
+    let deadline = Instant::now() + request.timeout.min(MAX_TIMEOUT);
+    fetch_by(plugin, hosts, request, deadline)
+}
+
+/// [`fetch`], which must be done by `deadline`: a request that waited in
+/// the queue has that much less time.
+fn fetch_by(
+    plugin: &str,
+    hosts: &[String],
+    mut request: Request,
+    deadline: Instant,
+) -> Result<Response, H7Error> {
     check(&request)?;
     let timeout = request.timeout.min(MAX_TIMEOUT);
     let max_bytes = request.max_bytes.min(MAX_BYTES);
-    let deadline = Instant::now() + timeout;
     let agent_name = user_agent(plugin, &request.headers);
     let mut url = Url::parse(&request.url).map_err(|e| bad(format!("{:?}: {e}", request.url)))?;
     for hop in 0..=MAX_HOPS {
@@ -463,7 +480,9 @@ pub fn fetch(plugin: &str, hosts: &[String], mut request: Request) -> Result<Res
                 .or_insert(value);
         }
         let mut body = Vec::new();
-        if request.method != "HEAD" {
+        // These have no body, whatever their headers say.
+        let bodyless = request.method == "HEAD" || matches!(status, 100..=199 | 204 | 304);
+        if !bodyless {
             let reader = response.into_body().into_reader();
             reader
                 .take(max_bytes + 1)
@@ -536,6 +555,11 @@ fn failed(
     match error {
         ureq::Error::Timeout(_) => timed_out(timeout),
         ureq::Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => timed_out(timeout),
+        // rustls reports a failed handshake (a bad certificate) as I/O.
+        ureq::Error::Io(e) if tls_failure(&e) => H7Error::new(
+            Code::NetTls,
+            format!("TLS with {} failed: {e}", target.host),
+        ),
         ureq::Error::HostNotFound => H7Error::new(
             Code::NetDns,
             format!("cannot find the address of {}", target.host),
@@ -556,6 +580,13 @@ fn failed(
         )
         .retry(None),
     }
+}
+
+/// Whether an I/O error is the TLS library's.
+fn tls_failure(error: &std::io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.downcast_ref::<rustls::Error>().is_some())
 }
 
 /// What went wrong reading a body.
@@ -638,10 +669,18 @@ impl Usage {
         self.started.push_back(now);
         Ok(())
     }
+
+    /// Takes back the last [`Self::admit`]: the request never started.
+    fn unadmit(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        self.started.pop_back();
+    }
 }
 
 struct Job {
     key: String,
+    /// The request's deadline counts from when it was queued.
+    deadline: Instant,
     plugin: String,
     hosts: Vec<String>,
     request: Request,
@@ -651,6 +690,8 @@ struct Job {
 /// The server's HTTP workers.
 pub struct Net {
     queue: SyncSender<Job>,
+    /// Kept so the queue stays open even with no worker.
+    _jobs: Arc<Mutex<Receiver<Job>>>,
     usage: Arc<Mutex<BTreeMap<String, Usage>>>,
     limits: Limits,
 }
@@ -674,6 +715,7 @@ impl Net {
         }
         Net {
             queue,
+            _jobs: jobs,
             usage,
             limits,
         }
@@ -698,6 +740,7 @@ impl Net {
             .admit(Instant::now(), &self.limits)?;
         let job = Job {
             key: key.to_string(),
+            deadline: Instant::now() + request.timeout.min(MAX_TIMEOUT),
             plugin: plugin.to_string(),
             hosts,
             request,
@@ -706,7 +749,9 @@ impl Net {
         match self.queue.try_send(job) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => {
-                release(&mut usage, &job.key);
+                if let Some(u) = usage.get_mut(&job.key) {
+                    u.unadmit();
+                }
                 Err(H7Error::new(
                     Code::NetTooMany,
                     "H7 has too many requests waiting; try again shortly",
@@ -730,12 +775,24 @@ fn work(jobs: &Mutex<Receiver<Job>>, usage: &Mutex<BTreeMap<String, Usage>>) {
             jobs.recv()
         };
         let Ok(job) = job else { return };
-        let result = fetch(&job.plugin, &job.hosts, job.request);
-        release(
-            &mut usage.lock().unwrap_or_else(|e| e.into_inner()),
-            &job.key,
-        );
-        (job.done)(result);
+        let Job {
+            key,
+            deadline,
+            plugin,
+            hosts,
+            request,
+            done,
+        } = job;
+        // A panic in a request or its callback must not take the worker.
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            fetch_by(&plugin, &hosts, request, deadline)
+        }));
+        release(&mut usage.lock().unwrap_or_else(|e| e.into_inner()), &key);
+        let result = result
+            .unwrap_or_else(|_| Err(H7Error::new(Code::Internal, "the request failed inside H7")));
+        if panic::catch_unwind(AssertUnwindSafe(|| done(result))).is_err() {
+            crate::log::write(format!("{plugin}: a request's callback panicked"));
+        }
     }
 }
 

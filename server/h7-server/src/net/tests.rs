@@ -507,6 +507,88 @@ fn a_full_queue_refuses_and_frees_the_plugins_slot() {
     assert_eq!(error.code, "h7/net_too_many");
     let usage = net.usage.lock().unwrap();
     assert_eq!(usage["p"].in_flight, 1);
+    // A refused request does not count against the minute either.
+    assert_eq!(usage["p"].started.len(), 1);
+}
+
+#[test]
+fn time_spent_queued_counts_against_the_deadline() {
+    let (port, listener) = silent();
+    let error = fetch_by(
+        "demo",
+        &[origin(port)],
+        get(format!("{}/", origin(port))),
+        Instant::now(),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "h7/net_timeout");
+    assert!(!connected(&listener));
+}
+
+#[test]
+fn an_unknown_name_is_a_dns_error() {
+    let hosts = vec!["nothing-here.invalid".to_string()];
+    let error = fetch("demo", &hosts, get("https://nothing-here.invalid/".into())).unwrap_err();
+    assert_eq!(error.code, "h7/net_dns", "{error:?}");
+}
+
+#[test]
+fn a_bodyless_status_is_not_decoded() {
+    let (port, _seen) = serve(vec![
+        b"HTTP/1.1 304 Not Modified\r\nconnection: close\r\ncontent-encoding: gzip\r\n\r\n"
+            .to_vec(),
+    ]);
+    let response = fetch("demo", &[origin(port)], get(format!("{}/", origin(port)))).unwrap();
+    assert_eq!(response.status, 304);
+    assert!(response.body.is_empty());
+}
+
+#[test]
+fn a_failed_handshake_is_a_tls_error() {
+    // A plain HTTP server where TLS was expected: it answers at once.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.write_all(&answer("400 Bad Request", &[], b"no tls"));
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
+    let url = format!("https://127.0.0.1:{port}/");
+    let error = fetch("demo", &[format!("https://127.0.0.1:{port}")], get(url)).unwrap_err();
+    assert_eq!(error.code, "h7/net_tls", "{error:?}");
+}
+
+#[test]
+fn a_panicking_callback_keeps_its_worker() {
+    let (port, _seen) = serve(vec![
+        answer("200 OK", &[], b"one"),
+        answer("200 OK", &[], b"two"),
+    ]);
+    let net = Net::with_limits(Limits {
+        workers: 1,
+        ..Limits::default()
+    });
+    let url = format!("{}/", origin(port));
+    net.submit(
+        "p",
+        "p",
+        vec![origin(port)],
+        get(url.clone()),
+        Box::new(|_| panic!("a callback that panics")),
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    net.submit(
+        "p",
+        "p",
+        vec![origin(port)],
+        get(url),
+        Box::new(move |result| tx.send(result).unwrap()),
+    )
+    .unwrap();
+    let response = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    assert_eq!(response.body, b"two");
 }
 
 #[test]
