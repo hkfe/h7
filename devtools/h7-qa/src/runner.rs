@@ -264,8 +264,8 @@ impl<'a> Run<'a> {
                 .await
                 .map_err(|e| plain(e.to_string()))?;
         }
-        let expect = match &step.expect {
-            Some(expect) => Some(matcher::substitute(expect, &self.saved).map_err(plain)?),
+        let expect = match Scenario::expected(step) {
+            Some(expect) => Some(matcher::substitute(&expect, &self.saved).map_err(plain)?),
             None => None,
         };
         let mut matched = None;

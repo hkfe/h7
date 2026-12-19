@@ -6,6 +6,9 @@
 //! Records are bounded and redacted here, always: a body is at most
 //! [`MAX_BODY`] bytes of JSON, secrets (`nonce`, `proof`, `token`, ...)
 //! become `"…"`, and image data becomes its size and hash.
+//!
+//! With `H7_TRACE_DIR` set (tests and CI do), every record also goes to a
+//! file there: [`trace_to_dir`].
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -264,6 +267,63 @@ impl Drop for Tapping {
 /// How often a tapper that lost records hears of it, if nothing else
 /// comes to carry the news.
 const LOST_EVERY: Duration = Duration::from_millis(500);
+
+/// `H7_TRACE_DIR`: when set and not empty, every record also goes to
+/// `<dir>/server-<pid>.jsonl`, one JSON line each, written out whenever
+/// the bus is drained, so a test that fails, or a server that dies, still
+/// leaves what it did. For tests and CI: the records are bounded and
+/// redacted as for any tapper, but a person's words are in them. `None`
+/// when it is not set or the file cannot be made (said in the log).
+pub fn trace_to_dir() -> Option<JoinHandle<()>> {
+    use std::io::Write;
+
+    let dir = std::env::var_os("H7_TRACE_DIR").filter(|d| !d.is_empty())?;
+    let path = std::path::Path::new(&dir).join(format!("server-{}.jsonl", std::process::id()));
+    let opened = std::fs::create_dir_all(&dir).and_then(|()| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+    });
+    let file = match opened {
+        Ok(file) => file,
+        Err(e) => {
+            crate::log::write(format!(
+                "H7_TRACE_DIR: cannot write {}: {e}",
+                path.display()
+            ));
+            return None;
+        }
+    };
+    crate::log::write(format!("tracing every record to {}", path.display()));
+    let mut listener = Subscriber::new();
+    Some(tokio::spawn(async move {
+        let mut out = std::io::BufWriter::new(file);
+        loop {
+            let record = match listener.0.recv().await {
+                Ok(record) => record,
+                Err(RecvError::Lagged(n)) => Arc::new(TapRecord {
+                    ts_us: now_us(),
+                    kind: TapKind::Lost,
+                    conn: None,
+                    client_kind: None,
+                    session: None,
+                    bytes: None,
+                    sensitive: false,
+                    body: json!({ "lost": n }),
+                }),
+                Err(RecvError::Closed) => break,
+            };
+            if serde_json::to_writer(&mut out, &*record).is_ok() {
+                let _ = out.write_all(b"\n");
+            }
+            if listener.0.is_empty() {
+                let _ = out.flush();
+            }
+        }
+        let _ = out.flush();
+    }))
+}
 
 /// Counts a tapper while it lives.
 struct Subscriber(broadcast::Receiver<Arc<TapRecord>>);

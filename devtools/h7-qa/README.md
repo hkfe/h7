@@ -134,4 +134,10 @@ present; `"~text"` is a string containing `text` (`~^text` starts with it,
 `~text$` ends with it). `"$name"` is a saved value whole; `"${name}"` puts
 its text inside a string. `$WORK` and `$HOME7` are always there.
 
-Tap assertions (`expect_tap`) come with `h7 debug`.
+**Tap assertions.** A client sends `debug.tap` (QA clients declare the
+`debug` capability), then `expect_tap = { ... }` is the next `tap` message
+whose record matches: `kind` (`wire_in`, `wire_out`, `life`, `log`),
+`conn`, `client_kind`, `session` and `body`. It is short for `expect = {
+type = "tap", record = { ... } }`, and goes alone in its step.
+`protocol/conformance/debug-tap.toml` is an example: one client watches
+another's requests and its leaving.

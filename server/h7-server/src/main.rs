@@ -16,6 +16,7 @@ mod commands;
 mod conn;
 mod crash;
 mod debug_cmd;
+mod debug_stats;
 mod events;
 mod hub;
 mod job;
@@ -199,6 +200,8 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
         endpoint.display(),
         std::process::id()
     ));
+    // Kept for the server's life: dropping a JoinHandle does not stop it.
+    let _trace = tap::trace_to_dir();
     let hub = Hub::new(core, &held, stores);
     // The last server's threads are back before any client is served: one
     // that reopens its chat, or its thread by id, finds it as it was.

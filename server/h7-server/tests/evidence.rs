@@ -19,6 +19,8 @@ fn a_failed_test_keeps_the_logs_and_never_the_key() {
     let chat = temp.path().join("chat");
     fs::create_dir_all(&chat).unwrap();
     fs::write(chat.join("fake-claude.log"), "args\n").unwrap();
+    fs::create_dir_all(temp.path().join("traces")).unwrap();
+    fs::write(temp.path().join("traces").join("server-9.jsonl"), "{}\n").unwrap();
     let artifacts = tempfile::tempdir().unwrap();
 
     support::keep_evidence(temp.path(), &home, artifacts.path());
@@ -47,7 +49,8 @@ fn a_failed_test_keeps_the_logs_and_never_the_key() {
             "fake-claude-chat.log",
             "server.log",
             "server.log.1",
-            "threads.json"
+            "threads.json",
+            "trace-server-9.jsonl"
         ]
     );
     assert_eq!(
