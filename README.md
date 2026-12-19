@@ -323,6 +323,7 @@ h7 debug --session <id>           one thread
 h7 debug --conn 3 --kind wire     one window's messages
 h7 debug --type "session.*"       messages of a type (a glob)
 h7 debug --grep approval          lines whose message holds a word
+h7 debug --kind claude            what H7 writes to Claude and what Claude prints
 h7 debug --out trace.jsonl        also record to a file, one JSON line each
 h7 debug --redact                 keep only the type and ids of what you typed
 h7 debug view trace.jsonl         read a recording, with the same filters

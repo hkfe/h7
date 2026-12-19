@@ -166,9 +166,11 @@ impl Scenario {
             }
         }
         for name in self.scripts.keys() {
-            if !plain_name(name) {
+            // A file, or a file in a plugin folder: `hi.luau`, `hi/plugin.toml`.
+            let parts: Vec<&str> = name.split('/').collect();
+            if parts.len() > 2 || !parts.iter().all(|p| plain_name(p)) {
                 return Err(format!(
-                    "scripts: {name:?} is not a plain file name (a-z 0-9 . _ -)"
+                    "scripts: {name:?} is not a plain file name (a-z 0-9 . _ -), or one in a plugin folder"
                 ));
             }
         }
@@ -361,6 +363,7 @@ expect = { type = "ok" }
                 "mention claude",
             ),
             ("[scripts]\n\"../config.toml\" = \"\"\n", "plain file name"),
+            ("[scripts]\n\"a/b/c.luau\" = \"\"\n", "plain file name"),
             ("[scripts]\n\"/etc/x.luau\" = \"\"\n", "plain file name"),
             ("[chats]\n\"../x\" = \"stored-chat.jsonl\"\n", "plain id"),
             ("[chats]\nc1 = \"../../secret.jsonl\"\n", "relative path"),
