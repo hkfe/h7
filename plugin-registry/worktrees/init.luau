@@ -4,7 +4,9 @@
 -- HEAD. With a task, it also starts a thread there and opens it here.
 -- /wt or /wt list shows this repo's worktrees. Enter opens a live thread.
 -- /wt rm <branch> removes a clean worktree once its threads are closed
--- or dormant. Git keeps the branch if it cannot safely delete it.
+-- or dormant: no changes, no untracked files (whatever Git's
+-- status.showUntrackedFiles says) and no worktree nested inside it.
+-- Git keeps the branch if it cannot safely delete it.
 -- /wt prune clears Git's records of worktrees that have gone away.
 --
 -- In config.toml, both settings are optional.
@@ -313,12 +315,28 @@ local function remove(caller, trees, branch: string)
       if live_thread(tree.path, live_threads(), paths(trees)) then
         return notify(caller, branch .. " has a live thread: close it first", "warn")
       end
-      return git(caller, { "worktree", "remove", tree.path }, function()
-        h7.run({ cmd = "git", args = { "branch", "-d", branch } }, function(deleted)
-          if not ok(deleted) then
-            return notify(caller, "removed worktree, kept branch " .. branch .. ": " .. why(deleted))
-          end
-          notify(caller, "removed worktree and branch " .. branch)
+      -- Git deletes the whole folder, a worktree nested in it included.
+      local root = folder_key(tree.path)
+      for _, other in trees do
+        local key = folder_key(other.path)
+        if #key > #root and string.sub(key, 1, #root) == root then
+          return notify(caller, branch .. " holds the worktree " .. other.path .. ": remove that first", "warn")
+        end
+      end
+      -- `git worktree remove` checks cleanliness with a plain `git status`,
+      -- which skips untracked files under status.showUntrackedFiles=no.
+      local status = { "-C", tree.path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none" }
+      return git(caller, status, function(stdout)
+        if string.find(stdout or "", "%S") then
+          return notify(caller, branch .. " has uncommitted or untracked files: commit, stash or delete them first", "warn")
+        end
+        git(caller, { "worktree", "remove", tree.path }, function()
+          h7.run({ cmd = "git", args = { "branch", "-d", branch } }, function(deleted)
+            if not ok(deleted) then
+              return notify(caller, "removed worktree, kept branch " .. branch .. ": " .. why(deleted))
+            end
+            notify(caller, "removed worktree and branch " .. branch)
+          end)
         end)
       end)
     end
