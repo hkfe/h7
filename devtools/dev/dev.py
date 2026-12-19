@@ -18,7 +18,8 @@ What it does:
   build in ``<home>/bin``, its output going to ``<home>/dev-server.out``,
   its pid to ``<home>/dev.json``.
 - **The TUI** runs from the sources with ``bun --watch``: saving a TUI file
-  restarts the window (on a new chat: ``/resume`` opens yours again).
+  restarts the window, back on its chat (noted in the dev home's
+  ``dev-window.json``).
 - **Watching** (unless ``--no-watch``):
   - a change under ``protocol/``, ``server/``, ``Cargo.toml`` or
     ``Cargo.lock`` rebuilds the server. A failed build keeps the old
