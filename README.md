@@ -102,8 +102,21 @@ them), or on Windows
 on, it takes the defaults. The scripts are in
 [`packaging/install/`](packaging/install/).
 
-Prebuilt archives for Windows (x86-64), Linux (x86-64, glibc) and macOS
-(Apple silicon and Intel) are on the
+Or with a package manager (see [docs/packages.md](docs/packages.md)):
+
+| Where | Command |
+| --- | --- |
+| Homebrew (macOS, Linux) | `brew install hkfe/h7/h7` |
+| Scoop (Windows) | `scoop bucket add h7 https://github.com/hkfe/scoop-h7`, then `scoop install h7` |
+| winget (Windows) | `winget install hkfe.H7` (once [its first manifest](https://github.com/microsoft/winget-pkgs/pull/511578) is merged) |
+| Debian, Ubuntu | the `.deb` from the [release](https://github.com/hkfe/h7/releases/latest): `sudo apt install ./h7_<version>_amd64.deb` |
+| Docker (server only) | `docker pull ghcr.io/hkfe/h7-server` (see [docs/docker.md](docs/docker.md)) |
+
+`h7 update` on such an install names the package manager's own update
+command.
+
+Prebuilt archives for Windows (x86-64, Arm64), Linux (x86-64, Arm64,
+glibc 2.28 and newer) and macOS (Apple silicon and Intel) are on the
 [Releases](https://github.com/hkfe/h7/releases) page: unpack one and run
 `h7` from it (see [From a release](#from-a-release)). To build it
 yourself, `install.py` builds H7 from a clone and installs it. You need:
