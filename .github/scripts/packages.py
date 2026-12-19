@@ -39,7 +39,7 @@ from pathlib import Path
 DESCRIPTION = "Terminal UI and server for Claude Code"
 LICENSE = "MIT"
 WINGET_ID = "hkfe.H7"
-WINGET_MANIFEST = "1.10.0"
+WINGET_MANIFEST = "1.28.0"
 
 #: target -> (Homebrew OS block, Homebrew CPU block)
 BREW = {
