@@ -1,8 +1,9 @@
 name: PR hygiene
 
 # Labels every pull request from its title and changed paths
-# (scripts/pr-label.sh). PRs from forks are skipped: their token cannot
-# write labels.
+# (scripts/pr-label.sh), and warns on agent pull requests that miss the
+# h7-agent co-author line (.github/scripts/coauthor_check.py). PRs from
+# forks are skipped: their token cannot write labels.
 
 on:
   pull_request:
@@ -31,5 +32,6 @@ jobs:
         run: scripts/pr-label.sh "$PR"
       # Warns (never fails) on agent PRs missing the h7-agent co-author line.
       - name: Co-author
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: python3 .github/scripts/coauthor_check.py "$PR"
