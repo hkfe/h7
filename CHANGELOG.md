@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Plugin registry.** `index.v2.json` lists each plugin's versions, builds,
+  release notes and reasons for yanking a version.
 - **`h7.plugins` for plugin managers.** A plugin with the `manage`
   permission lists every plugin and its state, reads each one's costs and
   log, looks up an error code, and turns plugins on or off.

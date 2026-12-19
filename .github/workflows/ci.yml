@@ -610,6 +610,8 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # The registry includes every release tag.
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -624,7 +626,7 @@ jobs:
           cargo build --locked -p h7-manifest
           echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
       - name: Registry index, names and dependencies
-        run: python scripts/registry.py check
+        run: python scripts/registry.py check --verify-history
       - name: Install handler and dispatch bot tests
         run: python -m unittest discover -s tools -v
 
