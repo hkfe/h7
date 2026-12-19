@@ -62,7 +62,7 @@ interface Session {
 }
 
 /** The capabilities the mock grants, as h7-server's `caps::ALL`. */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes"]
 
 interface Connection {
   socket: Socket
@@ -222,7 +222,11 @@ export class MockServer {
       c.protocol = spoken
       const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap)) : []
       c.caps = caps
-      const v7 = spoken >= 7 ? { conn: c.id, ...(caps.length > 0 ? { caps } : {}), limits: { max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20 } } : {}
+      const limits = {
+        max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20,
+        ...(caps.includes("lanes") ? { in_flight: 64, in_flight_bytes: 32 << 20 } : {}),
+      }
+      const v7 = spoken >= 7 ? { conn: c.id, ...(caps.length > 0 ? { caps } : {}), limits } : {}
       this.write(c, { type: "hello_ok", id: m.id, protocol: spoken, server_version: "0.1.0-mock", epoch: this.epoch, ...v7 })
       return this.write(c, { type: "sessions_changed", sessions: [...this.sessions.values()].map((x) => x.info), full: true })
     }

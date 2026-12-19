@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """The dispatch bot (.github/workflows/dispatch-bot.yml).
 
+When the local agent pushes a ``dispatch/<n>`` branch for an issue
+/dispatch filed, the bot opens its pull request as the H7 Dispatch App,
+with the branch's last commit message as title and body, so that the
+person who filed the issue (usually the one whose ``gh`` pushed) may be
+asked to review it: GitHub never lets a pull request's author review it.
 A pull request from a ``dispatch/<n>`` branch, for an issue /dispatch filed,
 gets the ``dispatch`` label and one status comment by the H7 Dispatch App:
 the issue, the branch, the agent's run (from the pull request's Debug
@@ -11,6 +16,7 @@ write access has changes requested, it merges with a merge commit that
 credits each approver (``Co-authored-by``): by GitHub's auto-merge when
 the repo allows it, else itself once every check is green.
 
+    dispatch_bot.py open     # a push: open the branch's pull request from its last commit, unless it has one
     dispatch_bot.py link     # label, comment "CI running", assign and ask for review; issue=<n> to $GITHUB_OUTPUT
     dispatch_bot.py wait     # wait for the pull request's other checks; the result to $RESULT
     dispatch_bot.py report   # the comment with the CI result in $RESULT; merge=1 when it may merge now
@@ -18,7 +24,7 @@ the repo allows it, else itself once every check is green.
     dispatch_bot.py merge    # auto-merge on (or off when held), else merge if CI is green; wait=1 if pending
 
 It only calls the GitHub API with ``gh``; every value comes from the
-environment: REPO, PR, BRANCH, ISSUE, RESULT, SELF (this workflow's name),
+environment: REPO, PR, BRANCH, SHA (the pushed commit), ISSUE, RESULT, SELF (this workflow's name),
 ACTION (the pull_request event's action), GH_TOKEN, and READ_TOKEN (the
 workflow's own token, which may read checks). Standard library only.
 """
@@ -42,8 +48,13 @@ APPROVE_COMMAND = "/approve"
 # Permissions that may approve: write and maintain (reported as write), admin.
 WRITERS = ("admin", "write")
 # This workflow's own jobs, which the CI wait leaves out.
-OWN_JOBS = ("dispatch-link", "dispatch-ci", "dispatch-approve")
+OWN_JOBS = ("dispatch-open", "dispatch-link", "dispatch-ci", "dispatch-approve")
 BANNER = "Automated Internal Dispatch, filed from H7 by /dispatch"
+# The `- Base:` line of the issue's Debug details: the branch the fix is for.
+BASE_LINE = re.compile(r"^- Base: `([A-Za-z0-9._/-]{1,200})`", re.MULTILINE)
+# GitHub's limits on a pull request's title and body.
+TITLE_MAX = 256
+BODY_MAX = 65536
 # The run details the comment repeats from the pull request's Debug section.
 RUN_KEYS = ("H7", "Agent", "Thread", "Time", "Tokens", "Cost", "Tools", "Tests", "Errors")
 RUN_LINE = re.compile(r"^\s*[-*]\s+\**(" + "|".join(RUN_KEYS) + r")\**:\**\s*(.+)$")
@@ -153,6 +164,32 @@ def comment(issue: int, branch: str, body: str, result: dict | None) -> str:
         f"To merge: approve it, or comment `{APPROVE_COMMAND}` (write access needed). It merges once CI passes.",
     ]
     return "\n".join(out) + "\n"
+
+
+def pull_text(message: str, issue: int) -> tuple[str, str]:
+    """A pull request's title and body from a commit message: its first line,
+    with the `[Dispatch #<n>]` prefix added if it lacks it, and the rest."""
+    lines = (message or "").strip().splitlines()
+    title = lines[0].strip() if lines else ""
+    body = "\n".join(lines[1:]).strip()
+    prefix = f"[Dispatch #{issue}]"
+    if not title.startswith(prefix):
+        title = f"{prefix} {title}".strip()
+    if len(title) > TITLE_MAX:
+        title = title[: TITLE_MAX - 3] + "..."
+    if not body:
+        body = f"Fixes #{issue}"
+    if len(body) > BODY_MAX:
+        body = body[: BODY_MAX - 20] + "\n\n(cut to fit)"
+    return title, body
+
+
+def base_named(issue_body: str) -> str | None:
+    """The branch the issue's `- Base:` line names, if any."""
+    found = BASE_LINE.search(issue_body or "")
+    if not found or ".." in found.group(1):
+        return None
+    return found.group(1)
 
 
 def pick_reviewer(
@@ -270,6 +307,46 @@ def upsert(repo: str, pr: str, text: str, marker: str = COMMENT_MARKER) -> None:
         ok("api", "--method", "PATCH", f"repos/{repo}/issues/comments/{ids[0]}", "-f", f"body={text}")
     else:
         ok("api", "--method", "POST", f"repos/{repo}/issues/{pr}/comments", "-f", f"body={text}")
+
+
+def base_of(repo: str, issue: int) -> str:
+    """The branch to open the pull request into: the one the issue's Debug
+    details name (what the agent started from) when it exists, else the
+    repo's default branch."""
+    body = gh("api", f"repos/{repo}/issues/{issue}", "--jq", '.body // ""').stdout
+    named = base_named(body)
+    if named and gh("api", f"repos/{repo}/branches/{named}", "--jq", ".name").stdout.strip() == named:
+        return named
+    return ok("api", f"repos/{repo}", "--jq", ".default_branch").strip()
+
+
+def open_pull() -> int:
+    """A push to dispatch/<n>: opens its pull request as the App, unless the
+    branch has one (in any state)."""
+    repo, branch, sha = env("REPO"), env("BRANCH"), env("SHA")
+    issue = dispatch_issue(repo, branch)
+    if issue is None:
+        return 0
+    owner = repo.split("/")[0]
+    found = ok("api", "--method", "GET", f"repos/{repo}/pulls", "-f", f"head={owner}:{branch}", "-f", "state=all", "--jq", ".[].number").split()
+    if found:
+        print(f"{branch} already has #{found[0]}")
+        return 0
+    message = ok("api", f"repos/{repo}/commits/{sha}", "--jq", ".commit.message")
+    title, body = pull_text(message, issue)
+    base = base_of(repo, issue)
+    done = gh(
+        "api", "--method", "POST", f"repos/{repo}/pulls",
+        "-f", f"title={title}", "-f", f"head={branch}", "-f", f"base={base}", "-f", f"body={body}",
+        "--jq", ".number",
+    )
+    if done.returncode != 0:
+        if "already exists" in done.stderr:
+            print(f"{branch} already has a pull request")
+            return 0
+        raise SystemExit(f"opening the pull request for {branch} failed: {done.stderr.strip()}")
+    print(f"opened #{done.stdout.strip()} from {branch} into {base}")
+    return 0
 
 
 def link() -> int:
@@ -521,7 +598,7 @@ def merge() -> int:
 
 
 def main(argv: list[str]) -> int:
-    steps = {"link": link, "wait": wait, "report": report, "approve": approve, "merge": merge}
+    steps = {"open": open_pull, "link": link, "wait": wait, "report": report, "approve": approve, "merge": merge}
     if len(argv) != 2 or argv[1] not in steps:
         print(__doc__)
         return 2

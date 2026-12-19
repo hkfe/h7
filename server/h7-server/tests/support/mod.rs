@@ -104,6 +104,11 @@ impl Server {
         self.child = self.spawn_again();
     }
 
+    /// Whether the server has exited, without waiting.
+    pub fn exited(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_some()
+    }
+
     /// Waits for the server to exit.
     pub fn wait_exit(&mut self) -> ExitStatus {
         wait_exit(&mut self.child)
@@ -239,6 +244,12 @@ impl Client {
                             "min_protocol":h7_protocol::MIN_PROTOCOL,"client":"test","version":"0",
                             "declaration":declaration}))
             .await
+    }
+
+    /// Closes the client's write half: the server reads EOF, and the
+    /// client can still read.
+    pub async fn close_write(&mut self) {
+        self.writer.shutdown().await.unwrap();
     }
 
     pub async fn send_line(&mut self, line: &str) {
