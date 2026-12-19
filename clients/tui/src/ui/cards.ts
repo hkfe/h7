@@ -17,6 +17,9 @@
 // "Don't ask again" is offered where the server says it may keep the rule:
 // this session first, then this folder and everywhere.
 //
+// Input too long for the box opens whole in the pager with ctrl+o. Input
+// H7 had to cut to send says so, and allowing it needs `allow` typed.
+//
 // A question reads the same way: the questions as steps along the top,
 // the options with what they mean under them, an `Other` to type into,
 // and with several questions a last step to review the answers.
@@ -157,7 +160,8 @@ export function approvalBox(
   const path = relative(str(input, "file_path"), cwd)
   // The body gets what the borders, the question and the options leave.
   const options = approvalOptions(card)
-  const room = Math.max(3, rows - 6 - options.length)
+  // ...and the note under it, when H7 cut the input.
+  const room = Math.max(3, rows - 6 - options.length - (card.cut ? 3 : 0))
   let title = tool
   let question = "Do you want to proceed?"
   let body: Line[] = []
@@ -244,16 +248,24 @@ export function approvalBox(
       body = cap(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)
     } else body = cap(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
   }
-  const content: Line[] = [
-    [],
-    ...body,
-    [],
-    [span(question, T1)],
-    ...options.map((o, i) => option(i + 1, [span(o.label, T1)], i === choice, dim)),
-  ]
+  // H7 cut the input to send it: what shows is not all of it.
+  const cutNote: Line[] = card.cut
+    ? wrap([span("[h7 cut] ", ACCB), span("this input was too large to show whole: allowing it asks you to type allow", T2)], inner)
+    : []
+  const confirm = card.confirm
+  const asked: Line[] = confirm
+    ? [
+        [span("Type ", T1), span("allow", ACCB), span(" and press enter to allow what is not shown", T1)],
+        [span("❯ ", ACCB), span(confirm.typed, T0B)],
+      ]
+    : [[span(question, T1)], ...options.map((o, i) => option(i + 1, [span(o.label, T1)], i === choice, dim))]
+  const content: Line[] = [[], ...body, ...(cutNote.length > 0 ? [[], ...cutNote] : []), [], ...asked]
   const right = agent ? fromAgent(agent) : [span(tool, T3)]
-  const hint = [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
-  if (hidden && !card.cut) hint.push(span(" · ", T3), span("e", T2), span(" see all, edit", T3))
+  const hint = confirm
+    ? [span("enter", T2), span(" allow · ", T3), span("esc", T2), span(" back", T3)]
+    : [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
+  if (!confirm && (hidden || card.cut)) hint.push(span(" · ", T3), span("ctrl+o", T2), span(" see all", T3))
+  if (!confirm && hidden && !card.cut) hint.push(span(" · ", T3), span("e", T2), span(" edit", T3))
   return emberBox([span(title, ACCB)], right, hint, content, columns, rows, queue)
 }
 

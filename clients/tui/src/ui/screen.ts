@@ -72,6 +72,11 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   columns = Math.max(10, columns)
   rows = Math.max(3, rows)
   app.size = { columns, rows }
+  // The pager covers everything, the chat's text selectable in it.
+  if (app.pager) {
+    const chat = app.pager.view(columns, rows)
+    return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom: [], cursor: app.pager.cursor(rows) }
+  }
   const script = app.screenOnTop()
   if (script) return pluginScreen(app, script, columns, rows, now)
   const viewing = app.agentOf(app.viewing)

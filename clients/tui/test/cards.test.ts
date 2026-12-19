@@ -82,23 +82,26 @@ test("a long answer typed into Other shows its end, with the cursor inside the b
   expect(width(line.slice(0, line.indexOf("THE END") + "THE END".length))).toBe(column)
 })
 
-test("an edit whose lines run past the box ends them in …, and the hint says e shows it all", () => {
+test("an edit whose lines run past the box ends them in …, and the hint says ctrl+o shows it all", () => {
   const long = "x".repeat(120)
   const card = { kind: "approval" as const, requestId: "a", tool: "Edit", input: { file_path: "a.txt", old_string: "short", new_string: long } }
   const rows = approvalBox(card, 0, 80, "", 24).map(plain)
   const added = rows.find((r) => r.includes("+  xxx"))!
   expect(added.trimEnd().replace(/│$/, "").trimEnd()).toEndWith("…")
-  expect(rows.at(-1)).toContain("e see all, edit")
+  expect(rows.at(-1)).toContain("ctrl+o see all · e edit")
   // A short one has nothing hidden and no such hint.
   const short = { ...card, input: { file_path: "a.txt", old_string: "a", new_string: "b" } }
   expect(approvalBox(short, 0, 80, "", 24).map(plain).at(-1)).not.toContain("see all")
 })
 
-test("a long command capped to its first rows says e shows it all, unless its input was cut", () => {
+test("a long command capped to its first rows says ctrl+o shows it all, and e edits it unless its input was cut", () => {
   const command = Array.from({ length: 40 }, (_, i) => `echo ${i}`).join("\n")
   const card = { kind: "approval" as const, requestId: "a", tool: "Bash", input: { command } }
-  expect(approvalBox(card, 0, 80, "", 24).map(plain).at(-1)).toContain("e see all, edit")
-  expect(approvalBox({ ...card, cut: true }, 0, 80, "", 24).map(plain).at(-1)).not.toContain("see all")
+  expect(approvalBox(card, 0, 80, "", 24).map(plain).at(-1)).toContain("ctrl+o see all · e edit")
+  const cut = approvalBox({ ...card, cut: true }, 0, 80, "", 24).map(plain)
+  expect(cut.at(-1)).toContain("ctrl+o see all")
+  expect(cut.at(-1)).not.toContain("e edit")
+  expect(cut.some((r) => r.includes("[h7 cut]"))).toBe(true)
 })
 
 const many = () =>

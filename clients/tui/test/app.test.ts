@@ -951,7 +951,7 @@ test("no to a subagent's approval denies it without stopping the turn", async ()
 })
 
 // A cut input (too large to send whole) edited and allowed gave Claude the cut text.
-test("e does not edit an approval whose input was cut; y still allows it", async () => {
+test("e does not edit an approval whose input was cut; y then allow typed allows it", async () => {
   w = await world()
   serverSays(w, { kind: "approval_needed", request_id: "big", tool: "Write", input: { file_path: "x", content: "abc\n[9 more bytes cut]" }, cut: true })
   w.advance(5 * GUARD_MS)
@@ -961,6 +961,8 @@ test("e does not edit an approval whose input was cut; y still allows it", async
   expect(w.app.toastText()).toContain("too large to edit")
   expect(w.app.cards).toHaveLength(1)
   press(w.app, char("y"))
+  type(w.app, "allow")
+  press(w.app, key("enter"))
   await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
   expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "big", decision: "allow" })
   expect((sent(w, "session.approve")[0] as { input?: unknown }).input).toBeUndefined()

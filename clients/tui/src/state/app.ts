@@ -15,11 +15,12 @@ import { Blends } from "../ui/blend"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
 import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
-import { running, toolVerb } from "../view/tools"
+import { SEE_ALL, running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
+import { type Pager, approvalPage, toolPage } from "../ui/pager"
 import { exactAt, grouped } from "../ui/menu"
 import { Questions, type Step } from "./questions"
 
@@ -80,7 +81,20 @@ export interface Server {
 
 /** `at` is when the card came. */
 export type Card =
-  | { kind: "approval"; requestId: string; tool: string; input: unknown; always?: string; scopes?: ApproveScope[]; agentId?: string; toolUseId?: string; cut?: boolean; at?: number }
+  | {
+      kind: "approval"
+      requestId: string
+      tool: string
+      input: unknown
+      always?: string
+      scopes?: ApproveScope[]
+      agentId?: string
+      toolUseId?: string
+      cut?: boolean
+      at?: number
+      /** Allowing a cut input waits on `allow` being typed: what is typed so far, and the answer it gives. */
+      confirm?: { typed: string; answer: "yes" | "always"; scope?: ApproveScope }
+    }
   | { kind: "questions"; questions: Questions; agentId?: string; toolUseId?: string; at?: number }
 
 /** Pinned chats first, then the newest. */
@@ -225,6 +239,8 @@ export class App {
   toast: { text: string; until: number } | undefined
   /** The mouse selection, once a window is drawn. */
   selection: Selection | undefined
+  /** The pager, over the whole window while it is open. */
+  pager: Pager | undefined
   /** Until when a second Ctrl+C quits. */
   private quitArmed: number | undefined
   /** This folder's latest chats, for the home screen, newest first. */
@@ -352,6 +368,7 @@ export class App {
    * the composer editing an approval, the card on top, or the composer.
    */
   private front(): string {
+    if (this.pager) return "pager"
     const screen = [...this.screens.keys()].pop()
     if (screen !== undefined) return `screen:${screen}`
     const popup = this.popupOnTop()
@@ -1525,6 +1542,8 @@ export class App {
     const shown = this.pluginOnTop()
     const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
     if (!ctrlC) this.quitArmed = undefined
+    // The pager takes every key over whatever it covers; ctrl+c closes it.
+    if (this.pager) return this.pagerKey(key, ctrlC === true)
     if (shown) {
       const form = this.screens.get(shown)?.form
       if (form) return this.formKey(key, shown, form, ctrlC === true)
@@ -1551,6 +1570,11 @@ export class App {
     const name = keyName(key)
     if (!keyReserved(name) && this.bindings.some((b) => b.key === name && b.after_ms === undefined)) return this.sendKey(name)
     if (key.ctrl && key.name === "char" && key.char === "c") return this.cancel()
+    // Ctrl+O on an approval: its whole input, in the pager.
+    const top = this.cards[0]
+    if (key.ctrl && key.name === "char" && key.char === "o" && top?.kind === "approval" && !this.picker && this.editing === undefined) {
+      return this.openPager(approvalPage(top, this.transcript.cwd))
+    }
     if (this.scrollKey(key)) return
     if (this.picker?.kind === "pick") {
       // A pick-list just come into sight, or one the user is typing at, takes no Enter, Esc or characters yet:
@@ -1562,7 +1586,7 @@ export class App {
     if (this.picker) return this.pickerKey(key)
     const card = this.cards[0]
     if (this.editing === undefined && card) {
-      const typing = card.kind === "questions" && card.questions.typing !== undefined
+      const typing = card.kind === "questions" ? card.questions.typing !== undefined : card.confirm !== undefined
       // A character the card does not answer to, or a backspace, is the user typing: it holds the guard.
       // An answer key it swallowed does not, so pressing one again answers once the guard ends.
       const editKey = key.name === "backspace" || key.name === "delete"
@@ -1851,6 +1875,7 @@ export class App {
    * and the other subagents go on. e edits the input first.
    */
   private approvalKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
+    if (card.confirm) return this.confirmKey(key, card)
     const options = approvalOptions(card)
     const last = options.length - 1
     let answer: ApprovalAnswer | "edit"
@@ -1870,6 +1895,31 @@ export class App {
     else return
     // Not while reconnecting: the answer could not go, so nothing is recorded and the card stays.
     if (answer !== "edit" && this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
+    // Part of the input is not shown: allowing it waits on `allow` typed.
+    if (card.cut && (answer === "yes" || answer === "always")) {
+      card.confirm = { typed: "", answer, ...(scope ? { scope } : {}) }
+      return
+    }
+    this.answerApproval(card, answer, scope)
+  }
+
+  /** Typing `allow` for a cut approval: Enter allows once it is typed, Esc goes back to the options. */
+  private confirmKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
+    const confirm = card.confirm!
+    if (key.name === "escape") card.confirm = undefined
+    else if (key.name === "backspace") confirm.typed = confirm.typed.slice(0, -1)
+    else if (key.name === "char" && !key.ctrl && !key.alt && key.char) confirm.typed = (confirm.typed + key.char).slice(0, 20)
+    else if (key.name === "enter") {
+      if (confirm.typed.trim().toLowerCase() !== "allow") return this.showToast("Type allow to allow it, or esc to go back")
+      if (this.reconnecting) return this.showToast("Reconnecting to h7-server: answer once it is back")
+      card.confirm = undefined
+      this.answerApproval(card, confirm.answer, confirm.scope)
+    }
+  }
+
+  /** Sends the answer to an approval, or starts editing its input. */
+  private answerApproval(card: Extract<Card, { kind: "approval" }>, answer: ApprovalAnswer | "edit", scope: ApproveScope | undefined) {
+    const options = approvalOptions(card)
     this.cardChoice = 0
     const agent = this.agentOf(card.agentId)
     if (agent && answer !== "edit") {
@@ -2000,6 +2050,38 @@ export class App {
 
   private reply(uiId: string, value: number | null) {
     this.server.request({ type: "ui.reply", ui_id: uiId, value }).catch((error) => this.fail("could not answer", error))
+  }
+
+  /** Opens `pager` over the whole window. */
+  openPager(pager: Pager) {
+    this.pager = pager
+    this.changed()
+  }
+
+  /** A key in the pager: it closes, copies, or moves and searches itself. */
+  private pagerKey(key: Key, ctrlC: boolean) {
+    const pager = this.pager!
+    const did = ctrlC ? "close" : pager.key(key)
+    if (did === "close") this.pager = undefined
+    else if (did === "copy") {
+      const copied = this.selection?.copy(pager.text()) ?? false
+      this.showToast(copied ? `Copied ${pager.rows.length} lines to the clipboard` : "Could not copy: no clipboard to copy to")
+    }
+    this.changed()
+  }
+
+  /**
+   * A click on a chat row of item `index`, which reads `text`: the row
+   * under a tool H7 cut opens the tool in the pager; any other folds or
+   * unfolds the item.
+   */
+  click(index: number, text: string) {
+    if (text.includes("[h7 cut]") && text.includes(SEE_ALL)) {
+      const transcript = this.viewing !== undefined ? this.agentTranscript(this.viewing) : this.transcript
+      const item = transcript.items[index]
+      if (item?.kind === "tool") return this.openPager(toolPage(item.tool, transcript.cwd))
+    }
+    this.toggle(index)
   }
 
   /** Copies the mouse selection and clears it. False if nothing is selected. */

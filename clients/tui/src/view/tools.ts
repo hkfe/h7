@@ -19,8 +19,10 @@ import { isAbsolute, join } from "node:path"
 
 import { type Line, type Style, clip, cut, cutTo, fill, plain, span, width, wrap } from "./text"
 
-/** The most lines an open tool shows. */
+/** The most lines an open tool shows; the pager shows all of them. */
 const OPEN_LINES = 200
+/** What the row under a cut tool says opens the pager. */
+export const SEE_ALL = "click to see all"
 /** Diffs up to this many lines show under an edit without opening it. */
 export const INLINE_DIFF = 8
 /** Lines of a running command's output that show under it. */
@@ -196,6 +198,16 @@ export function cliOutput(output: string): { lines: string[]; found?: number } {
   return { lines, found }
 }
 
+/**
+ * At most `OPEN_LINES` of `rows`, from the start (or the end), and a row
+ * that says how many more H7 left out and how to see them.
+ */
+function capped(rows: Line[], fromEnd = false): Line[] {
+  if (rows.length <= OPEN_LINES) return rows
+  const more: Line = [span("[h7 cut] ", { fg: "accent", bold: true }), span(`${rows.length - OPEN_LINES} more lines · `, T3), span(SEE_ALL, T2)]
+  return fromEnd ? [more, ...rows.slice(-OPEN_LINES)] : [...rows.slice(0, OPEN_LINES), more]
+}
+
 /** What came of a finished tool. */
 export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
   const input = (tool.input ?? {}) as Input
@@ -205,7 +217,7 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
   if (!result) return { right: [span("interrupted", T3)], shown: [], open: [] }
   const output = stripAnsi(result.output).replace(/\r/g, "").trimEnd()
   const outLines = output ? output.split("\n") : []
-  const text = (rows: string[]) => rows.slice(0, OPEN_LINES).map((l): Line => [span(l, T2)])
+  const text = (rows: string[]) => capped(rows.map((l): Line => [span(l, T2)]))
   if (result.isError) {
     const code = /exit code (\d+)/i.exec(output)?.[1]
     const count = testCount(output)
@@ -213,7 +225,7 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
     const right: Line = code
       ? [span(`exit ${code}`, ERR), ...(count ? [span(" · ", ERR), span(plain(count), ERR)] : [])]
       : [span(cutTo(first.trim(), 48), ERR)]
-    return { right, shown: [], open: text(outLines.slice(-OPEN_LINES)) }
+    return { right, shown: [], open: capped(outLines.map((l): Line => [span(l, T2)]), true) }
   }
   switch (name) {
     case "Edit":
@@ -231,7 +243,7 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
       }
       const right: Line = [span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" })]
       if (name === "Edit" && input.replace_all === true) right.push(span(" · ", T4), span("replace all", T2))
-      return diff.length <= INLINE_DIFF ? { right, shown: diff, open: [] } : { right, shown: [], open: diff.slice(0, OPEN_LINES) }
+      return diff.length <= INLINE_DIFF ? { right, shown: diff, open: [] } : { right, shown: [], open: capped(diff) }
     }
     case "Write": {
       const content = lines(input.content)
@@ -284,19 +296,19 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
  */
 function fileRows(rows: string[]): Line[] {
   let n = 0
-  const parsed = rows.slice(0, OPEN_LINES).map((l) => {
+  const parsed = rows.map((l) => {
     const m = /^\s*(\d+)[\t→]/.exec(l)
     n = m ? Number(m[1]) : n + 1
     return { n, text: m ? l.slice(m[0].length) : l }
   })
   const w = Math.max(1, ...parsed.map((r) => String(r.n).length))
-  return parsed.map((r) => [span(`${String(r.n).padStart(w)}  `, { fg: "lnum" }), span(r.text, T2)])
+  return capped(parsed.map((r) => [span(`${String(r.n).padStart(w)}  `, { fg: "lnum" }), span(r.text, T2)]))
 }
 
 /** Rows numbered from 1, the numbers dim. */
 function numbered(rows: string[]): Line[] {
   const w = String(rows.length).length
-  return rows.slice(0, OPEN_LINES).map((l, i) => [span(`${String(i + 1).padStart(w)}  `, { fg: "lnum" }), span(l, T2)])
+  return capped(rows.map((l, i) => [span(`${String(i + 1).padStart(w)}  `, { fg: "lnum" }), span(l, T2)]))
 }
 
 /**
