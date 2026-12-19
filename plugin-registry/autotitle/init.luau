@@ -174,9 +174,16 @@ h7.on("turn_ended", function(_, ctx)
   end
   local name = name_of(chat)
   if name ~= state.named then
-    -- Named by the user, now or before this plugin saw the chat.
-    state.off = true
-    return
+    local info = name and h7.chat(chat)
+    if not (info and info.named_by == "autotitle") then
+      -- Named by the user, now or before this plugin saw the chat.
+      state.off = true
+      return
+    end
+    -- Named by this plugin before it last started (a reopened chat, a
+    -- restart): follow the topic from the turn that just ended.
+    state.named = name
+    state.at = state.turns - 1
   end
   local every = math.max(1, tonumber(h7.config("autotitle.every")) or 6)
   if state.named and state.turns - state.at < every then
