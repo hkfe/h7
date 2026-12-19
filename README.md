@@ -347,7 +347,8 @@ h7 debug --kind plugin            each plugin event, command and timer, with its
 h7 debug --out trace.jsonl        also record to a file, one JSON line each
 h7 debug --redact                 keep only the type and ids of what you typed
 h7 debug view trace.jsonl         read a recording, with the same filters
-h7 debug stats trace.jsonl        per request type: count, p50/p95/max time, errors; and unanswered requests
+h7 debug stats trace.jsonl        per request type: count, p50/p95/max time, errors; unanswered requests;
+                                  and, recorded with --kind plugin, each plugin's entries and time
 h7 debug chrome trace.jsonl --out trace.json
                                   a timeline for ui.perfetto.dev: each request from send to reply
 h7 debug clients                  the windows and tools on the server

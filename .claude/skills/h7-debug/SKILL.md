@@ -55,7 +55,7 @@ not point `H7_SERVER` at one.
 - `--json` prints records as JSON lines, for tools.
 - `--out FILE` also records to FILE (JSON lines, flushed per record).
 - `debug view FILE [filters]` reads a recording back.
-- `debug stats FILE [filters] [--json]` sums a recording up: per request type the count, how many got a reply, p50/p95/max time and error codes; then requests with no reply, and records the recording lost. Start a slow or stuck request hunt here.
+- `debug stats FILE [filters] [--json]` sums a recording up: per request type the count, how many got a reply, p50/p95/max time and error codes; then requests with no reply, and records the recording lost. Start a slow or stuck request hunt here. A recording made with `--kind plugin` (alone or with others, e.g. `--kind wire,plugin`) also gets a plugin table, busiest first: entries, p50/p95/max/total ms, errors and overruns; start a "H7 feels slow" hunt there.
 - `debug chrome FILE [filters] --out T.json` turns a recording into a
   Chrome trace: a track per connection with each request a slice from
   send to reply, plus Claude and plugin tracks. Point the user at
