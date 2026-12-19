@@ -378,7 +378,7 @@ pub fn fetch(plugin: &str, hosts: &[String], request: Request) -> Result<Respons
     fetch_by(plugin, hosts, request, deadline)
 }
 
-/// [`fetch`], which must be done by `deadline`: a request that waited in
+/// Runs `request` as `fetch` does, but must be done by `deadline`: a request that waited in
 /// the queue has that much less time.
 fn fetch_by(
     plugin: &str,
