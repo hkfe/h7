@@ -16,7 +16,7 @@ export const USAGE = `Chat with Claude Code in a terminal UI.
 Usage: h7 [--resume [ID] | --continue]
        h7 stop
        h7 plugin <search|info|install|update|remove|list|reset-defaults> ...
-       h7 update [--check | --rollback] [--pre] [--path]
+       h7 update [--check | --rollback] [--channel NAME | --pr N] [--path]
        h7 bug [--list] [--crash ID] [--with-log] [--out FILE] [--issue]
        h7 dev [stop | status | logs] [--name N] [--no-tui] [--no-watch]
 

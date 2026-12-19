@@ -23,6 +23,8 @@ async function mock() {
 
 test("the handshake, then requests answered by id", async () => {
   const { address, server } = await mock()
+  // With lanes, the second request can finish first.
+  server.slow.set("session.open", 50)
   const client = await Client.connect(address)
   try {
     expect(client.serverVersion).toBe("0.1.0-mock")

@@ -163,7 +163,23 @@ h7 update --check    only say whether there is an update
 h7 update --rollback go back to the previous version
 h7 update --pre      (release installs) take pre-releases (-rc) too
 h7 update --path     (release installs) put ~/.h7/bin on your PATH
+h7 update --channel nightly   (release installs) follow the nightly build of staging
+h7 update --pr 123   (release installs) try pull request 123's preview build
+h7 update --channel stable    back to the releases (from nightly or a preview)
 ```
+
+**Channels.** `--channel` picks what `h7 update` follows from then on
+(it is remembered): `stable` (releases, the default), `pre` (releases
+and `-rc` pre-releases, the same as `--pre`) or `nightly`, the rolling
+GitHub release `nightly` that is built from `staging` every night
+(versions such as `0.4.0-nightly.202612190317`; a stable release newer
+than it wins). `--pr N` installs the preview build of pull request N,
+which exists while the pull request is open and labelled `preview`
+(the rolling release `preview-pr-N`), and follows its new pushes.
+Every build is checked against its release's `SHA256SUMS`. Asking for
+another channel switches to its newest build even when that is older,
+so `h7 update --channel stable` is the way back; `h7 update --rollback`
+also returns to the version before.
 
 **Installed from a release.** `h7 update` asks GitHub's Releases API
 (no sign-in; it allows 60 requests an hour per address, and says so

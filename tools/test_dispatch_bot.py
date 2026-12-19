@@ -222,9 +222,10 @@ class Workflow(unittest.TestCase):
             self.assertRegex(use, r"@[0-9a-f]{40}$", f"{use} is not pinned to a commit")
         # Checkouts take the base commit's script only, without credentials.
         checkouts = re.findall(r"uses: actions/checkout@\S+.*\n        with:\n((?:          .*\n)+)", workflow)
-        self.assertEqual(len(checkouts), 3, checkouts)
+        self.assertEqual(len(checkouts), 4, checkouts)
+        refs = r"ref: \$\{\{ (github\.event\.pull_request\.base\.sha( \|\| github\.sha)?|github\.event\.repository\.default_branch) \}\}\n"
         for block in checkouts:
-            self.assertRegex(block, r"ref: \$\{\{ github\.event\.pull_request\.base\.sha( \|\| github\.sha)? \}\}\n")
+            self.assertRegex(block, refs)
             self.assertIn("sparse-checkout: .github/scripts", block)
             self.assertIn("persist-credentials: false", block)
         # Expressions reach scripts only through env.
@@ -264,6 +265,22 @@ class Workflow(unittest.TestCase):
         for job in ("link", "ci"):
             block = code[code.index(f"\n  {job}:") :]
             self.assertIn("github.event_name == 'pull_request'" if job == "link" else "needs.link.outputs.issue", block.split("runs-on")[0])
+
+    def test_a_push_to_a_dispatch_branch_opens_its_pull_request_as_the_app(self):
+        code = re.sub(r"(?m)^\s*#.*$", "", self.text())
+        self.assertRegex(code, r'(?m)^  push:\n    branches: \["dispatch/\*\*"\]$')
+        opener = code[code.index("\n  open:") : code.index("\n  link:")]
+        self.assertIn("github.event_name == 'push'", opener.split("runs-on")[0])
+        self.assertIn("!github.event.deleted", opener.split("runs-on")[0])
+        self.assertIn("ref: ${{ github.event.repository.default_branch }}", opener)
+        self.assertIn("permission-pull-requests: write", opener)
+        self.assertLess(opener.index("create-github-app-token"), opener.index("dispatch_bot.py open"))
+        self.assertIn("GH_TOKEN: ${{ steps.app.outputs.token }}", opener)
+        self.assertIn("SHA: ${{ github.event.after }}", opener)
+        # The other jobs never run on a push.
+        for job in ("link", "approve"):
+            block = code[code.index(f"\n  {job}:") :]
+            self.assertNotIn("'push'", block.split("runs-on")[0])
 
     def test_the_manifest_asks_only_for_issues_pull_requests_and_merging(self):
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
@@ -348,6 +365,113 @@ class Link(Patched):
             self.assertEqual(self.output.read_text(), "")
 
 
+class OpenGh(FakeGh):
+    """FakeGh that also answers what opening a pull request asks."""
+
+    def __init__(self, message="", existing=(), branches=("staging",), default="staging", create_error="", **kw):
+        super().__init__(**kw)
+        self.message = message
+        self.existing = list(existing)
+        self.branches = branches
+        self.default = default
+        self.create_error = create_error
+
+    def __call__(self, *args, token=None):
+        joined = " ".join(args)
+        if joined.startswith("api --method GET repos/hkfe/h7/pulls "):
+            self.calls.append(list(args))
+            return SimpleNamespace(returncode=0, stdout="".join(f"{n}\n" for n in self.existing), stderr="")
+        if joined.startswith("api repos/hkfe/h7/commits/"):
+            self.calls.append(list(args))
+            return SimpleNamespace(returncode=0, stdout=self.message + "\n", stderr="")
+        if joined.startswith("api repos/hkfe/h7/branches/"):
+            self.calls.append(list(args))
+            name = args[1].split("/branches/", 1)[1]
+            if name in self.branches:
+                return SimpleNamespace(returncode=0, stdout=name + "\n", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="Branch not found")
+        if joined == "api repos/hkfe/h7 --jq .default_branch":
+            self.calls.append(list(args))
+            return SimpleNamespace(returncode=0, stdout=self.default + "\n", stderr="")
+        if joined.startswith("api --method POST repos/hkfe/h7/pulls "):
+            self.calls.append(list(args))
+            if self.create_error:
+                return SimpleNamespace(returncode=1, stdout="", stderr=self.create_error)
+            return SimpleNamespace(returncode=0, stdout="41\n", stderr="")
+        return super().__call__(*args, token=token)
+
+    def created(self):
+        made = [c for c in self.calls if c[:4] == ["api", "--method", "POST", "repos/hkfe/h7/pulls"]]
+        return [dict(a.split("=", 1) for a in c[5:-2:2]) for c in made]
+
+
+ISSUE_ON_STAGING = ISSUE_V2 + "\n\n## Debug details\n\n- H7: 0.2.0\n- Base: `staging` from your checkout; HEAD `abc1234` matches origin/staging\n"
+MESSAGE = "[Dispatch #12] Fix: resume loses the thread\n\n" + PR_BODY
+
+
+class Open(Patched):
+    def setUp(self):
+        super().setUp()
+        os.environ["SHA"] = "abc123"
+        self.addCleanup(os.environ.pop, "SHA", None)
+
+    def test_a_push_opens_the_pull_request_from_the_last_commit(self):
+        gh = self.use(OpenGh(issue_body=ISSUE_ON_STAGING, message=MESSAGE, default="master"))
+        self.assertEqual(bot.main(["x", "open"]), 0)
+        made = gh.created()
+        self.assertEqual(len(made), 1, gh.calls)
+        self.assertEqual(made[0]["title"], "[Dispatch #12] Fix: resume loses the thread")
+        self.assertEqual(made[0]["head"], "dispatch/12")
+        self.assertEqual(made[0]["base"], "staging")
+        self.assertEqual(made[0]["body"], PR_BODY.strip())
+        self.assertIn(["api", "repos/hkfe/h7/commits/abc123", "--jq", ".commit.message"], gh.calls)
+        self.assertIn(["api", "--method", "GET", "repos/hkfe/h7/pulls", "-f", "head=hkfe:dispatch/12", "-f", "state=all", "--jq", ".[].number"], gh.calls)
+
+    def test_a_branch_with_a_pull_request_is_left_alone(self):
+        gh = self.use(OpenGh(issue_body=ISSUE_ON_STAGING, message=MESSAGE, existing=[40]))
+        self.assertEqual(bot.main(["x", "open"]), 0)
+        self.assertEqual(gh.created(), [])
+
+    def test_a_race_with_the_agent_is_not_an_error(self):
+        gh = self.use(OpenGh(issue_body=ISSUE_ON_STAGING, message=MESSAGE, create_error="A pull request already exists for hkfe:dispatch/12."))
+        self.assertEqual(bot.main(["x", "open"]), 0)
+        self.assertEqual(len(gh.created()), 1)
+
+    def test_other_failures_fail_the_job(self):
+        self.use(OpenGh(issue_body=ISSUE_ON_STAGING, message=MESSAGE, create_error="Resource not accessible by integration"))
+        with self.assertRaises(SystemExit):
+            bot.main(["x", "open"])
+
+    def test_without_a_base_line_or_branch_it_goes_into_the_default_branch(self):
+        for body in (ISSUE_V2, ISSUE_V2 + "\n- Base: `gone` from your checkout\n"):
+            gh = self.use(OpenGh(issue_body=body, message=MESSAGE, branches=("staging",), default="staging"))
+            bot.main(["x", "open"])
+            self.assertEqual(gh.created()[0]["base"], "staging", body)
+
+    def test_only_branches_for_issues_dispatch_filed_get_one(self):
+        for branch, body in (("dispatch/12-old-slug", ISSUE_V2), ("dispatch/12", "an issue a person wrote"), ("dispatch/77", "")):
+            os.environ["BRANCH"] = branch
+            gh = self.use(OpenGh(issue_body=body, message=MESSAGE))
+            self.assertEqual(bot.main(["x", "open"]), 0)
+            self.assertEqual(gh.created(), [], branch)
+
+    def test_titles_and_bodies_come_from_the_message(self):
+        self.assertEqual(bot.pull_text("[Dispatch #12] Fix: x\n\nbody\n", 12), ("[Dispatch #12] Fix: x", "body"))
+        self.assertEqual(bot.pull_text("Fix the thing", 12), ("[Dispatch #12] Fix the thing", "Fixes #12"))
+        self.assertEqual(bot.pull_text("", 12), ("[Dispatch #12]", "Fixes #12"))
+        title, _ = bot.pull_text("[Dispatch #12] " + "x" * 400, 12)
+        self.assertEqual(len(title), bot.TITLE_MAX)
+        # `#` headings survive (the agent commits with --cleanup=verbatim).
+        self.assertIn("## Debug", bot.pull_text(MESSAGE, 12)[1])
+
+    def test_the_base_line_names_a_branch_or_nothing(self):
+        self.assertEqual(bot.base_named(ISSUE_ON_STAGING), "staging")
+        self.assertEqual(bot.base_named("- Base: `feature/x`, from dispatch.base"), "feature/x")
+        self.assertIsNone(bot.base_named("- Base: `a..b`"))
+        self.assertIsNone(bot.base_named("- Base: `$(x)`"))
+        self.assertIsNone(bot.base_named("no base here"))
+
+
 class Review(Patched):
     def test_the_filer_is_assigned_and_asked_to_review(self):
         collaborators = {"bea", "hkfe"}.__contains__
@@ -357,6 +481,10 @@ class Review(Patched):
         collaborators = {"hkfe"}.__contains__
         self.assertEqual(bot.pick_reviewer("zed", "zed", "hkfe", collaborators), ("hkfe", "hkfe"))
         self.assertEqual(bot.pick_reviewer("", "ann", "hkfe", collaborators), ("hkfe", "hkfe"))
+
+    def test_a_pull_request_the_app_opened_asks_the_filer_even_if_they_pushed(self):
+        collaborators = {"hkfe"}.__contains__
+        self.assertEqual(bot.pick_reviewer("hkfe", "h7-dispatch[bot]", "hkfe", collaborators), ("hkfe", "hkfe"))
 
     def test_the_author_is_never_asked_to_review(self):
         collaborators = {"ann", "hkfe"}.__contains__
