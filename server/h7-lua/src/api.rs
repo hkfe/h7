@@ -114,7 +114,7 @@ pub fn plugin_h7(
         lua.create_function(
             move |_, (name, colors): (String, BTreeMap<String, String>)| {
                 let mut registry = r.borrow_mut();
-                if registry.library(&owner) {
+                if registry.library(&owner) || registry.lazy_lasting(&owner, "h7.theme") {
                     return Ok(());
                 }
                 registry.theme = Some(UiPiece::Theme { name, colors });
@@ -126,7 +126,8 @@ pub fn plugin_h7(
     h7.set(
         "motion",
         lua.create_function(move |lua, spec: Table| {
-            if r.borrow().library(&owner) {
+            let library = r.borrow().library(&owner);
+            if library || r.borrow_mut().lazy_lasting(&owner, "h7.motion") {
                 return Ok(());
             }
             let tokens: BTreeMap<String, u64> = lua.from_value(spec.get("tokens")?)?;
@@ -146,7 +147,8 @@ pub fn plugin_h7(
     h7.set(
         "working_words",
         lua.create_function(move |lua, (words, opts): (Vec<String>, Option<Table>)| {
-            if r.borrow().library(&owner) {
+            let library = r.borrow().library(&owner);
+            if library || r.borrow_mut().lazy_lasting(&owner, "h7.working_words") {
                 return Ok(());
             }
             let (every_ms, style) = match opts {
@@ -175,7 +177,9 @@ pub fn plugin_h7(
                     None => None,
                 };
                 let mut registry = r.borrow_mut();
-                if registry.library(&owner) {
+                if registry.library(&owner)
+                    || (key == "idle" && registry.lazy_lasting(&owner, "h7.key(\"idle\")"))
+                {
                     return Ok(());
                 }
                 let script = script_of(&registry, &owner);
@@ -401,6 +405,16 @@ pub fn plugin_h7(
     h7.set(
         "require",
         lua.create_function(move |lua, name: String| require(lua, &r, &name))?,
+    )?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
+    h7.set(
+        "provide",
+        lua.create_function(move |lua, args| crate::exports::provide(lua, &r, &owner, args))?,
+    )?;
+    let r = Rc::clone(registry);
+    h7.set(
+        "use",
+        lua.create_function(move |lua, args| crate::exports::lookup(lua, &r.borrow(), args))?,
     )?;
     let clients = setup.clients.clone();
     h7.set(

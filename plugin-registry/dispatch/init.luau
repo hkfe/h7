@@ -15,16 +15,18 @@
 --    `dispatch`, its body opening with the Automated Internal Dispatch
 --    banner.
 -- 4. Starts a Claude session of yours in the background, in a fresh git
---    worktree on branch dispatch/<n>, that fixes it, runs the tests,
---    opens `[Dispatch #<n>] Fix: <title>`, watches CI and fixes it (at
---    most 2 rounds). It never merges.
+--    worktree on branch dispatch/<n>, that fixes it, runs the tests and
+--    pushes the branch; the H7 Dispatch App opens `[Dispatch #<n>] Fix:
+--    <title>` from its last commit (the agent does, if the App has not
+--    within 3 minutes). The agent watches CI and fixes it (at most 2
+--    rounds). It never merges.
 -- 5. Shows one toast, "Dispatched #<n>", and gets out of the way. When the
 --    agent is done, one more: the pull request's link, or what failed.
 --    H7 fills the pull request's Debug section with the agent's run.
 --
 -- `/dispatch status` lists this folder's recent dispatches, after cleaning
 -- up finished ones: the worktree and branch of each dispatch whose pull
--- request (one of yours) is merged or closed go, unless it has
+-- request (the App's or yours) is merged or closed go, unless it has
 -- uncommitted changes or commits its pull request does not have (kept and
 -- reported). `/dispatch clean` does that alone and says what it did.
 -- It also runs at load, in the background, once gh and git are allowed.
@@ -120,6 +122,36 @@ local function why(result): string
     text = string.format("exit %s: %s", tostring(result.code), text)
   end
   return scrub(text)
+end
+
+-- Your GitHub login, once read (`gh api user`).
+local me: string? = nil
+
+-- `gh pr list` of the pull requests from `branch` of `repo` (any state)
+-- that are this dispatch's: from the repo's own branch, which the H7
+-- Dispatch App opens, or opened by you (the agent's fallback, or a fork's).
+-- `--head` matches the branch name in any fork, so others' are left out.
+-- Without your login (`gh api user` failed) only the repo's own branch's.
+-- `fields` are the --json fields; `jq` applies to the filtered list.
+-- Calls `next(result, ctx)` with gh's result.
+local function dispatch_prs(repo: string, branch: string, fields: string, jq: string, cwd: string?, ctx, next)
+  local function list(login: string?, ctx)
+    local yours = if login then ' or .author.login == "' .. login .. '"' else ""
+    local mine = "[.[] | select((.isCrossRepository | not)" .. yours .. ")]"
+    local args = { "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json",
+      fields .. ",isCrossRepository,author", "--jq", mine .. jq }
+    h7.run({ cmd = "gh", args = args, cwd = cwd }, next)
+  end
+  if me then
+    return list(me, ctx)
+  end
+  h7.run({ cmd = "gh", args = { "api", "user", "--jq", ".login" }, cwd = cwd }, function(found, ctx)
+    local login = if ok(found) then string.match(found.stdout or "", "^%s*([%w%-]+)%s*$") else nil
+    if login then
+      me = login
+    end
+    list(login, ctx)
+  end)
 end
 
 -- The H7 home in `text` as `<h7-home>`, then scrubbed: what goes public.
@@ -251,9 +283,8 @@ local function finish(run, event, ctx)
   local repo = setting("repo", "hkfe/h7") :: string
   h7.run({ cmd = "git", args = { "rev-parse", "--short", "HEAD" } }, function(head, ctx)
     info.head = if ok(head) then (string.gsub(head.stdout, "%s+$", "")) else "?"
-    local list = { "pr", "list", "--repo", repo, "--head", info.branch, "--author", "@me", "--state", "all",
-      "--json", "number,baseRefName", "--jq", ".[0] | \"\\(.number) \\(.baseRefName)\"" }
-    h7.run({ cmd = "gh", args = list }, function(found, ctx)
+    local jq = " | .[0] | \"\\(.number) \\(.baseRefName)\""
+    dispatch_prs(repo, info.branch, "number,baseRefName", jq, nil, ctx, function(found, ctx)
       local number, base = string.match(if ok(found) then found.stdout else "", "^(%d+) (%S+)")
       if not number then
         return stop()
@@ -692,9 +723,7 @@ h7.on("background_ended", function(event, ctx)
   end
   record.state = "checking"
   local repo = setting("repo", "hkfe/h7") :: string
-  local list = { "pr", "list", "--repo", repo, "--head", prompt.branch(record.number), "--author", "@me",
-    "--state", "all", "--json", "url", "--jq", ".[0].url // \"\"" }
-  h7.run({ cmd = "gh", args = list }, function(found, ctx)
+  dispatch_prs(repo, prompt.branch(record.number), "url", " | .[0].url // \"\"", nil, ctx, function(found, ctx)
     local url = if ok(found) then string.match(found.stdout, "https://%S+") else nil
     if url then
       record.state = "done"
@@ -859,10 +888,8 @@ local function clean_one(repo: string, n: number, result, ctx, done)
       end)
     end)
   end
-  -- Yours only: `--head` matches the branch name in any fork.
-  local list = { "pr", "list", "--repo", repo, "--head", branch, "--author", "@me", "--state", "all", "--json",
-    "state,headRefOid" }
-  h7.run({ cmd = "gh", args = list, cwd = path }, function(found, ctx)
+  -- This dispatch's only (`dispatch_prs`): `--head` matches the branch name in any fork.
+  dispatch_prs(repo, branch, "state,headRefOid", "", path, ctx, function(found, ctx)
     if not ok(found) then
       return keep("could not read its pull request: " .. why(found), ctx)
     end

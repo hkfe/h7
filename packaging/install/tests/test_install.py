@@ -42,11 +42,15 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 IN_CI = bool(os.environ.get("CI"))
 TARGETS = (
     "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
     "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
 )
 VERSIONS = ("0.8.0", "0.9.0")
+#: The rolling release `nightly` holds this one.
+NIGHTLY = "0.10.0-nightly.202612190341"
 
 
 def stand_in(name: str, version: str) -> bytes:
@@ -106,6 +110,8 @@ class FakeGitHub:
                     return self.send(200, json.dumps(github.releases).encode())
                 if path == "/repos/hkfe/h7/releases/latest":
                     return self.send(200, json.dumps(github.releases[0], indent=2).encode())
+                if path == "/repos/hkfe/h7/releases/tags/nightly":
+                    return self.send(200, json.dumps(github.nightly).encode())
                 if path in ("/install.sh", "/install.ps1"):
                     return self.send(200, (INSTALL / path[1:]).read_bytes())
                 for prefix, files in (("/download/", github.files), ("/bad/", github.bad)):
@@ -142,6 +148,24 @@ class FakeGitHub:
                     "assets": assets,
                 },
             )
+
+        # The nightly: its server-only archives come first in SHA256SUMS, and
+        # are never taken.
+        sums, assets = [], []
+        for target in TARGETS:
+            ext = ".zip" if "windows" in target else ".tar.gz"
+            server = f"h7-server-{NIGHTLY}-{target}{ext}"
+            self.files[f"nightly/{server}"] = b"server only"
+            sums.append(f"{hashlib.sha256(b'server only').hexdigest()}  {server}\n")
+        for target in TARGETS:
+            name, data = archive(NIGHTLY, target)
+            self.files[f"nightly/{name}"] = data
+            sums.append(f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+            assets.append({"name": name, "browser_download_url": self.url(f"/download/nightly/{name}")})
+        self.files["nightly/SHA256SUMS"] = "".join(sums).encode()
+        assets.append({"name": "SHA256SUMS", "browser_download_url": self.url("/download/nightly/SHA256SUMS")})
+        self.nightly = {"tag_name": "nightly", "html_url": "https://github.com/hkfe/h7/releases/tag/nightly",
+                        "prerelease": True, "draft": False, "assets": assets}
 
     def url(self, path: str) -> str:
         return f"http://127.0.0.1:{self.server.server_address[1]}{path}"
@@ -218,11 +242,11 @@ class InstallCase(unittest.TestCase):
         }
         return [names.get(a, a) if WINDOWS else a for a in more]
 
-    def check_installed(self, version: str, home: Path = None) -> dict:
+    def check_installed(self, version: str, home: Path = None, channel: str = "stable") -> dict:
         home = home or self.home
         state = json.loads((home / "install.json").read_text(encoding="utf-8"))
         self.assertEqual(state["mode"], "release")
-        self.assertEqual(state["channel"], "stable")
+        self.assertEqual(state["channel"], channel)
         self.assertEqual(state["version"], version)
         self.assertEqual(state["current"], version)
         self.assertIsNone(state["clone"])
@@ -285,11 +309,20 @@ class InstallTest(InstallCase):
         self.check_installed("0.8.0")
         self.assertIn("update available: 0.8.0 \u2192 0.9.0", self.update_check())
 
-    def test_nightly_falls_back_to_stable(self):
+    def test_the_nightly_build(self):
         done = self.run_script(*self.args("--yes", "--channel", "nightly", "--dir", str(self.home), "--no-path"))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("nightly builds are not published yet", done.stdout)
-        self.check_installed("0.9.0")
+        self.assertIn(f"installing h7 {NIGHTLY}", done.stdout)
+        self.assertIn("checked its SHA-256", done.stdout)
+        self.check_installed(NIGHTLY, channel="nightly")
+        # h7 update follows the nightly from then on.
+        self.assertIn(f"H7 is up to date: {NIGHTLY}", self.update_check())
+
+    def test_nightly_takes_no_version(self):
+        done = self.run_script(*self.args("--yes", "--channel", "nightly", "--version", "0.8.0", "--dir", str(self.home)))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("does not go with", done.stdout + done.stderr)
+        self.assertFalse(self.home.exists())
 
     def test_a_bad_checksum_installs_nothing(self):
         env = dict(self.env, H7_RELEASES_DOWNLOAD=self.github.url("/bad"))
