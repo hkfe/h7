@@ -84,7 +84,7 @@ local BROWSE = {
 }
 local UPDATES = {
   { key = "name", min = 10, max = 18 },
-  { key = "change", min = 12, max = 20 },
+  { key = "change", min = 17, max = 24 },
   { key = "notes", min = 10, flex = true, drop = 1 },
 }
 
@@ -253,7 +253,9 @@ local function catalog_rows(view)
   end
   local rows = {}
   for _, p in catalog.plugins do
-    local newer = p.installed and p.installed ~= "?" and p.installed ~= p.version
+    -- What `/plugin update` would change, as the installer says: a
+    -- registry plugin whose files differ (a default updates with H7).
+    local newer = p.update == true
     if view == "browse" then
       local mark, fg = "", "t3"
       if p.installed then
@@ -279,8 +281,18 @@ local function catalog_rows(view)
         glyph = { text = "↑", fg = "warn" },
         cells = {
           name = p.name,
-          change = { { text = p.installed .. " → " .. p.version, fg = "warn" } },
-          notes = { { text = (if p.edited then "(edited) " else "") .. first, fg = "t2" } },
+          change = {
+            {
+              text = if p.installed == p.version then p.version .. " rebuilt" else p.installed .. " → " .. p.version,
+              fg = "warn",
+            },
+          },
+          notes = {
+            {
+              text = (if p.edited then "(edited) " else "") .. (if p.pinned then "(pinned) " else "") .. first,
+              fg = "t2",
+            },
+          },
         },
       })
     end
@@ -326,9 +338,23 @@ end
 local function notes_of(ctx, p)
   local rows = {}
   local i = 0
+  -- Lines wrap at 90 cells, at a space when there is one: a list row
+  -- does not scroll sideways.
   for line in string.gmatch((p.notes or "no notes") .. "\n", "(.-)\n") do
-    i += 1
-    table.insert(rows, { id = tostring(i), cells = { line = line } })
+    repeat
+      local piece = line
+      if utf8.len(line) and utf8.len(line) > 90 then
+        local cut = utf8.offset(line, 91) - 1
+        local space = string.find(string.sub(line, 1, cut), " [^ ]*$")
+        cut = if space and space > 20 then space else cut
+        piece = string.sub(line, 1, cut)
+        line = string.gsub(string.sub(line, cut + 1), "^ +", "")
+      else
+        line = ""
+      end
+      i += 1
+      table.insert(rows, { id = tostring(i), cells = { line = piece } })
+    until line == ""
   end
   ctx.list(NOTES_KEY, {
     title = p.name .. " " .. p.version .. " · notes",
@@ -517,8 +543,10 @@ key_of = function(key, ctx)
     elseif p == nil then
       return
     elseif key == "enter" and view.view == "browse" then
-      if p.installed then
-        ctx.notify(p.name .. " is installed (" .. p.installed .. "); Updates shows a newer version")
+      if p.update then
+        ctx.notify(p.name .. " " .. p.installed .. " is installed; Updates has " .. p.version)
+      elseif p.installed then
+        ctx.notify(p.name .. " is installed (" .. p.installed .. ")")
       else
         compose("/plugin install " .. p.name)
       end

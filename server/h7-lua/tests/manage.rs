@@ -150,7 +150,7 @@ impl World {
                 allowed: Arc::new(|id| id.name == "mgr"),
                 registry: Some(Arc::new({
                     let reads = Arc::clone(&self.reads);
-                    move |id| reads.lock().unwrap().push(id)
+                    move |id, _| reads.lock().unwrap().push(id)
                 })),
             }),
             ..Setup::default()

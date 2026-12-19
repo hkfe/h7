@@ -59,7 +59,7 @@ fn world(config: &str) -> World {
             allowed: Arc::new(|p: &PluginId| p.name == "manager"),
             registry: Some(Arc::new({
                 let reads = Arc::clone(&reads);
-                move |id| reads.lock().unwrap().push(id)
+                move |id, _| reads.lock().unwrap().push(id)
             })),
         }),
         window: Some(Arc::new(move |id| open.contains(&id).then_some(None))),
@@ -345,9 +345,11 @@ fn problems_lists_only_what_is_wrong() {
 }
 
 const CATALOG: &[&str] = &[
-    r#"{"name":"git","version":"0.4.0","description":"The branch","default":true,"requires":[],"installed":"0.3.0","edited":false,"notes":"- Shows the upstream too.\n- Faster."}"#,
+    r#"{"name":"git","version":"0.4.0","description":"The branch","default":true,"requires":[],"installed":"0.3.0","edited":false,"source":"registry","update":true,"notes":"- Shows the upstream too.\n- Faster."}"#,
     r#"{"name":"shiny","version":"1.0.0","description":"Shiny things","default":false,"requires":[]}"#,
     r#"{"name":"manager","version":"0.3.0","description":"/plugins","default":true,"requires":[],"installed":"0.3.0","edited":false}"#,
+    // A default with other files: it updates with H7, never here.
+    r#"{"name":"motion","version":"0.3.1","description":"Motion","default":true,"requires":[],"installed":"0.3.0","edited":false,"source":"default","update":false}"#,
 ];
 
 fn answer_registry(w: &mut World) {
@@ -371,7 +373,8 @@ fn browse_reads_the_registry_and_enter_composes_the_install() {
         browse["title"].as_str().unwrap().contains("[Browse]"),
         "{browse}"
     );
-    assert_eq!(ids(&browse), ["git", "shiny", "manager"]);
+    assert_eq!(ids(&browse), ["git", "shiny", "manager", "motion"]);
+    assert_eq!(cell(&browse, "motion", "mark"), "installed");
     assert_eq!(cell(&browse, "git", "mark"), "update");
     assert_eq!(cell(&browse, "manager", "mark"), "installed");
     assert_eq!(cell(&browse, "shiny", "mark"), "");

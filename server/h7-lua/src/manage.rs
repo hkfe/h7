@@ -292,9 +292,10 @@ pub(crate) fn table(
                 function: done,
                 session: r.session.clone(),
             };
+            let session = pick.session.clone();
             r.registry_reads.insert(id, pick);
             drop(r);
-            start(id);
+            start(id, session.as_ref());
             Ok(())
         })?,
     )?;

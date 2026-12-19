@@ -1449,14 +1449,30 @@ class InstallFromIndexV2Test(Base):
 
     def test_available_lists_every_plugin_as_json_with_its_notes(self):
         self.ok("install", "shiny")
-        items = {i["name"]: i for i in map(json.loads, self.ok("available"))}
+        lines = [l for l in self.ok("available") if l.startswith("{")]
+        items = {i["name"]: i for i in map(json.loads, lines)}
         self.assertEqual(items["shiny"]["version"], "0.1.0")
         self.assertEqual(items["shiny"]["installed"], "0.1.0")
         self.assertFalse(items["shiny"]["edited"])
+        # Installed as the registry has it: nothing to update.
+        self.assertEqual(items["shiny"]["source"], "registry")
+        self.assertFalse(items["shiny"]["update"])
+        # A default updates with H7, never through update.
+        self.assertEqual(items["motion"]["source"], "default")
+        self.assertFalse(items["motion"]["update"])
         self.assertEqual(items["shiny"]["requires"], ["motion"])
         self.assertIn("First.", items["shiny"]["notes"])
         self.assertNotIn("installed", items["sparkle"])
         self.assertTrue(items["motion"]["default"])
+
+    def test_available_says_update_when_the_registry_has_other_files(self):
+        self.ok("install", "shiny")
+        lock = self.w.lock()
+        lock["plugins"]["shiny"]["hash"] = "0" * 64
+        (core.plugins_dir(self.w.home) / "lock.json").write_text(json.dumps(lock))
+        lines = [l for l in self.ok("available") if l.startswith("{")]
+        items = {i["name"]: i for i in map(json.loads, lines)}
+        self.assertTrue(items["shiny"]["update"])
 
     def test_the_flattened_entries_match_index_json_for_schema_1(self):
         v1 = json.loads((self.w.registry / "index.json").read_text())["plugins"]

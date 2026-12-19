@@ -1341,7 +1341,10 @@ def available(registry: Registry, home: Home) -> list[str]:
     manager: ``name``, ``version``, ``description``, ``default``,
     ``requires``, ``min_h7``, ``notes`` (the latest version's, from
     index.v2.json) and, when installed, ``installed`` (its version, or
-    ``"?"`` for one H7 did not install) and ``edited``."""
+    ``"?"`` for one H7 did not install), ``source`` (``registry``,
+    ``default``, ...), ``edited``, ``pinned`` and ``update``: whether
+    ``h7 plugin update <name>`` would change it (a registry plugin whose
+    files differ from the registry's; defaults update with H7)."""
     installed = home.installed()
     lines = []
     for name, entry in sorted(registry.plugins().items()):
@@ -1360,6 +1363,11 @@ def available(registry: Registry, home: Home) -> list[str]:
             local = installed[name]
             item["installed"] = local.get("version", "?") if local else "?"
             item["edited"] = bool(local) and home.edited(name)
+            item["source"] = local.get("source", "") if local else ""
+            item["pinned"] = bool(local.get("pinned")) if local else False
+            item["update"] = (
+                item["source"] == FROM_REGISTRY and local.get("hash") != entry.get("hash")
+            )
         lines.append(json.dumps(item, sort_keys=True))
     return lines
 

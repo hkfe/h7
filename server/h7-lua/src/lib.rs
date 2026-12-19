@@ -406,10 +406,14 @@ pub struct ManageAccess {
     /// others once allowed from a shell).
     pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
     /// Starts reading the plugin registry for `h7.plugins.registry` call
-    /// `id` (the host answers with [`Scripts::registry_read`]); `None`:
-    /// this H7 cannot.
-    pub registry: Option<Arc<dyn Fn(u64) + Send + Sync>>,
+    /// `id`, made about `session` (the host answers with
+    /// [`Scripts::registry_read`], for that session); `None`: this H7
+    /// cannot.
+    pub registry: Option<RegistryStart>,
 }
+
+/// Starts a registry read: its id, and the session it is about.
+pub type RegistryStart = Arc<dyn Fn(u64, Option<&Session>) + Send + Sync>;
 
 /// What lets plugins turn Claude's approvals off ([`BYPASS_MODE`], from
 /// `session:set_mode` or `h7.agents.start`): whether the user let a
