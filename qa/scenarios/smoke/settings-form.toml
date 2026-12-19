@@ -58,8 +58,7 @@ expect = { type = "ok" }
 
 [[step]]
 client = "new"
-expect = { type = "ui", piece = { kind = "form", rev = "$rev", fields = [{ id = "count", value = 2 }] } }
-save = { form = "ui_id" }
+expect = { type = "ui", ui_id = "$form", piece = { kind = "form", rev = "$rev", fields = [{ id = "count", value = 2, error = "*" }] } }
 
 [[step]]
 client = "new"
@@ -68,7 +67,28 @@ expect = { type = "ok" }
 
 [[step]]
 client = "new"
-expect = { type = "ui", piece = { kind = "form", note = "saved", fields = [{ id = "count", value = 5 }] } }
+expect = { type = "ui", ui_id = "$form", piece = { kind = "form", note = "saved", fields = [{ id = "count", value = 5 }] } }
+
+# The plugin reads the saved value.
+[[step]]
+client = "new"
+send = { type = "command.run", cwd = "$WORK", name = "greet", args = "" }
+expect = { type = "ok", result = { handled = true } }
+
+[[step]]
+client = "new"
+expect = { type = "ui", piece = { kind = "notice", text = "hi x5" } }
+
+# Cancel closes it; a reply to it then finds no form.
+[[step]]
+client = "new"
+send = { type = "ui.form.reply", ui_id = "$form", rev = "x", op = { kind = "cancel" }, values = {} }
+expect = { type = "ok" }
+
+[[step]]
+client = "new"
+send = { type = "ui.form.reply", ui_id = "$form", rev = "x", op = { kind = "save" }, values = {} }
+expect = { type = "error", code = "not_found" }
 
 # A protocol-6 window gets no form: a notice says where the settings are.
 [[step]]
@@ -87,4 +107,4 @@ expect = { type = "ok", result = { handled = true } }
 
 [[step]]
 client = "old"
-expect = { type = "ui", piece = { kind = "notice", level = "warn" } }
+expect = { type = "ui", piece = { kind = "notice", level = "warn", text = "settings need a newer H7 window; or edit [plugins.greeter] in config.toml" } }

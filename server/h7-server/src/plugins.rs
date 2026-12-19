@@ -1211,7 +1211,8 @@ struct Host {
     /// Open pick-lists: the runtime that has it, its session, and the
     /// folder of the job that showed it.
     picks: HashMap<String, (RuntimeKey, Option<String>, Option<PathBuf>)>,
-    /// Open settings forms, by `ui_id`: the plugin each is for.
+    /// Open settings forms, by `ui_id`: the plugin each is for (one per
+    /// plugin; a form left open stays until it is opened again or closed).
     forms: HashMap<String, String>,
     /// Open "trust this folder?" questions, by `ui_id`.
     trust_picks: HashMap<String, PathBuf>,
@@ -1341,7 +1342,9 @@ impl Host {
                 }
                 self.at(None);
                 let form = self.global.settings_form(&name).map(|piece| {
-                    let ui_id = next_ui_id();
+                    // One form per plugin: opened again, it keeps its id.
+                    let open = (self.forms.iter()).find(|(_, n)| **n == name);
+                    let ui_id = open.map_or_else(next_ui_id, |(id, _)| id.clone());
                     self.forms.insert(ui_id.clone(), name.clone());
                     Ui {
                         ui_id,
@@ -1363,25 +1366,33 @@ impl Host {
                     return true;
                 }
                 self.at(None);
-                let Some(name) = self.forms.remove(&ui_id) else {
+                let Some(name) = self.forms.get(&ui_id).cloned() else {
                     let _ = reply.send(None);
                     return true;
                 };
+                // The form keeps its id until it closes, so a reply sent
+                // again (after a timeout) still finds it.
                 let answer = match self.global.settings_reply(&name, &rev, &op, &values) {
-                    Ok(FormAnswer::Again(piece)) => {
-                        // The form again under a new id; the old one is answered.
-                        let ui_id = next_ui_id();
-                        self.forms.insert(ui_id.clone(), name);
-                        Ok(Some(Ui {
-                            ui_id,
-                            piece: *piece,
-                            script: String::new(),
-                        }))
+                    Ok(FormAnswer::Again(piece)) => Ok(Some(Ui {
+                        ui_id,
+                        piece: *piece,
+                        script: String::new(),
+                    })),
+                    Ok(FormAnswer::Closed) => {
+                        self.forms.remove(&ui_id);
+                        Ok(None)
                     }
-                    Ok(FormAnswer::Closed) => Ok(None),
-                    Err(e) => Err(e),
+                    Err(e) => {
+                        self.forms.remove(&ui_id);
+                        Err(e)
+                    }
                 };
+                let wrote = !matches!(op, h7_protocol::FormOp::Cancel);
                 let _ = reply.send(Some(answer));
+                // The plugins see what was saved now, not at the next poll.
+                if wrote {
+                    self.reload_changed();
+                }
             }
             Job::Health {
                 name,

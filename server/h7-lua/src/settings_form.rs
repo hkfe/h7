@@ -180,17 +180,62 @@ fn change_for(s: &Setting, value: &J) -> Result<Option<toml::Value>, String> {
         if !s.optional {
             return Err("it needs a value".into());
         }
-        // An optional text setting reads "" as unset, even with a default.
-        return Ok(match (&s.default, &s.kind) {
+        // An optional text setting reads "" as unset, even with a default;
+        // other kinds have no way to be unset over a default.
+        return match (&s.default, &s.kind) {
             (Some(_), Kind::String { .. } | Kind::Path { .. } | Kind::Model) => {
-                Some(toml::Value::String(String::new()))
+                Ok(Some(toml::Value::String(String::new())))
             }
-            _ => None,
-        });
+            (Some(_), _) => Err("it cannot be unset; r resets it to its default".into()),
+            (None, _) => Ok(None),
+        };
     };
+    let value = typed_items(&s.kind, value);
     let stored = h7_manifest::validate_value(s, &value)?;
     Ok((s.default.as_ref() != Some(&stored)).then_some(stored))
 }
+
+/// A list of numbers or booleans typed as text (a window's list editor
+/// sends text): each item as the value it reads as.
+fn typed_items(kind: &Kind, value: toml::Value) -> toml::Value {
+    let Kind::List { item, .. } = kind else {
+        return value;
+    };
+    if !matches!(**item, Kind::Int { .. } | Kind::Float { .. } | Kind::Bool) {
+        return value;
+    }
+    let toml::Value::Array(items) = value else {
+        return value;
+    };
+    toml::Value::Array(
+        (items.into_iter())
+            .map(|i| match &i {
+                toml::Value::String(text) => format!("v = {}", text.trim())
+                    .parse::<toml::Table>()
+                    .ok()
+                    .and_then(|mut t| t.remove("v"))
+                    .unwrap_or(i),
+                _ => i,
+            })
+            .collect(),
+    )
+}
+
+/// The older names of setting `s` to clear with it: not one another
+/// setting is or was also called.
+fn old_names(m: &Manifest, s: &Setting) -> Vec<String> {
+    (s.renamed_from.iter())
+        .filter(|old| {
+            !(m.settings.iter()).any(|o| {
+                o.key != s.key
+                    && (o.key == **old || o.renamed_from.as_deref() == Some(old.as_str()))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+const STALE: &str = "h7/stale_form: config.toml changed elsewhere; reloaded, nothing saved";
 
 /// Saves `values` (by setting key) of plugin `m` in `home`, based on
 /// revision `rev`: the form after it.
@@ -205,7 +250,7 @@ pub fn save(home: &Path, m: &Manifest, rev: &str, values: &BTreeMap<String, J>) 
         match change_for(s, value) {
             Ok(v) => changes.push(SettingChange {
                 key: key.clone(),
-                old_names: s.renamed_from.iter().cloned().collect(),
+                old_names: old_names(m, s),
                 value: v,
             }),
             Err(e) => {
@@ -218,23 +263,32 @@ pub fn save(home: &Path, m: &Manifest, rev: &str, values: &BTreeMap<String, J>) 
         match config::set_plugin_settings(home, &m.name, &changes, Some(&based_on)) {
             Ok(_) => return fresh(home, m, Some("saved".into()), &BTreeMap::new()),
             Err(ConfigError::Stale { .. }) => {
-                return fresh(
-                    home,
-                    m,
-                    Some(
-                        "h7/stale_form: config.toml changed elsewhere; reloaded, nothing saved"
-                            .into(),
-                    ),
-                    &BTreeMap::new(),
-                );
+                return fresh(home, m, Some(STALE.into()), &BTreeMap::new());
             }
             Err(e) => return fresh(home, m, Some(format!("not saved: {e}")), &BTreeMap::new()),
         }
     }
+    // The file changed meanwhile: what the form showed is gone, so are
+    // its errors.
+    if config::rev(home).is_ok_and(|now| now != based_on) {
+        return fresh(home, m, Some(STALE.into()), &BTreeMap::new());
+    }
     // Nothing is written while a value is wrong; the form as it was,
-    // with the errors.
-    let note = Some("not saved: fix the values marked".to_string());
-    fresh(home, m, note, &errors)
+    // with the errors (a key that is no setting is named here, as it has
+    // no field).
+    let unknown: Vec<&str> = (errors.keys())
+        .filter(|k| !m.settings.iter().any(|s| s.key == **k))
+        .map(String::as_str)
+        .collect();
+    let note = match unknown.is_empty() {
+        true => "not saved: fix the values marked".to_string(),
+        false => format!(
+            "not saved: not settings of {}: {}",
+            m.name,
+            unknown.join(", ")
+        ),
+    };
+    fresh(home, m, Some(note), &errors)
 }
 
 /// Resets setting `key` of plugin `m` (and its older names, and the legacy
@@ -248,9 +302,13 @@ pub fn reset(home: &Path, m: &Manifest, rev: &str, key: &str) -> UiPiece {
             &BTreeMap::new(),
         );
     };
-    let mut keys: Vec<&str> = vec![key];
-    keys.extend(s.renamed_from.as_deref());
-    let note = match config::reset(home, &m.name, &keys, Some(&Rev::from_text(rev))) {
+    let change = SettingChange {
+        key: key.to_string(),
+        old_names: old_names(m, s),
+        value: None,
+    };
+    let based_on = Rev::from_text(rev);
+    let note = match config::set_plugin_settings(home, &m.name, &[change], Some(&based_on)) {
         Ok(_) => format!("{} reset to its default", label(s)),
         Err(ConfigError::Stale { .. }) => {
             "h7/stale_form: config.toml changed elsewhere; reloaded, nothing reset".to_string()

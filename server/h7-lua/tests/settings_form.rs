@@ -54,6 +54,32 @@ item = "string"
 default = []
 title = "Words"
 
+[settings.ports]
+type = "list"
+item = "int"
+default = []
+title = "Ports"
+advanced = true
+
+[settings.limit]
+type = "int"
+optional = true
+default = 5
+title = "Limit"
+advanced = true
+
+[settings.old_a]
+type = "bool"
+default = false
+renamed_from = "old"
+advanced = true
+
+[settings.old_b]
+type = "bool"
+default = false
+renamed_from = "old"
+advanced = true
+
 [settings.token]
 type = "string"
 optional = true
@@ -139,7 +165,13 @@ fn the_form_has_each_setting_with_its_value_kind_and_default() {
     assert_eq!(rev.len(), 64);
     assert_eq!(note, None);
     let ids: Vec<&str> = fields.iter().map(|f| f.id.as_str()).collect();
-    assert_eq!(ids, ["greeting", "count", "loud", "mood", "words", "token"]);
+    assert_eq!(
+        ids,
+        [
+            "greeting", "count", "loud", "mood", "words", "ports", "limit", "old_a", "old_b",
+            "token"
+        ]
+    );
     let greeting = field(&fields, "greeting");
     assert_eq!(greeting.label, "Greeting");
     assert_eq!(greeting.help.as_deref(), Some("What it says."));
@@ -297,4 +329,79 @@ fn cancel_closes_and_a_plugin_without_settings_has_no_form() {
             .unwrap_err()
             .contains("no plugin")
     );
+}
+
+#[test]
+fn a_wrong_value_on_a_stale_form_is_refused_as_stale() {
+    let w = World::new("[plugins.greeter]\ncount = 5\n");
+    let (rev, ..) = parts(&w.form());
+    fs::write(w.home.join("config.toml"), "[plugins.greeter]\ncount = 7\n").unwrap();
+    // One value wrong, one right: the form comes back as the file is now,
+    // so a retry is based on the new revision and sees the 7.
+    let piece = w.reply(
+        &rev,
+        FormOp::Save,
+        &[("count", json!(3)), ("mood", json!("odd"))],
+    );
+    let (fresh, note, fields) = parts(&piece);
+    assert_ne!(fresh, rev);
+    assert!(note.unwrap().contains("h7/stale_form"));
+    assert_eq!(field(&fields, "count").value, json!(7));
+    assert_eq!(field(&fields, "mood").error, None);
+}
+
+#[test]
+fn a_list_of_numbers_typed_as_text_is_saved_as_numbers() {
+    let w = World::new("");
+    let (rev, ..) = parts(&w.form());
+    let piece = w.reply(
+        &rev,
+        FormOp::Save,
+        &[("ports", json!(["80", " 443", 8080]))],
+    );
+    let (_, note, fields) = parts(&piece);
+    assert_eq!(note.as_deref(), Some("saved"));
+    assert_eq!(field(&fields, "ports").value, json!([80, 443, 8080]));
+    let (rev, ..) = parts(&piece);
+    let piece = w.reply(&rev, FormOp::Save, &[("ports", json!(["eighty"]))]);
+    assert!(field(&parts(&piece).2, "ports").error.is_some());
+}
+
+#[test]
+fn a_setting_with_a_default_cannot_be_unset_but_can_be_reset() {
+    let w = World::new("[plugins.greeter]\nlimit = 9\n");
+    let (rev, ..) = parts(&w.form());
+    let piece = w.reply(&rev, FormOp::Save, &[("limit", Value::Null)]);
+    let (_, _, fields) = parts(&piece);
+    assert!(
+        field(&fields, "limit")
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("reset")
+    );
+    assert!(w.config().contains("limit = 9"));
+}
+
+#[test]
+fn an_old_name_two_settings_share_stays_when_one_is_saved() {
+    let w = World::new("[plugins.greeter]\nold = true\n");
+    let (rev, ..) = parts(&w.form());
+    let piece = w.reply(&rev, FormOp::Save, &[("old_a", json!(false))]);
+    let (_, _, fields) = parts(&piece);
+    assert_eq!(field(&fields, "old_b").value, json!(true));
+    assert!(w.config().contains("old = true"), "{}", w.config());
+}
+
+#[test]
+fn a_key_that_is_no_setting_is_named_in_the_note() {
+    let w = World::new("");
+    let (rev, ..) = parts(&w.form());
+    let piece = w.reply(&rev, FormOp::Save, &[("nope", json!(1))]);
+    let (_, note, _) = parts(&piece);
+    assert_eq!(
+        note.as_deref(),
+        Some("not saved: not settings of greeter: nope")
+    );
+    assert_eq!(w.config(), "");
 }

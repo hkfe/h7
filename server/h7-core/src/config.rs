@@ -439,16 +439,19 @@ pub struct SettingChange {
 /// Saves settings of `plugin` in one write, unless the file changed since
 /// `based_on`. Each goes to `[plugins.<plugin>]`, or is removed there for
 /// the default; its older names there, and its keys in the legacy
-/// `[<plugin>]` table, go, so the file has one place for it.
+/// `[<plugin>]` table, go, so the file has one place for it. A plugin
+/// named like one of H7's own tables (`theme`) has no legacy table: that
+/// one is H7's, and is left alone.
 pub fn set_plugin_settings(
     home: &Path,
     plugin: &str,
     changes: &[SettingChange],
     based_on: Option<&Rev>,
 ) -> Result<Rev, ConfigError> {
-    if RESERVED.contains(&plugin) {
+    if plugin == "plugins" || plugin.is_empty() {
         return Err(ConfigError::Reserved(plugin.to_string()));
     }
+    let legacy = !RESERVED.contains(&plugin);
     let mut values = Vec::new();
     for change in changes {
         let value = match &change.value {
@@ -466,9 +469,13 @@ pub fn set_plugin_settings(
             let mut gone: Vec<(Vec<&str>, &str)> = Vec::new();
             for old in &change.old_names {
                 gone.push((vec!["plugins", plugin], old.as_str()));
-                gone.push((vec![plugin], old.as_str()));
+                if legacy {
+                    gone.push((vec![plugin], old.as_str()));
+                }
             }
-            gone.push((vec![plugin], change.key.as_str()));
+            if legacy {
+                gone.push((vec![plugin], change.key.as_str()));
+            }
             for (at, key) in gone {
                 if let Some(table) = existing_table(doc, &at) {
                     remove_keeping_comments(table, key);
@@ -553,6 +560,12 @@ mod tests {
         assert!(matches!(again, Err(ConfigError::Stale { .. })));
         assert_eq!(text(&home), written);
         assert!(set_plugin_settings(home.path(), "plugins", &changes, None).is_err());
+        // A plugin named like H7's own table: [theme] is H7's, untouched.
+        let home = self::home("[theme]\nclient_id = \"keep\"\n");
+        set_plugin_settings(home.path(), "theme", &changes, None).unwrap();
+        let table: toml::Table = toml::from_str(&text(&home)).unwrap();
+        assert_eq!(table["theme"]["client_id"].as_str(), Some("keep"));
+        assert_eq!(table["plugins"]["theme"]["client_id"].as_str(), Some("42"));
     }
 
     #[test]

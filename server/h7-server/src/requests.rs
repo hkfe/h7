@@ -575,9 +575,8 @@ fn settings(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, name: Strin
         rev: String::new(),
     };
     if !conn.wants(&form) {
-        let text = format!(
-            "settings need a newer H7 window; or edit [plugins.{name}] in config.toml (h7 config edit)"
-        );
+        let text =
+            format!("settings need a newer H7 window; or edit [plugins.{name}] in config.toml");
         return tell(hub, conn, session_id, text, Level::Warn);
     }
     match hub.plugins.settings_form(name.clone()) {
