@@ -25,62 +25,73 @@ package manager's own update command instead of updating H7 itself (it
 needs Python for that, as for any `h7 update`). Scoop will not update
 while `h7-server.exe` runs: close H7 and run `h7 stop` first.
 
-The rest needs accounts and tokens only the owner has, so it is done by
-hand (or by a workflow once its secret exists). Pre-releases (`-rc.N`)
+Where each one lives:
+
+| Package manager | Where | Install |
+|---|---|---|
+| Homebrew | [hkfe/homebrew-h7](https://github.com/hkfe/homebrew-h7), `Formula/h7.rb` | `brew install hkfe/h7/h7` |
+| Scoop | [hkfe/scoop-h7](https://github.com/hkfe/scoop-h7), `bucket/h7.json` | `scoop bucket add h7 https://github.com/hkfe/scoop-h7`, then `scoop install h7` |
+| winget | `manifests/h/hkfe/H7/<version>/` in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) (0.4.0: [PR #511578](https://github.com/microsoft/winget-pkgs/pull/511578)) | `winget install hkfe.H7` |
+| .deb | the release assets only | `sudo apt install ./h7_<version>_amd64.deb` |
+| Docker | `ghcr.io/hkfe/h7-server` (public), pushed by `docker.yml` | `docker pull ghcr.io/hkfe/h7-server` |
+
+Publishing to the tap, the bucket and winget is done by hand after each
+release (or by a workflow once its secret exists). Pre-releases (`-rc.N`)
 are not published to any of them.
 
 ## Homebrew tap
 
-One time:
-
-1. Create the public repository `hkfe/homebrew-tap` with a `Formula/`
-   folder.
-2. Users then run `brew install hkfe/tap/h7`.
+The public repository `hkfe/homebrew-h7` holds `Formula/h7.rb` and a
+README. Users run `brew install hkfe/h7/h7`.
 
 Each release:
 
 ```sh
-gh release download v0.4.0 -R hkfe/h7 -p h7.rb
-git -C homebrew-tap pull
-cp h7.rb homebrew-tap/Formula/h7.rb
-git -C homebrew-tap add Formula/h7.rb
-git -C homebrew-tap commit -m "h7 0.4.0" && git -C homebrew-tap push
+gh release download vX.Y.Z -R hkfe/h7 -p h7.rb
+git -C homebrew-h7 pull
+cp h7.rb homebrew-h7/Formula/h7.rb
+git -C homebrew-h7 add Formula/h7.rb
+git -C homebrew-h7 commit -m "h7 X.Y.Z" && git -C homebrew-h7 push
 ```
 
-Check it with `brew install --build-from-source hkfe/tap/h7` and
-`brew test h7`. To automate it later: a fine-grained token with
-*Contents: read and write* on the tap only, saved as the secret
-`TAP_TOKEN`, and a step after *Create the GitHub Release* that pushes the
-file.
+Check it with `brew install hkfe/h7/h7` and `brew test h7`. To automate
+it later: a fine-grained token with *Contents: read and write* on the
+tap only, saved as the secret `TAP_TOKEN`, and a step after *Create the
+GitHub Release* that pushes the file.
 
 ## Scoop bucket
 
-One time:
+The public repository `hkfe/scoop-h7` holds `bucket/h7.json` and a
+README. Users run `scoop bucket add h7 https://github.com/hkfe/scoop-h7`
+and `scoop install h7`.
 
-1. Create the public repository `hkfe/scoop-bucket` with a `bucket/`
-   folder.
-2. Users then run `scoop bucket add hkfe https://github.com/hkfe/scoop-bucket`
-   and `scoop install hkfe/h7`.
-
-Each release: copy `h7.json` to `bucket/h7.json`, commit and push, as
-for the tap. The manifest's `checkver` and `autoupdate` also let Scoop's
-own [Excavator](https://github.com/ScoopInstaller/GithubActions) action
-update it, in which case only the first copy is by hand.
+Each release: copy the release's `h7.json` to `bucket/h7.json`, commit
+and push, as for the tap. The manifest's `checkver` and `autoupdate` also
+let Scoop's own [Excavator](https://github.com/ScoopInstaller/GithubActions)
+action update it.
 
 ## winget
 
 winget's manifests live in `microsoft/winget-pkgs`, through a pull
-request that Microsoft's bots validate.
+request that Microsoft's bots validate. The fork is `hkfe/winget-pkgs`.
+The first submission, 0.4.0, is
+[microsoft/winget-pkgs#511578](https://github.com/microsoft/winget-pkgs/pull/511578);
+it waits on Microsoft's CLA, which the owner signs once by following the
+CLA bot's link on that pull request.
 
-One time: fork `microsoft/winget-pkgs` into the owner's account.
-
-Each release (from a Windows machine with `wingetcreate`, or by hand):
+Each release (one version per pull request, manifest files only):
 
 ```sh
-gh release download v0.4.0 -R hkfe/h7 -p "hkfe.H7*.yaml" -D manifests/h/hkfe/H7/0.4.0
-winget validate manifests/h/hkfe/H7/0.4.0
-wingetcreate submit manifests/h/hkfe/H7/0.4.0 --token <a classic token with public_repo>
+gh release download vX.Y.Z -R hkfe/h7 -p "hkfe.H7*.yaml" -D manifests/h/hkfe/H7/X.Y.Z
+winget validate --manifest manifests/h/hkfe/H7/X.Y.Z
 ```
+
+Then push the three files to a branch of the fork and open the pull
+request "New version: hkfe.H7 version X.Y.Z" with winget-pkgs' template
+(or `wingetcreate submit manifests/h/hkfe/H7/X.Y.Z --token <a classic
+token with public_repo>`). winget-pkgs asks for its newest manifest
+schema; the 0.4.0 files were moved from 1.10.0 to 1.28.0 by hand before
+submitting.
 
 Users then run `winget install hkfe.H7`. Two things to know:
 
