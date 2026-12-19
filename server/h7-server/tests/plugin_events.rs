@@ -169,3 +169,99 @@ async fn rev(client: &mut Client, id: &Value) -> u64 {
         .clone();
     record["rev"].as_u64().unwrap()
 }
+
+/// A chat folder replaying `text.jsonl` with a `PreToolUse` hook call
+/// after its `init` line.
+fn hook_folder(server: &Server, name: &str) -> std::path::PathBuf {
+    let dir = server.folder(name, "text.jsonl");
+    let script = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    let mut lines: Vec<String> = script.lines().map(String::from).collect();
+    let hook = json!({"type":"control_request","request_id":"cli-hook-1","request":{
+        "subtype":"hook_callback","callback_id":"h7-PreToolUse","tool_use_id":"toolu_1",
+        "input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}}});
+    lines.insert(1, hook.to_string());
+    fs::write(dir.join("fake-claude.jsonl"), lines.join("\n") + "\n").unwrap();
+    dir
+}
+
+fn stdin_lines(dir: &Path) -> Vec<Value> {
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    // The first line is the arguments.
+    (log.lines().skip(1))
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// With `[hooks] enabled`, `claude` starts with every hook registered; a
+/// hook call is answered at once with no change, and reaches the plugins
+/// that name its `claude.*` kind (not `*` handlers).
+#[tokio::test]
+async fn hook_calls_are_answered_and_reach_claude_handlers() {
+    let server = Server::start();
+    let config = server.home.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, text + "\n[hooks]\nenabled = true\n").unwrap();
+    script(
+        &server,
+        "hooks.luau",
+        r#"local heard, star = {}, 0
+           h7.on("claude.pre_tool_use", function(event)
+             table.insert(heard, event.input.tool_name .. ":" .. tostring(event.tool_use_id))
+           end)
+           h7.on("*", function(event)
+             if string.sub(event.kind or "", 1, 7) == "claude." then star = star + 1 end
+           end)
+           h7.command("heard", "What was heard", function(_, ctx)
+             ctx.notify(table.concat(heard, ",") .. " star " .. star)
+           end)"#,
+    );
+    let dir = hook_folder(&server, "chat");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    send(&mut client, &id, "ping").await;
+    client.events_until("turn_ended").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let heard = notices(&mut client, &id, &dir, "heard").await.join("");
+        if heard.contains("Bash:toolu_1") {
+            assert_eq!(heard, "Bash:toolu_1 star 0");
+            break;
+        }
+        assert!(Instant::now() < deadline, "heard {heard}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let lines = stdin_lines(&dir);
+    assert_eq!(lines[0]["request"]["subtype"], "initialize", "{lines:?}");
+    let hooks = &lines[0]["request"]["hooks"];
+    assert_eq!(
+        hooks["PreToolUse"],
+        json!([{"matcher": null, "hookCallbackIds": ["h7-PreToolUse"]}])
+    );
+    assert_eq!(hooks.as_object().unwrap().len(), 9);
+    let answer = (lines.iter())
+        .find(|l| l["response"]["request_id"] == "cli-hook-1")
+        .expect("the hook was answered");
+    assert_eq!(
+        answer["response"],
+        json!({"subtype":"success","request_id":"cli-hook-1","response":{}})
+    );
+}
+
+/// Hooks are off by default: `claude` starts with no `initialize`.
+#[tokio::test]
+async fn hooks_are_off_by_default() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    send(&mut client, &id, "ping").await;
+    client.events_until("turn_ended").await;
+    let lines = stdin_lines(&dir);
+    assert_eq!(lines[0]["type"], "user", "{lines:?}");
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l["request"]["subtype"] == "initialize"),
+        "{lines:?}"
+    );
+}

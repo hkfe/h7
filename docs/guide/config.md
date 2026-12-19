@@ -44,6 +44,16 @@ summary = "visible"                 # or "model" (Haiku writes it), "off"
 [autotitle]
 every = 6                           # turns between topic checks
 model = "haiku"                     # the model that names chats
+
+[hooks]
+enabled = false                     # register Claude's hooks (see below)
 ```
 
 A plugin that asks a model (`autotitle`, `thinking` with `summary = "model"`) runs your own `claude` headless: no tools, at most $0.05 and 60 seconds a call. A plugin you install asks you once before it may, and your answer is kept under `[plugins.allowed]`.
+
+With `[hooks] enabled = true`, each `claude` H7 starts afterwards registers
+Claude's hooks (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`,
+...). H7 answers each call at once, changing nothing, and tells plugins that
+listen for its kind (`h7.on("claude.pre_tool_use", ...)`). It is off by
+default: Claude's hook protocol is not a public contract yet. Your own hooks
+in Claude's `settings.json` run either way.

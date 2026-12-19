@@ -2486,7 +2486,7 @@ impl Scripts {
             k if k == old => Some(new),
             _ => None,
         });
-        let star = !OPT_IN_KINDS.contains(&kind.as_str());
+        let star = !opt_in(&kind);
         let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
             .filter(|(wanted, ..)| {
                 (star && wanted == "*") || *wanted == kind || Some(wanted.as_str()) == alias
@@ -3617,6 +3617,12 @@ fn narrowing(value: Value) -> mlua::Result<(Narrow, OfferChoice, bool)> {
 /// (`agent_event`) come many to a turn, and most plugins want the main
 /// agent's finished blocks.
 pub const OPT_IN_KINDS: [&str; 3] = ["text_delta", "thinking_delta", "agent_event"];
+
+/// Whether only handlers that name `kind` get it, not `*`: the
+/// [`OPT_IN_KINDS`] and Claude's hook calls (`claude.pre_tool_use`, ...).
+pub fn opt_in(kind: &str) -> bool {
+    OPT_IN_KINDS.contains(&kind) || kind.starts_with("claude.")
+}
 
 /// What [`Scripts::settings_if_changed`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

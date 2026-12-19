@@ -1692,6 +1692,37 @@ A window client disconnected. Global plugins only.
 
 Since 1.0.
 
+### `ClaudeHook`
+
+```luau
+export type ClaudeHook = {
+  --- "claude." and the hook's name in snake case: "claude.pre_tool_use".
+  --- @since 1.0
+  kind: string,
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number,
+  --- H7 session id.
+  --- @since 1.0
+  session_id: string,
+  --- The thread's folder.
+  --- @since 1.0
+  cwd: string,
+  --- What Claude passed the hook, as is (hook_event_name, tool_name,
+  --- tool_input, prompt, ...). Claude's hook input is not a stable
+  --- contract: check fields before use.
+  --- @since 1.0
+  input: unknown,
+  --- The tool call it is about, for tool hooks.
+  --- @since 1.0
+  tool_use_id: string?,
+}
+```
+
+A hook Claude ran, with [hooks] enabled = true in config.toml (off by default). H7 has already answered Claude with no change, so a handler only watches. Only handlers that name the kind get it, not "*". This event table is read-only, including all nested tables.
+
+Since 1.0.
+
 ### `WildcardEvent`
 
 ```luau
@@ -2956,6 +2987,15 @@ export type On =
   & ((kind: "agent_event", callback: Handler<AgentStreamEvent>) -> Subscription)
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
+  & ((kind: "claude.pre_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.post_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.user_prompt_submit", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.stop", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.subagent_stop", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.pre_compact", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.session_start", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.session_end", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.notification", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "*", callback: Handler<WildcardEvent>) -> Subscription)
   & ((kind: string, callback: BusHandler, opts: {from_folders: boolean?}?) -> Subscription)
 ```

@@ -61,9 +61,9 @@ impl Parser {
 
     /// The first stdin line when initialization is enabled. Its answer
     /// belongs to the driver, even if the CLI refuses the request.
-    pub(crate) fn initialize(&mut self) -> String {
+    pub(crate) fn initialize(&mut self, hooks: &[crate::wire::HookEvent]) -> String {
         self.initializing = true;
-        crate::wire::initialize(&[])
+        crate::wire::initialize(hooks)
     }
 
     /// The events in one stdout line.
@@ -292,13 +292,20 @@ impl Parser {
         events
     }
 
-    /// A control request from the CLI. Only `can_use_tool` is handled;
-    /// any other gets an error answer (the CLI waits for one) and a
-    /// notice saying what was refused.
+    /// A control request from the CLI. `can_use_tool` is an approval or
+    /// a question; `hook_callback` is answered at once, with no change
+    /// (`{}`), and told as [`Event::Hook`]; any other gets an error
+    /// answer (the CLI waits for one) and a notice saying what was
+    /// refused.
     fn control_request(&mut self, value: &Value) -> Vec<Event> {
         let subtype = value["request"]["subtype"].as_str().unwrap_or_default();
         if subtype == "can_use_tool" {
             return control_request(value);
+        }
+        if subtype == "hook_callback" {
+            let request_id = string(&value["request_id"]);
+            self.replies.push(crate::wire::hook_answer(&request_id));
+            return hook_callback(&value["request"]);
         }
         let request_id = string(&value["request_id"]);
         let why = format!("H7 does not support the {subtype} request");
@@ -468,6 +475,24 @@ fn nest(value: &Value, events: Vec<Event>) -> Vec<Event> {
             .collect(),
         None => events,
     }
+}
+
+/// A `hook_callback` request: the hook's name is the input's
+/// `hook_event_name`, else the one in H7's callback id (`h7-PreToolUse`).
+fn hook_callback(request: &Value) -> Vec<Event> {
+    let input = request["input"].clone();
+    let event = (input["hook_event_name"].as_str())
+        .or_else(|| request["callback_id"].as_str()?.strip_prefix("h7-"))
+        .unwrap_or_default()
+        .to_string();
+    let tool_use_id = (request["tool_use_id"].as_str())
+        .or_else(|| input["tool_use_id"].as_str())
+        .map(str::to_owned);
+    vec![Event::Hook {
+        event,
+        input,
+        tool_use_id,
+    }]
 }
 
 /// A `can_use_tool` request: an approval or a question.
