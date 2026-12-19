@@ -134,7 +134,7 @@ Since 1.0.
 h7.settings: {[string]: any}
 ```
 
-This plugin's settings, as its plugin.toml declares them, read-only.
+This plugin's settings, as its plugin.toml declares them, read-only. A secret = true setting reads as a Secret handle (nil when unset, and always for a project folder's plugin); its value is in secrets.toml.
 
 Since 1.0.
 
@@ -154,7 +154,7 @@ Since 1.0.
 h7.fs.read: (path: string) -> string?
 ```
 
-Read a UTF-8 file of at most 1 MiB, or return nil on failure.
+Read a UTF-8 file of at most 1 MiB, or return nil on failure (and for the H7 home's secrets.toml).
 
 Since 1.0.
 
@@ -483,6 +483,44 @@ h7.store.flush: () -> Future<boolean>
 ```
 
 A future resolved once what was set is on disk.
+
+Since 1.0.
+
+### `h7.http`
+
+```luau
+h7.http: {...}
+```
+
+HTTP requests, only to the hosts in the plugin's [permissions] network (the user is asked once per host). H7 checks every host, redirects included, before connecting; bare and wildcard hosts never reach a private address. Failures are h7/net_* errors, h7/perm_denied when the user said no, and h7/unavailable without a network.
+
+### `h7.http.request`
+
+```luau
+h7.http.request: (req: HttpRequest) -> Future<HttpResponse>
+```
+
+Send a request; its future gets the response or an error.
+
+Since 1.0.
+
+### `h7.http.get`
+
+```luau
+h7.http.get: (url: string, opts: HttpOptions?) -> Future<HttpResponse>
+```
+
+A GET request.
+
+Since 1.0.
+
+### `h7.http.post`
+
+```luau
+h7.http.post: (url: string, body: string | {[string]: any}, opts: HttpOptions?) -> Future<HttpResponse>
+```
+
+A POST request; a table body is sent as JSON.
 
 Since 1.0.
 
@@ -3010,6 +3048,65 @@ export type H7Error = {
 ```
 
 An error value from H7 or h7.error: `code` is `h7/<code>` or `<plugin>/<code>`. tostring gives "<code>: <message>". The table is read-only.
+
+Since 1.0.
+
+### `Secret`
+
+```luau
+export type Secret = {
+  format: (self: Secret, template: string) -> Secret,
+}
+```
+
+A secret setting's handle (h7.settings.<key>). It never holds the value: tostring gives "<secret key>", and only h7.http accepts it, as a header value, for the hosts its setting lists. format wraps the value: h7.settings.token:format("Bearer {}").
+
+Since 1.0.
+
+### `HttpOptions`
+
+```luau
+export type HttpOptions = {
+  headers: {[string]: string | Secret}?,
+  timeout_ms: number?,
+  max_bytes: number?,
+}
+```
+
+Options of h7.http.get and h7.http.post. timeout_ms covers the whole request, redirects included (default 30000, at most 60000); max_bytes caps the body after decoding (default 8 MiB, at most 32 MiB).
+
+Since 1.0.
+
+### `HttpRequest`
+
+```luau
+export type HttpRequest = {
+  url: string,
+  method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?,
+  headers: {[string]: string | Secret}?,
+  body: (string | {[string]: any})?,
+  timeout_ms: number?,
+  max_bytes: number?,
+}
+```
+
+A request for h7.http.request. A table body is sent as JSON, with Content-Type: application/json unless a header sets it.
+
+Since 1.0.
+
+### `HttpResponse`
+
+```luau
+export type HttpResponse = {
+  status: number,
+  headers: {[string]: string},
+  body: string,
+  url: string,
+  json: (self: HttpResponse) -> (any, H7Error?),
+}
+```
+
+A response. A 4xx or 5xx is a response too. Header names are lowercase. :json() decodes the body: (value, nil) or (nil, error).
 
 Since 1.0.
 
