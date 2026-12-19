@@ -1,0 +1,3 @@
+# To yank a plugin version, give the plugin name and a reason, for example
+# [<name>]
+# "<version>" = "reason"

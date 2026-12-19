@@ -20,6 +20,7 @@ pub const FEATURES: &[&str] = &[
     "future",
     "http",
     "scrub",
+    "secret",
     "store",
 ];
 
