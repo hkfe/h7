@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import importlib.util
 import os
+import sys
 import tempfile
 import time
 import unittest
@@ -63,6 +64,24 @@ class HomeTest(Temp):
             with self.assertRaises(SystemExit):
                 dev.setup_home(dev_home, real)
         dev.guard(self.tmp / "real-dev", real)
+
+    def test_the_default_home_is_guarded_even_with_h7_home_set(self):
+        user = self.tmp
+        (user / ".h7").mkdir()
+        with self.assertRaises(SystemExit):
+            dev.guard(user / ".h7", user / "elsewhere", user / ".h7")
+
+    def test_a_link_inside_the_dev_home_is_refused(self):
+        home = self.tmp / "dev"
+        home.mkdir()
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        try:
+            os.symlink(outside, home / "bin", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("no symlinks here")
+        with self.assertRaises(SystemExit):
+            dev.guard(home, self.tmp / "real")
 
     def test_a_link_to_the_real_home_is_refused(self):
         real = self.tmp / "real"
@@ -314,8 +333,11 @@ class StopTest(Temp):
 
     def test_a_pid_running_another_program_is_not_stopped(self):
         # This test's own process runs Python, not the recorded server.
-        self.assertFalse(dev.runs(os.getpid(), str(self.tmp / "h7-server")))
-        dev.write_state(self.tmp, {"server_pid": os.getpid(), "server": str(self.tmp / "h7-server")})
+        exe = str(self.tmp / "bin" / "h7-server")
+        self.assertFalse(dev.runs(os.getpid(), exe, self.tmp))
+        # Nor the very program, when it is not this home's copy.
+        self.assertFalse(dev.runs(os.getpid(), sys.executable, self.tmp))
+        dev.write_state(self.tmp, {"server_pid": os.getpid(), "server": exe})
         self.assertEqual(dev.stop_server(self.tmp, connect=self.no_server), "no dev server was running")
 
     def test_a_stop_for_good_tells_the_watcher(self):

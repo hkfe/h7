@@ -98,19 +98,36 @@ def dev_home(user_home: Path, name: Optional[str]) -> Path:
 COPIED = ("config.toml", "trusted.json")
 
 
+def folded(path: Path) -> str:
+    """``path`` with links resolved, compared as the file system does:
+    without case on Windows and macOS."""
+    text = os.path.normcase(os.path.realpath(path))
+    return text.lower() if sys.platform == "darwin" else text
+
+
 def inside(path: Path, folder: Path) -> bool:
     """Whether ``path`` is ``folder`` or under it, links resolved."""
-    a = os.path.normcase(os.path.realpath(path))
-    b = os.path.normcase(os.path.realpath(folder))
+    a, b = folded(path), folded(folder)
     return a == b or a.startswith(b.rstrip("\\/") + os.sep)
 
 
-def guard(dev: Path, real: Path) -> None:
-    """Refuses a dev home that is, holds or lies in the real home (a link
-    or junction to it included): every command checks this first."""
-    if inside(dev, real) or inside(real, dev):
-        raise SystemExit(f"h7 dev: the dev home {dev} would share your real H7 home ({real}); "
-                         "use --name, or unset H7_HOME")
+#: What h7 dev writes in its home: none may be a link out of it.
+OWN = ("bin", "target", "scripts", "dev.json", "dev.log", "dev-build.log", "dev-server.out",
+       "config.toml", "trusted.json")
+
+
+def guard(dev: Path, *real: Path) -> None:
+    """Refuses a dev home that is, holds or lies in a real home (a link or
+    junction to it included), or whose own files lead out of it: every
+    command checks this first."""
+    for home in real:
+        if inside(dev, home) or inside(home, dev):
+            raise SystemExit(f"h7 dev: the dev home {dev} would share your real H7 home ({home}); "
+                             "use --name, or unset H7_HOME")
+    for name in OWN:
+        path = dev / name
+        if os.path.islink(path) or (path.exists() and not inside(path, dev)):
+            raise SystemExit(f"h7 dev: {path} leads out of the dev home; remove it")
 
 
 def setup_home(dev: Path, real: Path) -> List[str]:
@@ -125,6 +142,8 @@ def setup_home(dev: Path, real: Path) -> List[str]:
             source = real / name
             if source.is_file():
                 shutil.copyfile(source, dev / name)
+                if os.name != "nt":
+                    os.chmod(dev / name, 0o600)
                 copied.append(name)
     return copied
 
@@ -197,7 +216,12 @@ class Link:
                 self.sock.connect(address)
                 self.pipe = None
         except OSError as e:
-            raise NotListening(str(e)) from e
+            # No such pipe or socket, or a socket nobody listens on: no
+            # server. A busy pipe or a refused permission is a server that
+            # may be at work.
+            if isinstance(e, (FileNotFoundError, ConnectionRefusedError)) or e.errno in (2, 111, 61):
+                raise NotListening(str(e)) from e
+            raise NoServer(str(e)) from e
         key = (Path(canonical(home)) / "server-key").read_text(encoding="utf-8").strip()
         nonce = os.urandom(16).hex()
         reply = self.exchange({
@@ -367,10 +391,11 @@ def same_file(a: str, b: str) -> bool:
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
-def runs(pid: int, exe: str) -> bool:
-    """Whether ``pid`` is alive and runs ``exe``: a pid the system gave to
-    another program since is never stopped."""
-    if not pid or not exe or not pid_alive(pid):
+def runs(pid: int, exe: str, home: Path) -> bool:
+    """Whether ``pid`` is alive and runs ``exe``, a copy in this home's
+    ``bin``: a pid the system gave to another program since, or a server of
+    another home, is never stopped."""
+    if not pid or not exe or not inside(Path(exe), home / "bin") or not pid_alive(pid):
         return False
     image = image_of(pid)
     return image is not None and same_file(image, exe)
@@ -464,7 +489,10 @@ def wait_up(home: Path, pid: int, deadline: float = 15.0,
     while time.time() < end:
         try:
             ask(home, "sessions.list", connect, timeout=5)
-            return True
+            # Ours, not another server that has this home (ours then
+            # exits, having lost the home's lock).
+            time.sleep(0.3)
+            return pid_alive(pid)
         except (NoServer, OSError, ValueError):
             if not pid_alive(pid):
                 return False
@@ -514,7 +542,7 @@ def stop_server(home: Path, connect: Optional[Callable[[Path], "Link"]] = None, 
         deadline = time.time() + wait
         while pid_alive(pid) and time.time() < deadline:
             time.sleep(0.1)
-    if runs(pid, exe):
+    if runs(pid, exe, home):
         kill_pid(pid)
         return f"stopped pid {pid}"
     return "stopped" if asked else "no dev server was running"
@@ -669,6 +697,7 @@ class Watcher:
         self.build_fn, self.start_fn, self.stop_fn = build_fn, start_fn, stop_fn
         self.connect, self.sleep = connect, sleep
         self.stopped = threading.Event()
+        self.swapping = threading.Lock()
         self.plugins = default_plugins(root)
 
     def say(self, text: str) -> None:
@@ -682,7 +711,16 @@ class Watcher:
 
     def swap(self) -> None:
         """After a good build: waits for no live turn, then restarts,
-        unless ``h7 dev stop`` came meanwhile."""
+        unless ``h7 dev stop`` came meanwhile. One at a time: a swap that
+        already waits starts the newest build anyway."""
+        if not self.swapping.acquire(blocking=False):
+            return
+        try:
+            self._swap()
+        finally:
+            self.swapping.release()
+
+    def _swap(self) -> None:
         waited = False
         while not self.stopped.is_set():
             live = turns(self.home, self.connect)
@@ -699,6 +737,9 @@ class Watcher:
             self.say("rebuilt; not restarting: h7 dev stop asked for no server")
             return
         self.say("restarting the dev server: " + self.stop_fn(self.home))
+        if read_state(self.home).get("stopped"):
+            self.say("not starting it again: h7 dev stop asked for no server")
+            return
         pid = self.start_fn(self.home, server_exe(self.target), self.env)
         self.say(f"the dev server runs again (pid {pid}); windows reconnect by themselves")
 
@@ -805,6 +846,9 @@ def run(root: Path, home: Path, args: argparse.Namespace, env: Dict[str, str], r
         raise SystemExit("h7 dev: cargo is not on the PATH")
     tui = root / "clients" / "tui"
     if not args.no_tui and not (tui / "node_modules").is_dir():
+        if inside(root, real):
+            raise SystemExit(f"h7 dev: {tui} has no node_modules, and h7 dev writes nothing in your "
+                             "H7 home: run `npm ci` there yourself, or use --no-tui")
         npm = shutil.which("npm")
         if not npm:
             raise SystemExit("h7 dev: the TUI needs `npm ci` in clients/tui, and npm is not on the PATH; "
@@ -842,6 +886,9 @@ def run(root: Path, home: Path, args: argparse.Namespace, env: Dict[str, str], r
             return 1
         log_line(home, f"dev server started (pid {pid}, home {home})", True)
 
+    # A window that finds no server starts the copy that last ran, not the
+    # cargo output (which the next build must be free to replace).
+    denv["H7_SERVER"] = str(read_state(home).get("server") or exe)
     if not args.no_watch:
         threading.Thread(target=watcher.run, daemon=True).start()
     try:
@@ -883,7 +930,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     user = Path.home()
     home = dev_home(user, args.name)
     real = real_home(env, user)
-    guard(home, real)
+    guard(home, real, user / ".h7")
     if args.command == "stop":
         print(f"h7 dev: {stop_server(home, for_good=True)}")
         return 0
