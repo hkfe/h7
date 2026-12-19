@@ -48,8 +48,8 @@ fn load(temp: &Path, world: &Arc<World>, config: &str) -> Scripts {
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join("config.toml"), config).unwrap();
     let core = Core::new(home, temp.join("claude")).unwrap();
-    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugin-registry/notifications/init.luau");
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/notifications/init.luau");
     let code: &'static str = Box::leak(fs::read_to_string(file).unwrap().into_boxed_str());
     let shower = Arc::clone(world);
     let watcher = Arc::clone(world);
@@ -115,7 +115,11 @@ fn a_long_turn_nobody_looks_at_is_announced_once() {
     let temp = tempfile::tempdir().unwrap();
     let world = Arc::new(World::default());
     let mut scripts = load(temp.path(), &world, "");
-    send(&mut scripts, "s1", json!({"kind": "user", "text": "fix it"}));
+    send(
+        &mut scripts,
+        "s1",
+        json!({"kind": "user", "text": "fix it"}),
+    );
     send(
         &mut scripts,
         "s1",
@@ -201,9 +205,17 @@ fn claude_stopping_mid_turn_is_an_error_but_a_close_is_not() {
         json!({"kind": "ended", "reason": "claude exited"}),
     );
     send(&mut scripts, "s2", json!({"kind": "user", "text": "go"}));
-    send(&mut scripts, "s2", json!({"kind": "ended", "reason": "closed"}));
+    send(
+        &mut scripts,
+        "s2",
+        json!({"kind": "ended", "reason": "closed"}),
+    );
     // Idle: nothing was under way.
-    send(&mut scripts, "s2", json!({"kind": "ended", "reason": "claude exited"}));
+    send(
+        &mut scripts,
+        "s2",
+        json!({"kind": "ended", "reason": "claude exited"}),
+    );
     assert_eq!(titles(&world), ["api stopped"]);
 }
 
@@ -223,7 +235,8 @@ fn notes_about_one_thread_are_ten_seconds_apart() {
 fn settings_turn_kinds_off_and_move_the_threshold() {
     let temp = tempfile::tempdir().unwrap();
     let world = Arc::new(World::default());
-    let config = "[plugins.notifications]\nneeds_you = false\nfinished_after_s = 60\nerrors = false\n";
+    let config =
+        "[plugins.notifications]\nneeds_you = false\nfinished_after_s = 60\nerrors = false\n";
     let mut scripts = load(temp.path(), &world, config);
     send(
         &mut scripts,
@@ -265,12 +278,14 @@ end)
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("h7");
     fs::create_dir_all(&home).unwrap();
-    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugin-registry/notifications/init.luau");
+    let file =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-registry/notifications/init.luau");
     let code: &'static str = Box::leak(fs::read_to_string(file).unwrap().into_boxed_str());
     let mut scripts = Scripts::load_with(Setup {
         bundled: vec![("notifications.luau", code), ("probe.luau", probe)],
-        core: Some(Arc::new(Core::new(home, temp.path().join("claude")).unwrap())),
+        core: Some(Arc::new(
+            Core::new(home, temp.path().join("claude")).unwrap(),
+        )),
         ..Setup::default()
     });
     let _ = scripts.take_output();
