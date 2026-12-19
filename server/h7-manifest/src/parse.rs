@@ -59,10 +59,10 @@ fn setting_key(key: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
 }
 
-fn interface_name(name: &str) -> bool {
-    let parts: Vec<&str> = name.split('.').collect();
-    parts.len() >= 2
-        && parts.iter().all(|p| {
+/// An interface name has at least two parts, such as `git.status`.
+pub fn interface_name(name: &str) -> bool {
+    name.contains('.')
+        && name.split('.').all(|p| {
             let b = p.as_bytes();
             !b.is_empty()
                 && b[0].is_ascii_lowercase()
