@@ -7,13 +7,17 @@ export type DirEntry = { Name: string, Dir: boolean, Size: number }
 
 declare extern type Fs with
 	--- A UTF-8 file of at most 1 MiB, or nil.
+	--- @scope read
 	--- @since 2.0
 	function Read(self, path: string): string?
+	--- @scope read
 	--- @since 2.0
 	function Exists(self, path: string): boolean
+	--- @scope read
 	--- @since 2.0
 	function List(self, dir: string): { DirEntry }?
-	--- Scope write. Atomic: the old file stays if the disk is full.
+	--- Atomic: the old file stays if the disk is full.
+	--- @scope write
 	--- @since 2.0
 	function Write(self, path: string, text: string): (boolean, H7Error?)
 	--- Pure path helpers; no permission is checked.

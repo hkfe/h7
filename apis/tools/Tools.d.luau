@@ -38,9 +38,11 @@ export type ToolSpec = {
 }
 
 declare extern type Tools with
+	--- @scope tools
 	--- @since 2.0
 	function Register(self, spec: ToolSpec): Handle
 	--- Fires for every call of this plugin's tools, after the gate answered.
+	--- @signal
 	--- @since 2.0
 	Called: Signal<ToolContext, string, "allowed" | "denied">
 end

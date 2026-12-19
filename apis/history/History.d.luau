@@ -43,16 +43,18 @@ export type HistoryBatch = {
 }
 
 declare extern type History with
-	--- Scope usage.
+	--- @scope usage
 	--- @since 2.0
 	function Usage(self, opts: { SinceMs: number? }?): Future<{ UsageRow }>
-	--- Scope usage.
+	--- @scope usage
 	--- @since 2.0
 	function PluginUsage(self, opts: { SinceMs: number? }?): Future<{ PluginUsageRow }>
-	--- One batch of chat summaries after cursor. Scope read.
+	--- One batch of chat summaries after cursor.
+	--- @scope read
 	--- @since 2.0
 	function Scan(self, cursor: string?): Future<HistoryBatch>
-	--- A stored chat's entries. Scope read.
+	--- A stored chat's entries.
+	--- @scope read
 	--- @since 2.0
 	function Read(self, chatId: string, limit: number?): Future<{ Entry }>
 end

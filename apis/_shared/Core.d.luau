@@ -14,15 +14,18 @@ end
 
 --- A one-off event, Roblox style. Handlers run as tasks of the plugin, under
 --- the event budget, after the code that fired the signal has returned.
+--- Signal and ReadValue fields are `read` and `self` is untyped so both are
+--- covariant: a ReadValue<number> is accepted where a ReadValue<number?> or
+--- a CanBeState<Length> is expected.
 --- @since 2.0
 export type Signal<T...> = {
 	--- Call fn every time the signal fires, until disconnected or unload.
-	Connect: (self: Signal<T...>, fn: (T...) -> ()) -> Connection,
+	read Connect: (self: any, fn: (T...) -> ()) -> Connection,
 	--- Call fn the next time only.
-	Once: (self: Signal<T...>, fn: (T...) -> ()) -> Connection,
+	read Once: (self: any, fn: (T...) -> ()) -> Connection,
 	--- Yield the current task until the signal fires; returns its arguments.
 	--- Only inside a task (a handler, command, Tasks:Spawn); errors elsewhere.
-	Wait: (self: Signal<T...>) -> T...,
+	read Wait: (self: any) -> T...,
 }
 
 --- Live state owned by H7 or another plugin. Read with :Get() or with use()
@@ -30,9 +33,9 @@ export type Signal<T...> = {
 --- @since 2.0
 export type ReadValue<T> = {
 	--- The current value. Never yields.
-	Get: (self: ReadValue<T>) -> T,
+	read Get: (self: any) -> T,
 	--- Fires after the value changed, with the new value.
-	Changed: Signal<T>,
+	read Changed: Signal<T>,
 }
 
 --- State a plugin owns. Setting an equal value (==, or deep-equal for plain

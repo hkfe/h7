@@ -7,8 +7,8 @@
 --- without colour draws by role (bold, dim, reverse).
 --- @since 2.0
 export type Token =
-	-- text, brightest to faintest; t0b is t0 in bold weight
-	"fg" | "t0" | "t0b" | "t1" | "t2" | "t3" | "t4"
+	-- the background, then text, brightest to faintest; t0b is t0 in bold weight
+	"bg" | "fg" | "t0" | "t0b" | "t1" | "t2" | "t3" | "t4"
 	| "hair" | "faint" | "cursor"
 	| "accent" | "accent_dim" | "accent_deep"
 	| "ok" | "warn" | "err" | "err_dim"
@@ -64,13 +64,16 @@ declare extern type Theme with
 	--- @since 2.0
 	function Ms(self, token: string | number): number
 
-	--- Define a palette: every Token must be given, as "#rrggbb". Scope define.
+	--- Define a palette: every Token must be given, as "#rrggbb".
+	--- @scope define
 	--- @since 2.0
 	function Register(self, name: string, palette: { [Token]: string }): Handle
-	--- Make a registered palette the active one. Scope define.
+	--- Make a registered palette the active one.
+	--- @scope define
 	--- @since 2.0
 	function Use(self, name: string): ()
-	--- Set the shared motion spec. Scope define.
+	--- Set the shared motion spec.
+	--- @scope define
 	--- @since 2.0
 	function SetMotion(self, spec: MotionSpec): ()
 end

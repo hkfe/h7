@@ -30,25 +30,32 @@ export type ForkOptions = {
 }
 
 declare extern type Chat with
+	--- @scope read
 	--- @since 2.0
 	function Get(self, chatId: string): ChatInfo?
 	--- The chat behind a thread, once it has an id.
+	--- @scope read
 	--- @since 2.0
 	function Of(self, session: Session): ChatInfo?
 	--- The thread's stored entries, oldest first (at most `limit`, default 500,
-	--- the newest kept). Scope read.
+	--- the newest kept).
+	--- @scope read
 	--- @since 2.0
 	function Transcript(self, session: Session, limit: number?): Future<{ Entry }>
-	--- Name it; "" removes the name. Returns the cleaned name. Scope write.
+	--- Name it; "" removes the name. Returns the cleaned name.
+	--- @scope write
 	--- @since 2.0
 	function Rename(self, session: Session, name: string): string?
-	--- Scope write.
+	--- @scope write
 	--- @since 2.0
 	function Pin(self, session: Session, pinned: boolean): ()
-	--- A new thread with this thread's transcript. Scope write.
+	--- A new thread with this thread's transcript.
+	--- @scope write
 	--- @since 2.0
 	function Fork(self, session: Session, opts: ForkOptions?): Future<Session>
 	--- A chat was renamed or pinned (by anyone).
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	Changed: Signal<ChatInfo>
 end

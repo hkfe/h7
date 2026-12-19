@@ -44,7 +44,9 @@ declare extern type Backends with
 	--- A short label for a model id ("claude-opus-5-5[1m]" -> "opus 5.5").
 	--- @since 2.0
 	function ModelLabel(self, backend: string, model: string): string
-	--- Raw backend hook events (Claude's PreToolUse...). Observe only. Scope hooks.
+	--- Raw backend hook events (Claude's PreToolUse...). Observe only.
+	--- @scope hooks
+	--- @signal
 	--- @since 2.0
 	Hook: Signal<Session, RawHook>
 end

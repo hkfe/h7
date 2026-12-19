@@ -19,4 +19,5 @@ implies = ["read"]
 
 [scopes.bypass]
 plain = "Can turn approvals off for a thread (bypassPermissions)"
+sensitivity = "powerful"
 implies = ["drive"]

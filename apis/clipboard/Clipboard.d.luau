@@ -5,7 +5,8 @@ declare extern type Clipboard with
 	--- Copy in this window (default: the focused one). false if it cannot.
 	--- @since 2.0
 	function Copy(self, text: string, win: Window?): Future<boolean>
-	--- Scope read; only during a key or command the user invoked.
+	--- Only during a key or command the user invoked.
+	--- @scope read
 	--- @since 2.0
 	function Read(self, win: Window): Future<string?>
 end

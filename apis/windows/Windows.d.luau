@@ -31,20 +31,25 @@ declare extern type Window with
 	--- False once the window closed: handles to it then do nothing.
 	Open: ReadValue<boolean>
 
-	--- Show another thread. Scope drive.
+	--- Show another thread.
+	--- @scope drive
 	--- @since 2.0
 	function OpenSession(self, session: Session): ()
 	--- Open a subagent's transcript; Esc there runs `back` (an Input action id)
-	--- or returns to the chat. Scope drive.
+	--- or returns to the chat.
+	--- @scope drive
 	--- @since 2.0
 	function OpenAgent(self, session: Session, agentId: string, opts: { Back: string? }?): ()
-	--- Put text in the window's input, ready to edit and send. Scope drive.
+	--- Put text in the window's input, ready to edit and send.
+	--- @scope drive
 	--- @since 2.0
 	function Compose(self, text: string): ()
-	--- Start a new chat in the thread's folder (or the given one). Scope drive.
+	--- Start a new chat in the thread's folder (or the given one).
+	--- @scope drive
 	--- @since 2.0
 	function NewChat(self, cwd: string?): ()
-	--- Open the chat picker. Scope drive.
+	--- Open the chat picker.
+	--- @scope drive
 	--- @since 2.0
 	function Resume(self): ()
 end
@@ -56,8 +61,10 @@ declare extern type Windows with
 	--- The window that last had a key or click, if any.
 	--- @since 2.0
 	Focused: ReadValue<Window?>
+	--- @signal
 	--- @since 2.0
 	Opened: Signal<Window>
+	--- @signal
 	--- @since 2.0
 	Closed: Signal<Window>
 	--- @since 2.0

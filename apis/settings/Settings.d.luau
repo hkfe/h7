@@ -34,6 +34,7 @@ declare extern type Settings with
 	--- @since 2.0
 	function For(self, folder: string): SettingsView
 	--- A key changed (in config.toml, /plugins, or a folder's file).
+	--- @signal
 	--- @since 2.0
 	Changed: Signal<string>
 end

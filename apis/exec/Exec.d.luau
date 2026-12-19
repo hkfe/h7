@@ -29,6 +29,7 @@ export type RunResult = {
 declare extern type Exec with
 	--- Fails (no result) with h7/exec_denied, h7/exec_not_found, h7/exec_timeout.
 	--- A non-zero exit is a result, not an error.
+	--- @scope programs
 	--- @since 2.0
 	function Run(self, spec: RunSpec): Future<RunResult>
 	--- Whether the program is on PATH (for health checks).

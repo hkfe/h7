@@ -141,61 +141,91 @@ declare extern type Session with
 	--- Messages waiting to be sent after the turn (the persistent queue).
 	Queued: ReadValue<{ string }>
 
-	--- Send a message: now if idle, else queued. Scope drive.
+	--- Send a message: now if idle, else queued.
+	--- @scope drive
 	--- @since 2.0
 	function Send(self, text: string): ()
 	--- Write into the running turn instead of queueing, where the backend's
-	--- caps allow (Backends caps.steer); else queues. Scope drive.
+	--- caps allow (Backends caps.steer); else queues.
+	--- @scope drive
 	--- @since 2.0
 	function Steer(self, text: string): ()
 	--- Stop the running turn; a turn not ended 5 s later is force-stopped.
-	--- The queue pauses. Scope drive.
+	--- The queue pauses.
+	--- @scope drive
 	--- @since 2.0
 	function Interrupt(self): ()
-	--- Scope drive.
+	--- @scope drive
 	--- @since 2.0
 	function SetModel(self, model: string): ()
 	--- "bypassPermissions" needs scope bypass; other modes scope drive.
+	--- @scope drive
+	--- @scope bypass if mode is "bypassPermissions"
 	--- @since 2.0
 	function SetMode(self, mode: string): ()
-	--- Scope drive.
+	--- @scope drive
 	--- @since 2.0
 	function SetEffort(self, effort: string): ()
 end
 
 declare extern type Sessions with
 	--- Every thread the server holds, dormant ones included.
+	--- @scope read
 	--- @since 2.0
 	All: ReadValue<{ Session }>
+	--- @scope read
 	--- @since 2.0
 	function Get(self, id: string): Session?
 	--- The thread whose chat id (or earlier alias) is chatId.
+	--- @scope read
 	--- @since 2.0
 	function ByChat(self, chatId: string): Session?
 
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	Opened: Signal<Session>
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	Closed: Signal<Session>
 	--- You (or a plugin) sent a message.
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	UserSent: Signal<Session, UserMessage>
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	TurnStarted: Signal<Session>
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	TurnEnded: Signal<Session, TurnResult>
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	ToolCalled: Signal<Session, ToolCall>
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	ToolFinished: Signal<Session, ToolCall, ToolResult>
 	--- An assistant text block finished.
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	TextFinished: Signal<Session, TextBlock>
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	ThinkingFinished: Signal<Session, ThinkingBlock>
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	Notice: Signal<Session, SessionNotice>
 	--- The backend process ended outside a close (a crash, a stop).
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	Ended: Signal<Session, string>
 end

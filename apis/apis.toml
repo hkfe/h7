@@ -1,6 +1,16 @@
 # The index of H7's plugin services. devtools/apigen reads this file and every
 # apis/<key>/service.toml, and writes everything listed in the design spec's
 # "The apis/ folder" section. Hand-edit only these files and the .d.luau files.
+#
+# Doc tags on a member of a `declare extern type` (checked by apis_bundle.py):
+#   @since 2.0                  the service version that added it
+#   @scope <name>               calling it needs this scope or parameter
+#   @scope <key>.<name>         ... or this scope of another service
+#   @scope <name> if <when>     ... only when <when> holds (checked at run time)
+#   @signal                     it is a Signal (exactly the Signal members)
+# A member with no @scope needs only the service. `h7 plugin check` reads the
+# unconditional @scope tags to catch a missing scope statically.
+# <key>/examples/*.luau must type-check; _fail/*.luau must not.
 
 epoch = 2                       # API v2: every service starts at 2.0.0
 bundle = "server/h7-api/types/h7.d.luau"
@@ -22,6 +32,7 @@ extra = ["Tools", "Prompt", "Workspace", "Git", "Backends", "Windows"]
 #   basic      listed together on one line ("draws UI, adds commands, keeps its own data")
 #   sensitive  one line each, with its scopes and parameters in plain words
 #   powerful   one line each, marked, and always shown in the update diff
+# A scope may set its own, higher sensitivity (sessions.bypass is powerful).
 [sensitivity]
 basic = "listed together"
 sensitive = "one line each"

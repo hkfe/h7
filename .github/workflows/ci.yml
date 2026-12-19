@@ -647,7 +647,8 @@ jobs:
       - uses: actions/checkout@v4
       # luau-analyze cannot load definition files (`declare extern type`), so the
       # bundle is loaded by luau-lsp's analyze, which fails on any error in
-      # it, and a probe gets every service through its GetService overload.
+      # it. A probe gets every service through its GetService overload, the
+      # examples must pass and apis/_fail/ must fail (apis_bundle.py analyze).
       - name: The apis/ type bundle
         run: |
           set -euo pipefail
@@ -659,10 +660,7 @@ jobs:
           unzip -q -o "$zip" -d "$RUNNER_TEMP/luau-lsp"
           lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
           chmod +x "$lsp"
-          out="$RUNNER_TEMP/apis"
-          python3 .github/scripts/apis_bundle.py write "$out"
-          "$lsp" analyze --platform=standard --definitions="@h7=$out/h7.d.luau" "$out/probe.luau"
-          "$lsp" analyze --platform=standard --definitions="@h7=$out/h7-test.d.luau" "$out/probe.luau"
+          python3 .github/scripts/apis_bundle.py analyze "$lsp" "$RUNNER_TEMP/apis"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

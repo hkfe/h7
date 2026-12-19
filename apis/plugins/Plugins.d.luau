@@ -72,28 +72,41 @@ declare extern type Plugins with
 	--- @since 2.0
 	function Get(self, name: string): any
 
-	--- Scope manage, for the rest.
+	--- @scope manage
 	--- @since 2.0
 	All: ReadValue<{ PluginInfo }>
+	--- @scope manage
 	--- @since 2.0
 	function Costs(self): ReadValue<{ [string]: PluginCost }>
 	--- The plugin's last n log lines (at most 500), oldest first.
+	--- @scope manage
 	--- @since 2.0
 	function Log(self, name: string, n: number?): ReadValue<{ string }>
+	--- @scope manage
 	--- @since 2.0
 	function Health(self, name: string): Future<{ HealthCheck }>
+	--- @scope manage
 	--- @since 2.0
 	function Registry(self): Future<{ RegistryEntry }>
+	--- @scope manage
 	--- @since 2.0
 	function Install(self, name: string): Job
-	--- nil name: every plugin with an update.
+	--- Update one plugin.
+	--- @scope manage
 	--- @since 2.0
-	function Update(self, name: string?): { Job }
+	function Update(self, name: string): Job
+	--- With no name: every plugin with an update, a Job each.
+	--- @scope manage
+	--- @since 2.0
+	function Update(self): { Job }
+	--- @scope manage
 	--- @since 2.0
 	function Remove(self, name: string): Job
+	--- @scope manage
 	--- @since 2.0
 	function Enable(self, name: string, on: boolean): ()
 	--- Reload one plugin's VM (others keep running).
+	--- @scope manage
 	--- @since 2.0
 	function Reload(self, name: string): Future<boolean>
 end

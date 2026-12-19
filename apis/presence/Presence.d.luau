@@ -30,6 +30,7 @@ export type PresenceConnection = Handle & {
 declare extern type Presence with
 	--- Connect to a provider plugin.toml lists. AppId: the provider's app id
 	--- (empty: H7's own). Retries quietly while the app is not running.
+	--- @scope providers
 	--- @since 2.0
 	function Connect(self, opts: { Provider: "discord", AppId: string? }): PresenceConnection
 end

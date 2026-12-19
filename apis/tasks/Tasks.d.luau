@@ -9,9 +9,10 @@ declare extern type Tasks with
 	--- Every ms (at least 250).
 	--- @since 2.0
 	function Every(self, ms: number, fn: () -> ()): Timer
-	--- Run fn as its own task after the current entry returns.
+	--- Run fn as its own task after the current entry returns. The Future
+	--- has fn's result, or nil when fn returns nothing.
 	--- @since 2.0
-	Spawn: <T>(self: Tasks, fn: () -> T) -> Future<T>
+	Spawn: (<T>(self: Tasks, fn: () -> T) -> Future<T>) & ((self: Tasks, fn: () -> ()) -> Future<nil>)
 	--- Resolves after ms.
 	--- @since 2.0
 	function Sleep(self, ms: number): Future<nil>

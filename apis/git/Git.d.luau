@@ -40,23 +40,29 @@ export type Worktree = {
 declare extern type Git with
 	--- Live status of the repository containing folder (nil outside one).
 	--- Updates on git changes and after each turn in a thread there.
+	--- @scope read
 	--- @since 2.0
 	function Watch(self, folder: string): ReadValue<GitStatus?>
 	--- A fresh read now.
+	--- @scope read
 	--- @since 2.0
 	function Status(self, folder: string): Future<GitStatus?>
+	--- @scope read
 	--- @since 2.0
 	function Worktrees(self, folder: string): Future<{ Worktree }>
-	--- Scope write. Creates the branch from HEAD when it does not exist.
+	--- Creates the branch from HEAD when it does not exist.
+	--- @scope write
 	--- @since 2.0
 	function AddWorktree(self, folder: string, branch: string, path: string): Future<Worktree>
-	--- Scope write. Refuses a dirty worktree or one with untracked files.
+	--- Refuses a dirty worktree or one with untracked files.
+	--- @scope write
 	--- @since 2.0
 	function RemoveWorktree(self, folder: string, path: string): Future<boolean>
-	--- Scope write. force = false keeps an unmerged branch (h7/git_unmerged).
+	--- force = false keeps an unmerged branch (h7/git_unmerged).
+	--- @scope write
 	--- @since 2.0
 	function DeleteBranch(self, folder: string, branch: string, force: boolean?): Future<boolean>
-	--- Scope write.
+	--- @scope write
 	--- @since 2.0
 	function Fetch(self, folder: string, remote: string?): Future<boolean>
 end

@@ -24,10 +24,13 @@ export type Response = {
 
 declare extern type Net with
 	--- Errors: h7/net_host_denied, h7/net_timeout, h7/net_failed, h7/unavailable.
+	--- @scope hosts
 	--- @since 2.0
 	function Request(self, req: Request): Future<Response>
+	--- @scope hosts
 	--- @since 2.0
 	function Get(self, url: string, headers: { [string]: string | Secret }?): Future<Response>
+	--- @scope hosts
 	--- @since 2.0
 	function Post(self, url: string, body: string | { [string]: any }, headers: { [string]: string | Secret }?): Future<Response>
 end

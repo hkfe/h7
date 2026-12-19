@@ -36,16 +36,22 @@ export type PendingApproval = {
 }
 
 declare extern type Approvals with
-	--- Every request waiting for an answer, oldest first. Scope observe.
+	--- Every request waiting for an answer, oldest first.
+	--- @scope observe
 	--- @since 2.0
 	Pending: ReadValue<{ PendingApproval }>
+	--- @scope observe
+	--- @signal
 	--- @since 2.0
 	Requested: Signal<PendingApproval>
 	--- How it ended: "allowed", "denied", "cancelled".
+	--- @scope observe
+	--- @signal
 	--- @since 2.0
 	Resolved: Signal<PendingApproval, "allowed" | "denied" | "cancelled">
 	--- This plugin's narrower (a second call replaces it). It must answer at
-	--- once: it cannot yield. Scope narrow.
+	--- once: it cannot yield.
+	--- @scope narrow
 	--- @since 2.0
 	function Narrow(self, fn: (req: ApprovalRequest) -> Verdict?): Handle
 end

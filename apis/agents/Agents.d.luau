@@ -36,29 +36,41 @@ export type StartSpec = {
 	Model: string?,
 	Mode: string?,
 	Backend: string?,
-	--- Send its final answer to this thread when it ends.
+	--- Reserved for 0.5.x (waits between chats): accepted and ignored in
+	--- 0.5.0, so nothing is delivered yet.
 	NotifySession: Session?,
 }
 
 declare extern type Agents with
 	--- A thread's subagents, in start order.
+	--- @scope read
 	--- @since 2.0
 	function For(self, session: Session): ReadValue<{ Subagent }>
 	--- One subagent by its id.
+	--- @scope read
 	--- @since 2.0
 	function Get(self, session: Session, id: string): Subagent?
 	--- One subagent, live: nil until H7 has registered it (its row can show
 	--- first), then the subagent.
+	--- @scope read
 	--- @since 2.0
 	function Watch(self, session: Session, id: string): ReadValue<Subagent?>
-	--- Scope start. Resolves once the thread exists (not when it ends).
+	--- Resolves once the thread exists (not when it ends).
+	--- @scope start
+	--- @scope sessions.bypass if spec.Mode is "bypassPermissions"
 	--- @since 2.0
 	function Start(self, spec: StartSpec): Future<Session>
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	SubagentStarted: Signal<Session, Subagent>
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	SubagentFinished: Signal<Session, Subagent>
 	--- A thread this plugin started ended its first turn or its process.
+	--- @scope read
+	--- @signal
 	--- @since 2.0
 	BackgroundEnded: Signal<Session, TurnResult>
 end
