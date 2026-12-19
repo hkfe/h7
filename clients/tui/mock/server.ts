@@ -345,6 +345,8 @@ export class MockServer {
         this.ok(c, m.id)
         return resolve?.(m.value)
       }
+      case "ui.form.reply":
+        return this.ok(c, m.id)
       case "ui.load":
         return this.ok(c, m.id, { pieces: (this.script.ui ?? []).map((piece, i) => ({ ui_id: `l${i}`, piece })) })
       case "ui.key": {

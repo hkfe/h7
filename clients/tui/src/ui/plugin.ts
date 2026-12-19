@@ -5,6 +5,7 @@
 
 import type { App, PluginPopup, PluginScreen } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width } from "../view/text"
+import { formScreen } from "./form"
 import { agoNext, counts, footerText, listBody, listScreen } from "./list"
 import type { Screen } from "./screen"
 
@@ -17,6 +18,12 @@ const T4: Style = { fg: "t4" }
  * them, and its hint on the last row.
  */
 export function pluginScreen(app: App, piece: PluginScreen, columns: number, rows: number, now: number): Screen {
+  if (piece.form) {
+    const { lines, hint, cursor } = formScreen(piece.form, columns, rows)
+    const chat = lines.slice(0, Math.max(0, rows - hint.length))
+    while (chat.length < rows - hint.length) chat.push([])
+    return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom: hint, cursor }
+  }
   if (piece.list) {
     if (counts(piece.list.piece)) app.animator.need(agoNext(now))
     const { lines, hint } = listScreen(piece.list, columns, rows, now)

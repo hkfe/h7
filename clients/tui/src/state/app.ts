@@ -14,6 +14,7 @@ import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../u
 import { Blends } from "../ui/blend"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
 import { type ListView, adopt, move as moveList } from "../ui/list"
+import { type FormView, adoptForm, formKey } from "../ui/form"
 import { running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
@@ -131,6 +132,8 @@ export interface PluginScreen {
   transition?: Transition
   /** A list (the `list` piece) in place of the lines. */
   list?: ListView
+  /** A settings form (the `form` piece) in place of the lines. */
+  form?: FormView
 }
 
 /** A script's popup over the chat. */
@@ -1222,6 +1225,12 @@ export class App {
         }
         break
       }
+      case "form": {
+        // A redraw (after a save, a reset or a refused value) keeps the place and the edits not saved.
+        const old = this.screens.get(piece.key)?.form
+        this.screens.set(piece.key, { key: piece.key, lines: [], form: adoptForm(old, piece, message.ui_id) })
+        break
+      }
       case "theme": {
         const { palette, bad } = themeColors(piece.colors)
         this.palette = palette
@@ -1502,6 +1511,8 @@ export class App {
     const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
     if (!ctrlC) this.quitArmed = undefined
     if (shown) {
+      const form = this.screens.get(shown)?.form
+      if (form) return this.formKey(key, shown, form, ctrlC === true)
       if (ctrlC) {
         this.dropView(shown)
         // The script hears it, so it does not draw it again.
@@ -1554,6 +1565,27 @@ export class App {
     if (files && this.mentionKey(key, files)) return
     if ((key.ctrl || key.alt) && key.name === "char" && key.char === "v") return this.pasteImage()
     this.inputKey(key)
+  }
+
+  /** A key in a settings form: it edits the form here; a save, a reset or a close goes to the server. */
+  private formKey(key: Key, view: string, form: FormView, ctrlC: boolean) {
+    const name = key.name === "char" && key.char === " " && !key.ctrl && !key.alt ? "space" : keyName(key)
+    const action = ctrlC ? { kind: "close" as const } : formKey(form, name, key.name === "char" ? key.char : undefined)
+    if (action.kind === "reply" || action.kind === "close") {
+      const op = action.kind === "close" ? { kind: "cancel" as const } : action.op
+      const values = action.kind === "reply" ? action.values : undefined
+      if (action.kind === "close") this.dropView(view)
+      this.server
+        .request({ type: "ui.form.reply", ui_id: form.uiId, rev: form.piece.rev, op, ...(values ? { values } : {}) })
+        .catch((error) => {
+          // A form the server no longer has (it restarted): it closes here too.
+          if (action.kind !== "close") {
+            this.dropView(view)
+            this.fail("could not save the settings", error)
+          }
+        })
+    }
+    this.changed()
   }
 
   /** The list screen or popup `key` shows, if it is one. */
