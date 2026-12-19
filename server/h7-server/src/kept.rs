@@ -278,8 +278,12 @@ pub fn start(home: &Path) -> io::Result<Held> {
 /// so a crash or a power loss midway leaves one list or the other.
 pub fn write(home: &Path, epoch: u64, threads: &[Kept]) -> io::Result<()> {
     let text = serde_json::to_string_pretty(&File { epoch, threads }).map_err(io::Error::other)?;
-    h7_core::testkit::fault("kept.write")?;
-    write_synced(home, FILE, text.as_bytes())?;
+    // A fault at `kept.write` is a write that failed (a full disk) and
+    // `kept.rename` one cut before its rename.
+    h7_core::atomic::write_checked(&home.join(FILE), text.as_bytes(), || {
+        h7_core::testkit::fault("kept.write")?;
+        h7_core::testkit::fault("kept.rename")
+    })?;
     // The rename itself, on disk.
     #[cfg(unix)]
     if let Ok(dir) = fs::File::open(home) {

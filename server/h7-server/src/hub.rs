@@ -704,8 +704,8 @@ impl Hub {
             }
             Err(e) => {
                 let why = e.to_string();
-                // A full disk is said once, by [`Hub::disk_changed`].
-                if !h7_core::atomic::is_disk_full(&e) && memory.failed.as_ref() != Some(&why) {
+                // Tried again soon: the same error is said once.
+                if memory.failed.as_ref() != Some(&why) {
                     log::write(format!("cannot keep the threads: {why}"));
                 }
                 memory.failed = Some(why);

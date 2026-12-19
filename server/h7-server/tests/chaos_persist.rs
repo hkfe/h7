@@ -123,6 +123,13 @@ async fn a_full_disk_for_the_threads_loses_nothing_once_it_clears() {
         1,
         "{lines}"
     );
+    // The full disk is news once, and so is the room after it.
+    assert_eq!(lines.matches("The disk is full").count(), 1, "{lines}");
+    assert_eq!(
+        lines.matches("The disk has room again").count(),
+        1,
+        "{lines}"
+    );
     file_is_whole(&server.home);
 }
 
