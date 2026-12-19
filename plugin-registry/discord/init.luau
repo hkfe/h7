@@ -53,6 +53,8 @@ local HEARD = {
   "question",
   "turn_ended",
   "ended",
+  -- A privacy setting turned off hides what it showed at once.
+  "settings_changed",
 }
 
 local discord = {}
