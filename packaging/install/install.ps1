@@ -180,10 +180,13 @@ function Install-H7 {
         } else {
             # --- From a release ---
             $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
-            if ($arch -ne 'AMD64') {
-                throw "there is no release build of H7 for Windows $arch (builds: Windows x86-64). Build it from source instead: -FromSource"
+            # An x64 PowerShell on an Arm PC says AMD64 here, and gets the
+            # x64 build, which Windows runs under emulation.
+            $target = switch ($arch) {
+                'AMD64' { 'x86_64-pc-windows-msvc' }
+                'ARM64' { 'aarch64-pc-windows-msvc' }
+                default { throw "there is no release build of H7 for Windows $arch (builds: Windows x86-64 and Arm64). Build it from source instead: -FromSource" }
             }
-            $target = 'x86_64-pc-windows-msvc'
             try {
                 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
             } catch { }
