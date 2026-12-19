@@ -1,0 +1,34 @@
+# A client with the debug capability taps the server and sees what the
+# other clients do: their requests, and their coming and going. Its own
+# requests are left out unless it asks (include_self).
+name = "debug-tap"
+clients = ["watcher", "other"]
+
+[[step]]
+client = "watcher"
+send = { type = "debug.tap", filter = { kinds = ["wire_in", "life"], client_kinds = ["qa"] } }
+expect = { type = "ok" }
+
+[[step]]
+client = "watcher"
+send = { type = "sessions.list" }
+expect = { type = "ok" }
+
+[[step]]
+client = "other"
+send = { type = "sessions.list" }
+expect = { type = "ok" }
+
+# The other's request, not the watcher's own (sent first).
+[[step]]
+client = "watcher"
+expect_tap = { kind = "wire_in", client_kind = "qa", body = { type = "sessions.list" } }
+save = { OTHER = "record.conn" }
+
+[[step]]
+client = "other"
+disconnect = true
+
+[[step]]
+client = "watcher"
+expect_tap = { kind = "life", conn = "$OTHER", body = { event = "disconnected" } }

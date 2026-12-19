@@ -22,6 +22,7 @@ use h7_protocol::PickOption;
 use mlua::{Lua, Table, Value};
 
 use crate::error::{Code, H7Error, bad_argument};
+use crate::secret::Secret;
 use crate::task::{FutureState, LuaFuture};
 use crate::{PluginId, Registry, api, json, task};
 
@@ -108,7 +109,7 @@ pub(crate) fn table(
     http.set(
         "request",
         lua.create_function(move |lua, spec: Table| {
-            let request = parse(lua, &spec, None, None)?;
+            let request = parse(lua, &r, &owner, &spec, None, None)?;
             fetch(lua, &r, &owner, a.as_ref(), request)
         })?,
     )?;
@@ -117,7 +118,7 @@ pub(crate) fn table(
         "get",
         lua.create_function(move |lua, (url, opts): (String, Option<Table>)| {
             let spec = opts.map_or_else(|| lua.create_table(), Ok)?;
-            let request = parse(lua, &spec, Some(url), Some(("GET", None)))?;
+            let request = parse(lua, &r, &owner, &spec, Some(url), Some(("GET", None)))?;
             fetch(lua, &r, &owner, a.as_ref(), request)
         })?,
     )?;
@@ -127,7 +128,14 @@ pub(crate) fn table(
         lua.create_function(
             move |lua, (url, body, opts): (String, Value, Option<Table>)| {
                 let spec = opts.map_or_else(|| lua.create_table(), Ok)?;
-                let request = parse(lua, &spec, Some(url), Some(("POST", Some(body))))?;
+                let request = parse(
+                    lua,
+                    &r,
+                    &owner,
+                    &spec,
+                    Some(url),
+                    Some(("POST", Some(body))),
+                )?;
                 fetch(lua, &r, &owner, a.as_ref(), request)
             },
         )?,
@@ -139,6 +147,8 @@ pub(crate) fn table(
 /// the body) come from `get` and `post`, which take them as arguments.
 fn parse(
     lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    id: &PluginId,
     spec: &Table,
     url: Option<String>,
     fixed: Option<(&str, Option<Value>)>,
@@ -161,7 +171,7 @@ fn parse(
     if let Some(table) = spec.get::<Option<Table>>("headers")? {
         for pair in table.pairs::<String, Value>() {
             let (name, value) = pair?;
-            headers.push(header(name, value)?);
+            headers.push(header(&registry.borrow(), id, name, value)?);
         }
     }
     // Headers in a stable order, as the table gave them in none.
@@ -208,18 +218,51 @@ fn parse(
     })
 }
 
-/// One header from the table: a string value.
-fn header(name: String, value: Value) -> mlua::Result<HttpHeader> {
-    match value {
-        Value::String(text) => Ok(HttpHeader {
-            name,
-            value: text.to_str()?.to_string(),
-            secret: None,
-        }),
-        _ => Err(bad_argument(format!(
-            "h7.http header {name}: a header's value is a string"
-        ))),
+/// One header from the table: a string, or a secret of plugin `id`
+/// (`h7.settings.<key>`), whose value H7 reads now and sends only to its
+/// hosts.
+fn header(r: &Registry, id: &PluginId, name: String, value: Value) -> mlua::Result<HttpHeader> {
+    let secret = match value {
+        Value::String(text) => {
+            return Ok(HttpHeader {
+                name,
+                value: text.to_str()?.to_string(),
+                secret: None,
+            });
+        }
+        Value::UserData(data) => data.borrow::<Secret>().map(|s| Secret::clone(&s)).ok(),
+        _ => None,
+    };
+    let Some(secret) = secret else {
+        return Err(bad_argument(format!(
+            "h7.http header {name}: a header's value is a string or a secret"
+        )));
+    };
+    if secret.owner != *id {
+        return Err(bad_argument(format!(
+            "h7.http header {name}: the secret is the {} plugin's",
+            secret.owner.label()
+        )));
     }
+    if secret.hosts.is_empty() {
+        return Err(bad_argument(format!(
+            "h7.http header {name}: the setting {} lists no hosts, so its value is never sent",
+            secret.key
+        )));
+    }
+    let value = (r.setup.core.as_ref())
+        .and_then(|core| secret.value(core.h7_home()))
+        .ok_or_else(|| {
+            bad_argument(format!(
+                "h7.http header {name}: the secret {} is not set",
+                secret.key
+            ))
+        })?;
+    Ok(HttpHeader {
+        name,
+        value: secret.fill(&value),
+        secret: Some(secret.hosts),
+    })
 }
 
 /// The hosts plugin `id` declares in its manifest, or the error for one
