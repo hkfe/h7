@@ -172,6 +172,7 @@ pub const RESERVED: &[&str] = &[
     "permission_mode",
     "effort",
     "theme",
+    "backends",
     "hooks",
     "approvals",
     "registry_ref",
@@ -591,6 +592,26 @@ mod tests {
         let table: toml::Table = toml::from_str(&text(&home)).unwrap();
         assert_eq!(table["theme"]["client_id"].as_str(), Some("keep"));
         assert_eq!(table["plugins"]["theme"]["client_id"].as_str(), Some("42"));
+        // [backends.<id>] is H7's too: a plugin named backends with a
+        // setting called like a backend never removes that backend's table.
+        let home = self::home("[backends.codex]\nprogram = \"C:/tools/codex.exe\"\n");
+        let codex = [SettingChange {
+            key: "codex".into(),
+            old_names: vec![],
+            value: Some(toml::Value::Boolean(true)),
+        }];
+        set_plugin_settings(home.path(), "backends", &codex, None).unwrap();
+        let table: toml::Table = toml::from_str(&text(&home)).unwrap();
+        assert_eq!(
+            table["backends"]["codex"]["program"].as_str(),
+            Some("C:/tools/codex.exe")
+        );
+        assert_eq!(table["plugins"]["backends"]["codex"].as_bool(), Some(true));
+        assert!(matches!(
+            reset(home.path(), "backends", &["codex"], None),
+            Err(ConfigError::Reserved(_))
+        ));
+        assert!(text(&home).contains("C:/tools/codex.exe"));
     }
 
     #[test]
