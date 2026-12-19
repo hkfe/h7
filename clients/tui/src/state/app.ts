@@ -17,7 +17,7 @@ import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
 import { running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
-import { GROUPS, filter, origin, parseCommand, query } from "./menu"
+import { GROUPS, filter, origin, parseCommand, query, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
 import { exactAt, grouped } from "../ui/menu"
@@ -200,6 +200,8 @@ export class App {
   picks: Extract<PickerState, { kind: "pick" }>[] = []
   /** The highlighted `/` menu entry. */
   menuSelected = 0
+  /** A Claude command picked in the `/` menu over a plugin's of the same name: sent to Claude as typed. */
+  private pickedForClaude: string | undefined
   /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
   private mentionClosed: string | undefined
   private readonly clipboard: () => Promise<Uint8Array | undefined>
@@ -1364,7 +1366,8 @@ export class App {
       for (const entry of entries) {
         let note = entry.description
         if (entry.detail && origin(entry) !== entry.source) note = `${note} (${entry.detail})`
-        if (!entry.runs) note = `${note} (shadowed)`.trimStart()
+        if (toClaude(entry, this.commands)) note = `${note} (pick it in the / menu to run it)`.trimStart()
+        else if (!entry.runs) note = `${note} (shadowed)`.trimStart()
         lines.push([span("  "), span(`${`/${entry.name}`.padEnd(pad)}  `), span(note, { dim: true })])
       }
     }
@@ -1434,6 +1437,7 @@ export class App {
       return
     }
     this.typed()
+    if (this.composer.isEmpty()) this.pickedForClaude = undefined
     // A card hides the composer: a paste goes into an `Other` answer being
     // typed, as one line, and is dropped otherwise.
     const card = this.cards[0]
@@ -1570,8 +1574,11 @@ export class App {
     // Just back after a card or a popup: Enter waits here too, so the `/`
     // or `@` list or a recent chat does not take a second press.
     if (this.held && key.name === "enter" && !key.shift && !key.alt) return
+    if (this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
+    // Typing the command's name again undoes a pick.
+    if (entries) this.pickedForClaude = undefined
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
     if ((key.ctrl || key.alt) && key.name === "char" && key.char === "v") return this.pasteImage()
@@ -1824,8 +1831,11 @@ export class App {
     const entry = entries[selected]!
     if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
     else if (key.name === "down") this.menuSelected = Math.min(entries.length - 1, selected + 1)
-    else if (key.name === "tab") this.composer.set(`/${entry.name} `)
-    else if (key.name === "enter" && !key.shift && !key.alt) {
+    else if (key.name === "tab") {
+      this.pickedForClaude = toClaude(entry, this.commands) ? entry.name : undefined
+      this.composer.set(`/${entry.name} `)
+    } else if (key.name === "enter" && !key.shift && !key.alt) {
+      this.pickedForClaude = toClaude(entry, this.commands) ? entry.name : undefined
       this.composer.set(`/${entry.name}`)
       this.submit()
     } else if (key.name === "escape") this.composer.clear()
@@ -2068,7 +2078,10 @@ export class App {
       return
     }
     if (!session) return
-    const command = parseCommand(text)
+    const parsed = parseCommand(text)
+    // Picked in the menu over a plugin's command of the same name: straight to Claude.
+    const command = parsed?.name === this.pickedForClaude ? undefined : parsed
+    this.pickedForClaude = undefined
     // The working line shows at once, before the server says the turn started.
     if (!command && !session.busy) this.sentAt = this.now()
     void (async () => {
