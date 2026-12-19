@@ -1090,12 +1090,31 @@ impl Registry {
                 !self.modules.contains_key(*name)
                     && !self.failed.contains(*name)
                     && !self.stack.contains(name)
+                    && !self.off.iter().any(|id| id.name == **name)
             })
             .filter_map(|name| {
                 let (m, _) = self.settings.plugins.get(name)?;
                 Some((name.clone(), Rc::clone(m)))
             })
             .collect()
+    }
+
+    /// The keys bound here: those registered, then those lazy plugins
+    /// declare and will bind when they load.
+    fn bindings(&self) -> Vec<KeyBinding> {
+        let mut bindings: Vec<KeyBinding> = self.keys.iter().map(|(b, ..)| b.clone()).collect();
+        for (_, m) in self.waiting() {
+            for (key, decl) in &m.keys {
+                if !bindings.iter().any(|b| b.key == *key) {
+                    bindings.push(KeyBinding {
+                        key: key.clone(),
+                        description: decl.description.clone(),
+                        after_ms: decl.after_ms,
+                    });
+                }
+            }
+        }
+        bindings
     }
 
     /// The entry file of plugin `name`, e.g. `chats/init.luau`.
@@ -1854,6 +1873,7 @@ impl Scripts {
     }
 
     fn reload(&mut self) {
+        self.note_loaded_lazy();
         let (mut output, views, presence_owner, mut windows, lost) = {
             let mut old = self.registry.borrow_mut();
             // Every guard counts as lost until its plugin loads again: one
@@ -2057,13 +2077,15 @@ impl Scripts {
         }
         order.retain(|name| !refused.contains(name));
         // A lazy plugin waits for its first use, unless it has had one.
+        // Only a plugin that would load here counts (not a home library
+        // in a folder's runtime). A test runtime loads its plugin at once.
         let lazy: BTreeSet<String> = (book.plugins.iter())
             .filter(|(name, (m, _))| {
-                m.schema >= 2 && m.load.lazy && !self.loaded_lazy.contains(*name)
+                m.schema >= 2 && m.load.lazy && order.contains(name) && !self.setup.testkit
             })
             .map(|(name, _)| name.clone())
             .collect();
-        order.retain(|name| !lazy.contains(name));
+        order.retain(|name| !lazy.contains(name) || self.loaded_lazy.contains(name));
         {
             let mut r = self.registry.borrow_mut();
             r.lazy = lazy;
@@ -2248,7 +2270,22 @@ impl Scripts {
     /// Whether a lazy plugin loaded since the last call: the events this
     /// runtime listens for may have changed.
     pub fn take_activated(&mut self) -> bool {
-        std::mem::take(&mut self.activated)
+        let required = self.note_loaded_lazy();
+        std::mem::take(&mut self.activated) || required
+    }
+
+    /// Notes the lazy plugins that loaded, by a trigger or another's
+    /// `h7.require`, so they load at start from now on. Whether one is new.
+    fn note_loaded_lazy(&mut self) -> bool {
+        let r = self.registry.borrow();
+        let new: Vec<String> = (r.lazy.iter())
+            .filter(|name| r.modules.contains_key(*name) && !self.loaded_lazy.contains(*name))
+            .cloned()
+            .collect();
+        drop(r);
+        let any = !new.is_empty();
+        self.loaded_lazy.extend(new);
+        any
     }
 
     /// Loads lazy plugin `name` now, for `trigger` (a command, key, event
@@ -2382,11 +2419,17 @@ impl Scripts {
         args: &str,
         session: Option<&Session>,
     ) -> bool {
-        let lazy = (self.registry.borrow().waiting().into_iter())
-            .find(|(_, m)| m.commands.contains_key(name))
-            .map(|(plugin, _)| plugin);
-        if let Some(plugin) = lazy {
-            self.activate(&plugin, &format!("/{name}"));
+        // A lazy plugin loads for a command it declares that nothing here
+        // has yet (a second one declaring it waits).
+        let lazy = {
+            let r = self.registry.borrow();
+            let taken = r.commands.iter().any(|(c, ..)| c.name == name);
+            (r.waiting().into_iter())
+                .find(|(_, m)| !taken && m.commands.contains_key(name))
+                .map(|(plugin, _)| plugin)
+        };
+        if let Some(plugin) = &lazy {
+            self.activate(plugin, &format!("/{name}"));
         }
         let found = {
             let registry = self.registry.borrow();
@@ -2399,7 +2442,9 @@ impl Scripts {
             (matching.first()).map(|(c, owner, f)| (c.script.clone(), Rc::clone(owner), f.clone()))
         };
         let Some((script, owner, function)) = found else {
-            return false;
+            // One that loaded for it and did not add it said so: the
+            // command is not typed into the chat.
+            return lazy.is_some();
         };
         if self.registry.borrow().off.contains(&*owner) {
             return true;
@@ -2425,18 +2470,7 @@ impl Scripts {
     /// does not stay.
     pub fn lasting(&self) -> Vec<Ui> {
         let registry = self.registry.borrow();
-        let mut bindings: Vec<KeyBinding> = registry.keys.iter().map(|(b, ..)| b.clone()).collect();
-        for (_, m) in registry.waiting() {
-            for (key, decl) in &m.keys {
-                if !bindings.iter().any(|b| b.key == *key) {
-                    bindings.push(KeyBinding {
-                        key: key.clone(),
-                        description: decl.description.clone(),
-                        after_ms: decl.after_ms,
-                    });
-                }
-            }
-        }
+        let bindings = registry.bindings();
         let theme = registry.theme.clone().unwrap_or(UiPiece::Theme {
             name: String::new(),
             colors: BTreeMap::new(),
@@ -2513,7 +2547,7 @@ impl Scripts {
                     }
                 }
                 UiPiece::Keys { bindings } => {
-                    let mine: Vec<KeyBinding> = top.keys.iter().map(|(b, ..)| b.clone()).collect();
+                    let mine: Vec<KeyBinding> = top.bindings();
                     bindings.retain(|b| !mine.iter().any(|m| m.key == b.key));
                     bindings.extend(mine);
                 }
@@ -2571,11 +2605,15 @@ impl Scripts {
         session: Option<&Session>,
         size: Size,
     ) -> bool {
-        let lazy = (self.registry.borrow().waiting().into_iter())
-            .find(|(_, m)| m.keys.contains_key(key))
-            .map(|(plugin, _)| plugin);
-        if let Some(plugin) = lazy {
-            self.activate(&plugin, key);
+        let lazy = {
+            let r = self.registry.borrow();
+            let taken = r.keys.iter().any(|(b, ..)| b.key == key);
+            (r.waiting().into_iter())
+                .find(|(_, m)| !taken && m.keys.contains_key(key))
+                .map(|(plugin, _)| plugin)
+        };
+        if let Some(plugin) = &lazy {
+            self.activate(plugin, key);
         }
         let found = self
             .registry
@@ -2586,7 +2624,7 @@ impl Scripts {
             .find(|(b, ..)| b.key == key)
             .map(|(_, script, owner, f)| (script.clone(), Rc::clone(owner), f.clone()));
         let Some((script, owner, function)) = found else {
-            return false;
+            return lazy.is_some();
         };
         self.with_ctx(
             &owner,

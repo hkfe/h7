@@ -172,7 +172,8 @@ fn a_declared_command_the_plugin_never_adds_is_said() {
         LOADS,
     );
     let mut scripts = load(dir.path());
-    assert!(!scripts.run_command("liar", "", None));
+    // Taken, so it is not typed into the chat; what went wrong is said.
+    assert!(scripts.run_command("liar", "", None));
     let said = said(&mut scripts);
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("h7/lazy_undeclared"), "{said:?}");
@@ -281,4 +282,127 @@ fn health_says_a_lazy_plugin_waits_and_never_loads_it() {
         "{checks:?}"
     );
     assert!(!loaded(&scripts, "later"));
+}
+
+#[test]
+fn a_required_lazy_plugin_counts_as_used() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(dir.path(), "lib", "[load]\nlazy = true", "return { n = 1 }");
+    plugin(
+        dir.path(),
+        "user",
+        "",
+        "h7.command(\"use\", \"x\", function(_, ctx) ctx.notify(\"n\" .. h7.require(\"lib\").n) end)",
+    );
+    let mut scripts = load(dir.path());
+    assert!(!loaded(&scripts, "lib"));
+    assert!(scripts.run_command("use", "", None));
+    assert_eq!(said(&mut scripts), ["n1"]);
+    // The host listens again, and it loads at start from now on.
+    assert!(scripts.take_activated());
+    assert!(!scripts.take_activated());
+}
+
+#[test]
+fn a_second_lazy_plugin_with_the_same_command_does_not_take_it() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, says) in [("aaa", "first"), ("bbb", "second")] {
+        plugin(
+            dir.path(),
+            name,
+            "[load]\nlazy = true\n\n[commands.same]\ndescription = \"x\"",
+            &format!("h7.command(\"same\", \"x\", function(_, ctx) ctx.notify(\"{says}\") end)"),
+        );
+    }
+    let mut scripts = load(dir.path());
+    assert_eq!(scripts.commands().len(), 1);
+    assert!(scripts.run_command("same", "", None));
+    assert!(scripts.run_command("same", "", None));
+    assert_eq!(said(&mut scripts), ["first", "first"]);
+    assert!(!loaded(&scripts, "bbb"));
+}
+
+#[test]
+fn a_used_lazy_plugin_still_cannot_set_a_theme_after_a_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(
+        dir.path(),
+        "painter",
+        "[load]\nlazy = true\n\n[commands.paint]\ndescription = \"x\"",
+        "h7.theme(\"red\", {accent = \"#ff0000\"})\nh7.command(\"paint\", \"x\", function() end)",
+    );
+    plugin(dir.path(), "other", "", "-- v1");
+    let mut scripts = load(dir.path());
+    assert!(scripts.run_command("paint", "", None));
+    scripts.take_output();
+    let file = dir.path().join("other").join("init.luau");
+    fs::write(&file, "-- v2").unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let handle = fs::File::options().write(true).open(&file).unwrap();
+    handle.set_modified(later).unwrap();
+    drop(handle);
+    assert!(scripts.reload_if_changed());
+    assert!(loaded(&scripts, "painter"));
+    let theme = scripts.lasting().into_iter().find_map(|ui| match ui.piece {
+        UiPiece::Theme { name, .. } => Some(name),
+        _ => None,
+    });
+    assert_eq!(theme.as_deref(), Some(""));
+}
+
+#[test]
+fn a_home_lazy_plugin_waits_only_in_the_home_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let folder = dir.path().join("folder");
+    plugin(
+        &home,
+        "greet",
+        "[load]\nlazy = true\n\n[commands.greet]\ndescription = \"x\"",
+        "h7.command(\"greet\", \"x\", function() end)",
+    );
+    plugin(
+        &folder.join(".h7").join("scripts"),
+        "local",
+        "",
+        "h7.command(\"local\", \"x\", function() end)",
+    );
+    let scripts = Scripts::load_with(Setup {
+        dirs: vec![home.clone()],
+        folder: Some(folder.clone()),
+        folder_only: true,
+        ..Setup::default()
+    });
+    let names: Vec<String> = scripts.commands().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["local"]);
+    assert!(scripts.lazy().is_empty());
+}
+
+#[test]
+fn a_folder_lazy_key_is_bound_over_the_home_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let folder = dir.path().join("folder");
+    fs::create_dir_all(&home).unwrap();
+    plugin(
+        &folder.join(".h7").join("scripts"),
+        "keyed",
+        "[load]\nlazy = true\n\n[keys.\"ctrl+y\"]\ndescription = \"yank\"",
+        "h7.key(\"ctrl+y\", \"yank\", function() end)",
+    );
+    let base = load(&home);
+    let over = Scripts::load_with(Setup {
+        dirs: vec![home.clone()],
+        folder: Some(folder.clone()),
+        folder_only: true,
+        ..Setup::default()
+    });
+    let keys = Scripts::lasting_over(&base, Some(&over))
+        .into_iter()
+        .find_map(|ui| match ui.piece {
+            UiPiece::Keys { bindings } => Some(bindings),
+            _ => None,
+        })
+        .unwrap();
+    assert!(keys.iter().any(|b| b.key == "ctrl+y"), "{keys:?}");
 }

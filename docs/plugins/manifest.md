@@ -172,14 +172,17 @@ waits for its first use:
 
 - a command in `[commands]`: `/` lists it before it loads;
 - a key in `[keys]`: the window binds it before it loads;
-- an event kind in `load.events`;
+- an event kind in `load.events`: one H7 sends plugins, such as
+  `thinking` or `turn_ended` (not a bus event or `settings_changed`);
 - a session opening in a folder where one of `load.files` matches, such
   as `Cargo.toml` or `src/*.rs` (`*` and `?` within one part of the path);
 - another plugin's `h7.require`.
 
 It then loads into the running runtime, under its own load budget, and the
 command, key or event goes on to it. A lazy plugin with no trigger is a
-library. Once it has loaded it loads at start until H7 restarts.
+library. Once it has loaded it loads at start, until H7 restarts or
+`plugins.disabled` changes. A command or key another plugin already has
+does not load it. `load.files` patterns match names case-sensitively.
 
 As it loads, a lazy plugin cannot set what lasts (`h7.theme`, `h7.motion`,
 `h7.working_words`, `h7.key("idle", ...)`): H7 ignores the call and says
