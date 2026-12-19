@@ -203,7 +203,7 @@ fn group_by_switches_the_grouping() {
     assert!(scripts.run_command("group", "by colour", None));
     assert_eq!(
         errors(&scripts.take_output()),
-        ["group: by repo, folder, tag or none"]
+        ["group: by repo, folder, tag, none or default"]
     );
     assert!(scripts.run_command("group", "", None));
     assert_eq!(notices(&scripts.take_output()), ["threads grouped by tag"]);
