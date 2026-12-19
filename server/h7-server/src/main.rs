@@ -10,6 +10,8 @@
 //! itself at every start.
 //! `h7-server plugin-test <dir> [--json]` runs one plugin's specs in
 //! temporary homes (see [`plugin_test`]).
+//! `h7-server mcp --thread <id>` is a stdio MCP server for one thread,
+//! started by a backend (see [`mcp`]).
 
 mod bug;
 mod commands;
@@ -25,6 +27,7 @@ mod kept;
 mod listener;
 mod lock;
 mod log;
+mod mcp;
 mod net;
 mod notify;
 mod pkg;
@@ -67,6 +70,8 @@ fn main() -> ExitCode {
         Some("config") => return config_command(&args[1..]),
         Some("plugin") => return plugin_command(&args[1..]),
         Some("debug") => return debug_cmd::command(&args[1..]),
+        // Started by a backend, for one thread: a stdio MCP server.
+        Some("mcp") => return mcp::command(&args[1..]),
         Some("--version" | "-V") => {
             // A testkit build says so: a release must never be one.
             let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
