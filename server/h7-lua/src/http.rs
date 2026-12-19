@@ -229,7 +229,7 @@ fn header(r: &Registry, id: &PluginId, name: String, value: Value) -> mlua::Resu
                 secret: None,
             });
         }
-        Value::UserData(data) => data.borrow::<Secret>().map(|s| s.clone()).ok(),
+        Value::UserData(data) => data.borrow::<Secret>().map(|s| Secret::clone(&s)).ok(),
         _ => None,
     };
     let Some(secret) = secret else {
