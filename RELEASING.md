@@ -76,6 +76,11 @@ That is all. The push to `master` runs *Tag release*, which:
   *Create a merge commit***. If it conflicts, resolve on the
   `back-merge/vX.Y.Z` branch.
 
+It also builds the server image `ghcr.io/hkfe/h7-server` from the
+release's Linux archives (`docker.yml`, a job of its own: if it fails, the
+release and the back-merge are unaffected; retry with *Actions → Docker*
+and the tag). See [docs/docker.md](docs/docker.md).
+
 Why the build runs inside *Tag release* rather than on a tag push: a tag
 pushed with the workflow's `GITHUB_TOKEN` does not start other workflows,
 so a `push: tags` trigger would never fire. *Tag release* therefore calls
