@@ -6,6 +6,7 @@
 //! [`Claude`] lets it exit (or stops it) on a thread of its own.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -53,6 +54,9 @@ pub struct Launch {
     /// Register every hook in the first stdin line (`initialize`): the
     /// CLI then calls H7 back on each, and H7 answers at once.
     pub hooks: bool,
+    /// Ask for subagents' text in the stream (`--forward-subagent-text`),
+    /// when the CLI lists it.
+    pub forward_subagent_text: bool,
 }
 
 impl Launch {
@@ -69,6 +73,7 @@ impl Launch {
             fork_session: false,
             resume_at: None,
             hooks: false,
+            forward_subagent_text: false,
         }
     }
 
@@ -106,6 +111,9 @@ impl Launch {
         }
         if !self.project_settings {
             args.extend(["--setting-sources", "user", "--strict-mcp-config"].map(String::from));
+        }
+        if self.forward_subagent_text {
+            args.push("--forward-subagent-text".into());
         }
         // Claude refuses bypassPermissions unless it was launched allowing it.
         if self.permission_mode.as_deref() == Some("bypassPermissions") {
@@ -257,6 +265,7 @@ impl Claude {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        scrub_env(&mut command, std::env::vars_os().map(|(key, _)| key));
         hide_console(&mut command);
         tree::own_group(&mut command);
         let mut child = command
@@ -607,6 +616,7 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    scrub_env(&mut command, std::env::vars_os().map(|(key, _)| key));
     hide_console(&mut command);
     tree::own_group(&mut command);
     let Ok(mut child) = command.spawn() else {
@@ -630,8 +640,43 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
     tree.kill();
     let _ = child.kill();
     let _ = child.wait();
+    help_lists(&text, flag)
+}
+
+/// Whether `--help` output `text` names `flag` as a whole word.
+fn help_lists(text: &str, flag: &str) -> bool {
     text.split(|c: char| c.is_whitespace() || c == ',')
         .any(|word| word == flag)
+}
+
+/// Variables a `claude` sets for the programs it runs. An H7 server
+/// started from a Claude Code shell has them, and a `claude` that sees
+/// them acts as if it were nested in that session.
+const NESTED: [&str; 3] = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"];
+
+/// `CLAUDE_CODE_*` variables that are the user's own settings (sign-in,
+/// provider, Git Bash on Windows), not a parent session's: they stay.
+const KEPT: [&str; 4] = [
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_",
+    "CLAUDE_CODE_SKIP_",
+    "CLAUDE_CODE_GIT_BASH_PATH",
+];
+
+/// Leaves a parent Claude Code session's variables out of `command`'s
+/// environment. `keys` are the names in H7's own environment.
+pub(crate) fn scrub_env(command: &mut Command, keys: impl IntoIterator<Item = OsString>) {
+    for key in keys {
+        let Some(name) = key.to_str() else { continue };
+        // Windows names ignore case.
+        let name = name.to_ascii_uppercase();
+        let name = name.as_str();
+        let session =
+            name.starts_with("CLAUDE_CODE_") && !KEPT.iter().any(|kept| name.starts_with(kept));
+        if session || NESTED.contains(&name) {
+            command.env_remove(&key);
+        }
+    }
 }
 
 pub(crate) use h7_backend::proc::hide_console;
@@ -751,6 +796,68 @@ mod tests {
             .position(|a| a == "--resume-session-at")
             .unwrap();
         assert_eq!(args[at + 1], "m7");
+    }
+
+    #[test]
+    fn a_launch_leaves_out_the_parent_claude_codes_variables() {
+        let mut command = Command::new("claude");
+        let vars = [
+            "CLAUDECODE",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CLAUDE_CODE_SSE_PORT",
+            "CLAUDE_PID",
+            "CLAUDE_EFFORT",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_GIT_BASH_PATH",
+            "CLAUDE_CONFIG_DIR",
+            "ANTHROPIC_API_KEY",
+            "H7_CLAUDE_INITIALIZE",
+            "PATH",
+        ];
+        scrub_env(&mut command, vars.map(OsString::from));
+        let mut removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        removed.sort();
+        assert_eq!(
+            removed,
+            [
+                "CLAUDECODE",
+                "CLAUDE_CODE_ENTRYPOINT",
+                "CLAUDE_CODE_SSE_PORT",
+                "CLAUDE_EFFORT",
+                "CLAUDE_PID",
+            ]
+        );
+    }
+
+    #[test]
+    fn help_text_names_whole_flags_only() {
+        let help = include_str!("../tests/fixtures/claude-help.txt");
+        assert!(help_lists(help, "--forward-subagent-text"));
+        assert!(help_lists(help, "--resume-session-at"));
+        assert!(help_lists(help, "--print"));
+        assert!(!help_lists(help, "--forward-subagent"));
+        assert!(!help_lists("  --resume <id>", "--forward-subagent-text"));
+    }
+
+    #[test]
+    fn forwarding_subagent_text_is_a_launch_flag() {
+        let mut launch = Launch::new("claude", ".");
+        assert!(
+            !launch
+                .args()
+                .contains(&"--forward-subagent-text".to_string())
+        );
+        launch.forward_subagent_text = true;
+        assert!(
+            launch
+                .args()
+                .contains(&"--forward-subagent-text".to_string())
+        );
     }
 
     // A line that is not valid UTF-8 used to end the reader: no more

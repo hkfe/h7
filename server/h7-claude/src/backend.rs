@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -21,12 +22,15 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 #[derive(Debug, Clone)]
 pub struct ClaudeBackend {
     program: PathBuf,
+    /// Whether launches ask for subagents' text, probed once.
+    forward_subagent_text: OnceLock<bool>,
 }
 
 impl ClaudeBackend {
     pub fn new(program: impl Into<PathBuf>) -> ClaudeBackend {
         ClaudeBackend {
             program: program.into(),
+            forward_subagent_text: OnceLock::new(),
         }
     }
 
@@ -48,7 +52,18 @@ impl ClaudeBackend {
             fork_session: launch.fork,
             resume_at: launch.fork_at.clone(),
             hooks: launch.hooks,
+            forward_subagent_text: self.forwards_subagent_text(),
         }
+    }
+
+    /// Off unless `H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1`, and then only when
+    /// this `claude --help` lists `--forward-subagent-text`. It stays opt-in
+    /// until a recording of the real CLI shows what the flag adds.
+    fn forwards_subagent_text(&self) -> bool {
+        *self.forward_subagent_text.get_or_init(|| {
+            std::env::var_os("H7_CLAUDE_FORWARD_SUBAGENT_TEXT").is_some_and(|v| v == "1")
+                && crate::process::help_has(&self.program, "--forward-subagent-text")
+        })
     }
 }
 
