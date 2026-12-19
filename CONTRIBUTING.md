@@ -359,7 +359,7 @@ end)
 - `h7.command(name, description, fn(args, ctx))` adds a `/` command.
 - `h7.on(kind, fn(event, ctx))` hears events by their `kind` (`user`,
   `text`, `tool_call`, `tool_result`, `approval_needed`, `question`,
-  `turn_ended`, `status`, `ended`, ...; `opened` when a chat opens,
+  `turn_ended`, `status`, `goal`, `ended`, ...; `opened` when a chat opens,
   before its first message, and for each open chat when the scripts
   reload; `attached` and `detached` when a window
   starts or stops showing it (a switch is both); `closed` when it ends,

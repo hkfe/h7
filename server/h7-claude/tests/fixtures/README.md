@@ -22,6 +22,8 @@ reads in the session's folder no longer ask `can_use_tool`).
 | `resume.jsonl` | 2.1.346, iteration 01 | a turn after `--resume` |
 | `slash_command.jsonl` | 2.1.346, iteration 02 spike | `/h7probe alpha`: a project command expanded by the CLI |
 | `compact.jsonl` | 2.1.346, iteration 02 spike | `/compact`, then a turn that still knows the earlier answer |
+| `goal_met.jsonl` | 2.1.353, shortened | `/goal you have replied with the word hi`: the CLI's `Goal set: ...` message (`local_command_run`), then a reply that meets it: the turn ends with nothing more |
+| `goal_unmet.jsonl` | 2.1.353, shortened | a `/goal` the turn does not meet: the goal's Stop hook feedback (user lines marked `goal_not_met`) twice, then the CLI overriding the hook (`stop-hook-block-cap`) to end the turn |
 
 The iteration 02 spike ran
 `claude -p --input-format stream-json --output-format stream-json --verbose
@@ -30,6 +32,11 @@ in a scratch folder holding only `.claude/commands/h7probe.md`
 (`Reply with exactly this text and nothing else: PROBE-OK $ARGUMENTS`),
 in the default permission mode, with prompts that use no tools. The
 compact summary text was replaced with a one-line stand-in.
+
+The goal recordings were made the same way (2.1.353, `--model haiku`,
+no `--include-partial-messages`), with streaming, hook and
+`thinking_tokens` lines dropped, `goal_unmet.jsonl` cut after its second
+feedback and its last reply, and the `init` line cut to its main fields.
 
 Hand-built in the recorded line format (no recording), for H7's own tests:
 

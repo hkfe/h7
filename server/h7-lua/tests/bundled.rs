@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
 use h7_lua::{Scripts, SessionInfo, Setup, Size, UiPiece};
-use h7_protocol::{Anim, AnimKind, Event, Span, Style, Transition, TransitionKind};
+use h7_protocol::{Anim, AnimKind, Event, GoalState, Span, Style, Transition, TransitionKind};
 
 const NAMES: &[&str] = &[
     "motion.luau",
@@ -1302,6 +1302,46 @@ fn the_status_line_shows_the_effort_beside_the_model() {
     session.set_effort("high").unwrap();
     let after = status_text(&mut scripts, &session);
     assert!(after.starts_with("fable 5.2 high"), "{after}");
+}
+
+// #685: whether a /goal is on shows, and that it was met, briefly.
+#[test]
+fn the_status_line_shows_a_goal_then_that_it_was_met() {
+    let world = World::new("[plugins.status]\ndone_seconds = 0\n");
+    let session = world.session("text.jsonl");
+    let mut scripts = world.scripts();
+    let before = status_text(&mut scripts, &session);
+    assert!(!before.contains("goal"), "{before}");
+    let goal = |state| Event::Goal {
+        condition: "tests pass".into(),
+        state,
+        reason: None,
+    };
+    for state in [GoalState::Set, GoalState::Unmet] {
+        scripts.dispatch(&goal(state), Some(&session));
+        let text = status_text(&mut scripts, &session);
+        assert!(text.ends_with(" · ◎ goal"), "{text}");
+    }
+    scripts.dispatch(&goal(GoalState::Met), Some(&session));
+    let output = scripts.take_output();
+    let Some(UiPiece::Status { text, spans, .. }) = output.iter().map(|u| &u.piece).next_back()
+    else {
+        panic!("no status: {output:?}");
+    };
+    assert!(text.ends_with(" · ✓ goal met"), "{text}");
+    let met = (spans.as_ref().unwrap().iter())
+        .find(|s| s.text == " goal met")
+        .unwrap();
+    let anim = met.style.as_ref().and_then(|s| s.anim.as_ref());
+    assert_eq!(anim.and_then(|a| a.kind), Some(AnimKind::Fade));
+    // Its time is up (0 s here): the next event leaves it out.
+    let text = status_text(&mut scripts, &session);
+    assert!(!text.contains("goal"), "{text}");
+    // A cleared goal shows nothing.
+    scripts.dispatch(&goal(GoalState::Set), Some(&session));
+    scripts.dispatch(&goal(GoalState::Cleared), Some(&session));
+    let text = status_text(&mut scripts, &session);
+    assert!(!text.contains("goal"), "{text}");
 }
 
 // Item 10: `/model` asks for the effort after the model; `/model opus

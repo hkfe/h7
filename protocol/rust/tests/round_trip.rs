@@ -688,6 +688,22 @@ fn events() {
         json!({"kind":"todos","todos":[]}),
     );
     check(
+        Event::Goal {
+            condition: "tests pass".into(),
+            state: GoalState::Unmet,
+            reason: Some("one fails".into()),
+        },
+        json!({"kind":"goal","condition":"tests pass","state":"unmet","reason":"one fails"}),
+    );
+    check(
+        Event::Goal {
+            condition: "tests pass".into(),
+            state: GoalState::Met,
+            reason: None,
+        },
+        json!({"kind":"goal","condition":"tests pass","state":"met"}),
+    );
+    check(
         Event::ApprovalCancelled {
             request_id: "r1".into(),
         },

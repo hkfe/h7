@@ -166,6 +166,29 @@ pub enum Event {
     Todos {
         todos: Vec<Todo>,
     },
+    /// Protocol 7: the chat's goal (Claude Code's `/goal`) changed.
+    /// `reason` says why a check found it `unmet`.
+    Goal {
+        condition: String,
+        state: GoalState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+}
+
+/// Where a chat's goal is.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalState {
+    /// Set: Claude works toward it.
+    Set,
+    /// A check at the end of a turn found it not met yet; Claude goes on.
+    Unmet,
+    /// A turn ended with it met; it is off now.
+    Met,
+    /// The user cleared it.
+    Cleared,
 }
 
 /// One question of an AskUserQuestion call.
