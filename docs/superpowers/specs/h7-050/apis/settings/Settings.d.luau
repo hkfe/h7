@@ -1,0 +1,39 @@
+--!strict
+-- Settings: the plugin's own settings, declared in plugin.toml [settings.*]
+-- and set in config.toml [plugins.<name>] (or /plugins). Each getter returns a
+-- live value. `h7 plugin check` fails when the key is not declared or its type
+-- does not match the getter.
+
+--- The same getters, with a folder's .h7/config.toml applied on top.
+--- @since 2.0
+export type SettingsView = {
+	Bool: (self: SettingsView, key: string) -> ReadValue<boolean>,
+	Number: (self: SettingsView, key: string) -> ReadValue<number>,
+	String: (self: SettingsView, key: string) -> ReadValue<string>,
+	--- An optional setting: nil while unset.
+	MaybeString: (self: SettingsView, key: string) -> ReadValue<string?>,
+	List: (self: SettingsView, key: string) -> ReadValue<{ string }>,
+}
+
+declare class Settings
+	--- @since 2.0
+	function Bool(self, key: string): ReadValue<boolean>
+	--- int and float settings.
+	--- @since 2.0
+	function Number(self, key: string): ReadValue<number>
+	--- string, enum, path and model settings.
+	--- @since 2.0
+	function String(self, key: string): ReadValue<string>
+	--- @since 2.0
+	function MaybeString(self, key: string): ReadValue<string?>
+	--- list settings (of strings; other items come as their text).
+	--- @since 2.0
+	function List(self, key: string): ReadValue<{ string }>
+	--- The settings as a folder sees them: a repo's .h7/config.toml may set a
+	--- declared setting that has `folder = true`, never a secret, never hosts.
+	--- @since 2.0
+	function For(self, folder: string): SettingsView
+	--- A key changed (in config.toml, /plugins, or a folder's file).
+	--- @since 2.0
+	Changed: Signal<string>
+end

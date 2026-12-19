@@ -1,0 +1,18 @@
+name = "Agents"
+key = "agents"
+version = "2.0.0"
+stability = "stable"
+set = "power"
+sensitivity = "powerful"
+plain = "Sees subagents and starts background threads"
+# Today: Session:agents (h7-core agents.rs), h7.agents.start. To build: the
+# Task/Agent detection moves to the canonical ToolView in h7-backend
+# (audit 2a, top-10 #6).
+primitive = "server/h7-core/src/agents.rs (exists; tool-name knowledge moves to h7-backend)"
+
+[scopes.read]
+plain = "Sees your threads' subagents and what they do"
+
+[scopes.start]
+plain = "Starts new threads in the background, with your account"
+implies = ["read"]

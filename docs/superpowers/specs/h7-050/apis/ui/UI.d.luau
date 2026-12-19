@@ -1,0 +1,203 @@
+--!strict
+-- UI: surfaces and components. Plugin UI runs on the server: a render function
+-- builds a tree once per window, bound values keep it current, and every
+-- client gets the same view description. See View.d.luau for the components.
+
+--- Bars that take segments.
+---   status          right side of the status line under the composer
+---   top             right corner of the top line
+---   composer.left   bottom-left edge of the composer box
+---   composer.right  bottom-right edge of the composer box
+---   winbar          a line at the top of the transcript (per window)
+--- @since 2.0
+export type BarName = "status" | "top" | "composer.left" | "composer.right" | "winbar"
+
+--- Transcript rows a decoration can attach to.
+--- @since 2.0
+export type RowKind = "user" | "assistant" | "thinking" | "tool" | "notice" | "custom"
+
+--- Where a decoration draws relative to its row.
+---   replace  instead of the row's body (the base row stays as the fallback)
+---   below    lines under the row
+---   label    a few words after the row's summary (today's ctx.label)
+---   gutter   a one-cell marker left of the row
+--- Any plugin with the UI service may replace any row, tool rows included.
+--- Rows with a pending approval are refused: approval cards are core's and
+--- can never be decorated, hidden or replaced (spec 9.5).
+--- @since 2.0
+export type Placement = "replace" | "below" | "label" | "gutter"
+
+--- A transcript row as a decoration sees it.
+--- @since 2.0
+export type ChatRow = {
+	--- The entry id (a tool call id, a thinking block id, a message id).
+	Id: string,
+	Kind: RowKind,
+	Session: Session,
+	--- For tool rows.
+	Tool: ToolCall?,
+	--- For tool rows: nil until the result comes.
+	Result: ReadValue<ToolResult?>,
+	--- For thinking rows.
+	Thinking: ThinkingBlock?,
+	--- For a tool row that started a subagent (Task/Agent): its id.
+	AgentId: string?,
+	--- True while the row's item is still running or streaming.
+	Live: ReadValue<boolean>,
+}
+
+--- What a render function may return: a node, nothing, or live either.
+--- @since 2.0
+export type Rendered = CanBeState<Node?>
+
+--- Keys handled while a surface has focus, by key name ("enter", "q",
+--- "ctrl+d"). Each becomes an Input action "<plugin>.<surface>.<key>" the user
+--- can remap; which-key lists them. Esc always closes floats and screens.
+--- @since 2.0
+export type SurfaceKeys = { [string]: { Desc: string, Run: (win: Window) -> () } }
+
+--- @since 2.0
+export type SegmentSpec = {
+	Id: string,
+	Bar: BarName,
+	--- Lower first. Ties sort by plugin name.
+	Order: number?,
+	Render: (scope: Scope, win: Window) -> Rendered,
+}
+
+--- @since 2.0
+export type DecorationSpec = {
+	Id: string,
+	Rows: RowKind | { RowKind },
+	--- For tool rows: only these kinds.
+	ToolKinds: { ToolKind }?,
+	Place: Placement,
+	--- Called once per row per window while the row is on screen.
+	--- Return nil to leave a row undecorated.
+	Render: (scope: Scope, row: ChatRow, win: Window) -> Rendered,
+	--- Enter on the focused row, or a click on it.
+	OnActivate: ((row: ChatRow, win: Window) -> ())?,
+}
+
+--- @since 2.0
+export type SplitSpec = {
+	Id: string,
+	Side: "left" | "right" | "bottom",
+	--- Columns (or rows for bottom); a number below 1 is a fraction.
+	Size: number,
+	--- Below this window width the split shows as a float instead.
+	MinColumns: number?,
+	Title: CanBeState<string>?,
+	Keys: SurfaceKeys?,
+	Render: (scope: Scope, win: Window) -> Rendered,
+}
+
+--- @since 2.0
+export type FloatSpec = {
+	Id: string,
+	Anchor: ("center" | "top" | "bottom" | "bottom-right" | "cursor")?,
+	Width: number?,
+	Height: number?,
+	Title: CanBeState<string>?,
+	Right: CanBeState<string>?,
+	Footer: CanBeState<string>?,
+	--- True (default): takes the keys until closed.
+	Focus: boolean?,
+	Keys: SurfaceKeys?,
+	--- props is what Open passed.
+	Render: (scope: Scope, win: Window, props: any) -> Rendered,
+}
+
+--- A full-window screen over the chat (stacked; Esc pops).
+--- @since 2.0
+export type ScreenSpec = {
+	Id: string,
+	Title: CanBeState<string>?,
+	Keys: SurfaceKeys?,
+	Render: (scope: Scope, win: Window, props: any) -> Rendered,
+}
+
+--- @since 2.0
+export type CustomRowSpec = {
+	Id: string,
+	--- The entry id to place it after; nil for the end of the transcript.
+	After: string?,
+	Render: (scope: Scope, win: Window) -> Rendered,
+}
+
+--- A surface registered once that each window can open.
+--- @since 2.0
+export type Openable = Handle & {
+	Open: (self: Openable, win: Window, props: any?) -> (),
+	Close: (self: Openable, win: Window) -> (),
+	Toggle: (self: Openable, win: Window, props: any?) -> (),
+	IsOpen: (self: Openable, win: Window) -> ReadValue<boolean>,
+	--- Fires when the user or the plugin closed it in a window.
+	Closed: Signal<Window>,
+}
+
+--- @since 2.0
+export type WorkingWordsOptions = {
+	EveryMs: number?,
+	Anim: Preset?,
+}
+
+declare class UI
+	--- A segment in a bar, rendered once per window.
+	--- @since 2.0
+	function Segment(self, spec: SegmentSpec): Handle
+	--- Decorate transcript rows.
+	--- @since 2.0
+	function Decorate(self, spec: DecorationSpec): Handle
+	--- A row of the plugin's own in a thread's transcript (not saved with the chat).
+	--- @since 2.0
+	function InsertRow(self, session: Session, spec: CustomRowSpec): Handle
+	--- A side or bottom split.
+	--- @since 2.0
+	function Split(self, spec: SplitSpec): Openable
+	--- A float over the chat.
+	--- @since 2.0
+	function Float(self, spec: FloatSpec): Openable
+	--- A full-window screen.
+	--- @since 2.0
+	function Screen(self, spec: ScreenSpec): Openable
+	--- A short line that fades: in one window, every window showing a thread,
+	--- or (nil) every window.
+	--- @since 2.0
+	function Toast(self, target: (Window | Session)?, text: string, level: Level?): ()
+	--- A notice line in a thread's transcript.
+	--- @since 2.0
+	function Notice(self, session: Session, text: string, level: Level?): ()
+	--- The words on the working line while the agent thinks. Lasting: not while
+	--- a lazy plugin loads.
+	--- @since 2.0
+	function SetWorkingWords(self, words: { string }, opts: WorkingWordsOptions?): ()
+
+	--- Components. Call them with a dot: UI.Text{ Text = "hi" }.
+	Text: (props: TextProps) -> Node
+	--- Children left to right.
+	Row: (props: StackProps) -> Node
+	--- Children top to bottom.
+	Column: (props: StackProps) -> Node
+	--- Children over each other, the last on top.
+	Stack: (props: StackProps) -> Node
+	Box: (props: BoxProps) -> Node
+	Spacer: (props: Common?) -> Node
+	List: (props: ListProps) -> Node
+	Table: (props: TableProps) -> Node
+	Tree: (props: TreeProps) -> Node
+	Tabs: (props: TabsProps) -> Node
+	Progress: (props: ProgressProps) -> Node
+	Spinner: (props: SpinnerProps) -> Node
+	Badge: (props: BadgeProps) -> Node
+	KeyHint: (props: KeyHintProps) -> Node
+	Time: (props: TimeProps) -> Node
+	Markdown: (props: MarkdownProps) -> Node
+	Code: (props: CodeProps) -> Node
+	Diff: (props: DiffProps) -> Node
+	Form: (props: FormProps) -> Node
+	TextField: (props: TextFieldProps) -> Node
+	NumberField: (props: NumberFieldProps) -> Node
+	Toggle: (props: ToggleProps) -> Node
+	Select: (props: SelectProps) -> Node
+end

@@ -1,0 +1,28 @@
+# The index of H7's plugin services. devtools/apigen reads this file and every
+# apis/<key>/service.toml, and writes everything listed in the design spec's
+# "The apis/ folder" section. Hand-edit only these files and the .d.luau files.
+
+epoch = 2                       # API v2: every service starts at 2.0.0
+bundle = "server/h7-api/types/h7.d.luau"
+
+# Order is the order of the generated bundle and the docs site's sidebar.
+[sets]
+core = ["UI", "Input", "Theme", "Sessions", "Chat", "Settings", "Storage"]
+capability = ["Net", "Exec", "Fs", "Secrets", "Notify", "Presence", "Clipboard"]
+plugin = ["Plugins", "Tasks", "Log"]
+power = ["Agents", "Approvals", "History", "Model"]
+extra = ["Tools", "Prompt", "Workspace", "Git", "Backends", "Windows"]
+
+# Files outside any service, in bundle order.
+shared = ["_shared/Core.d.luau", "_shared/Global.d.luau"]
+# Only in the test bundle that `h7 plugin test` and luau-lsp load for tests/.
+test = ["_test/H7Test.d.luau"]
+
+# How a service's "sensitivity" shows in the install and update prompt.
+#   basic      listed together on one line ("draws UI, adds commands, keeps its own data")
+#   sensitive  one line each, with its scopes and parameters in plain words
+#   powerful   one line each, marked, and always shown in the update diff
+[sensitivity]
+basic = "listed together"
+sensitive = "one line each"
+powerful = "one line each, marked"

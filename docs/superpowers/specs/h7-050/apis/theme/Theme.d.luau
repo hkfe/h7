@@ -1,0 +1,76 @@
+--!strict
+-- Theme: colour tokens and motion. Plugins never use raw colours: every colour
+-- prop takes a Token, and `h7 plugin check` rejects "#rrggbb" anywhere outside
+-- Theme:Register.
+
+--- A colour by role. The active palette maps each to a colour; a client
+--- without colour draws by role (bold, dim, reverse).
+--- @since 2.0
+export type Token =
+	-- text, brightest to faintest; t0b is t0 in bold weight
+	"fg" | "t0" | "t0b" | "t1" | "t2" | "t3" | "t4"
+	| "hair" | "faint" | "cursor"
+	| "accent" | "accent_dim" | "accent_deep"
+	| "ok" | "warn" | "err" | "err_dim"
+	-- the transcript
+	| "user_bg" | "user_mark" | "user_fg" | "assistant" | "strong" | "code" | "heading"
+	| "code_kw" | "code_str" | "lnum" | "tool_text"
+	-- tool kinds
+	| "look" | "edit" | "create" | "run" | "fail" | "web" | "mcp" | "agent" | "think" | "think_txt" | "plan"
+	-- diffs and selection
+	| "add_fg" | "del_fg" | "add_bg" | "del_bg" | "diff_txt" | "sel_bg"
+	| "meter_on" | "meter_off"
+	-- subagents and badges
+	| "agent_band" | "agent_rail" | "head_bg" | "badge_bg" | "badge_fg"
+	-- light and flicker
+	| "gold" | "forge_1" | "forge_2" | "forge_3" | "forge_4" | "forge_light"
+
+--- A named animation from the motion spec. The client runs it on its own
+--- frame clock; the server never sends frames. "sparkle_text" and
+--- "sparkle_star" are sparkle's old effects, folded into motion in 0.5.0.
+--- @since 2.0
+export type Preset =
+	"spinner" | "spinner_dots" | "spinner_line" | "twinkle"
+	| "flicker" | "pulse" | "ember_sweep" | "bead" | "bead_idle"
+	| "sparkle_text" | "sparkle_star"
+	| "fade_in" | "fade_out" | "tween"
+
+--- The active theme.
+--- @since 2.0
+export type ThemeInfo = {
+	Name: string,
+	--- True for a light palette.
+	Light: boolean,
+}
+
+--- Timings, easings and presets, as the motion plugin defines them.
+--- @since 2.0
+export type MotionSpec = {
+	Tokens: { [string]: number },
+	Easings: { [string]: { number } },
+	Presets: { [string]: { [string]: any } },
+	Fps: number?,
+}
+
+declare class Theme
+	--- The active palette's name and kind.
+	--- @since 2.0
+	Current: ReadValue<ThemeInfo>
+	--- True when the user asked for reduced motion (motion.reduced): animations
+	--- show their still frame.
+	--- @since 2.0
+	Reduced: ReadValue<boolean>
+	--- Milliseconds of a motion token ("fast", "normal", ...), or of a number.
+	--- @since 2.0
+	function Ms(self, token: string | number): number
+
+	--- Define a palette: every Token must be given, as "#rrggbb". Scope define.
+	--- @since 2.0
+	function Register(self, name: string, palette: { [Token]: string }): Handle
+	--- Make a registered palette the active one. Scope define.
+	--- @since 2.0
+	function Use(self, name: string): ()
+	--- Set the shared motion spec. Scope define.
+	--- @since 2.0
+	function SetMotion(self, spec: MotionSpec): ()
+end

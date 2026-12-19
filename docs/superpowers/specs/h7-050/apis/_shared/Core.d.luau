@@ -1,0 +1,163 @@
+--!strict
+-- Shared types every service uses. Part of the generated bundle; not a service.
+-- Reactive constructors live on Scope (Fusion 0.3 style): reactivity is not a
+-- capability, so it needs no service and no permission.
+
+--- A subscription to a Signal. Disconnecting twice is harmless.
+--- @since 2.0
+declare class Connection
+	--- False once disconnected, or once the plugin unloads.
+	Connected: boolean
+	--- Stop receiving the signal.
+	function Disconnect(self): ()
+end
+
+--- A one-off event, Roblox style. Handlers run as tasks of the plugin, under
+--- the event budget, after the code that fired the signal has returned.
+--- @since 2.0
+export type Signal<T...> = {
+	--- Call fn every time the signal fires, until disconnected or unload.
+	Connect: (self: Signal<T...>, fn: (T...) -> ()) -> Connection,
+	--- Call fn the next time only.
+	Once: (self: Signal<T...>, fn: (T...) -> ()) -> Connection,
+	--- Yield the current task until the signal fires; returns its arguments.
+	--- Only inside a task (a handler, command, Tasks:Spawn); errors elsewhere.
+	Wait: (self: Signal<T...>) -> T...,
+}
+
+--- Live state owned by H7 or another plugin. Read with :Get() or with use()
+--- inside a Computed or a render function, which then re-runs on change.
+--- @since 2.0
+export type ReadValue<T> = {
+	--- The current value. Never yields.
+	Get: (self: ReadValue<T>) -> T,
+	--- Fires after the value changed, with the new value.
+	Changed: Signal<T>,
+}
+
+--- State a plugin owns. Setting an equal value (==, or deep-equal for plain
+--- tables) does not fire Changed.
+--- @since 2.0
+export type Value<T> = ReadValue<T> & {
+	Set: (self: Value<T>, value: T) -> (),
+}
+
+--- A prop that accepts a constant or live state.
+--- @since 2.0
+export type CanBeState<T> = T | ReadValue<T>
+
+--- Reads a value and records it as a dependency of the running Computed,
+--- ForValues/ForPairs callback or render function.
+--- @since 2.0
+export type Use = <T>(value: CanBeState<T>) -> T
+
+--- Watches values for changes outside rendering.
+--- @since 2.0
+export type Observer = {
+	--- Run fn after each change; returns the disconnect function.
+	OnChange: (self: Observer, fn: () -> ()) -> () -> (),
+	--- Run fn now and after each change.
+	OnBind: (self: Observer, fn: () -> ()) -> () -> (),
+}
+
+--- Owns reactive objects and cleanups. A render function gets a fresh scope
+--- each time its surface opens; the scope is cleaned when the surface closes,
+--- the window goes or the plugin unloads. h7.Root lives as long as the plugin.
+--- @since 2.0
+export type Scope = {
+	Value: <T>(self: Scope, initial: T) -> Value<T>,
+	--- A value derived from others. fn must not yield or have side effects.
+	--- `scope` is fresh for each run and cleaned before the next: create the
+	--- nodes and values of a conditional subtree there.
+	Computed: <T>(self: Scope, fn: (use: Use, scope: Scope) -> T) -> ReadValue<T>,
+	--- A list derived item by item: fn re-runs only for changed items.
+	ForValues: <I, O>(self: Scope, list: CanBeState<{ I }>, fn: (use: Use, scope: Scope, item: I) -> O) -> ReadValue<{ O }>,
+	--- A map derived pair by pair.
+	ForPairs: <K, V, KO, VO>(
+		self: Scope,
+		map: CanBeState<{ [K]: V }>,
+		fn: (use: Use, scope: Scope, key: K, value: V) -> (KO, VO)
+	) -> ReadValue<{ [KO]: VO }>,
+	Observer: (self: Scope, value: ReadValue<any>) -> Observer,
+	--- Run fn when the scope is cleaned. Also accepts a Connection or Handle.
+	Cleanup: (self: Scope, what: (() -> ()) | Connection | Handle) -> (),
+	--- A child scope, cleaned with this one or on its own.
+	Inner: (self: Scope) -> Scope,
+	--- Clean now: disconnect, destroy and run cleanups, newest first.
+	Destroy: (self: Scope) -> (),
+}
+
+--- Something registered with a service (a segment, a tool, a key map).
+--- @since 2.0
+export type Handle = {
+	--- Undo the registration. The plugin's unload does it for every handle.
+	Remove: (self: Handle) -> (),
+}
+
+--- An error value. code is "h7/<code>" for H7's own, "<plugin>/<code>" for a
+--- plugin's (declared in plugin.toml [errors]).
+--- @since 2.0
+export type H7Error = {
+	code: string,
+	message: string,
+	vars: { [string]: any }?,
+}
+
+--- A result that comes later. Await yields the current task.
+--- @since 2.0
+export type Future<T> = {
+	--- Yield until done: the value, or nil and the error.
+	Await: (self: Future<T>) -> (T?, H7Error?),
+	--- Call fn, as a task of its own, once done.
+	Then: (self: Future<T>, fn: (value: T?, err: H7Error?) -> ()) -> Future<T>,
+	--- Give up: Await returns h7/cancelled. What already started may finish.
+	Cancel: (self: Future<T>) -> (),
+	--- "pending", "done", "failed" or "cancelled".
+	State: (self: Future<T>) -> "pending" | "done" | "failed" | "cancelled",
+}
+
+--- A repeating or one-off timer from Tasks.
+--- @since 2.0
+export type Timer = Handle & {
+	--- When it fires next, in server milliseconds, or nil once done.
+	Next: (self: Timer) -> number?,
+}
+
+--- A secret setting's value, which the plugin never sees. Only Net accepts it,
+--- as a header value, for the hosts the setting lists.
+--- @since 2.0
+export type Secret = {
+	--- "Bearer {}" wraps the value; returns another Secret.
+	Format: (self: Secret, pattern: string) -> Secret,
+}
+
+--- JSON data as plugins store, send and receive it. h7.null and h7.array
+--- round-trip null and [].
+--- @since 2.0
+export type Json = nil | boolean | number | string | { Json } | { [string]: Json }
+
+--- A level for notices and log lines.
+--- @since 2.0
+export type Level = "info" | "warn" | "error"
+
+--- Build and system facts.
+--- @since 2.0
+export type About = {
+	Version: string,
+	Channel: "stable" | "pre" | "nightly" | "dev",
+	Os: "windows" | "macos" | "linux",
+	Arch: string,
+	Home: string,
+}
+
+--- This plugin, as H7 loaded it.
+--- @since 2.0
+export type SelfInfo = {
+	Name: string,
+	Version: string,
+	Tier: "official" | "verified" | "community" | "unverified",
+	--- True while loaded from a local folder with `h7 plugin dev`.
+	Dev: boolean,
+	--- The services and versions it declared, by manifest key.
+	Services: { [string]: string },
+}

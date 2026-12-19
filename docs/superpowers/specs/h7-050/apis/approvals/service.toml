@@ -1,0 +1,19 @@
+name = "Approvals"
+key = "approvals"
+version = "2.0.0"
+stability = "stable"
+set = "power"
+sensitivity = "powerful"
+plain = "Sees tool approvals and can make H7 ask or refuse (never allow)"
+# Today: h7.approvals.on_request -> h7-core gate.rs Narrow/Policy/Verdicts.
+# The guarantee (core-and-plugins.md) is unchanged.
+primitive = "server/h7-core/src/gate.rs + rules.rs (exist)"
+# Declaring scope narrow makes the plugin load eagerly.
+
+[scopes.observe]
+plain = "Sees the tool approvals your threads ask for"
+
+[scopes.narrow]
+plain = "Can make H7 ask you, or refuse, before a tool runs (it can never allow one)"
+implies = ["observe"]
+eager = true

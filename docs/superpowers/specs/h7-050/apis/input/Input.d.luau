@@ -1,0 +1,87 @@
+--!strict
+-- Input: slash commands and Neovim-style key maps. Every binding is an action
+-- with an id ("<plugin>.<name>") that users remap in config.toml [keys].
+
+--- Where a key map applies.
+---   global      everywhere unless a more specific mode maps the key
+---   composer    while the input has focus and is not empty
+---   transcript  while moving through the chat's rows (Esc in an empty input)
+---   surface     while one of this plugin's floats, screens or splits has focus
+--- @since 2.0
+export type Mode = "global" | "composer" | "transcript" | "surface"
+
+--- What a command or key gets.
+--- @since 2.0
+export type Invocation = {
+	Window: Window,
+	--- The window's thread, if any.
+	Session: Session?,
+	--- A command's text after its name, trimmed; "" for keys.
+	Args: string,
+	--- In transcript mode: the focused row.
+	Row: ChatRow?,
+}
+
+--- @since 2.0
+export type CommandSpec = {
+	--- Without the slash. Must be declared in plugin.toml [commands].
+	Name: string,
+	Description: string,
+	--- Usage shown in the / menu: "<branch> [task]".
+	Args: string?,
+	--- Completions for the argument, as the user types.
+	Complete: ((partial: string, inv: Invocation) -> { string })?,
+	Run: (inv: Invocation) -> (),
+}
+
+--- @since 2.0
+export type MapSpec = {
+	--- The action's name; its id is "<plugin>.<Action>".
+	Action: string,
+	--- Default keys: "ctrl+b", a chord "<leader>g s", or several.
+	Keys: string | { string },
+	Mode: Mode?,
+	--- Shown by which-key and in help.
+	Desc: string,
+	Run: (inv: Invocation) -> (),
+}
+
+--- @since 2.0
+export type IdleSpec = {
+	AfterMs: number,
+	Run: (inv: Invocation) -> (),
+}
+
+--- A binding as the user sees it, after overrides.
+--- @since 2.0
+export type Binding = {
+	Action: string,
+	Keys: { string },
+	Mode: Mode,
+	Desc: string,
+	--- "default", "user" (config.toml) or "folder" (a repo's .h7, narrowing only).
+	Source: "default" | "user" | "folder",
+}
+
+declare class Input
+	--- The leader key ("ctrl+space" unless the user set [keys] leader).
+	--- @since 2.0
+	Leader: ReadValue<string>
+	--- This plugin's bindings after user overrides.
+	--- @since 2.0
+	Bindings: ReadValue<{ Binding }>
+
+	--- @since 2.0
+	function Command(self, spec: CommandSpec): Handle
+	--- Map keys to an action. A key H7 reserves, or one another plugin holds
+	--- in the same mode, is a conflict: the first by tier then name keeps it,
+	--- /plugins shows the conflict, and the user decides in [keys].
+	--- @since 2.0
+	function Map(self, spec: MapSpec): Handle
+	--- Run when no key or click came for AfterMs in a window. Lasting.
+	--- @since 2.0
+	function Idle(self, spec: IdleSpec): Handle
+	--- The keys bound to an action id, for hints ("ctrl+b").
+	--- @since 2.0
+	function KeysFor(self, action: string): ReadValue<{ string }>
+end

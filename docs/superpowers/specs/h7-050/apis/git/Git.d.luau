@@ -1,0 +1,62 @@
+--!strict
+-- Git: repository state, computed once per repository by H7 and shared.
+
+--- @since 2.0
+export type GitStatus = {
+	--- The repository root (a worktree's own).
+	Root: string,
+	--- nil when detached.
+	Branch: string?,
+	--- The commit, full; short with string.sub(Head, 1, 7).
+	Head: string,
+	Detached: boolean,
+	Upstream: string?,
+	Ahead: number,
+	Behind: number,
+	Staged: number,
+	Unstaged: number,
+	Untracked: number,
+	Conflicted: number,
+	--- Staged + Unstaged + Untracked + Conflicted > 0.
+	Dirty: boolean,
+	--- A rebase, merge, cherry-pick or bisect in progress.
+	Operation: ("rebase" | "merge" | "cherry-pick" | "bisect")?,
+	--- The main repository's root, for a linked worktree.
+	MainRoot: string?,
+	--- origin's URL, with any user or password removed.
+	Remote: string?,
+}
+
+--- @since 2.0
+export type Worktree = {
+	Path: string,
+	Branch: string?,
+	Head: string,
+	Main: boolean,
+	Locked: boolean,
+	Prunable: boolean,
+}
+
+declare class Git
+	--- Live status of the repository containing folder (nil outside one).
+	--- Updates on git changes and after each turn in a thread there.
+	--- @since 2.0
+	function Watch(self, folder: string): ReadValue<GitStatus?>
+	--- A fresh read now.
+	--- @since 2.0
+	function Status(self, folder: string): Future<GitStatus?>
+	--- @since 2.0
+	function Worktrees(self, folder: string): Future<{ Worktree }>
+	--- Scope write. Creates the branch from HEAD when it does not exist.
+	--- @since 2.0
+	function AddWorktree(self, folder: string, branch: string, path: string): Future<Worktree>
+	--- Scope write. Refuses a dirty worktree or one with untracked files.
+	--- @since 2.0
+	function RemoveWorktree(self, folder: string, path: string): Future<boolean>
+	--- Scope write. force = false keeps an unmerged branch (h7/git_unmerged).
+	--- @since 2.0
+	function DeleteBranch(self, folder: string, branch: string, force: boolean?): Future<boolean>
+	--- Scope write.
+	--- @since 2.0
+	function Fetch(self, folder: string, remote: string?): Future<boolean>
+end

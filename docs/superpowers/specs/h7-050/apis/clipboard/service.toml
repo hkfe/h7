@@ -1,0 +1,13 @@
+name = "Clipboard"
+key = "clipboard"
+version = "2.0.0"
+stability = "stable"
+set = "capability"
+sensitivity = "basic"
+plain = "Copies text to your clipboard"
+# Today only client-side (clients/tui/src/input/clipboard.ts). To build: a
+# protocol request the server sends to a window, which copies (OSC 52 + system).
+primitive = "protocol `clipboard.copy`/`clipboard.read` to the client (to build)"
+
+[scopes.read]
+plain = "Reads your clipboard when you press a key it maps"

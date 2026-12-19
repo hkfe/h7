@@ -1,0 +1,46 @@
+--!strict
+-- Tools: tools the agent can call, served by H7 over MCP to every thread (and
+-- to other backends that take MCP servers). plugin.toml declares each:
+--
+--   [tools.status]
+--   description = "The git status of the thread's folder"
+--   read_only = true      # the install prompt offers "allow without asking"
+--
+-- The agent sees "mcp__h7__<plugin>_<name>". Every call goes through H7's
+-- approval gate; approvals narrowers see it like any tool.
+
+--- A JSON Schema object for the tool's input (draft 2020-12 subset:
+--- type, properties, required, items, enum, description, default).
+--- @since 2.0
+export type JsonSchema = { [string]: any }
+
+--- @since 2.0
+export type ToolContext = {
+	Session: Session,
+	--- The subagent calling, if any.
+	AgentId: string?,
+	CallId: string,
+}
+
+--- What a handler returns: text, or JSON (sent as text), or an error the
+--- agent sees (isError).
+--- @since 2.0
+export type ToolOutput = { Text: string } | { Json: Json } | { Error: string }
+
+--- @since 2.0
+export type ToolSpec = {
+	--- Must match a [tools.<name>] in plugin.toml.
+	Name: string,
+	Input: JsonSchema,
+	--- May yield (Await); the call budget is 30 s unless [tools.<name>]
+	--- timeout_ms says more (at most 600000).
+	Handler: (input: any, cx: ToolContext) -> ToolOutput,
+}
+
+declare class Tools
+	--- @since 2.0
+	function Register(self, spec: ToolSpec): Handle
+	--- Fires for every call of this plugin's tools, after the gate answered.
+	--- @since 2.0
+	Called: Signal<ToolContext, string, "allowed" | "denied">
+end

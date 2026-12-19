@@ -1,0 +1,33 @@
+--!strict
+-- Workspace: folders as H7 sees them. One instance of a plugin serves every
+-- folder; this is how it tells them apart.
+
+--- @since 2.0
+export type Folder = {
+	--- The folder as threads report it.
+	Path: string,
+	--- Normalised for comparison (slashes, case on Windows/macOS, no . or ..).
+	Key: string,
+	--- The repository root containing it, if any (a worktree's own root).
+	Root: string?,
+	--- The main repository for a linked worktree, else Root.
+	MainRoot: string?,
+	Trusted: boolean,
+	--- Live threads in it.
+	Threads: number,
+}
+
+declare class Workspace
+	--- Folders with at least one thread, live.
+	--- @since 2.0
+	Folders: ReadValue<{ Folder }>
+	--- Facts about any folder (cached; cheap).
+	--- @since 2.0
+	function Describe(self, path: string): Folder
+	--- The nearest ancestor (or dir itself) containing name.
+	--- @since 2.0
+	function FindUp(self, dir: string, name: string): string?
+	--- True if a lies inside b (or is b), by Key.
+	--- @since 2.0
+	function Inside(self, a: string, b: string): boolean
+end
