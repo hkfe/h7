@@ -53,7 +53,7 @@ A plugin that asks a model (`autotitle`, `thinking` with `summary = "model"`) ru
 
 With `[hooks] enabled = true`, each `claude` H7 starts afterwards registers
 Claude's hooks (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`,
-...). H7 answers each call at once, changing nothing, and tells plugins that
+`SubagentStop`, `PreCompact`, `SessionStart` and `Notification`). H7 answers each call at once, changing nothing, and tells plugins that
 listen for its kind (`h7.on("claude.pre_tool_use", ...)`). It is off by
 default: Claude's hook protocol is not a public contract yet. Your own hooks
 in Claude's `settings.json` run either way.

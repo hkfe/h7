@@ -582,6 +582,7 @@ fn a_control_request_h7_does_not_handle_gets_an_error_answer() {
 #[test]
 fn a_hook_callback_is_answered_at_once_and_told() {
     let mut parser = Parser::new();
+    parser.initialize(crate::wire::HookEvent::ALL);
     let line = r#"{"type":"control_request","request_id":"cli-7","request":{"subtype":"hook_callback","callback_id":"h7-PreToolUse","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}},"tool_use_id":"toolu_1"}}"#;
     let events = parser.line(line);
     assert_eq!(
@@ -601,13 +602,24 @@ fn a_hook_callback_is_answered_at_once_and_told() {
 }
 
 #[test]
-fn an_unknown_hook_is_answered_too_and_named_by_its_callback() {
+fn a_hook_h7_did_not_register_gets_an_error_and_is_not_told() {
     let mut parser = Parser::new();
-    let line = r#"{"type":"control_request","request_id":"cli-8","request":{"subtype":"hook_callback","callback_id":"h7-FutureEvent","input":{}}}"#;
-    let events = parser.line(line);
-    assert!(matches!(
-        events.as_slice(),
-        [Event::Hook { event, tool_use_id: None, .. }] if event == "FutureEvent"
-    ));
+    let line = r#"{"type":"control_request","request_id":"cli-8","request":{"subtype":"hook_callback","callback_id":"h7-PreToolUse","input":{}}}"#;
+    // No initialize at all, then one that registered no hooks.
+    for registered in [None, Some(&[][..])] {
+        if let Some(hooks) = registered {
+            parser.initialize(hooks);
+        }
+        assert!(parser.line(line).is_empty());
+        let replies = parser.take_replies();
+        assert_eq!(replies.len(), 1);
+        let reply: Value = serde_json::from_str(&replies[0]).unwrap();
+        assert_eq!(reply["response"]["subtype"], "error");
+        assert_eq!(reply["response"]["request_id"], "cli-8");
+    }
+    // A callback id H7 never makes, while hooks are registered.
+    parser.initialize(crate::wire::HookEvent::ALL);
+    let other = line.replace("h7-PreToolUse", "h7-SessionEnd");
+    assert!(parser.line(&other).is_empty());
     assert_eq!(parser.take_replies().len(), 1);
 }

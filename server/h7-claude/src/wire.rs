@@ -26,7 +26,8 @@ pub enum HookEvent {
 }
 
 impl HookEvent {
-    /// Every hook H7 knows.
+    /// Every hook H7 registers. Not `SessionEnd`: H7 closes `claude`'s
+    /// stdin to stop it, so it could not answer, and the CLI would wait.
     pub const ALL: &[HookEvent] = &[
         HookEvent::PreToolUse,
         HookEvent::PostToolUse,
@@ -35,7 +36,6 @@ impl HookEvent {
         HookEvent::SubagentStop,
         HookEvent::PreCompact,
         HookEvent::SessionStart,
-        HookEvent::SessionEnd,
         HookEvent::Notification,
     ];
 }
@@ -190,7 +190,7 @@ mod tests {
             })
         );
         let all = parsed(initialize(HookEvent::ALL));
-        assert_eq!(all["request"]["hooks"].as_object().unwrap().len(), 9);
+        assert_eq!(all["request"]["hooks"].as_object().unwrap().len(), 8);
     }
 
     #[test]

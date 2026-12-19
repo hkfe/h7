@@ -59,6 +59,10 @@
 "control_request|request=can_use_tool" = [
     "request.tool_name", "request.tool_use_id", "request.input"
 ]
+"control_request|request=hook_callback" = [
+    "request.callback_id", "request.tool_use_id", "request.input",
+    "request.input.hook_event_name", "request.input.tool_use_id"
+]
 "control_request|tool=AskUserQuestion" = [
     "request.input.questions", "request.input.questions[]",
     "request.input.questions[].question", "request.input.questions[].header",

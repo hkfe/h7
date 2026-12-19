@@ -197,10 +197,13 @@ fn stdin_lines(dir: &Path) -> Vec<Value> {
 /// that name its `claude.*` kind (not `*` handlers).
 #[tokio::test]
 async fn hook_calls_are_answered_and_reach_claude_handlers() {
-    let server = Server::start();
+    let server = Server::start_with(&[("H7_CLAUDE_INITIALIZE", "0")]);
+    // Replaced whole, never seen half written: the server reads it live.
     let config = server.home.join("config.toml");
     let text = fs::read_to_string(&config).unwrap();
-    fs::write(&config, text + "\n[hooks]\nenabled = true\n").unwrap();
+    let next = server.home.join("config.toml.next");
+    fs::write(&next, text + "\n[hooks]\nenabled = true\n").unwrap();
+    fs::rename(&next, &config).unwrap();
     script(
         &server,
         "hooks.luau",
@@ -237,7 +240,7 @@ async fn hook_calls_are_answered_and_reach_claude_handlers() {
         hooks["PreToolUse"],
         json!([{"matcher": null, "hookCallbackIds": ["h7-PreToolUse"]}])
     );
-    assert_eq!(hooks.as_object().unwrap().len(), 9);
+    assert_eq!(hooks.as_object().unwrap().len(), 8);
     let answer = (lines.iter())
         .find(|l| l["response"]["request_id"] == "cli-hook-1")
         .expect("the hook was answered");
@@ -250,7 +253,7 @@ async fn hook_calls_are_answered_and_reach_claude_handlers() {
 /// Hooks are off by default: `claude` starts with no `initialize`.
 #[tokio::test]
 async fn hooks_are_off_by_default() {
-    let server = Server::start();
+    let server = Server::start_with(&[("H7_CLAUDE_INITIALIZE", "0")]);
     let dir = server.folder("chat", "text.jsonl");
     let mut client = server.client().await;
     let id = open(&mut client, &dir).await;

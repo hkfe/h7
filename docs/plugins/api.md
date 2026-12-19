@@ -2994,7 +2994,6 @@ export type On =
   & ((kind: "claude.subagent_stop", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.pre_compact", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.session_start", callback: Handler<ClaudeHook>) -> Subscription)
-  & ((kind: "claude.session_end", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.notification", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "*", callback: Handler<WildcardEvent>) -> Subscription)
   & ((kind: string, callback: BusHandler, opts: {from_folders: boolean?}?) -> Subscription)

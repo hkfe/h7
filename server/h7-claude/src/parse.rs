@@ -35,6 +35,8 @@ pub struct Parser {
     replies: Vec<String>,
     /// Waiting for the answer to this process's optional `initialize`.
     initializing: bool,
+    /// The hooks that `initialize` registered: H7 answers only their calls.
+    hooks: Vec<crate::wire::HookEvent>,
 }
 
 impl Parser {
@@ -63,6 +65,7 @@ impl Parser {
     /// belongs to the driver, even if the CLI refuses the request.
     pub(crate) fn initialize(&mut self, hooks: &[crate::wire::HookEvent]) -> String {
         self.initializing = true;
+        self.hooks = hooks.to_vec();
         crate::wire::initialize(hooks)
     }
 
@@ -304,6 +307,15 @@ impl Parser {
         }
         if subtype == "hook_callback" {
             let request_id = string(&value["request_id"]);
+            let callback = value["request"]["callback_id"].as_str().unwrap_or_default();
+            // Only the callbacks H7 registered, as the SDK does.
+            let registered = (self.hooks.iter()).any(|h| format!("h7-{h:?}") == callback);
+            if !registered {
+                let why = format!("H7 registered no hook callback {callback}");
+                self.replies
+                    .push(crate::wire::control_error(&request_id, &why));
+                return Vec::new();
+            }
             self.replies.push(crate::wire::hook_answer(&request_id));
             return hook_callback(&value["request"]);
         }
