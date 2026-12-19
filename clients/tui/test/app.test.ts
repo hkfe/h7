@@ -335,6 +335,59 @@ test("a command typed in full runs itself, not the first one starting with it", 
   expect(sent(w, "command.run")[0]).toMatchObject({ name: "mode" })
 })
 
+// #684: a plugin's command took the name of Claude Code's, which could not be reached.
+const shadowedStatus = {
+  ...demo,
+  commands: [{ name: "status", description: "Claude's status", source: "claude" as const, runs: false }],
+}
+
+test("Claude's command picked in the menu under a plugin's of the same name goes to Claude", async () => {
+  w = await world(shadowedStatus)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/status")
+  const menu = w.app.menu()!
+  expect(menu.filter((c) => c.name === "status").map((c) => c.source)).toEqual(["script", "claude"])
+  expect(menu[w.app.menuSelected]!.source).toBe("script")
+  press(w.app, "down")
+  expect(menu[w.app.menuSelected]!.source).toBe("claude")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status" })
+  expect(sent(w, "command.run")).toEqual([])
+})
+
+test("Claude's command completed with Tab under a plugin's goes to Claude with its arguments", async () => {
+  w = await world(shadowedStatus)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/status")
+  press(w.app, "down")
+  press(w.app, "tab")
+  type(w.app, "now")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status now" })
+  expect(sent(w, "command.run")).toEqual([])
+})
+
+test("a shared name typed in full runs the plugin's, and a pick lasts only for its message", async () => {
+  w = await world(shadowedStatus)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/status")
+  press(w.app, "down")
+  press(w.app, "tab")
+  // Typing the name again undoes the pick.
+  press(w.app, "backspace")
+  press(w.app, "backspace")
+  type(w.app, "s")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "command.run").length === 1, "the command")
+  expect(sent(w, "command.run")[0]).toMatchObject({ name: "status" })
+  type(w.app, "/status x")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "command.run").length === 2, "the second command")
+  expect(sent(w, "session.send")).toEqual([])
+})
+
 test("a command the server does not handle goes to Claude as typed", async () => {
   w = await world()
   type(w.app, "/h7probe alpha")

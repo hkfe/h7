@@ -38,6 +38,6 @@ On the home screen, Up, Down and Enter open a recent chat.
 
 ## Commands
 
-`/` opens the command menu: H7's own (`/clear`, `/model <name>`, `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/plugin`, `/help`, `/quit` and `/version`), your plugins', your Claude commands and skills, and the CLI's own, such as `/compact`. Anything H7 does not know goes to Claude as typed.
+`/` opens the command menu: H7's own (`/clear`, `/model <name>`, `/mode <mode>`, `/resume`, `/rename <name>`, `/pin`, `/unpin`, `/plugin`, `/help`, `/quit` and `/version`), your plugins', your Claude commands and skills, and the CLI's own, such as `/compact`. Anything H7 does not know goes to Claude as typed. When a plugin's command has the same name as a Claude command (a plugin's `/usage` and Claude Code's), the menu lists both: typed, the name runs the plugin's; pick Claude's row (with Enter, or Tab to add arguments) and it goes to Claude.
 
 `/version` shows H7's version, the system and the chat's model, mode and state: paste it into a bug report.
