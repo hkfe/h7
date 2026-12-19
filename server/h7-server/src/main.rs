@@ -30,6 +30,7 @@ mod presence;
 mod requests;
 mod seed;
 mod store_writer;
+mod tap;
 
 use std::fs;
 use std::io;
@@ -234,9 +235,13 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     log::write("stopping");
     let bound = listener.close();
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
-    writer.drain();
+    let saved = writer.drain();
     bound.cleanup();
     crash::stopped(home);
+    // Some plugin data did not reach the disk.
+    if !saved {
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
