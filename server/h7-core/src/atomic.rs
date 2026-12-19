@@ -5,14 +5,16 @@
 //! meant to write in memory and tries again later.
 //!
 //! A full disk is also news: [`on_change`] hears once when writes start
-//! failing for lack of room, and once when one succeeds again, so the
-//! server says so once rather than at every failed write.
+//! failing for lack of room, and once when no file is still waiting for
+//! room, so the server says so once rather than at every failed write.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Writes `path` whole (see the module's doc). The new file is private to
 /// its owner on Unix, as the one it replaces was.
@@ -30,7 +32,7 @@ pub fn write_checked(
     let result = write_via(path, bytes, before_rename, |file, bytes| {
         file.write_all(bytes)
     });
-    noted(&result);
+    note(path, &result);
     result
 }
 
@@ -42,65 +44,99 @@ pub fn is_disk_full(error: &io::Error) -> bool {
     ) {
         return true;
     }
-    // Some wrappers keep only the OS's code.
+    // Some wrappers keep only the OS's code. EDQUOT differs between
+    // Unixes; std already maps it to `QuotaExceeded`.
     #[cfg(windows)]
     const FULL: &[i32] = &[112, 39]; // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
     #[cfg(not(windows))]
-    const FULL: &[i32] = &[28, 122]; // ENOSPC, EDQUOT
+    const FULL: &[i32] = &[28]; // ENOSPC
     error
         .raw_os_error()
         .is_some_and(|code| FULL.contains(&code))
 }
 
-/// True while H7's last write failed for lack of room.
+/// True while some file H7 writes is waiting for room.
 pub fn disk_full() -> bool {
-    HEALTH.full()
+    health().full()
 }
 
 /// Sets what hears that the disk became full (`true`) or has room again
 /// (`false`); only the first call counts. It is called on the writing
-/// thread, once per change.
+/// thread, once per change, and at once if the disk is already full.
+/// Two changes close together may be heard out of order: [`disk_full`]
+/// is the state now.
 pub fn on_change(hear: impl Fn(bool) + Send + Sync + 'static) {
-    let _ = HEAR.set(Box::new(hear));
+    if HEAR.set(Box::new(hear)).is_ok()
+        && disk_full()
+        && let Some(hear) = HEAR.get()
+    {
+        hear(true);
+    }
 }
 
-static HEALTH: Health = Health::new();
-type Hear = Box<dyn Fn(bool) + Send + Sync>;
-static HEAR: OnceLock<Hear> = OnceLock::new();
-
-fn noted<T>(result: &io::Result<T>) {
-    if let Some(full) = HEALTH.record(result)
+/// Notes the result of a write of `path` that did not go through
+/// [`write`] (a folder made or synced for it): a full disk counts as for
+/// any other write.
+pub fn note<T>(path: &Path, result: &io::Result<T>) {
+    let change = health().record(path, result, Instant::now());
+    // Not under the lock: what hears may write (a panic in it writes a
+    // crash record).
+    if let Some(full) = change
         && let Some(hear) = HEAR.get()
     {
         hear(full);
     }
 }
 
-/// Whether the disk is full, from the writes' results.
+static HEALTH: Mutex<Health> = Mutex::new(Health::new());
+type Hear = Box<dyn Fn(bool) + Send + Sync>;
+static HEAR: OnceLock<Hear> = OnceLock::new();
+
+fn health() -> MutexGuard<'static, Health> {
+    HEALTH.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A file that failed for lack of room and was not written since is
+/// forgotten after this long once another write succeeds: one its writer
+/// gave up on must not keep the disk full for ever. Writers that retry
+/// do so well within it.
+const STALE: Duration = Duration::from_secs(60);
+
+/// Whether the disk is full, from the writes' results: the files whose
+/// last write failed for lack of room, and when.
 struct Health {
-    full: AtomicBool,
+    failing: BTreeMap<PathBuf, Instant>,
 }
 
 impl Health {
     const fn new() -> Self {
         Self {
-            full: AtomicBool::new(false),
+            failing: BTreeMap::new(),
         }
     }
 
     fn full(&self) -> bool {
-        self.full.load(Ordering::Relaxed)
+        !self.failing.is_empty()
     }
 
-    /// Notes a write's result: the new state if it changed. Other errors
-    /// say nothing of the room left, and change nothing.
-    fn record<T>(&self, result: &io::Result<T>) -> Option<bool> {
-        let full = match result {
-            Ok(_) => false,
-            Err(e) if is_disk_full(e) => true,
+    /// Notes a write's result: the new state if it changed. The disk has
+    /// room again only once no file is waiting for it. Other errors say
+    /// nothing of the room left, and change nothing.
+    fn record<T>(&mut self, path: &Path, result: &io::Result<T>, now: Instant) -> Option<bool> {
+        let was = self.full();
+        match result {
+            Ok(_) => {
+                self.failing.remove(path);
+                self.failing
+                    .retain(|_, at| now.saturating_duration_since(*at) < STALE);
+            }
+            Err(e) if is_disk_full(e) => {
+                self.failing.insert(path.to_path_buf(), now);
+            }
             Err(_) => return None,
-        };
-        (self.full.swap(full, Ordering::Relaxed) != full).then_some(full)
+        }
+        let full = self.full();
+        (was != full).then_some(full)
     }
 }
 
@@ -112,7 +148,8 @@ fn write_via(
     before_rename: impl FnOnce() -> io::Result<()>,
     put: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,
 ) -> io::Result<()> {
-    let (temp, mut file) = new_temp(path)?;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (temp, mut file) = new_temp(path, &NEXT)?;
     let written = (|| {
         put(&mut file, bytes)?;
         file.sync_all()?;
@@ -133,12 +170,11 @@ fn write_via(
 
 /// A new temporary file next to `path`, `<name>.<pid>-<n>.tmp`: never one
 /// another writer has, nor one a crashed server with the same pid left.
-fn new_temp(path: &Path) -> io::Result<(PathBuf, fs::File)> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
+fn new_temp(path: &Path, next: &AtomicU64) -> io::Result<(PathBuf, fs::File)> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut retries = 0;
     loop {
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let n = next.fetch_add(1, Ordering::Relaxed);
         let temp = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
         match private(&temp) {
             Ok(file) => return Ok((temp, file)),
@@ -146,6 +182,37 @@ fn new_temp(path: &Path) -> io::Result<(PathBuf, fs::File)> {
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Removes the temporary files in `dir` that writers killed between
+/// writing one and renaming it left behind, but those of the files named
+/// in `others`: writers that may be at work now. Only while no other
+/// writer of the rest runs.
+pub fn remove_temps(dir: &Path, others: &[&str]) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let theirs = others
+            .iter()
+            .any(|file| name.strip_prefix(file).is_some_and(|r| r.starts_with('.')));
+        if is_temp(&name) && !theirs {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// A name this writer gives its temporary files: `<name>.<pid>-<n>.tmp`.
+pub fn is_temp(name: &str) -> bool {
+    let Some((name, rest)) = name.strip_suffix(".tmp").and_then(|r| r.rsplit_once('.')) else {
+        return false;
+    };
+    let Some((pid, n)) = rest.split_once('-') else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    !name.is_empty() && digits(pid) && digits(n)
 }
 
 /// A new file only its owner reads.
@@ -246,25 +313,101 @@ mod tests {
             .path()
             .join(format!("f.json.{}-0.tmp", std::process::id()));
         fs::write(&stale, "old").unwrap();
-        let (temp, _file) = new_temp(&path).unwrap();
+        let (temp, _file) = new_temp(&path, &AtomicU64::new(0)).unwrap();
         assert_ne!(temp, stale);
         assert_eq!(fs::read_to_string(stale).unwrap(), "old");
     }
 
     #[test]
     fn a_full_disk_is_news_once_and_room_again_once() {
-        let health = Health::new();
+        let mut health = Health::new();
+        let now = Instant::now();
+        let a = Path::new("a");
         let full: io::Result<()> = Err(enospc());
-        assert_eq!(health.record(&full), Some(true));
-        assert_eq!(health.record(&full), None, "said once");
+        assert_eq!(health.record(a, &full, now), Some(true));
+        assert_eq!(health.record(a, &full, now), None, "said once");
         assert!(health.full());
         // Another error says nothing of the room left.
         let other: io::Result<()> = Err(io::ErrorKind::PermissionDenied.into());
-        assert_eq!(health.record(&other), None);
+        assert_eq!(health.record(a, &other, now), None);
         assert!(health.full());
-        assert_eq!(health.record(&Ok(())), Some(false));
-        assert_eq!(health.record(&Ok(())), None);
+        assert_eq!(health.record(a, &Ok(()), now), Some(false));
+        assert_eq!(health.record(a, &Ok(()), now), None);
         assert!(!health.full());
+    }
+
+    #[test]
+    fn the_disk_has_room_again_only_once_no_file_waits_for_it() {
+        let mut health = Health::new();
+        let now = Instant::now();
+        let (a, b) = (Path::new("threads.json"), Path::new("run.state"));
+        let full: io::Result<()> = Err(enospc());
+        assert_eq!(health.record(a, &full, now), Some(true));
+        // A smaller file fits; threads.json still does not.
+        assert_eq!(health.record(b, &Ok(()), now), None);
+        assert!(health.full());
+        assert_eq!(health.record(a, &full, now), None, "no news");
+        assert_eq!(health.record(b, &full, now), None);
+        assert_eq!(health.record(a, &Ok(()), now), None, "b still waits");
+        assert_eq!(health.record(b, &Ok(()), now), Some(false));
+    }
+
+    #[test]
+    fn a_file_given_up_on_is_forgotten_once_another_write_succeeds() {
+        let mut health = Health::new();
+        let then = Instant::now();
+        let full: io::Result<()> = Err(enospc());
+        assert_eq!(health.record(Path::new("a"), &full, then), Some(true));
+        let soon = then + STALE / 2;
+        assert_eq!(health.record(Path::new("b"), &Ok(()), soon), None);
+        let later = then + STALE;
+        assert_eq!(health.record(Path::new("b"), &Ok(()), later), Some(false));
+    }
+
+    #[test]
+    fn only_temporary_files_of_this_writer_are_temporary() {
+        for name in [
+            "threads.json.12-0.tmp",
+            "threads.json.bad.12-345.tmp",
+            "run.state.7-1.tmp",
+            "store.json.7-1.tmp",
+        ] {
+            assert!(is_temp(name), "{name}");
+        }
+        for name in [
+            "threads.json",
+            "threads.json.backup.tmp",
+            "threads.json.12.tmp",
+            "threads.json.12-.tmp",
+            "threads.json.-1.tmp",
+            "threads.json.a-1.tmp",
+            "threads.json.bad.backup.tmp",
+            "threads.json.12-0.tmp.keep",
+            ".12-0.tmp",
+            "12-0.tmp",
+        ] {
+            assert!(!is_temp(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn temporary_files_are_removed_and_others_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = [
+            "run.state.9-3.tmp",
+            "run.state",
+            "mine.tmp",
+            "config.toml.8-0.tmp",
+        ];
+        for name in names {
+            fs::write(dir.path().join(name), "").unwrap();
+        }
+        // Another writer's, maybe at work.
+        remove_temps(dir.path(), &["config.toml"]);
+        assert_eq!(
+            files(dir.path()),
+            ["config.toml.8-0.tmp", "mine.tmp", "run.state"]
+        );
     }
 
     #[test]

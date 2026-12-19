@@ -75,6 +75,19 @@ pub struct Hub {
     /// The disk became full (`true`) or has room again, and the windows
     /// have not been told yet (see [`Hub::disk_changed`]).
     disk: Mutex<Option<bool>>,
+    /// Changes to chats.json the server makes on its own (a resumed
+    /// chat's new id, a fork's name and inherited meta) that failed for
+    /// lack of room: tried again, in order, with the threads.
+    chat_changes: Mutex<Vec<ChatChange>>,
+}
+
+/// A change to chats.json waiting for room (see [`Hub::change_chats`]).
+struct ChatChange {
+    /// What it is, for the log.
+    what: String,
+    /// The chat it changes: its sessions are told once it is made.
+    chat: String,
+    change: Box<dyn Fn(&Core) -> std::io::Result<()> + Send>,
 }
 
 /// What a fork is (see [`Hub::fork`]).
@@ -315,6 +328,7 @@ impl Hub {
                 stopping: AtomicBool::new(false),
                 forks_at: OnceLock::new(),
                 disk: Mutex::new(None),
+                chat_changes: Mutex::default(),
             }
         })
     }
@@ -725,26 +739,79 @@ impl Hub {
     }
 
     /// Tells every window of the disk's last change, if it has not heard.
+    /// A window that comes later while the disk is full hears it when it
+    /// says hello (see [`Hub::greet`]).
     fn tell_disk(&self) {
-        let Some(full) = self.disk.lock().unwrap_or_else(|p| p.into_inner()).take() else {
+        // Taken under the hub's lock, as [`Hub::greet`] reads it.
+        let state = self.state();
+        let Some(said) = self.disk.lock().unwrap_or_else(|p| p.into_inner()).take() else {
             return;
         };
-        let level = if full {
-            h7_protocol::Level::Warn
-        } else {
-            h7_protocol::Level::Info
-        };
-        let state = self.state();
-        for conn in state.conns.values().filter(|c| c.is_window()) {
-            conn.send(ServerMessage::Ui {
-                ui_id: h7_lua::next_ui_id(),
-                session_id: None,
-                piece: UiPiece::Notice {
-                    text: disk_text(full).into(),
-                    level,
-                },
-            });
+        // Changes close together may come out of order: the state now.
+        let full = h7_core::atomic::disk_full();
+        if full != said {
+            log::write(disk_text(full).to_string());
         }
+        for conn in state.conns.values().filter(|c| c.is_window()) {
+            conn.send(disk_notice(full));
+        }
+    }
+
+    /// Makes a change to chats.json the server makes on its own; one that
+    /// fails for lack of room is kept and tried again (see
+    /// [`Hub::retry_chats`]), after any still waiting.
+    fn change_chats(
+        &self,
+        what: String,
+        chat: &str,
+        change: impl Fn(&Core) -> std::io::Result<()> + Send + 'static,
+    ) {
+        let mut waiting = self.chat_changes();
+        if waiting.is_empty() {
+            match change(&*self.core) {
+                Ok(()) => return,
+                Err(e) if h7_core::atomic::is_disk_full(&e) => {}
+                Err(e) => return log::write(format!("{what}: {e}")),
+            }
+        }
+        waiting.push(ChatChange {
+            what,
+            chat: chat.to_string(),
+            change: Box::new(change),
+        });
+        drop(waiting);
+        self.news.wake();
+    }
+
+    /// Tries again the changes to chats.json that failed for lack of
+    /// room; the sessions of each chat changed hear it. False while some
+    /// still wait for room.
+    fn retry_chats(&self) -> bool {
+        let mut waiting = self.chat_changes();
+        let mut changed = BTreeSet::new();
+        let mut done = true;
+        while let Some(next) = waiting.first() {
+            match (next.change)(&*self.core) {
+                Ok(()) => {
+                    changed.insert(next.chat.clone());
+                }
+                Err(e) if h7_core::atomic::is_disk_full(&e) => {
+                    done = false;
+                    break;
+                }
+                Err(e) => log::write(format!("{}: {e}", next.what)),
+            }
+            waiting.remove(0);
+        }
+        drop(waiting);
+        for chat in changed {
+            self.chat_changed(&chat);
+        }
+        done
+    }
+
+    fn chat_changes(&self) -> MutexGuard<'_, Vec<ChatChange>> {
+        self.chat_changes.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn memory(&self) -> MutexGuard<'_, Memory> {
@@ -1137,6 +1204,12 @@ impl Hub {
                 },
             });
         }
+        // A window that came after the disk filled hears it too, unless
+        // every window is about to.
+        let told_soon = *self.disk.lock().unwrap_or_else(|p| p.into_inner()) == Some(true);
+        if conn.is_window() && !told_soon && h7_core::atomic::disk_full() {
+            conn.send(disk_notice(true));
+        }
         drop(state);
         self.plugins.client_event("client_joined", conn, None);
     }
@@ -1321,22 +1394,31 @@ impl Hub {
             (_, Some(new), Some((parent, name))) => {
                 // The chat forked may have a new id by now.
                 let parent = self.current_chat(parent);
-                let parent = &parent;
-                if let Err(e) = self.core.copy_inheritable(parent, new) {
-                    log::write(format!("session {session_id}: fork of {parent}: {e}"));
-                }
-                if let Some(name) = name
-                    && let Err(e) = self.core.rename_chat(new, name)
-                {
-                    log::write(format!("session {session_id}: cannot name fork {new}: {e}"));
+                let what = format!("session {session_id}: fork of {parent}");
+                self.change_chats(what, new, {
+                    let new = new.clone();
+                    move |core| core.copy_inheritable(&parent, &new)
+                });
+                if let Some(name) = name.clone() {
+                    let what = format!("session {session_id}: cannot name fork {new}");
+                    let new_chat = new.clone();
+                    self.change_chats(what, new, move |core| {
+                        // A name given since, while it waited, wins.
+                        let named =
+                            (core.chat_extras().get(&new_chat)).is_some_and(|e| e.name.is_some());
+                        if named {
+                            return Ok(());
+                        }
+                        core.rename_chat(&new_chat, &name).map(drop)
+                    });
                 }
                 // Kept from now on.
                 self.news.wake();
             }
             (Some(old), Some(new), None) => {
-                if let Err(e) = self.core.move_chat(old, new) {
-                    log::write(format!("session {session_id}: {old} -> {new}: {e}"));
-                }
+                let what = format!("session {session_id}: {old} -> {new}");
+                let (old, to) = (old.clone(), new.clone());
+                self.change_chats(what, new, move |core| core.move_chat(&old, &to));
             }
             _ => {}
         }
@@ -1730,11 +1812,20 @@ impl Hub {
 
     /// Ends every session (their `claude` processes stop). They stay kept:
     /// the next server holds them again.
-    pub fn shutdown(&self) {
+    /// False if the threads, or a change to chats.json, could not be
+    /// kept.
+    pub fn shutdown(&self) -> bool {
         // The list as it is now: a change the news thread has not kept
         // yet, or a write that failed (a file held open by another
         // program), is kept now.
-        self.save();
+        let mut kept = self.retry_chats();
+        if !kept {
+            log::write("a change to chats.json could not be kept at shutdown");
+        }
+        if !self.save() {
+            log::write("the threads could not be kept at shutdown");
+            kept = false;
+        }
         self.memory().serving = false;
         let sessions = std::mem::take(&mut self.state().sessions);
         // Side by side: each may take a moment to exit.
@@ -1748,6 +1839,7 @@ impl Hub {
         self.plugins.stop();
         // What shows on Discord goes with H7.
         self.presence.stop(Duration::from_secs(2));
+        kept
     }
 
     /// Puts the sessions idle for `timeout` to sleep: their `claude`
@@ -2048,6 +2140,7 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
         };
         // Kept first: what a window has heard of survives a crash.
         retry = !hub.save();
+        retry |= !hub.retry_chats();
         hub.tell();
         hub.tell_disk();
     }
@@ -2071,6 +2164,24 @@ const RETRY: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(5)
 };
+
+/// The notice every window gets when the disk becomes full, or has room
+/// again.
+fn disk_notice(full: bool) -> ServerMessage {
+    let level = if full {
+        h7_protocol::Level::Warn
+    } else {
+        h7_protocol::Level::Info
+    };
+    ServerMessage::Ui {
+        ui_id: h7_lua::next_ui_id(),
+        session_id: None,
+        piece: UiPiece::Notice {
+            text: disk_text(full).into(),
+            level,
+        },
+    }
+}
 
 /// What H7 says when the disk becomes full, or has room again.
 fn disk_text(full: bool) -> &'static str {

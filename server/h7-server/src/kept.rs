@@ -302,31 +302,30 @@ pub(crate) fn write_synced(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<(
 }
 
 /// Removes the temporary files of servers that died writing (killed
-/// between writing one and renaming it). Only at start, with the home's
-/// lock held: no other server is writing.
+/// between writing one and renaming it): in the home (threads.json,
+/// run.state, chats.json), its crash records and its plugin stores. Only at start, with the home's lock held: no other server is
+/// writing.
 fn remove_temps(home: &Path) {
-    let Ok(entries) = fs::read_dir(home) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if is_temp(&entry.file_name().to_string_lossy()) {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
+    // `h7 config set` holds no home lock: its file is left alone.
+    h7_core::atomic::remove_temps(home, &["config.toml"]);
+    remove_temps_below(&home.join(crate::crash::DIR), 0);
+    remove_temps_below(&home.join("plugin-data"), 3);
 }
 
-/// A name [`write`] or [`keep_aside`] gives its temporary file:
-/// `threads.json.<pid>-<n>.tmp` or `threads.json.bad.<pid>-<n>.tmp`.
-fn is_temp(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix(&format!("{FILE}.")) else {
-        return false;
+/// [`h7_core::atomic::remove_temps`] in folder `dir` and its folders,
+/// `depth` deep at most. Links are not followed: nothing outside the
+/// home is touched.
+fn remove_temps_below(dir: &Path, depth: usize) {
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    h7_core::atomic::remove_temps(dir, &[]);
+    let Some(depth) = depth.checked_sub(1) else {
+        return;
     };
-    let rest = rest.strip_prefix("bad.").unwrap_or(rest);
-    let Some((pid, n)) = rest.strip_suffix(".tmp").and_then(|r| r.split_once('-')) else {
-        return false;
-    };
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    digits(pid) && digits(n)
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        remove_temps_below(&entry.path(), depth);
+    }
 }
 
 /// Whether the folder `dir` is surely gone: it is not a folder, or it is
@@ -362,23 +361,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_its_own_temporary_files_are_temporary() {
-        for name in ["threads.json.12-0.tmp", "threads.json.bad.12-345.tmp"] {
-            assert!(is_temp(name), "{name}");
+    fn a_start_removes_the_temporary_files_of_every_writer() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let crashes = home.join(crate::crash::DIR);
+        let store = home.join("plugin-data").join("@builtin").join("p");
+        fs::create_dir_all(&crashes).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        let temps = [
+            home.join("threads.json.12-0.tmp"),
+            home.join("run.state.12-1.tmp"),
+            crashes.join("server-1.json.12-2.tmp"),
+            store.join("store.json.12-3.tmp"),
+        ];
+        for temp in &temps {
+            fs::write(temp, "").unwrap();
         }
-        for name in [
-            "threads.json",
-            "threads.json.backup.tmp",
-            "threads.json.12.tmp",
-            "threads.json.12-.tmp",
-            "threads.json.-1.tmp",
-            "threads.json.a-1.tmp",
-            "threads.json.bad.backup.tmp",
-            "threads.json.12-0.tmp.keep",
-            "other.json.12-0.tmp",
-        ] {
-            assert!(!is_temp(name), "{name}");
+        let mine = home.join("threads.json.backup.tmp");
+        fs::write(&mine, "").unwrap();
+        start(home).unwrap();
+        for temp in &temps {
+            assert!(!temp.exists(), "{}", temp.display());
         }
+        assert!(mine.exists());
     }
 
     /// v0.2.0's thread, frozen: a server rolled back to v0.2.x must still

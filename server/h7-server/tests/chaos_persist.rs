@@ -117,6 +117,12 @@ async fn a_full_disk_for_the_threads_loses_nothing_once_it_clears() {
         let text = threads(&server.home);
         text.contains("\"plan\"") && text.contains("\"haiku\"")
     });
+    // Logged just after the rename.
+    wait_for("the room was not logged", || {
+        fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("The disk has room again")
+    });
     let lines = fs::read_to_string(&log).unwrap();
     assert_eq!(
         lines.matches("cannot keep the threads").count(),
@@ -130,6 +136,32 @@ async fn a_full_disk_for_the_threads_loses_nothing_once_it_clears() {
         1,
         "{lines}"
     );
+    file_is_whole(&server.home);
+}
+
+// Case 9b: a full disk that clears with nothing more to keep. The
+// threads are kept on their own, and the window hears of the full disk
+// and of the room after it, once each.
+#[tokio::test]
+async fn a_full_disk_clears_on_its_own_and_the_window_hears_it() {
+    let server = Server::start_with(&[("H7_CHAOS", "kept.write=enospc:2-2")]);
+    let mut client = server.client().await;
+    // Its write fails; nothing else changes after it.
+    let id = kept_thread(&server, &mut client).await;
+    let id = id.as_str().unwrap();
+    wait_for("the thread was not kept once the disk cleared", || {
+        threads(&server.home).contains(id)
+    });
+    let mut heard = Vec::new();
+    while heard.len() < 2 {
+        let message = client.next().await.expect("connection closed");
+        let text = message["piece"]["text"].as_str().unwrap_or_default();
+        if message["piece"]["kind"] == "notice" && text.starts_with("The disk") {
+            heard.push(text.to_string());
+        }
+    }
+    assert!(heard[0].starts_with("The disk is full"), "{heard:?}");
+    assert!(heard[1].starts_with("The disk has room again"), "{heard:?}");
     file_is_whole(&server.home);
 }
 

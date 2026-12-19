@@ -103,6 +103,9 @@ struct Store {
     /// The last write failed. Retry on a change, flush or drain, so a
     /// persistent error cannot fill the server log every half second.
     retry: bool,
+    /// The last write failed for lack of room: retried on its own then
+    /// too, as freeing room changes nothing H7 sees.
+    retry_at: Option<Instant>,
     /// Each store gets one retry during shutdown, even if others stall.
     retried_on_drain: bool,
 }
@@ -117,6 +120,7 @@ impl Store {
             writing: None,
             generation: None,
             retry: false,
+            retry_at: None,
             retried_on_drain: false,
         }
     }
@@ -192,6 +196,7 @@ impl Store {
     /// Keep the first change's deadline even if changes never stop.
     fn changed(&mut self) {
         self.retry = false;
+        self.retry_at = None;
         let now = Instant::now();
         self.dirty
             .get_or_insert_with(|| Dirty {
@@ -257,6 +262,24 @@ impl Book {
                 store.changed();
             }
         }
+    }
+
+    /// Queue stores whose write failed for lack of room and whose
+    /// [`FULL_RETRY`] is up; how long until the next one is, if any.
+    fn retry_full(&mut self, now: Instant) -> Option<Duration> {
+        let mut next = None::<Duration>;
+        for store in self.stores.values_mut() {
+            let Some(at) = store.retry_at.filter(|_| store.retry) else {
+                continue;
+            };
+            if at <= now {
+                store.changed();
+            } else {
+                let wait = at - now;
+                next = Some(next.map_or(wait, |n| n.min(wait)));
+            }
+        }
+        next
     }
 
     /// The next store and how long to wait for it. Keep overdue
@@ -633,13 +656,25 @@ impl StoreBook {
             if book.writer == WriterState::Draining {
                 book.retry_failed();
             }
+            // A drain retries each failed store once, no more.
+            let full = (book.writer == WriterState::Running)
+                .then(|| book.retry_full(Instant::now()))
+                .flatten();
             let Some((dir, wait)) = book.next_write(Instant::now(), delay, max_age) else {
                 if book.writer != WriterState::Running {
                     return None;
                 }
-                book = self.0.wake.wait(book).unwrap_or_else(|e| e.into_inner());
+                book = match full {
+                    Some(wait) => {
+                        (self.0.wake.wait_timeout(book, wait))
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0
+                    }
+                    None => self.0.wake.wait(book).unwrap_or_else(|e| e.into_inner()),
+                };
                 continue;
             };
+            let wait = full.map_or(wait, |full| wait.min(full));
             if wait.is_zero() {
                 let dir = dir.to_owned();
                 if let Some((_, snapshot)) = book.deferred.remove(&dir) {
@@ -671,17 +706,18 @@ impl StoreBook {
         max_age: Duration,
         write: impl FnOnce(&Path, &[u8]) -> io::Result<StoreWrite>,
     ) -> bool {
-        self.write_next_reporting(delay, max_age, write, |_| {})
+        self.write_next_reporting(delay, max_age, write, |_, _| {})
     }
 
     /// The server's single writer reports both save and purge failures,
-    /// even for a background write with no flush waiting for its answer.
+    /// even for a background write with no flush waiting for its answer:
+    /// the error, and a line saying what failed.
     pub fn write_next_reporting(
         &self,
         delay: Duration,
         max_age: Duration,
         write: impl FnOnce(&Path, &[u8]) -> io::Result<StoreWrite>,
-        report: impl FnOnce(String),
+        report: impl FnOnce(&io::Error, String),
     ) -> bool {
         let Some(mut snapshot) = self.snapshot(delay, max_age) else {
             return false;
@@ -751,6 +787,11 @@ impl StoreBook {
             // a superseded save, only a deletion that still needs doing.
             store.retry =
                 store.dirty.is_none() && (cleanup.is_err() || (!purged && saved.is_err()));
+            let full = [cleanup.as_ref().err(), saved.as_ref().err()]
+                .into_iter()
+                .flatten()
+                .any(h7_core::atomic::is_disk_full);
+            store.retry_at = (store.retry && full).then(|| Instant::now() + FULL_RETRY);
         }
         let operation = if cleanup.is_err() { "purge" } else { "save" };
         let result = cleanup.and(saved);
@@ -762,10 +803,8 @@ impl StoreBook {
         drop(book);
         drop(guard);
         if let Err(e) = result {
-            report(format!(
-                "cannot {operation} the store in {}: {e}",
-                dir.display()
-            ));
+            let line = format!("cannot {operation} the store in {}: {e}", dir.display());
+            report(&e, line);
         }
         true
     }
@@ -896,6 +935,14 @@ pub(crate) fn table(lua: &Lua, registry: &Rc<RefCell<Registry>>) -> mlua::Result
     store.set_readonly(true);
     Ok(store)
 }
+
+/// How soon a store that could not be written for lack of room is tried
+/// again, with no change or flush to prompt it.
+const FULL_RETRY: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(5)
+};
 
 /// How soon to retry a busy opening lock or poll a pending flush.
 const POLL: Duration = Duration::from_millis(10);
@@ -1332,6 +1379,42 @@ mod tests {
     }
 
     #[test]
+    fn a_store_the_disk_had_no_room_for_is_tried_again_on_its_own() {
+        let home = tempfile::tempdir().unwrap();
+        let book = StoreBook::new(home.path());
+        let p = plugin("p");
+        assert!(book.edit(&p, None, "k".into(), Some(Json::Null)).unwrap());
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+            Err(io::ErrorKind::StorageFull.into())
+        }));
+        // No change, no flush: the room came back, and that is all.
+        let mut written = false;
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+            written = true;
+            Ok(StoreWrite::Written)
+        }));
+        assert!(written);
+        book.begin_drain();
+        assert!(!book.write_next(Duration::ZERO, Duration::ZERO, |_, _| panic!("saved")));
+        assert!(book.finish_drain().is_empty());
+    }
+
+    #[test]
+    fn a_store_that_failed_otherwise_waits_for_a_change() {
+        let home = tempfile::tempdir().unwrap();
+        let book = StoreBook::new(home.path());
+        let p = plugin("p");
+        assert!(book.edit(&p, None, "k".into(), Some(Json::Null)).unwrap());
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }));
+        let book = book.book();
+        let store = book.stores.values().next().unwrap();
+        assert!(store.retry);
+        assert!(store.retry_at.is_none());
+    }
+
+    #[test]
     fn a_background_purge_failure_is_logged_without_a_flush() {
         let home = tempfile::tempdir().unwrap();
         let book = StoreBook::new(home.path());
@@ -1348,7 +1431,7 @@ mod tests {
                 fs::write(purging(dir), "blocks the rename")?;
                 Ok(StoreWrite::Written)
             },
-            |line| log.push(line)
+            |_, line| log.push(line)
         ));
         assert_eq!(log.len(), 1);
         assert!(log[0].contains("cannot purge"));

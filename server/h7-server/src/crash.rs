@@ -9,7 +9,7 @@
 //! and the client gets an error.
 
 use std::cell::RefCell;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -177,18 +177,18 @@ pub fn record(home: &Path, crash: &Crash) -> io::Result<PathBuf> {
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(file_name(crash));
     let text = serde_json::to_vec_pretty(crash).map_err(io::Error::other)?;
+    // The name is taken first, empty (readers skip a record that does
+    // not parse), then the record written whole over it: a full disk
+    // leaves no half record.
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&path)?;
-    if let Err(e) = file.write_all(&text) {
-        // A full disk: no half record is left.
-        drop(file);
+    drop(options.open(&path)?);
+    if let Err(e) = h7_core::atomic::write(&path, &text) {
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
-    drop(file);
     prune(&dir, KEEP);
     Ok(path)
 }
@@ -404,6 +404,19 @@ mod tests {
         let crash = new(Kind::Panic, "once".into());
         record(temp.path(), &crash).unwrap();
         assert!(record(temp.path(), &crash).is_err());
+    }
+
+    #[test]
+    fn a_record_is_written_whole_and_leaves_nothing_else() {
+        let temp = tempfile::tempdir().unwrap();
+        let crash = new(Kind::Panic, "whole".into());
+        let path = record(temp.path(), &crash).unwrap();
+        let names: Vec<_> = std::fs::read_dir(temp.path().join(DIR))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(names, [path]);
+        assert_eq!(all(temp.path())[0].message, "whole");
     }
 
     #[test]

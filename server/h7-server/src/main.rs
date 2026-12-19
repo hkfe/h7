@@ -208,7 +208,8 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     // Kept for the server's life: dropping a JoinHandle does not stop it.
     let _trace = tap::trace_to_dir();
     let hub = Hub::new(core, &held, stores);
-    // A full disk is said once, and once more when there is room again.
+    // A full disk is said once, and once more when there is room again;
+    // at once if a write before this one (run.state) found it full.
     let disk = Arc::downgrade(&hub);
     h7_core::atomic::on_change(move |full| {
         if let Some(hub) = disk.upgrade() {
@@ -252,12 +253,12 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     }
     log::write("stopping");
     let bound = listener.close();
-    let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
+    let kept = (tokio::task::spawn_blocking(move || hub.shutdown()).await).unwrap_or(false);
     let saved = writer.drain();
     bound.cleanup();
     crash::stopped(home);
-    // Some plugin data did not reach the disk.
-    if !saved {
+    // Some threads, chat names or plugin data did not reach the disk.
+    if !kept || !saved {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
