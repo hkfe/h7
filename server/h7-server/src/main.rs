@@ -21,6 +21,7 @@ mod job;
 mod kept;
 mod listener;
 mod lock;
+mod notify;
 mod log;
 mod pkg;
 mod plugin_test;

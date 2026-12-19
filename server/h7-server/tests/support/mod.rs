@@ -148,6 +148,8 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
         // Never a real Discord: a pipe or socket nobody listens on, unless
         // a test gives its fake one.
         .env("H7_DISCORD_IPC", claude_dir.join("no-discord-ipc"))
+        // Never a real notification: notes go to a file in the test's dir.
+        .env("H7_NOTIFY_SINK", claude_dir.with_file_name("notes.jsonl"))
         // Faults only when a test asks for them.
         .env_remove("H7_CHAOS")
         .envs(env.iter().map(|(k, v)| (k, v)))

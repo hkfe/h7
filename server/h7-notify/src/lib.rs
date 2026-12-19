@@ -1,0 +1,271 @@
+//! OS notifications for the `notify` permission: a toast on Windows, the
+//! notification center on macOS, the desktop's notification service on
+//! Linux. Nothing here starts a process or takes focus.
+//!
+//! Which [`Notifier`] runs is [`from_env`]'s choice:
+//!
+//! - `H7_NOTIFY_SINK=<file>`: each note is a JSON line appended to the
+//!   file, and nothing is shown. Tests and h7-qa use it, so no test ever
+//!   shows a real notification.
+//! - `H7_NOTIFY=off`: nothing is shown; showing fails with a reason.
+//! - otherwise the system's.
+
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+/// The variable naming the file notes go to instead of the screen.
+pub const SINK_ENV: &str = "H7_NOTIFY_SINK";
+
+/// The variable that turns notifications off (`off`).
+pub const SWITCH_ENV: &str = "H7_NOTIFY";
+
+/// How much a note asks for attention.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Urgency {
+    Low,
+    #[default]
+    Normal,
+    Critical,
+}
+
+impl Urgency {
+    /// `low`, `normal` or `critical`.
+    pub fn parse(word: &str) -> Option<Urgency> {
+        match word {
+            "low" => Some(Urgency::Low),
+            "normal" => Some(Urgency::Normal),
+            "critical" => Some(Urgency::Critical),
+            _ => None,
+        }
+    }
+}
+
+/// One notification.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Note {
+    pub title: String,
+    pub body: String,
+    /// Notes with the same tag are about the same thing (a thread).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub urgency: Urgency,
+    /// The plugin that asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<String>,
+}
+
+/// Longest title and body kept, in characters.
+pub const MAX_TITLE: usize = 120;
+pub const MAX_BODY: usize = 400;
+
+impl Note {
+    /// The note with its title and body cut to [`MAX_TITLE`] and
+    /// [`MAX_BODY`] characters, and control characters but newlines and
+    /// tabs dropped.
+    pub fn tidy(mut self) -> Note {
+        self.title = clean(&self.title, MAX_TITLE);
+        self.body = clean(&self.body, MAX_BODY);
+        self
+    }
+}
+
+fn clean(text: &str, max: usize) -> String {
+    let kept: String = text
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .collect();
+    if kept.chars().count() <= max {
+        return kept;
+    }
+    let mut cut: String = kept.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
+/// Shows notes. `show` may block (D-Bus, the notification center), so
+/// callers run it off any thread that must stay quick.
+pub trait Notifier: Send + Sync {
+    fn show(&self, note: &Note) -> Result<(), String>;
+    /// What it is, for logs and `/plugins health`.
+    fn describe(&self) -> String;
+}
+
+/// Appends each note to a file as a JSON line.
+pub struct Sink(pub PathBuf);
+
+impl Notifier for Sink {
+    fn show(&self, note: &Note) -> Result<(), String> {
+        let mut line = serde_json::to_string(note).map_err(|e| e.to_string())?;
+        line.push('\n');
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.0)
+            .map_err(|e| format!("{}: {e}", self.0.display()))?;
+        file.write_all(line.as_bytes())
+            .map_err(|e| format!("{}: {e}", self.0.display()))
+    }
+
+    fn describe(&self) -> String {
+        format!("written to {}", self.0.display())
+    }
+}
+
+/// Shows nothing.
+pub struct Off;
+
+impl Notifier for Off {
+    fn show(&self, _note: &Note) -> Result<(), String> {
+        Err(format!("notifications are off ({SWITCH_ENV}=off)"))
+    }
+
+    fn describe(&self) -> String {
+        format!("off ({SWITCH_ENV}=off)")
+    }
+}
+
+/// The system's notifications.
+pub struct System;
+
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "freebsd"
+))]
+impl Notifier for System {
+    fn show(&self, note: &Note) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            // The app the notes come from. Set once; naming one here keeps
+            // the library from asking AppleScript for a default.
+            static APP: std::sync::Once = std::sync::Once::new();
+            APP.call_once(|| {
+                let _ = notify_rust::set_application("com.apple.Terminal");
+            });
+        }
+        let mut n = notify_rust::Notification::new();
+        n.summary(&note.title).body(&note.body).appname("H7");
+        #[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
+        n.urgency(match note.urgency {
+            Urgency::Low => notify_rust::Urgency::Low,
+            Urgency::Normal => notify_rust::Urgency::Normal,
+            Urgency::Critical => notify_rust::Urgency::Critical,
+        });
+        n.show().map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    fn describe(&self) -> String {
+        "the system's notifications".into()
+    }
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "freebsd"
+)))]
+impl Notifier for System {
+    fn show(&self, _note: &Note) -> Result<(), String> {
+        Err("no notifications on this system".into())
+    }
+
+    fn describe(&self) -> String {
+        "none on this system".into()
+    }
+}
+
+/// The notifier the environment picks (see the crate docs).
+pub fn from_env() -> Box<dyn Notifier> {
+    pick(
+        std::env::var_os(SINK_ENV).map(PathBuf::from),
+        std::env::var(SWITCH_ENV).ok(),
+    )
+}
+
+fn pick(sink: Option<PathBuf>, switch: Option<String>) -> Box<dyn Notifier> {
+    if let Some(path) = sink.filter(|p| !p.as_os_str().is_empty()) {
+        return Box::new(Sink(path));
+    }
+    if switch.is_some_and(|s| s.trim().eq_ignore_ascii_case("off")) {
+        return Box::new(Off);
+    }
+    Box::new(System)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_sink_wins_over_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.jsonl");
+        let notifier = pick(Some(path.clone()), Some("off".into()));
+        let note = Note {
+            title: "Needs you".into(),
+            body: "s1 asks to run cargo test".into(),
+            tag: Some("h7-s1".into()),
+            urgency: Urgency::Critical,
+            plugin: Some("notify".into()),
+        };
+        notifier.show(&note).unwrap();
+        notifier.show(&note).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["title"], "Needs you");
+        assert_eq!(lines[0]["tag"], "h7-s1");
+        assert_eq!(lines[0]["urgency"], "critical");
+        assert_eq!(lines[0]["plugin"], "notify");
+        assert!(notifier.describe().contains("notes.jsonl"));
+    }
+
+    #[test]
+    fn off_shows_nothing_and_says_why() {
+        let notifier = pick(None, Some(" OFF ".into()));
+        let err = notifier.show(&Note::default()).unwrap_err();
+        assert!(err.contains("off"), "{err}");
+        // An empty sink is no sink.
+        let notifier = pick(Some(PathBuf::new()), Some("off".into()));
+        assert!(notifier.show(&Note::default()).is_err());
+    }
+
+    #[test]
+    fn otherwise_the_system_is_picked_but_not_called() {
+        // Never shown here: a test must not put a toast on the screen.
+        assert_eq!(pick(None, None).describe(), System.describe());
+        assert_eq!(pick(None, Some("on".into())).describe(), System.describe());
+    }
+
+    #[test]
+    fn notes_are_tidied() {
+        let note = Note {
+            title: format!("a\u{7}b{}", "x".repeat(200)),
+            body: "line\nnext\ttab\u{1b}[31m".into(),
+            ..Note::default()
+        }
+        .tidy();
+        assert_eq!(note.title.chars().count(), MAX_TITLE);
+        assert!(note.title.starts_with("abx"));
+        assert!(note.title.ends_with('…'));
+        assert_eq!(note.body, "line\nnext\ttab[31m");
+    }
+
+    #[test]
+    fn urgency_words() {
+        assert_eq!(Urgency::parse("low"), Some(Urgency::Low));
+        assert_eq!(Urgency::parse("critical"), Some(Urgency::Critical));
+        assert_eq!(Urgency::parse("loud"), None);
+    }
+}

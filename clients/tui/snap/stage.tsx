@@ -104,6 +104,8 @@ export async function play(serverPath: string, scene: Scene): Promise<string> {
             USERPROFILE: world.user,
             H7_HOME: world.home,
             CLAUDE_CONFIG_DIR: world.claudeDir,
+            // Never a real notification.
+            H7_NOTIFY: "off",
             TZ: "UTC",
             LANG: "C.UTF-8",
           },
