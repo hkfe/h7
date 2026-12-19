@@ -243,6 +243,16 @@ local function threads_rows(ctx)
   local rows = {}
   local selected = nil
   local after_here = nil
+  -- The first thread that needs you in the list's own order (the oldest
+  -- wait), whatever group it is shown in.
+  if need > 0 then
+    for i, info in all do
+      if needs_you(info, has_here and i == 1) then
+        selected = "t:" .. info.session_id
+        break
+      end
+    end
+  end
   for _, item in items do
     if item.heading then
       local n = #item.heading.items
@@ -275,9 +285,6 @@ local function threads_rows(ctx)
       },
     }
     table.insert(rows, row)
-    if selected == nil and need > 0 and needs_you(info, here) then
-      selected = row.id
-    end
     if after_here == nil and has_here and i == 2 then
       after_here = row.id
     end

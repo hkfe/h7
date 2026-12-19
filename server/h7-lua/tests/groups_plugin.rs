@@ -140,7 +140,7 @@ fn threads_of_one_repository_and_its_worktrees_share_a_heading() {
     assert_eq!(errors(&output), Vec::<String>::new());
     let rows = rows(&output);
     let ids: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    let api_key = format!("g:repo:{}", api.display());
+    let api_key = format!("g:repo:{}", api.display()).replace('\\', "/");
     let notes_key = format!("g:dir:{}", notes.display());
     assert_eq!(
         ids,
@@ -214,11 +214,13 @@ fn remote_names_and_tags_through_the_module() {
     let probe = r#"
 local g = h7.require("groups")
 local out = {}
-for _, url in { "git@github.com:acme/api.git", "https://github.com/acme/web", "ssh://git@host:22/team/x.git/", "file:///srv/repos/solo", "nonsense" } do
+for _, url in { "git@github.com:acme/api.git", "https://user:tok@github.com/acme/web?t=secret", "ssh://git@host:22/team/x.git/", "file:///srv/repos/solo", "nonsense", "https://tok@host" } do
   table.insert(out, tostring(g.remote_name(url)))
 end
 table.insert(out, #g.tags_of(nil) .. "" .. #g.tags_of("chat-1"))
 table.insert(out, g.by())
+table.insert(out, g.tidy("/a/b/../c/./d/"))
+table.insert(out, g.tidy("C:\\x\\wt\\..\\api\\.git"))
 h7.command("probe", "", function(_, ctx) ctx.notify(table.concat(out, " ")) end)
 "#;
     let mut scripts = Scripts::load_with(Setup {
@@ -229,6 +231,6 @@ h7.command("probe", "", function(_, ctx) ctx.notify(table.concat(out, " ")) end)
     assert!(scripts.run_command("probe", "", None));
     assert_eq!(
         notices(&scripts.take_output()),
-        ["acme/api acme/web team/x repos/solo nil 00 repo"]
+        ["acme/api acme/web team/x nil nil nil 00 repo /a/c/d C:/x/api/.git"]
     );
 }

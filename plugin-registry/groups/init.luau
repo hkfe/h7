@@ -3,12 +3,12 @@
 -- heading per group when there are two or more.
 --
 --   /group                       how threads are grouped, and this thread's tags
---   /group by repo|folder|tag|none
+--   /group by repo|folder|tag|none   (kept; /group by default goes back to config)
 --   /tag <name>                  tag this thread's chat (/tag -<name> removes it)
 --
 -- config.toml:
 --   [plugins.groups]
---   by = "repo"                  # the default; /group by changes it until restart
+--   by = "repo"                  # the default, unless /group by chose another
 --
 -- Other plugins read the groups through this plugin's module:
 --   local groups = h7.require("groups")
@@ -32,6 +32,10 @@ local MAX_TAG = 32
 local mode: string? = nil
 local tags: { [string]: { string } } = {}
 local repos: { [string]: { at: number, key: string?, label: string? } } = {}
+local cached = 0
+-- The mode from config.toml, read at most once a second: the threads list
+-- asks for every thread on every redraw.
+local configured_at, configured = -math.huge, nil
 
 -- Tags and the chosen mode, from the store, once: functions other plugins
 -- call read only these tables (the store there would be theirs).
@@ -56,19 +60,47 @@ function M.by(): string
   if mode then
     return mode
   end
-  local configured = h7.config("plugins.groups.by")
-  if type(configured) == "string" and MODES[configured] then
-    return configured
+  local now = h7.now_ms()
+  if now - configured_at > 1000 then
+    configured_at = now
+    local value = h7.config("plugins.groups.by")
+    configured = if type(value) == "string" and MODES[value] then value else nil
   end
-  return "repo"
+  return configured or "repo"
+end
+
+-- A path with / only and no . or .. parts (a worktree's gitdir may be
+-- relative).
+function M.tidy(path: string): string
+  local parts = {}
+  local root = string.match(path, "^%a:[/\\]") or string.match(path, "^[/\\]+") or ""
+  root = string.gsub(root, "\\", "/")
+  for part in string.gmatch(string.sub(path, #root + 1), "[^/\\]+") do
+    if part == ".." then
+      if #parts > 0 and parts[#parts] ~= ".." then
+        table.remove(parts)
+      elseif root == "" then
+        table.insert(parts, part)
+      end
+    elseif part ~= "." then
+      table.insert(parts, part)
+    end
+  end
+  return root .. table.concat(parts, "/")
 end
 
 -- "github.com/acme/api.git" or "git@github.com:acme/api" -> "acme/api".
+-- Never a user, password, query or fragment from the URL.
 function M.remote_name(url: string): string?
-  local path = string.match(url, "^%a[%w+.-]*://[^/]+/(.+)$") or string.match(url, "^[^/:]+:(.+)$")
+  url = string.match(url, "^[^?#%s]*") or ""
+  local path = string.match(url, "^%a[%w+.-]*://[^/]+/(.+)$")
+  if not path and not string.find(url, "://", 1, true) then
+    path = string.match(url, "^[^/:]+:(.+)$")
+  end
   if not path then
     return nil
   end
+  path = string.gsub(path, "^/+", "")
   path = string.gsub(path, "%.git/*$", "")
   path = string.gsub(path, "/+$", "")
   local owner, name = string.match(path, "([^/]+)/([^/]+)$")
@@ -85,14 +117,15 @@ function M.repo_of(cwd: string): (string?, string?)
   if not dotgit then
     return nil, nil
   end
+  dotgit = M.tidy(dotgit)
   local top = h7.fs.parent(dotgit) or dotgit
   -- A worktree's .git is a file: "gitdir: <main>/.git/worktrees/<name>".
   local text = h7.fs.read(dotgit)
   if text then
     local gitdir = string.match(text, "^gitdir:%s*(.-)%s*$")
     if gitdir then
-      gitdir = h7.fs.join(top, gitdir)
-      local main = string.match(gitdir, "^(.*)[/\\]%.git[/\\]worktrees[/\\][^/\\]+[/\\]*$")
+      gitdir = M.tidy(h7.fs.join(top, gitdir))
+      local main = string.match(gitdir, "^(.*)/%.git/worktrees/[^/]+$")
       if main then
         top = main
         dotgit = h7.fs.join(main, ".git")
@@ -118,6 +151,16 @@ local function repo_cached(cwd: string): (string?, string?)
     return hit.key, hit.label
   end
   local key, label = M.repo_of(cwd)
+  cached += if hit then 0 else 1
+  if cached > 256 then
+    -- Forget folders not asked about lately (old worktrees).
+    for folder, entry in repos do
+      if now - entry.at >= CACHE_MS then
+        repos[folder] = nil
+        cached -= 1
+      end
+    end
+  end
   repos[cwd] = { at = now, key = key, label = label }
   return key, label
 end
@@ -155,25 +198,38 @@ function M.group_of(info): { key: string, label: string }?
   return { key = "dir:" .. cwd, label = folder(cwd) }
 end
 
-local function save_tags(chat_id: string, list: { string })
+-- Keeps a chat's tags; false (and nothing changed) when the store refuses.
+local function save_tags(chat_id: string, list: { string }): boolean
   if #list == 0 then
-    tags[chat_id] = nil
     h7.store.delete("tags/" .. chat_id)
-  else
-    tags[chat_id] = list
-    h7.store.set("tags/" .. chat_id, list)
+    tags[chat_id] = nil
+    return true
   end
+  if not h7.store.set("tags/" .. chat_id, list) then
+    return false
+  end
+  tags[chat_id] = list
+  return true
 end
 
 h7.command("group", "How threads are grouped: /group by repo|folder|tag|none", function(args, ctx)
   local word = string.match(args or "", "^%s*by%s+(%a+)%s*$")
+  if word == "default" then
+    mode = nil
+    h7.store.delete("by")
+    ctx.notify("threads grouped by " .. M.by() .. " (config.toml)")
+    return
+  end
   if word then
     if not MODES[word] then
-      ctx.notify("group: by repo, folder, tag or none", "warn")
+      ctx.notify("group: by repo, folder, tag, none or default", "warn")
+      return
+    end
+    if not h7.store.set("by", word) then
+      ctx.notify("group: could not keep that (the plugin's store is full)", "warn")
       return
     end
     mode = word
-    h7.store.set("by", word)
     ctx.notify("threads grouped by " .. word)
     return
   end
@@ -219,7 +275,10 @@ h7.command("tag", "Tag this chat: /tag <name>, /tag -<name> removes it", functio
   if remove then
     if at then
       table.remove(list, at)
-      save_tags(info.chat_id, list)
+      if not save_tags(info.chat_id, list) then
+        ctx.notify("tag: could not keep that", "warn")
+        return
+      end
     end
     ctx.notify("untagged " .. name)
     return
@@ -231,7 +290,10 @@ h7.command("tag", "Tag this chat: /tag <name>, /tag -<name> removes it", functio
     end
     table.insert(list, name)
     table.sort(list)
-    save_tags(info.chat_id, list)
+    if not save_tags(info.chat_id, list) then
+      ctx.notify("tag: could not keep that (the plugin's store is full)", "warn")
+      return
+    end
   end
   ctx.notify("tagged " .. name)
 end)
