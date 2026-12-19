@@ -41,7 +41,7 @@ Options:
 Options for new:
   --template minimal|ui|hook
                          Start with a command (default), a list or a hook
-                         No http template yet (H7 has no HTTP API)
+                         (for h7.http, declare hosts under [permissions] network)
   --dir PATH             Create the plugin under PATH (default: current folder)
   --editor vscode        Configure luau-lsp for VS Code
 """

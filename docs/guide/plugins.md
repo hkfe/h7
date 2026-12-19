@@ -8,7 +8,7 @@ Plugins are Luau scripts the server runs. They add commands, hear events, bind k
 
 ## The defaults
 
-H7's own look is eleven plugins, marked `default = true` in the registry. They ship inside `h7-server`, which installs them on first run into `~/.h7/scripts/<name>/`, where you can edit or remove them.
+H7's own look and its everyday tools are seventeen plugins, marked `default = true` in the registry. They ship inside `h7-server`, which installs them on first run into `~/.h7/scripts/<name>/`, where you can edit or remove them.
 
 | Plugin | What it does |
 | --- | --- |
