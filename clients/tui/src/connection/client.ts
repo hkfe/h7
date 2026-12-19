@@ -55,6 +55,7 @@ export interface Results {
   "session.approve": Record<string, never>
   "session.answer": Record<string, never>
   "session.interrupt": Record<string, never>
+  "session.queue": Record<string, never>
   "session.set_model": Record<string, never>
   "session.set_mode": Record<string, never>
   "session.agent": AgentResult

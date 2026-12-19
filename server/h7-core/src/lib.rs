@@ -9,6 +9,7 @@ pub mod config;
 pub mod gate;
 mod home;
 pub mod plugins_lock;
+pub mod queue;
 pub mod rules;
 pub mod run;
 mod session;
@@ -32,6 +33,7 @@ pub use h7_history::{
     UsageRow, one_line, with_cli_commands,
 };
 pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
+pub use queue::Item as QueuedItem;
 pub use rules::Rule;
 pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
 

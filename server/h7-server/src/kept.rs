@@ -12,8 +12,8 @@
 //! Only what Claude does not keep is written: each thread's id, its chat's id and folder,
 //! its title (so it is listed without reading the chat), model, mode
 //! (`bypassPermissions` only for a thread a plugin started in it), effort,
-//! "don't ask again" rules, and whether a plugin started it in the
-//! background (and if that ended). The chat itself is in Claude's files; a dormant thread
+//! "don't ask again" rules, its queued messages, and whether a plugin
+//! started it in the background (and if that ended). The chat itself is in Claude's files; a dormant thread
 //! reads it when a window opens it or a message comes, and its `claude`
 //! starts with `--resume`. Only a thread closed with `session.close` is
 //! forgotten (or one dropped before it ever had a chat).
@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use h7_core::Rule;
-use h7_protocol::Background;
+use h7_protocol::{Attachment, Background};
 use serde::{Deserialize, Serialize};
 
 use crate::log;
@@ -78,6 +78,20 @@ pub struct Kept {
     /// next server lists it as idle since then, not since it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
+    /// Messages waiting for a turn to end: they wait again after a
+    /// restart, with the same ids.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<Queued>,
+}
+
+/// A queued message, as kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Queued {
+    pub id: String,
+    pub rev: u64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Attachment>,
 }
 
 fn is_zero(cost: &f64) -> bool {
@@ -542,6 +556,12 @@ mod tests {
             aliases: vec!["old".into()],
             cost_usd: 1.5,
             since_ms: Some(2),
+            queued: vec![Queued {
+                id: "q1".into(),
+                rev: 1,
+                text: "next".into(),
+                images: Vec::new(),
+            }],
         };
         write(temp.path(), 7, &[thread.clone(), thread]).unwrap();
         let text = fs::read_to_string(temp.path().join(FILE)).unwrap();
@@ -612,6 +632,23 @@ mod tests {
                 aliases: vec!["c0".into()],
                 cost_usd: 1.25,
                 since_ms: Some(1_700_000_000_000),
+                queued: vec![
+                    Queued {
+                        id: "q2".into(),
+                        rev: 3,
+                        text: "then this".into(),
+                        images: vec![Attachment::Image {
+                            media_type: "image/png".into(),
+                            data: "AAAA".into(),
+                        }],
+                    },
+                    Queued {
+                        id: "q5".into(),
+                        rev: 1,
+                        text: "and this".into(),
+                        images: Vec::new(),
+                    },
+                ],
             },
             Kept {
                 id: None,
@@ -633,6 +670,7 @@ mod tests {
                 aliases: Vec::new(),
                 cost_usd: 0.0,
                 since_ms: None,
+                queued: Vec::new(),
             },
         ];
         write(home.path(), 3, &threads).unwrap();
@@ -711,6 +749,7 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            queued: Vec::new(),
         };
         write(home.path(), 5, &[kept("s5-1")]).unwrap();
         let whole = fs::read_to_string(home.path().join(FILE)).unwrap();
@@ -963,6 +1002,7 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            queued: Vec::new(),
         };
         std::thread::scope(|scope| {
             for n in 0..8 {

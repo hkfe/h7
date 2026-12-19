@@ -84,6 +84,31 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(as = "Option<bool>"))]
     pub dormant: bool,
+    /// Protocol 7: the messages waiting for the running turn to end,
+    /// first to go first. The server keeps them across a restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<Queued>>", optional))]
+    pub queued: Vec<Queued>,
+}
+
+/// A queued message (`SessionInfo.queued`).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Queued {
+    /// Unique in its thread, across restarts.
+    pub id: String,
+    /// Goes up with each edit: a `session.queue` names the rev it saw.
+    pub rev: u64,
+    pub text: String,
+    /// How many images go with it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(test, ts(as = "Option<u32>", optional))]
+    pub images: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// What a background session is and does now.

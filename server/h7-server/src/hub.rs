@@ -577,6 +577,7 @@ impl Hub {
         let session = self.core.dormant(&thread.chat_id, thread.cwd.clone());
         session.set_rules(thread.rules.clone());
         session.set_cost(thread.cost_usd);
+        session.set_queue(thread.queued.iter().map(queued_of_kept).collect());
         if let Some(model) = &thread.model {
             session.set_model(model)?;
         }
@@ -2084,7 +2085,45 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         aliases: live.aliases.clone(),
         cost_usd: status.cost_usd,
         since_ms: live.sent.since_ms,
+        queued: snapshot
+            .queued
+            .iter()
+            .map(|item| kept_queued(item))
+            .collect(),
     })
+}
+
+/// A queued message as threads.json keeps it.
+fn kept_queued(item: &h7_core::QueuedItem) -> kept::Queued {
+    kept::Queued {
+        id: item.id.clone(),
+        rev: item.rev,
+        text: item.text.clone(),
+        images: (item.images.iter())
+            .map(|image| h7_protocol::Attachment::Image {
+                media_type: image.media_type.clone(),
+                data: image.data.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// A kept queued message, to queue again.
+fn queued_of_kept(kept: &kept::Queued) -> h7_core::QueuedItem {
+    h7_core::QueuedItem {
+        id: kept.id.clone(),
+        rev: kept.rev,
+        text: kept.text.clone(),
+        images: (kept.images.iter())
+            .map(|attachment| {
+                let h7_protocol::Attachment::Image { media_type, data } = attachment;
+                h7_core::Image {
+                    media_type: media_type.clone(),
+                    data: data.clone(),
+                }
+            })
+            .collect(),
+    }
 }
 
 /// Drops idle sessions now and then, until the hub is gone.
@@ -2137,6 +2176,14 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         attached_clients: live.clients.values().filter(|c| c.is_window()).count() as u32,
         background: live.background.clone(),
         dormant: live.snapshot.asleep(),
+        queued: (live.snapshot.queued.iter())
+            .map(|item| h7_protocol::Queued {
+                id: item.id.clone(),
+                rev: item.rev,
+                text: item.text.clone(),
+                images: item.images.len() as u32,
+            })
+            .collect(),
     };
     if now == live.sent {
         return now;

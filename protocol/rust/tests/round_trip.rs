@@ -1173,3 +1173,69 @@ fn unknown_fields_are_ignored_and_a_missing_reply_value_is_null() {
     );
     assert_eq!(message.id(), 1);
 }
+
+#[test]
+fn the_queue_its_changes_and_its_items() {
+    use ClientMessage as C;
+    let change = |id, item: &str, rev, op| C::SessionQueue {
+        id,
+        session_id: "s1-2".into(),
+        item: item.into(),
+        rev,
+        op,
+    };
+    check(
+        change(40, "q1", 2, QueueOp::Edit { text: "new".into() }),
+        json!({"type":"session.queue","id":40,"session_id":"s1-2","item":"q1","rev":2,
+               "op":{"kind":"edit","text":"new"}}),
+    );
+    check(
+        change(41, "q1", 3, QueueOp::Withdraw),
+        json!({"type":"session.queue","id":41,"session_id":"s1-2","item":"q1","rev":3,
+               "op":{"kind":"withdraw"}}),
+    );
+    check(
+        change(42, "q2", 1, QueueOp::Move { to: 0 }),
+        json!({"type":"session.queue","id":42,"session_id":"s1-2","item":"q2","rev":1,
+               "op":{"kind":"move","to":0}}),
+    );
+    check(
+        change(43, "q2", 1, QueueOp::SendNow),
+        json!({"type":"session.queue","id":43,"session_id":"s1-2","item":"q2","rev":1,
+               "op":{"kind":"send_now"}}),
+    );
+    assert_eq!(change(44, "q1", 1, QueueOp::SendNow).id(), 44);
+
+    let session = SessionInfo {
+        session_id: "s1".into(),
+        cwd: "/w".into(),
+        mode: "default".into(),
+        queued: vec![
+            Queued {
+                id: "q1".into(),
+                rev: 2,
+                text: "after this".into(),
+                images: 0,
+            },
+            Queued {
+                id: "q3".into(),
+                rev: 1,
+                text: "see the picture".into(),
+                images: 2,
+            },
+        ],
+        ..SessionInfo::default()
+    };
+    check(
+        session,
+        json!({"session_id":"s1","rev":0,"title":"","pinned":false,"cwd":"/w",
+               "mode":"default","busy":false,"waiting":false,"attached_clients":0,
+               "queued":[{"id":"q1","rev":2,"text":"after this"},
+                         {"id":"q3","rev":1,"text":"see the picture","images":2}]}),
+    );
+    // A record from a server before the queue has none.
+    let old: SessionInfo = serde_json::from_value(json!({"session_id":"s1","cwd":"/w",
+        "mode":"default","busy":false,"attached_clients":0}))
+    .unwrap();
+    assert!(old.queued.is_empty());
+}

@@ -16,6 +16,7 @@ export type ClientMessage =
   | { "type": "session.approve", id: number, session_id: string, request_id: string, decision: Decision, input?: unknown, reason?: string, scope?: ApproveScope }
   | { "type": "session.answer", id: number, session_id: string, request_id: string, answers: Record<string, string> }
   | { "type": "session.interrupt", id: number, session_id: string }
+  | { "type": "session.queue", id: number, session_id: string, item: string, rev: number, op: QueueOp }
   | { "type": "session.set_model", id: number, session_id: string, model: string }
   | { "type": "session.set_mode", id: number, session_id: string, mode: string }
   | { "type": "session.agent", id: number, session_id: string, agent_id: string }
@@ -116,6 +117,7 @@ export type SessionInfo = {
   attached_clients: number,
   background?: Background,
   dormant?: boolean,
+  queued?: Array<Queued>,
 };
 
 export type Background = {
@@ -125,6 +127,13 @@ export type Background = {
   action?: string,
   tools: number,
   ended: boolean,
+};
+
+export type Queued = {
+  id: string,
+  rev: number,
+  text: string,
+  images?: number,
 };
 
 export type Command = {
@@ -313,6 +322,12 @@ export type FormOp =
   | { "kind": "save" }
   | { "kind": "reset", field: string }
   | { "kind": "cancel" }
+
+export type QueueOp =
+  | { "kind": "edit", text: string }
+  | { "kind": "withdraw" }
+  | { "kind": "move", to: number }
+  | { "kind": "send_now" }
 
 export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal" | "unauthorized" | "forbidden" | "overloaded" | "deadline_exceeded" | "cancelled" | "too_large" | "unavailable" | "unknown";
 

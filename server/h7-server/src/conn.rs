@@ -910,6 +910,7 @@ fn lane(message: &ClientMessage) -> Lane {
         | SessionApprove { .. }
         | SessionAnswer { .. }
         | SessionInterrupt { .. }
+        | SessionQueue { .. }
         | SessionSetModel { .. }
         | SessionSetMode { .. }
         | ServerStop { .. } => Lane::Control,

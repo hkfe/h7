@@ -925,3 +925,156 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     assert_eq!(users(&dir), 2);
     session.close();
 }
+
+/// The user lines `claude` got in `dir`, in order.
+fn sent_texts(dir: &Path) -> Vec<String> {
+    (log_lines(dir).into_iter())
+        .filter(|l| l["type"] == "user")
+        .map(|l| match &l["message"]["content"] {
+            Value::String(text) => text.clone(),
+            blocks => (blocks.as_array().into_iter().flatten())
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join(""),
+        })
+        .collect()
+}
+
+/// The queue's texts and ids now.
+fn queued(session: &h7_core::Session) -> Vec<(String, u64, String)> {
+    (session.snapshot().queued.iter())
+        .map(|i| (i.id.clone(), i.rev, i.text.clone()))
+        .collect()
+}
+
+/// A folder whose fake `claude` answers `turns` turns, each asking for an
+/// approval first (so each runs until the test allows it).
+fn asking_folder(world: &World, name: &str, turns: usize) -> PathBuf {
+    let dir = world.folder(name, "approval_allow.jsonl");
+    let turn = fs::read_to_string(dir.join("fake-claude.jsonl")).unwrap();
+    fs::write(dir.join("fake-claude.jsonl"), vec![turn; turns].join("\n")).unwrap();
+    dir
+}
+
+/// Allows the open approval in `asked`, and waits for the turn to end.
+fn allow_and_end(session: &h7_core::Session, events: &Receiver<Event>, asked: &[Event]) {
+    let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
+        unreachable!("{asked:?}")
+    };
+    session.approve(request_id, Approval::Allow).unwrap();
+    until(events, |e| matches!(e, Event::TurnEnded { .. }));
+}
+
+#[test]
+fn queued_messages_can_be_edited_and_withdrawn_before_they_go() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_edit", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("first").unwrap();
+    session.send("second").unwrap();
+    assert_eq!(
+        queued(&session),
+        [
+            ("q1".into(), 1, "first".into()),
+            ("q2".into(), 1, "second".into())
+        ]
+    );
+    let before = session.snapshot().version;
+    session.edit_queued("q1", 1, "first, edited").unwrap();
+    assert!(
+        session.snapshot().version > before,
+        "the hub sees the change"
+    );
+    // Another window's edit, made against the old rev, is refused.
+    let stale = session.edit_queued("q1", 1, "other").unwrap_err();
+    assert_eq!(stale.kind(), std::io::ErrorKind::InvalidInput);
+    session.withdraw_queued("q2", 1).unwrap();
+    assert_eq!(queued(&session), [("q1".into(), 2, "first, edited".into())]);
+
+    allow_and_end(&session, &events, &asked);
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert!(session.snapshot().queued.is_empty());
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(sent_texts(&dir), ["create a file", "first, edited"]);
+    assert_eq!(session.phase(), Phase::Idle);
+    session.close();
+}
+
+#[test]
+fn a_queued_message_moves_and_send_now_puts_it_first_while_a_turn_runs() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_move", 4);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    for text in ["a", "b", "c"] {
+        session.send(text).unwrap();
+    }
+    session.move_queued("q1", 1, 2).unwrap();
+    let order = |s: &h7_core::Session| -> Vec<String> {
+        queued(s).into_iter().map(|(_, _, text)| text).collect()
+    };
+    assert_eq!(order(&session), ["b", "c", "a"]);
+    // No steering here: "send now" goes first once the turn ends, and says so.
+    session.send_queued_now("q3", 1).unwrap();
+    assert_eq!(order(&session), ["c", "b", "a"]);
+    let told = until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.contains("next")),
+    );
+    assert!(!told.is_empty());
+
+    allow_and_end(&session, &events, &asked);
+    for _ in 0..3 {
+        let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+        allow_and_end(&session, &events, &asked);
+    }
+    assert_eq!(sent_texts(&dir), ["start", "c", "b", "a"]);
+    session.close();
+}
+
+#[test]
+fn a_kept_queue_comes_back_and_send_now_sends_it_while_idle() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_kept", 1);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let kept = vec![
+        h7_core::QueuedItem {
+            id: "q7".into(),
+            rev: 2,
+            text: "kept one".into(),
+            images: Vec::new(),
+        },
+        h7_core::QueuedItem {
+            id: "q9".into(),
+            rev: 1,
+            text: "kept two".into(),
+            images: Vec::new(),
+        },
+    ];
+    session.set_queue(kept);
+    assert_eq!(
+        queued(&session),
+        [
+            ("q7".into(), 2, "kept one".into()),
+            ("q9".into(), 1, "kept two".into())
+        ]
+    );
+    // Idle: nothing is sent until asked.
+    assert!(!dir.join("fake-claude.log").exists());
+    let events = session.subscribe();
+    session.send_queued_now("q9", 1).unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert!(asked.contains(&Event::UserMessage {
+        text: "kept two".into()
+    }));
+    assert_eq!(queued(&session), [("q7".into(), 2, "kept one".into())]);
+    session.withdraw_queued("q7", 2).unwrap();
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(sent_texts(&dir), ["kept two"]);
+    session.close();
+}

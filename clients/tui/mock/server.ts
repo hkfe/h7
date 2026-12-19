@@ -4,7 +4,7 @@
 import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
-import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
+import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type Queued, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
 
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
@@ -55,8 +55,10 @@ interface Session {
   turn: number
   /** Approvals and questions waiting for a reply. */
   waiting: Map<string, (reply: ClientMessage) => void>
-  /** Messages sent during a turn, each run as a turn of its own after it. */
-  queued: string[]
+  /** Messages sent during a turn, each run as a turn of its own after it (also in `info.queued`). */
+  queued: Queued[]
+  /** The number the next queued message's id gets. */
+  nextQueued: number
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
   pieces: Map<string, UiPiece>
 }
@@ -272,6 +274,7 @@ export class MockServer {
           turn: 0,
           waiting: new Map(),
           queued: [],
+          nextQueued: 1,
           pieces: new Map(),
         }
         this.sessions.set(id, s)
@@ -298,11 +301,35 @@ export class MockServer {
         this.ok(c, m.id)
         // As the server does: a message sent during a turn waits for it to end.
         if (session!.info.busy) {
-          session!.queued.push(m.text)
+          session!.queued.push({ id: `q${session!.nextQueued++}`, rev: 1, text: m.text })
+          this.update(session!, { queued: [...session!.queued] })
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
         }
         return this.runTurn(session!, m.text)
+      case "session.queue": {
+        if (!needSession()) return
+        // As the server does: a change names the rev it saw.
+        const s = session!
+        const at = s.queued.findIndex((q) => q.id === m.item)
+        if (at < 0) return this.error(c, m.id, "not_found", `no queued message ${m.item}: it was sent or withdrawn`)
+        const item = s.queued[at]!
+        if (item.rev !== m.rev) return this.error(c, m.id, "bad_request", `queued message ${m.item} changed (rev ${item.rev}, not ${m.rev}): look again`)
+        const op = m.op
+        if (op.kind === "edit") s.queued[at] = { ...item, rev: item.rev + 1, text: op.text }
+        else s.queued.splice(at, 1)
+        if (op.kind === "move") s.queued.splice(Math.min(op.to, s.queued.length), 0, item)
+        if (op.kind === "send_now") {
+          if (s.info.busy) {
+            s.queued.unshift(item)
+            this.emit(s, { kind: "notice", text: "It goes next: Claude cannot take a message in the middle of a turn, so it is sent when this turn ends.", level: "info" })
+          }
+        }
+        this.ok(c, m.id)
+        this.update(s, { queued: [...s.queued] })
+        if (op.kind === "send_now" && !s.info.busy) void this.runTurn(s, item.text)
+        return
+      }
       case "session.approve":
       case "session.answer": {
         if (!needSession()) return
@@ -577,7 +604,10 @@ export class MockServer {
     this.status(s)
     // The next queued message, as the server sends it once a turn ends.
     const next = s.queued.shift()
-    if (next !== undefined) void this.runTurn(s, next)
+    if (next !== undefined) {
+      this.update(s, { queued: [...s.queued] })
+      void this.runTurn(s, next.text)
+    }
   }
 }
 

@@ -99,6 +99,14 @@ client declares (`protocol/rust/src/caps.rs`).
   client without it, protocol 6 included, never gets a form.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
+- The queue is the server's: `SessionInfo.queued` lists the messages
+  waiting for the running turn to end (`id`, `rev`, `text`, `images`
+  count), first to go first, and the server keeps them across a
+  restart. `session.queue` (`session_id`, `item`, `rev`, `op`) edits one
+  (`edit` with `text`), takes it back (`withdraw`), moves it (`move`
+  with `to`, 0 going next) or sends it (`send_now`: at once while idle,
+  else it goes next). A change against an old `rev` is `bad_request`; an
+  item already sent or withdrawn is `not_found`.
 
 ## 6
 

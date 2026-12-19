@@ -633,3 +633,66 @@ async fn a_dormant_thread_keeps_its_last_activity_across_a_restart() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+#[tokio::test]
+async fn queued_messages_survive_a_restart_with_their_ids_and_edits() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    a.events_until("approval_needed").await;
+    for text in ["then the docs", "and the tests"] {
+        a.request(json!({"type":"session.send","session_id":id,"text":text}))
+            .await
+            .unwrap();
+    }
+    let change = |item: &str, rev: u64, op: Value| json!({"type":"session.queue","session_id":id,"item":item,"rev":rev,"op":op});
+    a.request(change(
+        "q1",
+        1,
+        json!({"kind":"edit","text":"then the README"}),
+    ))
+    .await
+    .unwrap();
+    // Made against the rev before that edit: refused, nothing changes.
+    let stale = a
+        .request(change("q1", 1, json!({"kind":"withdraw"})))
+        .await
+        .unwrap_err();
+    assert_eq!(stale["code"], "bad_request", "{stale}");
+    let gone = a
+        .request(change("q9", 1, json!({"kind":"withdraw"})))
+        .await
+        .unwrap_err();
+    assert_eq!(gone["code"], "not_found", "{gone}");
+    let expected = json!([
+        {"id":"q1","rev":2,"text":"then the README"},
+        {"id":"q2","rev":1,"text":"and the tests"}
+    ]);
+    // Every window's list shows the queue.
+    let listed_now = sessions(&mut a).await;
+    assert_eq!(listed_now[0]["queued"], expected, "{listed_now:?}");
+    let chat = listed_now[0]["chat_id"].as_str().unwrap().to_string();
+    stored_chat_as(&server, &dir, &chat);
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = server.client().await;
+    let again = listed(&mut b, &chat).await;
+    assert_eq!(again["queued"], expected, "{again}");
+    // Still editable, by the ids it had.
+    b.request(
+        json!({"type":"session.queue","session_id":again["session_id"],
+                     "item":"q2","rev":1,"op":{"kind":"withdraw"}}),
+    )
+    .await
+    .unwrap();
+    let after = listed(&mut b, &chat).await;
+    assert_eq!(after["queued"], json!([expected[0]]), "{after}");
+}

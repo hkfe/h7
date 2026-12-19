@@ -11,7 +11,7 @@ use h7_lua::{Check, Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
     ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
     ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
-    MAX_IMAGE_BYTES, MAX_IMAGES, Scope, SessionsListResult, Source, UiItem, UiKeyResult,
+    MAX_IMAGE_BYTES, MAX_IMAGES, QueueOp, Scope, SessionsListResult, Source, UiItem, UiKeyResult,
     UiLoadResult,
 };
 use serde_json::json;
@@ -144,6 +144,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
         ClientMessage::SessionInterrupt { session_id, .. } => {
             with_session(hub, &session_id, |s| s.interrupt())
         }
+        ClientMessage::SessionQueue {
+            session_id,
+            item,
+            rev,
+            op,
+            ..
+        } => settled(hub, queue_change(hub, &session_id, &item, rev, op)),
         ClientMessage::SessionSetModel {
             session_id, model, ..
         } => settled(hub, with_session(hub, &session_id, |s| s.set_model(&model))),
@@ -336,6 +343,37 @@ fn with_session(
         let code = match e.kind() {
             io::ErrorKind::NotFound => ErrorCode::NotFound,
             _ => ErrorCode::ClaudeFailed,
+        };
+        (code, e.to_string())
+    })
+}
+
+/// Changes a queued message. A change made against an old rev is a
+/// `bad_request`: the window looks again and retries.
+fn queue_change(
+    hub: &Hub,
+    session_id: &str,
+    item: &str,
+    rev: u64,
+    op: QueueOp,
+) -> Result<serde_json::Value, Failure> {
+    let session = hub
+        .session(session_id)
+        .ok_or_else(|| no_session(session_id))?;
+    let done = match op {
+        QueueOp::Edit { text } => session.edit_queued(item, rev, &text),
+        QueueOp::Withdraw => session.withdraw_queued(item, rev),
+        QueueOp::Move { to } => session.move_queued(item, rev, to as usize),
+        QueueOp::SendNow => session.send_queued_now(item, rev),
+    };
+    done.map(|()| json!({})).map_err(|e| {
+        let code = match e.kind() {
+            io::ErrorKind::NotFound => ErrorCode::NotFound,
+            io::ErrorKind::InvalidInput => ErrorCode::BadRequest,
+            _ => {
+                log::write(format!("session {session_id}: {e}"));
+                ErrorCode::ClaudeFailed
+            }
         };
         (code, e.to_string())
     })

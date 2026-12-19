@@ -99,6 +99,17 @@ pub enum ClientMessage {
     },
     #[serde(rename = "session.interrupt")]
     SessionInterrupt { id: u64, session_id: String },
+    /// Protocol 7: changes queued message `item` of the thread (see
+    /// `SessionInfo.queued`), if `rev` is still its rev; else
+    /// `bad_request`, and `not_found` once it was sent or withdrawn.
+    #[serde(rename = "session.queue")]
+    SessionQueue {
+        id: u64,
+        session_id: String,
+        item: String,
+        rev: u64,
+        op: QueueOp,
+    },
     #[serde(rename = "session.set_model")]
     SessionSetModel {
         id: u64,
@@ -218,6 +229,7 @@ impl ClientMessage {
             | ClientMessage::SessionApprove { id, .. }
             | ClientMessage::SessionAnswer { id, .. }
             | ClientMessage::SessionInterrupt { id, .. }
+            | ClientMessage::SessionQueue { id, .. }
             | ClientMessage::SessionSetModel { id, .. }
             | ClientMessage::SessionSetMode { id, .. }
             | ClientMessage::SessionAgent { id, .. }
@@ -438,6 +450,21 @@ pub enum ApproveScope {
     Session,
     Folder,
     Global,
+}
+
+/// What a `session.queue` does to a queued message.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum QueueOp {
+    /// Replaces its text; its images stay.
+    Edit { text: String },
+    /// Takes it back: it is not sent.
+    Withdraw,
+    /// Moves it to place `to` (0 goes next).
+    Move { to: u32 },
+    /// Sends it at once if no turn runs; else it goes next.
+    SendNow,
 }
 
 /// What a `ui.form.reply` does.
