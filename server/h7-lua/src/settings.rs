@@ -136,6 +136,8 @@ pub struct Book {
     pub needs: BTreeMap<String, Vec<String>>,
     /// Each manifest read, loaded or not: its schema and version.
     pub read: BTreeMap<String, (u32, String)>,
+    /// Each manifest read: its description, and whether H7 ships it.
+    pub about: BTreeMap<String, (String, bool)>,
     /// Why each refused plugin did not load, one line.
     pub why_not: BTreeMap<String, String>,
 }

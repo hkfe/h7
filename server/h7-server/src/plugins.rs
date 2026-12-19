@@ -472,6 +472,15 @@ fn folder_brings(core: &Core, cwd: &Path, plugin: &str) -> bool {
             || folder.join(plugin).join("init.luau").is_file())
 }
 
+/// Which plugins may use `h7.plugins` (the `manage` permission): H7's
+/// default plugins may; others once allowed from a shell. Never asked.
+fn manage_access(grants: &Grants) -> h7_lua::ManageAccess {
+    let grants = grants.clone();
+    h7_lua::ManageAccess {
+        allowed: Arc::new(move |id: &PluginId| grants.allowed(id, "manage")),
+    }
+}
+
 /// How plugins turn Claude's approvals off (`bypassPermissions`): H7's
 /// default plugins may; others once the user said so.
 fn bypass_access(grants: &Grants) -> BypassAccess {
@@ -1047,6 +1056,7 @@ impl Plugins {
                 }
                 host.run_timers();
                 host.note_lazy();
+                host.answer_health();
                 if checked.elapsed() >= RELOAD_CHECK {
                     checked = Instant::now();
                     host.reload_changed();
@@ -1933,6 +1943,23 @@ impl Host {
 
     /// After a lazy plugin loaded on first use, listens again: it may want
     /// other events, and no longer the ones that loaded it.
+    /// Answers plugin managers' `h7.plugins.health` calls, between
+    /// entry points.
+    fn answer_health(&mut self) {
+        let mut ran = false;
+        for key in self.keys() {
+            if !self.runtime(&key).is_some_and(|s| s.health_asked()) {
+                continue;
+            }
+            ran = true;
+            self.run_without_session(&key, |scripts| scripts.answer_health());
+        }
+        if ran {
+            self.fan_out();
+            self.forget_dropped();
+        }
+    }
+
     fn note_lazy(&mut self) {
         let mut any = self.global.take_activated();
         for runtime in self.folders.values_mut() {
@@ -2266,6 +2293,7 @@ impl Host {
             history: Some(history_access(&grants, core, &hub, &at)),
             net: Some(net_access(&grants, &self.net, &at)),
             bypass: Some(bypass_access(&grants)),
+            manage: Some(manage_access(&grants)),
             about: Some(h7_lua::About {
                 version: env!("CARGO_PKG_VERSION").into(),
                 git_ref: crate::pkg::REGISTRY_REF.into(),
@@ -2488,6 +2516,8 @@ impl Host {
                 // And what its plugins raised, with their rate limit.
                 if let Some(old) = self.runtime(&key) {
                     scripts.adopt_problems(old);
+                    // What its plugins had open closes in every window.
+                    scripts.adopt_views(old);
                 }
                 match &key {
                     RuntimeKey::Global => self.global = scripts,

@@ -594,6 +594,76 @@ Delete the shared index for all plugins. Claude's chat files stay intact.
 
 Since 1.0.
 
+### `h7.plugins`
+
+```luau
+h7.plugins: {...}
+```
+
+For plugin managers, with the manage permission (H7's own defaults have it; others from a shell: h7-server plugin allow <name> manage; never a project folder's plugin). Each call raises without it.
+
+Since 1.1.
+
+### `h7.plugins.list`
+
+```luau
+h7.plugins.list: () -> {PluginInfo}
+```
+
+Every plugin here and its state.
+
+Since 1.1.
+
+### `h7.plugins.stats`
+
+```luau
+h7.plugins.stats: () -> {[string]: PluginCost}
+```
+
+Each plugin's costs, by name.
+
+Since 1.1.
+
+### `h7.plugins.log`
+
+```luau
+h7.plugins.log: (name: string, n: number?) -> {string}
+```
+
+A plugin's last n log lines (at most 200), oldest first.
+
+Since 1.1.
+
+### `h7.plugins.help`
+
+```luau
+h7.plugins.help: (code: string) -> ErrorHelp?
+```
+
+H7's catalog entry for an error code (h7/<code> or <code>), or nil.
+
+Since 1.1.
+
+### `h7.plugins.health`
+
+```luau
+h7.plugins.health: (name: string, done: (report: HealthReport, ctx: Context) -> ()) -> ()
+```
+
+H7's checks of a plugin and its own health(), later: done gets {name, checks = {{level?, text, code?}}} (level nil when the check passed), or {name, error}. At most 8 wait at once.
+
+Since 1.1.
+
+### `h7.plugins.enable`
+
+```luau
+h7.plugins.enable: (name: string, on: boolean) -> ()
+```
+
+Turn a plugin on or off (plugins.disabled in config.toml); the plugins reload with it.
+
+Since 1.1.
+
 ### `h7.spawn`
 
 ```luau
@@ -3261,6 +3331,109 @@ export type HistoryBatch = {
 A batch of h7.history.scan: pass cursor to the next call. reset lists chats to read again from the start, gone the chats deleted.
 
 Since 1.0.
+
+### `PluginInfo`
+
+```luau
+export type PluginInfo = {
+  name: string,
+  version: string?,
+  description: string?,
+  --- The plugin.toml schema, 1 or 2; nil without one.
+  schema: number?,
+  --- "loaded", "lazy" (loads on first use), "waiting", "failed",
+  --- "blocked" (its manifest or dependencies refused it), "disabled"
+  --- (plugins.disabled), "off" (after repeated errors) or "unreadable".
+  state: string,
+  --- Why it is not loaded, when H7 knows.
+  why: string?,
+  --- "builtin", "home" or "folder".
+  origin: string,
+  --- H7 ships it.
+  default: boolean,
+  lazy: boolean,
+}
+```
+
+A plugin as h7.plugins.list gives it.
+
+Since 1.1.
+
+### `EntryCost`
+
+```luau
+export type EntryCost = {
+  count: number,
+  total_ms: number,
+  max_ms: number,
+  p95_ms: number?,
+}
+```
+
+What one kind of entry point of a plugin cost (h7.plugins.stats).
+
+Since 1.1.
+
+### `PluginCost`
+
+```luau
+export type PluginCost = {
+  load_ms: number?,
+  overruns: number,
+  errors: number,
+  --- By kind: "event", "key", "call" (commands and callbacks), "timer",
+  --- "approval".
+  entries: {[string]: EntryCost},
+}
+```
+
+A plugin's costs since H7 started (h7.plugins.stats).
+
+Since 1.1.
+
+### `HealthCheck`
+
+```luau
+export type HealthCheck = {
+  --- nil when it passed; else "error", "warn" or "info".
+  level: string?,
+  text: string,
+  code: string?,
+}
+```
+
+One check of a plugin's health.
+
+Since 1.1.
+
+### `HealthReport`
+
+```luau
+export type HealthReport = {
+  name: string,
+  checks: {HealthCheck}?,
+  error: string?,
+}
+```
+
+What h7.plugins.health found.
+
+Since 1.1.
+
+### `ErrorHelp`
+
+```luau
+export type ErrorHelp = {
+  --- "error", "warn" or "info".
+  level: string,
+  message: string,
+  help: string,
+}
+```
+
+An entry of H7's error catalog (h7.plugins.help).
+
+Since 1.1.
 
 ### `IndexProgress`
 

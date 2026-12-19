@@ -111,6 +111,11 @@ impl StatsBook {
         self.with(|book| book.get(id).cloned())
     }
 
+    /// Every plugin's numbers.
+    pub fn all(&self) -> Vec<(PluginId, PluginStats)> {
+        self.with(|book| book.iter().map(|(id, s)| (id.clone(), s.clone())).collect())
+    }
+
     fn with<T>(&self, f: impl FnOnce(&mut BTreeMap<PluginId, PluginStats>) -> T) -> T {
         let mut book = match self.0.lock() {
             Ok(book) => book,

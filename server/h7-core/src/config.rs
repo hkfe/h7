@@ -428,6 +428,31 @@ pub fn reset(
     })
 }
 
+/// Puts plugin `name` in `plugins.disabled` (`off`), or takes it out; the
+/// rest of the file stays as it is.
+pub fn set_disabled(home: &Path, name: &str, off: bool) -> Result<Rev, ConfigError> {
+    edit(home, None, |doc| {
+        let plugins = table_at(doc, &["plugins"])?;
+        let item = plugins
+            .entry("disabled")
+            .or_insert(Item::Value(toml_edit::Array::new().into()));
+        let Some(list) = item.as_array_mut() else {
+            return Err(ConfigError::NotATable("plugins.disabled".into()));
+        };
+        // `name` or `name.luau`: H7 reads both.
+        let is = |v: &toml_edit::Value| {
+            (v.as_str()).is_some_and(|s| s.strip_suffix(".luau").unwrap_or(s) == name)
+        };
+        let there = list.iter().any(is);
+        if off && !there {
+            list.push(name);
+        } else if !off && there {
+            list.retain(|v| !is(v));
+        }
+        Ok(())
+    })
+}
+
 /// One setting of a plugin to save: its key, the older names it was read
 /// from (its `renamed_from`), and the value (`None`: back to the default).
 pub struct SettingChange {

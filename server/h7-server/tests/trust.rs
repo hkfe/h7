@@ -192,9 +192,19 @@ h7.command("hello", "Say hello", function(args, ctx) ctx.notify("hi") end)
     let scripts_of = |name: &str| -> Vec<String> {
         (list["commands"].as_array().unwrap().iter())
             .filter(|c| c["name"] == name)
-            .map(|c| c["script"].as_str().unwrap_or_default().to_string())
+            .map(|c| c["detail"].as_str().unwrap_or_default().to_string())
             .collect()
     };
+    // The one that runs is the global manager's.
+    let runs = (list["commands"].as_array().unwrap().iter())
+        .find(|c| c["name"] == "plugins" && c["runs"] == true)
+        .map(|c| c["detail"].clone());
+    assert!(
+        runs.as_ref()
+            .and_then(|d| d.as_str())
+            .is_some_and(|d| d.contains("manager/")),
+        "{list}"
+    );
     assert!(
         scripts_of("plugins").iter().all(|s| !s.starts_with(".h7/")),
         "{list}"
@@ -204,9 +214,9 @@ h7.command("hello", "Say hello", function(args, ctx) ctx.notify("hi") end)
         "{list}"
     );
     // Running it there never reaches the folder's plugin: the global
-    // runtime has no /plugins (yet), so nothing handles it.
+    // runtime's manager handles it.
     let run = json!({"type":"command.run","cwd":dir,"name":"plugins","args":""});
-    assert_eq!(client.request(run).await.unwrap()["handled"], false);
+    assert_eq!(client.request(run).await.unwrap()["handled"], true);
     let run = json!({"type":"command.run","cwd":dir,"name":"hello","args":""});
     assert_eq!(client.request(run).await.unwrap()["handled"], true);
 }
