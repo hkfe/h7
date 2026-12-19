@@ -68,5 +68,56 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(release.next_version("patch", current, True), current)
 
 
+
+class RollingAssetsTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def archive(self, name: str, data: bytes, listed: bool = True, lie: bool = False) -> str:
+        import hashlib
+
+        (self.dir / name).write_bytes(data)
+        digest = hashlib.sha256(data + (b"x" if lie else b"")).hexdigest()
+        if listed:
+            (self.dir / (name + ".sha256")).write_text(f"{digest}  {name}\n")
+        return hashlib.sha256(data).hexdigest()
+
+    def test_sums_and_manifest(self):
+        import datetime
+
+        v = "0.4.0-nightly.202612190341"
+        a = self.archive(f"h7-{v}-x86_64-pc-windows-msvc.zip", b"win")
+        b = self.archive(f"h7-{v}-aarch64-unknown-linux-gnu.tar.gz", b"linux")
+        now = datetime.datetime(2026, 12, 19, 3, 41, tzinfo=datetime.timezone.utc)
+        manifest = release.rolling_assets(self.dir, v, "nightly", "abc123", now)
+        self.assertEqual(
+            (self.dir / "SHA256SUMS").read_text(),
+            f"{b}  h7-{v}-aarch64-unknown-linux-gnu.tar.gz\n{a}  h7-{v}-x86_64-pc-windows-msvc.zip\n",
+        )
+        self.assertEqual(list(self.dir.glob("*.sha256")), [])
+        on_disk = json.loads((self.dir / "manifest.json").read_text())
+        self.assertEqual(on_disk, manifest)
+        self.assertEqual((manifest["version"], manifest["channel"], manifest["commit"]), (v, "nightly", "abc123"))
+        self.assertEqual(manifest["date"], "2026-12-19T03:41:00Z")
+        self.assertEqual(
+            manifest["assets"]["x86_64-pc-windows-msvc"],
+            {"name": f"h7-{v}-x86_64-pc-windows-msvc.zip", "sha256": a, "size": 3},
+        )
+
+    def test_refuses_what_does_not_add_up(self):
+        v = "0.4.0-pr.7.202612190341"
+        with self.assertRaises(SystemExit):
+            release.rolling_assets(self.dir, v, "pr:7", "abc")  # no archive
+        self.archive(f"h7-{v}-aarch64-apple-darwin.tar.gz", b"mac", lie=True)
+        with self.assertRaises(SystemExit):
+            release.rolling_assets(self.dir, v, "pr:7", "abc")  # wrong .sha256
+        (self.dir / f"h7-{v}-aarch64-apple-darwin.tar.gz.sha256").unlink()
+        self.archive("h7-0.3.0-aarch64-apple-darwin.tar.gz", b"old", listed=False)
+        with self.assertRaises(SystemExit):
+            release.rolling_assets(self.dir, v, "pr:7", "abc")  # another version
+        with self.assertRaises(SystemExit):
+            release.rolling_assets(self.dir, "not-a-version", "pr:7", "abc")
+
 if __name__ == "__main__":
     unittest.main()

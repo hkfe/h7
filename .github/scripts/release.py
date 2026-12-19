@@ -22,6 +22,12 @@
         includes iteration 01's, and the hand-written notes cover it.
     release.py section V
         Print the body of the `## [V]` section of CHANGELOG.md.
+    release.py rolling-assets DIR --version V --channel C --commit SHA
+        Turn the archives build.yml made in DIR into a release's assets:
+        their <archive>.sha256 files become one SHA256SUMS (each checked),
+        and manifest.json lists version, channel, commit, date and, per
+        target, the archive's name, SHA-256 and size. For the nightly and
+        preview releases (nightly.yml, preview.yml).
 
 Version rules (Semantic Versioning, https://semver.org):
     patch  X.Y.Z -> X.Y.(Z+1)
@@ -35,6 +41,8 @@ cut a pre-release. Before 1.0.0 breaking changes bump minor, not major:
 from __future__ import annotations
 
 import argparse
+import datetime
+import hashlib
 import json
 import re
 import subprocess
@@ -265,6 +273,43 @@ def changelog_section(version: str) -> str:
     return text[match.end() : end].strip()
 
 
+ARCHIVE = re.compile(r"^h7-(?P<version>.+)-(?P<target>[a-z0-9_]+-(?:pc|apple|unknown)-[a-z0-9_]+(?:-[a-z0-9_]+)?)\.(?:zip|tar\.gz)$")
+
+
+def rolling_assets(folder: Path, version: str, channel: str, commit: str, now: datetime.datetime | None = None) -> dict:
+    """Writes ``SHA256SUMS`` and ``manifest.json`` in ``folder``; returns the
+    manifest. Every archive must be of ``version`` and match its
+    ``.sha256`` file, which is then removed."""
+    if not SEMVER.match(version):
+        fail(f"{version!r} is not a semantic version")
+    archives = sorted(p for p in folder.iterdir() if ARCHIVE.match(p.name))
+    if not archives:
+        fail(f"{folder} holds no h7-<version>-<target> archive")
+    lines, assets = [], {}
+    for archive in archives:
+        m = ARCHIVE.match(archive.name)
+        assert m
+        if m.group("version") != version:
+            fail(f"{archive.name} is not of version {version}")
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        listed = folder / (archive.name + ".sha256")
+        if listed.exists():
+            said = listed.read_text(encoding="utf-8").split()
+            if not said or said[0].lower() != digest:
+                fail(f"{archive.name} does not match {listed.name}")
+            listed.unlink()
+        lines.append(f"{digest}  {archive.name}\n")
+        assets[m.group("target")] = {"name": archive.name, "sha256": digest, "size": archive.stat().st_size}
+    left = sorted(p.name for p in folder.glob("*.sha256"))
+    if left:
+        fail(f"{', '.join(left)} belong to no archive")
+    (folder / "SHA256SUMS").write_text("".join(lines), encoding="utf-8", newline="\n")
+    when = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    manifest = {"version": version, "channel": channel, "commit": commit, "date": when, "assets": assets}
+    (folder / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return manifest
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -282,6 +327,11 @@ def main() -> None:
     p_log.add_argument("--last-tag")
     p_sec = sub.add_parser("section")
     p_sec.add_argument("version")
+    p_roll = sub.add_parser("rolling-assets")
+    p_roll.add_argument("folder", type=Path)
+    p_roll.add_argument("--version", required=True)
+    p_roll.add_argument("--channel", required=True)
+    p_roll.add_argument("--commit", required=True)
     args = parser.parse_args()
 
     if args.command == "current":
@@ -294,6 +344,9 @@ def main() -> None:
         write_changelog(args.version, args.date, args.prs_json, args.last_tag or None)
     elif args.command == "section":
         print(changelog_section(args.version))
+    elif args.command == "rolling-assets":
+        manifest = rolling_assets(args.folder, args.version, args.channel, args.commit)
+        print(f"SHA256SUMS and manifest.json for {len(manifest['assets'])} archive(s) of {args.version}")
 
 
 if __name__ == "__main__":
