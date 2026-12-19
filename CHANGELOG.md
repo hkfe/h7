@@ -18,12 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window that would overwrite the first is refused.
 - **`/plugins`, the plugin manager** (a default plugin). It lists every
   plugin with its state, version and load time, problems first; `tab`
-  shows what each costs (`o` sorts), then what is wrong; `enter` opens a
-  plugin's log, `h` its health; `d` turns a plugin on or off; `s` opens its
-  settings.
+  shows the registry's plugins (`enter` composes the install), the
+  updates with their release notes, what each costs (`o` sorts), then what
+  is wrong; `enter` opens a plugin's log, `h` its health; `d` turns a
+  plugin on or off; `s` opens its settings.
 - **`h7.plugins` for plugin managers.** A plugin with the `manage`
-  permission lists every plugin and its state, reads each one's costs and
-  log, looks up an error code, and turns plugins on or off.
+  permission lists every plugin and its state, reads each one's costs,
+  log and health, reads what the registry has (`h7.plugins.registry`),
+  looks up an error code, and turns plugins on or off.
 - **Lazy plugins.** A schema-2 plugin with `[load] lazy = true` loads on
   first use: one of its declared commands or keys, an event in
   `load.events`, a session opening in a folder matching `load.files`, or

@@ -53,6 +53,7 @@ static RUNNING: Mutex<()> = Mutex::new(());
 /// refused before Python runs.
 pub const ALLOWED: &[&str] = &[
     "search",
+    "available",
     "info",
     "install",
     "update",
@@ -74,7 +75,10 @@ pub fn run(home: &Path, args: &str) -> Output {
 
 /// Runs `/plugin` with its arguments as given.
 pub fn run_argv(home: &Path, words: &[String]) -> Output {
-    let _one_at_a_time = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
+    // `available` only reads (a plugin manager's Browse, which may wait
+    // on the network): it never holds back a command that writes.
+    let _one_at_a_time = (command_of(words) != Some("available"))
+        .then(|| RUNNING.lock().unwrap_or_else(|p| p.into_inner()));
     match command_of(words) {
         Some("reset-defaults") => return reset_defaults(home, &reset_words(words)),
         Some("allow") => {

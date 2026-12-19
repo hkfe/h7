@@ -474,10 +474,33 @@ fn folder_brings(core: &Core, cwd: &Path, plugin: &str) -> bool {
 
 /// Which plugins may use `h7.plugins` (the `manage` permission): H7's
 /// default plugins may; others once allowed from a shell. Never asked.
-fn manage_access(grants: &Grants) -> h7_lua::ManageAccess {
+fn manage_access(grants: &Grants, home: &Path, hub: &Weak<Hub>, at: &At) -> h7_lua::ManageAccess {
     let grants = grants.clone();
+    let (home, hub, at) = (home.to_path_buf(), hub.clone(), at.clone());
     h7_lua::ManageAccess {
         allowed: Arc::new(move |id: &PluginId| grants.allowed(id, "manage")),
+        // `h7 plugin available` (the install handler, in Python), off the
+        // plugin thread: it may fetch the registry.
+        registry: Some(Arc::new(move |id: u64, session: Option<&Session>| {
+            let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
+            let (home, jobs, runtime, here) =
+                (home.clone(), at.jobs.clone(), at.key.clone(), at.now());
+            thread::spawn(move || {
+                let out = crate::pkg::run_argv(&home, &["available".to_string()]);
+                let result = if out.failed {
+                    Err(out.lines.join("\n"))
+                } else {
+                    Ok(out.lines)
+                };
+                let _ = jobs.send(Job::RegistryRead {
+                    runtime,
+                    here,
+                    session_id,
+                    id,
+                    result,
+                });
+            });
+        })),
     }
 }
 
@@ -946,6 +969,16 @@ enum Job {
         session_id: Option<String>,
         id: u64,
         result: Result<RunOutput, String>,
+    },
+    /// A plugin manager's read of the registry has its answer.
+    RegistryRead {
+        runtime: RuntimeKey,
+        /// The folder of the job that asked.
+        here: Option<PathBuf>,
+        /// The thread the call was about, if any.
+        session_id: Option<String>,
+        id: u64,
+        result: Result<Vec<String>, String>,
     },
     /// An HTTP request a script made has its response.
     Fetched {
@@ -1616,6 +1649,20 @@ impl Host {
                 scripts.ran(id, result);
                 let ui = scripts.take_output();
                 self.deliver(&runtime, session_id, ui);
+            }
+            Job::RegistryRead {
+                runtime,
+                here,
+                session_id,
+                id,
+                result,
+            } => {
+                self.at(here.as_deref());
+                if let Some(scripts) = self.runtime(&runtime) {
+                    scripts.registry_read(id, result);
+                    let ui = scripts.take_output();
+                    self.deliver(&runtime, session_id, ui);
+                }
             }
             Job::Fetched {
                 runtime,
@@ -2293,7 +2340,7 @@ impl Host {
             history: Some(history_access(&grants, core, &hub, &at)),
             net: Some(net_access(&grants, &self.net, &at)),
             bypass: Some(bypass_access(&grants)),
-            manage: Some(manage_access(&grants)),
+            manage: Some(manage_access(&grants, core.h7_home(), &hub, &at)),
             about: Some(h7_lua::About {
                 version: env!("CARGO_PKG_VERSION").into(),
                 git_ref: crate::pkg::REGISTRY_REF.into(),
