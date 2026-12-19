@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Homebrew and Scoop install from hkfe/h7.** The formula is
+  `HomebrewFormula/h7.rb` and the Scoop manifest
+  `packaging/scoop/h7.json`, next to the winget manifests in
+  `packaging/winget/`. Install with
+  `brew tap hkfe/h7 https://github.com/hkfe/h7` and
+  `brew install hkfe/h7/h7`, or
+  `scoop install https://raw.githubusercontent.com/hkfe/h7/staging/packaging/scoop/h7.json`.
+  The old `hkfe/homebrew-h7` and `hkfe/scoop-h7` repositories are
+  archived; on a tap from them, run `brew untap --force hkfe/h7` and tap
+  again.
+
 ## [0.4.0] - 2026-12-19
 
 ### Upgrading from 0.3.0

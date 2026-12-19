@@ -106,8 +106,8 @@ Or with a package manager (see [docs/packages.md](docs/packages.md)):
 
 | Where | Command |
 | --- | --- |
-| Homebrew (macOS, Linux) | `brew install hkfe/h7/h7` |
-| Scoop (Windows) | `scoop bucket add h7 https://github.com/hkfe/scoop-h7`, then `scoop install h7` |
+| Homebrew (macOS, Linux) | `brew tap hkfe/h7 https://github.com/hkfe/h7`, then `brew install hkfe/h7/h7` |
+| Scoop (Windows) | `scoop install https://raw.githubusercontent.com/hkfe/h7/staging/packaging/scoop/h7.json` |
 | winget (Windows) | `winget install hkfe.H7` (once [its first manifest](https://github.com/microsoft/winget-pkgs/pull/511578) is merged) |
 | Debian, Ubuntu | the `.deb` from the [release](https://github.com/hkfe/h7/releases/latest): `sudo apt install ./h7_<version>_amd64.deb` |
 | Docker (server only) | `docker pull ghcr.io/hkfe/h7-server` (see [docs/docker.md](docs/docker.md)) |

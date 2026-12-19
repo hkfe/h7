@@ -146,6 +146,8 @@ NO_JOB = [
     "site/*",
     "vercel.json",
     "packaging/*",
+    # The Homebrew formula: hkfe/h7 is its own tap, and brew reads it there.
+    "HomebrewFormula/*",
     "LICENSE",
     ".gitignore",
     ".gitattributes",
