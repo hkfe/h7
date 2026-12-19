@@ -524,3 +524,32 @@ fn ping_answers_while_a_call_is_still_running() {
     assert_eq!(answers[2]["result"]["content"][0]["text"], "done");
     assert_eq!(answers[2]["result"]["isError"], false);
 }
+
+#[test]
+fn a_host_that_panics_answers_an_internal_error_and_serving_goes_on() {
+    struct Panics;
+    impl ToolHost for Panics {
+        fn list(&self) -> Result<Vec<Tool>, String> {
+            Ok(Vec::new())
+        }
+        fn call(&self, _: &str, _: Value) -> Result<CallOutput, CallError> {
+            panic!("tool host bug");
+        }
+    }
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+        "\n",
+    );
+    let mut out = Vec::new();
+    serve(input.as_bytes(), &mut out, Panics).unwrap();
+    let mut lines = answers(&out);
+    lines.sort_by_key(|l| l["id"].as_i64());
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[1]["id"], 2);
+    assert_eq!(lines[1]["error"]["code"], INTERNAL_ERROR);
+    assert_eq!(lines[2], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
+}

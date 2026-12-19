@@ -14,9 +14,12 @@
 //! - `tools/list` and `tools/call` run on their own threads, so a slow
 //!   tool never holds up `ping` or other calls. Answers may come out of
 //!   order; the client matches them by id. A cancelled call still runs to
-//!   the end and still answers, and the client drops that answer.
+//!   the end and still answers, and the client drops that answer. A call
+//!   whose host panics, or whose thread cannot start, answers an internal
+//!   error.
 
 use std::io::{self, BufRead, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
 
@@ -106,6 +109,14 @@ impl Job {
             Work::Call { name, arguments } => call(host, &name, arguments),
         };
         reply(&self.id, result)
+    }
+
+    /// Like [`Job::run`], but a host that panics answers an internal
+    /// error instead of leaving the request unanswered.
+    fn run_caught(self, host: &impl ToolHost) -> Value {
+        let id = self.id.clone();
+        panic::catch_unwind(AssertUnwindSafe(|| self.run(host)))
+            .unwrap_or_else(|_| error(&id, INTERNAL_ERROR, "the tool host failed"))
     }
 }
 
@@ -240,13 +251,19 @@ where
                 Step::Quiet => {}
                 Step::Answer(answer) => send(output_ref, &answer)?,
                 Step::Run(job) => {
-                    thread::Builder::new()
+                    let id = job.id.clone();
+                    let spawned = thread::Builder::new()
                         .name("h7-mcp-call".into())
                         .spawn_scoped(scope, move || {
-                            if let Err(e) = send(output_ref, &job.run(host)) {
+                            if let Err(e) = send(output_ref, &job.run_caught(host)) {
                                 *lock(broken_ref) = Some(e);
                             }
-                        })?;
+                        });
+                    // No thread for this call: answer it and keep serving.
+                    if spawned.is_err() {
+                        let answer = error(&id, INTERNAL_ERROR, "could not start the call");
+                        send(output_ref, &answer)?;
+                    }
                 }
             }
             if let Some(e) = lock(broken_ref).take() {
