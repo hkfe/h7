@@ -392,7 +392,12 @@ class InstallTest(InstallCase):
         if WINDOWS:
             # The PATH a new terminal reads from the registry has it, and so
             # does this PowerShell, checked before it says so.
-            self.assertIn(f"new terminals run h7 from {self.home / 'bin'}", done.stdout)
+            # (Or, off CI, the h7 on this PC's PATH that comes first, named.)
+            self.assertTrue(
+                f"new terminals run h7 from {self.home / 'bin'}" in done.stdout
+                or "comes first on your PATH" in done.stdout,
+                done.stdout,
+            )
             self.assertIn("h7 runs in this PowerShell now", done.stdout)
 
 
