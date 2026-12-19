@@ -174,6 +174,30 @@ test("open_session (the agents dashboard's enter on a background session) switch
   }
 })
 
+test("/clear in a thread from another folder starts the new chat in the thread's folder, not the window's", async () => {
+  w = await world()
+  expect(w.app.cwd).toBe("/work/demo")
+  const { Client } = await import("../src/connection/client")
+  const background = await Client.connect(w.address)
+  try {
+    const other = await background.request({ type: "session.open", cwd: "/work/elsewhere" })
+    const id = other.session.session_id
+    w.server.ui({ kind: "action", name: "open_session", arg: id })
+    await waitFor(() => w!.app.session?.session_id === id, "the switch")
+    const opens = w.server.received.filter((m) => m.type === "session.open").length
+    // `/clear` reaches the window as this action.
+    w.server.ui({ kind: "action", name: "clear_screen" })
+    await waitFor(() => w!.app.session !== undefined && w!.app.session.session_id !== id, "the new chat")
+    expect(w.app.session!.cwd).toBe("/work/elsewhere")
+    const open = w.server.received.filter((m) => m.type === "session.open").slice(opens)
+    expect(open).toHaveLength(1)
+    expect(open[0]).toMatchObject({ cwd: "/work/elsewhere" })
+    expect(open[0]).not.toHaveProperty("chat_id")
+  } finally {
+    background.close()
+  }
+})
+
 test("open_chat (a plugin's search hit) opens that stored chat", async () => {
   w = await world()
   w.server.ui({ kind: "action", name: "open_chat", arg: "chat-1" })

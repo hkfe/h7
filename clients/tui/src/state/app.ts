@@ -845,8 +845,11 @@ export class App {
     }
   }
 
-  /** Opens a chat, or a new one without `chatId`. */
-  async open(chatId?: string, cwd = this.cwd) {
+  /**
+   * Opens a chat, or a new one without `chatId`. By default it is in the
+   * shown thread's folder, which may not be the one the window started in.
+   */
+  async open(chatId?: string, cwd = this.session?.cwd || this.cwd) {
     if (!this.uiLoaded) await this.loadUi()
     await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
   }
