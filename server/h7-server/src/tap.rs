@@ -175,8 +175,10 @@ pub fn plugin_entry(seen: &h7_lua::stats::Entered<'_>) {
 }
 
 fn plugin_record(plugin: &str, kind: &str, took: Option<Duration>) -> TapRecord {
+    // A script's file name could hold anything a terminal acts on.
+    let plugin: String = plugin.chars().filter(|c| !c.is_control()).collect();
     let mut body =
-        json!({ "type": format!("plugin.{}", cut(kind, ID)), "plugin": cut(plugin, ID) });
+        json!({ "type": format!("plugin.{}", cut(kind, ID)), "plugin": cut(&plugin, ID) });
     if let Some(took) = took {
         body["ms"] = json!((took.as_secs_f64() * 1000.0 * 100.0).round() / 100.0);
     }
@@ -534,6 +536,8 @@ mod tests {
             ran.body,
             json!({"type": "plugin.event", "plugin": "motion", "ms": 4.22})
         );
+        let odd = plugin_record("a\nb\u{1b}[2J", "call", None);
+        assert_eq!(odd.body["plugin"], "ab[2J");
         let failed = plugin_record("git", "error", None);
         assert_eq!(
             failed.body,
