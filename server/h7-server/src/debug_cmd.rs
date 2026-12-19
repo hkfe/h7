@@ -28,6 +28,7 @@ usage: h7 debug [filters] [--out FILE] [--json] [--redact] [--count N]
        h7 debug clients
        h7 debug view FILE [filters] [--json] [--redact]
        h7 debug stats FILE [filters] [--json]
+       h7 debug chrome FILE [filters] [--out TRACE.json]
 
 Watches what this home's H7 server does, live: every line each client
 sends and gets, clients coming and going, and server.log lines. Bodies are
@@ -48,7 +49,11 @@ filters (each but --grep may repeat, or take a comma-separated list):
   --json             print records as JSON lines instead of one line each
   --redact           keep only the type and ids of bodies that may hold
                      what a person typed or a model said
-  --count N          stop after N records";
+  --count N          stop after N records
+
+chrome writes a recording as a Chrome trace for ui.perfetto.dev or
+chrome://tracing: each request a slice from send to reply, the rest
+marks in time; names, ids and error codes only, no message text.";
 
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq)]
@@ -72,6 +77,8 @@ enum Action {
     /// `h7 debug stats FILE`: request counts, latencies, errors and
     /// unanswered requests in a recording.
     Stats(PathBuf, Box<Options>),
+    /// `h7 debug chrome FILE`: a recording as a Chrome trace.
+    Chrome(PathBuf, Box<Options>),
     Help,
 }
 
@@ -92,6 +99,9 @@ pub fn command(args: &[String]) -> ExitCode {
         Action::Stats(path, options) => {
             crate::debug_stats::stats(&path, &options.filter, options.json)
         }
+        Action::Chrome(path, options) => {
+            crate::debug_chrome::convert(&path, &options.filter, options.out.as_deref())
+        }
         live => live_command(live),
     };
     match run {
@@ -109,6 +119,7 @@ fn parse(args: &[String]) -> Result<Action, String> {
         Some("clients") => ("clients", &args[1..]),
         Some("view") => ("view", &args[1..]),
         Some("stats") => ("stats", &args[1..]),
+        Some("chrome") => ("chrome", &args[1..]),
         Some("help" | "-h" | "--help") => return Ok(Action::Help),
         _ => ("tap", args),
     };
@@ -162,7 +173,7 @@ fn parse(args: &[String]) -> Result<Action, String> {
                 options.count = Some(count);
             }
             other
-                if matches!(verb, "view" | "stats")
+                if matches!(verb, "view" | "stats" | "chrome")
                     && file.is_none()
                     && !other.starts_with('-') =>
             {
@@ -179,6 +190,15 @@ fn parse(args: &[String]) -> Result<Action, String> {
             return Err("stats takes filters and --json only".into());
         }
         "stats" => Action::Stats(file.ok_or("stats needs a file")?, Box::new(options)),
+        "chrome"
+            if options.grep.is_some()
+                || options.json
+                || options.redact
+                || options.count.is_some() =>
+        {
+            return Err("chrome takes filters and --out only".into());
+        }
+        "chrome" => Action::Chrome(file.ok_or("chrome needs a file")?, Box::new(options)),
         _ => Action::Tap(Box::new(options)),
     })
 }
@@ -261,7 +281,7 @@ fn live_command(action: Action) -> Result<(), String> {
                 Ok(())
             }
             Action::Tap(options) => tap(&mut server, &options).await,
-            Action::View(..) | Action::Stats(..) | Action::Help => Ok(()),
+            Action::View(..) | Action::Stats(..) | Action::Chrome(..) | Action::Help => Ok(()),
         }
     })
 }
@@ -762,6 +782,15 @@ mod tests {
         assert!(parse(&args("view")).is_err());
         assert!(parse(&args("stats")).is_err());
         assert!(parse(&args("stats t.jsonl --grep x")).is_err());
+        let Action::Chrome(file, options) =
+            parse(&args("chrome t.jsonl --kind wire --out t.json")).unwrap()
+        else {
+            panic!("not chrome");
+        };
+        assert_eq!(file, PathBuf::from("t.jsonl"));
+        assert_eq!(options.out, Some(PathBuf::from("t.json")));
+        assert!(parse(&args("chrome")).is_err());
+        assert!(parse(&args("chrome t.jsonl --redact")).is_err());
         let Action::Stats(file, options) = parse(&args("stats t.jsonl --conn 3 --json")).unwrap()
         else {
             panic!("not stats");
