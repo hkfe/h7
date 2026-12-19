@@ -32,6 +32,9 @@ import { encode, LineReader } from "./lines"
  */
 export const CLIENT_VERSION: string = process.env.H7_BUILD_VERSION ?? "dev"
 
+/** How long connecting and saying hello may take by default. */
+export const HANDSHAKE_MS = 15_000
+
 type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
 
 /** A request as the caller writes it: the client adds the `id`. */
@@ -59,6 +62,7 @@ export interface Results {
   "commands.list": CommandsListResult
   "command.run": CommandRunResult
   "ui.reply": Record<string, never>
+  "ui.form.reply": Record<string, never>
   "ui.load": UiLoadResult
   "ui.key": UiKeyResult
   "server.stop": Record<string, never>
@@ -182,16 +186,51 @@ export class Client {
     }
   }
 
-  /** Connects and says hello with `protocol`, once. */
+  /**
+   * How long connecting and saying hello may take. A server that accepts
+   * the connection but never answers (stuck, or not an h7-server) would
+   * otherwise keep `h7` waiting with an empty screen.
+   */
+  static handshakeMs = HANDSHAKE_MS
+
+  /** Connects and says hello with `protocol`, once, within [`Client.handshakeMs`]. */
   private static async once(address: string, protocol: number, key: string | undefined, kind: ClientKind): Promise<Client> {
-    const client = await Client.open(address)
-    try {
+    let opened: Client | undefined
+    let late = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const limit = Client.handshakeMs
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        late = true
+        reject(
+          new Error(
+            `h7-server at ${address} did not answer hello within ${Math.round(limit / 1000)} s: it may be stuck. ` +
+              "Run `h7 stop`; if that hangs too, end the h7-server process",
+          ),
+        )
+      }, limit)
+    })
+    const handshake = (async () => {
+      const client = await Client.open(address)
+      // Opened after the deadline: nobody will use it.
+      if (late) {
+        client.close()
+        return client
+      }
+      opened = client
       await client.hello(protocol, key, kind)
+      return client
+    })()
+    try {
+      return await Promise.race([handshake, deadline])
     } catch (error) {
-      client.close()
+      opened?.close()
+      // The handshake's own failure after the deadline is not news.
+      handshake.catch(() => undefined)
       throw error
+    } finally {
+      clearTimeout(timer)
     }
-    return client
   }
 
   /** The protocol a server that refused the hello says it speaks: the lowest, "speaks protocol 6 to 7". */

@@ -72,8 +72,21 @@ client declares (`protocol/rust/src/caps.rs`).
   tapper's own requests. `debug.untap` stops it; `debug.state` lists the
   server and every client. A client without `debug` is refused
   (`forbidden`).
+- The tap also shows each `claude` process's lines: what H7 wrote to its
+  stdin (`claude_in`) and what it printed on stdout (`claude_out`) and
+  stderr (`claude_err`). The body is `{pid, line, type}`: `line` parsed
+  when it is JSON (with its `type` beside it), stderr text cut to 1024
+  characters. These records are always `sensitive` and carry no
+  `session`. A tapper gets them only when its filter's `kinds` names
+  them, and the server makes them only while such a tapper exists, so a
+  stream of tokens never crowds out other tappers' records.
 - A client of kind `debug` is read-only: anything but `debug.*`,
   `sessions.list`, `chats.list` and `backends.list` is `forbidden`.
+- Capability `ui.form`: the `form` UI piece, typed fields (`toggle`,
+  `number`, `text`, `choice`, `multi`, `text_list`, `path`) a client edits
+  itself, and the client message `ui.form.reply` (`ui_id`, `rev`, `op`:
+  `save` with the changed `values`, `reset` of one field, or `cancel`). A
+  client without it, protocol 6 included, never gets a form.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 

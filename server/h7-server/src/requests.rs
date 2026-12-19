@@ -188,6 +188,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 None => Err((ErrorCode::NotFound, format!("no pick-list {ui_id}"))),
             }
         }
+        ClientMessage::UiFormReply {
+            ui_id,
+            rev,
+            op,
+            values,
+            ..
+        } => form_reply(hub, conn, ui_id, rev, op, values),
         ClientMessage::UiLoad { cwd, .. } => {
             hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
             let pieces = hub
@@ -490,6 +497,9 @@ fn health_notices(checks: Vec<Check>) -> impl Iterator<Item = Ui> {
 fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args: String) {
     let hub = Arc::clone(hub);
     let conn = conn.clone();
+    if let Some(name) = settings_name(&args) {
+        return settings(&hub, &conn, session_id, name);
+    }
     std::thread::spawn(move || {
         let words = pkg::split(&args).unwrap_or_default();
         let mut out = pkg::run(hub.core.h7_home(), &args);
@@ -534,6 +544,115 @@ fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args:
         };
         hub.deliver(Some(&conn), shown);
     });
+}
+
+/// The plugin `/plugin settings <name>` is about.
+fn settings_name(args: &str) -> Option<String> {
+    let words = pkg::split(args).ok()?;
+    match &words[..] {
+        [settings, name] if settings == "settings" => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// A notice for `conn` about no thread in particular.
+fn tell(hub: &Hub, conn: &Conn, session_id: Option<String>, text: String, level: Level) {
+    let ui = vec![Ui {
+        ui_id: next_ui_id(),
+        piece: UiPiece::Notice { text, level },
+        script: String::new(),
+    }];
+    let shown = plugins::Shown {
+        session_id,
+        ui,
+        ..plugins::Shown::default()
+    };
+    hub.deliver(Some(conn), shown);
+}
+
+/// `/plugin settings <name>`: the plugin's settings form, built by H7 from
+/// its manifest. A window that cannot draw a form is told where the
+/// settings are instead.
+fn settings(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, name: String) {
+    let form = UiPiece::Form {
+        key: String::new(),
+        title: String::new(),
+        fields: Vec::new(),
+        note: None,
+        rev: String::new(),
+    };
+    if !conn.wants(&form) {
+        let text =
+            format!("settings need a newer H7 window; or edit [plugins.{name}] in config.toml");
+        return tell(hub, conn, session_id, text, Level::Warn);
+    }
+    match hub.plugins.settings_form(name.clone()) {
+        plugins::Call::Done(Ok(ui)) => {
+            // To this window alone: a form is no thread's.
+            let shown = plugins::Shown {
+                ui: vec![ui],
+                ..plugins::Shown::default()
+            };
+            hub.deliver(Some(conn), shown);
+        }
+        plugins::Call::Done(Err(why)) => tell(hub, conn, session_id, why, Level::Warn),
+        plugins::Call::NotFound => tell(
+            hub,
+            conn,
+            session_id,
+            format!("no plugin {name}"),
+            Level::Warn,
+        ),
+        plugins::Call::TimedOut => tell(
+            hub,
+            conn,
+            session_id,
+            "the plugins did not answer in time; try again".into(),
+            Level::Warn,
+        ),
+    }
+}
+
+/// `ui.form.reply`: the form again (saved, reset, or with what was
+/// wrong), or closed.
+fn form_reply(
+    hub: &Hub,
+    conn: &Conn,
+    ui_id: String,
+    rev: String,
+    op: h7_protocol::FormOp,
+    values: std::collections::BTreeMap<String, serde_json::Value>,
+) -> Result<serde_json::Value, Failure> {
+    if !conn.wants(&UiPiece::Form {
+        key: String::new(),
+        title: String::new(),
+        fields: Vec::new(),
+        note: None,
+        rev: String::new(),
+    }) {
+        return Err((
+            ErrorCode::BadRequest,
+            "ui.form.reply needs the ui.form capability".into(),
+        ));
+    }
+    match hub.plugins.form_reply(ui_id.clone(), rev, op, values) {
+        plugins::Call::Done(Ok(again)) => {
+            if let Some(ui) = again {
+                let shown = plugins::Shown {
+                    ui: vec![ui],
+                    ..plugins::Shown::default()
+                };
+                hub.deliver(Some(conn), shown);
+            }
+            Ok(json!({}))
+        }
+        plugins::Call::Done(Err(why)) => Err((ErrorCode::NotFound, why)),
+        plugins::Call::NotFound => Err((ErrorCode::NotFound, format!("no form {ui_id}"))),
+        plugins::Call::TimedOut => Err((
+            ErrorCode::Busy,
+            "the plugins did not answer in time; try again".into(),
+        )),
+    }
 }
 
 /// Passes a key to the scripts: one they bound, or one for their open

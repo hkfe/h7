@@ -1,0 +1,110 @@
+# /plugin settings <name> opens the plugin's settings form in a window
+# that reads forms (ui.form); a save writes config.toml and the form comes
+# back saved, a wrong value comes back on its field, and a window without
+# ui.form is told where the settings are instead.
+name = "settings-form"
+clients = ["new", "old"]
+
+[client.new]
+no_hello = true
+[client.old]
+no_hello = true
+
+[scripts]
+"greeter/plugin.toml" = '''
+schema = 2
+name = "greeter"
+version = "1.0.0"
+description = "Greets"
+
+[h7]
+api = "^1"
+
+[settings.count]
+type = "int"
+default = 2
+min = 0
+max = 9
+title = "Count"
+'''
+"greeter/init.luau" = '''
+h7.command("greet", "Greet", function(args, ctx) ctx.notify("hi x" .. h7.settings.count) end)
+'''
+
+[[step]]
+client = "new"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "qa", name = "h7-qa", version = "0.3.0", caps = ["ui.form"], instance = "0123456789abcdef" } }
+expect = { type = "hello_ok", protocol = 7, caps = ["ui.form"] }
+
+[[step]]
+client = "new"
+expect = { type = "sessions_changed", full = true }
+
+[[step]]
+client = "new"
+send = { type = "command.run", cwd = "$WORK", name = "plugin", args = "settings greeter" }
+expect = { type = "ok", result = { handled = true } }
+
+[[step]]
+client = "new"
+expect = { type = "ui", piece = { kind = "form", key = "settings:greeter", title = "greeter settings", fields = [{ id = "count", label = "Count", value = 2, default = 2 }] } }
+save = { form = "ui_id", rev = "piece.rev" }
+
+# Out of range: nothing written, the error on the field.
+[[step]]
+client = "new"
+send = { type = "ui.form.reply", ui_id = "$form", rev = "$rev", op = { kind = "save" }, values = { count = 42 } }
+expect = { type = "ok" }
+
+[[step]]
+client = "new"
+expect = { type = "ui", ui_id = "$form", piece = { kind = "form", rev = "$rev", fields = [{ id = "count", value = 2, error = "*" }] } }
+
+[[step]]
+client = "new"
+send = { type = "ui.form.reply", ui_id = "$form", rev = "$rev", op = { kind = "save" }, values = { count = 5 } }
+expect = { type = "ok" }
+
+[[step]]
+client = "new"
+expect = { type = "ui", ui_id = "$form", piece = { kind = "form", note = "saved", fields = [{ id = "count", value = 5 }] } }
+
+# The plugin reads the saved value.
+[[step]]
+client = "new"
+send = { type = "command.run", cwd = "$WORK", name = "greet", args = "" }
+expect = { type = "ok", result = { handled = true } }
+
+[[step]]
+client = "new"
+expect = { type = "ui", piece = { kind = "notice", text = "hi x5" } }
+
+# Cancel closes it; a reply to it then finds no form.
+[[step]]
+client = "new"
+send = { type = "ui.form.reply", ui_id = "$form", rev = "x", op = { kind = "cancel" }, values = {} }
+expect = { type = "ok" }
+
+[[step]]
+client = "new"
+send = { type = "ui.form.reply", ui_id = "$form", rev = "x", op = { kind = "save" }, values = {} }
+expect = { type = "error", code = "not_found" }
+
+# A protocol-6 window gets no form: a notice says where the settings are.
+[[step]]
+client = "old"
+send = { type = "hello", protocol = 6, client = "h7-tui", version = "0.2.1" }
+expect = { type = "hello_ok", protocol = 6 }
+
+[[step]]
+client = "old"
+expect = { type = "sessions_changed", full = true }
+
+[[step]]
+client = "old"
+send = { type = "command.run", cwd = "$WORK", name = "plugin", args = "settings greeter" }
+expect = { type = "ok", result = { handled = true } }
+
+[[step]]
+client = "old"
+expect = { type = "ui", piece = { kind = "notice", level = "warn", text = "settings need a newer H7 window; or edit [plugins.greeter] in config.toml" } }
