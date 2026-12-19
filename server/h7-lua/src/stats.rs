@@ -13,10 +13,34 @@
 //! when the error starts with one, its code.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::PluginId;
+
+/// One plugin entry as a tap sees it: what ran (`event`, `key`, `call`,
+/// `timer`, `approval`) and how long it took, or that it failed
+/// (`error`) or overran its budget (`overrun`), with no time.
+#[derive(Debug)]
+pub struct Entered<'a> {
+    pub plugin: &'a PluginId,
+    pub kind: &'a str,
+    pub took: Option<Duration>,
+}
+
+static TAP: OnceLock<fn(&Entered<'_>)> = OnceLock::new();
+
+/// Shows every plugin entry to `tap` (the server's debug tap). Set once;
+/// `tap` must be cheap when nobody looks.
+pub fn set_tap(tap: fn(&Entered<'_>)) {
+    let _ = TAP.set(tap);
+}
+
+fn tap(plugin: &PluginId, kind: &str, took: Option<Duration>) {
+    if let Some(tap) = TAP.get() {
+        tap(&Entered { plugin, kind, took });
+    }
+}
 
 /// The upper bounds of the time buckets, in ms; the last is everything
 /// slower.
@@ -105,6 +129,7 @@ impl StatsBook {
     }
 
     pub(crate) fn entered(&self, id: &PluginId, kind: &str, took: Duration) {
+        tap(id, kind, Some(took));
         self.with(|book| {
             let stats = book.entry(id.clone()).or_default();
             stats.entries.entry(kind.to_string()).or_default().add(took);
@@ -112,10 +137,12 @@ impl StatsBook {
     }
 
     pub(crate) fn overran(&self, id: &PluginId) {
+        tap(id, "overrun", None);
         self.with(|book| book.entry(id.clone()).or_default().overruns += 1);
     }
 
     pub(crate) fn failed(&self, id: &PluginId) {
+        tap(id, "error", None);
         self.with(|book| book.entry(id.clone()).or_default().errors += 1);
     }
 

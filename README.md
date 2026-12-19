@@ -238,7 +238,9 @@ it hidden, and opens the TUI from the sources:
 
 `h7 dev status`, `h7 dev logs -f` and `h7 dev stop` look after the dev
 server; `--name b` gives you a second dev home. The first run copies your
-`config.toml` and `trusted.json`; nothing is written to `~/.h7`.
+`config.toml` and `trusted.json`; nothing is written to `~/.h7`. The dev
+window never looks like the real one: its top line shows a `dev
+<branch>@<commit>` badge and its tab says `h7 dev`.
 
 ## Run
 
@@ -341,10 +343,13 @@ h7 debug --conn 3 --kind wire     one window's messages
 h7 debug --type "session.*"       messages of a type (a glob)
 h7 debug --grep approval          lines whose message holds a word
 h7 debug --kind claude            what H7 writes to Claude and what Claude prints
+h7 debug --kind plugin            each plugin event, command and timer, with its time
 h7 debug --out trace.jsonl        also record to a file, one JSON line each
 h7 debug --redact                 keep only the type and ids of what you typed
 h7 debug view trace.jsonl         read a recording, with the same filters
 h7 debug stats trace.jsonl        per request type: count, p50/p95/max time, errors; and unanswered requests
+h7 debug chrome trace.jsonl --out trace.json
+                                  a timeline for ui.perfetto.dev: each request from send to reply
 h7 debug clients                  the windows and tools on the server
 h7 debug state                    the server and its clients, as JSON
 ```

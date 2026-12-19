@@ -70,18 +70,6 @@
       "requires": [],
       "version": "0.3.0"
     },
-    "discord": {
-      "author": "h7",
-      "description": "Discord Rich Presence: what you do in H7 on your Discord profile",
-      "files": [
-        "init.luau",
-        "plugin.toml"
-      ],
-      "hash": "86b1c7f0261e67c39b7b35bdd0c777976f3c3132b1d875d9966a15d2b50e17ef",
-      "min_h7": "0.2.0",
-      "requires": [],
-      "version": "0.2.4"
-    },
     "dispatch": {
       "author": "h7",
       "description": "/dispatch <what went wrong>: files an Automated Internal Dispatch issue on hkfe/h7 and has a local agent fix it, with a toast when done",

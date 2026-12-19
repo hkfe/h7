@@ -42,8 +42,14 @@ export function platform(env: NodeJS.ProcessEnv = process.env): Platform {
   }
 }
 
+/** `dev main@abc1234` in a window `h7 dev` started, for the server's log and `h7 debug clients`. */
+export function devDeclared(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env.H7_DEV === "1" ? clip(env.H7_DEV_LABEL || "dev") || "dev" : undefined
+}
+
 /** This process as a client of `kind`. */
 export function declaration(kind: ClientKind, version: string): ClientDeclaration {
+  const label = devDeclared()
   return {
     kind,
     name: kind === "cli" ? "h7-stop" : "h7-tui",
@@ -52,5 +58,6 @@ export function declaration(kind: ClientKind, version: string): ClientDeclaratio
     caps: CAPS,
     instance: INSTANCE,
     pid: process.pid,
+    ...(label ? { label } : {}),
   }
 }

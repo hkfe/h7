@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import importlib.util
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -106,6 +107,22 @@ class HomeTest(Temp):
         self.assertEqual(env["H7_SERVER"], "s")
         self.assertEqual(env["PATH"], "p")
         self.assertNotIn("H7_LOCK_DIR", env)
+        self.assertEqual(env["H7_DEV_LABEL"], "dev")
+
+    def test_the_label_names_the_branch_and_commit(self):
+        def git(branch, sha):
+            def run(argv, **kwargs):
+                self.assertEqual(kwargs.get("timeout"), 5)
+                out = branch if "--abbrev-ref" in argv else sha
+                if isinstance(out, Exception):
+                    raise out
+                return subprocess.CompletedProcess(argv, 0 if out else 128, stdout=f"{out}\n")
+            return run
+        self.assertEqual(dev.git_label(Path("."), git("main", "abc1234")), "dev main@abc1234")
+        # A detached HEAD: the commit alone.
+        self.assertEqual(dev.git_label(Path("."), git("HEAD", "abc1234")), "dev abc1234")
+        self.assertEqual(dev.git_label(Path("."), git("", "")), "dev")
+        self.assertEqual(dev.git_label(Path("."), git(OSError("no git"), OSError("no git"))), "dev")
 
 
 class TransportTest(Temp):

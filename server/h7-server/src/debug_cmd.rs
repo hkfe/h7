@@ -28,6 +28,7 @@ usage: h7 debug [filters] [--out FILE] [--json] [--redact] [--count N]
        h7 debug clients
        h7 debug view FILE [filters] [--json] [--redact]
        h7 debug stats FILE [filters] [--json]
+       h7 debug chrome FILE [filters but --grep] [--out TRACE.json]
 
 Watches what this home's H7 server does, live: every line each client
 sends and gets, clients coming and going, and server.log lines. Bodies are
@@ -39,7 +40,9 @@ filters (each but --grep may repeat, or take a comma-separated list):
   --client-kind K    tui, web, qa, debug, cli, ...
   --kind K           in, out, wire (both), life, log; claude (its
                      stdin, stdout and stderr: the chat itself; shown
-                     only when named), claude_in, claude_out, claude_err
+                     only when named), claude_in, claude_out, claude_err;
+                     plugin (each plugin event, key, call and timer, its
+                     time, errors and overruns; only when named)
   --type GLOB        message type: session.*, *error*
   --grep TEXT        records whose body contains TEXT (any case)
   --self             this command's own requests too
@@ -48,7 +51,11 @@ filters (each but --grep may repeat, or take a comma-separated list):
   --json             print records as JSON lines instead of one line each
   --redact           keep only the type and ids of bodies that may hold
                      what a person typed or a model said
-  --count N          stop after N records";
+  --count N          stop after N records
+
+chrome writes a recording as a Chrome trace for ui.perfetto.dev or
+chrome://tracing: each request a span from send to reply, the rest marks
+in time; names, ids and error codes only, no message or log text.";
 
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq)]
@@ -72,6 +79,8 @@ enum Action {
     /// `h7 debug stats FILE`: request counts, latencies, errors and
     /// unanswered requests in a recording.
     Stats(PathBuf, Box<Options>),
+    /// `h7 debug chrome FILE`: a recording as a Chrome trace.
+    Chrome(PathBuf, Box<Options>),
     Help,
 }
 
@@ -92,6 +101,9 @@ pub fn command(args: &[String]) -> ExitCode {
         Action::Stats(path, options) => {
             crate::debug_stats::stats(&path, &options.filter, options.json)
         }
+        Action::Chrome(path, options) => {
+            crate::debug_chrome::convert(&path, &options.filter, options.out.as_deref())
+        }
         live => live_command(live),
     };
     match run {
@@ -109,6 +121,7 @@ fn parse(args: &[String]) -> Result<Action, String> {
         Some("clients") => ("clients", &args[1..]),
         Some("view") => ("view", &args[1..]),
         Some("stats") => ("stats", &args[1..]),
+        Some("chrome") => ("chrome", &args[1..]),
         Some("help" | "-h" | "--help") => return Ok(Action::Help),
         _ => ("tap", args),
     };
@@ -162,7 +175,7 @@ fn parse(args: &[String]) -> Result<Action, String> {
                 options.count = Some(count);
             }
             other
-                if matches!(verb, "view" | "stats")
+                if matches!(verb, "view" | "stats" | "chrome")
                     && file.is_none()
                     && !other.starts_with('-') =>
             {
@@ -179,6 +192,15 @@ fn parse(args: &[String]) -> Result<Action, String> {
             return Err("stats takes filters and --json only".into());
         }
         "stats" => Action::Stats(file.ok_or("stats needs a file")?, Box::new(options)),
+        "chrome"
+            if options.grep.is_some()
+                || options.json
+                || options.redact
+                || options.count.is_some() =>
+        {
+            return Err("chrome takes filters and --out only".into());
+        }
+        "chrome" => Action::Chrome(file.ok_or("chrome needs a file")?, Box::new(options)),
         _ => Action::Tap(Box::new(options)),
     })
 }
@@ -202,6 +224,7 @@ fn kinds(name: &str) -> Result<Vec<TapKind>, String> {
         "claude_in" => vec![TapKind::ClaudeIn],
         "claude_out" => vec![TapKind::ClaudeOut],
         "claude_err" => vec![TapKind::ClaudeErr],
+        "plugin" => vec![TapKind::Plugin],
         other => return Err(format!("not a record kind: {other}")),
     })
 }
@@ -261,7 +284,7 @@ fn live_command(action: Action) -> Result<(), String> {
                 Ok(())
             }
             Action::Tap(options) => tap(&mut server, &options).await,
-            Action::View(..) | Action::Stats(..) | Action::Help => Ok(()),
+            Action::View(..) | Action::Stats(..) | Action::Chrome(..) | Action::Help => Ok(()),
         }
     })
 }
@@ -388,6 +411,17 @@ fn redact(mut record: TapRecord) -> TapRecord {
     record
 }
 
+/// A plugin entry: `motion event 0.42 ms`, `git error`.
+fn plugin(body: &Value) -> String {
+    let name = body["plugin"].as_str().unwrap_or("?");
+    let kind = body["type"].as_str().unwrap_or("?");
+    let kind = kind.strip_prefix("plugin.").unwrap_or(kind);
+    match body["ms"].as_f64() {
+        Some(ms) => format!("{name} {kind} {ms} ms"),
+        None => format!("{name} {kind}"),
+    }
+}
+
 /// A line to or from `claude`: `claude 4242 stream_event {...}`.
 fn claude(body: &Value) -> String {
     let line = &body["line"];
@@ -434,6 +468,7 @@ fn pretty(record: &TapRecord, me: Option<u64>, width: Option<usize>, color: bool
         TapKind::ClaudeIn => (">>", claude(&record.body)),
         TapKind::ClaudeOut => ("<<", claude(&record.body)),
         TapKind::ClaudeErr => ("!>", claude(&record.body)),
+        TapKind::Plugin => ("fn", plugin(&record.body)),
         TapKind::Other => ("??", record.body.to_string()),
     };
     let mut line = format!("{time}  {who:<10} {session:<10} {mark}  {what}");
@@ -762,6 +797,15 @@ mod tests {
         assert!(parse(&args("view")).is_err());
         assert!(parse(&args("stats")).is_err());
         assert!(parse(&args("stats t.jsonl --grep x")).is_err());
+        let Action::Chrome(file, options) =
+            parse(&args("chrome t.jsonl --kind wire --out t.json")).unwrap()
+        else {
+            panic!("not chrome");
+        };
+        assert_eq!(file, PathBuf::from("t.jsonl"));
+        assert_eq!(options.out, Some(PathBuf::from("t.json")));
+        assert!(parse(&args("chrome")).is_err());
+        assert!(parse(&args("chrome t.jsonl --redact")).is_err());
         let Action::Stats(file, options) = parse(&args("stats t.jsonl --conn 3 --json")).unwrap()
         else {
             panic!("not stats");
@@ -804,6 +848,20 @@ mod tests {
         );
         let shown = pretty(&kept, None, None, false);
         assert!(shown.ends_with("<<  claude 4242 result"), "{shown}");
+        let Action::Tap(plugins) = parse(&args("--kind plugin")).unwrap() else {
+            panic!("not a tap");
+        };
+        assert_eq!(plugins.filter.kinds, [TapKind::Plugin]);
+        let ran = record(
+            TapKind::Plugin,
+            json!({"type": "plugin.event", "plugin": "motion", "ms": 0.42}),
+        );
+        assert!(pretty(&ran, None, None, false).ends_with("fn  motion event 0.42 ms"));
+        let failed = record(
+            TapKind::Plugin,
+            json!({"type": "plugin.error", "plugin": "git"}),
+        );
+        assert!(pretty(&failed, None, None, false).ends_with("fn  git error"));
     }
 
     #[test]

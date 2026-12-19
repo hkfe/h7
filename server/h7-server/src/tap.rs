@@ -54,6 +54,8 @@ static TAPPERS: AtomicUsize = AtomicUsize::new(0);
 /// Tappers whose filter names Claude's lines: only then are they made,
 /// so a flood of tokens never crowds out what other tappers watch.
 static CLAUDE_TAPPERS: AtomicUsize = AtomicUsize::new(0);
+/// Tappers whose filter names `plugin`, likewise.
+static PLUGIN_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 
 fn bus() -> &'static broadcast::Sender<Arc<TapRecord>> {
     BUS.get_or_init(|| broadcast::channel(CAPACITY).0)
@@ -160,6 +162,28 @@ fn claude_record(direction: h7_core::ClaudeDirection, pid: u32, line: &str) -> T
     let mut record = record(kind, None, None, body);
     record.sensitive = true;
     record.bytes = Some(line.len() as u64);
+    record
+}
+
+/// A plugin entry: which plugin, what ran and how long it took. Never
+/// sensitive: it holds no text of the plugin's, only its name.
+pub fn plugin_entry(seen: &h7_lua::stats::Entered<'_>) {
+    if PLUGIN_TAPPERS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    emit(|| plugin_record(&seen.plugin.name, seen.kind, seen.took));
+}
+
+fn plugin_record(plugin: &str, kind: &str, took: Option<Duration>) -> TapRecord {
+    // A script's file name could hold anything a terminal acts on.
+    let plugin: String = plugin.chars().filter(|c| !c.is_control()).collect();
+    let mut body =
+        json!({ "type": format!("plugin.{}", cut(kind, ID)), "plugin": cut(&plugin, ID) });
+    if let Some(took) = took {
+        body["ms"] = json!((took.as_secs_f64() * 1000.0 * 100.0).round() / 100.0);
+    }
+    let mut record = record(TapKind::Plugin, None, None, body);
+    record.sensitive = false;
     record
 }
 
@@ -336,11 +360,11 @@ pub fn trace_to_dir() -> Option<JoinHandle<()>> {
     crate::log::write(format!("tracing every record to {}", path.display()));
     // Not Claude's lines: a trace is for H7's own side, and parsing every
     // token would slow the tests it is there to explain.
-    let mut listener = Subscriber::new(false);
+    let mut listener = Subscriber::new(None);
     Some(tokio::spawn(async move {
         let mut out = std::io::BufWriter::new(file);
         loop {
-            let record = match listener.0.recv().await {
+            let record = match listener.receiver.recv().await {
                 Ok(record) => record,
                 Err(RecvError::Lagged(n)) => Arc::new(TapRecord {
                     ts_us: now_us(),
@@ -357,7 +381,7 @@ pub fn trace_to_dir() -> Option<JoinHandle<()>> {
             if serde_json::to_writer(&mut out, &*record).is_ok() {
                 let _ = out.write_all(b"\n");
             }
-            if listener.0.is_empty() {
+            if listener.receiver.is_empty() {
                 let _ = out.flush();
             }
         }
@@ -365,24 +389,40 @@ pub fn trace_to_dir() -> Option<JoinHandle<()>> {
     }))
 }
 
-/// Counts a tapper while it lives (and whether it wants Claude's lines).
-struct Subscriber(broadcast::Receiver<Arc<TapRecord>>, bool);
+/// Counts a tapper while it lives, and the opt-in kinds it wants.
+struct Subscriber {
+    receiver: broadcast::Receiver<Arc<TapRecord>>,
+    counted: Vec<&'static AtomicUsize>,
+}
 
 impl Subscriber {
-    fn new(claude: bool) -> Subscriber {
+    /// A tapper wanting `filter`'s kinds; `None`: no opt-in kinds.
+    fn new(filter: Option<&TapFilter>) -> Subscriber {
         TAPPERS.fetch_add(1, Ordering::Relaxed);
-        if claude {
-            CLAUDE_TAPPERS.fetch_add(1, Ordering::Relaxed);
+        let mut counted: Vec<&'static AtomicUsize> = Vec::new();
+        if let Some(filter) = filter {
+            if filter.wants_claude() {
+                counted.push(&CLAUDE_TAPPERS);
+            }
+            if filter.wants(TapKind::Plugin) {
+                counted.push(&PLUGIN_TAPPERS);
+            }
         }
-        Subscriber(bus().subscribe(), claude)
+        for counter in &counted {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        Subscriber {
+            receiver: bus().subscribe(),
+            counted,
+        }
     }
 }
 
 impl Drop for Subscriber {
     fn drop(&mut self) {
         TAPPERS.fetch_sub(1, Ordering::Relaxed);
-        if self.1 {
-            CLAUDE_TAPPERS.fetch_sub(1, Ordering::Relaxed);
+        for counter in &self.counted {
+            counter.fetch_sub(1, Ordering::Relaxed);
         }
     }
 }
@@ -395,7 +435,7 @@ impl Tapping {
     /// Subscribes at once, but forwards only after [`Tapping::go`]: what
     /// happens in between waits, so the `ok` to `debug.tap` can go first.
     pub fn start(conn: Conn, filter: TapFilter) -> Tapping {
-        let mut listener = Subscriber::new(filter.wants_claude());
+        let mut listener = Subscriber::new(Some(&filter));
         let open = Arc::new(Mutex::new(true));
         let gate = Arc::clone(&open);
         let (go, started) = oneshot::channel::<()>();
@@ -410,8 +450,10 @@ impl Tapping {
             let mut tell_at: Option<tokio::time::Instant> = None;
             loop {
                 let next = match tell_at {
-                    Some(at) => tokio::time::timeout_at(at, listener.0.recv()).await.ok(),
-                    None => Some(listener.0.recv().await),
+                    Some(at) => tokio::time::timeout_at(at, listener.receiver.recv())
+                        .await
+                        .ok(),
+                    None => Some(listener.receiver.recv().await),
                 };
                 let record = match next {
                     Some(Ok(record)) => Some(record),
@@ -484,6 +526,24 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_plugin_entry_names_the_plugin_and_its_time() {
+        let ran = plugin_record("motion", "event", Some(Duration::from_micros(4_217)));
+        assert_eq!(ran.kind, TapKind::Plugin);
+        assert!(!ran.sensitive);
+        assert_eq!(
+            ran.body,
+            json!({"type": "plugin.event", "plugin": "motion", "ms": 4.22})
+        );
+        let odd = plugin_record("a\nb\u{1b}[2J", "call", None);
+        assert_eq!(odd.body["plugin"], "ab[2J");
+        let failed = plugin_record("git", "error", None);
+        assert_eq!(
+            failed.body,
+            json!({"type": "plugin.error", "plugin": "git"})
+        );
+    }
 
     #[test]
     fn a_claude_line_is_sensitive_redacted_and_typed() {
