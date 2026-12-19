@@ -13,6 +13,9 @@
 #    If GitHub refuses that tag (a GITHUB_TOKEN may not create a ref to a
 #    commit that changes workflows), it tags FALLBACK_TARGET instead, when
 #    set; manifest.json still names the commit that was built.
+#    If publishing fails after the old release is gone, the draft is kept:
+#    it is the only copy of the build left, and a person can publish it
+#    (gh release edit DRAFT --tag TAG --draft=false --prerelease).
 #
 # Needs gh, signed in with contents: write, and GH_REPO.
 
@@ -55,6 +58,6 @@ if [ -n "${FALLBACK_TARGET:-}" ] &&
     echo "::warning::GitHub refused the tag $tag at $commit; it points at $FALLBACK_TARGET instead (manifest.json names $commit)."
     exit 0
 fi
-drop_draft
-echo "::error::Could not publish $tag."
+# The old release is gone already: keep the draft, the only copy left.
+echo "::error::Could not publish $tag. The build is kept as the draft $draft: publish it with gh release edit $draft --tag $tag --draft=false --prerelease --latest=false"
 exit 1
