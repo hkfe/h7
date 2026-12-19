@@ -322,6 +322,8 @@ async fn an_approval_is_admitted_with_the_lanes_full() {
         .unwrap();
     let asked = client.events_until("approval_needed").await;
     let request = &asked.last().unwrap()["event"]["request_id"];
+    // The send's slot is given back just after its reply.
+    tokio::time::sleep(Duration::from_millis(200)).await;
     for id in 100..164 {
         client.send_line(&encode(&slow(id, &dir))).await;
     }

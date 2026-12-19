@@ -867,8 +867,6 @@ const RESERVED_LINE: u64 = 256 * 1024;
 
 /// How long a stopping server waits for a connection's running requests.
 const STOP_DRAIN: Duration = Duration::from_secs(3);
-/// How long a client that closed its write half waits for its requests.
-const EOF_DRAIN: Duration = Duration::from_secs(60);
 
 /// What one connection may cost the server, as `hello_ok` says.
 fn limits(lanes: bool) -> Limits {
@@ -1068,7 +1066,8 @@ impl Lanes {
 
     /// Lets every admitted request finish, or once the server stops,
     /// refuses the ones that have not started. Running ones get a while
-    /// to finish, so a stop or a half-closed client never hangs on one.
+    /// to finish, so a stop never hangs on one. A client that closed its
+    /// write half waits for all of them, as it would without lanes.
     async fn drain(self, stopping: bool) {
         let Lanes {
             mut workers,
@@ -1082,9 +1081,12 @@ impl Lanes {
             let _ = stop.send(true);
         }
         drop((control, ui, read));
-        let wait = if stopping { STOP_DRAIN } else { EOF_DRAIN };
         let joined = async { while workers.join_next().await.is_some() {} };
-        let _ = tokio::time::timeout(wait, joined).await;
+        if stopping {
+            let _ = tokio::time::timeout(STOP_DRAIN, joined).await;
+        } else {
+            joined.await;
+        }
         // Past the wait, `workers` drops here and stops the lane tasks;
         // a handler already running still answers when it ends.
         drop(stop);
