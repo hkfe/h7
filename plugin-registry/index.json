@@ -9,7 +9,7 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "5ea896b3255599fa0bbf677a39e9aee313ef7ae6c8aa42ac53e1e652a29aeaee",
+      "hash": "6de044b14721d09bca02d8c0a9060e52352328c19f788b06c9daa1ed55e46a9d",
       "min_h7": "0.3.0",
       "requires": [
         "motion"
@@ -118,6 +118,19 @@
         "plugin.toml"
       ],
       "hash": "ed3a16b6d8bb7dd17f532619adba7330fae55099da595a33bdf556c8917c1480",
+      "min_h7": "0.3.0",
+      "requires": [],
+      "version": "0.3.0"
+    },
+    "groups": {
+      "author": "h7",
+      "default": true,
+      "description": "Threads grouped by repository, folder or tag: /group, /tag",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "e81098ff74a0d36e7ced4faa0b0156e4efd62a28aa82ed5c29ac3a742b8d3d56",
       "min_h7": "0.3.0",
       "requires": [],
       "version": "0.3.0"
