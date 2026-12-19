@@ -441,4 +441,10 @@ fn a_schema_2_plugin_can_ask_for_every_permission_the_api_checks() {
         m.permissions.why("history"),
         Some("reads token counts from your chats")
     );
+    let m = manifest(
+        "notifications",
+        "1.0.0",
+        "[permissions]\nnotify = \"tells you when a thread needs you\"",
+    );
+    assert!(m.permissions.has("notify"));
 }

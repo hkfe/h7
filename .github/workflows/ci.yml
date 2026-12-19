@@ -126,9 +126,14 @@ jobs:
       - uses: actions/checkout@v4
       # A backstop: chat locks of a harness that forgot its own lock dir
       # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      # A failed test copies its server.log, crash records and
+      # fake-claude.log there (tests/support); the last steps summarise and
+      # upload them.
       - name: Lock dir backstop
         shell: bash
-        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
+        run: |
+          echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
+          echo "H7_ARTIFACTS=$RUNNER_TEMP/h7-artifacts" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -199,6 +204,19 @@ jobs:
           path: junit/
           if-no-files-found: ignore
           retention-days: 14
+      - name: Evidence of failed tests
+        if: failure()
+        shell: bash
+        run: |
+          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" .github/scripts/ci_summary.py "$H7_ARTIFACTS" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: evidence-rust-${{ matrix.os }}
+          path: ${{ env.H7_ARTIFACTS }}
+          if-no-files-found: ignore
+          retention-days: 7
 
   # On Windows too: named pipes, its paths and its PATH lookups have code
   # of their own.

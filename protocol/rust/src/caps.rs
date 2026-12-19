@@ -19,8 +19,13 @@ pub const ERRORS_V2: &str = "errors.v2";
 /// Protocol 7: concurrent request lanes. Replies can arrive out of order.
 pub const LANES: &str = "lanes";
 
+/// Protocol 7: `debug.tap`, `debug.untap` and `debug.state`. Any client
+/// on the pipe may ask for it (the pipe is the user's own); a client of
+/// kind `debug` is read-only besides.
+pub const DEBUG: &str = "debug";
+
 /// Every capability this build can grant.
-pub const ALL: &[&str] = &[UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES];
+pub const ALL: &[&str] = &[UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES, DEBUG];
 
 /// A set of capabilities from [`ALL`], one bit each.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

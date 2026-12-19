@@ -70,6 +70,18 @@ jobs:
     permissions:
       contents: write
 
+  # The server image on ghcr.io, from the archives just published. A job of
+  # its own: its failure leaves the release and the back-merge alone (retry
+  # with Actions > Docker).
+  docker:
+    needs: [tag, release]
+    uses: ./.github/workflows/docker.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+    permissions:
+      contents: read
+      packages: write
+
   back-merge:
     needs: [tag, release]
     runs-on: ubuntu-latest
