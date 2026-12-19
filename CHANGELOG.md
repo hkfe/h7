@@ -9,99 +9,104 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.0] - 2026-12-19
 
+### Upgrading from 0.3.0
+
+- On a 0.3.0 install, run `h7 update` once to move to 0.4.0. The default
+  plugins `working`, `status`, `saver`, `git`, `themes` and `discord`
+  moved to the new plugin format (schema 2), and only the installer that
+  ships with 0.4.0 can install them.
+
 ### Added
 
-- **Plugin registry.** `index.v2.json` lists each plugin's versions, builds,
-  release notes and reasons for yanking a version. `/plugin install` and
-  `/plugin update` read it, so schema-2 plugins install from the registry.
-- **Settings forms.** `/plugin settings <name>` opens a schema-2 plugin's
-  settings as a form: typed fields, errors next to each one, `ctrl+s`
-  saves to `[plugins.<name>]` in `config.toml`, and a save from a second
-  window that would overwrite the first is refused.
-- **`/plugins`, the plugin manager** (a default plugin). It lists every
-  plugin with its state, version and load time, problems first; `tab`
-  shows the registry's plugins (`enter` composes the install), the
-  updates with their release notes, what each costs (`o` sorts), then what
-  is wrong; `enter` opens a plugin's log, `h` its health; `d` turns a
-  plugin on or off; `s` opens its settings.
-- **`h7.plugins` for plugin managers.** A plugin with the `manage`
-  permission lists every plugin and its state, reads each one's costs,
-  log and health, reads what the registry has (`h7.plugins.registry`),
-  looks up an error code, and turns plugins on or off.
-- **Lazy plugins.** A schema-2 plugin with `[load] lazy = true` loads on
-  first use: one of its declared commands or keys, an event in
-  `load.events`, a session opening in a folder matching `load.files`, or
-  `h7.require`. Its commands and keys are listed before it loads.
-- Server: requests run in lanes, with admission limits (#569)
-- [Dispatch #601] Feature: Add an auto permission mode matching Claude Code's auto mode (#607)
-- `h7 update --channel nightly` follows nightly builds of staging, and `h7 update --pr N` tries a pull request's preview build; `h7 update --channel stable` goes back. (#611)
-- h7-server: the network core for h7.http (allowlist, address pinning, limits) (#612)
-- Plugins can show OS notifications (h7.os.notify, permission notify) (#613)
-- Plugins: a lazy plugin loads on first use (#614)
-- h7-lua: exports between plugins (h7.provide, h7.use) that run as the caller (#615)
-- Plugins can search every Claude chat (h7.history.index, search, purge) --- (#618)
-- Release builds for Linux arm64 and Windows on Arm; Linux builds run on glibc 2.28 and newer. (#619)
-- Registry: index.v2.json lists every version, its builds and notes (#620)
-- Server: a debug tap of what the server does, bounded and redacted (#621)
-- A server image, `ghcr.io/hkfe/h7-server`, and a server-only archive with a systemd user unit, in every release. (#622)
-- h7-lua: h7.http for plugins that declare network hosts (#623)
-- Threads list: threads grouped by repository (worktrees included) or folder, with `/group by` and `/tag`. --- (#624)
-- h7 debug: watch, filter and record what the server does (#625)
-- Every release carries a Homebrew formula, a Scoop manifest, winget manifests and .deb packages; `h7 update` defers to the package manager that installed H7. (#626)
-- Protocol: a form piece and ui.form.reply, behind ui.form (#627)
-- h7 dev: run a checkout in a dev home and reload it as you edit (#628)
-- `/usage`: a by-thread tab with the real per-turn costs Claude reports. --- (#629)
-- Claude hooks: observe hook calls from plugins (off by default) (#631)
-- CI: keep and summarise the evidence of failed server tests (#632)
-- New plugin `worktrees`: `/wt new <branch> <task>` starts a thread in its own git worktree; `/wt list`, `/wt rm`, `/wt prune`. --- (#633)
-- The installers take `--channel nightly` (`-Channel nightly` on Windows) to install the nightly build of staging. (#634)
-- Discord 0.3.0: settings declared in plugin.toml (schema 2) (#635)
-- h7 debug stats: request times, errors and unanswered requests in a recording (#636)
-- h7-qa: expect_tap, and a scenario where one client watches another (#637)
-- `/search <words>`: find any Claude chat on this computer; enter opens it. (#638)
-- New default plugin `notifications`: OS notifications when a thread needs you, finishes a long turn while you are away, or fails. (#639)
-- TUI: settings forms (#640)
-- Plugins: /plugin settings opens a plugin's settings form (#641)
-- Plugins: the installer reads index.v2.json (#643)
-- Plugins: h7.plugins for plugin managers (#644)
-- Plugins: /plugins, the plugin manager (#645)
-- Server: H7_TRACE_DIR writes every tap record to a file; failed tests keep it (#646)
-- h7-lua: secrets as handles bound to hosts (#647)
-- h7 debug --kind claude: the tap shows each claude process's stdin, stdout and stderr (#650)
-- h7 plugin check: a plugin folder's manifest checked without running it (#651)
-- Plugins: the manager's Browse and Updates, from the registry (#653)
-- h7-qa: requests in flight with as, await and before (#655)
-- Plugins: working, status, saver, git and themes move to schema 2 (#656)
-- h7 debug --kind plugin: each plugin entry, its time, errors and overruns (#657)
-- h7 debug chrome: a recording as a Chrome trace for Perfetto (#658)
-- TUI: a dev window shows a dev <branch>@<commit> badge and says so to the server (#659)
-- h7-qa record: what one client did in a recording becomes a scenario (#660)
-- h7 debug stats: each plugin's entries, times, errors and overruns (#661)
-- TUI: a dev window restarted by a saved file goes back to its chat (#662)
-- Plugins: /plugins finds plugins by their words (#664)
+**Plugins**
+
+- **`/plugins`, the plugin manager.** Lists every plugin with its state,
+  version and load time, problems first. `tab` browses the registry and
+  the available updates with their release notes; `enter` opens a
+  plugin's log, `h` its health, `d` turns it on or off, `s` opens its
+  settings. Typing filters by name and keywords.
+- **Settings forms.** `/plugin settings <name>` opens a plugin's settings
+  as a form with typed fields and errors next to each one; `ctrl+s` saves
+  to `[plugins.<name>]` in `config.toml`.
+- **Lazy loading.** A plugin with `[load] lazy = true` loads on first use
+  (one of its commands or keys, an event, a matching folder, or
+  `h7.require`). Its commands and keys are listed before it loads.
+- **Registry v2.** `index.v2.json` lists every version of each plugin,
+  its builds, release notes and why a version was yanked. `/plugin
+  install` and `/plugin update` read it.
+- **New plugin APIs.** `h7.http` for plugins that declare the hosts they
+  call (with an allowlist, address pinning and limits); secrets as
+  handles bound to hosts; exports between plugins (`h7.provide`,
+  `h7.use`); OS notifications (`h7.os.notify`); search over every Claude
+  chat (`h7.history`); and `h7.plugins` for plugin managers.
+- **Claude hooks, observe-only.** Plugins can watch Claude's hook calls.
+  Off by default.
+- `h7 plugin check` checks a plugin folder's manifest without running it.
+
+**Chats and threads**
+
+- **Notifications.** The new default plugin `notifications` shows an OS
+  notification when a thread needs you, finishes a long turn while you
+  are away, or fails.
+- **`/search <words>`** finds any Claude chat on this computer; `enter`
+  opens it.
+- **Groups and tags.** The threads list groups threads by repository
+  (worktrees included) or folder; `/group by` and `/tag` change it.
+- **`/wt` worktrees.** The new plugin `worktrees`: `/wt new <branch>
+  <task>` starts a thread in its own git worktree; `/wt list`, `/wt rm`
+  and `/wt prune` manage them.
+- **Per-thread usage.** `/usage` has a by-thread tab with the real
+  per-turn costs Claude reports.
+- **Auto mode**, a permission mode matching Claude Code's auto mode.
+
+**Tools for developers**
+
+- **`h7 debug`** watches, filters and records what the server does: each
+  Claude process's input and output, each plugin's entries, times and
+  errors, request timings (`h7 debug stats`), and a Chrome trace for
+  Perfetto (`h7 debug chrome`).
+- **`h7 dev`** runs a checkout in a separate dev home and reloads it as
+  you edit; its window shows a `dev <branch>@<commit>` badge.
+- **Request lanes.** The server runs requests in lanes, with admission
+  limits.
+
+**Releases and installs**
+
+- **Nightly channel.** `h7 update --channel nightly` (or the installers'
+  `--channel nightly` / `-Channel nightly`) follows a nightly build of
+  staging; `h7 update --channel stable` goes back.
+- **Pull request previews.** `h7 update --pr N` tries a pull request's
+  preview build.
+- **More platforms.** Builds for Linux arm64 and Windows on Arm. Linux
+  builds are made against glibc 2.28, so they run on Debian 10, RHEL 8,
+  Ubuntu 20.04 and newer.
+- **Docker server image** `ghcr.io/hkfe/h7-server`, and a server-only
+  archive with a systemd user unit.
+- **Package recipes.** Every release carries a Homebrew formula, a Scoop
+  manifest, winget manifests and .deb packages. `h7 update` defers to the
+  package manager that installed H7.
 
 ### Changed
 
-- **discord 0.3.0** declares its settings in `plugin.toml` (schema 2):
-  they are checked, shown in `/plugin info discord`, and editable with
-  `/plugin settings discord`.
+- The default plugins `working`, `status`, `saver`, `git`, `themes` and
+  `discord` use the new plugin format: their settings are checked, shown
+  in `/plugin info` and editable with `/plugin settings`.
+- Bypass permissions can be turned on in the middle of a chat, without
+  restarting H7.
+- Dispatch: the bot opens the pull request for a dispatch, so whoever
+  filed it can review it.
 
 ### Fixed
 
-- [Dispatch #604] Fix: Threads show spurious 'needs input' and skip deep research (#605)
-- [Dispatch #603] Fix: Plugin reload replaces home screen with mplugin reloaded in all windows (#606)
-- [Dispatch #602] Fix: Bypass permissions unavailable until H7 restarts with it enabled (#608)
-- Usage and timeline: need H7 0.3.0 --- (#609)
-- Dispatch: the App opens the pull request so the filer can review it (#610)
-- h7.store: exact numbers, long names, durable syncs, library timers, safer shutdown and purge (#617)
-- h7.store: purges with ids, safe while H7 runs (#642)
-- Registry: index.v2.json lists the plugins added since it landed (#648)
-- Tests: the 13 MB question test waits up to 60 s for the question (#649)
-- TUI: give up on a server that never answers hello, after 15 s (#652)
-- Docs: the plugin directory reads index.v2.json too (#654)
-- None (worktrees is new since 0.3.0) (#667)
-- None (the nightly channel is new since 0.3.0) (#668)
-- None (settings forms are new since 0.3.0) (#669)
+- Threads no longer show a spurious "needs input" or skip deep research.
+- Reloading a plugin no longer replaces the home screen in every window.
+- `h7.store`: exact numbers, long names, durable syncs, timers in
+  libraries, a safer shutdown, and purges that are safe while H7 runs.
+- The TUI gives up on a server that never answers, after 15 seconds,
+  instead of waiting forever.
+- The usage and timeline views say they need H7 0.3.0 or newer when the
+  server is older.
+- The registry lists every plugin added since it landed.
 
 ## [0.3.0] - 2026-12-18
 
