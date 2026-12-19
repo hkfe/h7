@@ -6,5 +6,8 @@ pull request description with this line instead:
 
     Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>
 
+H7 Dispatch runs are the exception: they follow their own prompt, which
+adds no co-author line.
+
 Pull requests target `staging` and merge with a merge commit
 (`gh pr merge --merge`), never `--rebase` or `--squash`.

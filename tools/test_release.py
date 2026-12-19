@@ -185,6 +185,10 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         self.assertEqual(release.changelog_lines("## Changelog\n- A\n<!-- unclosed\n- B\n"), ["A"])
         self.assertIsNone(release.changelog_lines(None))
         self.assertIsNone(release.changelog_lines("## Summary\n- x\n"))
+        # A co-author trailer at the end of the body is no bullet.
+        trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+        self.assertEqual(release.changelog_lines("## Changelog\n\nNone.\n\n" + trailer + "\n"), [])
+        self.assertEqual(release.changelog_lines("## Changelog\n\n- A.\n" + trailer), ["A."])
 
     def test_merging_into_the_hand_written_notes(self):
         body = "### Added\n\n- By hand.\n\n### Fixed\n\n- A hand fix.\n"

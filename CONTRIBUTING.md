@@ -333,7 +333,8 @@ Reports:
   Security reports: see [SECURITY.md](SECURITY.md).
 - Commits and pull requests made by a coding agent end with the h7-agent
   `Co-authored-by` line and carry no other AI attribution
-  ([AGENTS.md](AGENTS.md)).
+  ([AGENTS.md](AGENTS.md)). H7 Dispatch runs are the exception: their
+  prompt asks for no `Co-Authored-By` line.
 
 ## Writing a plugin
 
