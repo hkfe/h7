@@ -382,7 +382,11 @@ function prompt.with_run(body: string, run: string): string
 end
 
 -- What the local agent does, from the issue to a pull request whose CI
--- passed (or a clear note why not). It never merges.
+-- passed (or a clear note why not). It pushes the branch with the pull
+-- request's title and body as its last commit's message, and the dispatch
+-- bot opens the pull request as the H7 Dispatch App (so the person who
+-- filed the issue may be asked to review it); the agent opens it itself
+-- only if the bot has not within 3 minutes. It never merges.
 function prompt.agent(spec: {
   repo: string,
   number: number,
@@ -419,20 +423,29 @@ function prompt.agent(spec: {
     "5. Before pushing, run the project's tests for what you changed (CONTRIBUTING.md says which)"
       .. " and fix failures. Note each test command and its result (passed or failed, with counts)"
       .. " for the pull request's Debug section.",
-    "6. Commit with a clear message. No Co-Authored-By lines and no mention of AI.",
-    "7. Push: `git push -u origin " .. spec.branch .. "`. If you may not push to " .. repo
-      .. ", fork it (`gh repo fork " .. repo .. " --remote --remote-name fork`) and"
-      .. " `git push -u fork " .. spec.branch .. "`.",
-    "8. Open the pull request into `" .. spec.base .. "` with exactly this title and the body below,"
-      .. " written to a file first: `gh pr create --repo " .. repo .. " --base " .. spec.base
-      .. " --head <your-login>:" .. spec.branch .. " --label dispatch --title \"" .. spec.title
-      .. "\" --body-file <file>` (if adding the label fails, open it without `--label`; a workflow"
-      .. " adds it). Fill in the <...> parts; keep the first two lines and the h7-dispatch-run"
-      .. " markers as they are. Put your test commands and results under Tests. No home paths"
-      .. " (write ~), secrets, tokens or environment variables anywhere in it.",
+    "6. Commit your work. The message of your last commit is the pull request: its first line is"
+      .. " exactly this title, then a blank line, then the body below. Write it to a file first and"
+      .. " commit with `git commit --cleanup=verbatim -F <file>` (verbatim keeps the `#` headings)."
+      .. " Title: `" .. spec.title .. "`. Fill in the <...> parts of the body; keep its first two"
+      .. " lines and the h7-dispatch-run markers as they are. Put your test commands and results"
+      .. " under Tests. No home paths (write ~), secrets, tokens or environment variables anywhere"
+      .. " in it. No Co-Authored-By lines and no mention of AI.",
     "```markdown",
     prompt.pr_body(spec.number),
     "```",
+    "7. Push once, when all of it is committed: `git push -u origin " .. spec.branch .. "`. If you may"
+      .. " not push to " .. repo .. ", fork it (`gh repo fork " .. repo .. " --remote --remote-name fork`),"
+      .. " `git push -u fork " .. spec.branch .. "` and open the pull request yourself at once (the"
+      .. " fallback in step 8).",
+    "8. Do not open the pull request yourself: the H7 Dispatch bot opens it into `" .. spec.base
+      .. "` from your last commit, as itself, so that the person who filed the issue can review it."
+      .. " Wait for it: run `gh pr list --repo " .. repo .. " --head " .. spec.branch
+      .. " --state all --json number,url` every 15 seconds, for at most 3 minutes. Fallback, if none"
+      .. " is there by then: write the body (the message without its title line) to a file and open it"
+      .. " with exactly that title: `gh pr create --repo " .. repo .. " --base " .. spec.base
+      .. " --head <your-login>:" .. spec.branch .. " --label dispatch --title \"" .. spec.title
+      .. "\" --body-file <file>` (if adding the label fails, open it without `--label`; a workflow"
+      .. " adds it).",
     "9. Watch CI: `gh pr checks <number> --repo " .. repo .. " --watch --interval 30`, for at most "
       .. tostring(spec.ci_minutes) .. " minutes in all (run it again when your shell times out;"
       .. " it returns when every check has finished).",

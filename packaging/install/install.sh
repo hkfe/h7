@@ -254,6 +254,7 @@ target() {
             fi
             case $cpu in
                 x86_64) echo x86_64-unknown-linux-gnu ;;
+                aarch64) echo aarch64-unknown-linux-gnu ;;
                 *) return 1 ;;
             esac
             ;;
@@ -265,7 +266,7 @@ install_release() {
     case $(uname -s) in
         MINGW* | MSYS* | CYGWIN*) die "on Windows, install from PowerShell: irm https://h7.dev/install.ps1 | iex" ;;
     esac
-    target=$(target) || die "there is no release build of H7 for $(uname -s) $(uname -m) (builds: Linux x86-64 with glibc, macOS). Build it from source instead: --from-source"
+    target=$(target) || die "there is no release build of H7 for $(uname -s) $(uname -m) (builds: Linux x86-64 and arm64 with glibc 2.28 or newer, macOS). Build it from source instead: --from-source"
     if [ -z "$version" ]; then
         fetch "$API/releases/latest" "$tmp/latest.json" ||
             die "cannot ask $API for the latest release (offline, or GitHub's limit of 60 requests an hour is used up). Try again later, or pass --version X"

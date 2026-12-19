@@ -55,11 +55,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Linux: h7-server is built with cargo zigbuild against glibc 2.28
+        # (Debian 10, RHEL 8, Ubuntu 20.04 and newer), not the runner's,
+        # and the smoke test checks that floor.
         include:
           - target: x86_64-pc-windows-msvc
             os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
+            server_target: x86_64-unknown-linux-gnu.2.28
+            glibc: "2.28"
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            server_target: aarch64-unknown-linux-gnu.2.28
+            glibc: "2.28"
           - target: aarch64-apple-darwin
             os: macos-latest
           - target: x86_64-apple-darwin
@@ -119,8 +130,20 @@ jobs:
           cache: npm
           cache-dependency-path: clients/tui/package-lock.json
 
+      - name: cargo zigbuild
+        if: matrix.glibc
+        run: |
+          set -euo pipefail
+          # cargo-zigbuild and zig (the ziglang wheel) in a venv: its bin/
+          # comes first on PATH, so `python3 -m ziglang` finds zig too.
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+
       - name: Build
         env:
+          H7_SERVER_TARGET: ${{ matrix.server_target }}
+          H7_CARGO_BUILD: ${{ matrix.glibc && 'zigbuild' || 'build' }}
           # A release bakes in its tag as the registry ref. Called from
           # release.yml, GITHUB_REF_NAME is the caller's ref, not the tag.
           H7_BUILD_REF: ${{ inputs.tag }}
@@ -129,6 +152,7 @@ jobs:
       - name: Smoke test
         env:
           BASE: ${{ steps.version.outputs.base }}
+          GLIBC: ${{ matrix.glibc }}
         run: |
           set -euo pipefail
           exe=""
@@ -148,6 +172,15 @@ jobs:
             echo "h7-server.exe imports: $(echo "$dlls" | tr '\n' ' ')"
             if echo "$dlls" | grep -qiE '^(vcruntime|msvcp)[0-9]'; then
               echo "::error::h7-server.exe imports the Visual C++ runtime DLLs; it must link the C runtime statically."
+              exit 1
+            fi
+          fi
+          if [ -n "$GLIBC" ]; then
+            # The newest glibc symbol version h7-server needs.
+            needs="$(objdump -T dist/h7-server | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)"
+            echo "h7-server needs glibc $needs (at most $GLIBC)"
+            if [ "$(printf '%s\n%s\n' "$needs" "$GLIBC" | sort -V | tail -n 1)" != "$GLIBC" ]; then
+              echo "::error::h7-server needs glibc $needs, newer than $GLIBC."
               exit 1
             fi
           fi
@@ -194,6 +227,7 @@ jobs:
 
           h7 needs Claude Code (claude) on the PATH, or set in config.toml.
           On x86-64, h7 runs on CPUs without AVX2 too (Bun's baseline build).
+          On Linux, h7-server needs glibc 2.28 or newer.
 
           https://github.com/${GITHUB_REPOSITORY}
           EOF
