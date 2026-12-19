@@ -8,6 +8,7 @@ fn parse_all(fixture: &str) -> Vec<Event> {
 }
 
 const TEXT: &str = include_str!("../../tests/fixtures/text.jsonl");
+const TOOL: &str = include_str!("../../tests/fixtures/tool.jsonl");
 const PARTIAL: &str = include_str!("../../tests/fixtures/partial_thinking_tool.jsonl");
 const ALLOW: &str = include_str!("../../tests/fixtures/approval_allow.jsonl");
 const DENY: &str = include_str!("../../tests/fixtures/approval_deny.jsonl");
@@ -56,14 +57,16 @@ fn a_plain_reply_is_text_then_turn_ended() {
         cost_usd,
         is_error,
         ..
-    } = events[2]
+    } = events[3]
     else {
         panic!("no TurnEnded: {events:?}");
     };
     assert_eq!(context_tokens, 2 + 23561 + 18079);
     assert!(cost_usd > 0.38);
     assert!(!is_error);
-    assert_eq!(events.len(), 3);
+    // The rate limit event between them is the plan's limits.
+    assert!(matches!(events[2], Event::Limits(_)));
+    assert_eq!(events.len(), 4);
 }
 
 #[test]
@@ -360,7 +363,101 @@ fn a_line_that_is_not_json_is_a_notice() {
     let mut parser = Parser::new();
     assert!(matches!(&parser.line("oops")[..], [Event::Notice { .. }]));
     assert!(parser.line("").is_empty());
+}
+
+fn limits(events: Vec<Event>) -> Vec<Limits> {
+    events
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::Limits(limits) => Some(limits),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_rate_limit_event_becomes_the_limits() {
+    assert_eq!(
+        limits(parse_all(TEXT)),
+        [Limits {
+            session: Some(0.25),
+            weekly: Some(0.21),
+            resets_at_ms: None,
+            limited: false,
+        }]
+    );
+}
+
+#[test]
+fn limits_are_reported_again_only_when_they_change() {
+    // The two recorded events differ in the 5-hour window: 25%, then 26%.
+    let seen = limits(parse_all(TOOL));
+    let sessions: Vec<_> = seen.iter().map(|l| l.session).collect();
+    assert_eq!(sessions, [Some(0.25), Some(0.26)]);
+    let line = TEXT.lines().nth(2).unwrap();
+    let mut parser = Parser::new();
+    assert_eq!(limits(parser.line(line)).len(), 1);
+    assert!(parser.line(line).is_empty());
+}
+
+/// A rate limit event in the recorded format, hand-built: `status` is
+/// the top-level status, `five_hour` the 5-hour window's use.
+fn rate_limit(status: &str, five_hour: Option<f64>) -> String {
+    let mut windows = json!({});
+    if let Some(utilization) = five_hour {
+        windows["five_hour"] =
+            json!({"utilization": utilization, "resetsAt": 1796593800, "status": status});
+    }
+    json!({"type": "rate_limit_event", "rate_limit_info": {
+        "status": status, "resetsAt": 1796593800, "rateLimitType": "five_hour",
+        "isUsingOverage": false, "unifiedWindows": windows}})
+    .to_string()
+}
+
+#[test]
+fn a_rejected_rate_limit_is_limited_until_its_reset() {
+    let mut parser = Parser::new();
+    parser.line(TEXT.lines().nth(2).unwrap());
+    // The weekly window is not in this event: the last one known is kept.
+    assert_eq!(
+        limits(parser.line(&rate_limit("rejected", Some(1.0)))),
+        [Limits {
+            session: Some(1.0),
+            weekly: Some(0.21),
+            resets_at_ms: Some(1_796_593_800_000),
+            limited: true,
+        }]
+    );
+    assert_eq!(
+        limits(parser.line(&rate_limit("allowed", Some(0.0)))),
+        [Limits {
+            session: Some(0.0),
+            weekly: Some(0.21),
+            resets_at_ms: None,
+            limited: false,
+        }]
+    );
+}
+
+#[test]
+fn a_rate_limit_event_without_its_info_says_nothing() {
+    let mut parser = Parser::new();
     assert!(parser.line(r#"{"type":"rate_limit_event"}"#).is_empty());
+    assert!(
+        parser
+            .line(r#"{"type":"rate_limit_event","rate_limit_info":"wrong"}"#)
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_utilization_out_of_range_is_clamped() {
+    let mut parser = Parser::new();
+    let seen = limits(parser.line(&rate_limit("allowed_warning", Some(7.0))));
+    assert_eq!(seen[0].session, Some(1.0));
+    assert!(!seen[0].limited);
+    let seen = limits(parser.line(&rate_limit("allowed", Some(-1.0))));
+    assert_eq!(seen[0].session, Some(0.0));
 }
 
 #[test]

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use h7_backend::{Event, Question, QuestionOption};
+use h7_backend::{Event, Limits, Question, QuestionOption};
 
 /// The tool Claude uses to ask the user questions.
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
@@ -42,6 +42,8 @@ pub struct Parser {
     /// The CLI ended this turn over its Stop hooks' block (they blocked it
     /// too many times in a row): the goal was not met.
     goal_capped: bool,
+    /// The plan's usage limits as last reported (see [`Parser::limits`]).
+    limits: Option<Limits>,
 }
 
 impl Parser {
@@ -108,6 +110,7 @@ impl Parser {
             "control_response" => self.control_response(&value["response"]),
             "tool_progress" => nest(&value, tool_progress(&value)),
             "result" => self.result(&value),
+            "rate_limit_event" => self.limits(&value["rate_limit_info"]),
             _ => Vec::new(),
         }
     }
@@ -161,6 +164,35 @@ impl Parser {
             }],
             _ => Vec::new(),
         }
+    }
+
+    /// A `rate_limit_event`'s `rate_limit_info`, merged into the limits
+    /// known so far: a window it leaves out keeps its last value. Reported
+    /// only when it changes them. `status` is `allowed`, `allowed_warning`
+    /// or `rejected` (refused until `resetsAt`, Unix seconds); only
+    /// `allowed` has been recorded so far.
+    fn limits(&mut self, info: &Value) -> Vec<Event> {
+        if !info.is_object() {
+            return Vec::new();
+        }
+        let mut limits = self.limits.clone().unwrap_or_default();
+        let windows = &info["unifiedWindows"];
+        let used = |window: &str| {
+            (windows[window]["utilization"].as_f64())
+                .filter(|u| u.is_finite())
+                .map(|u| u.clamp(0.0, 1.0))
+        };
+        limits.session = used("five_hour").or(limits.session);
+        limits.weekly = used("seven_day").or(limits.weekly);
+        limits.limited = info["status"] == "rejected";
+        limits.resets_at_ms = (info["resetsAt"].as_u64())
+            .filter(|_| limits.limited)
+            .map(|s| s.saturating_mul(1000));
+        if self.limits.as_ref() == Some(&limits) {
+            return Vec::new();
+        }
+        self.limits = Some(limits.clone());
+        vec![Event::Limits(limits)]
     }
 
     /// `ModelChanged` and `ModeChanged` for a model or mode that differs
