@@ -21,18 +21,25 @@ description: Watch a running h7-server through its debug tap with `h7 debug` (or
 
 ## Run
 
-A server for the session, then the tap. From a clone, after
-`cargo build --locked -p h7-server -p fake-claude -j 2`:
+It taps a server that already runs; it never starts one. To watch a
+server of your own, give it a temp home whose `claude` is fake-claude,
+start it hidden, then tap it. From a clone, after
+`cargo build --locked -p h7-server -p fake-claude -j 2` (bash):
 
 ```
-set H7_HOME=%TEMP%\h7-debug-home          (cmd.exe)
-export H7_HOME=$(mktemp -d)               (bash)
+export H7_HOME=$(mktemp -d)
+printf 'claude = "%s"\n' "$PWD/target/debug/fake-claude" > "$H7_HOME/config.toml"
+target/debug/h7-server > "$H7_HOME/server.out" 2>&1 &   # note its pid; stop it with `h7 stop` or that pid
 target/debug/h7-server debug clients
 target/debug/h7-server debug --kind wire --type "session.*" --count 50
 ```
 
-`h7 debug ...` does the same through an installed H7. It needs the server
-to be running (it never starts one) and to be 0.3.0 or newer.
+`h7 dev` gives you such a server too: set `H7_HOME` to `~/.h7-dev`.
+
+`h7 debug ...` does the same through an installed H7, whose server must
+have the debug tap (the version that brings `h7 debug`, or newer). An older
+`h7-server` does not know `debug` and would start a server instead, so do
+not point `H7_SERVER` at one.
 
 - Narrow it: `--session ID`, `--conn N` (from `debug clients`),
   `--client-kind tui,qa`, `--kind in,out,wire,life,log`, `--type GLOB`,

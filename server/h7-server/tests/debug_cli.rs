@@ -33,6 +33,9 @@ async fn up() -> (Server, Client) {
                          "caps":[],"instance":"0123456789abcdef"}))
         .await
         .unwrap();
+    // The server lists its threads to a client once it has it: after
+    // that, `debug state` sees it too.
+    client.news().await.unwrap();
     (server, client)
 }
 

@@ -32,7 +32,7 @@ Watches what this home's H7 server does, live: every line each client
 sends and gets, clients coming and going, and server.log lines. Bodies are
 cut to 32 KiB and secrets are replaced by the server.
 
-filters (each may repeat, or take a comma-separated list):
+filters (each but --grep may repeat, or take a comma-separated list):
   --session ID       one thread
   --conn N           one connection (h7 debug clients lists them)
   --client-kind K    tui, web, qa, debug, cli, ...
@@ -104,10 +104,11 @@ fn parse(args: &[String]) -> Result<Action, String> {
     let mut file = None;
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
-        let mut value = |name: &str| {
-            it.next()
-                .cloned()
-                .ok_or_else(|| format!("{name} needs a value"))
+        // A value that looks like an option is a missing value: `--out
+        // --redact` must not record unredacted to a file named `--redact`.
+        let mut value = |name: &str| match it.next() {
+            Some(next) if !next.starts_with("--") => Ok(next.clone()),
+            _ => Err(format!("{name} needs a value")),
         };
         let list = |text: String| -> Vec<String> {
             text.split(',')
@@ -142,7 +143,11 @@ fn parse(args: &[String]) -> Result<Action, String> {
             "--redact" => options.redact = true,
             "--count" => {
                 let n = value(arg)?;
-                options.count = Some(n.parse().map_err(|_| format!("not a count: {n}"))?);
+                let count: u64 = n.parse().map_err(|_| format!("not a count: {n}"))?;
+                if count == 0 {
+                    return Err("--count must be 1 or more".into());
+                }
+                options.count = Some(count);
             }
             other if verb == "view" && file.is_none() && !other.starts_with('-') => {
                 file = Some(PathBuf::from(other));
@@ -180,6 +185,15 @@ fn kinds(name: &str) -> Result<Vec<TapKind>, String> {
 /// `h7 debug view FILE`: a recording, filtered and printed as live.
 fn view(path: &Path, options: &Options) -> Result<(), String> {
     let file = File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if let Some(out) = &options.out
+        && let (Ok(a), Ok(b)) = (std::fs::canonicalize(out), std::fs::canonicalize(path))
+        && a == b
+    {
+        return Err(format!(
+            "--out would write over the recording it reads ({})",
+            path.display()
+        ));
+    }
     let mut printer = Printer::new(options, None)?;
     for (n, line) in BufReader::new(file).lines().enumerate() {
         let line = line.map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -615,8 +629,21 @@ impl Link {
 
 #[cfg(windows)]
 async fn open(endpoint: &Path) -> io::Result<Box<dyn Io>> {
-    let pipe = tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint)?;
-    Ok(Box::new(pipe))
+    // ERROR_PIPE_BUSY: every instance is taken for a moment, until the
+    // server makes the next one. Not a missing server: try again.
+    const PIPE_BUSY: i32 = 231;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint) {
+            Ok(pipe) => return Ok(Box::new(pipe)),
+            Err(e)
+                if e.raw_os_error() == Some(PIPE_BUSY) && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -695,6 +722,25 @@ mod tests {
         assert!(parse(&args("--conn x")).is_err());
         assert!(parse(&args("--session")).is_err());
         assert!(parse(&args("--bogus")).is_err());
+        // An option where a value belongs is a missing value.
+        assert_eq!(
+            parse(&args("--out --redact")).unwrap_err(),
+            "--out needs a value"
+        );
+        assert!(parse(&args("--count 0")).is_err());
+    }
+
+    #[test]
+    fn view_does_not_write_over_its_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let options = Options {
+            out: Some(path.clone()),
+            ..Options::default()
+        };
+        assert!(view(&path, &options).unwrap_err().contains("write over"));
+        assert!(path.exists());
     }
 
     #[test]
