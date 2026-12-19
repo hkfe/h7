@@ -936,7 +936,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         Err(e) => {
             r.failed.insert(name.to_string());
             // What it registered before the error goes: it did not load.
-            before.restore(&mut r, &file);
+            before.restore(&mut r, &file, counted.as_deref());
             drop(r);
             // Its own error goes under its own name, once.
             registry.borrow_mut().show(UiPiece::Notice {
@@ -973,11 +973,19 @@ impl Registered {
 
     /// Drops the commands, handlers and keys of `file`, puts back what
     /// they replaced, and the theme, motion and words as they were.
-    fn restore(self, r: &mut Registry, file: &str) {
+    fn restore(self, r: &mut Registry, file: &str, entry: Option<&PluginId>) {
         r.commands.retain(|(c, ..)| c.script != file);
         r.handlers.retain(|(_, script, ..)| script != file);
         // What it spawned before it failed never runs.
         r.tasks.retain(|_, task| task.script != file);
+        // A library may register a timer that runs as its caller.
+        // A failed entry file also takes its other modules' timers.
+        r.timers.retain(|_, timer| {
+            let loading = timer.loading.as_deref().unwrap_or(&timer.script);
+            timer.script != file
+                && loading != file
+                && entry.is_none_or(|id| *timer.owner != *id && plugin_of(loading) != id.name)
+        });
         // What it emitted is not delivered: it never loaded.
         r.bus
             .retain(|emitted| emitted.script.as_deref() != Some(file));
@@ -1259,6 +1267,9 @@ struct Timer {
     /// An `h7.after` callback continues the bus event that scheduled it.
     depth: u32,
     script: String,
+    /// The file registering the timer when it differs from the acting
+    /// script, so a library that fails to load can roll it back.
+    loading: Option<String>,
     owner: Rc<PluginId>,
     function: Function,
     /// The task of its last run, while that waits: an `h7.every` timer

@@ -4,6 +4,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from h7pkg import cli, core
 
@@ -37,6 +38,7 @@ class RemoveDataTest(unittest.TestCase):
         self.home = Path(tmp.name)
         self.env = {"H7_HOME": str(self.home)}
         self.data = self.home / "plugin-data" / "sparkle"
+        self.retired = self.data.parent / ".purging-2251dfd32d4ff78df7860ee7140562a5"
         home = core.Home.open(self.home)
         files = {"init.luau": b"return {}\n"}
         core.place(home, "sparkle", files)
@@ -76,7 +78,7 @@ class RemoveDataTest(unittest.TestCase):
         with (self.home / "server.lock").open("a+b") as held:
             self.assertTrue(core._try_lock(held))
             lines = self.remove("--purge")
-        self.assertIn("the data is deleted when H7 next writes it", lines[1])
+        self.assertIn("the data is deleted when H7 next reads or writes it", lines[1])
         self.assertTrue((self.data / ".purge").is_file())
         self.assertEqual((self.data / "store").read_bytes(), b"data")
 
@@ -98,6 +100,47 @@ class RemoveDataTest(unittest.TestCase):
         self.assertIn("deleted a.b's data", lines[1])
         self.assertFalse(other.exists())
         self.assertFalse((self.home / "scripts" / "sparkle").exists())
+
+    def test_purge_finishes_an_interrupted_deletion_for_one_encoded_name(self):
+        # The server renamed a.b's store and deleted its marker before it stopped.
+        # It hashes the escaped directory name (~612e62).
+        retired = self.data.parent / ".purging-f9f65760e74ff78dc7c157da44867b39"
+        retired.mkdir(parents=True)
+        (retired / "store.json").write_bytes(b"old")
+        self.retired.mkdir()
+        code, lines = cli.run(["remove", "a.b", "--purge"], self.env)
+        self.assertEqual(code, 0, lines)
+        self.assertIn("deleted a.b's data", lines[0])
+        self.assertFalse(retired.exists())
+        self.assertTrue(self.retired.is_dir())
+
+    def test_purge_removes_both_live_and_retired_data(self):
+        for folder in (self.retired, self.data):
+            folder.mkdir(parents=True)
+            (folder / "store.json").write_bytes(b"data")
+        self.remove("--purge")
+        self.assertEqual(list(self.data.parent.iterdir()), [])
+
+    def test_purge_leaves_retired_data_to_the_running_server(self):
+        self.retired.mkdir(parents=True)
+        with (self.home / "server.lock").open("a+b") as held:
+            self.assertTrue(core._try_lock(held))
+            self.assertIn("pending deletion", self.remove("--purge")[1])
+        self.assertTrue(self.retired.is_dir())
+        self.assertFalse(self.data.exists())
+
+    def test_offline_purge_can_be_retried_after_the_rename(self):
+        self.data.mkdir(parents=True)
+        (self.data / "store.json").write_bytes(b"data")
+        self.remove()
+        with mock.patch.object(core.shutil, "rmtree", side_effect=OSError("interrupted")):
+            code, lines = cli.run(["remove", "sparkle", "--purge"], self.env)
+        self.assertEqual(code, 1)
+        self.assertIn("interrupted", lines[0])
+        self.assertFalse(self.data.exists())
+        self.assertTrue(self.retired.is_dir())
+        self.remove("--purge")
+        self.assertEqual(list(self.data.parent.iterdir()), [])
 
     def test_purge_requires_the_full_option(self):
         self.data.mkdir(parents=True)

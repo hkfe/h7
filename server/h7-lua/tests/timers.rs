@@ -7,7 +7,7 @@ use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use h7_lua::{MAX_TIMERS, MIN_EVERY, Scripts, Ui, UiPiece};
+use h7_lua::{MAX_TIMERS, MIN_EVERY, Scripts, Setup, Ui, UiPiece};
 
 fn notices(ui: &[Ui]) -> Vec<String> {
     (ui.iter())
@@ -85,6 +85,77 @@ lib.start()"#,
     assert_eq!(said, ["caller", "changed"]);
     assert!(scripts.run_command("lib", "", None));
     assert_eq!(notices(&scripts.take_output()), ["library"]);
+}
+
+#[test]
+fn a_failed_load_only_drops_timers_owned_by_the_caller() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "lib.luau",
+        r#"h7.after(0, function(ctx) ctx.notify("library") end)
+return {start = function()
+  h7.after(0, function(ctx)
+    assert(h7.store.set("who", "changed"))
+    ctx.notify("caller")
+  end)
+  h7.every(1, function() end)
+end}"#,
+    );
+    let plugin = dir.path().join("p");
+    fs::create_dir(&plugin).unwrap();
+    write(&plugin, "extra.luau", "h7.after(60000, function() end)");
+    write(
+        &plugin,
+        "init.luau",
+        r#"local lib = h7.require("lib")
+h7.require("p/extra")
+lib.start()
+error("load failed")"#,
+    );
+    let mut scripts = Scripts::load(vec![dir.path().into()]);
+    let said = notices(&scripts.take_output());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("load failed"), "{said:?}");
+    assert!(scripts.run_timers());
+    assert_eq!(notices(&scripts.take_output()), ["library"]);
+    assert_eq!(scripts.next_timer(), None);
+}
+
+#[test]
+fn a_failed_library_load_drops_its_timers_even_when_the_folder_caller_recovers() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path().join(".h7/scripts");
+    fs::create_dir_all(&dir).unwrap();
+    let lib = home.path().join("lib");
+    fs::create_dir(&lib).unwrap();
+    write(&lib, "extra.luau", "h7.after(60000, function() end)");
+    write(
+        &lib,
+        "init.luau",
+        r#"h7.require("lib/extra")
+h7.after(0, function(ctx) ctx.notify("library") end)
+error("library failed")"#,
+    );
+    write(
+        &dir,
+        "p.luau",
+        r#"h7.after(0, function(ctx) ctx.notify("caller") end)
+assert(not pcall(h7.require, "lib"))"#,
+    );
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![home.path().into()],
+        folder: Some(project.path().into()),
+        folder_only: true,
+        ..Setup::default()
+    });
+    let said = notices(&scripts.take_output());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("library failed"), "{said:?}");
+    assert!(scripts.run_timers());
+    assert_eq!(notices(&scripts.take_output()), ["caller"]);
+    assert_eq!(scripts.next_timer(), None);
 }
 
 #[test]

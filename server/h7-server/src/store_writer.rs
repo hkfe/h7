@@ -86,7 +86,9 @@ impl StoreWriter {
 /// writing even if the change was already waiting to go to disk.
 fn write(_home: &Path, dir: &Path, bytes: &[u8]) -> io::Result<StoreWrite> {
     let save = || {
-        if StoreBook::purge_pending(dir)? {
+        // Leave the marker in place until the book can retire the cache
+        // and the on-disk store together, also checking again after sync.
+        if dir.join(".purge").try_exists()? {
             return Ok(StoreWrite::Purged);
         }
         fs::create_dir_all(dir)?;

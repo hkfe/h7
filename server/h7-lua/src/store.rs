@@ -55,6 +55,8 @@ struct File {
 /// if another write finishes before the runtime next runs.
 type Completion = Arc<OnceLock<Result<(), String>>>;
 
+const PURGED: &str = "the plugin's data was purged";
+
 /// Changes since the writer last took a snapshot.
 struct Dirty {
     first: Instant,
@@ -67,6 +69,7 @@ struct Snapshot {
     dir: PathBuf,
     file: Arc<File>,
     done: Completion,
+    retry_purge: bool,
 }
 
 /// A plugin's latest data. It may change while a write is under way.
@@ -76,6 +79,9 @@ struct Store {
     quota: usize,
     dirty: Option<Dirty>,
     writing: Option<Completion>,
+    /// The cache is fresh. The writer must purge the old store before
+    /// it can save any of these changes.
+    replacing: bool,
     /// The last write failed. Retry on a change, flush or drain, so a
     /// persistent error cannot fill the server log every half second.
     retry: bool,
@@ -99,8 +105,22 @@ impl Store {
             quota: DEFAULT_QUOTA,
             dirty: None,
             writing: None,
+            replacing: false,
             retry: false,
         })
+    }
+
+    /// Retire the old cache and fail any queued flush. The writer still
+    /// owns its in-flight completion and will finish the purge on disk.
+    fn replace(&mut self) -> io::Result<()> {
+        let mut fresh = Self::load(None)?;
+        fresh.writing = self.writing.take();
+        fresh.replacing = true;
+        if let Some(dirty) = self.dirty.take() {
+            let _ = dirty.done.set(Err(PURGED.into()));
+        }
+        *self = fresh;
+        Ok(())
     }
 
     /// Set or delete a key. Count only the part of the encoding that
@@ -225,6 +245,9 @@ impl Book {
 #[derive(Default)]
 struct Shared {
     root: Option<PathBuf>,
+    /// Serialize first loads and purges without holding the book across
+    /// disk I/O. Never held while a snapshot is written or synced.
+    opening: Mutex<()>,
     book: Mutex<Book>,
     wake: Condvar,
 }
@@ -234,11 +257,18 @@ struct Shared {
 #[derive(Clone, Default)]
 pub struct StoreBook(Arc<Shared>);
 
+#[derive(PartialEq)]
+enum Access {
+    Read,
+    Edit,
+    Flush,
+}
+
 /// What the server did with a snapshot.
 pub enum StoreWrite {
     /// The file is on disk.
     Written,
-    /// The plugin was removed with its data. Forget the cached store too.
+    /// A marker took precedence over writing this snapshot.
     Purged,
 }
 
@@ -279,18 +309,57 @@ fn directory_name(name: &str) -> String {
     format!("~{hex}")
 }
 
+const PURGING: &str = ".purging-";
+
 /// A reserved sibling, even if the store's name already fills a component.
+/// Keep in step with `_data_folders` in tools/h7pkg/core.py.
 fn purging(dir: &Path) -> PathBuf {
     let name = dir.file_name().unwrap_or_default().to_string_lossy();
-    dir.with_file_name(format!(".purging-{}", stable_hash(&name)))
+    dir.with_file_name(format!("{PURGING}{}", stable_hash(&name)))
+}
+
+/// Persist the rename before deleting anything, even when resuming an
+/// interrupted purge whose directory sync may not have succeeded.
+fn remove_retired(retired: &Path) -> io::Result<()> {
+    if !retired.symlink_metadata()?.is_dir() {
+        return Err(io::Error::other("expected a retired store directory"));
+    }
+    #[cfg(unix)]
+    if let Some(parent) = retired.parent() {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    fs::remove_dir_all(retired)
+}
+
+/// An uninstalled home plugin may never open its store again. Only
+/// sweep the reserved names, never a link or a live plugin's directory.
+fn finish_purges(root: &Path) {
+    if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if let Some(hash) = name.to_string_lossy().strip_prefix(PURGING)
+            && hash.len() == 32
+            && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            // Opening the store or retrying --purge retries a failed delete.
+            let _ = remove_retired(&entry.path());
+        }
+    }
 }
 
 impl StoreBook {
     /// Stores below `home/plugin-data`, read on first use. The server
     /// runs [`Self::write_next`] on its writer thread.
     pub fn new(home: impl AsRef<Path>) -> Self {
+        let root = home.as_ref().join("plugin-data");
+        finish_purges(&root);
         Self(Arc::new(Shared {
-            root: Some(home.as_ref().join("plugin-data")),
+            root: Some(root),
             ..Shared::default()
         }))
     }
@@ -305,22 +374,26 @@ impl StoreBook {
     /// cannot leave readable data without its marker.
     pub fn purge_pending(dir: &Path) -> io::Result<bool> {
         let retired = purging(dir);
-        if dir.join(".purge").try_exists()? {
-            fs::rename(dir, &retired)?;
-        } else if !retired.try_exists()? {
+        // A previous deletion may have stopped after the rename. Its
+        // contents are unrelated to any new data at the live path.
+        if retired.try_exists()? {
+            remove_retired(&retired)?;
+        }
+        if !dir.join(".purge").try_exists()? {
             return Ok(false);
         }
-        #[cfg(unix)]
-        if let Some(parent) = dir.parent() {
-            fs::File::open(parent)?.sync_all()?;
-        }
-        fs::remove_dir_all(retired)?;
+        fs::rename(dir, &retired)?;
+        remove_retired(&retired)?;
         Ok(true)
     }
 
     /// The shared state, including the writer's stop request.
     fn book(&self) -> MutexGuard<'_, Book> {
         self.0.book.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn opening(&self) -> MutexGuard<'_, ()> {
+        self.0.opening.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn directory(&self, id: &PluginId) -> PathBuf {
@@ -337,17 +410,51 @@ impl StoreBook {
         dir
     }
 
-    /// Load outside the lock. A runtime that got here first wins.
+    /// Check the marker even on cache hits. A flush waits for the writer
+    /// to purge and report failure. Reads and edits need a fresh store.
     fn with<T>(
         &self,
         id: &PluginId,
+        access: Access,
         f: impl FnOnce(&mut Store, bool) -> io::Result<T>,
     ) -> io::Result<T> {
         let dir = self.directory(id);
+        // A cache hit need not wait for another plugin's load or purge.
+        let marker = dir.join(".purge");
+        if self.0.root.is_none() || !marker.try_exists()? {
+            let mut book = self.book();
+            let draining = book.writer != WriterState::Running;
+            if let Some(store) = book.stores.get_mut(&dir) {
+                return f(store, draining);
+            }
+        }
+        // Another runtime or the writer may have finished the purge
+        // while we waited. Recheck before evicting any cached data.
+        let _opening = self.opening();
+        let marked = self.0.root.is_some() && marker.try_exists()?;
         let mut book = self.book();
         let draining = book.writer != WriterState::Running;
         if let Some(store) = book.stores.get_mut(&dir) {
-            return f(store, draining);
+            if !marked || store.replacing {
+                return f(store, draining);
+            }
+            if access == Access::Flush {
+                if draining {
+                    return Err(io::Error::other("the store writer is stopping"));
+                }
+                if store.writing.is_none() && store.dirty.is_none() {
+                    store.changed();
+                }
+                return f(store, draining);
+            }
+            // Do not remove the marker from under an old snapshot. Give
+            // the caller an empty store and let that writer retire the
+            // directory before it takes any of the new changes.
+            store.replace()?;
+            if store.writing.is_some() {
+                return f(store, draining);
+            }
+            book.stores.remove(&dir);
         }
         drop(book);
         let path = match self.0.root {
@@ -370,7 +477,7 @@ impl StoreBook {
             Some(v) => Some((size(&v)?, v)),
             None => None,
         };
-        self.with(id, |store, draining| {
+        self.with(id, Access::Edit, |store, draining| {
             if draining {
                 return Err(io::Error::other("the store writer is stopping"));
             }
@@ -387,7 +494,7 @@ impl StoreBook {
 
     /// Bring a pending write forward and return its completion.
     fn flush(&self, id: &PluginId) -> io::Result<Option<Completion>> {
-        let pending = self.with(id, |store, draining| {
+        self.with(id, Access::Flush, |store, draining| {
             if draining && store.retry {
                 return Err(io::Error::other(
                     "the store could not be written before shutdown",
@@ -398,32 +505,7 @@ impl StoreBook {
                 self.0.wake.notify_one();
             }
             Ok(pending)
-        })?;
-        if pending.is_some() || self.0.root.is_none() {
-            return Ok(pending);
-        }
-        self.flush_purge(&self.directory(id))
-    }
-
-    /// A clean cached store can have been marked since its last
-    /// write. Check outside the lock and let the writer delete it.
-    fn flush_purge(&self, dir: &Path) -> io::Result<Option<Completion>> {
-        if !dir.join(".purge").try_exists()? {
-            return Ok(None);
-        }
-        let mut book = self.book();
-        if book.writer != WriterState::Running {
-            return Err(io::Error::other("the store writer is stopping"));
-        }
-        let store = book
-            .stores
-            .get_mut(dir)
-            .ok_or_else(|| io::Error::other("the plugin's data was purged"))?;
-        if store.writing.is_none() && store.dirty.is_none() {
-            store.changed();
-        }
-        self.0.wake.notify_one();
-        Ok(store.flush())
+        })
     }
 
     /// Wake the writer to write all remaining changes and stop.
@@ -472,6 +554,7 @@ impl StoreBook {
                     dir,
                     file: Arc::clone(&store.file),
                     done: dirty.done,
+                    retry_purge: store.replacing,
                 });
             }
             book = self
@@ -483,6 +566,34 @@ impl StoreBook {
         }
     }
 
+    /// The previous write failed to delete a store that a plugin has
+    /// already started replacing. Finish the deletion before saving it.
+    fn retry_purge(&self, dir: &Path) -> io::Result<()> {
+        let _opening = self.opening();
+        Self::purge_pending(dir)?;
+        if let Some(store) = self.book().stores.get_mut(dir) {
+            store.replacing = false;
+        }
+        Ok(())
+    }
+
+    /// A marker can arrive while a file is syncing. Check before
+    /// publishing success, including to a flush which joined mid-write.
+    fn finish_write(&self, dir: &Path, saved: StoreWrite) -> io::Result<StoreWrite> {
+        if matches!(saved, StoreWrite::Written) && !dir.join(".purge").try_exists()? {
+            return Ok(saved);
+        }
+        // Forget stale data even if deletion fails after the rename.
+        // A replacement opened during this write is already fresh.
+        if let Some(store) = self.book().stores.get_mut(dir)
+            && !store.replacing
+        {
+            store.replace()?;
+        }
+        Self::purge_pending(dir)?;
+        Ok(StoreWrite::Purged)
+    }
+
     /// The server's single writer calls this in a loop. Writes one due
     /// snapshot outside the lock. False when the book has drained.
     pub fn write_next(
@@ -491,36 +602,50 @@ impl StoreBook {
         max_age: Duration,
         write: impl FnOnce(&Path, &[u8]) -> io::Result<StoreWrite>,
     ) -> bool {
-        let Some(Snapshot { dir, file, done }) = self.snapshot(delay, max_age) else {
+        let Some(Snapshot {
+            dir,
+            file,
+            done,
+            retry_purge,
+        }) = self.snapshot(delay, max_age)
+        else {
             return false;
         };
+        let empty = file.data.is_empty();
         let bytes = serde_json::to_vec(file.as_ref());
         // Let changes reuse the data while the writer waits on the disk.
         drop(file);
-        let result = bytes
-            .map_err(io::Error::other)
-            .and_then(|bytes| write(&dir, &bytes));
+        let result = bytes.map_err(io::Error::other).and_then(|bytes| {
+            if retry_purge {
+                self.retry_purge(&dir)?;
+                // A failed deletion with no replacement data has nothing
+                // to write. Do not recreate the directory we just removed.
+                if empty {
+                    return Ok(StoreWrite::Written);
+                }
+            }
+            write(&dir, &bytes)
+        });
+        let _opening = self.opening();
+        let result = result.and_then(|saved| self.finish_write(&dir, saved));
         let mut book = self.book();
-        let result = match result {
-            Ok(StoreWrite::Purged) => {
-                let why = "the plugin's data was purged";
-                if let Some(store) = book.stores.remove(&dir)
-                    && let Some(dirty) = store.dirty
-                {
-                    let _ = dirty.done.set(Err(why.into()));
-                }
-                Err(why.into())
+        if matches!(result, Ok(StoreWrite::Purged))
+            && book.stores.get(&dir).is_some_and(|s| s.dirty.is_none())
+        {
+            book.stores.remove(&dir);
+        } else if let Some(store) = book.stores.get_mut(&dir) {
+            store.writing = None;
+            if result.is_ok() {
+                store.replacing = false;
             }
-            other => {
-                if let Some(store) = book.stores.get_mut(&dir) {
-                    store.writing = None;
-                    // A newer change already includes this snapshot.
-                    store.retry = other.is_err() && store.dirty.is_none();
-                }
-                other.map(|_| ()).map_err(|e| e.to_string())
-            }
-        };
-        let _ = done.set(result);
+            // A newer change already includes this snapshot.
+            store.retry = result.is_err() && store.dirty.is_none();
+        }
+        let _ = done.set(match result {
+            Ok(StoreWrite::Purged) => Err(PURGED.into()),
+            Ok(StoreWrite::Written) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        });
         true
     }
 }
@@ -550,7 +675,7 @@ fn key(value: Value, prefix: bool) -> mlua::Result<String> {
 /// The calls with no error return cannot safely use an unreadable store.
 fn read<T>(r: &Registry, f: impl FnOnce(&Store) -> T) -> mlua::Result<T> {
     r.store
-        .with(acting(r)?, |s, _| Ok(f(s)))
+        .with(acting(r)?, Access::Read, |s, _| Ok(f(s)))
         .map_err(|e| error::throw(Code::StoreIo, e))
 }
 
@@ -763,6 +888,29 @@ mod tests {
     }
 
     #[test]
+    fn startup_finishes_purges_even_if_the_plugin_never_opens_its_store() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("plugin-data");
+        let retired = purging(&root.join("sparkle"));
+        assert_eq!(
+            retired,
+            root.join(".purging-2251dfd32d4ff78df7860ee7140562a5")
+        );
+        fs::create_dir_all(&retired).unwrap();
+        fs::write(retired.join("store.json"), "old").unwrap();
+        let other = root.join(".purging-unrelated");
+        fs::create_dir(&other).unwrap();
+        let live = root.join("sparkle");
+        fs::create_dir(&live).unwrap();
+        fs::write(live.join("store.json"), "new").unwrap();
+
+        let _book = StoreBook::new(home.path());
+        assert!(!retired.exists());
+        assert!(other.is_dir());
+        assert_eq!(fs::read_to_string(live.join("store.json")).unwrap(), "new");
+    }
+
+    #[test]
     fn an_interrupted_purge_finishes_even_if_the_marker_is_gone() {
         let home = tempfile::tempdir().unwrap();
         let book = StoreBook::new(home.path());
@@ -774,6 +922,134 @@ mod tests {
         assert!(book.edit(&p, "new".into(), Some(Json::Null)).unwrap());
         assert!(!retired.exists());
         assert!(!StoreBook::purge_pending(&dir).unwrap());
+    }
+
+    #[test]
+    fn a_new_marker_and_an_interrupted_purge_are_both_consumed() {
+        let home = tempfile::tempdir().unwrap();
+        let book = StoreBook::new(home.path());
+        let p = plugin("p");
+        let dir = book.directory(&p);
+        let retired = purging(&dir);
+        fs::create_dir_all(&retired).unwrap();
+        fs::write(retired.join("store.json"), "old").unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(".purge"), "").unwrap();
+        assert!(book.edit(&p, "new".into(), Some(Json::Null)).unwrap());
+        assert!(!retired.exists());
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_flush_joining_a_write_after_a_purge_marker_cannot_succeed() {
+        let home = tempfile::tempdir().unwrap();
+        let book = StoreBook::new(home.path());
+        let p = plugin("p");
+        assert!(book.edit(&p, "old".into(), Some(Json::Null)).unwrap());
+        let first = book.flush(&p).unwrap().unwrap();
+        let mut joined = None;
+        assert!(
+            book.write_next(Duration::ZERO, Duration::ZERO, |dir, bytes| {
+                fs::create_dir_all(dir)?;
+                fs::write(dir.join("store.json"), bytes)?;
+                // The marker arrives after the writer's initial check, while
+                // the old snapshot is still in flight.
+                fs::write(dir.join(".purge"), "")?;
+                joined = book.flush(&p)?;
+                Ok(StoreWrite::Written)
+            })
+        );
+        assert!(joined.unwrap().get().unwrap().is_err());
+        assert!(first.get().unwrap().is_err());
+        assert!(!book.directory(&p).exists());
+    }
+
+    #[test]
+    fn a_replacement_write_survives_the_old_snapshot_and_its_purge() {
+        let home = tempfile::tempdir().unwrap();
+        let book = StoreBook::new(home.path());
+        let p = plugin("p");
+        assert!(book.edit(&p, "old".into(), Some(Json::Null)).unwrap());
+        let mut replacement = None;
+        assert!(
+            book.write_next(Duration::ZERO, Duration::ZERO, |dir, bytes| {
+                fs::create_dir_all(dir)?;
+                // Both the in-flight and queued snapshots predate the purge.
+                assert!(book.edit(&p, "queued".into(), Some(Json::Null))?);
+                let queued = book.flush(&p)?.unwrap();
+                fs::write(dir.join(".purge"), "")?;
+                assert!(book.edit(&p, "new".into(), Some(Json::Null))?);
+                assert!(queued.get().unwrap().is_err());
+                replacement = book.flush(&p)?;
+                fs::write(dir.join("store.json"), bytes)?;
+                Ok(StoreWrite::Written)
+            })
+        );
+        assert!(!book.directory(&p).exists());
+        book.begin_drain();
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, bytes| {
+            let saved: File = serde_json::from_slice(bytes)?;
+            assert_eq!(saved.data, BTreeMap::from([("new".into(), Json::Null)]));
+            Ok(StoreWrite::Written)
+        }));
+        assert!(replacement.unwrap().get().unwrap().is_ok());
+        assert!(book.finish_drain().is_empty());
+    }
+
+    #[test]
+    fn shutdown_retries_and_reports_a_purge_that_cannot_finish() {
+        let home = tempfile::tempdir().unwrap();
+        let book = StoreBook::new(home.path());
+        let p = plugin("p");
+        let dir = book.directory(&p);
+        assert!(book.edit(&p, "old".into(), Some(Json::Null)).unwrap());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".purge"), "").unwrap();
+        fs::write(purging(&dir), "blocks the rename").unwrap();
+        book.begin_drain();
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| Ok(
+            StoreWrite::Purged
+        )));
+        assert!(
+            book.write_next(Duration::ZERO, Duration::ZERO, |_, _| panic!(
+                "still marked"
+            ))
+        );
+        assert!(!book.write_next(Duration::ZERO, Duration::ZERO, |_, _| panic!("extra retry")));
+        assert_eq!(book.finish_drain(), [dir]);
+    }
+
+    #[test]
+    fn a_failed_purge_is_retried_before_writing_replacement_data() {
+        let home = tempfile::tempdir().unwrap();
+        let book = StoreBook::new(home.path());
+        let p = plugin("p");
+        let retired = purging(&book.directory(&p));
+        assert!(book.edit(&p, "old".into(), Some(Json::Null)).unwrap());
+        let old = book.flush(&p).unwrap().unwrap();
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |dir, _| {
+            fs::create_dir_all(dir)?;
+            fs::write(dir.join(".purge"), "")?;
+            assert!(book.edit(&p, "new".into(), Some(Json::Null))?);
+            fs::write(&retired, "blocks the rename")?;
+            Ok(StoreWrite::Written)
+        }));
+        assert!(old.get().unwrap().is_err());
+        fs::remove_file(retired).unwrap();
+        let new = book.flush(&p).unwrap().unwrap();
+        book.begin_drain();
+        assert!(
+            book.write_next(Duration::ZERO, Duration::ZERO, |dir, bytes| {
+                assert!(!dir.exists());
+                assert!(
+                    serde_json::from_slice::<File>(bytes)?
+                        .data
+                        .contains_key("new")
+                );
+                Ok(StoreWrite::Written)
+            })
+        );
+        assert!(new.get().unwrap().is_ok());
     }
 
     #[test]

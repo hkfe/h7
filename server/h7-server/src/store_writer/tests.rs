@@ -230,6 +230,36 @@ fn purge_removes_the_directory_and_forgets_the_cached_value() {
 }
 
 #[test]
+fn a_reinstalled_plugin_starts_empty_and_keeps_its_first_write() {
+    for read_first in [true, false] {
+        let (home, mut scripts, book) = setup();
+        let writer = StoreWriter::start(book.clone()).unwrap();
+        put(&mut scripts, "old");
+        assert_eq!(notice(&mut scripts, "flush"), "true nil");
+        drop(scripts);
+        let dir = home.path().join("plugin-data/p");
+        fs::write(dir.join(".purge"), "").unwrap();
+        fs::write(dir.join("extra"), "old").unwrap();
+
+        // A new runtime in the same server still shares its book.
+        let mut replacement = Scripts::load_with(Setup {
+            dirs: vec![home.path().join("scripts")],
+            store: Some(book),
+            ..Setup::default()
+        });
+        if read_first {
+            assert_eq!(notice(&mut replacement, "read"), "nil");
+        }
+        put(&mut replacement, "new");
+        assert_eq!(notice(&mut replacement, "flush"), "true nil");
+        assert!(writer.drain());
+        assert!(!dir.join("extra").exists());
+        let (mut fresh, _) = load(home.path());
+        assert_eq!(notice(&mut fresh, "read"), "new");
+    }
+}
+
+#[test]
 fn flushing_a_clean_cached_store_honours_a_purge() {
     let (home, mut scripts, book) = setup();
     let dir = home.path().join("plugin-data/p");
