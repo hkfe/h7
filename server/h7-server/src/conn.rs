@@ -663,10 +663,11 @@ async fn read_requests(
                     return false;
                 }
             };
-            let granted = if spoken >= 7 {
-                CapSet::grant(&declaration.caps)
-            } else {
-                CapSet::default()
+            let granted = match spoken {
+                6 => CapSet::default(),
+                // Views are protocol 8.
+                7 => CapSet::grant(&declaration.caps).without(caps::VIEW),
+                _ => CapSet::grant(&declaration.caps),
             };
             let info = ClientInfo {
                 conn: conn.id,
@@ -913,9 +914,13 @@ fn lane(message: &ClientMessage) -> Lane {
         | SessionSetModel { .. }
         | SessionSetMode { .. }
         | ServerStop { .. } => Lane::Control,
-        CommandRun { .. } | UiLoad { .. } | UiKey { .. } | UiReply { .. } | UiFormReply { .. } => {
-            Lane::Ui
-        }
+        CommandRun { .. }
+        | UiLoad { .. }
+        | UiKey { .. }
+        | UiReply { .. }
+        | UiFormReply { .. }
+        | ViewEvent { .. }
+        | ViewResync { .. } => Lane::Ui,
         ChatsList { .. }
         | SessionsList { .. }
         | CommandsList { .. }

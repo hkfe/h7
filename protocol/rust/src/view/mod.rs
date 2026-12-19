@@ -1,0 +1,266 @@
+//! Protocol 8: plugin views. A plugin's surface (a bar segment, a row
+//! decoration, a split, a float, a screen) is a tree of [`Node`]s the
+//! server mounts in a window and then patches ([`Op`]); the client sends
+//! back what the user did to it ([`EventKind`]).
+//!
+//! The wire has one generic node, not a type per component: a component
+//! or a prop added later is a UI-service change, not a protocol change.
+//! What a client can draw it says in its declaration ([`ViewCaps`]); a
+//! component it lacks it draws as the node's `Fallback` text, or its
+//! children's text.
+
+mod ops;
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub use ops::{Op, OpError, apply};
+
+/// The largest `view.mount`, in bytes of JSON: a bigger tree is not sent.
+pub const MAX_MOUNT_BYTES: usize = 256 * 1024;
+
+/// One node of a view: a component (`t`), its key among its siblings
+/// (`k`), its props (`p`) and its children (`c`).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "ViewNode"))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+    /// The component: `Text`, `Row`, `List`, ...
+    pub t: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "Record<string, unknown>", optional = false))]
+    pub p: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<Node>>", optional))]
+    pub c: Vec<Node>,
+}
+
+impl Node {
+    /// A `component` with no key, props or children.
+    pub fn new(component: impl Into<String>) -> Node {
+        Node {
+            t: component.into(),
+            k: None,
+            p: BTreeMap::new(),
+            c: Vec::new(),
+        }
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Node {
+        self.k = Some(key.into());
+        self
+    }
+
+    pub fn prop(mut self, name: impl Into<String>, value: Value) -> Node {
+        self.p.insert(name.into(), value);
+        self
+    }
+
+    pub fn child(mut self, node: Node) -> Node {
+        self.c.push(node);
+        self
+    }
+}
+
+/// Where a view is drawn in its window.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "ViewSurface"))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Surface {
+    /// A segment of a bar: `top`, `status`, `composer.left`,
+    /// `composer.right` or `winbar`. A narrow bar drops the highest
+    /// `order` first.
+    Segment { bar: String, order: i32 },
+    /// On a transcript row (`row`, an entry id) of thread `session_id`:
+    /// `place` is `replace`, `below`, `label` or `gutter`.
+    Decoration {
+        session_id: String,
+        row: String,
+        place: String,
+    },
+    /// A row of its own in thread `session_id`'s transcript, after entry
+    /// `after` (at the end without one).
+    Row {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    /// Beside the chat: `side` is `left`, `right` or `bottom`; `size` in
+    /// cells.
+    Split {
+        side: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// Over the chat, newest on top; never over an approval card.
+    Float {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Whether it takes the keys (`false` for a passive float).
+        #[serde(default = "yes")]
+        #[cfg_attr(test, ts(optional = false))]
+        focus: bool,
+    },
+    /// The whole window; Esc pops it.
+    Screen {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// A surface this build does not know (from a newer server). Never sent.
+    #[serde(other)]
+    #[cfg_attr(test, ts(skip))]
+    Other,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What the user did to a node (`view.event`).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "ViewEventKind"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    /// Enter or a click.
+    Activate,
+    /// The selection moved (`value`: the new selection).
+    Select,
+    /// Opened or closed, on or off (`value`: the new state).
+    Toggle,
+    /// A form was sent.
+    Submit,
+    /// A field's value changed (`value`: the new value).
+    Change,
+    /// A key the surface asked for (`value`: the key).
+    Key,
+}
+
+/// How many colours a client draws. One without colour draws by role
+/// (`accent` bold, `t3` dim).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "ViewColor"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Color {
+    #[default]
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "16")]
+    Ansi16,
+    #[serde(rename = "256")]
+    Ansi256,
+    #[serde(rename = "truecolor")]
+    Truecolor,
+}
+
+/// What views a client can draw: in its declaration's `view`, with the
+/// `view` capability.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewCaps {
+    /// The components it draws: `Text`, `Row`, ...
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = false))]
+    pub components: Vec<String>,
+    /// The surfaces it has: `segment`, `decoration`, `row`, `split`,
+    /// `float`, `screen`. A split falls back to a float; a float or a
+    /// screen to a toast.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = false))]
+    pub surfaces: Vec<String>,
+    /// Whether it runs animations (`Anim`, spinners).
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = false))]
+    pub anim: bool,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = false))]
+    pub color: Color,
+    /// The narrowest window it draws views in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_columns: Option<u32>,
+}
+
+/// The most components a client may list.
+pub const MAX_COMPONENTS: usize = 256;
+/// The most surfaces a client may list.
+pub const MAX_SURFACES: usize = 32;
+/// The longest component or surface name.
+pub const MAX_NAME: usize = 32;
+
+impl ViewCaps {
+    /// Whether the lists are within their limits; why not, if they are not.
+    pub fn check(&self) -> Result<(), String> {
+        let list = |field: &str, names: &[String], most: usize| -> Result<(), String> {
+            if names.len() > most {
+                return Err(format!("declaration.view.{field}: at most {most}"));
+            }
+            for name in names {
+                let n = name.chars().count();
+                if n == 0 || n > MAX_NAME || name.chars().any(char::is_control) {
+                    return Err(format!(
+                        "declaration.view.{field}: names of 1 to {MAX_NAME} characters"
+                    ));
+                }
+            }
+            Ok(())
+        };
+        list("components", &self.components, MAX_COMPONENTS)?;
+        list("surfaces", &self.surfaces, MAX_SURFACES)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_within_limits_pass() {
+        let caps = ViewCaps {
+            components: vec!["Text".into(), "Row".into()],
+            surfaces: vec!["segment".into()],
+            ..ViewCaps::default()
+        };
+        assert_eq!(caps.check(), Ok(()));
+    }
+
+    #[test]
+    fn caps_out_of_limits_say_why() {
+        let many = ViewCaps {
+            components: vec!["Text".into(); MAX_COMPONENTS + 1],
+            ..ViewCaps::default()
+        };
+        assert!(many.check().unwrap_err().contains("components"));
+        let empty = ViewCaps {
+            surfaces: vec![String::new()],
+            ..ViewCaps::default()
+        };
+        assert!(empty.check().unwrap_err().contains("surfaces"));
+        let long = ViewCaps {
+            components: vec!["x".repeat(MAX_NAME + 1)],
+            ..ViewCaps::default()
+        };
+        assert!(long.check().is_err());
+    }
+
+    #[test]
+    fn a_float_takes_focus_unless_told_not_to() {
+        let float: Surface = serde_json::from_value(serde_json::json!({"kind":"float"})).unwrap();
+        assert_eq!(
+            float,
+            Surface::Float {
+                title: None,
+                focus: true
+            }
+        );
+    }
+}

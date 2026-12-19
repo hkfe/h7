@@ -26,9 +26,14 @@ pub const LANES: &str = "lanes";
 /// kind `debug` is read-only besides.
 pub const DEBUG: &str = "debug";
 
+/// Protocol 8: plugin views (`view.mount`, `view.patch`, `view.unmount`,
+/// `view.event`, `view.resync`); the declaration's `view` says what the
+/// client draws. Granted only on a protocol-8 connection.
+pub const VIEW: &str = "view";
+
 /// Every capability this build can grant.
 pub const ALL: &[&str] = &[
-    UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES, DEBUG, UI_FORM,
+    UI_SCREEN, UI_KEYS, UI_LIST, IMAGES, ERRORS_V2, LANES, DEBUG, UI_FORM, VIEW,
 ];
 
 /// A set of capabilities from [`ALL`], one bit each.
@@ -45,6 +50,14 @@ impl CapSet {
             }
         }
         set
+    }
+
+    /// The set without `cap`.
+    pub fn without(self, cap: &str) -> CapSet {
+        match ALL.iter().position(|known| *known == cap) {
+            Some(i) => CapSet(self.0 & !(1u64 << i)),
+            None => self,
+        }
     }
 
     pub fn has(self, cap: &str) -> bool {
@@ -73,6 +86,13 @@ mod tests {
         assert!(!set.has(UI_SCREEN) && !set.has("teleport"));
         assert_eq!(set.names(), ["ui.list", "images"]);
         assert_eq!(CapSet::grant::<&str>(&[]), CapSet::default());
+    }
+
+    #[test]
+    fn without_drops_one_cap() {
+        let set = CapSet::grant(&["view", "lanes"]).without(VIEW);
+        assert_eq!(set.names(), ["lanes"]);
+        assert_eq!(set.without("teleport"), set);
     }
 
     #[test]

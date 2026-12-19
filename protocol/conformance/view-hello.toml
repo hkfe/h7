@@ -1,0 +1,20 @@
+# Protocol 8: a client that declares `view` (and what it draws) is
+# granted it; on a protocol-7 connection it is not.
+name = "view-hello"
+clients = ["a", "b"]
+
+[client.a]
+no_hello = true
+
+[client.b]
+no_hello = true
+
+[[step]]
+client = "a"
+send = { type = "hello", protocol = 8, min_protocol = 6, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view"], instance = "0123456789abcdef", view = { components = ["Text", "Row"], surfaces = ["segment", "float"], anim = false, color = "256", min_columns = 50 } } }
+expect = { type = "hello_ok", protocol = 8, caps = ["view"] }
+
+[[step]]
+client = "b"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.4.0", declaration = { kind = "qa", name = "h7-qa", version = "0.4.0", caps = ["view", "lanes"], instance = "0123456789abcdee" } }
+expect = { type = "hello_ok", protocol = 7, caps = ["lanes"] }

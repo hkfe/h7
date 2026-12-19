@@ -206,6 +206,7 @@ pub fn declaration(kind: ClientKind, name: &str, version: &str) -> ClientDeclara
         instance: instance.clone(),
         pid: Some(std::process::id()),
         label: None,
+        view: None,
     }
 }
 

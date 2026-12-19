@@ -5,6 +5,30 @@ server serves its own protocol and the one before it (`MIN_PROTOCOL` to
 `PROTOCOL`); new behaviour within a protocol is gated by a capability a
 client declares (`protocol/rust/src/caps.rs`).
 
+## 8
+
+- Plugin views. The server mounts a tree of nodes in a window
+  (`view.mount`: `view`, `window`, `surface`, `rev`, `tree`), changes it
+  (`view.patch`: `rev` and `ops`) and takes it down (`view.unmount`).
+  A node is `{t, k?, p, c?}`: its component, key, props and children.
+  The wire has this one node type, so a new component or prop is not a
+  protocol change.
+- Patch ops apply in order, each to the tree the one before left:
+  `set` (props merge; `null` removes one), `insert`, `remove`, `move`
+  and `replace`. A `path` is child indices from the root (`[]`).
+- A client that misses a `rev`, or whose tree an op does not fit, sends
+  `view.resync`; a fresh `view.mount` follows the `ok`.
+- `view.event` (`view`, `node` as a key path, `event`, `value`, `rev`):
+  what the user did to a node. `event` is `activate`, `select`,
+  `toggle`, `submit`, `change` or `key`.
+- Capability `view`, granted only on a protocol-8 connection. The
+  declaration's `view` says what the client draws: `components`,
+  `surfaces`, `anim`, `color` (`none`, `16`, `256`, `truecolor`) and
+  `min_columns`. Without the capability, `view.*` requests are
+  `bad_request`. No plugin mounts a view yet, so a view named is
+  `not_found`.
+- A mount larger than 256 KiB is not sent.
+
 ## 7
 
 - Event `goal`: the chat's goal (Claude Code's `/goal`) changed.

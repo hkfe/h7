@@ -621,6 +621,7 @@ impl Link {
             instance: nonce.clone(),
             pid: Some(std::process::id()),
             label: None,
+            view: None,
         };
         let hello = json!({"type":"hello","protocol":PROTOCOL,"min_protocol":7,
             "client":"h7-debug","version":version,"nonce":nonce,"declaration":declaration});

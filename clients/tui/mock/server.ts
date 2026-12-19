@@ -62,7 +62,7 @@ interface Session {
 }
 
 /** The capabilities the mock grants, as h7-server's `caps::ALL`. */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes", "view"]
 
 interface Connection {
   socket: Socket
@@ -212,7 +212,7 @@ export class MockServer {
     const late = this.slow.get(m.type)
     if (late) await sleep(late)
     if (m.type === "hello") {
-      // As h7-server negotiates: the highest both speak, from 6 to 7.
+      // As h7-server negotiates: the highest both speak, from 6 to 8.
       const spoken = Math.min(m.protocol, PROTOCOL)
       if (spoken < MIN_PROTOCOL || spoken < (m.min_protocol ?? m.protocol))
         return this.error(c, m.id, "protocol_mismatch", `the server speaks protocol ${MIN_PROTOCOL} to ${PROTOCOL}, not ${m.protocol}`)
@@ -220,7 +220,8 @@ export class MockServer {
       if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", "a protocol-7 hello needs a declaration")
       c.helloDone = true
       c.protocol = spoken
-      const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap)) : []
+      // Views are protocol 8.
+      const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap) && (cap !== "view" || spoken >= 8)) : []
       c.caps = caps
       const limits = {
         max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20,
@@ -361,6 +362,11 @@ export class MockServer {
         }
         return this.ok(c, m.id, { handled: shown !== undefined })
       }
+      case "view.event":
+      case "view.resync":
+        // As the server does: no plugin mounts a view yet.
+        if (!c.caps?.includes("view")) return this.error(c, m.id, "bad_request", "needs the view capability")
+        return this.error(c, m.id, "not_found", `no view ${m.view}`)
       case "backends.list":
         return this.ok(c, m.id, { backends: [{ id: "claude", name: "Claude Code", enabled: true, experimental: false }] })
       case "server.stop":

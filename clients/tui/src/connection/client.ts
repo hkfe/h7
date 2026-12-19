@@ -233,7 +233,7 @@ export class Client {
     }
   }
 
-  /** The protocol a server that refused the hello says it speaks: the lowest, "speaks protocol 6 to 7". */
+  /** The protocol a server that refused the hello says it speaks: the lowest, "speaks protocol 6 to 8". */
   private static spoken(error: unknown): number | undefined {
     if (!(error instanceof ServerError) || error.code !== "protocol_mismatch") return undefined
     const theirs = /speaks protocol (\d+)/.exec(error.message)

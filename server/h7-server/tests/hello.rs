@@ -1,4 +1,4 @@
-//! Protocol 7: the hello negotiates 6 to 7, and a client says who it is.
+//! Protocols 7 and 8: the hello negotiates 6 to 8, and a client says who it is.
 //! A protocol-6 hello (every v0.2.x window) is served as before.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -57,7 +57,7 @@ async fn a_v7_hello_gets_conn_caps_and_limits() {
     let mut client = connect(&server).await;
     let decl = declaration("qa", "0123456789abcdef", &["ui.list", "teleport"]);
     let hello = client.hello_v7(decl).await.unwrap();
-    assert_eq!(hello["protocol"], 7);
+    assert_eq!(hello["protocol"], h7_protocol::PROTOCOL);
     assert!(hello["conn"].as_u64().is_some(), "{hello}");
     assert_eq!(
         hello["caps"],
@@ -99,14 +99,14 @@ async fn a_client_newer_than_the_server_is_told_what_it_speaks() {
     let server = Server::start();
     let mut client = connect(&server).await;
     let refused = client
-        .request(json!({"type":"hello","protocol":9,"min_protocol":8,"client":"t","version":"0"}))
+        .request(json!({"type":"hello","protocol":10,"min_protocol":9,"client":"t","version":"0"}))
         .await
         .unwrap_err();
     assert_eq!(refused["code"], "protocol_mismatch");
     let message = refused["message"].as_str().unwrap();
     // `h7 stop` of any version reads the first number and says hello again
     // with it: protocol 6 needs no declaration.
-    assert!(message.contains("speaks protocol 6 to 7"), "{message}");
+    assert!(message.contains("speaks protocol 6 to 8"), "{message}");
 }
 
 #[tokio::test]
@@ -139,7 +139,8 @@ async fn the_log_names_each_client_and_its_reconnects() {
     log_has(
         &server,
         &format!(
-            "client {conn} hello: tui h7-tui 0.3.0 linux/x86_64 rust inst 7f3a9c1e protocol 7 caps ui.keys"
+            "client {conn} hello: tui h7-tui 0.3.0 linux/x86_64 rust inst 7f3a9c1e protocol {p} caps ui.keys",
+            p = h7_protocol::PROTOCOL
         ),
     );
     drop(first);
@@ -152,7 +153,8 @@ async fn the_log_names_each_client_and_its_reconnects() {
     log_has(
         &server,
         &format!(
-            "client {next} hello: tui h7-tui 0.3.0 linux/x86_64 rust inst 7f3a9c1e protocol 7 caps ui.keys (instance 7f3a9c1e was client {conn})"
+            "client {next} hello: tui h7-tui 0.3.0 linux/x86_64 rust inst 7f3a9c1e protocol {p} caps ui.keys (instance 7f3a9c1e was client {conn})",
+            p = h7_protocol::PROTOCOL
         ),
     );
 }

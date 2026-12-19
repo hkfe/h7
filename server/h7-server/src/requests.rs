@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
 use h7_lua::{Check, Level, Ui, UiPiece, next_ui_id};
+use h7_protocol::caps;
 use h7_protocol::{
     ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
     ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
@@ -233,6 +234,14 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ui_key(hub, conn, session_id, key)
         }
         ClientMessage::BackendsList { .. } => Ok(json!(backends(hub))),
+        // No plugin mounts a view yet: every view named is unknown.
+        ClientMessage::ViewEvent { view, .. } | ClientMessage::ViewResync { view, .. } => {
+            if conn.has(caps::VIEW) {
+                Err((ErrorCode::NotFound, format!("no view {view}")))
+            } else {
+                Err((ErrorCode::BadRequest, "needs the view capability".into()))
+            }
+        }
         // The connection answers these itself (it holds the tap).
         ClientMessage::DebugTap { .. }
         | ClientMessage::DebugUntap { .. }

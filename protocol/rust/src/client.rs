@@ -27,6 +27,9 @@ pub struct ClientDeclaration {
     /// A label: a QA client's name in its scenario, `dev main@1a2b3c4`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Protocol 8, with the `view` capability: what views it draws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<crate::view::ViewCaps>,
 }
 
 /// What kind of program a client is.
@@ -115,6 +118,7 @@ impl ClientDeclaration {
             instance: format!("v6-{conn}"),
             pid: None,
             label: None,
+            view: None,
         }
     }
 
@@ -156,6 +160,9 @@ impl ClientDeclaration {
                     "declaration.caps[{i}]: not 1 to {MAX_CAP} of a-z 0-9 . _ -"
                 ));
             }
+        }
+        if let Some(view) = &self.view {
+            view.check()?;
         }
         let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c) || c == '-';
         let n = self.instance.len();
@@ -217,6 +224,7 @@ mod tests {
             instance: "7f3a9c1e00112233".into(),
             pid: Some(42),
             label: None,
+            view: None,
         }
     }
 

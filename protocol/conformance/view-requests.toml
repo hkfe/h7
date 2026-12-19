@@ -1,0 +1,43 @@
+# Protocol 8: `view.event` and `view.resync` name a view; one that is not
+# mounted is not_found. Without the `view` capability both are refused.
+name = "view-requests"
+clients = ["a", "b"]
+
+[client.a]
+no_hello = true
+
+[client.b]
+no_hello = true
+
+[[step]]
+client = "a"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", caps = ["view"], instance = "0123456789abcdef", view = { components = ["Text"], surfaces = ["segment"] } } }
+expect = { type = "hello_ok", protocol = 8, caps = ["view"] }
+
+[[step]]
+client = "a"
+expect = { type = "sessions_changed", full = true, sessions = [] }
+
+[[step]]
+client = "a"
+send = { type = "view.event", view = "git/branch#w1", node = "0", event = "activate", rev = 1 }
+expect = { type = "error", code = "not_found" }
+
+[[step]]
+client = "a"
+send = { type = "view.resync", view = "git/branch#w1" }
+expect = { type = "error", code = "not_found" }
+
+[[step]]
+client = "b"
+send = { type = "hello", protocol = 8, min_protocol = 8, client = "h7-qa", version = "0.5.0", declaration = { kind = "qa", name = "h7-qa", version = "0.5.0", instance = "0123456789abcdee" } }
+expect = { type = "hello_ok", protocol = 8 }
+
+[[step]]
+client = "b"
+expect = { type = "sessions_changed", full = true, sessions = [] }
+
+[[step]]
+client = "b"
+send = { type = "view.resync", view = "git/branch#w1" }
+expect = { type = "error", code = "bad_request" }

@@ -64,6 +64,7 @@ fn client_messages() {
                 instance: "7f3a9c1e7f3a9c1e".into(),
                 pid: None,
                 label: None,
+                view: None,
             })),
         },
         json!({"type":"hello","id":1,"protocol":7,"client":"h7-tui","version":"0.3.0","min_protocol":6,
@@ -1172,4 +1173,195 @@ fn unknown_fields_are_ignored_and_a_missing_reply_value_is_null() {
         }
     );
     assert_eq!(message.id(), 1);
+}
+
+#[test]
+fn view_messages() {
+    use h7_protocol::view::{EventKind, Node, Op, Surface};
+    let tree = Node::new("Row").child(
+        Node::new("Text")
+            .key("branch")
+            .prop("text", json!("main"))
+            .prop("color", json!("accent")),
+    );
+    let wire = json!({"t":"Row","p":{},"c":[{"t":"Text","k":"branch","p":{"color":"accent","text":"main"}}]});
+    check(tree.clone(), wire.clone());
+    // `p` and `c` may be left out.
+    let bare: Node = serde_json::from_value(json!({"t":"Spacer"})).unwrap();
+    assert_eq!(bare, Node::new("Spacer"));
+
+    check(
+        ServerMessage::ViewMount {
+            view: "git/branch#w3".into(),
+            window: 3,
+            surface: Surface::Segment {
+                bar: "top".into(),
+                order: 100,
+            },
+            rev: 1,
+            tree: tree.clone(),
+        },
+        json!({"type":"view.mount","view":"git/branch#w3","window":3,
+               "surface":{"kind":"segment","bar":"top","order":100},"rev":1,"tree":wire}),
+    );
+    let node = Node::new("Badge").prop("text", json!("3"));
+    check(
+        ServerMessage::ViewPatch {
+            view: "git/branch#w3".into(),
+            rev: 2,
+            ops: vec![
+                Op::Set {
+                    path: vec![0, 2],
+                    props: [("text".to_string(), json!("main ●3"))].into(),
+                },
+                Op::Insert {
+                    path: vec![1],
+                    index: 4,
+                    node: node.clone(),
+                },
+                Op::Remove { path: vec![1, 4] },
+                Op::Move {
+                    path: vec![1],
+                    from: 2,
+                    to: 0,
+                },
+                Op::Replace {
+                    path: vec![0],
+                    node: node.clone(),
+                },
+            ],
+        },
+        json!({"type":"view.patch","view":"git/branch#w3","rev":2,"ops":[
+            {"op":"set","path":[0,2],"props":{"text":"main ●3"}},
+            {"op":"insert","path":[1],"index":4,"node":{"t":"Badge","p":{"text":"3"}}},
+            {"op":"remove","path":[1,4]},
+            {"op":"move","path":[1],"from":2,"to":0},
+            {"op":"replace","path":[0],"node":{"t":"Badge","p":{"text":"3"}}}]}),
+    );
+    check(
+        ServerMessage::ViewUnmount {
+            view: "git/branch#w3".into(),
+        },
+        json!({"type":"view.unmount","view":"git/branch#w3"}),
+    );
+    for (surface, wire) in [
+        (
+            Surface::Decoration {
+                session_id: "s1".into(),
+                row: "e12".into(),
+                place: "below".into(),
+            },
+            json!({"kind":"decoration","session_id":"s1","row":"e12","place":"below"}),
+        ),
+        (
+            Surface::Row {
+                session_id: "s1".into(),
+                after: Some("e12".into()),
+            },
+            json!({"kind":"row","session_id":"s1","after":"e12"}),
+        ),
+        (
+            Surface::Split {
+                side: "right".into(),
+                size: Some(40),
+                title: None,
+            },
+            json!({"kind":"split","side":"right","size":40}),
+        ),
+        (
+            Surface::Float {
+                title: Some("Agents".into()),
+                focus: true,
+            },
+            json!({"kind":"float","title":"Agents","focus":true}),
+        ),
+        (Surface::Screen { title: None }, json!({"kind":"screen"})),
+    ] {
+        check(surface, wire);
+    }
+    // A surface kind from a newer server is read, not refused.
+    let newer: Surface = serde_json::from_value(json!({"kind":"hologram","depth":3})).unwrap();
+    assert_eq!(newer, Surface::Other);
+
+    check(
+        ClientMessage::ViewEvent {
+            id: 4,
+            view: "git/branch#w3".into(),
+            node: "list/row-2".into(),
+            event: EventKind::Select,
+            value: Some(json!(2)),
+            rev: 7,
+        },
+        json!({"type":"view.event","id":4,"view":"git/branch#w3","node":"list/row-2",
+               "event":"select","value":2,"rev":7}),
+    );
+    check(
+        ClientMessage::ViewEvent {
+            id: 5,
+            view: "v".into(),
+            node: "ok".into(),
+            event: EventKind::Activate,
+            value: None,
+            rev: 1,
+        },
+        json!({"type":"view.event","id":5,"view":"v","node":"ok","event":"activate","rev":1}),
+    );
+    for (kind, name) in [
+        (EventKind::Activate, "activate"),
+        (EventKind::Select, "select"),
+        (EventKind::Toggle, "toggle"),
+        (EventKind::Submit, "submit"),
+        (EventKind::Change, "change"),
+        (EventKind::Key, "key"),
+    ] {
+        check(kind, json!(name));
+    }
+    check(
+        ClientMessage::ViewResync {
+            id: 6,
+            view: "v".into(),
+        },
+        json!({"type":"view.resync","id":6,"view":"v"}),
+    );
+    assert_eq!(
+        serde_json::from_value::<ClientMessage>(json!({"type":"view.resync","id":6,"view":"v"}))
+            .unwrap()
+            .id(),
+        6
+    );
+}
+
+#[test]
+fn view_caps() {
+    use h7_protocol::view::{Color, ViewCaps};
+    let caps = ViewCaps {
+        components: vec!["Text".into(), "Row".into(), "Diff".into()],
+        surfaces: vec!["segment".into(), "float".into()],
+        anim: true,
+        color: Color::Truecolor,
+        min_columns: Some(50),
+    };
+    check(
+        caps.clone(),
+        json!({"components":["Text","Row","Diff"],"surfaces":["segment","float"],
+               "anim":true,"color":"truecolor","min_columns":50}),
+    );
+    for (color, name) in [
+        (Color::None, "none"),
+        (Color::Ansi16, "16"),
+        (Color::Ansi256, "256"),
+        (Color::Truecolor, "truecolor"),
+    ] {
+        check(color, json!(name));
+    }
+    // The declaration carries them; one without `view` still parses.
+    let declared: ClientDeclaration = serde_json::from_value(json!({
+        "kind":"tui","name":"h7-tui","version":"0.5.0","caps":["view"],"instance":"7f3a9c1e7f3a9c1e",
+        "view":{"components":["Text"],"surfaces":["segment"],"anim":false,"color":"256"}}))
+    .unwrap();
+    assert_eq!(declared.view.unwrap().components, ["Text"]);
+    let older: ClientDeclaration = serde_json::from_value(json!({
+        "kind":"tui","name":"h7-tui","version":"0.4.0","instance":"7f3a9c1e7f3a9c1e"}))
+    .unwrap();
+    assert_eq!(older.view, None);
 }
