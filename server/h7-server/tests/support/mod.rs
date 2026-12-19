@@ -174,6 +174,12 @@ pub fn keep_evidence(temp: &Path, home: &Path, artifacts: &Path) {
             keep(&entry.path(), &format!("crash-{name}"));
         }
     }
+    if let Ok(traces) = fs::read_dir(temp.join("traces")) {
+        for entry in traces.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            keep(&entry.path(), &format!("trace-{name}"));
+        }
+    }
     if let Ok(folders) = fs::read_dir(temp) {
         for entry in folders.flatten() {
             let log = entry.path().join("fake-claude.log");
@@ -231,6 +237,13 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
         .env("H7_DISCORD_IPC", claude_dir.join("no-discord-ipc"))
         // Faults only when a test asks for them.
         .env_remove("H7_CHAOS")
+        // In CI, every tap record goes to <temp>/traces, which a failed
+        // test keeps (keep_evidence).
+        .envs(
+            std::env::var_os("H7_ARTIFACTS")
+                .filter(|d| !d.is_empty())
+                .map(|_| ("H7_TRACE_DIR", claude_dir.with_file_name("traces"))),
+        )
         .envs(env.iter().map(|(k, v)| (k, v)))
         .spawn()
         .unwrap()
