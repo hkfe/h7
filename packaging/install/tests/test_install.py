@@ -389,6 +389,11 @@ class InstallTest(InstallCase):
         self.assertIn("no ", done.stdout)
         self.assertIn("taking the defaults", done.stdout)
         self.check_installed("0.9.0")
+        if WINDOWS:
+            # The PATH a new terminal reads from the registry has it, and so
+            # does this PowerShell, checked before it says so.
+            self.assertIn(f"new terminals run h7 from {self.home / 'bin'}", done.stdout)
+            self.assertIn("h7 runs in this PowerShell now", done.stdout)
 
 
 if __name__ == "__main__":

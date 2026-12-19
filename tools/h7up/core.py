@@ -695,6 +695,14 @@ def add_to_user_path(bin_dir: Path, registry: UserEnvironment) -> bool:
     return True
 
 
+def new_terminal_path(registry: UserEnvironment) -> str:
+    """The PATH a terminal started from now on gets: the machine's Path, then
+    the user's, as Windows builds it from the registry for a new process.
+    A program started before (VS Code, an app launcher, a terminal window
+    left open) keeps the PATH it started with."""
+    return ";".join(p for p in (registry.get_system_path(), registry.get_path()[0]) if p)
+
+
 def first_on_path(name: str, path: Optional[str], windows: bool = WINDOWS, pathext: str = "") -> Optional[Path]:
     """The program a shell runs for ``name`` with this PATH: the first
     folder that has it (on Windows with each of PATHEXT's extensions)."""
