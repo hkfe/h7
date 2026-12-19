@@ -52,8 +52,10 @@ use crate::listener::Listener;
 fn main() -> ExitCode {
     // A plugin path need not be Unicode. Dispatch before converting arguments.
     let mut args = std::env::args_os();
-    if args.nth(1).is_some_and(|arg| arg == "plugin-test") {
-        return plugin_test::command(args);
+    match args.nth(1) {
+        Some(arg) if arg == "plugin-test" => return plugin_test::command(args),
+        Some(arg) if arg == "plugin-check" => return plugin_check_command(args),
+        _ => {}
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -300,6 +302,41 @@ impl Failing {
 /// user's plugin folder use a permission without asking, as answering its
 /// question "yes, always" does. Only from a shell: `/plugin` in the app
 /// refuses it, so a plugin cannot grant itself (or another) a permission.
+/// `h7-server plugin-check [dir...]` (`h7 plugin check`): each plugin
+/// folder's manifest, name and lazy-load rules, without running its code.
+/// One line per problem, `ok <dir>` for a clean one; exit 1 on an error.
+fn plugin_check_command(args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    let mut dirs: Vec<std::path::PathBuf> = args.map(Into::into).collect();
+    if dirs.iter().any(|d| d.to_string_lossy().starts_with('-')) {
+        eprintln!("usage: h7-server plugin-check [dir...]");
+        return ExitCode::from(2);
+    }
+    if dirs.is_empty() {
+        dirs.push(".".into());
+    }
+    let mut failed = false;
+    for dir in dirs {
+        // `.` is named by the folder it is, as the manifest names it.
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
+        let shown = dir.display();
+        let problems = h7_manifest::check_dir(&dir);
+        for problem in &problems {
+            println!("{shown}: {problem}");
+        }
+        failed |= problems
+            .iter()
+            .any(|p| p.level == h7_manifest::Level::Error);
+        if problems.is_empty() {
+            println!("ok {shown}");
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn plugin_command(args: &[String]) -> ExitCode {
     let usage = "usage: h7-server plugin allow <name> <permission>";
     let [verb, name, permission] = args else {

@@ -203,6 +203,19 @@
       ],
       "version": "0.3.0"
     },
+    "search": {
+      "author": "h7",
+      "default": true,
+      "description": "/search <words>: find any Claude chat on this computer, in any folder",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "f23bffa7ee2644ccdc295e8f5db7f509b813249e6f0da8c50b835599130c7709",
+      "min_h7": "0.3.0",
+      "requires": [],
+      "version": "0.3.0"
+    },
     "sparkle": {
       "author": "h7",
       "description": "Text that glints: spans for other plugins, built on motion",

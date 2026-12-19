@@ -4,9 +4,19 @@ Every plugin folder has a `plugin.toml`. H7 reads it before any of the
 plugin's code runs. Schema 2 declares everything about a plugin; schema 1,
 the older form, is still read.
 
-The checker is `h7-manifest` (`server/h7-manifest`):
+Check a plugin before you publish or install it:
 
-    h7-manifest check <folder>        every problem, with file, line and column
+    h7 plugin check [folder...]       every problem, with file, line and column
+                                      (default: the current folder)
+
+It reads the manifest, the folder's name and a lazy plugin's `init.luau`,
+and never runs the plugin's code. It prints `ok <folder>` for a clean one
+and exits 1 if any folder has an error.
+
+The same checker is `h7-manifest` (`server/h7-manifest`), for the registry
+scripts:
+
+    h7-manifest check <folder>        the same problems
     h7-manifest json <folder>         the manifest as canonical JSON
 
 The shared cases are in [`qa/fixtures/manifest/`](../../qa/fixtures/manifest/README.md).

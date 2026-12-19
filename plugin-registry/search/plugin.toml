@@ -1,0 +1,8 @@
+name = "search"
+version = "0.3.0"
+description = "/search <words>: find any Claude chat on this computer, in any folder"
+author = "h7"
+requires = []
+min_h7 = "0.3.0"
+default = true
+permissions = ["history"]

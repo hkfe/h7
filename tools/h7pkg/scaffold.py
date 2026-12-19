@@ -64,10 +64,18 @@ def copy_types(home: Path, path: str) -> Path:
 
 
 def run_tests(server: str | None, path: str) -> tuple[int, list[str]]:
+    return run_server(server, "test", [path])
+
+
+def run_server(server: str | None, verb: str, paths: list[str]) -> tuple[int, list[str]]:
+    """``h7 plugin <verb>``: ``h7-server plugin-<verb> <paths>``, its output
+    and exit code passed through."""
     if not server:
-        raise core.Failure("h7 plugin test needs H7_SERVER set to the h7-server executable")
+        raise core.Failure(f"h7 plugin {verb} needs H7_SERVER set to the h7-server executable")
+    # A path that looks like an option is a path: `./-x`.
+    paths = [os.path.join(".", p) if p.startswith("-") else p for p in paths]
     done = subprocess.run(
-        [server, "plugin-test", path],
+        [server, f"plugin-{verb}", *paths],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

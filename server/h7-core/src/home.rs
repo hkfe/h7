@@ -72,6 +72,13 @@ fn config_table(home: &Path) -> Option<toml::Table> {
     }
 }
 
+/// Whether config.toml's `[hooks] enabled` is true: new `claude`
+/// processes register Claude's hooks and tell plugins about each call.
+/// Off by default: the CLI's hook protocol is not a public contract.
+pub fn hooks_enabled(home: &Path) -> bool {
+    setting(home, "hooks.enabled").and_then(|v| v.as_bool()) == Some(true)
+}
+
 /// Whether config.toml's `[plugins.allowed]` lets `plugin` have `permission`.
 pub fn allowed(home: &Path, plugin: &str, permission: &str) -> bool {
     setting(home, "plugins.allowed")
