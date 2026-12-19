@@ -330,6 +330,7 @@ pub struct FormField {
     pub group: Option<String>,
     /// Shown only when the user asks for advanced fields.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>"))]
     pub advanced: bool,
     pub kind: FieldKind,
     /// The value now: a boolean, number, string or list of strings, or
@@ -344,9 +345,11 @@ pub struct FormField {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>"))]
     pub secret: bool,
     /// It may be left empty (unset).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>"))]
     pub optional: bool,
 }
 
@@ -366,6 +369,7 @@ pub enum FieldKind {
         max: Option<f64>,
         /// Whole numbers only.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>"))]
         integer: bool,
     },
     Text {
@@ -379,6 +383,7 @@ pub enum FieldKind {
     Choice {
         options: Vec<Choice>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>"))]
         free: bool,
     },
     /// Any of `options`, as a list.
@@ -391,6 +396,7 @@ pub enum FieldKind {
     /// A file or (`dir`) folder path.
     Path {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(test, ts(as = "Option<bool>"))]
         dir: bool,
     },
 }
@@ -662,6 +668,28 @@ mod tests {
                     json!(["a"]),
                 ),
                 field(
+                    "images",
+                    FieldKind::Multi {
+                        options: vec![Choice {
+                            value: "opus".into(),
+                            label: "Opus".into(),
+                        }],
+                    },
+                    json!(["opus"]),
+                ),
+                FormField {
+                    secret: true,
+                    optional: true,
+                    ..field(
+                        "token",
+                        FieldKind::Text {
+                            pattern: None,
+                            max_len: None,
+                        },
+                        json!({"set": false}),
+                    )
+                },
+                field(
                     "dir",
                     FieldKind::Path { dir: true },
                     serde_json::Value::Null,
@@ -681,6 +709,8 @@ mod tests {
                     {"id": "id", "label": "id", "kind": {"type": "text", "pattern": "^[0-9]*$"}, "value": "12", "default": null},
                     {"id": "model", "label": "model", "kind": {"type": "choice", "options": [{"value": "haiku", "label": "Haiku"}], "free": true}, "value": "haiku", "default": null},
                     {"id": "words", "label": "words", "kind": {"type": "text_list"}, "value": ["a"], "default": null},
+                    {"id": "images", "label": "images", "kind": {"type": "multi", "options": [{"value": "opus", "label": "Opus"}]}, "value": ["opus"], "default": null},
+                    {"id": "token", "label": "token", "kind": {"type": "text"}, "value": {"set": false}, "default": null, "secret": true, "optional": true},
                     {"id": "dir", "label": "dir", "kind": {"type": "path", "dir": true}, "value": null, "default": null},
                 ],
             }),

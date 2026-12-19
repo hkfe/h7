@@ -279,23 +279,23 @@ export type FormField = {
   label: string,
   help?: string,
   group?: string,
-  advanced: boolean,
+  advanced?: boolean,
   kind: FieldKind,
   value: unknown,
   default: unknown,
   error?: string,
-  secret: boolean,
-  optional: boolean,
+  secret?: boolean,
+  optional?: boolean,
 };
 
 export type FieldKind =
   | { "type": "toggle" }
-  | { "type": "number", min?: number, max?: number, integer: boolean }
+  | { "type": "number", min?: number, max?: number, integer?: boolean }
   | { "type": "text", pattern?: string, max_len?: number }
-  | { "type": "choice", options: Array<Choice>, free: boolean }
+  | { "type": "choice", options: Array<Choice>, free?: boolean }
   | { "type": "multi", options: Array<Choice> }
   | { "type": "text_list", max_items?: number }
-  | { "type": "path", dir: boolean }
+  | { "type": "path", dir?: boolean }
 
 export type Choice = {
   value: string,
