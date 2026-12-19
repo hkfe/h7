@@ -31,6 +31,7 @@ mod presence;
 mod requests;
 mod seed;
 mod store_writer;
+mod tap;
 
 use std::fs;
 use std::io;
