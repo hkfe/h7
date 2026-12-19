@@ -114,10 +114,9 @@ fn defaults_in_registry() -> Vec<String> {
         let Ok(manifest) = fs::read_to_string(dir.join("plugin.toml")) else {
             continue;
         };
-        if manifest
-            .lines()
-            .any(|line| line.replace(' ', "") == "default=true")
-        {
+        // The top-level key: a setting's `default = true` is not it.
+        let table: toml::Table = toml::from_str(&manifest).unwrap();
+        if table.get("default").and_then(|v| v.as_bool()) == Some(true) {
             names.push(dir.file_name().unwrap().to_string_lossy().into_owned());
         }
     }

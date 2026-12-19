@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "32f4c33f1fa9ffd58467316fdae6b0dd3fb2372f",
+  "generated_from": "775460f6bbc0c67efd0240bb61a9eeaa739ffee3",
   "plugins": {
     "agents": {
       "authors": [
@@ -416,10 +416,13 @@
       ],
       "default": false,
       "description": "Discord Rich Presence: what you do in H7 on your Discord profile",
-      "keywords": [],
-      "latest": "0.2.4",
-      "license": null,
-      "repository": null,
+      "keywords": [
+        "presence",
+        "discord"
+      ],
+      "latest": "0.3.0",
+      "license": "MIT",
+      "repository": "https://github.com/hkfe/h7",
       "versions": {
         "0.2.3": {
           "builds": [
@@ -455,7 +458,7 @@
         "0.2.4": {
           "builds": [
             {
-              "commit": null,
+              "commit": "da3e07219dfb2aa2b7017bf129185aec06873b88",
               "files": [
                 "init.luau",
                 "plugin.toml"
@@ -481,6 +484,39 @@
             "presence": true
           },
           "settings": 0,
+          "yanked": null
+        },
+        "0.3.0": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "CHANGELOG.md",
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "f0356ffc86d43a0a4213d20bb9507a745ccdb03f63201ab456085e334bfe4e8a"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "CHANGELOG.md",
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1.0",
+            "min": "0.3.0"
+          },
+          "lazy": null,
+          "notes": "- The plugin's settings are declared in `plugin.toml` (schema 2), so\n  `/plugin settings discord` edits them in a form. They are read from\n  `[plugins.discord]`; the old `[discord]` table still counts until 0.5.",
+          "optional": {},
+          "permissions": {
+            "presence": "shows what you do in H7 on your Discord profile"
+          },
+          "settings": 6,
           "yanked": null
         }
       }

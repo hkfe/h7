@@ -1,7 +1,61 @@
+schema = 2
 name = "discord"
-version = "0.2.4"
+version = "0.3.0"
 description = "Discord Rich Presence: what you do in H7 on your Discord profile"
-author = "h7"
-requires = []
-min_h7 = "0.2.0"
-permissions = ["presence"]
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+keywords = ["presence", "discord"]
+
+[h7]
+api = "^1.0"
+min = "0.3.0"
+
+[permissions]
+presence = "shows what you do in H7 on your Discord profile"
+
+[settings.show_title]
+type = "bool"
+default = false
+title = "Show the chat's name"
+help = "The name you or autotitle gave it; never its first message."
+group = "Privacy"
+
+[settings.show_folder]
+type = "bool"
+default = false
+title = "Show the folder's name"
+group = "Privacy"
+
+[settings.show_action]
+type = "bool"
+default = false
+title = "Show the program or file"
+help = "\"Running cargo\" or \"Edit lib.rs\" instead of \"Running Bash\"; never arguments, URLs or searches."
+group = "Privacy"
+
+[settings.show_model]
+type = "bool"
+default = true
+title = "Show the model"
+help = "Opus, Sonnet or Haiku, in the logo's tooltip."
+group = "Privacy"
+
+[settings.model_images]
+type = "list"
+item = { type = "enum", values = ["opus", "sonnet", "haiku"], labels = ["Opus", "Sonnet", "Haiku"] }
+default = []
+unique = true
+title = "Model images"
+help = "The models your own Discord app has art for: shown as the small image."
+advanced = true
+
+[settings.client_id]
+type = "string"
+default = ""
+optional = true
+pattern = "^[0-9]{0,20}$"
+max_len = 20
+title = "Discord application id"
+help = "Your own Discord app instead of h7.dev's. Leave empty for H7's. H7 reconnects on its next start."
+advanced = true
