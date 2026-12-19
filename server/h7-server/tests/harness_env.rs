@@ -1,7 +1,8 @@
 //! Every harness that starts a server gives it its own lock dir, so no
 //! test takes a chat lock in ~/.h7 or contends with another test (fixtures
-//! share chat ids). This reads the harness files: a new harness that starts
-//! servers belongs in the list.
+//! share chat ids), and a file for notifications, so none reaches the
+//! screen. This reads the harness files: a new harness that starts servers
+//! belongs in the list.
 
 use std::path::Path;
 
@@ -23,7 +24,7 @@ fn every_harness_sets_h7_lock_dir() {
             text.contains("H7_HOME"),
             "{harness} no longer sets H7_HOME: update this list"
         );
-        for var in ["H7_LOCK_DIR", "CLAUDE_CONFIG_DIR"] {
+        for var in ["H7_LOCK_DIR", "CLAUDE_CONFIG_DIR", "H7_NOTIFY_SINK"] {
             assert!(text.contains(var), "{harness} starts servers without {var}");
         }
     }
