@@ -44,25 +44,41 @@ impl StoreWriter {
         })
     }
 
-    /// Write every dirty store now, then exit.
-    pub fn drain(self) {
-        let deadline = Instant::now() + DRAIN_WAIT;
+    /// True if the writer stopped with every store saved.
+    pub fn drain(self) -> bool {
+        self.drain_until(Instant::now() + DRAIN_WAIT, log::write)
+    }
+
+    fn drain_until(self, deadline: Instant, report: fn(String)) -> bool {
         self.book.begin_drain();
         let wait = deadline.saturating_duration_since(Instant::now());
         let stopped = self.stopped.recv_timeout(wait);
         let unwritten = self.book.finish_drain();
-        // A disconnected sender can also mean the writer panicked.
+        // The stalled writer may hold the log lock, so report the timeout
+        // from a thread of its own: shutdown never waits for it.
         if stopped == Err(RecvTimeoutError::Timeout) && !self.thread.is_finished() {
-            log::write("timed out writing plugin stores at shutdown");
-        } else if self.thread.join().is_err() {
-            log::write("plugin store writer panicked");
+            let count = unwritten.len();
+            let _ = thread::Builder::new()
+                .name("store-drain-report".into())
+                .spawn(move || {
+                    report(format!(
+                        "timed out writing plugin stores at shutdown ({count} left unwritten)"
+                    ))
+                });
+            return false;
         }
-        for dir in unwritten {
-            log::write(format!(
+        // A disconnected sender can also mean the writer panicked.
+        let joined = self.thread.join().is_ok();
+        if !joined {
+            report("plugin store writer panicked".into());
+        }
+        for dir in &unwritten {
+            report(format!(
                 "plugin store in {} left unwritten at shutdown",
                 dir.display()
             ));
         }
+        joined && unwritten.is_empty()
     }
 }
 
@@ -70,8 +86,7 @@ impl StoreWriter {
 /// writing even if the change was already waiting to go to disk.
 fn write(_home: &Path, dir: &Path, bytes: &[u8]) -> io::Result<StoreWrite> {
     let save = || {
-        if dir.join(".purge").try_exists()? {
-            fs::remove_dir_all(dir)?;
+        if StoreBook::purge_pending(dir)? {
             return Ok(StoreWrite::Purged);
         }
         fs::create_dir_all(dir)?;
@@ -80,9 +95,7 @@ fn write(_home: &Path, dir: &Path, bytes: &[u8]) -> io::Result<StoreWrite> {
         // have added, including plugin-data in the home.
         #[cfg(unix)]
         for parent in dir.ancestors().take_while(|p| p.starts_with(_home)) {
-            if let Ok(folder) = fs::File::open(parent) {
-                let _ = folder.sync_all();
-            }
+            fs::File::open(parent)?.sync_all()?;
         }
         Ok(StoreWrite::Written)
     };

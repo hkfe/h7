@@ -918,6 +918,7 @@ impl Plugins {
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
                 host.run_timers();
+                host.note_lazy();
                 if checked.elapsed() >= RELOAD_CHECK {
                     checked = Instant::now();
                     host.reload_changed();
@@ -1677,6 +1678,18 @@ impl Host {
                 ..Shown::default()
             };
             hub.deliver(None, shown);
+        }
+    }
+
+    /// After a lazy plugin loaded on first use, listens again: it may want
+    /// other events, and no longer the ones that loaded it.
+    fn note_lazy(&mut self) {
+        let mut any = self.global.take_activated();
+        for runtime in self.folders.values_mut() {
+            any |= runtime.scripts.take_activated();
+        }
+        if any {
+            self.listen();
         }
     }
 

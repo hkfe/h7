@@ -29,8 +29,9 @@ Installs H7 (https://h7.dev).
   & ([scriptblock]::Create((irm https://h7.dev/install.ps1))) [options]
 
   -Yes            Ask nothing: take the defaults and the options given
-  -Channel NAME   stable (the latest release; the default). nightly is
-                  not published yet: it installs stable
+  -Channel NAME   stable (the latest release; the default), or nightly
+                  (a build of staging, every night; h7 update then
+                  follows it)
   -Version X      Install release X (0.3.0) instead of the latest
   -Dir PATH       Install into PATH (default: $env:H7_HOME, else ~\.h7)
   -FromSource     Clone the staging branch and build it (needs git,
@@ -97,29 +98,27 @@ function Install-H7 {
     switch ($chan) {
         '' { }
         'stable' { }
-        'nightly' {
-            Write-Host 'note: nightly builds are not published yet; installing the latest stable release'
-            $chan = 'stable'
-        }
+        'nightly' { }
         'source' { $fromSrc = $true }
         default { throw "unknown channel $chan (stable or nightly)" }
     }
     if (-not $fromSrc -and -not $chan -and -not $ver -and $ask) {
         Write-Host 'How do you want to install H7?'
         Write-Host '  1) stable   the latest release (recommended)'
-        Write-Host '  2) nightly  (coming soon)'
+        Write-Host '  2) nightly  a build of staging, every night (may be broken)'
         Write-Host '  3) source   clone staging and build it (needs git, Rust, Node.js)'
         while ($true) {
             $answer = Read-Host 'Choice [1]'
             if (-not $answer) { $answer = '1' }
             if ($answer -eq '1' -or $answer -eq 'stable') { break }
             if ($answer -eq '3' -or $answer -eq 'source') { $fromSrc = $true; break }
-            if ($answer -eq '2' -or $answer -eq 'nightly') { Write-Host 'Nightly builds are not published yet. Choose 1 or 3.' }
-            else { Write-Host 'Choose 1, 2 or 3.' }
+            if ($answer -eq '2' -or $answer -eq 'nightly') { $chan = 'nightly'; break }
+            Write-Host 'Choose 1, 2 or 3.'
         }
     }
     if (-not $chan) { $chan = 'stable' }
     if ($fromSrc -and $ver) { throw '-Version picks a release; it does not go with -FromSource' }
+    if ($chan -eq 'nightly' -and $ver) { throw '-Version picks a release; it does not go with -Channel nightly' }
 
     $defaultDir = if ($env:H7_HOME) { $env:H7_HOME } else { Join-Path $env:USERPROFILE '.h7' }
     $home7 = $Dir
@@ -190,27 +189,47 @@ function Install-H7 {
             try {
                 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
             } catch { }
-            if (-not $ver) {
-                try {
-                    $latest = Invoke-RestMethod -Uri "$api/releases/latest" -UseBasicParsing -Headers @{ 'User-Agent' = 'h7-install' }
-                } catch {
-                    throw "cannot ask $api for the latest release (offline, or GitHub's limit of 60 requests an hour is used up). Try again later, or pass -Version X"
-                }
-                if (-not $latest.tag_name) { throw "$api/releases/latest named no release" }
-                $ver = [string]$latest.tag_name
-            }
-            $ver = $ver -replace '^v', ''
-            $name = "h7-$ver-$target.zip"
-            $base = "$download/v$ver"
-            Write-Host "installing h7 $ver ($target) into $home7"
             $sums = Join-Path $tmp 'SHA256SUMS'
-            try { Get-H7Download "$base/SHA256SUMS" $sums }
-            catch { throw "cannot download $base/SHA256SUMS: is there a release v${ver}? See https://github.com/$repo/releases" }
+            if ($chan -eq 'nightly') {
+                # The rolling release `nightly`: its SHA256SUMS names this
+                # target's archive, and so its version. No API call.
+                $base = "$download/nightly"
+                try { Get-H7Download "$base/SHA256SUMS" $sums }
+                catch { throw "cannot download $base/SHA256SUMS: is a nightly build published? See https://github.com/$repo/releases/tag/nightly" }
+                $name = $null
+                $suffix = "-$target.zip"
+                foreach ($line in Get-Content $sums) {
+                    if ($line -match '^[0-9a-fA-F]{64}\s+\*?(.+?)\s*$') {
+                        $n = $Matches[1]
+                        if ($n.StartsWith('h7-') -and -not $n.StartsWith('h7-server-') -and $n.EndsWith($suffix) -and $n.Length -gt $suffix.Length + 3) { $name = $n; break }
+                    }
+                }
+                if (-not $name) { throw "the nightly build has no archive for $target" }
+                $ver = $name.Substring(3, $name.Length - 3 - $suffix.Length)
+                $release = 'the nightly build'
+            } else {
+                if (-not $ver) {
+                    try {
+                        $latest = Invoke-RestMethod -Uri "$api/releases/latest" -UseBasicParsing -Headers @{ 'User-Agent' = 'h7-install' }
+                    } catch {
+                        throw "cannot ask $api for the latest release (offline, or GitHub's limit of 60 requests an hour is used up). Try again later, or pass -Version X"
+                    }
+                    if (-not $latest.tag_name) { throw "$api/releases/latest named no release" }
+                    $ver = [string]$latest.tag_name
+                }
+                $ver = $ver -replace '^v', ''
+                $name = "h7-$ver-$target.zip"
+                $base = "$download/v$ver"
+                $release = "release v$ver"
+                try { Get-H7Download "$base/SHA256SUMS" $sums }
+                catch { throw "cannot download $base/SHA256SUMS: is there a release v${ver}? See https://github.com/$repo/releases" }
+            }
+            Write-Host "installing h7 $ver ($target) into $home7"
             $expected = $null
             foreach ($line in Get-Content $sums) {
                 if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $name) { $expected = $Matches[1].ToLower(); break }
             }
-            if (-not $expected) { throw "release v$ver has no build for $target (SHA256SUMS does not list $name)" }
+            if (-not $expected) { throw "$release has no build for $target (SHA256SUMS does not list $name)" }
             Write-Host "downloading $name"
             $archive = Join-Path $tmp $name
             try { Get-H7Download "$base/$name" $archive }
@@ -222,7 +241,7 @@ function Install-H7 {
             try { $got = (($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) -join '') }
             finally { $stream.Dispose(); $sha.Dispose() }
             if ($got -ne $expected) {
-                throw ("SHA-256 MISMATCH: $name is not the file release v$ver lists.`n" +
+                throw ("SHA-256 MISMATCH: $name is not the file $release lists.`n" +
                     "  downloaded: $got`n  SHA256SUMS: $expected`n" +
                     "Nothing was installed. Try again later; if it happens again, report it at https://github.com/$repo/issues")
             }
