@@ -14,11 +14,13 @@ use h7_lua::{ClientView, NotifyAccess, OsNote, Scripts, Setup, UiPiece};
 use h7_protocol::{ClientKind, Platform, SessionInfo};
 use serde_json::{Value, json};
 
-/// Notes shown, and which thread a window shows (none: no window).
+/// Notes shown, which thread a window shows (none: no window), and
+/// whether s1 waits on an approval.
 #[derive(Default)]
 struct World {
     shown: Mutex<Vec<OsNote>>,
     window_on: Mutex<Option<String>>,
+    waiting: Mutex<bool>,
 }
 
 fn client(session: &str) -> ClientView {
@@ -53,6 +55,7 @@ fn load(temp: &Path, world: &Arc<World>, config: &str) -> Scripts {
     let code: &'static str = Box::leak(fs::read_to_string(file).unwrap().into_boxed_str());
     let shower = Arc::clone(world);
     let watcher = Arc::clone(world);
+    let threads = Arc::clone(world);
     let mut scripts = Scripts::load_with(Setup {
         bundled: vec![("notifications.luau", code)],
         core: Some(Arc::new(core)),
@@ -70,12 +73,14 @@ fn load(temp: &Path, world: &Arc<World>, config: &str) -> Scripts {
                 .into_iter()
                 .collect()
         })),
-        sessions: Some(Arc::new(|| {
+        sessions: Some(Arc::new(move || {
             vec![
                 SessionInfo {
                     session_id: "s1".into(),
+                    title: "secret plan for the api".into(),
                     cwd: "/work/api".into(),
                     mode: "default".into(),
+                    waiting: *threads.waiting.lock().unwrap(),
                     ..SessionInfo::default()
                 },
                 SessionInfo {
@@ -97,7 +102,12 @@ fn load(temp: &Path, world: &Arc<World>, config: &str) -> Scripts {
 fn send(scripts: &mut Scripts, session: &str, mut event: Value) {
     event["session_id"] = json!(session);
     scripts.dispatch(&event, None);
+    let errors: Vec<UiPiece> = scripts.take_output().into_iter().map(|u| u.piece).collect();
+    assert!(errors.is_empty(), "{errors:?}");
 }
+
+const NOW: &str = "[plugins.notifications]\nneeds_you_after_s = 0\n";
+const PREVIEWS: &str = "[plugins.notifications]\nneeds_you_after_s = 0\npreviews = true\n";
 
 fn turn(ms: u64, is_error: bool) -> Value {
     json!({"kind": "turn_ended", "usage": {}, "cost_usd": 0.1, "duration_ms": ms,
@@ -114,24 +124,36 @@ fn titles(world: &World) -> Vec<String> {
 fn a_long_turn_nobody_looks_at_is_announced_once() {
     let temp = tempfile::tempdir().unwrap();
     let world = Arc::new(World::default());
-    let mut scripts = load(temp.path(), &world, "");
-    send(
-        &mut scripts,
-        "s1",
-        json!({"kind": "user", "text": "fix it"}),
-    );
-    send(
-        &mut scripts,
-        "s1",
-        json!({"kind": "text", "text": "All tests pass now.\nDetails follow."}),
-    );
-    send(&mut scripts, "s1", turn(31_000, false));
-    let shown = world.shown.lock().unwrap().clone();
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    assert_eq!(shown[0].title, "api finished");
-    assert_eq!(shown[0].body, "Done after 31s: All tests pass now.");
-    assert_eq!(shown[0].tag.as_deref(), Some("h7-s1"));
-    assert_eq!(shown[0].urgency, "normal");
+    for (config, title, body) in [
+        ("", "api finished", "Done after 31s"),
+        (
+            PREVIEWS,
+            "secret plan for the api finished",
+            "Done after 31s: All tests pass now.",
+        ),
+    ] {
+        world.shown.lock().unwrap().clear();
+        let mut scripts = load(temp.path(), &world, config);
+        send(
+            &mut scripts,
+            "s1",
+            json!({"kind": "user", "text": "fix it"}),
+        );
+        send(
+            &mut scripts,
+            "s1",
+            json!({"kind": "text", "text": "All tests pass now.\nDetails follow."}),
+        );
+        send(&mut scripts, "s1", turn(31_000, false));
+        let shown = world.shown.lock().unwrap().clone();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        // By default neither the chat's title (its first prompt) nor the
+        // reply reaches the system.
+        assert_eq!(shown[0].title, title);
+        assert_eq!(shown[0].body, body);
+        assert_eq!(shown[0].tag.as_deref(), Some("h7-s1"));
+        assert_eq!(shown[0].urgency, "normal");
+    }
 }
 
 #[test]
@@ -153,7 +175,7 @@ fn exactly_the_threshold_or_a_watched_thread_is_quiet() {
 fn an_approval_or_a_question_needs_you() {
     let temp = tempfile::tempdir().unwrap();
     let world = Arc::new(World::default());
-    let mut scripts = load(temp.path(), &world, "");
+    let mut scripts = load(temp.path(), &world, PREVIEWS);
     send(
         &mut scripts,
         "s1",
@@ -169,7 +191,7 @@ fn an_approval_or_a_question_needs_you() {
     );
     let shown = world.shown.lock().unwrap().clone();
     assert_eq!(shown.len(), 2, "{shown:?}");
-    assert_eq!(shown[0].title, "api needs you");
+    assert_eq!(shown[0].title, "secret plan for the api needs you");
     assert_eq!(shown[0].body, "Allow Bash: cargo test --workspace?");
     assert_eq!(shown[0].urgency, "critical");
     assert_eq!(shown[1].title, "docs pass has a question");
@@ -177,20 +199,112 @@ fn an_approval_or_a_question_needs_you() {
 }
 
 #[test]
-fn a_failed_turn_is_an_error_not_a_finish() {
+fn without_previews_a_note_says_what_happened_not_what_was_written() {
     let temp = tempfile::tempdir().unwrap();
     let world = Arc::new(World::default());
-    let mut scripts = load(temp.path(), &world, "");
+    let mut scripts = load(temp.path(), &world, NOW);
     send(
         &mut scripts,
         "s1",
-        json!({"kind": "notice", "text": "the turn ended early", "level": "warn"}),
+        json!({"kind": "approval_needed", "request_id": "r1", "tool": "Bash",
+               "input": {"command": "curl -H 'token: abc' https://x"}}),
     );
-    send(&mut scripts, "s1", turn(45_000, true));
+    send(
+        &mut scripts,
+        "s2",
+        json!({"kind": "question", "request_id": "q1",
+               "questions": [{"question": "Use the prod password?", "header": "DB",
+                              "options": [], "multi_select": false}]}),
+    );
+    send(&mut scripts, "s1", json!({"kind": "user", "text": "go"}));
+    send(
+        &mut scripts,
+        "s1",
+        json!({"kind": "ended", "reason": "claude exited: stderr secret"}),
+    );
     let shown = world.shown.lock().unwrap().clone();
-    assert_eq!(shown.len(), 1, "{shown:?}");
-    assert_eq!(shown[0].title, "api failed");
-    assert_eq!(shown[0].body, "the turn ended early");
+    let notes: Vec<(&str, &str)> = (shown.iter())
+        .map(|n| (n.title.as_str(), n.body.as_str()))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            ("api needs you", "Allow Bash?"),
+            ("docs pass has a question", "Claude asks you something"),
+        ]
+    );
+    // The stop came within 10 s of the approval's note: it waits its gap.
+    send(&mut scripts, "s2", json!({"kind": "user", "text": "go"}));
+    send(
+        &mut scripts,
+        "s2",
+        json!({"kind": "ended", "reason": "claude exited: stderr secret"}),
+    );
+    let last = world.shown.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last.title, "docs pass has a question");
+}
+
+#[test]
+fn an_approval_is_announced_only_if_it_still_waits_after_the_delay() {
+    let temp = tempfile::tempdir().unwrap();
+    let world = Arc::new(World::default());
+    let config = "[plugins.notifications]\nneeds_you_after_s = 0.2\n";
+    let mut scripts = load(temp.path(), &world, config);
+    let approval = json!({"kind": "approval_needed", "request_id": "r1", "tool": "Edit",
+                          "input": {}});
+    // Answered in time: nothing.
+    send(&mut scripts, "s1", approval.clone());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    scripts.run_timers();
+    assert!(titles(&world).is_empty());
+    // Still waiting: announced, even with a window on the thread.
+    *world.window_on.lock().unwrap() = Some("s1".into());
+    *world.waiting.lock().unwrap() = true;
+    send(&mut scripts, "s1", approval);
+    assert!(titles(&world).is_empty());
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    scripts.run_timers();
+    assert_eq!(titles(&world), ["api needs you"]);
+}
+
+#[test]
+fn a_turn_without_a_duration_is_timed_from_its_start() {
+    let temp = tempfile::tempdir().unwrap();
+    let world = Arc::new(World::default());
+    let config = "[plugins.notifications]\nfinished_after_s = 0.1\n";
+    let mut scripts = load(temp.path(), &world, config);
+    // Claude starts a turn of its own: no user message.
+    send(
+        &mut scripts,
+        "s1",
+        json!({"kind": "thinking", "text": "hm"}),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    send(&mut scripts, "s1", turn(0, false));
+    assert_eq!(titles(&world), ["api finished"]);
+}
+
+#[test]
+fn a_failed_turn_is_an_error_not_a_finish() {
+    let temp = tempfile::tempdir().unwrap();
+    let world = Arc::new(World::default());
+    for (config, body) in [
+        ("", "The turn ended with an error"),
+        (PREVIEWS, "the turn ended early"),
+    ] {
+        world.shown.lock().unwrap().clear();
+        let mut scripts = load(temp.path(), &world, config);
+        send(
+            &mut scripts,
+            "s1",
+            json!({"kind": "notice", "text": "the turn ended early", "level": "warn"}),
+        );
+        send(&mut scripts, "s1", turn(45_000, true));
+        let shown = world.shown.lock().unwrap().clone();
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(shown[0].title.ends_with(" failed"), "{shown:?}");
+        assert_eq!(shown[0].body, body);
+    }
 }
 
 #[test]
@@ -235,8 +349,8 @@ fn notes_about_one_thread_are_ten_seconds_apart() {
 fn settings_turn_kinds_off_and_move_the_threshold() {
     let temp = tempfile::tempdir().unwrap();
     let world = Arc::new(World::default());
-    let config =
-        "[plugins.notifications]\nneeds_you = false\nfinished_after_s = 60\nerrors = false\n";
+    let config = "[plugins.notifications]\nneeds_you = false\nneeds_you_after_s = 0\n\
+                  finished_after_s = 60\nerrors = false\n";
     let mut scripts = load(temp.path(), &world, config);
     send(
         &mut scripts,
@@ -272,6 +386,8 @@ h7.command("probe", "Probe", function(_, ctx)
     q("22:00-08:00", 23, 0), q("22:00-08:00", 7, 59), q("22:00-08:00", 8, 0),
     q("22:00-08:00", 12, 0), q("09:00-17:30", 17, 29), q("09:00-17:30", 17, 30),
     q("10:00-10:00", 10, 0), q("", 3, 0), q("25:00-08:00", 3, 0), q(5, 3, 0),
+    tostring(utf8.len(n.cut(string.rep("界", 67), 10))),
+    n.cut("abc", 3), n.cut("abcd", 3), n.cut("ok\255bad", 10),
   }, " "))
 end)
 "#;
@@ -298,6 +414,6 @@ end)
         .collect();
     assert_eq!(
         said,
-        ["true true false false true false false false false false"]
+        ["true true false false true false false false false false 10 abc ab… ok"]
     );
 }
