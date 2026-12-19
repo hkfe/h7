@@ -7,6 +7,7 @@
 --              slowest and the 95th percentile, errors and overruns
 --
 --   tab    next view          enter  the plugin's log
+--   h      its health: H7's checks and the plugin's own health()
 --   d      turn it on or off (the plugins reload; the list closes)
 --   s      its settings (/plugin settings)
 --   r      read again         esc    close
@@ -19,6 +20,8 @@
 
 local KEY = "plugins"
 local LOG_KEY = "plugins.log"
+local HEALTH_KEY = "plugins.health"
+local LEVELS = { error = { "✗", "err" }, warn = { "!", "warn" }, info = { "·", "t2" } }
 local VIEWS = { "installed", "profile" }
 local TITLES = { installed = "Installed", profile = "Profile" }
 
@@ -183,6 +186,7 @@ local function draw(ctx, view)
     keys = {
       { "tab", "view" },
       { "enter", "log" },
+      { "h", "health" },
       { "d", "on/off" },
       { "s", "settings" },
       { "r", "refresh" },
@@ -221,6 +225,40 @@ local function log_of(ctx, name: string)
   end)
 end
 
+local function health_of(report, c)
+  local rows = {}
+  if report.error then
+    table.insert(rows, { id = "1", glyph = { text = "✗", fg = "err" }, cells = { text = report.error } })
+  end
+  -- Problems first, then what passed.
+  local checks = report.checks or {}
+  local order = { error = 1, warn = 2, info = 3 }
+  local sorted = table.clone(checks)
+  table.sort(sorted, function(a, b)
+    return (order[a.level or ""] or 4) < (order[b.level or ""] or 4)
+  end)
+  for i, check in sorted do
+    local look = LEVELS[check.level or ""] or { "✓", "ok" }
+    local text = check.text
+    if check.code then
+      text ..= "  [" .. check.code .. "]"
+    end
+    table.insert(rows, { id = tostring(i), glyph = { text = look[1], fg = look[2] }, cells = { text = text } })
+  end
+  c.list(HEALTH_KEY, {
+    title = report.name .. " · health",
+    placement = "popup",
+    columns = { { key = "text", min = 20, flex = true } },
+    rows = rows,
+    keys = { { "esc", "back" } },
+    empty = "nothing to check",
+  }, function(key, k)
+    if key == "esc" or key == "q" then
+      k.close(HEALTH_KEY)
+    end
+  end)
+end
+
 key_of = function(key, ctx)
   local window = ctx.window or 0
   local view = shown[window]
@@ -246,6 +284,16 @@ key_of = function(key, ctx)
     draw(ctx, view)
   elseif key == "enter" and ctx.row then
     log_of(ctx, ctx.row)
+  elseif key == "h" and ctx.row then
+    -- The checks run after this key, between entry points; the answer
+    -- goes back to this window.
+    h7.plugins.health(ctx.row, function(report, c)
+      if not h7.window(window, function(w)
+        health_of(report, w)
+      end) then
+        health_of(report, c)
+      end
+    end)
   elseif key == "s" and ctx.row then
     ctx.action("compose", "/plugin settings " .. ctx.row)
   elseif key == "d" and ctx.row then

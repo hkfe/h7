@@ -235,3 +235,24 @@ fn s_composes_the_settings_command_and_esc_closes() {
     // Nothing of it is left to show.
     let _ = UiPiece::Close { key: String::new() };
 }
+
+#[test]
+fn h_shows_a_plugins_health_in_its_window() {
+    let mut w = world("");
+    assert!(w.scripts.run_command_from(Some(1), "plugins", "", None));
+    shown(&mut w.scripts);
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "h", None, SIZE, Some("broken".into()))
+    );
+    // Asked: the answer comes between entry points.
+    assert!(w.scripts.health_asked());
+    w.scripts.answer_health();
+    let health = list(&mut w.scripts, "plugins.health");
+    assert_eq!(health["title"], "broken · health");
+    assert_eq!(health["placement"], "popup");
+    let rows = health["rows"].as_array().unwrap();
+    assert!(!rows.is_empty(), "{health}");
+    // A failed plugin: its problem comes first.
+    assert_eq!(rows[0]["glyph"]["style"]["fg"], "err", "{health}");
+}
