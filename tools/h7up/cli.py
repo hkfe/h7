@@ -16,6 +16,7 @@ from .release import (
     Releases,
     archive_parts,
     channel_name,
+    channel_of,
     known_channel,
     newer,
     no_build_message,
@@ -233,7 +234,11 @@ def update(argv: list[str], system: System, say: Say) -> int:
     if args.check and args.rollback:
         say("h7 update: --check and --rollback go separately")
         return 2
-    picked = [flag for flag, given in (("--channel", args.channel), ("--pre", args.pre), ("--pr", args.pr)) if given]
+    picked = [
+        flag
+        for flag, given in (("--channel", args.channel), ("--pre", args.pre or None), ("--pr", args.pr))
+        if given is not None
+    ]
     if len(picked) > 1:
         say(f"h7 update: {' and '.join(picked)} go separately")
         return 2
@@ -442,6 +447,11 @@ def update_release(
             state.channel = channel
             home.save(state)
             say(f"h7 update follows the {channel_name(channel)} from now on")
+        elif switching and not args.check:
+            say(
+                f"nothing was installed, so nothing records the {channel_name(channel)} yet: "
+                "h7 update follows it once it has a build to install"
+            )
         if args.path and not args.check and not adopting:
             put_on_path(home, system, say, lambda q: True, True, False)
         return 0
@@ -472,7 +482,7 @@ def update_release(
             f"This is a preview of pull request #{number}, not a release. h7 update takes its new "
             "builds; to go back to the releases: h7 update --channel stable (or h7 update --rollback)"
         )
-    elif channel == "nightly":
+    elif channel == "nightly" and channel_of(release.version, None) == "nightly":
         say("This is a nightly build of staging. To go back to the releases: h7 update --channel stable")
     if adopting:
         say(
@@ -524,6 +534,10 @@ def rollback(home: Home, state: State, system: System, say: Say, timeout: float)
     if previous is None:
         raise Failure("there is no previous version to go back to")
     current = home.in_use() or state.current
+    if state.mode == "release":
+        # The channel goes back with the version: rolling back from a
+        # preview to the release before it follows the releases again.
+        state.channel = channel_of(previous, state.channel)
     core.switch(home, state, previous, system, say, timeout)
     say(f"rolled back to {previous}; {current} is kept (h7 update --rollback goes back to it)")
     return 0

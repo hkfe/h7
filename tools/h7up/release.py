@@ -82,6 +82,18 @@ def known_channel(channel: Optional[str]) -> bool:
     return channel in CHANNELS or preview_number(channel) is not None
 
 
+def channel_of(version: str, following: Optional[str]) -> str:
+    """The channel a build of ``version`` belongs to, for the one in use
+    after ``h7 update --rollback``: a nightly or preview build's own, else
+    the stable or pre channel that was followed."""
+    m = re.search(r"-(nightly|pr)\.(?:([1-9][0-9]*)\.)?", version)
+    if m and m.group(1) == "nightly":
+        return "nightly"
+    if m and m.group(2):
+        return f"pr:{m.group(2)}"
+    return following if following in ("stable", "pre") else "stable"
+
+
 def channel_name(channel: str) -> str:
     """How messages name a channel."""
     number = preview_number(channel)
@@ -248,12 +260,17 @@ class Releases:
 
     def all(self) -> list[Release]:
         # 100, GitHub's most: the rolling nightly and preview releases are
-        # in this list too (and skipped), and must not push the tagged ones
-        # off its first page.
+        # in this list too (and skipped). However many there are, the
+        # latest stable release is added on its own.
         data = self._json(f"{self.api}/releases?per_page=100")
         if not isinstance(data, list):
             raise Failure(f"{self.api}/releases did not answer a list of releases")
-        return [r for r in (Release.from_json(d) for d in data if isinstance(d, dict)) if r]
+        found = [r for r in (Release.from_json(d) for d in data if isinstance(d, dict)) if r]
+        latest = self._json(f"{self.api}/releases/latest", missing_ok=True)
+        stable = Release.from_json(latest) if isinstance(latest, dict) else None
+        if stable is not None and all(r.tag != stable.tag for r in found):
+            found.append(stable)
+        return found
 
     def tagged(self, tag: str) -> Optional[Release]:
         """The rolling release ``tag``; None when there is none, or it holds
