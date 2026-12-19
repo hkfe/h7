@@ -193,9 +193,13 @@ struct State {
     cost_base: f64,
     /// How long a turn gets to end after an interrupt: [`STOP_TIMEOUT`].
     stop_timeout: Duration,
-    /// The process (its generation) whose turn was interrupted and has not
-    /// ended yet: a watchdog stops it after [`State::stop_timeout`].
-    stopping: Option<u64>,
+    /// The interrupted turn that has not ended yet: its process's
+    /// generation and the interrupt's id. That interrupt's watchdog stops
+    /// the process after [`State::stop_timeout`]; any other watchdog
+    /// leaves it alone.
+    stopping: Option<(u64, u64)>,
+    /// Counts interrupts that started a watchdog: each has its own id.
+    interrupts: u64,
     /// The effort, or a mode the CLI takes only at launch, changed while
     /// `claude` ran: the next message restarts it with `--resume` and them.
     relaunch: bool,
@@ -286,6 +290,7 @@ impl Session {
             deadline: gate::GATE_DEADLINE,
             stop_timeout: STOP_TIMEOUT,
             stopping: None,
+            interrupts: 0,
             subscribers: Vec::new(),
             listeners: Vec::new(),
             agents,
@@ -787,7 +792,9 @@ impl Session {
     /// Stops the running turn. If it has not ended [`STOP_TIMEOUT`] later,
     /// `claude` is stopped (listeners hear `Ended`); the next message
     /// starts it again, resuming the chat. The clock waits while an
-    /// approval or question is open: stopping would drop it.
+    /// approval or question is open: stopping would drop it. A stop drops
+    /// the messages queued behind the turn, with a notice, as when `claude`
+    /// exits on its own (a turn that ends in time sends them).
     pub fn interrupt(&self) -> io::Result<()> {
         let mut state = self.state();
         let Some(claude) = state.claude.as_mut() else {
@@ -795,14 +802,23 @@ impl Session {
         };
         claude.interrupt()?;
         let generation = state.generation;
-        if state.status.busy && state.stopping != Some(generation) {
-            state.stopping = Some(generation);
+        let watched = matches!(state.stopping, Some((g, _)) if g == generation);
+        if state.status.busy && !watched {
+            state.interrupts += 1;
+            let id = state.interrupts;
+            state.stopping = Some((generation, id));
             let timeout = state.stop_timeout;
             let inner = Arc::downgrade(&self.inner);
-            // With no thread for it, the interrupt still went.
-            let _ = thread::Builder::new()
+            let spawned = thread::Builder::new()
                 .name("h7-stop".into())
-                .spawn(move || watch_stop(&inner, generation, timeout));
+                .spawn(move || watch_stop(&inner, generation, id, timeout));
+            // The interrupt still went; a later one tries again.
+            if let Err(error) = spawned {
+                state.stopping = None;
+                state.broadcast(Event::Notice {
+                    text: format!("A turn that ignores the interrupt will not be stopped: {error}"),
+                });
+            }
         }
         Ok(())
     }
@@ -980,10 +996,10 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     true
 }
 
-/// Stops process `generation` if its interrupted turn has not ended
-/// `timeout` from now. While an approval or question is open it waits, and
-/// gives the turn `timeout` again once the last one is answered.
-fn watch_stop(inner: &Weak<Inner>, generation: u64, timeout: Duration) {
+/// Stops process `generation` if the turn interrupt `id` interrupted has
+/// not ended `timeout` from now. While an approval or question is open it
+/// waits, and gives the turn `timeout` again once the last one is answered.
+fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) {
     let mut due = Instant::now() + timeout;
     let mut asked = false;
     loop {
@@ -993,7 +1009,12 @@ fn watch_stop(inner: &Weak<Inner>, generation: u64, timeout: Duration) {
         // message never starts a second `claude` on the chat meanwhile.
         let _launch = inner.launch.lock().unwrap_or_else(|p| p.into_inner());
         let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
-        if state.generation != generation || state.stopping != Some(generation) {
+        if state.stopping != Some((generation, id)) {
+            return;
+        }
+        if state.generation != generation {
+            // The process went another way: a later interrupt watches anew.
+            state.stopping = None;
             return;
         }
         if !state.pending.is_empty() || !state.gating.is_empty() {

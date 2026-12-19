@@ -10,6 +10,7 @@ use h7_backend::fake::{Call, FakeBackend, Reply};
 use h7_backend::{Approval, Event};
 use serde_json::json;
 
+use crate::gate::{GateRequest, Policy, Verdicts};
 use crate::session::Session;
 
 fn on(fake: &FakeBackend, mode: Option<&str>) -> Session {
@@ -219,6 +220,16 @@ fn dont_ask_again_from_a_window_without_scopes_allows_once_where_session_is_not_
     assert!(!home.path().join("h7").join("rules.json").exists());
 }
 
+/// Waits until `handle` was stopped: the session stops it after it says
+/// `Ended`.
+fn stopped(handle: &h7_backend::fake::Handle) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !handle.calls().contains(&Call::Stop) {
+        assert!(Instant::now() < deadline, "the driver is stopped");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A driver that started a chat and is working on a turn it never ends.
 fn stuck(fake: &FakeBackend, timeout: Duration) -> (Session, Receiver<Event>) {
     let session = on(fake, None);
@@ -248,7 +259,7 @@ fn a_turn_that_ignores_an_interrupt_is_stopped_and_the_next_message_resumes() {
         unreachable!()
     };
     assert!(reason.contains("interrupt"), "{reason}");
-    assert_eq!(fake.handles()[0].calls().last(), Some(&Call::Stop));
+    stopped(&fake.handles()[0]);
     let status = session.status();
     assert!(!status.busy && !status.running, "{status:?}");
     session.send("again").unwrap();
@@ -299,10 +310,74 @@ fn an_open_ask_defers_the_stop_until_it_is_answered() {
         "the user is still asked"
     );
     assert!(session.waiting());
+    let answered = Instant::now();
     session.approve("r1", Approval::Allow).unwrap();
     handle.emit(Event::ApprovalCancelled {
         request_id: "r1".into(),
     });
     until(&events, |e| matches!(e, Event::Ended { .. }));
-    assert_eq!(handle.calls().last(), Some(&Call::Stop));
+    // The turn got the whole timeout again once it was answered.
+    assert!(answered.elapsed() >= Duration::from_millis(100));
+    stopped(&handle);
+}
+
+/// Hooks that never answer: a request stays held until the deadline.
+struct Silent;
+
+impl Policy for Silent {
+    fn active(&self, _: &std::path::Path) -> bool {
+        true
+    }
+    fn decide(&self, _: GateRequest, _: Duration, _: Box<dyn FnOnce(Verdicts) + Send>) {}
+}
+
+#[test]
+fn a_request_the_hooks_hold_defers_the_stop() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_millis(50));
+    session.set_policy(Arc::new(Silent));
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "r1".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "ls"}),
+        tool_use_id: None,
+    });
+    session.interrupt().unwrap();
+    // Shown once the hooks' deadline passes, long after the timeout: the
+    // stop waited for it.
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert!(!handle.calls().contains(&Call::Stop));
+    let answered = Instant::now();
+    session.approve("r1", Approval::Deny("no".into())).unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(answered.elapsed() >= Duration::from_millis(50));
+    stopped(&handle);
+}
+
+// The first interrupt's watchdog does not stop a later interrupted turn
+// of the same process before that turn's own timeout.
+#[test]
+fn a_second_interrupt_gets_its_own_timeout() {
+    let fake = FakeBackend::new("fake");
+    let timeout = Duration::from_millis(400);
+    let (session, events) = stuck(&fake, timeout);
+    let handle = fake.handles()[0].clone();
+    session.interrupt().unwrap();
+    handle.emit(Event::TurnEnded {
+        usage: json!({}),
+        cost_usd: 0.0,
+        duration_ms: 0,
+        context_tokens: 0,
+        context_window: 0,
+        is_error: true,
+    });
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.send("next").unwrap();
+    std::thread::sleep(timeout / 2);
+    let second = Instant::now();
+    session.interrupt().unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(second.elapsed() >= timeout, "{:?}", second.elapsed());
+    stopped(&handle);
 }

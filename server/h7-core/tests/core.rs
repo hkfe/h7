@@ -958,5 +958,11 @@ fn a_claude_that_ignores_an_interrupt_is_stopped_and_the_next_message_resumes() 
     let args = log_args(&dir);
     assert_eq!(args.len(), 2);
     assert!(args[1].contains(&"4dc73d39-8383-4de2-9a29-ae27cf1d62c5".to_string()));
+    // The paused process is gone: alive, it would take `fake-claude.go`
+    // within 10 ms and carry on.
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(dir.join("fake-claude.go").exists());
+    assert!(dir.join("fake-claude.reached").exists());
     session.close();
 }
