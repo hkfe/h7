@@ -131,4 +131,11 @@ async fn it_records_what_it_sees_and_views_the_recording() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 2, "{text}");
     assert!(lines[1].contains("**  hello  tui"), "{text}");
+
+    let stats = run(&server.home, &["stats", out.to_str().unwrap(), "--json"]);
+    assert!(stats.status.success(), "{stats:?}");
+    let report: Value = serde_json::from_slice(&stats.stdout).unwrap();
+    assert_eq!(report["records"], 2, "{report}");
+    assert_eq!(report["connections"], 1, "{report}");
+    assert_eq!(report["lost"], 0, "{report}");
 }

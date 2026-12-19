@@ -74,6 +74,11 @@ client declares (`protocol/rust/src/caps.rs`).
   (`forbidden`).
 - A client of kind `debug` is read-only: anything but `debug.*`,
   `sessions.list`, `chats.list` and `backends.list` is `forbidden`.
+- Capability `ui.form`: the `form` UI piece, typed fields (`toggle`,
+  `number`, `text`, `choice`, `multi`, `text_list`, `path`) a client edits
+  itself, and the client message `ui.form.reply` (`ui_id`, `rev`, `op`:
+  `save` with the changed `values`, `reset` of one field, or `cancel`). A
+  client without it, protocol 6 included, never gets a form.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 

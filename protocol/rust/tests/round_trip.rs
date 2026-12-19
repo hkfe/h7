@@ -309,6 +309,33 @@ fn client_messages() {
         json!({"type":"ui.reply","id":15,"ui_id":"u1","value":null}),
     );
     check(
+        C::UiFormReply {
+            id: 17,
+            ui_id: "u2".into(),
+            rev: "r1".into(),
+            op: FormOp::Save,
+            values: BTreeMap::from([
+                ("every".to_string(), json!(5)),
+                ("id".to_string(), Value::Null),
+            ]),
+        },
+        json!({"type":"ui.form.reply","id":17,"ui_id":"u2","rev":"r1","op":{"kind":"save"},
+               "values":{"every":5,"id":null}}),
+    );
+    check(
+        C::UiFormReply {
+            id: 18,
+            ui_id: "u2".into(),
+            rev: "r1".into(),
+            op: FormOp::Reset {
+                field: "every".into(),
+            },
+            values: BTreeMap::new(),
+        },
+        json!({"type":"ui.form.reply","id":18,"ui_id":"u2","rev":"r1",
+               "op":{"kind":"reset","field":"every"}}),
+    );
+    check(
         C::ServerStop { id: 16 },
         json!({"type":"server.stop","id":16}),
     );
