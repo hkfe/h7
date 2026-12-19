@@ -351,11 +351,34 @@ NO_COLOR turns the colours off.
         } finally { $key.Close() }
     }
 
+    # A folder's path with its long names: C:\Users\RUNNER~1 is
+    # C:\Users\runneradmin. Listing a folder gives the long name of an entry
+    # found by either name. A path that does not exist stays as it is.
+    $longPaths = @{}
+    function Get-H7LongPath([string]$p) {
+        try { $p = [IO.Path]::GetFullPath($p).TrimEnd('\') } catch { return $p }
+        if ($p -notlike '*~*') { return $p }
+        if ($longPaths.ContainsKey($p)) { return $longPaths[$p] }
+        $longPaths[$p] = Get-H7LongPathOf $p
+        return $longPaths[$p]
+    }
+    function Get-H7LongPathOf([string]$p) {
+        $parts = $p.Split('\')
+        $cur = $parts[0] + '\'
+        foreach ($part in ($parts | Select-Object -Skip 1)) {
+            if (-not $part) { continue }
+            $found = Get-ChildItem -LiteralPath $cur -Force -Filter $part -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) { return $p }
+            $cur = Join-Path $cur $found.Name
+        }
+        return $cur.TrimEnd('\')
+    }
+
     function Test-H7SameDir([string]$a, [string]$b) {
         $a = [Environment]::ExpandEnvironmentVariables($a.Trim().Trim('"')).TrimEnd('\', '/')
-        if (-not $a) { return $false }
-        try { $a = [IO.Path]::GetFullPath($a) } catch { }
-        return $a -eq $b.TrimEnd('\')
+        if (-not $a -or -not $b) { return $false }
+        if ($a -eq $b.TrimEnd('\')) { return $true }
+        return (Get-H7LongPath $a) -eq (Get-H7LongPath $b)
     }
 
     # The h7 a shell runs with this PATH: the first folder that has it, with

@@ -72,14 +72,13 @@ if [ "$yes" = 0 ] && (: </dev/tty) 2>/dev/null; then
     ask_ok=1
 fi
 tty=0
-[ -t 1 ] && tty=1
+[ -t 1 ] && [ "${TERM:-}" != dumb ] && tty=1
 # For the tests and the screenshots: H7_INSTALL_UI=tty draws as on a
 # terminal, =plain draws plain lines.
 case ${H7_INSTALL_UI:-} in
     tty) tty=1 ;;
     plain) tty=0 ;;
 esac
-[ "${TERM:-}" != dumb ] || tty=0
 color=0
 [ "$tty" = 1 ] && [ -z "${NO_COLOR:-}" ] && color=1
 utf8=0
