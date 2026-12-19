@@ -15,9 +15,9 @@ use crate::error::{Code, H7Error};
 use crate::task::{DoneCall, FutureState, LuaFuture, Ready};
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, HistoryAccess,
-    HistoryJob, ModelAccess, Origin, Pick, PluginId, PresenceAccess, Registry, Run, RunAccess,
-    SESSION_MODES, ScanBatch, ScriptCommand, Setup, Size, Source, UsageRow, View, plugin_of,
-    require, to_lua, ui,
+    HistoryJob, ModelAccess, NotifyAccess, Origin, OsNote, Pick, PluginId, PresenceAccess,
+    Registry, Run, RunAccess, SESSION_MODES, ScanBatch, ScriptCommand, Setup, Size, Source,
+    UsageRow, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -360,7 +360,12 @@ pub fn plugin_h7(
         "presence",
         presence_table(lua, registry, &id, setup.presence.clone())?,
     )?;
+    h7.set("os", os_table(lua, registry, &id, setup.notify.clone())?)?;
     h7.set("approvals", approvals_table(lua, registry, &id)?)?;
+    h7.set(
+        "http",
+        crate::http::table(lua, registry, &id, setup.net.clone())?,
+    )?;
     h7.set(
         "agents",
         agents_table(lua, registry, &id, setup.agents.clone())?,
@@ -732,7 +737,7 @@ pub(crate) fn script_of(registry: &Registry, id: &PluginId) -> String {
 /// The plugin whose entry point runs now must be `owner`: a plugin's
 /// permissions work only from its own code, never from a function another
 /// plugin calls or a handle another plugin holds.
-fn acting_owner(registry: &Registry, owner: &PluginId, api: &str) -> Result<()> {
+pub(crate) fn acting_owner(registry: &Registry, owner: &PluginId, api: &str) -> Result<()> {
     match &registry.acting {
         Some(acting) if **acting == *owner => Ok(()),
         Some(acting) => Err(mlua::Error::runtime(format!(
@@ -1683,7 +1688,7 @@ fn each<T>(items: impl IntoIterator<Item = T>, mut f: impl FnMut(T) -> Result<()
 /// Asks the user whether `id` may have `kind` (Allow grants `grants`),
 /// once: a question still open, even one asked before a reload, is not
 /// asked again. Its `ui_id`.
-fn ask(
+pub(crate) fn ask(
     r: &mut Registry,
     id: &PluginId,
     kind: &str,
@@ -1710,7 +1715,7 @@ fn ask(
 /// A call that waits on the open question whether `id` may have `kind`
 /// shows it again: a pick no window answered (the window closed, or never
 /// showed it) would otherwise leave every later call waiting.
-fn ask_again(r: &mut Registry, id: &PluginId, kind: &str) {
+pub(crate) fn ask_again(r: &mut Registry, id: &PluginId, kind: &str) {
     if let Some((ui_id, piece)) = r.consent.open(id, kind) {
         r.show_again(ui_id, piece);
     }
@@ -2176,6 +2181,180 @@ fn show_presence(
     (access.set)(wanted);
 }
 
+/// `h7.os`: `notify({title, body?, tag?, urgency?})` shows an OS
+/// notification for a plugin that declares `--! permissions: notify`,
+/// never one a folder brings. It returns `true` once the note is handed
+/// on, else `false` and an error: `h7/perm_pending` (the first call asks
+/// the user), `h7/perm_denied`, `h7/too_many` or `h7/unavailable`.
+fn os_table(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
+    access: Option<NotifyAccess>,
+) -> Result<Table> {
+    let os = lua.create_table()?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
+    os.set(
+        "notify",
+        lua.create_function(move |lua, spec: Value| {
+            let Value::Table(spec) = spec else {
+                return Err(crate::error::bad_argument(NOTE_USAGE));
+            };
+            let note = os_note(&spec)?;
+            match notify(lua, &r, &owner, access.as_ref(), note)? {
+                Ok(()) => Ok((true, Value::Nil)),
+                Err(e) => Ok((false, Value::Table(e.to_lua(lua)?))),
+            }
+        })?,
+    )?;
+    Ok(os)
+}
+
+const NOTE_USAGE: &str =
+    "h7.os.notify takes {title, body?, tag?, urgency?}: urgency is low, normal or critical";
+
+/// Longest tag, in bytes.
+const MAX_TAG: usize = 64;
+
+fn os_note(spec: &Table) -> Result<OsNote> {
+    let text = |key: &str| -> Result<Option<String>> {
+        match spec.get::<Value>(key)? {
+            Value::Nil => Ok(None),
+            Value::String(s) => Ok(Some(s.to_str()?.to_string())),
+            _ => Err(crate::error::bad_argument(format!(
+                "{NOTE_USAGE} ({key} is not a string)"
+            ))),
+        }
+    };
+    let shown = |t: &String| t.chars().any(|c| !c.is_control() && !c.is_whitespace());
+    let Some(title) = text("title")?.filter(shown) else {
+        return Err(crate::error::bad_argument(format!(
+            "{NOTE_USAGE} (no title)"
+        )));
+    };
+    let urgency = text("urgency")?.unwrap_or_else(|| "normal".into());
+    if !matches!(urgency.as_str(), "low" | "normal" | "critical") {
+        return Err(crate::error::bad_argument(format!(
+            "{NOTE_USAGE} (not {urgency})"
+        )));
+    }
+    let tag = text("tag")?;
+    if tag.as_ref().is_some_and(|t| t.len() > MAX_TAG) {
+        return Err(crate::error::bad_argument(format!(
+            "{NOTE_USAGE} (a tag is at most {MAX_TAG} bytes)"
+        )));
+    }
+    Ok(OsNote {
+        title,
+        body: text("body")?.unwrap_or_default(),
+        tag,
+        urgency,
+    })
+}
+
+/// Hands `note` on once the user lets the plugin; asks the first time.
+/// The inner error says why nothing is shown.
+fn notify(
+    lua: &Lua,
+    registry: &Rc<RefCell<Registry>>,
+    id: &Rc<PluginId>,
+    access: Option<&NotifyAccess>,
+    note: OsNote,
+) -> Result<std::result::Result<(), H7Error>> {
+    {
+        let r = registry.borrow();
+        if !(r.declared.get(&id.name)).is_some_and(|d| d.contains("notify")) {
+            return Err(undeclared(
+                &r,
+                &id.name,
+                format!(
+                    "h7.os.notify is only for plugins that ask for it: add `--! permissions: notify` to {}",
+                    script_of(&r, id)
+                ),
+            ));
+        }
+        acting_owner(&r, id, "h7.os.notify")?;
+    }
+    if matches!(id.origin, Origin::Folder(_)) {
+        return Ok(Err(H7Error::new(
+            Code::PermDenied,
+            "a folder's plugins may not show OS notifications; install it in H7's home",
+        )));
+    }
+    let Some(access) = access else {
+        return Ok(Err(H7Error::new(
+            Code::Unavailable,
+            "no notifications here",
+        )));
+    };
+    let mut r = registry.borrow_mut();
+    if (access.allowed)(id) {
+        drop(r);
+        return Ok((access.show)(id, note).map_err(|refused| match refused {
+            crate::NoteRefused::TooMany(why) => H7Error::new(Code::TooMany, why),
+            crate::NoteRefused::Unavailable(why) => H7Error::new(Code::Unavailable, why),
+        }));
+    }
+    if r.consent.denied(id, "notify") {
+        return Ok(Err(H7Error::new(
+            Code::PermDenied,
+            "not allowed to show notifications",
+        )));
+    }
+    if r.consent.open(id, "notify").is_some() {
+        ask_again(&mut r, id, "notify");
+        return Ok(Err(H7Error::new(
+            Code::PermPending,
+            "waiting for the user to allow notifications",
+        )));
+    }
+    // Ask once. The note that asked is not shown later: it would be stale.
+    let title = format!(
+        "Let the {} plugin show notifications on this computer?",
+        id.label()
+    );
+    let options = vec![
+        PickOption {
+            label: "Allow".into(),
+            description: Some("it may from now on (saved in config.toml)".into()),
+            current: None,
+        },
+        PickOption {
+            label: "Don't allow".into(),
+            description: Some("until H7 restarts".into()),
+            current: None,
+        },
+    ];
+    let ui_id = ask(&mut r, id, "notify", vec!["notify".into()], title, options);
+    let session = r.session.clone();
+    let script = script_of(&r, id);
+    let (reg, owner, asked) = (Rc::clone(registry), Rc::clone(id), ui_id.clone());
+    let access = access.clone();
+    let answered = lua.create_function(move |_, (index, _ctx): (Option<u64>, Table)| {
+        let r = reg.borrow();
+        r.consent.settle(&asked);
+        if index == Some(1) {
+            (access.allow)(&owner);
+        } else {
+            r.consent.deny(&owner, "notify");
+        }
+        Ok(())
+    })?;
+    r.picks.insert(
+        ui_id,
+        Pick {
+            script,
+            owner: Rc::clone(id),
+            function: answered,
+            session,
+        },
+    );
+    Ok(Err(H7Error::new(
+        Code::PermPending,
+        "asking the user to allow notifications",
+    )))
+}
+
 /// `h7.run({cmd, args, cwd, timeout, input}, fn(result, ctx))`: runs a
 /// program for a plugin that declares `--! permissions: run` and the
 /// program in its `--! run: gh, git` line. `cmd` is a bare name found on
@@ -2358,7 +2537,7 @@ fn run(
 }
 
 /// `a`, `a and b`, `a, b and c`.
-fn and_list(items: &[String]) -> String {
+pub(crate) fn and_list(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),

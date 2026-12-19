@@ -1,0 +1,7 @@
+name = "groups"
+version = "0.3.0"
+description = "Threads grouped by repository, folder or tag: /group, /tag"
+author = "h7"
+requires = []
+min_h7 = "0.3.0"
+default = true
