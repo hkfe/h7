@@ -27,9 +27,8 @@ use h7_protocol::PickOption;
 /// `h7.key(key, description, fn(ctx), opts?)`, `h7.config(key)`,
 /// `h7.sessions()`, `h7.clients()`, `h7.require(name)` (another script's
 /// module), and with a core `h7.rename_chat(id, name)` and
-/// `h7.pin_chat(id, pinned)`. Every function in it acts as `id`, whoever
-/// calls it, except the store: it uses the plugin acting at the time of
-/// each call, even inside a library.
+/// `h7.pin_chat(id, pinned)`. The store, timers and spawned tasks use the
+/// plugin acting at the time of each call, even inside a library.
 pub fn plugin_h7(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -747,9 +746,8 @@ fn acting_owner(registry: &Registry, owner: &PluginId, api: &str) -> Result<()> 
     }
 }
 
-/// The plugin a callback a `ctx` registers belongs to: the one acting
-/// now, so a `ctx` handed to another plugin registers that plugin's
-/// callbacks, not its maker's. Its file, for errors.
+/// A callback belongs to the plugin acting now, even through a borrowed
+/// `ctx` or a library. Keep its file for errors.
 fn registrant(registry: &Registry, owner: &Rc<PluginId>, script: &str) -> (Rc<PluginId>, String) {
     match &registry.acting {
         Some(acting) if acting != owner => (Rc::clone(acting), script_of(registry, acting)),
@@ -1098,10 +1096,6 @@ fn timer(
     function: Function,
 ) -> Result<LuaTimer> {
     let mut r = registry.borrow_mut();
-    let owner = match &r.acting {
-        Some(acting) if r.library(owner) => Rc::clone(acting),
-        _ => Rc::clone(owner),
-    };
     if !ms.is_finite() {
         return Err(mlua::Error::runtime(format!("h7.{name}: ms is a number")));
     }
@@ -1110,6 +1104,8 @@ fn timer(
     if repeat {
         wait = wait.max(crate::MIN_EVERY);
     }
+    let script = script_of(&r, owner);
+    let (owner, script) = registrant(&r, owner, &script);
     let held = (r.timers.values()).filter(|t| t.owner == owner).count();
     if held >= crate::MAX_TIMERS {
         return Err(mlua::Error::runtime(format!(
@@ -1118,7 +1114,6 @@ fn timer(
             crate::MAX_TIMERS
         )));
     }
-    let script = script_of(&r, &owner);
     r.next_timer += 1;
     let id = r.next_timer;
     let due = r.now() + wait;
