@@ -912,6 +912,7 @@ impl Plugins {
                 }
                 host.run_timers();
                 host.note_lazy();
+                host.answer_health();
                 if checked.elapsed() >= RELOAD_CHECK {
                     checked = Instant::now();
                     host.reload_changed();
@@ -1647,6 +1648,23 @@ impl Host {
 
     /// After a lazy plugin loaded on first use, listens again: it may want
     /// other events, and no longer the ones that loaded it.
+    /// Answers plugin managers' `h7.plugins.health` calls, between
+    /// entry points.
+    fn answer_health(&mut self) {
+        let mut ran = false;
+        for key in self.keys() {
+            if !self.runtime(&key).is_some_and(|s| s.health_asked()) {
+                continue;
+            }
+            ran = true;
+            self.run_without_session(&key, |scripts| scripts.answer_health());
+        }
+        if ran {
+            self.fan_out();
+            self.forget_dropped();
+        }
+    }
+
     fn note_lazy(&mut self) {
         let mut any = self.global.take_activated();
         for runtime in self.folders.values_mut() {

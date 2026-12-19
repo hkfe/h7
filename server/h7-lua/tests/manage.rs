@@ -47,6 +47,20 @@ h7.command("on", "Enable", function(args, ctx)
   h7.plugins.enable(args, true)
   ctx.notify("on " .. args)
 end)
+h7.command("doctor", "Health", function(args, ctx)
+  h7.plugins.health(args, function(report, ctx)
+    if report.error then
+      ctx.notify("health " .. report.error)
+      return
+    end
+    local passed, problems = 0, 0
+    for _, c in report.checks do
+      if c.level then problems += 1 else passed += 1 end
+    end
+    ctx.notify("health " .. report.name .. " " .. passed .. " ok " .. problems .. " problems")
+  end)
+  ctx.notify("asked")
+end)
 h7.command("sloppy", "Enable without saying on", function(args, ctx)
   local ok, err = pcall(h7.plugins.enable, args)
   local ok2, err2 = pcall(h7.plugins.enable, args, "false")
@@ -127,6 +141,10 @@ impl World {
 
 fn run(scripts: &mut Scripts, name: &str, args: &str) -> Vec<String> {
     assert!(scripts.run_command(name, args, None), "{name} ran");
+    notices(scripts)
+}
+
+fn notices(scripts: &mut Scripts) -> Vec<String> {
     (scripts.take_output().into_iter())
         .filter_map(|ui| match ui.piece {
             UiPiece::Notice { text, .. } => Some(text),
@@ -267,4 +285,23 @@ fn enable_takes_out_a_name_written_with_luau() {
         .filter_map(|v| v.as_str())
         .collect();
     assert_eq!(left, ["other"]);
+}
+
+#[test]
+fn health_answers_later_through_the_callback() {
+    let world = World::new();
+    let mut scripts = world.scripts();
+    assert!(!scripts.health_asked());
+    assert_eq!(run(&mut scripts, "doctor", "plain"), ["asked"]);
+    assert!(scripts.health_asked());
+    scripts.answer_health();
+    assert!(!scripts.health_asked());
+    let text = notices(&mut scripts).join("\n");
+    assert!(
+        text.starts_with("health plain ") && text.contains(" ok "),
+        "{text}"
+    );
+    run(&mut scripts, "doctor", "ghost");
+    scripts.answer_health();
+    assert_eq!(notices(&mut scripts), ["health no plugin ghost here"]);
 }

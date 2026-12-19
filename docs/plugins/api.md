@@ -556,6 +556,16 @@ H7's catalog entry for an error code (h7/<code> or <code>), or nil.
 
 Since 1.1.
 
+### `h7.plugins.health`
+
+```luau
+h7.plugins.health: (name: string, done: (report: HealthReport, ctx: Context) -> ()) -> ()
+```
+
+H7's checks of a plugin and its own health(), later: done gets {name, checks = {{level?, text, code?}}} (level nil when the check passed), or {name, error}. At most 8 wait at once.
+
+Since 1.1.
+
 ### `h7.plugins.enable`
 
 ```luau
@@ -3169,6 +3179,35 @@ export type PluginCost = {
 ```
 
 A plugin's costs since H7 started (h7.plugins.stats).
+
+Since 1.1.
+
+### `HealthCheck`
+
+```luau
+export type HealthCheck = {
+  --- nil when it passed; else "error", "warn" or "info".
+  level: string?,
+  text: string,
+  code: string?,
+}
+```
+
+One check of a plugin's health.
+
+Since 1.1.
+
+### `HealthReport`
+
+```luau
+export type HealthReport = {
+  name: string,
+  checks: {HealthCheck}?,
+  error: string?,
+}
+```
+
+What h7.plugins.health found.
 
 Since 1.1.
 
