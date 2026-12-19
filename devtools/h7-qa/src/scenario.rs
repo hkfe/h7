@@ -206,6 +206,9 @@ impl Scenario {
                 return Err(format!("[client.{name}] is not in clients"));
             }
         }
+        if self.clients.is_empty() {
+            return Err("a scenario needs a client".into());
+        }
         // Request names (`as`) and the client that sent each.
         let mut named: BTreeMap<&str, &str> = BTreeMap::new();
         for (i, step) in self.steps.iter().enumerate() {
@@ -304,9 +307,6 @@ impl Scenario {
             if !step.expect_absent.is_empty() && Scenario::expected(step).is_none() && !replied {
                 return Err(format!("step {n}: expect_absent needs a send or an expect"));
             }
-        }
-        if self.clients.is_empty() {
-            return Err("a scenario needs a client".into());
         }
         Ok(())
     }
@@ -426,6 +426,9 @@ await = "slow"
         .unwrap();
         assert_eq!(ok.steps[0].send_as.as_deref(), Some("slow"));
         assert_eq!(ok.steps[2].before.as_deref(), Some("slow"));
+        // No clients is an error, not a panic, whatever the steps.
+        let none = Scenario::parse("name = \"x\"\nclients = []\n[[step]]\nsleep_ms = 1\n");
+        assert!(none.unwrap_err().contains("needs a client"));
         let send = "send = { type = \"sessions.list\" }";
         for (steps, why) in [
             ("as = \"x\"", "as names a send"),

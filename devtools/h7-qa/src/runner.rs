@@ -64,11 +64,13 @@ struct Window {
 }
 
 impl Window {
-    /// Where in what it has seen the reply to request `id` is.
-    fn reply_index(&self, id: u64) -> Option<usize> {
-        (self.seen.iter()).position(|m| {
+    /// Where in what it has seen, from `from` on, the reply to request
+    /// `id` is. A `send_raw` line may have used the same id before.
+    fn reply_index(&self, id: u64, from: usize) -> Option<usize> {
+        let found = (self.seen.get(from..).unwrap_or_default().iter()).position(|m| {
             matches!(m["type"].as_str(), Some("ok" | "error" | "hello_ok")) && m["id"] == json!(id)
-        })
+        });
+        found.map(|i| from + i)
     }
 }
 
@@ -77,8 +79,9 @@ struct Run<'a> {
     sandbox: Sandbox,
     windows: Vec<Window>,
     saved: BTreeMap<String, Value>,
-    /// Requests sent with `as`: name to request id.
-    named: BTreeMap<String, u64>,
+    /// Requests sent with `as`: name to request id, and how much the
+    /// client had seen when it was sent (its reply comes after).
+    named: BTreeMap<String, (u64, usize)>,
 }
 
 /// Runs the scenario in `file`.
@@ -283,11 +286,12 @@ impl<'a> Run<'a> {
         let mut matched = None;
         if let (Some(send), Some(name)) = (&step.send, &step.send_as) {
             let send = matcher::substitute(send, &self.saved).map_err(plain)?;
+            let from = self.windows[at].seen.len();
             let id = self.send_only(at, send).await.map_err(plain)?;
-            self.named.insert(name.clone(), id);
+            self.named.insert(name.clone(), (id, from));
         } else if let Some(name) = &step.await_reply {
-            let id = self.named[name];
-            let (reply, index) = self.reply_to(at, id, within).await.map_err(plain)?;
+            let (id, from) = self.named[name];
+            let (reply, index) = (self.reply_to(at, id, from, within).await).map_err(plain)?;
             match &expect {
                 Some(want) => {
                     if let Some(why) = matcher::mismatch(want, &reply) {
@@ -300,8 +304,8 @@ impl<'a> Run<'a> {
                 None => {}
             }
             if let Some(other) = &step.before {
-                let other_id = self.named[other];
-                if let Some(first) = self.windows[at].reply_index(other_id)
+                let (other_id, other_from) = self.named[other];
+                if let Some(first) = self.windows[at].reply_index(other_id, other_from)
                     && first < index
                 {
                     return Err(plain(format!("the reply to {other} came first")));
@@ -420,12 +424,13 @@ impl<'a> Run<'a> {
         &mut self,
         at: usize,
         id: u64,
+        from: usize,
         within: Duration,
     ) -> Result<(Value, usize), String> {
         let deadline = tokio::time::Instant::now() + within;
         let window = &mut self.windows[at];
         loop {
-            if let Some(index) = window.reply_index(id) {
+            if let Some(index) = window.reply_index(id, from) {
                 return Ok((window.seen[index].clone(), index));
             }
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
