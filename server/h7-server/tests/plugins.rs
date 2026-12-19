@@ -30,6 +30,7 @@ const DEFAULTS: &[&str] = &[
     "autotitle",
     "approvals",
     "fork",
+    "search",
 ];
 
 /// Turns H7's bundled plugins off, for tests of scripts alone.
