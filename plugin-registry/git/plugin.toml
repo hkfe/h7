@@ -1,6 +1,6 @@
 schema = 2
 name = "git"
-version = "0.3.0"
+version = "0.4.0"
 description = "The folder's git branch at the top right"
 authors = ["h7"]
 license = "MIT"
