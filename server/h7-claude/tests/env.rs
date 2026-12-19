@@ -1,0 +1,187 @@
+//! What the environment does to the `claude`s H7 starts: a parent Claude
+//! Code session's variables stay out, and `--forward-subagent-text` is
+//! asked for only when switched on and listed by `--help`.
+//!
+//! A test that needs variables set runs again as a child of this test
+//! binary with them (see [`rerun`]): this process's own environment never
+//! changes.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use h7_claude::complete::{Completion, complete};
+use h7_claude::{Claude, ClaudeBackend, Launch, help_has, help_has_later};
+
+const CHILD: &str = "H7_CLAUDE_ENV_TEST_CHILD";
+
+fn fake_claude() -> PathBuf {
+    let exe = std::env::current_exe().expect("test exe path");
+    let dir = exe
+        .ancestors()
+        .find(|d| {
+            d.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX))
+                .is_file()
+        })
+        .expect("fake-claude is not built: run `cargo build -p fake-claude`");
+    dir.join(format!("fake-claude{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Runs test `name` again in a child of this binary with `vars` set, and
+/// fails if it fails. True in that child, where the test does its work.
+fn rerun(name: &str, vars: &[(&str, &str)]) -> bool {
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args([name, "--exact", "--test-threads=1", "--nocapture"]);
+    // Only `vars`, whatever shell runs the tests.
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy().to_ascii_uppercase();
+        if ["CLAUDE", "FAKE_CLAUDE_", "H7_CLAUDE_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+        {
+            command.env_remove(&key);
+        }
+    }
+    let out = command
+        .env(CHILD, "1")
+        .envs(vars.iter().copied())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{name} in a child:\n{stdout}\n{stderr}"
+    );
+    false
+}
+
+/// Waits up to 10 seconds for `file` and reads it.
+fn read_when_there(file: &Path) -> String {
+    let start = Instant::now();
+    loop {
+        if let Ok(text) = std::fs::read_to_string(file) {
+            return text;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{file:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn names(text: &str) -> Vec<&str> {
+    text.split_whitespace().collect()
+}
+
+// Run from a Claude Code shell: the chat, h7.complete and the --help
+// probe each start a claude without that session's markers, while the
+// user's own CLAUDE_CODE_* settings get through.
+#[test]
+fn children_never_see_a_parent_sessions_variables() {
+    let vars = [
+        ("CLAUDECODE", "1"),
+        ("CLAUDE_CODE_ENTRYPOINT", "cli"),
+        ("CLAUDE_CODE_SESSION_ID", "s"),
+        ("CLAUDE_PID", "1"),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "t"),
+        ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "9"),
+        ("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP", "20"),
+    ];
+    if !rerun("children_never_see_a_parent_sessions_variables", &vars) {
+        return;
+    }
+    let seen = [
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP",
+    ];
+
+    // A chat.
+    let dir = tempfile::tempdir().unwrap();
+    let (claude, _events) = Claude::spawn(&Launch::new(fake_claude(), dir.path())).unwrap();
+    let env = read_when_there(&dir.path().join("fake-claude.env"));
+    claude.stop();
+    assert_eq!(names(&env), seen, "chat");
+
+    // h7.complete.
+    let dir = tempfile::tempdir().unwrap();
+    let ask = Completion {
+        model: "haiku".into(),
+        prompt: "Name this chat.".into(),
+        max_tokens: 30,
+    };
+    let answer = complete(&fake_claude(), dir.path(), &ask, Duration::from_secs(20));
+    assert_eq!(answer, Ok("Fake answer".into()));
+    let env = std::fs::read_to_string(dir.path().join("fake-claude.env")).unwrap();
+    assert_eq!(names(&env), seen, "complete");
+
+    // The --help probe: fake-claude lists what it was given.
+    for name in seen {
+        assert!(help_has(&fake_claude(), name), "{name}");
+    }
+    for (name, _) in &vars[..4] {
+        assert!(!help_has(&fake_claude(), name), "{name}");
+    }
+}
+
+fn h7_launch() -> h7_backend::Launch {
+    h7_backend::Launch {
+        cwd: "/w".into(),
+        ..h7_backend::Launch::default()
+    }
+}
+
+/// Whether `backend`'s launches pass the flag once its probe has answered.
+fn forwards(backend: &ClaudeBackend) -> bool {
+    let start = Instant::now();
+    while help_has_later(backend.program(), "--forward-subagent-text").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no probe answer");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let launch = backend.launch(&h7_launch());
+    let flag = launch
+        .args()
+        .contains(&"--forward-subagent-text".to_string());
+    assert_eq!(flag, launch.forward_subagent_text);
+    flag
+}
+
+// A CLI that lists the flag: on, it is passed; off, it is not; and
+// H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1 is what turns it on.
+#[test]
+fn subagent_text_is_asked_for_only_when_on_and_listed() {
+    let vars = [
+        ("FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT", "1"),
+        ("H7_CLAUDE_FORWARD_SUBAGENT_TEXT", "1"),
+    ];
+    if !rerun("subagent_text_is_asked_for_only_when_on_and_listed", &vars) {
+        return;
+    }
+    assert!(forwards(&ClaudeBackend::forwarding_subagent_text(
+        fake_claude(),
+        true
+    )));
+    assert!(!forwards(&ClaudeBackend::forwarding_subagent_text(
+        fake_claude(),
+        false
+    )));
+    assert!(forwards(&ClaudeBackend::new(fake_claude())));
+}
+
+// A CLI that does not list the flag never gets it, even when on; and
+// without H7_CLAUDE_FORWARD_SUBAGENT_TEXT it is off.
+#[test]
+fn subagent_text_is_not_asked_of_a_cli_without_the_flag() {
+    if !rerun("subagent_text_is_not_asked_of_a_cli_without_the_flag", &[]) {
+        return;
+    }
+    assert!(!forwards(&ClaudeBackend::forwarding_subagent_text(
+        fake_claude(),
+        true
+    )));
+    assert!(!forwards(&ClaudeBackend::new(fake_claude())));
+}

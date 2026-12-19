@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -22,15 +21,28 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 #[derive(Debug, Clone)]
 pub struct ClaudeBackend {
     program: PathBuf,
-    /// Whether launches ask for subagents' text, probed once.
-    forward_subagent_text: OnceLock<bool>,
+    /// Whether launches may ask for subagents' text.
+    forward_subagent_text: bool,
 }
 
+/// The flag that asks for subagents' text.
+const FORWARD_SUBAGENT_TEXT: &str = "--forward-subagent-text";
+
 impl ClaudeBackend {
+    /// Asks for subagents' text only with `H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1`:
+    /// it stays opt-in until a recording of the real CLI shows what the
+    /// flag adds.
     pub fn new(program: impl Into<PathBuf>) -> ClaudeBackend {
+        let on = std::env::var_os("H7_CLAUDE_FORWARD_SUBAGENT_TEXT").is_some_and(|v| v == "1");
+        ClaudeBackend::forwarding_subagent_text(program, on)
+    }
+
+    /// A backend that asks for subagents' text (when `on` and this
+    /// `claude --help` lists the flag) whatever the environment says.
+    pub fn forwarding_subagent_text(program: impl Into<PathBuf>, on: bool) -> ClaudeBackend {
         ClaudeBackend {
             program: program.into(),
-            forward_subagent_text: OnceLock::new(),
+            forward_subagent_text: on,
         }
     }
 
@@ -56,14 +68,14 @@ impl ClaudeBackend {
         }
     }
 
-    /// Off unless `H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1`, and then only when
-    /// this `claude --help` lists `--forward-subagent-text`. It stays opt-in
-    /// until a recording of the real CLI shows what the flag adds.
+    /// Whether a launch now passes `--forward-subagent-text`: only when on
+    /// and this `claude --help` lists it. It never waits for `--help` (a
+    /// launch can run under a session's lock). The first launch starts the
+    /// probe, once per program in the process, on a thread of its own;
+    /// launches until it has answered go without the flag.
     fn forwards_subagent_text(&self) -> bool {
-        *self.forward_subagent_text.get_or_init(|| {
-            std::env::var_os("H7_CLAUDE_FORWARD_SUBAGENT_TEXT").is_some_and(|v| v == "1")
-                && crate::process::help_has(&self.program, "--forward-subagent-text")
-        })
+        self.forward_subagent_text
+            && crate::process::help_has_later(&self.program, FORWARD_SUBAGENT_TEXT) == Some(true)
     }
 }
 
@@ -261,7 +273,7 @@ mod tests {
     // The trait's launch gives exactly today's arguments.
     #[test]
     fn an_h7_launch_gives_the_same_arguments() {
-        let backend = ClaudeBackend::new("claude");
+        let backend = ClaudeBackend::forwarding_subagent_text("claude", false);
         let cases: Vec<(h7_backend::Launch, Launch)> = vec![
             (h7(|_| {}), Launch::new("claude", "/w")),
             (h7(|l| l.resume = Some("c1".into())), {
@@ -320,7 +332,7 @@ mod tests {
 
     #[test]
     fn claude_caps_say_reads_are_not_asked_about() {
-        let caps = ClaudeBackend::new("claude").caps();
+        let caps = ClaudeBackend::forwarding_subagent_text("claude", false).caps();
         assert!(!caps.gate.asks.contains(&AskKind::Reads));
         assert!(caps.gate.asks.contains(&AskKind::Commands));
         assert_eq!(

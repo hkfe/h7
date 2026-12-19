@@ -11,7 +11,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -651,32 +651,53 @@ fn help_lists(text: &str, flag: &str) -> bool {
 
 /// Variables a `claude` sets for the programs it runs. An H7 server
 /// started from a Claude Code shell has them, and a `claude` that sees
-/// them acts as if it were nested in that session.
-const NESTED: [&str; 3] = ["CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"];
-
-/// `CLAUDE_CODE_*` variables that are the user's own settings (sign-in,
-/// provider, Git Bash on Windows), not a parent session's: they stay.
-const KEPT: [&str; 4] = [
-    "CLAUDE_CODE_OAUTH_TOKEN",
-    "CLAUDE_CODE_USE_",
-    "CLAUDE_CODE_SKIP_",
-    "CLAUDE_CODE_GIT_BASH_PATH",
+/// them acts as if it were nested in that session. Only these go: every
+/// other `CLAUDE_CODE_*` variable is a user's or operator's setting
+/// (sign-in, provider, limits, certificates, ...) and stays.
+const MARKERS: [&str; 7] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
 ];
 
-/// Leaves a parent Claude Code session's variables out of `command`'s
+/// Leaves a parent Claude Code session's [`MARKERS`] out of `command`'s
 /// environment. `keys` are the names in H7's own environment.
 pub(crate) fn scrub_env(command: &mut Command, keys: impl IntoIterator<Item = OsString>) {
     for key in keys {
         let Some(name) = key.to_str() else { continue };
         // Windows names ignore case.
-        let name = name.to_ascii_uppercase();
-        let name = name.as_str();
-        let session =
-            name.starts_with("CLAUDE_CODE_") && !KEPT.iter().any(|kept| name.starts_with(kept));
-        if session || NESTED.contains(&name) {
+        if MARKERS.contains(&name.to_ascii_uppercase().as_str()) {
             command.env_remove(&key);
         }
     }
+}
+
+/// `--help` answers by program and flag; `None` while one is asked.
+type Probes = BTreeMap<(PathBuf, String), Option<bool>>;
+static PROBES: Mutex<Probes> = Mutex::new(BTreeMap::new());
+
+/// [`help_has`] without waiting: `None` until a thread of its own has the
+/// answer. The first call for a program and flag starts that thread; the
+/// answer is kept for the life of the process, so it is asked once.
+pub fn help_has_later(program: &Path, flag: &str) -> Option<bool> {
+    let key = (program.to_path_buf(), flag.to_string());
+    {
+        let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = probes.get(&key) {
+            return *known;
+        }
+        probes.insert(key.clone(), None);
+    }
+    thread::spawn(move || {
+        let has = help_has(&key.0, &key.1);
+        let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
+        probes.insert(key, Some(has));
+    });
+    None
 }
 
 pub(crate) use h7_backend::proc::hide_console;
@@ -798,40 +819,72 @@ mod tests {
         assert_eq!(args[at + 1], "m7");
     }
 
-    #[test]
-    fn a_launch_leaves_out_the_parent_claude_codes_variables() {
+    /// The names `scrub_env` removes when H7's environment has `vars`.
+    fn scrubbed(vars: &[&str]) -> Vec<String> {
         let mut command = Command::new("claude");
-        let vars = [
-            "CLAUDECODE",
-            "CLAUDE_CODE_ENTRYPOINT",
-            "CLAUDE_CODE_SSE_PORT",
-            "CLAUDE_PID",
-            "CLAUDE_EFFORT",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "CLAUDE_CODE_USE_BEDROCK",
-            "CLAUDE_CODE_GIT_BASH_PATH",
-            "CLAUDE_CONFIG_DIR",
-            "ANTHROPIC_API_KEY",
-            "H7_CLAUDE_INITIALIZE",
-            "PATH",
-        ];
-        scrub_env(&mut command, vars.map(OsString::from));
+        scrub_env(&mut command, vars.iter().map(OsString::from));
         let mut removed: Vec<String> = command
             .get_envs()
             .filter(|(_, value)| value.is_none())
             .map(|(key, _)| key.to_string_lossy().into_owned())
             .collect();
         removed.sort();
+        removed
+    }
+
+    #[test]
+    fn a_launch_leaves_out_the_parent_claude_codes_variables() {
+        let vars = [
+            "CLAUDECODE",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CLAUDE_CODE_SSE_PORT",
+            "CLAUDE_CODE_SESSION_ID",
+            "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_PID",
+            "claude_effort",
+            "CLAUDE_CONFIG_DIR",
+            "ANTHROPIC_API_KEY",
+            "H7_CLAUDE_INITIALIZE",
+            "PATH",
+        ];
         assert_eq!(
-            removed,
+            scrubbed(&vars),
             [
                 "CLAUDECODE",
+                "CLAUDE_CODE_CHILD_SESSION",
                 "CLAUDE_CODE_ENTRYPOINT",
+                "CLAUDE_CODE_SESSION_ID",
                 "CLAUDE_CODE_SSE_PORT",
-                "CLAUDE_EFFORT",
                 "CLAUDE_PID",
+                "claude_effort",
             ]
         );
+    }
+
+    // In a Claude Code session or not, the user's and the operator's
+    // CLAUDE_CODE_* settings stay, and markers match whole names only.
+    #[test]
+    fn claude_code_settings_stay() {
+        let settings = [
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_GIT_BASH_PATH",
+            "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP",
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+            "CLAUDE_CODE_CLIENT_CERT",
+            "CLAUDE_CODE_CLIENT_KEY",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
+            "CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY",
+            "CLAUDE_CODE_EFFORT_LEVEL",
+            "CLAUDE_CODE_ENTRYPOINTS",
+            "CLAUDE_PIDS",
+        ];
+        assert!(scrubbed(&settings).is_empty());
+        let mut nested = settings.to_vec();
+        nested.push("CLAUDECODE");
+        assert_eq!(scrubbed(&nested), ["CLAUDECODE"]);
     }
 
     #[test]

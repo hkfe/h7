@@ -45,6 +45,11 @@
 //! Control requests H7 sends (initialize, interrupt, set_model, ...)
 //! are answered with success.
 //!
+//! Its `--help` also lists `--forward-subagent-text` when
+//! `FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT=1`, and the names of the `CLAUDE*`
+//! variables it was given (as `env <name>` lines). Other launches write
+//! those names, one per line, to `fake-claude.env`.
+//!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
 //! option unless `FAKE_CLAUDE_FORK_AT=1`.
@@ -309,6 +314,16 @@ fn emit_bytes(bytes: &[u8]) {
     let _ = out.flush();
 }
 
+/// The names of the `CLAUDE*` variables this process was given.
+fn claude_vars() -> Vec<String> {
+    let mut names: Vec<String> = std::env::vars_os()
+        .filter_map(|(key, _)| key.into_string().ok())
+        .filter(|name| name.to_ascii_uppercase().starts_with("CLAUDE"))
+        .collect();
+    names.sort();
+    names
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Asked what it can do: it answers, and writes nothing.
@@ -318,7 +333,17 @@ fn main() {
         if at {
             println!("  --resume-session-at <message id>");
         }
+        if std::env::var_os("FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT").is_some_and(|v| v == "1") {
+            println!("  --forward-subagent-text");
+        }
+        for name in claude_vars() {
+            println!("env {name}");
+        }
         return;
+    }
+    // Whole or not at all: a test reads it while this runs.
+    if std::fs::write("fake-claude.env.new", claude_vars().join("\n")).is_ok() {
+        let _ = std::fs::rename("fake-claude.env.new", "fake-claude.env");
     }
     // A folder it cannot write in is not a reason to fail: only chaos
     // tests read the pids.
