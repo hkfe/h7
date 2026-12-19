@@ -156,14 +156,25 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # PROPTEST_CASES overrides even a test's own `cases`. A case of
+      # h7-lua's api_props builds a fresh sandbox (and one test calls every
+      # function with a 1 MiB argument), about 50 ms: at 50000 cases that
+      # binary alone outran the 90 minutes. It gets fewer cases, in its own
+      # step. A filter that matches nothing is not a green night.
+      - name: Fake claude
+        run: cargo build --locked -p fake-claude
       - name: Property tests, many cases
         env:
           PROPTEST_CASES: "50000"
-        # A filter that matches nothing is not a green night.
         run: |
-          set -euo pipefail
-          cargo build --locked -p fake-claude
-          cargo nextest run --locked --workspace -E 'binary(/_props$/)' --no-fail-fast --no-tests=fail
+          cargo nextest run --locked --workspace -E 'binary(/_props$/) & !binary(api_props)' \
+            --no-fail-fast --no-tests=fail
+      - name: Plugin API property tests, fewer cases
+        if: success() || failure()
+        env:
+          PROPTEST_CASES: "3000"
+        run: |
+          cargo nextest run --locked --workspace -E 'binary(api_props)' --no-fail-fast --no-tests=fail
 
   report:
     needs: [gate, fuzz, proptest-deep]
