@@ -183,6 +183,90 @@ test.skipIf(!SERVER)(
   30_000,
 )
 
+// #684: what Claude gets for a /claude:name, picked, typed, recalled, and
+// before the CLI has reported its commands.
+test.skipIf(!SERVER)(
+  "a /claude:name reaches the Claude command a plugin's shadows",
+  async () => {
+    const server = SERVER!
+    const fake = join(dirname(server), `fake-claude${exe}`)
+    const temp = mkdtempSync(join(tmpdir(), "h7-e2e-"))
+    const home = canonicalHome(join(temp, "h7"))
+    const claudeDir = join(temp, "claude")
+    mkdirSync(claudeDir)
+    writeFileSync(join(home, "config.toml"), `claude = '${fake}'\n`)
+    const cwd = join(temp, "chat")
+    mkdirSync(join(cwd, ".claude", "commands"), { recursive: true })
+    // The project's /rename, under the chats plugin's.
+    writeFileSync(join(cwd, ".claude", "commands", "rename.md"), "---\ndescription: Rename things\n---\nRename.\n")
+    // Three turns, each answered "pong".
+    const turn = readFileSync(join(FIXTURES, "text.jsonl"), "utf8").trimEnd()
+    writeFileSync(join(cwd, "fake-claude.jsonl"), `${[turn, turn, turn].join("\n")}\n`)
+    const log = () => readFileSync(join(cwd, "fake-claude.log"), { encoding: "utf8", flag: "a+" })
+
+    let child: ReturnType<typeof Bun.spawn> | undefined
+    const client = await connectOrStart({
+      address: serverAddress(home),
+      server,
+      timeoutMs: 10_000,
+      start: (path) => {
+        child = Bun.spawn([path], {
+          env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, H7_LOCK_DIR: join(temp, "locks"), H7_NOTIFY_SINK: join(temp, "notes.jsonl") },
+          stdio: ["ignore", "ignore", "ignore"],
+          windowsHide: true,
+        })
+      },
+    })
+    let ended = 0
+    client.onEvent((m) => {
+      if (m.event.kind === "turn_ended") ended++
+    })
+    try {
+      const app = new App(client, { cwd, version: "0.1.0" })
+      await app.open()
+      await until(() => app.commands.length > 0, "the command list")
+      expect(app.commands.filter((c) => c.name.endsWith("rename")).map((c) => [c.name, c.source, c.sends])).toEqual([
+        ["rename", "script", undefined],
+        ["claude:rename", "project", "rename"],
+      ])
+
+      // Before Claude has started, so before it reported its /review.
+      type(app, "/claude:review first")
+      press(app, "enter")
+      await until(() => ended === 1, "the first turn")
+      expect(log()).toContain('"/review first"')
+
+      // Picked in the menu, completed with Tab.
+      type(app, "/rename")
+      const rows = app.menu()!
+      for (let i = 0; i < rows.length && rows[app.menuSelected]!.name !== "claude:rename"; i++) press(app, "down")
+      expect(rows[app.menuSelected]!.name).toBe("claude:rename")
+      press(app, "tab")
+      type(app, "it")
+      press(app, "enter")
+      await until(() => ended === 2, "the second turn")
+      expect(log()).toContain('"/rename it"')
+
+      // Recalled from history and sent again: the same command.
+      press(app, "up")
+      expect(app.composer.text()).toBe("/claude:rename it")
+      press(app, "enter")
+      await until(() => ended === 3, "the third turn")
+      expect(log().split('"/rename it"').length - 1).toBe(2)
+      expect(log()).not.toContain("/claude:")
+    } finally {
+      client.close()
+      const stopper = await Client.connect(serverAddress(home)).catch(() => undefined)
+      await stopper?.request({ type: "server.stop" }).catch(() => {})
+      stopper?.close()
+      if (child && child.exitCode === null) child.kill()
+      await child?.exited
+      rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  },
+  30_000,
+)
+
 test.skipIf(!SERVER)(
   "a window outlives h7 stop: it waits for a server instead of starting one, and its chat resumes on the next",
   async () => {

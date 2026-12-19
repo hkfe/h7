@@ -1,8 +1,9 @@
 //! The `/` commands a client can show: H7's own, then the user's Claude
 //! commands and skills and the ones the CLI reported. When two share a
-//! name, both are listed and only the one that runs has `runs: true`;
-//! the Claude command one of H7's shadows is listed as `claude:name`,
-//! which reaches it.
+//! name, both are listed and only the one that runs has `runs: true`.
+//! For a client with `commands.claude`, the Claude command a plugin's
+//! shadows is listed as `claude:name`, and a message `/claude:name ...`
+//! goes to Claude as `/name ...`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,8 +11,14 @@ use h7_core::{Kind, SlashCommand, Source as From, with_cli_commands};
 use h7_protocol::{Command, Source};
 
 /// `h7` (built-ins and scripts, in the order they are resolved) followed by
-/// Claude's commands; `cli` is what the running CLI reported.
-pub fn list(h7: Vec<Command>, found: &[SlashCommand], cli: &[String]) -> Vec<Command> {
+/// Claude's commands; `cli` is what the running CLI reported. With
+/// `claude_names`, a Claude command H7's side shadows gets a `claude:` name.
+pub fn list(
+    h7: Vec<Command>,
+    found: &[SlashCommand],
+    cli: &[String],
+    claude_names: bool,
+) -> Vec<Command> {
     let mut all = h7;
     all.extend(with_cli_commands(found, cli).iter().map(claude_command));
     let mut best: HashMap<String, u8> = HashMap::new();
@@ -24,7 +31,9 @@ pub fn list(h7: Vec<Command>, found: &[SlashCommand], cli: &[String]) -> Vec<Com
     for command in &mut all {
         command.runs = best.get(&command.name) == Some(&rank(command));
     }
-    with_claude_names(&mut all, &best);
+    if claude_names {
+        with_claude_names(&mut all, &best);
+    }
     all
 }
 
@@ -35,12 +44,21 @@ const CLAUDE_PREFIX: &str = "claude:";
 const H7_SIDE: [Source; 2] = [Source::H7, Source::Script];
 
 /// Gives the Claude command that Claude would run for a name H7's side
-/// takes a `claude:name` of its own, which runs it: picked or typed, it is
-/// sent to Claude as `/name`. Claude Code's own commands under an H7
-/// built-in are left shadowed: those built-ins stand in for them on
-/// purpose, as they do not work in a chat H7 drives. Claude plugins'
-/// commands have a `plugin:` name already, and a name that is taken is
-/// not given twice.
+/// takes a `claude:name` of its own, with `sends` set to the name Claude
+/// gets. Not given:
+///
+/// - under an H7 built-in (`/help`, `/quit`, `/version`, `/plugin`): the
+///   built-in stands in for Claude's own command on purpose, and the CLI's
+///   list does not say whether a name is Claude's own or a skill's, so a
+///   `claude:` name could run Claude's;
+/// - to a Claude plugin's command, which has a `plugin:` name already;
+/// - when the name is taken.
+///
+/// A plugin's command (an installed default one too, such as `/clear`) is
+/// the user's choice, not a stand-in: Claude's command under it gets a
+/// name, but only one the CLI reported or one on disk, so Claude's
+/// interactive-only commands, which do not work in a chat H7 drives, never
+/// get one.
 fn with_claude_names(all: &mut [Command], best: &HashMap<String, u8>) {
     let taken: HashSet<String> = all.iter().map(|c| c.name.clone()).collect();
     // What Claude would run for each name: its first by rank.
@@ -57,18 +75,54 @@ fn with_claude_names(all: &mut [Command], best: &HashMap<String, u8>) {
             continue;
         };
         let qualified = format!("{CLAUDE_PREFIX}{}", command.name);
-        let reached = first <= 1
+        let reached = first == 1
             && claude_best.get(&command.name) == Some(&rank(command))
             && command.source != Source::Plugin
-            && !(command.source == Source::Claude && first == 0)
             && !taken.contains(&qualified);
         if reached {
             // Once: two of Claude's of one rank (folders) get one name.
             claude_best.remove(&command.name);
-            command.name = qualified;
+            command.sends = Some(std::mem::replace(&mut command.name, qualified));
             command.runs = true;
         }
     }
+}
+
+/// What a message `/claude:name rest` sends Claude: `/name rest`. `None`
+/// when `text` is not one, or `claude:name` is a real command (a skill of
+/// that name, a script's, a Claude plugin's), which gets it as typed.
+/// Resolved when sent, not from the list a client holds, so it works
+/// before the CLI has reported its commands and after scripts reload (a
+/// Claude plugin named `claude` is not known before then). An error when
+/// `name` is an H7 built-in's, which stands in for Claude's on purpose.
+pub fn to_claude(
+    text: &str,
+    h7: &[Command],
+    found: &[SlashCommand],
+    cli: &[String],
+) -> Result<Option<String>, String> {
+    let Some(rest) = text.strip_prefix('/') else {
+        return Ok(None);
+    };
+    let (name, args) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
+    let Some(claude) = name.strip_prefix(CLAUDE_PREFIX) else {
+        return Ok(None);
+    };
+    let real = found.iter().any(|c| c.name == name)
+        || cli.iter().any(|n| n == name)
+        || h7.iter().any(|c| c.name == name);
+    if claude.is_empty() || real {
+        return Ok(None);
+    }
+    if h7
+        .iter()
+        .any(|c| c.source == Source::H7 && c.name == claude)
+    {
+        return Err(format!(
+            "/{name}: H7's /{claude} stands in for Claude's, which is not sent"
+        ));
+    }
+    Ok(Some(format!("/{claude}{args}")))
 }
 
 fn claude_command(c: &SlashCommand) -> Command {
@@ -86,6 +140,7 @@ fn claude_command(c: &SlashCommand) -> Command {
         source,
         detail: detail.map(String::from),
         runs: true,
+        sends: None,
     }
 }
 
@@ -128,6 +183,7 @@ mod tests {
             source: Source::Script,
             detail: Some("review.luau".into()),
             runs: true,
+            sends: None,
         }];
         let found = [
             slash("review", From::User, Kind::Command),
@@ -137,6 +193,7 @@ mod tests {
             h7,
             &found,
             &["review".into(), "compact".into(), "x:y".into()],
+            true,
         );
         let summary: Vec<_> = all
             .iter()
@@ -160,7 +217,7 @@ mod tests {
             folder: Some("git".into()),
             ..slash("commit", From::User, Kind::Command)
         }];
-        let all = list(Vec::new(), &found, &["commit".into()]);
+        let all = list(Vec::new(), &found, &["commit".into()], true);
         let summary: Vec<_> = all
             .iter()
             .map(|c| (c.name.as_str(), c.source, c.detail.as_deref(), c.runs))
@@ -168,9 +225,9 @@ mod tests {
         assert_eq!(summary, [("commit", Source::User, Some("git"), true)]);
     }
 
-    fn summary(all: &[Command]) -> Vec<(&str, Source, bool)> {
+    fn summary(all: &[Command]) -> Vec<(&str, Source, bool, Option<&str>)> {
         all.iter()
-            .map(|c| (c.name.as_str(), c.source, c.runs))
+            .map(|c| (c.name.as_str(), c.source, c.runs, c.sends.as_deref()))
             .collect()
     }
 
@@ -181,11 +238,12 @@ mod tests {
             source,
             detail: None,
             runs: true,
+            sends: None,
         }
     }
 
     // #684: a plugin's /usage took the name of Claude Code's, which could
-    // not be reached. It is listed as /claude:usage, which runs it.
+    // not be reached. It is listed as /claude:usage, which sends /usage.
     #[test]
     fn a_claude_command_under_a_script_gets_a_claude_name_that_runs_it() {
         let found = [
@@ -196,36 +254,57 @@ mod tests {
             vec![h7("usage", Source::Script), h7("review", Source::Script)],
             &found,
             &["usage".into(), "review".into()],
+            true,
         );
         assert_eq!(
             summary(&all),
             [
-                ("usage", Source::Script, true),
-                ("review", Source::Script, true),
+                ("usage", Source::Script, true, None),
+                ("review", Source::Script, true, None),
                 // Claude runs the user's /review, so only that one is reached.
-                ("claude:review", Source::User, true),
-                ("review", Source::Project, false),
-                ("claude:usage", Source::Claude, true),
+                ("claude:review", Source::User, true, Some("review")),
+                ("review", Source::Project, false, None),
+                ("claude:usage", Source::Claude, true, Some("usage")),
             ]
         );
     }
 
     #[test]
-    fn claudes_own_command_under_an_h7_built_in_stays_shadowed() {
-        let found = [slash("model", From::User, Kind::Skill)];
+    fn without_the_capability_no_claude_names_are_given() {
         let all = list(
-            vec![h7("clear", Source::H7), h7("model", Source::H7)],
-            &found,
-            &["clear".into()],
+            vec![h7("usage", Source::Script)],
+            &[],
+            &["usage".into()],
+            false,
         );
         assert_eq!(
             summary(&all),
             [
-                ("clear", Source::H7, true),
-                ("model", Source::H7, true),
-                // The user's own skill still works in Claude.
-                ("claude:model", Source::Skill, true),
-                ("clear", Source::Claude, false),
+                ("usage", Source::Script, true, None),
+                ("usage", Source::Claude, false, None),
+            ]
+        );
+    }
+
+    // H7's built-ins are /help, /quit, /version and /plugin. The CLI's list
+    // has skills too, so whether Claude would run a skill or its own command
+    // of a built-in's name is not known: none gets a claude: name.
+    #[test]
+    fn nothing_under_an_h7_built_in_gets_a_claude_name() {
+        let found = [slash("version", From::User, Kind::Skill)];
+        let all = list(
+            vec![h7("help", Source::H7), h7("version", Source::H7)],
+            &found,
+            &["help".into(), "version".into()],
+            true,
+        );
+        assert_eq!(
+            summary(&all),
+            [
+                ("help", Source::H7, true, None),
+                ("version", Source::H7, true, None),
+                ("version", Source::Skill, false, None),
+                ("help", Source::Claude, false, None),
             ]
         );
     }
@@ -236,14 +315,46 @@ mod tests {
             vec![h7("usage", Source::Script)],
             &[],
             &["usage".into(), "claude:usage".into()],
+            true,
         );
         assert_eq!(
             summary(&all),
             [
-                ("usage", Source::Script, true),
-                ("usage", Source::Claude, false),
-                ("claude:usage", Source::Plugin, true),
+                ("usage", Source::Script, true, None),
+                ("usage", Source::Claude, false, None),
+                ("claude:usage", Source::Plugin, true, None),
             ]
         );
+    }
+
+    #[test]
+    fn a_claude_name_sends_the_plain_name_to_claude() {
+        let h7 = [h7("usage", Source::Script), h7("help", Source::H7)];
+        let send = |text: &str, found: &[SlashCommand], cli: &[&str]| {
+            let cli: Vec<String> = cli.iter().map(|s| s.to_string()).collect();
+            to_claude(text, &h7, found, &cli)
+        };
+        // Not a claude: name.
+        assert_eq!(send("/usage 3", &[], &["usage"]), Ok(None));
+        assert_eq!(send("hello /claude:usage", &[], &[]), Ok(None));
+        assert_eq!(send("/claude:", &[], &[]), Ok(None));
+        // Claude's /usage, with its arguments as typed.
+        assert_eq!(
+            send("/claude:usage 3 days", &[], &["usage"]),
+            Ok(Some("/usage 3 days".into()))
+        );
+        // Before the CLI reported its commands, and for one nothing shadows.
+        assert_eq!(
+            send("/claude:review\nmore", &[], &[]),
+            Ok(Some("/review\nmore".into()))
+        );
+        // A real command of that name gets it as typed.
+        let lint = [slash("claude:lint", From::User, Kind::Skill)];
+        assert_eq!(send("/claude:lint x", &lint, &[]), Ok(None));
+        assert_eq!(send("/claude:lint x", &[], &["claude:lint"]), Ok(None));
+        // A built-in's name is refused, a skill of that name on disk too.
+        let help = [slash("help", From::User, Kind::Skill)];
+        assert!(send("/claude:help", &help, &[]).is_err());
+        assert!(send("/claude:help", &[], &["help"]).is_err());
     }
 }

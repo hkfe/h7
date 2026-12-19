@@ -336,13 +336,17 @@ test("a command typed in full runs itself, not the first one starting with it", 
 })
 
 // #684: a plugin's command took the name of Claude Code's, which could not be
-// reached. The server lists Claude's as /claude:status.
+// reached. The server lists Claude's as /claude:status, which sends /status;
+// the TUI sends what is typed and the server maps it (server.e2e.test.ts).
 const shadowedStatus = {
   ...demo,
-  commands: [{ name: "claude:status", description: "Claude's status", source: "claude" as const, runs: true }],
+  commands: [
+    { name: "claude:status", description: "Claude's status", source: "claude" as const, runs: true, sends: "status" },
+    { name: "pick", description: "Claude's pick", source: "project" as const, runs: false },
+  ],
 }
 
-test("Claude's command picked in the menu under a plugin's of the same name goes to Claude", async () => {
+test("Claude's command picked in the menu under a plugin's of the same name is sent by its claude: name", async () => {
   w = await world(shadowedStatus)
   await waitFor(() => w.app.commands.length > 0, "the commands")
   type(w.app, "/status")
@@ -356,11 +360,10 @@ test("Claude's command picked in the menu under a plugin's of the same name goes
   expect(menu[w.app.menuSelected]!.name).toBe("claude:status")
   press(w.app, "enter")
   await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status" })
-  expect(sent(w, "command.run")).toEqual([])
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status" })
 })
 
-test("Claude's command completed with Tab under a plugin's goes to Claude with its arguments", async () => {
+test("Claude's command completed with Tab under a plugin's keeps its claude: name and arguments", async () => {
   w = await world(shadowedStatus)
   await waitFor(() => w.app.commands.length > 0, "the commands")
   type(w.app, "/status")
@@ -369,24 +372,48 @@ test("Claude's command completed with Tab under a plugin's goes to Claude with i
   type(w.app, "now")
   press(w.app, "enter")
   await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status now" })
-  expect(sent(w, "command.run")).toEqual([])
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status now" })
 })
 
-test("typed by hand, the plain name runs the plugin's and the claude: name goes to Claude", async () => {
+test("a shadowed row is not picked: it would run the command that shadows it", async () => {
   w = await world(shadowedStatus)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/pick")
+  const menu = w.app.menu()!
+  expect(menu.filter((c) => c.name === "pick").map((c) => [c.source, c.runs])).toEqual([
+    ["script", true],
+    ["project", false],
+  ])
+  press(w.app, "down")
+  press(w.app, "enter")
+  press(w.app, "tab")
+  expect(w.app.toastText()).toContain("shadowed")
+  expect(w.app.composer.text()).toBe("/pick")
+  await Bun.sleep(20)
+  expect(sent(w, "command.run")).toEqual([])
+  expect(sent(w, "session.send")).toEqual([])
+})
+
+test("a typed claude: name is sent as typed, before the command list comes and on recall", async () => {
+  w = await world(shadowedStatus)
+  // Before the list: what is sent does not hang on it.
+  type(w.app, "/claude:status x")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status x" })
   await waitFor(() => w.app.commands.length > 0, "the commands")
   // Typed in full, the plain name runs the plugin's.
   type(w.app, "/status")
   press(w.app, "enter")
-  await waitFor(() => sent(w, "command.run").length === 1, "the command")
-  expect(sent(w, "command.run")[0]).toMatchObject({ name: "status" })
-  // Typed by hand, the claude: name goes to Claude.
-  type(w.app, "/claude:status x")
+  await waitFor(() => sent(w, "command.run").length === 2, "the command")
+  expect(sent(w, "command.run")[1]).toMatchObject({ name: "status" })
+  // Recalled from history, the claude: name goes the same way.
+  press(w.app, "up")
+  press(w.app, "up")
+  expect(w.app.composer.text()).toBe("/claude:status x")
   press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status x" })
-  expect(sent(w, "command.run")).toHaveLength(1)
+  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
+  expect(sent(w, "session.send")[1]).toMatchObject({ text: "/claude:status x" })
 })
 
 test("a command the server does not handle goes to Claude as typed", async () => {

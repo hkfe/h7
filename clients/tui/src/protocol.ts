@@ -133,6 +133,7 @@ export type Command = {
   source: Source,
   detail?: string,
   runs: boolean,
+  sends?: string,
 };
 
 export type Source = "h7" | "claude" | "user" | "project" | "skill" | "plugin" | "script";

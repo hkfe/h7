@@ -97,6 +97,14 @@ client declares (`protocol/rust/src/caps.rs`).
   itself, and the client message `ui.form.reply` (`ui_id`, `rev`, `op`:
   `save` with the changed `values`, `reset` of one field, or `cancel`). A
   client without it, protocol 6 included, never gets a form.
+- Capability `commands.claude`: when a plugin's command shadows a
+  Claude command, `commands.list` lists Claude's as `claude:<name>`, with
+  `sends` (the name Claude gets) on the row. `session.send` of
+  `/claude:<name> ...` goes to Claude as `/<name> ...`, resolved when it
+  is sent, unless `claude:<name>` is a real command (a skill of that
+  name). An H7 built-in's name (`/claude:help`) gets no row and its send
+  is refused (`bad_request`): the built-in stands in for Claude's. A
+  client without it gets the list as before and its text as typed.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 

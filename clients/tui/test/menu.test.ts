@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { BUILTINS } from "../mock/server"
-import { claudeName, filter, parseCommand, query, tag } from "../src/state/menu"
+import { filter, parseCommand, query, tag } from "../src/state/menu"
 import { exactAt, grouped } from "../src/ui/menu"
 import type { Command } from "../src/protocol"
 
@@ -52,31 +52,22 @@ test("a shared name lists both and marks the one that runs", () => {
 })
 
 // #684: a plugin's /usage took the name of Claude Code's, which could not be
-// reached. The server lists Claude's as /claude:usage, which sends /usage.
-test("a claude:name row sends Claude's command; a real claude: plugin's is sent as is", () => {
+// reached. The server lists Claude's as /claude:usage, with what it sends.
+test("a row the server gave a claude: name says what it sends; a real claude: skill does not", () => {
   const all = [
     command("clear", "h7"),
     command("usage", "script", { detail: "usage" }),
     command("clear", "claude", { runs: false }),
-    command("claude:usage", "claude"),
-    command("claude:review", "skill", { detail: "user" }),
-    command("claude:lint", "plugin"),
+    command("claude:usage", "claude", { sends: "usage" }),
+    command("claude:lint", "skill", { detail: "user" }),
+    command("claude:x", "plugin"),
   ]
-  expect(all.map((c) => claudeName(c.name, all))).toEqual([
-    undefined,
-    undefined,
-    undefined,
-    "usage",
-    "review",
-    undefined,
-  ])
-  expect(claudeName("claude:nothing", all)).toBeUndefined()
   expect(all.map((c) => tag(c, all))).toEqual([
     "h7 · runs",
     "script · usage",
     "claude · shadowed",
     "claude · sends /usage",
-    "skill · user · sends /review",
+    "skill · user",
     "plugin",
   ])
 })

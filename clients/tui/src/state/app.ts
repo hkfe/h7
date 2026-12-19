@@ -17,7 +17,7 @@ import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
 import { running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
-import { GROUPS, claudeName, filter, origin, parseCommand, query } from "./menu"
+import { GROUPS, filter, origin, parseCommand, query } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
 import { exactAt, grouped } from "../ui/menu"
@@ -998,6 +998,8 @@ export class App {
       this.turnStarted = undefined
       this.turnTokens = 0
       this.sentAt = undefined
+      // The thread left's commands are not this one's: none until its list comes.
+      this.commands = []
     }
     this.setBusy(session.busy)
     this.worked = undefined
@@ -1030,6 +1032,8 @@ export class App {
       // A reply after a switch lists the chat left's commands.
       if (this.session?.session_id !== sessionId) return
       this.commands = commands
+      // A new list moves rows: the highlight goes back to what is typed.
+      this.menuSelected = this.menuStart()
       this.changed()
     } catch (error) {
       // Lost with the connection: the list comes again once it is back.
@@ -1364,8 +1368,7 @@ export class App {
       for (const entry of entries) {
         let note = entry.description
         if (entry.detail && origin(entry) !== entry.source) note = `${note} (${entry.detail})`
-        const claude = claudeName(entry.name, this.commands)
-        if (claude !== undefined) note = `${note} (sends /${claude})`.trimStart()
+        if (entry.sends !== undefined) note = `${note} (sends /${entry.sends})`.trimStart()
         else if (!entry.runs) note = `${note} (shadowed)`.trimStart()
         lines.push([span("  "), span(`${`/${entry.name}`.padEnd(pad)}  `), span(note, { dim: true })])
       }
@@ -1826,6 +1829,9 @@ export class App {
     const entry = entries[selected]!
     if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
     else if (key.name === "down") this.menuSelected = Math.min(entries.length - 1, selected + 1)
+    // A shadowed row would run the command that shadows it: it is not picked.
+    else if ((key.name === "tab" || (key.name === "enter" && !key.shift && !key.alt)) && !entry.runs)
+      this.showToast(`This /${entry.name} is shadowed: another command of that name runs`)
     else if (key.name === "tab") this.composer.set(`/${entry.name} `)
     else if (key.name === "enter" && !key.shift && !key.alt) {
       this.composer.set(`/${entry.name}`)
@@ -2070,11 +2076,8 @@ export class App {
       return
     }
     if (!session) return
-    const parsed = parseCommand(text)
-    // `/claude:name`, a Claude command one of H7's shadows: straight to Claude as `/name`.
-    const claude = parsed && claudeName(parsed.name, this.commands)
-    const command = claude === undefined ? parsed : undefined
-    const message = claude === undefined ? text : `/${claude}${text.slice(1 + parsed!.name.length)}`
+    // `/claude:name` too: the server sends Claude `/name` when no script has the name.
+    const command = parseCommand(text)
     // The working line shows at once, before the server says the turn started.
     if (!command && !session.busy) this.sentAt = this.now()
     void (async () => {
@@ -2095,7 +2098,7 @@ export class App {
         await this.server.request({
           type: "session.send",
           session_id: session.session_id,
-          text: message,
+          text,
           ...(attachments.length > 0 ? { attachments } : {}),
         })
       } catch (error) {

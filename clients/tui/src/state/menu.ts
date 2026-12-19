@@ -1,8 +1,10 @@
 // The `/` menu: the commands the server lists, in the order a name is
 // resolved in. Every entry says where it comes from; when two share a
 // name, both are listed and the one that runs is marked. A Claude command
-// whose name one of H7's takes is listed as `/claude:name`: picked or
-// typed, `/name` goes to Claude, so the row picked is the one that runs.
+// whose name one of H7's takes is listed by the server as `/claude:name`
+// (with `sends`): picked or typed, the server sends `/name` to Claude, so
+// the row picked is the one that runs. A row that does not run is not
+// picked.
 
 import type { Command } from "../protocol"
 
@@ -14,24 +16,9 @@ export function origin(command: Command): string {
   return command.detail ? `${command.source} · ${command.detail}` : command.source
 }
 
-/** The prefix the server gives a Claude command that one of H7's shadows. */
-const CLAUDE_PREFIX = "claude:"
-
-/**
- * The Claude command `name` reaches when it is a `claude:` name the server
- * gave one H7's side shadows, else `undefined`. A Claude plugin's own
- * `claude:` command is not one: it is sent as typed.
- */
-export function claudeName(name: string, all: Command[]): string | undefined {
-  if (!name.startsWith(CLAUDE_PREFIX)) return undefined
-  const listed = all.some((c) => c.name === name && c.source !== "plugin" && c.source !== "h7" && c.source !== "script")
-  return listed ? name.slice(CLAUDE_PREFIX.length) : undefined
-}
-
 /** The tag at the right of a menu row: the origin, and for a shared name whether this one runs. */
 export function tag(command: Command, all: Command[]): string {
-  const claude = claudeName(command.name, all)
-  if (claude !== undefined) return `${origin(command)} · sends /${claude}`
+  if (command.sends !== undefined) return `${origin(command)} · sends /${command.sends}`
   if (!command.runs) return `${origin(command)} · shadowed`
   const shared = all.filter((c) => c.name === command.name).length > 1
   return shared ? `${origin(command)} · runs` : origin(command)
