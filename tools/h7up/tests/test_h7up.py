@@ -65,7 +65,9 @@ FAKE_H7 = textwrap.dedent(
 # The self-test (--version, --self-test) goes by the marker the build wrote
 # into h7-server: "noversion" fails --version, "deaf" fails --self-test,
 # "hang" never ends, and "old" is an older h7-server that does not know
-# --self-test and serves its H7_HOME. It is not logged.
+# --self-test and serves its H7_HOME. It is not logged. --self-test takes
+# the folder to make its home in: it is written to "self-test-dir" next to
+# FAKE_SERVER, and a home is made in it (left there when it is killed).
 FAKE_SERVER = textwrap.dedent(
     """\
     import os, sys, time
@@ -77,13 +79,17 @@ FAKE_SERVER = textwrap.dedent(
             sys.exit("h7-server: broken")
         print("h7-server " + marker)
         sys.exit(0)
-    if args == ["--self-test"]:
+    if args[:1] == ["--self-test"]:
+        scratch = Path(args[1])
+        Path(os.environ["FAKE_SERVER"]).with_name("self-test-dir").write_text(str(scratch))
+        (scratch / "h7st-home").mkdir()
         if "deaf" in marker:
             sys.exit("h7-server: cannot listen")
         if "old" in marker:
             (Path(os.environ["H7_HOME"]) / "fake-listening").write_text("")
         if "old" in marker or "hang" in marker:
             time.sleep(60)
+        (scratch / "h7st-home").rmdir()
         print("h7-server " + marker + ": self-test ok")
         sys.exit(0)
     with open(os.environ["FAKE_LOG"], "a") as log:
@@ -447,6 +453,9 @@ class UpdateTest(Case):
             self.assertEqual(w.run("update"), 1, w.text())
         self.assertIn("did not listen within 1 seconds", w.text())
         self.assertEqual(w.in_use(), self.first)
+        # What the killed server left in its temporary folder is deleted.
+        scratch = Path(w.server.with_name("self-test-dir").read_text())
+        self.assertFalse(scratch.exists(), scratch)
 
     def test_keeps_current_and_previous_only(self):
         w = self.w
@@ -614,6 +623,22 @@ class UpdateTest(Case):
         self.assertEqual(w.versions(), sorted([self.first, second]))
         self.assertEqual(w.run("update", "--rollback"), 0)
         self.assertEqual(w.in_use(), second)
+
+    def test_a_rollback_to_a_build_that_fails_its_self_test_is_refused(self):
+        w = self.w
+        w.push("two")
+        self.assertEqual(w.run("update"), 0, w.text())
+        second = w.in_use()
+        # The first build is broken now: it is kept, and nothing switches.
+        (w.home / "versions" / self.first / f"h7-server{EXE}").write_text("deaf")
+        w.server.write_text("listening")
+        self.assertEqual(w.run("update", "--rollback"), 1, w.text())
+        self.assertIn(f"{self.first} failed its self-test", w.text())
+        self.assertIn(f"H7 stays on {second}", w.text())
+        self.assertEqual(w.in_use(), second)
+        self.assertEqual((w.state()["current"], w.state()["previous"]), (second, [self.first]))
+        self.assertEqual(w.versions(), sorted([self.first, second]))
+        self.assertEqual(w.server.read_text(), "listening")
 
     def test_rollback_without_a_previous_version(self):
         w = self.w

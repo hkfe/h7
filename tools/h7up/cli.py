@@ -554,7 +554,8 @@ def update_release(
         if kept:
             state.current = kept
         stopper = unpacked
-    core.switch(home, state, name, system, say, args.timeout, stopper)
+    # Adopting, the version in use is the unpacked one, kept or not.
+    core.switch(home, state, name, system, say, args.timeout, stopper, replacing=current if adopting else None)
     core.seed(home, name, system, say)
     say(f"updated H7 to {release.version}, from {current}: {home.folder(name)}")
     number = preview_number(channel)

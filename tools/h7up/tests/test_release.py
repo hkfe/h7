@@ -302,6 +302,18 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertNotIn("0.2.2", self.versions())
         self.assertEqual(self.server.read_text(), "listening")
 
+    def test_adopting_self_tests_even_when_the_unpacked_folder_cannot_be_kept(self):
+        self.github.publish("0.2.1", server="deaf")
+        self.server.write_text("listening")
+        with unittest.mock.patch.object(cli, "keep_unpacked", return_value=None):
+            self.assertEqual(self.run_update(), 1, self.text())
+        self.assertIn("0.2.1 failed its self-test", self.text())
+        self.assertIn("H7 stays on 0.2.0", self.text())
+        self.assertFalse((self.home / "current").exists())
+        self.assertNotIn("0.2.1", self.versions())
+        self.assertEqual(self.server.read_text(), "listening")
+        self.assertEqual(self.snapshot(self.unpacked), self.before)
+
     def test_rollback_after_adopting_and_forward_again(self):
         self.github.publish("0.2.1")
         self.assertEqual(self.run_update(), 0, self.text())

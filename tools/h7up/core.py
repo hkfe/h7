@@ -186,19 +186,22 @@ class System:
         return listening(home)
 
     def self_test(self, server: list[str], timeout: float) -> tuple[bool, str]:
-        """Runs ``server --self-test`` with ``H7_HOME`` set to a new
-        temporary home. It starts a server in a home of its own, which must
-        listen, stops it and prints ``self-test ok``. An older h7-server,
-        which does not know ``--self-test``, serves that temporary home
-        instead: it passes once it listens there, and is then stopped.
-        Returns whether it passed, and what it said or what went wrong."""
-        tmp = Path(tempfile.mkdtemp(prefix="h7-self-test-"))
+        """Runs ``server --self-test <tmp>`` with ``H7_HOME`` set to a new
+        temporary home in ``tmp``. It starts a server in a home of its own,
+        made in ``tmp``, which must listen, stops it and prints ``self-test
+        ok``. An older h7-server, which does not know ``--self-test``,
+        serves that temporary home instead: it passes once it listens there,
+        and is then stopped. ``tmp`` is deleted after, with whatever a
+        server that was killed left in it. Returns whether it passed, and
+        what it said or what went wrong."""
+        # A socket path must be short: a macOS TMPDIR is too long for one.
+        tmp = Path(tempfile.mkdtemp(prefix="h7up-", dir=None if WINDOWS else "/tmp"))
         try:
             home = tmp / "home"
             home.mkdir()
             with open(tmp / "out.txt", "w+b") as out:
                 proc = subprocess.Popen(
-                    [find_program(server[0], self.env), *server[1:], "--self-test"],
+                    [find_program(server[0], self.env), *server[1:], "--self-test", str(tmp)],
                     env={**self.env, "H7_HOME": str(home)},
                     stdin=subprocess.DEVNULL,
                     stdout=out,
@@ -638,7 +641,9 @@ def seed(home: Home, name: str, system: System, say: Say) -> None:
         say(f"warning: `h7-server seed` failed ({(done.stderr or '').strip()}); the server seeds when it starts")
 
 
-def self_test(home: Home, state: State, name: str, system: System, say: Say) -> None:
+def self_test(
+    home: Home, state: State, name: str, system: System, say: Say, replacing: Optional[str] = None
+) -> None:
     """Tries the build ``name`` before H7 switches to it: its ``h7-server
     --version``, then ``h7-server --self-test`` (see ``System.self_test``).
     A build that fails is deleted (unless it is the one in use or the
@@ -662,7 +667,7 @@ def self_test(home: Home, state: State, name: str, system: System, say: Say) -> 
     if passed:
         say(f"self-test passed: {detail}")
         return
-    old = home.in_use() or state.current
+    old = home.in_use() or state.current or replacing
     if name != old and name not in state.previous:
         shutil.rmtree(home.folder(name), ignore_errors=True)
     raise Failure(f"{name} failed its self-test ({detail}). Nothing was switched: H7 stays on {old}.")
@@ -676,13 +681,15 @@ def switch(
     say: Say,
     timeout: float = STOP_TIMEOUT,
     stopper: Optional[Path] = None,
+    replacing: Optional[str] = None,
 ) -> None:
     """Self-tests ``name`` when it replaces another version, then stops the
     server, points ``bin/`` at ``name``, keeps the version it replaces as the
-    previous one and deletes the others."""
-    old = home.in_use() or state.current
+    previous one and deletes the others. ``replacing`` is the version in use
+    when the home records none (an unpacked archive H7 runs from)."""
+    old = home.in_use() or state.current or replacing
     if old and old != name:
-        self_test(home, state, name, system, say)
+        self_test(home, state, name, system, say, replacing)
     stop_server(home, system, say, timeout, stopper)
     home.link(name)
     build = home.build_of(name)

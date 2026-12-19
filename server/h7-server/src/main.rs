@@ -5,9 +5,10 @@
 //! `h7-server --version` prints its version, and `h7-server
 //! --registry-ref` the branch it was built from (the plugin registry's
 //! default ref).
-//! `h7-server --self-test` starts a server in a temporary home of its own,
-//! checks that it listens, stops it and deletes that home (see
-//! [`self_test`]): `h7 update` runs it on a new build before switching.
+//! `h7-server --self-test [<dir>]` starts a server in a temporary home of
+//! its own (made in `<dir>`), checks that it listens, stops it and deletes
+//! that home (see [`self_test`]): `h7 update` runs it on a new build before
+//! switching.
 //! `h7-server seed [--reset] [--force] [name...]` installs the default
 //! plugins into the H7 home and exits (see [`seed`]); the server seeds by
 //! itself at every start.
@@ -41,7 +42,7 @@ mod tap;
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -80,7 +81,7 @@ fn main() -> ExitCode {
             println!("{}", pkg::REGISTRY_REF);
             return ExitCode::SUCCESS;
         }
-        Some("--self-test") => return self_test(),
+        Some("--self-test") => return self_test(args.get(1).map(PathBuf::from)),
         _ => {}
     }
     let home = match transport::canonical_home(&transport::resolve_home()) {
@@ -93,17 +94,20 @@ fn main() -> ExitCode {
     start(&home, false)
 }
 
-/// `h7-server --self-test`: a server starts in a new temporary home (never
-/// `H7_HOME`), as it would in the H7 home, and stops as soon as it listens.
-/// That home is then deleted. Prints `self-test ok` when all went well.
-fn self_test() -> ExitCode {
+/// `h7-server --self-test [<dir>]`: a server starts in a new temporary home
+/// (never `H7_HOME`) made in `dir`, as it would in the H7 home, and stops as
+/// soon as it listens. That home is then deleted. Prints `self-test ok` when
+/// all went well. Without `dir`, the home is made in `/tmp` on Unix (a
+/// socket path must be short: a macOS `TMPDIR` is too long) and in the temp
+/// folder on Windows.
+fn self_test(dir: Option<PathBuf>) -> ExitCode {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
-    let made =
-        std::env::temp_dir().join(format!("h7-self-test-{}-{nanos:08x}", std::process::id()));
-    if let Err(e) = fs::create_dir(&made) {
+    let parent = dir.unwrap_or_else(self_test_dir);
+    let made = parent.join(format!("h7st-{}-{nanos:08x}", std::process::id()));
+    if let Err(e) = private_dir(&made) {
         eprintln!("h7-server: cannot make {}: {e}", made.display());
         return ExitCode::FAILURE;
     }
@@ -180,7 +184,14 @@ fn start(home: &Path, self_test: bool) -> ExitCode {
     if let Err(e) = install_types(home) {
         log::write(format!("cannot install types/h7.d.luau: {e}"));
     }
-    let core = match Core::with_home(home.to_path_buf()) {
+    // A self-test never lists the user's Claude chats: its Claude folder is
+    // in its own home (and does not exist).
+    let core = if self_test {
+        Core::new(home.to_path_buf(), home.join("claude"))
+    } else {
+        Core::with_home(home.to_path_buf())
+    };
+    let core = match core {
         Ok(core) => core,
         Err(e) => return fail(format!("cannot read the config: {e}")),
     };
@@ -265,7 +276,9 @@ async fn serve(home: &Path, core: Core, key: Arc<str>, self_test: bool) -> ExitC
     // that reopens its chat, or its thread by id, finds it as it was.
     // Clients that connect meanwhile wait.
     let reopening = Arc::clone(&hub);
-    let _ = tokio::task::spawn_blocking(move || reopening.reopen(held.threads)).await;
+    // A self-test never runs `claude` (to ask what it can do).
+    let probe = !self_test;
+    let _ = tokio::task::spawn_blocking(move || reopening.reopen(held.threads, probe)).await;
     let stop = Arc::new(Notify::new());
     // A self-test has seen all it needed: the server is ready to serve.
     if self_test {
@@ -628,6 +641,27 @@ fn fail(text: String) -> ExitCode {
 /// On Unix, a home other users may enter (made by an older H7, which left
 /// its mode to the umask) is made the owner's only: it holds the socket,
 /// the server key and the log.
+/// Where a self-test makes its home when it is not told.
+fn self_test_dir() -> PathBuf {
+    if cfg!(unix) {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+/// Makes a new folder only this user can open; one already there is an
+/// error, so nobody else's folder (or link) is taken for it.
+fn private_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(path)
+}
+
 fn private_home(home: &Path) {
     #[cfg(unix)]
     {

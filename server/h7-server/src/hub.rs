@@ -497,15 +497,18 @@ impl Hub {
     /// settings. Nothing of a chat is read here, so it takes a moment
     /// however many there are; a thread whose chat or folder is surely
     /// gone is not held again (one that cannot be reached now is).
-    pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
+    pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>, probe: bool) {
         // Asked now, off every other thread: a plugin's fork at a message
-        // then never waits for `claude --help`.
-        let prober = Arc::downgrade(self);
-        thread::spawn(move || {
-            if let Some(hub) = prober.upgrade() {
-                hub.probe_forks_at();
-            }
-        });
+        // then never waits for `claude --help`. Without `probe` (a
+        // self-test, which serves nobody) it is never asked.
+        if probe {
+            let prober = Arc::downgrade(self);
+            thread::spawn(move || {
+                if let Some(hub) = prober.upgrade() {
+                    hub.probe_forks_at();
+                }
+            });
+        }
         // Claude's chats cannot be listed (its folder is missing or not
         // readable, or this server looks in another one): every thread is
         // held again, unchecked, rather than all dropped from threads.json.
