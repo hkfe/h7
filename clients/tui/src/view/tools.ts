@@ -22,7 +22,7 @@ import { type Line, type Style, clip, cut, cutTo, fill, plain, span, width, wrap
 /** The most lines an open tool shows; the pager shows all of them. */
 const OPEN_LINES = 200
 /** What the row under a cut tool says opens the pager. */
-export const SEE_ALL = "click or alt+o to see all"
+export const SEE_ALL = "click to see all"
 /** The style of that row's spans: a click on any of its screen rows, however wrapped, opens the pager. */
 const SEE_ALL_STYLE: Style = { fg: "t2", action: "see-all" }
 /** True for a screen row of the row under a cut tool. */
@@ -33,9 +33,10 @@ export type Mark = "h7" | "upstream"
 
 /** A row that says text was cut, and by whom; undefined for any other row. */
 export function markOf(line: string): Mark | undefined {
-  // The server's cut (`[N more bytes cut]`, `h7_cut`) and the TUI's own.
-  if (/\[\d+ more bytes cut\]/.test(line) || /"h7_cut"\s*:/.test(line) || line.startsWith("[h7 cut]")) return "h7"
   const t = line.trim()
+  // The server's cut: the whole row, as it ends a string it cut. The
+  // TUI's own rows carry their mark; nothing else can pose as H7's.
+  if (/^\[\d+ more bytes cut\]$/.test(t)) return "h7"
   if (/^\(Results are truncated\b/.test(t)) return "upstream"
   if (/\[\d+ (?:more )?(?:lines?|characters?|chars|bytes) truncated\]/i.test(t)) return "upstream"
   if (/^<response clipped>/.test(t) || /^\[?Output (?:was )?truncated\b/i.test(t)) return "upstream"
@@ -62,8 +63,10 @@ export interface Tool {
   /** When it started and finished, when seen live. */
   started?: number
   finished?: number
-  /** Output while it runs, line by line. */
+  /** Output while it runs, line by line: the last 20 lines. */
   live?: string[]
+  /** How many earlier lines of `live` were not kept. */
+  liveCut?: number
   /** An Edit's or MultiEdit's first line, per edit: found once, when its result came. */
   starts?: number[]
 }

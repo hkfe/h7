@@ -141,6 +141,20 @@ function tailTo(text: string, columns: number): string {
   return `…${out}`
 }
 
+/** The kind of value the box draws for a key. */
+type Kind = "string" | "boolean" | "array"
+
+/**
+ * True when the box leaves out some of `input`: a key `kinds` does not
+ * name, or one whose value is of another kind (an ACP command as a list).
+ * ctrl+o then shows it whole.
+ */
+function leftOut(input: unknown, kinds: Record<string, Kind>): boolean {
+  if (input === null || input === undefined) return false
+  if (typeof input !== "object" || Array.isArray(input)) return true
+  return Object.entries(input).some(([k, v]) => kinds[k] === undefined || (Array.isArray(v) ? "array" : typeof v) !== kinds[k])
+}
+
 /** At most `max` rows, then how many more. */
 function cap(rows: Line[], max: number): Line[] {
   if (rows.length <= max) return rows
@@ -176,6 +190,8 @@ export function approvalBox(
   let hidden = false
   // Rows cut to fit the box: ctrl+o shows them (`e` stays where it did: not every tool takes an edited input).
   let capped = false
+  // Keys of the input the box does not draw: ctrl+o shows them too.
+  let extra = false
   const fit = (rows: Line[], max: number): Line[] => {
     if (rows.length > max) capped = true
     return cap(rows, max)
@@ -187,12 +203,18 @@ export function approvalBox(
     hidden = rows.length > room - 1
     body = fit(rows, room - 1)
     const description = str(input, "description")
-    if (description) body.push(...wrap([span(`  ${description}`, T3)], inner).slice(0, 1))
+    const described = description ? wrap([span(`  ${description}`, T3)], inner) : []
+    if (described.length > 1) extra = true
+    body.push(...described.slice(0, 1))
+    extra ||= leftOut(input, { command: "string", description: "string" })
   } else if (tool === "Edit" || tool === "MultiEdit") {
     title = "Edit file"
     const name = path.split(/[\\/]/).pop() || path
     question = `Do you want to make this edit to ${name}?`
     const edits = tool === "Edit" ? [input as Input] : Array.isArray((input as Input)?.edits) ? ((input as Input).edits as Input[]) : []
+    extra = leftOut(input, tool === "Edit" ? { file_path: "string", old_string: "string", new_string: "string", replace_all: "boolean" } : { file_path: "string", edits: "array" })
+    // A MultiEdit's own edits: a replace_all set on one is not drawn.
+    if (tool === "MultiEdit") extra ||= edits.some((e) => e?.replace_all === true || leftOut(e, { old_string: "string", new_string: "string", replace_all: "boolean" }))
     // replace_all changes every occurrence: say how many, and count them all.
     const all = tool === "Edit" && (input as Input | null)?.replace_all === true
     const times = all ? occurrences(absolute(str(input, "file_path"), cwd), str(input, "old_string")) : undefined
@@ -227,6 +249,7 @@ export function approvalBox(
     ]
   } else if (tool === "Write") {
     title = "Write file"
+    extra = leftOut(input, { file_path: "string", content: "string" })
     const name = path.split(/[\\/]/).pop() || path
     question = `Do you want to create ${name}?`
     const content = str(input, "content").replace(/\r/g, "").replace(/\n$/, "")
@@ -246,12 +269,14 @@ export function approvalBox(
     // The cell's new source, not only the notebook's path.
     const source = str(input, "new_source").replace(/\r/g, "").replace(/\n$/, "")
     const mode = str(input, "edit_mode")
+    extra = leftOut(input, { notebook_path: "string", new_source: "string", edit_mode: "string" })
     body = [
       [span(`  ${relative(str(input, "notebook_path"), cwd)}`, T0B), ...(mode ? [span("   "), span(mode, T3)] : [])],
       ...(source ? [[], ...fit(source.split("\n").flatMap((row) => wrap([span(`  ${row}`, T2)], inner)), room - 2)] : []),
     ]
   } else if (tool === "ExitPlanMode") {
     const plan = str(input, "plan").replace(/\r/g, "").replace(/\n$/, "")
+    extra = leftOut(input, { plan: "string" })
     body = fit((plan || tool).split("\n").flatMap((row) => wrap([span(`  ${row}`, T1)], inner)), room)
   } else {
     const t = toolVerb(tool, input, cwd)
@@ -259,7 +284,12 @@ export function approvalBox(
       // An MCP or unknown tool: all of its input, not a cut first line.
       const json = JSON.stringify(input, null, 2)
       body = fit(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)
-    } else body = fit(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
+    } else {
+      body = fit(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
+      // Only what it works on is drawn: any other key, or one it did not find a target in, is left out.
+      const keys = input !== null && typeof input === "object" ? Object.keys(input).length : 0
+      extra = keys > 1 || (keys > 0 && !t.target)
+    }
   }
   // H7 cut the input to send it: what shows is not all of it.
   const cutNote: Line[] = card.cut
@@ -279,7 +309,7 @@ export function approvalBox(
   const hint = confirm
     ? [span("enter", T2), span(" allow · ", T3), span("esc", T2), span(" back", T3)]
     : [span(`1-${options.length}`, T2), span(" or ", T3), span("↑↓", T2), span(" enter", T3)]
-  if (!confirm && (hidden || capped || card.cut)) hint.push(span(" · ", T3), span("ctrl+o", T2), span(" see all", T3))
+  if (!confirm && (hidden || capped || extra || card.cut)) hint.push(span(" · ", T3), span("ctrl+o", T2), span(" see all", T3))
   if (!confirm && hidden && !card.cut) hint.push(span(" · ", T3), span("e", T2), span(" edit", T3))
   return emberBox([span(title, ACCB)], right, hint, content, columns, rows, queue)
 }

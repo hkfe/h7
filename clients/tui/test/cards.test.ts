@@ -165,3 +165,13 @@ test("typing allow for a cut input names the answer and how long it keeps", () =
   expect(global).toContain("don't ask again for make everywhere")
   expect(global).not.toContain("this once")
 })
+
+test("ctrl+o is offered when the box leaves out a key of the input", () => {
+  const hint = (tool: string, input: unknown) => box(tool, input, "/w", 24).at(-1)!
+  expect(hint("Bash", { command: ["rm", "-rf", "build"] })).toContain("ctrl+o see all")
+  expect(hint("Bash", { input: "ls" })).toContain("ctrl+o see all")
+  expect(hint("Bash", { command: "rm -rf build", cwd: "/elsewhere", reason: "clean" })).toContain("ctrl+o see all")
+  expect(hint("MultiEdit", { file_path: "/w/a.py", edits: [{ old_string: "a", new_string: "b", replace_all: true }] })).toContain("ctrl+o see all")
+  expect(hint("Bash", { command: "ls", description: "List files" })).not.toContain("see all")
+  expect(hint("MultiEdit", { file_path: "/w/a.py", edits: [{ old_string: "a", new_string: "b" }] })).not.toContain("see all")
+})

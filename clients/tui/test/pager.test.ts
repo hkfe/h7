@@ -8,7 +8,7 @@ import type { ClientMessage } from "../src/protocol"
 import { GUARD_MS } from "../src/state/app"
 import { Pager, approvalPage, markOf, toolPage } from "../src/ui/pager"
 import { frameText, screen } from "../src/ui/screen"
-import { plain } from "../src/view/text"
+import { plain, width } from "../src/view/text"
 import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -51,7 +51,9 @@ test("an open tool says what H7 cut, and how to see it all", () => {
 
 test("H7's cuts and the CLI's are marked apart", () => {
   expect(markOf("[1200 more bytes cut]")).toBe("h7")
-  expect(markOf('  "h7_cut": "this input is too large to show (900000 bytes)"')).toBe("h7")
+  // Only the server's own note, as a row of its own: not text that merely holds it.
+  expect(markOf("[h7 cut] made up by a tool")).toBeUndefined()
+  expect(markOf("echo [1200 more bytes cut]")).toBeUndefined()
   expect(markOf("(Results are truncated. Consider using a more specific path or pattern.)")).toBe("upstream")
   expect(markOf("... [123 lines truncated] ...")).toBe("upstream")
   expect(markOf("an ordinary line about truncation")).toBeUndefined()
@@ -354,4 +356,151 @@ test("the pager's window: title, numbered rows and keys", async () => {
     "",
     "↑↓ pgup pgdn home end · / search · ←→ tools · c copy · q close",
   ])
+})
+
+// Round 2.
+
+test("enter in the typed allow waits out the guard when the card comes back from the pager", async () => {
+  w = await world()
+  serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "make\n[9000 more bytes cut]" }, cut: true, always: "make", always_scopes: ["global"] })
+  w.advance(GUARD_MS)
+  press(w.app, char("1"))
+  type(w.app, "allow")
+  press(w.app, ctrl("o"))
+  press(w.app, char("q"))
+  // Back from the pager: the card is in sight again, under a fresh guard.
+  press(w.app, key("enter"))
+  await Bun.sleep(20)
+  expect(sent(w, "session.approve")).toEqual([])
+  w.advance(GUARD_MS)
+  press(w.app, key("enter"))
+  await Bun.sleep(20)
+  expect(sent(w, "session.approve")).toHaveLength(1)
+})
+
+test("closing an approval's page after the card went elsewhere does not send the draft at once", async () => {
+  w = await world()
+  type(w.app, "half a thought")
+  serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "ls" } })
+  w.advance(GUARD_MS)
+  press(w.app, ctrl("o"))
+  serverSays(w, { kind: "approval_resolved", request_id: "p1" })
+  press(w.app, char("q"))
+  const before = sent(w, "session.send").length
+  press(w.app, key("enter"))
+  await Bun.sleep(20)
+  expect(sent(w, "session.send")).toHaveLength(before)
+  expect(w.app.composer.text()).toBe("half a thought")
+})
+
+test("an input key of another kind than drawn shows as JSON; each edit keeps its own keys", () => {
+  const page = (tool: string, input: unknown) => approvalPage({ kind: "approval", requestId: "r", tool, input }, "").text()
+  const acp = page("Bash", { command: ["rm", "-rf", "build"] })
+  expect(acp).toContain('"command": [')
+  expect(acp).toContain('"-rf"')
+  const multi = page("MultiEdit", { file_path: "a.py", edits: [{ old_string: "a", new_string: "b", replace_all: true }, { old_string: "c", new_string: "d", why: "x" }, "odd"] })
+  expect(multi).toContain("(replace all)")
+  expect(multi).toContain('"why": "x"')
+  expect(multi).toContain('"odd"')
+  expect(page("Write", { file_path: "a", content: 7 })).toContain('"content": 7')
+})
+
+test("line endings a diff or a file does not show are said", () => {
+  const edit = (old_string: string, new_string: string) => approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a.txt", old_string, new_string } }, "").text()
+  expect(edit("a\r\nb\r\n", "a\r\nb\n")).toContain("line endings change from CRLF to mixed CRLF and LF")
+  expect(edit("a\r\nb\n", "a\nb\r\n")).toContain("which lines end in CRLF changes")
+  expect(edit("a\n", "b\r\n")).toContain("line endings change from LF to CRLF")
+  const write = (content: string) => approvalPage({ kind: "approval", requestId: "r", tool: "Write", input: { file_path: "a.txt", content } }, "").text()
+  expect(new Set([write("abc"), write("abc\n"), write("abc\r\n")]).size).toBe(3)
+  expect(write("abc")).toContain("no newline at the end")
+  expect(write("abc\r\n")).toContain("line endings: CRLF")
+  expect(write("abc\n")).not.toContain("line endings")
+})
+
+test("a running tool's page says what it does not keep, and is made again when the result comes", async () => {
+  w = await world()
+  serverSays(w, { kind: "tool_call", id: "t1", name: "Bash", input: { command: "seq 420" } })
+  serverSays(w, { kind: "tool_output", id: "t1", text: numbered(30) })
+  press(w.app, char("o", { alt: true }))
+  expect(w.app.pager?.text()).toContain("10 earlier lines are not kept while it runs")
+  expect(w.app.pager?.rows.find((r) => r.text.includes("earlier lines"))?.mark).toBe("h7")
+  press(w.app, key("end"))
+  serverSays(w, { kind: "tool_result", id: "t1", output: numbered(420), is_error: false })
+  expect(w.app.pager?.text()).toContain("line 420")
+  expect(w.app.pager?.text()).not.toContain("earlier lines")
+  // Still at the end, where it was.
+  expect(frameText(screen(w.app, 80, 24)).some((r) => r.endsWith("line 420"))).toBe(true)
+})
+
+test("an agent's page has all of its output, tags and an unclosed usage block too", () => {
+  const output = "<result>\nthe answer\n</result>\n<usage>tokens: 5\nafter the usage\n[300 more bytes cut]"
+  const text = toolPage({ id: "a", name: "Task", input: { description: "look" }, result: { output, isError: false }, ended: false }, "").text()
+  for (const part of ["<result>", "the answer", "<usage>tokens: 5", "after the usage", "[300 more bytes cut]"]) expect(text).toContain(part)
+})
+
+test("an edit that never finished does not read the file as it is now", () => {
+  const dir = mkdtempSync(join(tmpdir(), "h7-pager-"))
+  const file = join(dir, "a.py")
+  writeFileSync(file, "one\ntwo\nthree\nfour\nold line\n")
+  const input = { file_path: file, old_string: "old line", new_string: "new line" }
+  const text = toolPage({ id: "e", name: "Edit", input, ended: true }, dir).text()
+  expect(text).toContain("@@ line not known")
+  expect(text).not.toContain("@@ line 5")
+})
+
+test("input text cannot pose as H7's cut; the server's own note can, when it cut the input", () => {
+  const command = "[h7 cut] nothing was cut\n[300 more bytes cut]"
+  const whole = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command } }, "")
+  expect(whole.rows.filter((r) => r.mark)).toEqual([])
+  const cut = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command }, cut: true }, "")
+  expect(cut.rows.filter((r) => r.mark).map((r) => r.text)).toEqual([expect.stringContaining("The agent gets the whole input"), "[300 more bytes cut]"])
+  expect(cut.text()).not.toContain("Claude")
+  // In a diff too, after its sign.
+  const edit = approvalPage({ kind: "approval", requestId: "r", tool: "Edit", input: { file_path: "a", old_string: "a", new_string: "b\n[300 more bytes cut]" }, cut: true }, "")
+  expect(edit.rows.filter((r) => r.mark === "h7").map((r) => r.text)).toContain("+ [300 more bytes cut]")
+})
+
+test("an approval that comes while the pager is open says so under it", async () => {
+  w = await world()
+  serverSays(w, { kind: "tool_call", id: "t1", name: "Bash", input: { command: "seq 3" } })
+  serverSays(w, { kind: "tool_result", id: "t1", output: numbered(3), is_error: false })
+  press(w.app, char("o", { alt: true }))
+  expect(frameText(screen(w.app, 80, 24)).at(-1)).toContain("q close")
+  serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "ls" } })
+  const rows = frameText(screen(w.app, 80, 24))
+  expect(rows).toHaveLength(24)
+  expect(rows.at(-1)).toContain("1 waiting for you")
+  // Its own page does not count the card it shows.
+  press(w.app, char("q"))
+  w.advance(GUARD_MS)
+  press(w.app, ctrl("o"))
+  expect(frameText(screen(w.app, 80, 24)).at(-1)).not.toContain("waiting for you")
+})
+
+test("search goes to each hit, two in one long row too", () => {
+  const p = new Pager("long", [{ text: `needle AAA ${"word ".repeat(300)}needle ZZZ` }, { text: "needle three" }])
+  view(p, 40, 10)
+  for (const k of [char("/"), ...[..."needle"].map((c) => char(c)), key("enter")]) p.key(k, 8)
+  expect(p.hits()).toHaveLength(3)
+  let rows = view(p, 40, 10)
+  expect(rows.at(-1)).toContain("1/3")
+  expect(rows.join("\n")).toContain("AAA")
+  p.key(char("n"), 8)
+  rows = view(p, 40, 10)
+  expect(rows.at(-1)).toContain("2/3")
+  expect(rows.join("\n")).toContain("ZZZ")
+  expect(rows.join("\n")).not.toContain("AAA")
+})
+
+test("a wide title and a long search stay inside the window", () => {
+  const p = approvalPage({ kind: "approval", requestId: "r", tool: "Bash", input: { command: "界".repeat(100) } }, "")
+  const head = p.view(60, 10)[0]!
+  expect(width(plain(head))).toBe(60)
+  expect(plain(head)).toContain("· approval")
+  expect(plain(head)).toContain("lines 1-1 of 1")
+  p.key(char("/"))
+  for (const c of "x".repeat(200)) p.key(char(c))
+  const rows = p.view(60, 10)
+  expect(width(plain(rows.at(-1)!))).toBeLessThanOrEqual(60)
+  expect(p.cursor(10)![0]).toBeLessThanOrEqual(59)
 })

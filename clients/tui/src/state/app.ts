@@ -244,6 +244,8 @@ export class App {
   pager: Pager | undefined
   /** The tool the pager shows, by id: left and right step from it. */
   private pagerTool: string | undefined
+  /** What the tool's page was made from: when its output grows or its result comes, the page is made again. */
+  private pagerFrom: { result: unknown; live: unknown; ended: boolean } | undefined
   /** Until when a second Ctrl+C quits. */
   private quitArmed: number | undefined
   /** This folder's latest chats, for the home screen, newest first. */
@@ -367,6 +369,7 @@ export class App {
       pager.card = undefined
       pager.tag = "no longer waiting"
     }
+    this.followTool()
     this.noteFront()
     this.listeners.forEach((listener) => listener())
   }
@@ -408,7 +411,8 @@ export class App {
     const before = this.frontKey
     this.frontKey = front
     if (guardedFront(front)) this.guardFrom = this.now()
-    else if ((front === "input" || front === "edit") && (guardedFront(before) || before === "edit")) this.inputFrom = this.now()
+    // Closing the pager too: it may have shown a card answered while it was open.
+    else if ((front === "input" || front === "edit") && (guardedFront(before) || before === "edit" || before === "pager")) this.inputFrom = this.now()
   }
 
   /**
@@ -1612,6 +1616,8 @@ export class App {
       if (!typing && ((plainChar && !answers(card, key.char ?? "")) || editKey)) this.typed()
       // Enter, Esc and characters wait out the guard; the arrows only move.
       if (guarded && !typing && (key.name === "enter" || key.name === "escape" || key.name === "char")) return
+      // Typing (`allow`, or an `Other` answer) goes on under the guard, but its Enter waits it out: the card may have just come back.
+      if (guarded && typing && key.name === "enter") return
       return card.kind === "approval" ? this.approvalKey(key, card) : this.questionKey(key, card.questions)
     }
     // Just back after a card or a popup: Enter waits here too, so the `/`
@@ -2093,8 +2099,24 @@ export class App {
     const at = index ?? transcript.items.findLastIndex((item) => item.kind === "tool")
     const item = transcript.items[at]
     if (item?.kind !== "tool") return this.showToast("No tool to show yet")
-    this.openPager(toolPage(item.tool, transcript.cwd, true))
+    this.pagerTool = undefined
+    this.pager = toolPage(item.tool, transcript.cwd, true)
     this.pagerTool = item.tool.id
+    this.pagerFrom = { result: item.tool.result, live: item.tool.live, ended: item.tool.ended }
+    this.changed()
+  }
+
+  /** The tool the pager shows, made again where it was when its output grew or its result came. */
+  private followTool() {
+    if (!this.pager || this.pagerTool === undefined) return
+    const transcript = this.shownTranscript()
+    const item = transcript.items.find((i) => i.kind === "tool" && i.tool.id === this.pagerTool)
+    const from = this.pagerFrom
+    if (item?.kind !== "tool" || (item.tool.result === from?.result && item.tool.live === from?.live && item.tool.ended === from?.ended)) return
+    const page = toolPage(item.tool, transcript.cwd, true)
+    page.follow(this.pager)
+    this.pager = page
+    this.pagerFrom = { result: item.tool.result, live: item.tool.live, ended: item.tool.ended }
   }
 
   /** From the tool the pager shows to the one before (`step` -1) or after. */

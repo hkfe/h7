@@ -73,10 +73,17 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   rows = Math.max(3, rows)
   app.size = { columns, rows }
   // The pager covers everything, the chat's text selectable in it; a
-  // toast (copied, could not copy) shows under it while it lasts.
+  // toast (copied, could not copy) shows under it while it lasts, and
+  // else a row while a card it does not show waits for an answer.
   if (app.pager) {
     const toast = rows > 3 ? app.toastText() : undefined
-    const bottom: Line[] = toast ? [statusLine(app, columns)] : []
+    const shown = app.pager.card
+    const waiting = app.cards.filter((c) => (c.kind === "approval" ? c.requestId : c.questions.requestId) !== shown).length
+    const bottom: Line[] = toast
+      ? [statusLine(app, columns)]
+      : waiting > 0 && rows > 3
+        ? [clip([span("  "), span("◆", { fg: "accent", bold: true }), span(` ${waiting} waiting for you`, { fg: "t1" }), span(" · q closes this to answer", { fg: "t3" })], columns)]
+        : []
     const chat = app.pager.view(columns, rows - bottom.length)
     return { columns, rows, top: [], chat, chatTop: 0, owners: [], overlay: [], bottom, cursor: app.pager.cursor(rows - bottom.length) }
   }

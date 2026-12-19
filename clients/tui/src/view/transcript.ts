@@ -159,7 +159,12 @@ export class Transcript {
         break
       case "tool_output": {
         const tool = this.tool(event.id)
-        if (tool) tool.live = [...(tool.live ?? []), ...event.text.replace(/\r/g, "").replace(/\n$/, "").split("\n")].slice(-20)
+        if (tool) {
+          const live = [...(tool.live ?? []), ...event.text.replace(/\r/g, "").replace(/\n$/, "").split("\n")]
+          // Only the last 20 lines are kept while it runs: the pager says how many went.
+          if (live.length > 20) tool.liveCut = (tool.liveCut ?? 0) + live.length - 20
+          tool.live = live.slice(-20)
+        }
         break
       }
       case "tool_result": {

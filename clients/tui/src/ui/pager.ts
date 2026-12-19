@@ -7,7 +7,9 @@
 // go to the tools before and after it.
 //
 // Where text was cut before it came here, the row says by whom: `[h7 cut]`
-// where H7 cut it to fit, `[cut upstream]` where the CLI did.
+// where H7 cut it to fit, `[cut upstream]` where the CLI did. Only rows H7
+// makes, and the server's own cut note, are marked `[h7 cut]`: text a tool
+// was given or printed cannot pose as one.
 //
 //  Run seq 420                                        lines 411-420 of 420
 //  411  line 411
@@ -17,8 +19,8 @@
 
 import type { Key } from "../input/key"
 import type { Card } from "../state/app"
-import { type Line, type Style, fill, span, width, wrap } from "../view/text"
-import { type Mark, type Tool, absolute, markOf, startLine, stripAnsi, taskResult, toolVerb } from "../view/tools"
+import { type Line, type Style, cutTo, fill, graphemes, span, width, wrap } from "../view/text"
+import { type Mark, type Tool, absolute, markOf, running, startLine, stripAnsi, toolVerb } from "../view/tools"
 
 export { type Mark, markOf }
 
@@ -37,7 +39,11 @@ const HEAD: Style = { fg: "t3", bold: true }
 const MARK_LABEL: Record<Mark, string> = { h7: "[h7 cut] ", upstream: "[cut upstream] " }
 const MARK_STYLE: Record<Mark, Style> = { h7: ACCB, upstream: { fg: "t2", bold: true } }
 
-/** One row of a page: its text, how it is drawn, and a mark when it says text was cut. */
+/**
+ * One row of a page: its text, how it is drawn, and a mark when it says
+ * text was cut. A row with no `mark` key is marked as `markOf` says; one
+ * with `mark: undefined` is never marked.
+ */
 export interface PageRow {
   text: string
   style?: Style
@@ -58,6 +64,14 @@ interface Layout {
   owner: number[]
   /** The first screen row of each page row. */
   first: number[]
+  /** Each hit's style, in the order of `hits`: the screen rows it is drawn on have it. */
+  lit: Style[]
+}
+
+/** A hit: the row, and where in its text. */
+export interface Hit {
+  row: number
+  at: number
 }
 
 export class Pager {
@@ -85,7 +99,7 @@ export class Pager {
     rows: PageRow[],
     readonly steps = false,
   ) {
-    this.rows = rows.map((r) => ({ ...r, mark: r.mark ?? markOf(r.text) }))
+    this.rows = rows.map((r) => ({ ...r, mark: "mark" in r ? r.mark : markOf(r.text) }))
   }
 
   /** All of it, as text: what `c` copies. */
@@ -93,11 +107,27 @@ export class Pager {
     return this.rows.map((r) => r.text).join("\n")
   }
 
-  /** The rows that hold the query. */
-  hits(): number[] {
+  /** Every place the query is, two in one row apart. */
+  hits(): Hit[] {
     const q = this.query.toLowerCase()
     if (!q) return []
-    return this.rows.flatMap((r, i) => (r.text.toLowerCase().includes(q) ? [i] : []))
+    return this.rows.flatMap((r, row) => {
+      const out: Hit[] = []
+      const lower = r.text.toLowerCase()
+      for (let at = lower.indexOf(q); at >= 0; at = lower.indexOf(q, at + q.length)) out.push({ row, at })
+      return out
+    })
+  }
+
+  /** What `view` shows from here on, as `old` showed it: where it was and what it searched for. */
+  follow(old: Pager) {
+    this.top = old.top
+    this.query = old.query
+    this.typing = old.typing
+    // The hit shown, if the new rows still have it.
+    this.hit = old.hit < this.hits().length ? old.hit : -1
+    this.atEnd = old.atEnd
+    this.size = old.size
   }
 
   /**
@@ -152,16 +182,18 @@ export class Pager {
     if (this.hit < 0) {
       // The first hit from the row on top.
       const top = layout.owner[this.top] ?? 0
-      const at = hits.findIndex((h) => h >= top)
+      const at = hits.findIndex((h) => h.row >= top)
       this.hit = step === 1 ? (at < 0 ? 0 : at) : (at <= 0 ? hits.length : at) - 1
     } else this.hit = (this.hit + step + hits.length) % hits.length
-    // The screen row the hit is on, though a long row wraps it far down.
-    const row = hits[this.hit]!
+    // The screen row the hit is on, though a long row wraps it far down,
+    // a second hit in the row further than the first.
+    const row = hits[this.hit]!.row
+    const lit = layout.lit[this.hit]
     const from = layout.first[row]!
     const to = layout.first[row + 1] ?? layout.lines.length
     let at = from
     for (let i = from; i < to; i++) {
-      if (layout.lines[i]!.some((s) => s.style === HIT)) {
+      if (layout.lines[i]!.some((s) => s.style === lit)) {
         at = i
         break
       }
@@ -176,10 +208,10 @@ export class Pager {
   }
 
   /** Row `i` as screen rows: numbered, its mark first, wrapped. */
-  private draw(i: number, columns: number): Line[] {
+  private draw(i: number, columns: number, lit: Style[]): Line[] {
     const row = this.rows[i]!
     const { gutter, text } = this.widths(columns)
-    const body: Line = [...(row.mark ? [span(MARK_LABEL[row.mark], MARK_STYLE[row.mark])] : []), ...this.highlight(row)]
+    const body: Line = [...(row.mark ? [span(MARK_LABEL[row.mark], MARK_STYLE[row.mark])] : []), ...this.highlight(row, lit)]
     const wrapped = wrap(body, text)
     return (wrapped.length > 0 ? wrapped : [[]]).map((r, n) => [span(n === 0 ? String(i + 1).padStart(gutter) : " ".repeat(gutter), LNUM), span("  "), ...r])
   }
@@ -192,10 +224,10 @@ export class Pager {
     const { columns } = this.size
     const old = this.layout
     if (old && old.columns === columns && old.query === this.query) return old
-    const layout: Layout = { columns, query: this.query, lines: [], owner: [], first: [] }
+    const layout: Layout = { columns, query: this.query, lines: [], owner: [], first: [], lit: [] }
     for (let i = 0; i < this.rows.length; i++) {
       layout.first.push(layout.lines.length)
-      for (const line of this.draw(i, columns)) {
+      for (const line of this.draw(i, columns, layout.lit)) {
         layout.lines.push(line)
         layout.owner.push(i)
       }
@@ -208,8 +240,8 @@ export class Pager {
     return layout
   }
 
-  /** The row's text, with what is searched for lit. */
-  private highlight(row: PageRow): Line {
+  /** The row's text, with what is searched for lit: each hit a style of its own, added to `lit`. */
+  private highlight(row: PageRow, lit: Style[]): Line {
     const style = row.mark ? (row.mark === "h7" ? ACC : T2) : (row.style ?? T2)
     const q = this.query.toLowerCase()
     if (!q || !row.text.toLowerCase().includes(q)) return [span(row.text.replace(/\t/g, "    "), style)]
@@ -218,7 +250,9 @@ export class Pager {
     let from = 0
     for (let at = lower.indexOf(q); at >= 0; at = lower.indexOf(q, at + q.length)) {
       if (at > from) out.push(span(row.text.slice(from, at), style))
-      out.push(span(row.text.slice(at, at + q.length), HIT))
+      const hit = { ...HIT }
+      lit.push(hit)
+      out.push(span(row.text.slice(at, at + q.length), hit))
       from = at + q.length
     }
     if (from < row.text.length) out.push(span(row.text.slice(from), style))
@@ -233,7 +267,8 @@ export class Pager {
   private scrollTo(top: number) {
     const max = this.maxTop()
     this.top = Math.max(0, Math.min(top, max))
-    this.atEnd = top >= max
+    // At the end only when there is an end to be at, or End was pressed.
+    this.atEnd = top >= max && (max > 0 || top === Number.MAX_SAFE_INTEGER)
   }
 
   /** The whole window, `columns` by `rows`: the title, the rows, the keys. */
@@ -250,8 +285,9 @@ export class Pager {
     const total = this.rows.length
     const where = total === 0 ? "empty" : `lines ${first + 1}-${last + 1} of ${total}`
     const tag = this.tag ? ` · ${this.tag}` : ""
-    const room = Math.max(0, columns - width(where) - width(tag) - 2)
-    const name = width(this.title) > room ? `${[...this.title].slice(0, Math.max(0, room - 1)).join("")}…` : this.title
+    const room = Math.max(1, columns - width(where) - width(tag) - 2)
+    // Cut by what it takes on screen: a wide character takes two columns.
+    const name = cutTo(this.title, room)
     const title = `${name}${tag}`
     const head = fill([span(title, ACCB), span(" ".repeat(Math.max(1, columns - width(title) - width(where))), T3), span(where, T3)], columns)
     return [head, ...body.map((l) => fill(l, columns)), fill(this.footer(), columns)]
@@ -259,7 +295,7 @@ export class Pager {
 
   /** The keys, or the search being typed. */
   private footer(): Line {
-    if (this.typing !== undefined) return [span("/", ACCB), span(this.typing, T1), span("   enter find · esc cancel", T3)]
+    if (this.typing !== undefined) return [span("/", ACCB), span(this.typed(), T1), span(this.typingKeys(), T3)]
     const keys: Line = [span("↑↓ pgup pgdn home end", T2), span(" · ", T3), span("/", T2), span(" search", T3)]
     const hits = this.hits()
     if (this.query) {
@@ -271,9 +307,28 @@ export class Pager {
     return keys
   }
 
-  /** Where the cursor goes: after the search being typed. */
+  /** The keys after the search being typed, while they leave it room. */
+  private typingKeys(): string {
+    const keys = "   enter find · esc cancel"
+    return this.size.columns - 2 - width(keys) >= 10 ? keys : ""
+  }
+
+  /** The search being typed, as much of its end as fits before the cursor and the keys. */
+  private typed(): string {
+    const room = Math.max(1, this.size.columns - 2 - width(this.typingKeys()))
+    const typing = this.typing ?? ""
+    if (width(typing) <= room) return typing
+    let out = ""
+    for (const c of graphemes(typing).reverse()) {
+      if (width(c + out) > room) break
+      out = c + out
+    }
+    return out
+  }
+
+  /** Where the cursor goes: after the search being typed, never past the edge. */
   cursor(rows: number): [number, number] | undefined {
-    return this.typing === undefined ? undefined : [1 + width(this.typing), rows - 1]
+    return this.typing === undefined ? undefined : [Math.min(this.size.columns - 1, 1 + width(this.typed())), rows - 1]
   }
 }
 
@@ -282,38 +337,78 @@ const str = (input: unknown, key: string) => {
   return typeof value === "string" ? value : ""
 }
 
+const isObject = (value: unknown): value is Input => value !== null && typeof value === "object" && !Array.isArray(value)
+
+/** The kind of value a branch draws for a key: a key of another kind is not drawn, so it shows as JSON. */
+type Kind = "string" | "boolean" | "array"
+
+/** The keys of `input` a branch drew: those `kinds` names, with a value of that kind. */
+function drawnKeys(input: Input, kinds: Record<string, Kind>): string[] {
+  return Object.keys(kinds).filter((k) => k in input && (Array.isArray(input[k]) ? "array" : typeof input[k]) === kinds[k])
+}
+
+/** How a text's lines end: CRLF, LF, mixed, or undefined with no line break. */
+function endingOf(text: string): string | undefined {
+  const crlf = text.match(/\r\n/g)?.length ?? 0
+  const lf = (text.match(/\n/g)?.length ?? 0) - crlf
+  if (crlf === 0 && lf === 0) return undefined
+  return crlf === 0 ? "LF" : lf === 0 ? "CRLF" : "mixed CRLF and LF"
+}
+
+/** Each line break, CRLF or LF, in order. */
+const breaks = (text: string): string => (text.match(/\r?\n/g) ?? []).map((b) => (b === "\n" ? "n" : "r")).join("")
+
+/** The final line break: CRLF, LF, or undefined when there is none. */
+const finalOf = (text: string) => (text.endsWith("\r\n") ? "CRLF" : text.endsWith("\n") ? "LF" : undefined)
+
+/** A note row: what the lines drawn do not show. */
+const note = (text: string): PageRow => ({ text, style: T3, mark: undefined })
+
 /** What changes in an edit that its lines do not show: the line endings, the last newline. */
 function endings(old: string, fresh: string): PageRow[] {
   if (!old || !fresh) return []
   const out: PageRow[] = []
-  // The text's own line ending, else its final one's; none when it has no line break.
-  const last = (t: string) => (t.endsWith("\r\n") ? "CRLF" : t.endsWith("\n") ? "LF" : undefined)
-  const kind = (t: string) => {
-    const body = t.replace(/\r?\n$/, "")
-    return body.includes("\n") ? (body.includes("\r\n") ? "CRLF" : "LF") : last(t)
-  }
-  const [from, to] = [kind(old), kind(fresh)]
-  if (from && to && from !== to) out.push({ text: `line endings change from ${from} to ${to}`, style: T3 })
-  if (!last(old) !== !last(fresh)) out.push({ text: last(old) ? "the final newline is removed" : "a final newline is added", style: T3 })
+  const [from, to] = [endingOf(old), endingOf(fresh)]
+  if (from && to && from !== to) out.push(note(`line endings change from ${from} to ${to}`))
+  else if (from === "mixed CRLF and LF" && to === from && breaks(old) !== breaks(fresh)) out.push(note("which lines end in CRLF changes"))
+  const [a, b] = [finalOf(old), finalOf(fresh)]
+  if (!a !== !b) out.push(note(a ? "the final newline is removed" : "a final newline is added"))
+  else if (a && b && a !== b && from === to) out.push(note(`the final newline changes from ${a} to ${b}`))
+  return out
+}
+
+/** What a whole text's lines do not show: CRLF or mixed line endings, no newline at the end. */
+function textNotes(text: string): PageRow[] {
+  const out: PageRow[] = []
+  const kind = endingOf(text)
+  if (kind && kind !== "LF") out.push(note(`line endings: ${kind}`))
+  if (text && !text.endsWith("\n")) out.push(note("no newline at the end"))
   return out
 }
 
 /**
- * An edit's rows: each removed line, then each added one, signed. `starts`
- * are where a finished edit's parts start; before it runs, an edit starts
- * where its old text is in the file.
+ * An edit's rows: each removed line, then each added one, signed, and
+ * with `each` (a MultiEdit) the rest of the edit's keys. `starts` are
+ * where a finished edit's parts start; "file" before it runs, when it
+ * starts where its old text is in the file.
  */
-function diff(edits: Input[], path: string, starts?: number[]): PageRow[] {
+function diff(edits: unknown[], path: string, starts: number[] | "file", each: boolean): PageRow[] {
   const out: PageRow[] = []
   edits.forEach((edit, i) => {
     if (i > 0) out.push({ text: "" })
+    if (!isObject(edit)) {
+      out.push(...rowsOf(JSON.stringify(edit ?? null, null, 2), T1))
+      return
+    }
     const old = str(edit, "old_string")
     const fresh = str(edit, "new_string")
-    const start = starts?.[i] ?? (path ? startLine(path, old) : 1)
-    out.push({ text: `@@ line ${start}`, style: HEAD })
+    const start = starts === "file" ? (path ? startLine(path, old) : 1) : starts[i]
+    const all = each && edit.replace_all === true ? "   (replace all)" : ""
+    out.push({ text: `@@ ${start === undefined ? "line not known" : `line ${start}`}${all}`, style: HEAD })
     out.push(...endings(old, fresh))
     for (const l of lines(old)) out.push({ text: `- ${l}`, style: { fg: "del_fg" } })
     for (const l of lines(fresh)) out.push({ text: `+ ${l}`, style: { fg: "add_fg" } })
+    if (each) out.push(...others(edit, drawnKeys(edit, { old_string: "string", new_string: "string", replace_all: "boolean" }), []))
   })
   return out
 }
@@ -326,45 +421,50 @@ function others(input: Input, drawn: string[], before: PageRow[]): PageRow[] {
 }
 
 /** What a tool was asked to do, whole: a command, a diff, a file, and the rest of its input as JSON. */
-function inputRows(tool: string, input: unknown, cwd: string, starts?: number[]): PageRow[] {
+function inputRows(tool: string, input: unknown, cwd: string, starts: number[] | "file"): PageRow[] {
   if (typeof input === "string") return rowsOf(input, T1)
-  if (input === null || typeof input !== "object" || Array.isArray(input)) return rowsOf(JSON.stringify(input ?? {}, null, 2), T1)
-  const given = input as Input
-  let drawn: string[]
+  if (!isObject(input)) return rowsOf(JSON.stringify(input ?? {}, null, 2), T1)
+  const given = input
+  let kinds: Record<string, Kind>
   let rows: PageRow[]
   switch (tool) {
     case "Bash":
     case "PowerShell": {
       const description = str(given, "description")
-      drawn = ["command", "description"]
+      kinds = { command: "string", description: "string" }
       rows = [...rowsOf(str(given, "command"), T1), ...(description ? [{ text: "" }, { text: description, style: T3 }] : [])]
       break
     }
-    case "Edit":
-    case "MultiEdit": {
-      const edits = tool === "Edit" ? [given] : Array.isArray(given.edits) ? (given.edits as Input[]) : []
+    case "Edit": {
       const path = str(given, "file_path")
-      const all = tool === "Edit" && given.replace_all === true
-      drawn = tool === "Edit" ? ["file_path", "old_string", "new_string", "replace_all"] : ["file_path", "edits"]
-      rows = [{ text: path + (all ? "   (replace all)" : ""), style: T1 }, { text: "" }, ...diff(edits, absolute(path, cwd), starts)]
+      kinds = { file_path: "string", old_string: "string", new_string: "string", replace_all: "boolean" }
+      rows = [{ text: path + (given.replace_all === true ? "   (replace all)" : ""), style: T1 }, { text: "" }, ...diff([given], absolute(path, cwd), starts, false)]
       break
     }
-    case "Write":
-      drawn = ["file_path", "content"]
-      rows = [{ text: str(given, "file_path"), style: T1 }, { text: "" }, ...rowsOf(str(given, "content"))]
+    case "MultiEdit": {
+      const path = str(given, "file_path")
+      kinds = { file_path: "string", edits: "array" }
+      rows = [{ text: path, style: T1 }, { text: "" }, ...diff(Array.isArray(given.edits) ? given.edits : [], absolute(path, cwd), starts, true)]
       break
+    }
+    case "Write": {
+      const content = str(given, "content")
+      kinds = { file_path: "string", content: "string" }
+      rows = [{ text: str(given, "file_path"), style: T1 }, ...textNotes(content), { text: "" }, ...rowsOf(content)]
+      break
+    }
     case "NotebookEdit":
-      drawn = ["notebook_path", "new_source"]
+      kinds = { notebook_path: "string", new_source: "string" }
       rows = [{ text: str(given, "notebook_path"), style: T1 }, { text: "" }, ...rowsOf(str(given, "new_source"))]
       break
     case "ExitPlanMode":
-      drawn = ["plan"]
+      kinds = { plan: "string" }
       rows = rowsOf(str(given, "plan"), T1)
       break
     default:
       return rowsOf(JSON.stringify(given, null, 2), T1)
   }
-  return [...rows, ...others(given, drawn, rows)]
+  return [...rows, ...others(given, drawnKeys(given, kinds), rows)]
 }
 
 /** The title a tool's page has: its verb and what it works on. */
@@ -373,12 +473,25 @@ function titleOf(tool: string, input: unknown, cwd: string): string {
   return t.target ? `${t.verb} ${t.target}` : t.verb
 }
 
-/** An approval's whole input, as the server sent it; first, when H7 cut it, a row that says so. */
+/**
+ * `[h7 cut]` for the server's own cut note in a row of input (a diff's
+ * too, and at the end of a string drawn as JSON) and for its `h7_cut`
+ * stub; else no mark.
+ */
+const inputMark = (text: string): Mark | undefined =>
+  markOf(text.replace(/^[-+] /, "")) === "h7" || /^\s*"h7_cut"\s*:/.test(text) || /\\n\[\d+ more bytes cut\]",?$/.test(text) ? "h7" : undefined
+
+/**
+ * An approval's whole input, as the server sent it; first, when H7 cut
+ * it, a row that says so. The input is the agent's: only when the server
+ * cut it are its cut notes marked.
+ */
 export function approvalPage(card: Approval, cwd: string): Pager {
-  const note: PageRow[] = card.cut
-    ? [{ text: "[h7 cut] this input was too large to send whole: what follows is not all of it. Claude gets the whole input if you allow it.", mark: "h7" }, { text: "" }]
+  const head: PageRow[] = card.cut
+    ? [{ text: "this input was too large to send whole: what follows is not all of it. The agent gets the whole input if you allow it.", mark: "h7" }, { text: "" }]
     : []
-  const pager = new Pager(titleOf(card.tool, card.input, cwd), [...note, ...inputRows(card.tool, card.input, cwd)])
+  const input = inputRows(card.tool, card.input, cwd, "file").map((r) => ({ ...r, mark: card.cut ? inputMark(r.text) : undefined }))
+  const pager = new Pager(titleOf(card.tool, card.input, cwd), [...head, ...input])
   pager.card = card.requestId
   pager.tag = "approval"
   return pager
@@ -386,21 +499,28 @@ export function approvalPage(card: Approval, cwd: string): Pager {
 
 /**
  * A tool's whole input and output: what an open tool shows, without H7's
- * cut. `steps`: left and right go to the tools before and after it.
+ * cut. `steps`: left and right go to the tools before and after it. While
+ * it runs, the output is what is kept of it, and a row says what is not.
  */
 export function toolPage(tool: Tool, cwd: string, steps = false): Pager {
   const output = tool.result ? stripAnsi(tool.result.output).replace(/\r/g, "").trimEnd() : (tool.live ?? []).map(stripAnsi).join("\n")
-  const said = tool.name === "Task" || tool.name === "Agent" ? taskResult(output).text : output
-  // A finished edit starts where the card found it, else where the output's numbers say.
+  // A finished edit starts where the card found it, else where the output's
+  // numbers say. One that did not finish, nowhere known: the file now is
+  // not the file it saw.
   const input = tool.input as Input | null
   const edits = tool.name === "Edit" ? [input] : tool.name === "MultiEdit" ? input?.edits : undefined
-  const starts = tool.result && Array.isArray(edits) ? (tool.starts ?? edits.map((e) => startLine("", str(e, "new_string"), output))) : undefined
+  const starts = tool.result && Array.isArray(edits) ? (tool.starts ?? edits.map((e) => startLine("", str(e, "new_string"), output))) : []
+  const dropped: PageRow[] = !tool.result && tool.liveCut
+    ? [{ text: `${tool.liveCut} earlier lines are not kept while it runs${running(tool) ? ": all of it shows here when it ends" : ", and it ended without its output"}`, mark: "h7" }]
+    : []
   const rows: PageRow[] = [
     { text: "input", style: HEAD },
-    ...inputRows(tool.name, tool.input, cwd, starts),
+    // The input is the agent's: only the server's own cut note in it is marked.
+    ...inputRows(tool.name, tool.input, cwd, starts).map((r) => ({ ...r, mark: inputMark(r.text) })),
     { text: "" },
     { text: tool.result?.isError ? "output (failed)" : tool.result ? "output" : "output so far", style: HEAD },
-    ...rowsOf(said, tool.result?.isError ? { fg: "err" } : T2),
+    ...dropped,
+    ...rowsOf(output, tool.result?.isError ? { fg: "err" } : T2),
   ]
   return new Pager(titleOf(tool.name, tool.input, cwd), rows, steps)
 }
