@@ -440,3 +440,46 @@ fn updates_shows_what_is_newer_with_its_notes() {
     let failed = list(&mut w.scripts, "plugins");
     assert_eq!(failed["empty"], "the registry: no Python");
 }
+
+#[test]
+fn words_after_plugins_find_the_plugins_that_have_them() {
+    let mut w = world("");
+    // In any case, by name or what a plugin says it does.
+    assert!(w.scripts.run_command_from(Some(1), "plugins", "GIT", None));
+    let found = list(&mut w.scripts, "plugins");
+    assert_eq!(ids(&found), ["git"]);
+    assert!(
+        found["title"].as_str().unwrap().contains("\"GIT\""),
+        "{found}"
+    );
+    // A view first, then the words; every word must be there.
+    assert!(
+        w.scripts
+            .run_command_from(Some(1), "plugins", "profile manager", None)
+    );
+    let found = list(&mut w.scripts, "plugins");
+    assert!(
+        found["title"].as_str().unwrap().contains("[Profile]"),
+        "{found}"
+    );
+    assert!(ids(&found).iter().all(|id| id == "manager"), "{found}");
+    assert!(
+        w.scripts
+            .run_command_from(Some(1), "plugins", "git nothing-like-this", None)
+    );
+    let found = list(&mut w.scripts, "plugins");
+    assert!(ids(&found).is_empty());
+    assert_eq!(found["empty"], "nothing matches \"git nothing-like-this\"");
+    // / puts the view and the words on the command line.
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "/", None, SIZE, None)
+    );
+    let action = shown(&mut w.scripts);
+    assert!(
+        action.iter().any(
+            |p| p["kind"] == "action" && p["arg"] == "/plugins installed git nothing-like-this"
+        ),
+        "{action:?}"
+    );
+}
