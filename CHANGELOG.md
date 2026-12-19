@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Plugin registry.** `index.v2.json` lists each plugin's versions, builds,
+  release notes and reasons for yanking a version.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

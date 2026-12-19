@@ -45,6 +45,8 @@ class PlanTest(unittest.TestCase):
 
     def test_plugin_registry(self):
         self.assertEqual(runs(["plugin-registry/motion/init.luau"]), {"rust", "e2e", "qa", "snap", "index", "luau"})
+        for path in ("plugin-registry/index.v2.json", "plugin-registry/yanked.toml", "server/h7-lua/src/api_version.rs"):
+            self.assertIn("index", runs([path]), path)
 
     def test_python_tools(self):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
