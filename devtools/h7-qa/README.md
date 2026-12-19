@@ -88,7 +88,8 @@ What a person typed is in it, so it goes to `qa/private/<name>.toml`,
 which git ignores, until someone has read it: `--reviewed --out FILE`
 writes it elsewhere. Not recorded yet: ids that came in events
 (approvals, questions) and Claude's replies (the scenario uses the
-default fixture).
+default fixture, which replays one turn). It also refuses images (the
+tap keeps only their size) and nulls (TOML has none).
 
 ## Isolation
 
