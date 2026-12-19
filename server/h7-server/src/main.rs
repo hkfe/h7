@@ -15,6 +15,7 @@ mod bug;
 mod commands;
 mod conn;
 mod crash;
+mod debug_cmd;
 mod events;
 mod hub;
 mod job;
@@ -59,6 +60,7 @@ fn main() -> ExitCode {
         Some("scrub") => return scrub_command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
         Some("plugin") => return plugin_command(&args[1..]),
+        Some("debug") => return debug_cmd::command(&args[1..]),
         Some("--version" | "-V") => {
             // A testkit build says so: a release must never be one.
             let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
