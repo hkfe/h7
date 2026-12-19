@@ -104,14 +104,16 @@ impl<T> DerefMut for Timed<'_, T> {
 
 impl<T> Drop for Timed<'_, T> {
     fn drop(&mut self) {
-        // Let go first: the sink must never run under the lock.
+        // The hold ends here, before letting go; then let go, so the sink
+        // never runs under the lock.
+        let timing = self.timing.take().map(|t| (t.got.elapsed(), t));
         drop(self.guard.take());
-        if let Some(t) = self.timing.take() {
+        if let Some((hold, t)) = timing {
             (t.sink)(Held {
                 lock: t.lock,
                 site: t.site,
                 wait: t.wait,
-                hold: t.got.elapsed(),
+                hold,
             });
         }
     }
@@ -149,6 +151,7 @@ mod tests {
         let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
         let mutex = Arc::new(TimedMutex::new("test.wait", 0u32));
         let (taken, wait_for_it) = mpsc::channel();
+        let holder_line = line!() + 4;
         let holder = {
             let mutex = Arc::clone(&mutex);
             thread::spawn(move || {
@@ -159,18 +162,26 @@ mod tests {
             })
         };
         wait_for_it.recv().unwrap();
+        // Only what happens inside the calls is asserted, not how threads
+        // are scheduled: the wait lies within the lock call, the hold
+        // within the guard's life.
+        let asked = Instant::now();
         let guard = mutex.lock_into(Location::caller(), Some(keep));
+        let got = Instant::now();
         assert_eq!(*guard, 1);
         drop(guard);
+        let let_go = Instant::now();
         holder.join().unwrap();
 
         let held = seen("test.wait");
         assert_eq!(held.len(), 2, "{held:?}");
-        let first = held.iter().max_by_key(|h| h.hold).unwrap();
-        assert!(first.hold >= Duration::from_millis(50), "{first:?}");
-        let second = held.iter().max_by_key(|h| h.wait).unwrap();
-        assert!(second.wait >= Duration::from_millis(30), "{second:?}");
-        assert!(second.hold < first.hold, "{held:?}");
+        let (first, second): (Vec<_>, Vec<_>) =
+            held.iter().partition(|h| h.site.line() == holder_line);
+        let (first, second) = (first[0], second[0]);
+        // The holder slept 60 ms with the lock held.
+        assert!(first.hold >= Duration::from_millis(60), "{first:?}");
+        assert!(second.wait <= got - asked, "{second:?}");
+        assert!(second.hold <= let_go - got, "{second:?}");
     }
 
     #[track_caller]
@@ -195,10 +206,9 @@ mod tests {
         let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
         let mutex = TimedMutex::new("test.off", 0u32);
         *mutex.lock_into(Location::caller(), None) += 1;
-        // Nobody taps locks in a unit test: `lock` does not time.
-        *mutex.lock() += 1;
-        assert_eq!(*mutex.lock(), 2);
+        assert_eq!(*mutex.lock_into(Location::caller(), None), 1);
         assert!(seen("test.off").is_empty());
+        // `lock` itself, tapped and not: see `tap`'s tests.
     }
 
     #[test]

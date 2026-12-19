@@ -562,6 +562,14 @@ mod tests {
 
     use super::*;
 
+    /// Tests that add tappers or need none: one at a time, as the tapper
+    /// counts are global.
+    static TAPPER_COUNTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn counts_to_myself() -> std::sync::MutexGuard<'static, ()> {
+        TAPPER_COUNTS.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     #[test]
     fn a_plugin_entry_names_the_plugin_and_its_time() {
         let ran = plugin_record("motion", "event", Some(Duration::from_micros(4_217)));
@@ -599,6 +607,7 @@ mod tests {
 
     #[test]
     fn locks_are_timed_only_while_a_tapper_names_them() {
+        let _mine = counts_to_myself();
         assert!(!locks_tapped());
         let wire = Subscriber::new(Some(&TapFilter::default()));
         assert!(!locks_tapped());
@@ -610,6 +619,44 @@ mod tests {
         drop(locks);
         drop(wire);
         assert!(!locks_tapped());
+    }
+
+    /// The `lock.held` records for `lock` waiting on `listener`.
+    fn holds_of(listener: &mut Subscriber, lock: &str) -> Vec<TapRecord> {
+        let mut found = Vec::new();
+        while let Ok(record) = listener.receiver.try_recv() {
+            if record.kind == TapKind::Lock && record.body["lock"] == lock {
+                found.push((*record).clone());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_timed_mutex_taps_its_holds_with_the_callers_site() {
+        use crate::lock_timing::TimedMutex;
+        let _mine = counts_to_myself();
+        let mutex = TimedMutex::new("test.tapped", 0u32);
+
+        // A tapper, but not of locks: nothing.
+        let mut wire = Subscriber::new(Some(&TapFilter::default()));
+        *mutex.lock() += 1;
+        assert!(holds_of(&mut wire, "test.tapped").is_empty());
+        drop(wire);
+
+        let mut locks = Subscriber::new(Some(&TapFilter {
+            kinds: vec![TapKind::Lock],
+            ..TapFilter::default()
+        }));
+        let line = line!() + 1;
+        *mutex.lock() += 1;
+        let held = holds_of(&mut locks, "test.tapped");
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(held[0].body["type"], "lock.held");
+        let site = held[0].body["site"].as_str().unwrap();
+        assert!(site.ends_with(&format!("src/tap.rs:{line}")), "{site}");
+        assert!(held[0].body["hold_us"].is_u64(), "{:?}", held[0].body);
+        assert!(held[0].body["wait_us"].is_u64(), "{:?}", held[0].body);
     }
 
     #[test]
@@ -638,6 +685,7 @@ mod tests {
 
     #[test]
     fn emit_builds_nothing_when_nobody_listens() {
+        let _mine = counts_to_myself();
         // Other tests in this binary may tap; this one only runs the
         // check when nobody does.
         if listening() {
