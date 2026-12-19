@@ -1432,6 +1432,19 @@ impl State {
                     status.context_window = *context_window;
                 }
                 status.cost_usd = *cost_usd;
+                // The main agent's requests end with its turn (clients drop
+                // their cards on `turn_ended`); a subagent may still ask.
+                let agents = &self.agents;
+                let ended: Vec<String> = (self.pending.keys())
+                    .filter(|id| agents.for_request(id).is_none())
+                    .cloned()
+                    .collect();
+                for id in ended {
+                    self.pending.remove(&id);
+                    self.offers.remove(&id);
+                    self.regating.remove(&id);
+                    self.vetoed.remove(&id);
+                }
             }
             Event::Ended { .. } => {
                 status.busy = false;
@@ -1569,6 +1582,47 @@ mod tests {
             event: Box::new(Event::Text { text: "x".into() }),
         });
         assert!(!state.status.busy);
+    }
+
+    // Clients drop the main agent's cards on `turn_ended`: a request still
+    // open then would leave the thread "needing you" with nothing to answer.
+    #[test]
+    fn a_turn_end_closes_the_main_agents_requests_but_not_a_subagents() {
+        let session = Session::new(
+            PathBuf::from("claude"),
+            PathBuf::from("."),
+            None,
+            None,
+            None,
+            Vec::new(),
+            0,
+        );
+        let mut state = session.state();
+        let see = |state: &mut State, event: Event| {
+            state.fold(&event);
+            state.agents.fold(&event, 0);
+        };
+        see(&mut state, task("task-1", "look around"));
+        see(&mut state, asks("main", "rm -rf build"));
+        let mut from_agent = asks("sub", "ls");
+        if let Event::ApprovalNeeded { tool_use_id, .. } = &mut from_agent {
+            *tool_use_id = Some("task-1".into());
+        }
+        see(&mut state, from_agent);
+        assert_eq!(state.pending.len(), 2);
+        see(
+            &mut state,
+            Event::TurnEnded {
+                usage: serde_json::Value::Null,
+                context_tokens: 0,
+                context_window: 0,
+                cost_usd: 0.0,
+                duration_ms: 0,
+                is_error: false,
+            },
+        );
+        assert_eq!(state.pending.keys().collect::<Vec<_>>(), ["sub"]);
+        assert_eq!(state.phase(), Phase::Waiting);
     }
 
     fn task(id: &str, what: &str) -> Event {
