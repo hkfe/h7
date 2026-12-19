@@ -1288,6 +1288,100 @@ async fn a_question_asked_as_scripts_reload_is_answered() {
     ui_until(&mut client, |p| p["text"] == "Fixing the build").await;
 }
 
+// Issue #290: a plugin installed while a chat was open loaded, and H7 said
+// "scripts reloaded", but it never heard the chat open: one that starts on
+// `opened` (asks for a permission, shows a segment) waited for a restart,
+// and the other window was not told that the commands changed.
+#[tokio::test]
+async fn a_plugin_added_while_chats_are_open_starts_in_every_window() {
+    let server = Server::start();
+    without_bundled(&server);
+    let dir = server.folder("chat", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.control.json"),
+        r#"{"complete":"Fixing the build"}"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let id = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    let mut other = server.client().await;
+    other
+        .request(json!({"type":"session.open","session_id":id,"cwd":dir}))
+        .await
+        .unwrap();
+    // The scripts have heard the chat open (jobs run in order).
+    client
+        .request(json!({"type":"commands.list","cwd":dir}))
+        .await
+        .unwrap();
+    script(
+        &server,
+        "late.luau",
+        r#"--! permissions: model
+           h7.command("late", "Came late", function(args, ctx) end)
+           h7.on("opened", function(event, ctx)
+             ctx.status("late " .. event.kind)
+             h7.complete({ model = "haiku", prompt = "hi", max_tokens = 30 }, function(answer, ctx)
+               ctx.notify(answer.text or ("no: " .. answer.error))
+             end)
+           end)"#,
+    );
+    // The other window hears the folder's keys again: its cue to list
+    // the commands, and /late is there.
+    let listed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            ui_until(&mut other, |p| p["kind"] == "keys").await;
+            let listed = other
+                .request(json!({"type":"commands.list","cwd":dir,"session_id":id}))
+                .await
+                .unwrap();
+            let names: Vec<String> = (listed["commands"].as_array().unwrap().iter())
+                .filter_map(|c| c["name"].as_str().map(str::to_string))
+                .collect();
+            if names.iter().any(|n| n == "late") {
+                break names;
+            }
+        }
+    })
+    .await
+    .expect("the other window was not told of the reload");
+    assert!(listed.iter().any(|n| n == "late"), "{listed:?}");
+    // The new script heard the chat open: its segment shows, and it asks
+    // for its permission now, not after a restart.
+    let shown = tokio::time::timeout(
+        Duration::from_secs(10),
+        ui_until(&mut client, |p| p["kind"] == "status"),
+    )
+    .await
+    .expect("the new script did not hear opened");
+    assert_eq!(
+        (&shown["key"], &shown["text"]),
+        (&json!("late.luau"), &json!("late opened")),
+        "{shown}"
+    );
+    let pick = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let message = next_ui(&mut client).await;
+            if message["piece"]["kind"] == "pick" {
+                break message;
+            }
+        }
+    })
+    .await
+    .expect("the new script's permission question never came");
+    assert_eq!(
+        pick["piece"]["title"],
+        "Let the late plugin ask Claude models with your Claude account?"
+    );
+    let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    client.request(reply).await.unwrap();
+    ui_until(&mut client, |p| p["text"] == "Fixing the build").await;
+}
+
 // Item 8 end to end: after the first exchange the autotitle default asks
 // a small model (fake-claude headless) and names the chat; every window
 // hears it. H7's defaults are not asked about.

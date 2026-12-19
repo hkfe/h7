@@ -1049,3 +1049,15 @@ test("the folder is shortened to ~ only inside the home folder, not in a sibling
   w = await world(undefined, "/work/demo", { home: "/work/demo" })
   expect(w.app.folder()).toBe("~")
 })
+
+// Issue #290: a plugin installed while H7 ran said "scripts reloaded", but
+// its commands were not in the `/` menu until the chat was opened again.
+test("when the scripts reload, the commands are listed again", async () => {
+  const commands: import("../src/protocol").Command[] = []
+  w = await world({ ...demo, commands })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  commands.push({ name: "celebrate", description: "A popup that sparkles", source: "script", runs: true })
+  // A reload sends the folder's theme, motion, keys and words again.
+  w.server.ui({ kind: "keys", bindings: [] }, w.app.session!.session_id)
+  await waitFor(() => w.app.commands.some((c) => c.name === "celebrate"), "the new command")
+})
