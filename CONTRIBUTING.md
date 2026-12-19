@@ -331,8 +331,9 @@ Reports:
   or a squash is refused.
 - Releases, the branches and the version: see [RELEASING.md](RELEASING.md).
   Security reports: see [SECURITY.md](SECURITY.md).
-- No `Co-Authored-By` lines and no AI attribution in commits or pull
-  requests ([AGENTS.md](AGENTS.md)).
+- Commits and pull requests made by a coding agent end with the h7-agent
+  `Co-authored-by` line and carry no other AI attribution
+  ([AGENTS.md](AGENTS.md)).
 
 ## Writing a plugin
 

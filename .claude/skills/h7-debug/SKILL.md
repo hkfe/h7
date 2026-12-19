@@ -17,7 +17,8 @@ description: Watch a running h7-server through its debug tap with `h7 debug` (or
 - A recording holds what was typed and what the model said (records
   marked `sensitive`). Read it before you share it, or record with
   `--redact`. Never commit a raw recording.
-- No attribution lines in commits or pull requests.
+- Commits and pull requests end with the h7-agent co-author line and no
+  other attribution (AGENTS.md).
 
 ## Run
 

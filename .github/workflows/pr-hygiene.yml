@@ -29,3 +29,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Label
         run: scripts/pr-label.sh "$PR"
+      # Warns (never fails) on agent PRs missing the h7-agent co-author line.
+      - name: Co-author
+        continue-on-error: true
+        run: python3 .github/scripts/coauthor_check.py "$PR"
