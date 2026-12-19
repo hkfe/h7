@@ -1,21 +1,28 @@
 --! permissions: history
--- /usage [days]: the tokens Claude used in the last `days` days (30 if
--- not given), by day or by model, each with a bar and an estimated cost.
+-- /usage [days] shows tokens and costs for the last 30 days by default.
 --
--- Tokens come from Claude's own chat files (h7.history.usage), so a reply
--- counts once whichever window or tool it came from. The first time, H7
--- asks whether this plugin may read your chats. Costs are estimates from
--- usage/prices.luau (list prices; a subscription is not billed by the
--- token) and are marked "est."; a model without a price shows "?".
+-- Day and model tokens come from Claude's chat files (h7.history.usage).
+-- H7 asks permission to read them the first time. Model costs and days
+-- without recorded turns use list prices from usage/prices.luau ("est.",
+-- or "?" for an unknown price). Other costs are CLI-reported turn deltas
+-- recorded while this plugin runs. A missing delta counts as $0. Days are UTC.
 --
---   tab    by day / by model
+-- The thread view shows recorded totals for chats active in these days.
+-- Its bars compare costs. Day and model bars compare token counts.
+--
+--   tab    by day / by model / by thread
+--   enter  show a thread's last 50 turns, newest first
 --   r      read again
---   esc    close
+--   esc    back from turns, otherwise close
+--   q      close
 --
 -- H7 installs this file as <h7-home>/scripts/usage/init.luau; edit or
 -- remove it there.
 
 local prices = h7.require("usage/prices")
+local turns = h7.require("usage/turns")
+
+h7.on("turn_ended", turns.record)
 
 local DAY_MS = 86400000
 local DEFAULT_DAYS = 30
@@ -27,9 +34,26 @@ local COLUMNS = {
   { key = "tokens", min = 7, align = "right" },
   { key = "cost", min = 11, align = "right", drop = 1 },
 }
-local HINTS = { { "tab", "by day / by model" }, { "r", "read again" }, { "esc", "close" } }
+local THREAD_COLUMNS = {
+  { key = "name", min = 10, max = 32, flex = true },
+  { key = "bar", min = 8, flex = true, drop = 2 },
+  { key = "turns", min = 10, align = "right", drop = 3 },
+  { key = "tokens", min = 7, align = "right", drop = 1 },
+  { key = "cost", min = 9, align = "right" },
+}
+local TURN_COLUMNS = {
+  { key = "time", kind = "ago", min = 5, align = "right" },
+  { key = "model", min = 8, flex = true },
+  { key = "duration", min = 8, align = "right", drop = 2 },
+  { key = "tokens", min = 7, align = "right", drop = 1 },
+  { key = "cost", min = 10, align = "right" },
+}
+local NEXT = { day = "model", model = "thread", thread = "day" }
+local HINTS = { { "tab", "by day / model / thread" }, { "r", "read again" }, { "esc", "close" } }
+local THREAD_HINTS = { { "enter", "turns" }, table.unpack(HINTS) }
+local TURN_HINTS = { { "r", "read again" }, { "esc", "back" } }
 
--- What each window shows: {days, rows, by}. Nothing shows until the
+-- What each window shows: {days, rows, by, chat}. Nothing shows until the
 -- first rows come: H7 may first ask whether this plugin may read the chats.
 local shown: { [number]: any } = {}
 
@@ -51,41 +75,50 @@ local function short(n: number): string
   return tostring(math.floor(n))
 end
 
--- "est. $1.23"; "est. $1.23+" when some of it has no price; "?" for none.
+-- A mixed total is still an estimate. Keep track of missing prices too.
+local function add_cost(group, cost: number?, estimated: boolean?, partial: boolean?)
+  if cost ~= nil then
+    group.cost = (group.cost or 0) + cost
+  end
+  group.estimated = group.estimated or estimated
+  group.partial = group.partial or partial or cost == nil
+end
+
 local function money(group): string
-  if group.priced == 0 then
+  if group.cost == nil then
     return "?"
   end
-  local text = "est. $" .. string.format("%.2f", group.cost)
-  if group.priced < group.rows then
+  local text = string.format("$%.2f", group.cost)
+  if group.estimated then
+    text = "est. " .. text
+  end
+  if group.partial then
     text ..= "+"
   end
   return text
 end
 
--- The rows summed by `key`: {name, tokens, cost, priced, rows} each.
+-- The rows summed by day or model.
 local function rollup(rows, key)
   local by, groups = {}, {}
   for _, row in rows do
     local name = key(row)
     local group = by[name]
     if not group then
-      group = { name = name, tokens = 0, cost = 0, priced = 0, rows = 0 }
+      group = { name = name, tokens = 0 }
       by[name] = group
       table.insert(groups, group)
     end
     group.tokens += total(row)
-    group.rows += 1
-    local cost = prices.cost(row)
-    if cost then
-      group.cost += cost
-      group.priced += 1
-    end
+    add_cost(group, prices.cost(row), true)
   end
   return groups
 end
 
 local function groups_of(view)
+  if view.by == "thread" then
+    return turns.threads(h7.now_ms() - view.days * DAY_MS)
+  end
   if view.by == "model" then
     local groups = rollup(view.rows, function(row)
       return row.model
@@ -101,6 +134,14 @@ local function groups_of(view)
   local groups = rollup(view.rows, function(row)
     return row.day
   end)
+  -- A day's recorded cost replaces its estimate unless it is lower than a
+  -- fully priced estimate: then some of that day's turns ran outside H7.
+  for _, group in groups do
+    local cost = turns.day_cost(group.name)
+    if cost ~= nil and (group.cost == nil or group.partial or cost >= group.cost) then
+      group.cost, group.estimated, group.partial = cost, false, false
+    end
+  end
   -- Newest day first.
   table.sort(groups, function(a, b)
     return a.name > b.name
@@ -110,41 +151,76 @@ end
 
 local key_of
 
-local function draw(ctx, view)
-  local title = "usage · " .. view.days .. (if view.days == 1 then " day" else " days")
+local function draw_turns(ctx, chat)
   local rows = {}
-  do
-    local groups = groups_of(view)
-    local most, tokens, all = 0, 0, { cost = 0, priced = 0, rows = 0 }
-    for _, group in groups do
-      most = math.max(most, group.tokens)
-      tokens += group.tokens
-      all.cost += group.cost
-      all.priced += group.priced
-      all.rows += group.rows
+  for i = #chat.recent, 1, -1 do
+    local turn = chat.recent[i]
+    table.insert(rows, {
+      id = "turn/" .. (chat.turns - #chat.recent + i),
+      cells = {
+        time = { ago_ms = turn.at_ms },
+        model = turn.model,
+        duration = if turn.ms < 1000 then turn.ms .. "ms"
+          else string.format("%.1fs", turn.ms / 1000),
+        tokens = short(turn.input + turn.output),
+        cost = string.format("$%.4f", turn.cost),
+      },
+    })
+  end
+  ctx.list("usage", {
+    title = "usage · " .. chat.name .. " · recent turns",
+    columns = TURN_COLUMNS,
+    rows = rows,
+    selected = rows[1] and rows[1].id,
+    keys = TURN_HINTS,
+  }, key_of)
+end
+
+local function draw(ctx, view, selected: string?)
+  if view.chat then
+    local chat = turns.chat(view.chat)
+    if chat then
+      draw_turns(ctx, chat)
+      return
     end
-    for _, group in groups do
-      table.insert(rows, {
-        id = group.name,
-        cells = {
-          name = group.name,
-          bar = { len = if most > 0 then group.tokens / most else 0 },
-          tokens = short(group.tokens),
-          cost = { { text = money(group), fg = "t3" } },
-        },
-      })
-    end
-    title ..= " · by " .. view.by
-    if #groups > 0 then
-      title ..= " · " .. short(tokens) .. " tokens · " .. money(all)
-    end
+    view.chat = nil -- Evicted since the last draw.
+  end
+  local threads = view.by == "thread"
+  local measure = if threads then "cost" else "tokens"
+  local groups = groups_of(view)
+  local most, tokens, all = 0, 0, {}
+  for _, group in groups do
+    most = math.max(most, group[measure])
+    tokens += group.tokens
+    add_cost(all, group.cost, group.estimated, group.partial)
+  end
+  local rows = {}
+  for _, group in groups do
+    table.insert(rows, {
+      id = group.id or group.name,
+      cells = {
+        name = group.name,
+        bar = { len = if most > 0 then group[measure] / most else 0 },
+        turns = if threads then group.turns .. (if group.turns == 1 then " turn" else " turns")
+          else nil,
+        tokens = short(group.tokens),
+        cost = { { text = money(group), fg = "t3" } },
+      },
+    })
+  end
+  local title = "usage · " .. view.days .. (if view.days == 1 then " day" else " days")
+  title ..= " · by " .. view.by
+  if #groups > 0 then
+    title ..= " · " .. short(tokens) .. " tokens · " .. money(all)
   end
   ctx.list("usage", {
     title = title,
-    columns = COLUMNS,
+    columns = if threads then THREAD_COLUMNS else COLUMNS,
     rows = rows,
-    keys = HINTS,
-    empty = "no replies from Claude in these days",
+    selected = selected or (rows[1] and rows[1].id),
+    keys = if threads then THREAD_HINTS else HINTS,
+    empty = if threads then "no turns recorded yet: costs are kept from now on"
+      else "no replies from Claude in these days",
   }, key_of)
 end
 
@@ -198,25 +274,36 @@ key_of = function(key, ctx)
     shown[window] = nil
     return
   end
+  if key == "esc" and view and view.chat then
+    local selected = view.chat
+    view.chat = nil
+    draw(ctx, view, selected)
+    return
+  end
   if key == "esc" or key == "q" then
     shown[window] = nil
     ctx.close("usage")
     return
   end
-  if not view then
+  if not view or not view.rows then
     return
   end
-  if key == "tab" then
-    view.by = if view.by == "day" then "model" else "day"
-    if view.rows then
+  if key == "tab" and not view.chat then
+    view.by = NEXT[view.by]
+    draw(ctx, view)
+  elseif key == "enter" and view.by == "thread" and not view.chat and ctx.row then
+    view.chat = ctx.row
+    draw(ctx, view)
+  elseif key == "r" then
+    if view.by == "thread" then
       draw(ctx, view)
+    elseif not reading then
+      read(window, ctx)
     end
-  elseif key == "r" and view.rows and not reading then
-    read(window, ctx)
   end
 end
 
-h7.command("usage", "Tokens Claude used, by day and model: /usage [days]", function(args, ctx)
+h7.command("usage", "Tokens and costs by day, model and thread: /usage [days]", function(args, ctx)
   local text = string.match(args or "", "^%s*(.-)%s*$")
   local days = DEFAULT_DAYS
   if text ~= "" then
