@@ -15,6 +15,7 @@ mod bug;
 mod commands;
 mod conn;
 mod crash;
+mod debug_chrome;
 mod debug_cmd;
 mod debug_stats;
 mod events;

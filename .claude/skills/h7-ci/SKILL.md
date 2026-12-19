@@ -33,9 +33,10 @@ gh run view <run> --repo hkfe/h7 --log-failed        the failing test and its pa
 gh run download <run> --repo hkfe/h7 -n evidence-rust-windows-latest -D %TEMP%\h7-evidence
 h7-server debug view %TEMP%\h7-evidence\rust\<test>\trace-server-<pid>.jsonl --kind wire
 h7-server debug stats %TEMP%\h7-evidence\rust\<test>\trace-server-<pid>.jsonl
+h7-server debug chrome %TEMP%\h7-evidence\rust\<test>\trace-server-<pid>.jsonl --out %TEMP%\trace.json
 ```
 
-(Any built `h7-server` works for `debug view` and `debug stats`: they read the file and need no server.)
+(Any built `h7-server` works for `debug view`, `debug stats` and `debug chrome`: they read the file and need no server. The chrome trace opens in ui.perfetto.dev.)
 
 - **A timeout** ("no message from the server in time"): look in the trace for the last `wire_out` to that connection and in `server.log` for what the server was doing. `debug stats` lists requests with no reply.
 - **A panic in the server:** read `crash-*.json` first.
