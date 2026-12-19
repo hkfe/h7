@@ -102,8 +102,10 @@ jobs:
             since="$(date -u -d "@$((tagged - 86400))" +%Y-%m-%dT%H:%M:%SZ)"
             search="merged:>=$since"
           fi
+          # Labels pick each PR's section, and a `## Changelog` section in its
+          # body its text (release.py's help, "The changelog from pull requests").
           gh pr list --state merged --limit 1000 --search "$search" \
-            --json number,title,mergeCommit > "$RUNNER_TEMP/prs.json"
+            --json number,title,mergeCommit,labels,body > "$RUNNER_TEMP/prs.json"
           python3 .github/scripts/release.py changelog "$NEXT" "$(date -u +%Y-%m-%d)" \
             "$RUNNER_TEMP/prs.json" --last-tag "$LAST_TAG"
           python3 .github/scripts/release.py section "$NEXT" > "$RUNNER_TEMP/section.md"
@@ -137,7 +139,14 @@ jobs:
             echo
             echo "## CHANGELOG"
             echo
-            cat "$RUNNER_TEMP/section.md"
+            # A pull request body holds at most 65536 characters.
+            if [ "$(wc -c < "$RUNNER_TEMP/section.md")" -gt 60000 ]; then
+              head -c 60000 "$RUNNER_TEMP/section.md" | sed '$d'
+              echo
+              echo "(Cut short here: the whole section is in CHANGELOG.md on this branch.)"
+            else
+              cat "$RUNNER_TEMP/section.md"
+            fi
           } > "$RUNNER_TEMP/body.md"
           gh pr create --base master --head "$branch" \
             --title "Release v$NEXT" --body-file "$RUNNER_TEMP/body.md"

@@ -1,4 +1,5 @@
-//! One client connection: the handshake, then requests one at a time.
+//! One client connection: the handshake, then requests in lanes if the
+//! client asked for them, otherwise one at a time apart from `chats.list`.
 //! Everything the server sends goes through the connection's outbox, so
 //! replies and events leave in the order they were queued.
 //!
@@ -10,6 +11,7 @@
 //! disconnected comes back by itself (it reconnects and reopens its
 //! thread).
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -24,7 +26,8 @@ use h7_protocol::{
 use serde::Serialize;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 
 use crate::crash;
 use crate::hub::Hub;
@@ -380,8 +383,12 @@ where
     };
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     log::write(format!("client {} connected", conn.id));
+    // A stalled outbox can drop the reader while a blocking server.stop
+    // is already running, or while the lanes drain after one. Keep what
+    // is known of it until we can notify the server.
+    let mut signal = StopSignal::default();
     let stopping = tokio::select! {
-        stopping = read_all(read, &conn, &hub, &key) => Some(stopping),
+        stopping = read_all(read, &conn, &hub, &key, &mut signal) => Some(stopping),
         _ = backlog.stalled() => None,
     };
     // What is queued goes out, unless the client stops reading: then it
@@ -412,20 +419,70 @@ where
             writer.abort();
         }
     }
-    let stopping = stopping.unwrap_or(false);
+    let stopping = signal.asked
+        || match signal.wait {
+            Some(wait) => matches!(wait.await, Ok(Flow::Stop)),
+            None => stopping.unwrap_or(false),
+        };
     let hub_for_disconnect = Arc::clone(&hub);
     let id = conn.id;
     let _ = tokio::task::spawn_blocking(move || hub_for_disconnect.disconnect(id)).await;
     drop(conn);
-    let _ = writer.await;
+    // A handler still running holds the connection, and a client that
+    // stopped reading holds the writer: neither may keep a stop waiting.
+    // Otherwise a detached handler's reply still goes out when it ends.
+    let mut writer = writer;
+    if stopping {
+        if tokio::time::timeout(FLUSH_TIMEOUT, &mut writer)
+            .await
+            .is_err()
+        {
+            writer.abort();
+        }
+    } else {
+        let _ = writer.await;
+    }
     log::write(format!("client {id} disconnected"));
     if stopping {
         stop.notify_one();
     }
 }
 
+/// What the reader knows of a `server.stop` it admitted.
+#[derive(Default)]
+struct StopSignal {
+    /// Its outcome, while a lane runs it.
+    wait: Option<oneshot::Receiver<Flow>>,
+    /// It ran and the server is stopping.
+    asked: bool,
+}
+
 /// Reads requests until the client goes. True if it asked to stop.
-async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key: &str) -> bool {
+/// With lanes, every request it admitted is answered before this returns:
+/// it ran, or (once the server stops) it is refused as `unavailable`.
+async fn read_all(
+    read: impl AsyncRead + Unpin,
+    conn: &Conn,
+    hub: &Arc<Hub>,
+    key: &str,
+    signal: &mut StopSignal,
+) -> bool {
+    let mut lanes = None;
+    let stop = read_requests(read, conn, hub, key, signal, &mut lanes).await;
+    if let Some(lanes) = lanes {
+        lanes.drain(stop || hub.is_stopping()).await;
+    }
+    stop
+}
+
+async fn read_requests(
+    read: impl AsyncRead + Unpin,
+    conn: &Conn,
+    hub: &Arc<Hub>,
+    key: &str,
+    signal: &mut StopSignal,
+    lanes: &mut Option<Lanes>,
+) -> bool {
     let mut reader = BufReader::new(read);
     let mut greeted = false;
     loop {
@@ -444,6 +501,8 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
                 );
                 continue;
             }
+            // A client can close its write half and still take replies:
+            // read_all lets the lanes finish.
             Ok(None) => return false,
             Err(e) => {
                 log::write(format!("client {}: {e}", conn.id));
@@ -552,6 +611,7 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
             let _ = conn.info.set(info);
             greeted = true;
             let v7 = spoken >= 7;
+            let use_lanes = v7 && granted.has(caps::LANES);
             conn.send(ServerMessage::HelloOk {
                 id,
                 protocol: spoken,
@@ -564,11 +624,14 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
                 },
                 conn: v7.then_some(conn.id),
                 caps: if v7 { granted.names() } else { Vec::new() },
-                limits: v7.then_some(LIMITS),
+                limits: v7.then_some(limits(use_lanes)),
             });
             // Every thread there is, before anything about one of them.
-            let (hub, greeted_conn) = (Arc::clone(hub), conn.clone());
-            let _ = tokio::task::spawn_blocking(move || hub.greet(&greeted_conn)).await;
+            let (greeting, greeted_conn) = (Arc::clone(hub), conn.clone());
+            let _ = tokio::task::spawn_blocking(move || greeting.greet(&greeted_conn)).await;
+            if use_lanes {
+                *lanes = Some(Lanes::new(hub, conn));
+            }
             continue;
         }
         if !greeted {
@@ -579,48 +642,332 @@ async fn read_all(read: impl AsyncRead + Unpin, conn: &Conn, hub: &Arc<Hub>, key
             );
             continue;
         }
+        if let Some(lanes) = lanes.as_mut() {
+            if let Some(wait) = lanes.dispatch(conn, message, line.len() as u64) {
+                // Don't let EOF or another request race the stop notification.
+                let result = signal.wait.insert(wait).await;
+                signal.wait = None;
+                if matches!(result, Ok(Flow::Stop)) {
+                    signal.asked = true;
+                    return true;
+                }
+            }
+            continue;
+        }
         let (hub, request_conn) = (Arc::clone(hub), conn.clone());
         if matches!(message, ClientMessage::ChatsList { .. }) {
             // Listing chats reads Claude's files and can take long; the
             // window's sends, approvals and interrupts are not held behind
             // it. Replies carry their request's id, so order does not matter.
-            let request_id = message.id();
-            tokio::task::spawn_blocking(move || {
-                let handled = crash::guarded(|| requests::handle(&hub, &request_conn, message));
-                if handled.is_err() {
-                    failed(&request_conn, request_id, "it panicked");
-                }
-            });
+            tokio::task::spawn_blocking(move || handle(&hub, &request_conn, message));
             continue;
         }
         let request_id = message.id();
-        let handled = tokio::task::spawn_blocking(move || {
-            crash::guarded(|| requests::handle(&hub, &request_conn, message))
-        })
-        .await;
-        let flow = match handled {
-            Ok(Ok(flow)) => flow,
-            Ok(Err(_)) => {
-                failed(conn, request_id, "it panicked");
-                Flow::Continue
-            }
-            Err(e) => {
-                failed(conn, request_id, &e.to_string());
-                Flow::Continue
-            }
-        };
-        if flow == Flow::Stop {
-            return true;
+        match tokio::task::spawn_blocking(move || handle(&hub, &request_conn, message)).await {
+            Ok(Flow::Stop) => return true,
+            Ok(Flow::Continue) => {}
+            Err(e) => failed(conn, request_id, &e.to_string()),
         }
     }
 }
 
+/// Runs on the blocking pool, whichever way the request got there.
+fn handle(hub: &Arc<Hub>, conn: &Conn, message: ClientMessage) -> Flow {
+    let id = message.id();
+    crash::guarded(|| requests::handle(hub, conn, message)).unwrap_or_else(|_| {
+        failed(conn, id, "it panicked");
+        Flow::Continue
+    })
+}
+
+/// Queued and running requests together, across all three lanes.
+const IN_FLIGHT: usize = 64;
+const IN_FLIGHT_BYTES: u64 = 32 * 1024 * 1024;
+const PARALLEL_READS: usize = 4;
+
+/// Answers to the server's own questions (approvals, answers, interrupts)
+/// get room of their own past the limits, so a client with the lanes full
+/// can still let a waiting turn go. Small lines only: at most
+/// `RESERVED` × `RESERVED_LINE` = 4 MiB more per connection.
+const RESERVED: usize = 16;
+const RESERVED_LINE: u64 = 256 * 1024;
+
+/// How long a stopping server waits for a connection's running requests.
+const STOP_DRAIN: Duration = Duration::from_secs(3);
+
 /// What one connection may cost the server, as `hello_ok` says.
-const LIMITS: Limits = Limits {
-    max_line: MAX_LINE as u64,
-    backlog: BACKLOG as u64,
-    max_backlog: MAX_BACKLOG as u64,
-};
+fn limits(lanes: bool) -> Limits {
+    Limits {
+        max_line: MAX_LINE as u64,
+        backlog: BACKLOG as u64,
+        max_backlog: MAX_BACKLOG as u64,
+        in_flight: lanes.then_some(IN_FLIGHT as u32),
+        in_flight_bytes: lanes.then_some(IN_FLIGHT_BYTES),
+    }
+}
+
+enum Lane {
+    Control,
+    Ui,
+    Read,
+}
+
+/// Session changes stay in order, as do calls into the window's scripts.
+/// Lists and agent transcripts share the read lane.
+fn lane(message: &ClientMessage) -> Lane {
+    use ClientMessage::*;
+    match message {
+        Hello { .. }
+        | SessionOpen { .. }
+        | SessionDetach { .. }
+        | SessionClose { .. }
+        | SessionSend { .. }
+        | SessionApprove { .. }
+        | SessionAnswer { .. }
+        | SessionInterrupt { .. }
+        | SessionSetModel { .. }
+        | SessionSetMode { .. }
+        | ServerStop { .. } => Lane::Control,
+        CommandRun { .. } | UiLoad { .. } | UiKey { .. } | UiReply { .. } => Lane::Ui,
+        ChatsList { .. }
+        | SessionsList { .. }
+        | CommandsList { .. }
+        | SessionAgent { .. }
+        | BackendsList { .. } => Lane::Read,
+    }
+}
+
+/// A turn waits on these: refusing one could leave it waiting for good.
+fn reserved(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::SessionApprove { .. }
+            | ClientMessage::SessionAnswer { .. }
+            | ClientMessage::SessionInterrupt { .. }
+    )
+}
+
+/// The reader owns admission. Each admitted request costs its line's
+/// bytes until its handler finishes, including the time it spends waiting
+/// for a worker. Requests are counted by a ticket of the server's, not by
+/// their id: a client may reuse an id once it has the reply, even while
+/// the handler that sent it is still finishing.
+#[derive(Default)]
+struct Registry {
+    next: u64,
+    /// Ticket to its bytes, and whether it took a reserved slot.
+    in_flight: HashMap<u64, (u64, bool)>,
+    /// Requests and bytes within the limits.
+    count: usize,
+    bytes: u64,
+    /// Requests in the reserved slots.
+    extra: usize,
+}
+
+impl Registry {
+    /// A ticket, or `None` once the client has been told to wait.
+    fn admit(&mut self, conn: &Conn, id: u64, bytes: u64, reserved: bool) -> Option<u64> {
+        let fits = self.count < IN_FLIGHT && self.bytes + bytes <= IN_FLIGHT_BYTES;
+        let extra = !fits && reserved && self.extra < RESERVED && bytes <= RESERVED_LINE;
+        if !fits && !extra {
+            conn.send(ServerMessage::Error {
+                id: Some(id),
+                code: ErrorCode::Overloaded,
+                message: "too many requests or bytes in flight".into(),
+                retry: true,
+                after_ms: Some(200),
+                details: None,
+            });
+            return None;
+        }
+        if extra {
+            self.extra += 1;
+        } else {
+            self.count += 1;
+            self.bytes += bytes;
+        }
+        self.next += 1;
+        self.in_flight.insert(self.next, (bytes, extra));
+        Some(self.next)
+    }
+
+    fn finish(&mut self, ticket: u64) {
+        match self.in_flight.remove(&ticket) {
+            Some((_, true)) => self.extra -= 1,
+            Some((bytes, false)) => {
+                self.count -= 1;
+                self.bytes -= bytes;
+            }
+            None => {}
+        }
+    }
+}
+
+struct Request {
+    ticket: u64,
+    message: ClientMessage,
+    /// Only `server.stop` needs the reader to wait for its outcome.
+    stop: Option<oneshot::Sender<Flow>>,
+}
+
+struct Lanes {
+    /// First, so dropping `Lanes` stops the workers before anything else
+    /// (a reader dropped on a stall drops its queued work).
+    workers: JoinSet<()>,
+    registry: Registry,
+    finished: mpsc::UnboundedReceiver<u64>,
+    control: mpsc::Sender<Request>,
+    ui: mpsc::Sender<Request>,
+    read: mpsc::Sender<Request>,
+    /// Set when the server stops: queued requests are refused, not run.
+    stopping: watch::Sender<bool>,
+}
+
+impl Lanes {
+    fn new(hub: &Arc<Hub>, conn: &Conn) -> Self {
+        // At most IN_FLIGHT + RESERVED completions wait for the next admission.
+        let (done, finished) = mpsc::unbounded_channel();
+        let (stopping, stopped) = watch::channel(false);
+        let mut workers = JoinSet::new();
+        let mut start = |parallel| {
+            let (send, queue) = mpsc::channel(IN_FLIGHT + RESERVED);
+            workers.spawn(worker(
+                parallel,
+                queue,
+                Arc::clone(hub),
+                conn.clone(),
+                done.clone(),
+                stopped.clone(),
+            ));
+            send
+        };
+        let (control, ui, read) = (start(1), start(1), start(PARALLEL_READS));
+        Self {
+            workers,
+            registry: Registry::default(),
+            finished,
+            control,
+            ui,
+            read,
+            stopping,
+        }
+    }
+
+    /// Admits or refuses a request without waiting. Only an admitted
+    /// `server.stop` gives the reader a result to wait for.
+    fn dispatch(
+        &mut self,
+        conn: &Conn,
+        message: ClientMessage,
+        bytes: u64,
+    ) -> Option<oneshot::Receiver<Flow>> {
+        while let Ok(ticket) = self.finished.try_recv() {
+            self.registry.finish(ticket);
+        }
+        let id = message.id();
+        let ticket = self.registry.admit(conn, id, bytes, reserved(&message))?;
+        let queue = match lane(&message) {
+            Lane::Control => &self.control,
+            Lane::Ui => &self.ui,
+            Lane::Read => &self.read,
+        };
+        let (stop, wait) = matches!(message, ClientMessage::ServerStop { .. })
+            .then(oneshot::channel)
+            .unzip();
+        // Each queue fits the entire allowance, so admission never waits.
+        let request = Request {
+            ticket,
+            message,
+            stop,
+        };
+        if queue.try_send(request).is_err() {
+            self.registry.finish(ticket);
+            failed(conn, id, "the lane worker is gone");
+            return None;
+        }
+        wait
+    }
+
+    /// Lets every admitted request finish, or once the server stops,
+    /// refuses the ones that have not started. Running ones get a while
+    /// to finish, so a stop never hangs on one. A client that closed its
+    /// write half waits for all of them, as it would without lanes.
+    async fn drain(self, stopping: bool) {
+        let Lanes {
+            mut workers,
+            control,
+            ui,
+            read,
+            stopping: stop,
+            ..
+        } = self;
+        if stopping {
+            let _ = stop.send(true);
+        }
+        drop((control, ui, read));
+        let joined = async { while workers.join_next().await.is_some() {} };
+        if stopping {
+            let _ = tokio::time::timeout(STOP_DRAIN, joined).await;
+        } else {
+            joined.await;
+        }
+        // Past the wait, `workers` drops here and stops the lane tasks;
+        // a handler already running still answers when it ends.
+        drop(stop);
+    }
+}
+
+fn unavailable(conn: &Conn, id: u64) {
+    conn.error(Some(id), ErrorCode::Unavailable, "the server is stopping");
+}
+
+/// Take a permit before spawning and keep it through the blocking call.
+/// With one permit the next handler cannot start until this one finishes.
+async fn worker(
+    parallel: usize,
+    mut queue: mpsc::Receiver<Request>,
+    hub: Arc<Hub>,
+    conn: Conn,
+    finished: mpsc::UnboundedSender<u64>,
+    mut stopped: watch::Receiver<bool>,
+) {
+    let slots = Arc::new(Semaphore::new(parallel));
+    while let Some(request) = queue.recv().await {
+        let permit = if *stopped.borrow() {
+            None
+        } else {
+            tokio::select! {
+                permit = Arc::clone(&slots).acquire_owned() => permit.ok(),
+                _ = stopped.wait_for(|stopping| *stopping) => None,
+            }
+        };
+        let Some(permit) = permit.filter(|_| !hub.is_stopping()) else {
+            // Its threads are being closed: run now, it would hear they
+            // are gone. Answered all the same, so no client waits for it.
+            unavailable(&conn, request.message.id());
+            let _ = finished.send(request.ticket);
+            continue;
+        };
+        let (hub, conn, finished) = (Arc::clone(&hub), conn.clone(), finished.clone());
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let ticket = request.ticket;
+            // The pool can start it after the server began to stop.
+            if hub.is_stopping() {
+                unavailable(&conn, request.message.id());
+                let _ = finished.send(ticket);
+                return;
+            }
+            let flow = handle(&hub, &conn, request.message);
+            let _ = finished.send(ticket);
+            if let Some(stop) = request.stop {
+                let _ = stop.send(flow);
+            }
+        });
+    }
+    // At EOF, queue all outstanding replies before the reader flushes.
+    let _all = slots.acquire_many(parallel as u32).await;
+}
 
 /// The log line for a hello: `client 17 hello: tui h7-tui 0.3.0
 /// windows/x86_64 bun 1.3.4 inst 7f3a9c1e protocol 7 caps ui.list`, and

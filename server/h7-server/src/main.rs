@@ -22,6 +22,7 @@ mod kept;
 mod listener;
 mod lock;
 mod log;
+mod net;
 mod pkg;
 mod plugin_test;
 mod plugins;
@@ -125,7 +126,13 @@ fn main() -> ExitCode {
         .enable_all()
         .build();
     match runtime {
-        Ok(runtime) => runtime.block_on(serve(&home, core, key)),
+        Ok(runtime) => {
+            let code = runtime.block_on(serve(&home, core, key));
+            // A request handler stuck on the blocking pool must not keep
+            // a stopped server alive.
+            runtime.shutdown_timeout(Duration::from_secs(5));
+            code
+        }
         Err(e) => fail(format!("cannot start: {e}")),
     }
 }
