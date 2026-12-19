@@ -24,6 +24,9 @@ async fn declared(server: &Server, kind: &str, instance: &str, caps: &[&str]) ->
         .await
         .unwrap();
     let conn = hello["conn"].as_u64().unwrap();
+    // The server lists its threads to a client once it has it: after
+    // that, `debug.state` sees it too.
+    client.news().await.unwrap();
     (client, conn)
 }
 
@@ -128,7 +131,7 @@ async fn a_debug_client_is_read_only() {
         .request(json!({"type":"sessions.list"}))
         .await
         .unwrap();
-    assert!(listed["sessions"].is_array());
+    assert_eq!(listed["sessions"], json!([]), "the open was not done");
     debug.request(json!({"type":"debug.state"})).await.unwrap();
 }
 
