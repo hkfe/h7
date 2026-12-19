@@ -26,7 +26,8 @@
         Turn the archives build.yml made in DIR into a release's assets:
         their <archive>.sha256 files become one SHA256SUMS (each checked),
         and manifest.json lists version, channel, commit, date and, per
-        target, the archive's name, SHA-256 and size. For the nightly and
+        target, the archive's name, SHA-256 and size (`assets`; the
+        server-only h7-server-<version>-<target> archives in `server`). For the nightly and
         preview releases (nightly.yml, preview.yml).
 
 Version rules (Semantic Versioning, https://semver.org):
@@ -273,7 +274,7 @@ def changelog_section(version: str) -> str:
     return text[match.end() : end].strip()
 
 
-ARCHIVE = re.compile(r"^h7-(?P<version>.+)-(?P<target>[a-z0-9_]+-(?:pc|apple|unknown)-[a-z0-9_]+(?:-[a-z0-9_]+)?)\.(?:zip|tar\.gz)$")
+ARCHIVE = re.compile(r"^h7-(?P<server>server-)?(?P<version>.+)-(?P<target>[a-z0-9_]+-(?:pc|apple|unknown)-[a-z0-9_]+(?:-[a-z0-9_]+)?)\.(?:zip|tar\.gz)$")
 
 
 def rolling_assets(folder: Path, version: str, channel: str, commit: str, now: datetime.datetime | None = None) -> dict:
@@ -285,14 +286,15 @@ def rolling_assets(folder: Path, version: str, channel: str, commit: str, now: d
     archives = sorted(p for p in folder.iterdir() if ARCHIVE.match(p.name))
     if not archives:
         fail(f"{folder} holds no h7-<version>-<target> archive")
-    lines, assets = [], {}
+    lines, assets, server = [], {}, {}
     for archive in archives:
         m = ARCHIVE.match(archive.name)
         assert m
         if m.group("version") != version:
             fail(f"{archive.name} is not of version {version}")
-        if m.group("target") in assets:
-            fail(f"two archives for {m.group('target')}: {assets[m.group('target')]['name']} and {archive.name}")
+        kind = server if m.group("server") else assets
+        if m.group("target") in kind:
+            fail(f"two archives for {m.group('target')}: {kind[m.group('target')]['name']} and {archive.name}")
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         listed = folder / (archive.name + ".sha256")
         if not listed.exists():
@@ -302,13 +304,13 @@ def rolling_assets(folder: Path, version: str, channel: str, commit: str, now: d
             fail(f"{archive.name} does not match {listed.name}")
         listed.unlink()
         lines.append(f"{digest}  {archive.name}\n")
-        assets[m.group("target")] = {"name": archive.name, "sha256": digest, "size": archive.stat().st_size}
+        kind[m.group("target")] = {"name": archive.name, "sha256": digest, "size": archive.stat().st_size}
     left = sorted(p.name for p in folder.glob("*.sha256"))
     if left:
         fail(f"{', '.join(left)} belong to no archive")
     (folder / "SHA256SUMS").write_text("".join(lines), encoding="utf-8", newline="\n")
     when = (now or datetime.datetime.now(datetime.timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    manifest = {"version": version, "channel": channel, "commit": commit, "date": when, "assets": assets}
+    manifest = {"version": version, "channel": channel, "commit": commit, "date": when, "assets": assets, "server": server}
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     return manifest
 

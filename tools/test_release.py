@@ -89,12 +89,16 @@ class RollingAssetsTest(unittest.TestCase):
         v = "0.4.0-nightly.202612190341"
         a = self.archive(f"h7-{v}-x86_64-pc-windows-msvc.zip", b"win")
         b = self.archive(f"h7-{v}-aarch64-unknown-linux-gnu.tar.gz", b"linux")
+        c = self.archive(f"h7-server-{v}-aarch64-unknown-linux-gnu.tar.gz", b"server")
         now = datetime.datetime(2026, 12, 19, 3, 41, tzinfo=datetime.timezone.utc)
         manifest = release.rolling_assets(self.dir, v, "nightly", "abc123", now)
         self.assertEqual(
             (self.dir / "SHA256SUMS").read_text(),
-            f"{b}  h7-{v}-aarch64-unknown-linux-gnu.tar.gz\n{a}  h7-{v}-x86_64-pc-windows-msvc.zip\n",
+            f"{b}  h7-{v}-aarch64-unknown-linux-gnu.tar.gz\n{a}  h7-{v}-x86_64-pc-windows-msvc.zip\n"
+            f"{c}  h7-server-{v}-aarch64-unknown-linux-gnu.tar.gz\n",
         )
+        self.assertEqual(manifest["server"]["aarch64-unknown-linux-gnu"]["sha256"], c)
+        self.assertEqual(len(manifest["assets"]), 2)
         self.assertEqual(list(self.dir.glob("*.sha256")), [])
         on_disk = json.loads((self.dir / "manifest.json").read_text())
         self.assertEqual(on_disk, manifest)
