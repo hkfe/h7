@@ -6,7 +6,7 @@ import { join } from "node:path"
 import type { Event } from "../src/protocol"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
 import { clip, cutTo, graphemes, type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
-import { cellsOf } from "../src/ui/blend"
+import { cellsOf } from "../src/view/blend"
 import { outcome, stripAnsi, toolSummary, toolVerb } from "../src/view/tools"
 import { Transcript } from "../src/view/transcript"
 

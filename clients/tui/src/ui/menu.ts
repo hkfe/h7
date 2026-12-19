@@ -11,7 +11,7 @@
 //      ↓ 17 more                          tab complete   enter run   esc close
 
 import type { App } from "../state/app"
-import { GROUPS, tag } from "../state/menu"
+import { tag } from "../state/menu"
 import type { Command } from "../protocol"
 import { type Line, type Style, clip, cutTo, plain, span, width } from "../view/text"
 
@@ -27,26 +27,6 @@ const HAIR: Style = { fg: "hair" }
 
 /** A source's colour. */
 export const sourceColor = (source: Command["source"]) => `src_${source}`
-
-/**
- * The entries by group, the order names are resolved in; those starting
- * with what is typed first, and in its group, a name that is exactly what
- * is typed before the others.
- */
-export function grouped(entries: Command[], typed = ""): Command[] {
-  const q = typed.toLowerCase()
-  const rank = (c: Command) => (q && !c.name.toLowerCase().startsWith(q) ? GROUPS.length : 0) + GROUPS.indexOf(c.source)
-  const exact = (c: Command) => (q && c.name.toLowerCase() === q ? 0 : 1)
-  return [...entries].sort((a, b) => rank(a) - rank(b) || exact(a) - exact(b))
-}
-
-/** Where the menu's highlight starts: on the command named exactly what is typed, else the first. */
-export function exactAt(entries: Command[] | undefined, typed: string | undefined): number {
-  if (!entries || typed === undefined) return 0
-  const q = typed.toLowerCase()
-  const at = entries.findIndex((c) => c.name.toLowerCase() === q)
-  return at < 0 ? 0 : at
-}
 
 /** `name` with the typed part underlined in the accent. */
 function nameSpans(name: string, typed: string, style: Style, on: boolean): Line {

@@ -20,7 +20,7 @@ export interface Style {
   underline?: boolean
   /** A link the terminal can open (OSC 8). */
   link?: string
-  /** The span moves (a spinner, a pulse, a sweep, a fade): `ui/motion` draws it each frame. */
+  /** The span moves (a spinner, a pulse, a sweep, a fade): `view/motion` draws it each frame. */
   anim?: Anim
 }
 

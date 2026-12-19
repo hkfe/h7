@@ -4,18 +4,8 @@
 import { expect, test } from "bun:test"
 
 import type { FormField } from "../src/protocol"
-import {
-  type FormPiece,
-  type FormView,
-  adoptForm,
-  formKey,
-  formPaste,
-  formScreen,
-  joinItems,
-  parseText,
-  shown,
-  splitItems,
-} from "../src/ui/form"
+import { type FormPiece, type FormView, adoptForm, formKey, formPaste, joinItems, parseText, shown, splitItems } from "../src/state/form"
+import { formScreen } from "../src/ui/form"
 import { plain } from "../src/view/text"
 
 const field = (id: string, kind: FormField["kind"], value: unknown, more: Partial<FormField> = {}): FormField => ({

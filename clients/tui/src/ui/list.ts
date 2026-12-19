@@ -3,22 +3,12 @@
 // columns get their widths (a narrow window drops the column with the
 // highest `drop` first), text is cut by display width with `…`, a row
 // under another gets its tree connector, and `ago` cells count up from
-// their stamp with no message from the server. The selection is the
-// window's: it moves locally, and is kept by row id across redraws.
+// their stamp with no message from the server. The selection is kept in
+// `state/list`.
 
-import type { BarCell, Column, Row, UiPiece } from "../protocol"
+import type { BarCell, Column, Row } from "../protocol"
+import type { ListPiece, ListView } from "../state/list"
 import { type Line, type Style, clip, plain, pluginStyle, span, width } from "../view/text"
-
-export type ListPiece = Extract<UiPiece, { kind: "list" }>
-
-/** A list as this window shows it: the piece, and where its selection and scroll are. */
-export interface ListView {
-  piece: ListPiece
-  /** The selected row's id. */
-  selected?: string
-  /** The first row shown, when they do not all fit. */
-  top: number
-}
 
 const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
@@ -178,48 +168,6 @@ function cellSpans(row: Row, column: Column, now: number, w: number): Line {
   return barSpans(cell, w)
 }
 
-/** Rows that can be selected: not headings. */
-export function pickable(rows: Row[]): number[] {
-  return rows.flatMap((row, i) => (row.heading ? [] : [i]))
-}
-
-/**
- * A newer `piece` for the list `old` showed (or a new one): the selection
- * stays on its row by id; when that row is gone, on the row now at its
- * index; `selected` counts only when the list first shows or its row is
- * gone.
- */
-export function adopt(old: ListView | undefined, piece: ListPiece): ListView {
-  const rows = piece.rows
-  const ok = (id: string | undefined) => id !== undefined && rows.some((r) => r.id === id && !r.heading)
-  let selected: string | undefined
-  if (old && ok(old.selected)) selected = old.selected
-  else if (ok(piece.selected)) selected = piece.selected
-  else if (old?.selected !== undefined) {
-    const at = old.piece.rows.findIndex((r) => r.id === old.selected)
-    const picks = pickable(rows)
-    const near = picks.find((i) => i >= at) ?? picks[picks.length - 1]
-    selected = near === undefined ? undefined : rows[near]!.id
-  }
-  if (selected === undefined) {
-    const first = pickable(rows)[0]
-    selected = first === undefined ? undefined : rows[first]!.id
-  }
-  return { piece, selected, top: old?.top ?? 0 }
-}
-
-/** Moves the selection: `by` rows (skipping headings), or to the first or last. */
-export function move(view: ListView, by: number | "first" | "last"): void {
-  const picks = pickable(view.piece.rows)
-  if (picks.length === 0) return
-  const at = view.piece.rows.findIndex((r) => r.id === view.selected)
-  let k = picks.indexOf(at)
-  if (by === "first") k = 0
-  else if (by === "last") k = picks.length - 1
-  else if (k < 0) k = 0
-  else k = Math.max(0, Math.min(picks.length - 1, k + by))
-  view.selected = view.piece.rows[picks[k]!]!.id
-}
 
 /** Whether a list shows `ago` cells (it then redraws each second). */
 export function counts(piece: ListPiece): boolean {

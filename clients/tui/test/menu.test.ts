@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { BUILTINS } from "../mock/server"
-import { filter, parseCommand, query, tag, toClaude } from "../src/state/menu"
-import { exactAt, grouped } from "../src/ui/menu"
+import { exactAt, filter, grouped, parseCommand, query, tag, toClaude } from "../src/state/menu"
 import type { Command } from "../src/protocol"
 
 const command = (name: string, source: Command["source"], extra: Partial<Command> = {}): Command => ({

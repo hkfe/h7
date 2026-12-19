@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { char, ctrl, key } from "../src/input/key"
 import { frameText, screen } from "../src/ui/screen"
 import { App, GUARD_MS } from "../src/state/app"
-import { approvalOptions } from "../src/ui/cards"
+import { approvalOptions } from "../src/state/cards"
 import type { ClientMessage } from "../src/protocol"
 import { demo, hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
 

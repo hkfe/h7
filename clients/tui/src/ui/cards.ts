@@ -21,13 +21,12 @@
 // the options with what they mean under them, an `Other` to type into,
 // and with several questions a last step to review the answers.
 
-import type { Agent, ApproveScope } from "../protocol"
-import type { Card } from "../state/app"
+import type { Agent } from "../protocol"
+import { type Approval, approvalOptions } from "../state/cards"
 import type { Questions } from "../state/questions"
 import { type Line, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "../view/text"
 import { absolute, diffRows, occurrences, relative, startLine, toolVerb } from "../view/tools"
 
-type Approval = Extract<Card, { kind: "approval" }>
 type Input = Record<string, unknown>
 
 const BORDER: Style = { fg: "accent_dim" }
@@ -42,27 +41,6 @@ const ACCB: Style = { fg: "accent", bold: true }
 const str = (input: unknown, key: string) => {
   const value = (input as Input | null)?.[key]
   return typeof value === "string" ? value : ""
-}
-
-/** How an approval is answered: "always" keeps its rule where `scope` says. */
-export type ApprovalAnswer = "yes" | "always" | "no"
-
-const WHERE: Record<ApproveScope, string> = { session: "this session", folder: "in this folder", global: "everywhere" }
-
-/** The options an approval offers, in order: their keys are their numbers. */
-export function approvalOptions(card: Approval): { label: string; answer: ApprovalAnswer; scope?: ApproveScope }[] {
-  const always = card.always
-  // A server that names no scopes keeps the rule for the session only.
-  const scopes: ApproveScope[] = (card.scopes ?? ["session"]).filter((s) => s in WHERE)
-  return [
-    { label: "Yes", answer: "yes" },
-    ...(always
-      ? (["session", "folder", "global"] as const)
-          .filter((s) => scopes.includes(s))
-          .map((scope) => ({ label: `Yes, and don't ask again for ${always} ${WHERE[scope]}`, answer: "always" as const, scope }))
-      : []),
-    { label: "No, and tell it what to do differently (esc)", answer: "no" },
-  ]
 }
 
 /** `from agent 2 · audit the auth module`, for what an agent asks. */

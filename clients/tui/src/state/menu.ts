@@ -63,3 +63,23 @@ export function parseCommand(text: string): { name: string; args: string } | und
   if (!match) return undefined
   return { name: match[1]!, args: (match[2] ?? "").trim() }
 }
+
+/**
+ * The entries by group, the order names are resolved in; those starting
+ * with what is typed first, and in its group, a name that is exactly what
+ * is typed before the others.
+ */
+export function grouped(entries: Command[], typed = ""): Command[] {
+  const q = typed.toLowerCase()
+  const rank = (c: Command) => (q && !c.name.toLowerCase().startsWith(q) ? GROUPS.length : 0) + GROUPS.indexOf(c.source)
+  const exact = (c: Command) => (q && c.name.toLowerCase() === q ? 0 : 1)
+  return [...entries].sort((a, b) => rank(a) - rank(b) || exact(a) - exact(b))
+}
+
+/** Where the menu's highlight starts: on the command named exactly what is typed, else the first. */
+export function exactAt(entries: Command[] | undefined, typed: string | undefined): number {
+  if (!entries || typed === undefined) return 0
+  const q = typed.toLowerCase()
+  const at = entries.findIndex((c) => c.name.toLowerCase() === q)
+  return at < 0 ? 0 : at
+}

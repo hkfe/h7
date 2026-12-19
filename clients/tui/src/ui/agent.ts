@@ -18,7 +18,7 @@ import type { App } from "../state/app"
 import { type Line, type Style, clip, fill, plain, span, width, wrap } from "../view/text"
 import { clock, statusLine } from "./chrome"
 import type { Screen } from "./screen"
-import { FALLBACK_MOTION } from "./motion"
+import { FALLBACK_MOTION } from "../view/motion"
 
 const T1: Style = { fg: "t1" }
 const T2: Style = { fg: "t2" }

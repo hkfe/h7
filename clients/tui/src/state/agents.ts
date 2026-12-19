@@ -1,0 +1,88 @@
+// Each subagent's own transcript, from its live events and, when they did
+// not all come live, from the server's whole copy. Events that come while
+// that copy is being fetched are held, then applied after it: the copy
+// may or may not have them already, and each event's index says.
+
+import type { Event } from "../protocol"
+import { Transcript } from "../view/transcript"
+
+/** A subagent's own event, as `agent_event` carries it. */
+export type AgentEvent = Extract<Event, { kind: "agent_event" }>
+
+type Held = { event: AgentEvent; at: number | undefined }[]
+
+export class AgentTranscripts {
+  private transcripts = new Map<string, Transcript>()
+  /** Subagents whose transcript came whole, from their first event. */
+  private complete = new Set<string>()
+  /** Each subagent's next event index: one below it is already shown. */
+  private next = new Map<string, number>()
+  /** Live events of subagents being fetched, held until the reply is in. */
+  private held = new Map<string, Held>()
+
+  /** `cwd`: the chat's folder, for the paths the transcripts show. */
+  constructor(private readonly cwd: () => string) {}
+
+  /** Subagent `id`'s transcript (empty until something comes). */
+  of(id: string): Transcript {
+    let transcript = this.transcripts.get(id)
+    if (!transcript) {
+      transcript = new Transcript(this.cwd())
+      this.transcripts.set(id, transcript)
+    }
+    return transcript
+  }
+
+  /** True when `id`'s transcript is whole, or is being fetched. */
+  isComplete(id: string): boolean {
+    return this.complete.has(id)
+  }
+
+  /** A live event; held while the subagent's whole transcript is being fetched. */
+  add(event: AgentEvent, at: number | undefined) {
+    const held = this.held.get(event.agent_id)
+    if (held) held.push({ event, at })
+    else this.apply(event, at)
+  }
+
+  /**
+   * The whole transcript of `id` is being fetched: live events hold until
+   * the returned function gets the reply (`undefined`: it failed), then
+   * come after it.
+   */
+  fetching(id: string): (reply?: { events: Event[]; next: number }) => void {
+    this.complete.add(id)
+    const held: Held = []
+    this.held.set(id, held)
+    return (reply) => {
+      if (reply) {
+        const transcript = new Transcript(this.cwd())
+        for (const event of reply.events) transcript.apply(event)
+        this.transcripts.set(id, transcript)
+        this.next.set(id, reply.next)
+        this.complete.add(id)
+      } else this.complete.delete(id)
+      if (this.held.get(id) !== held) return
+      this.held.delete(id)
+      for (const { event, at } of held) this.apply(event, at)
+    }
+  }
+
+  /** Another chat shows: every subagent's transcript goes. */
+  clear() {
+    this.transcripts.clear()
+    this.complete.clear()
+    this.next.clear()
+    this.held.clear()
+  }
+
+  /** One event of subagent `event.agent_id`'s own stream, unless it is already shown. */
+  private apply(event: AgentEvent, at: number | undefined) {
+    const next = this.next.get(event.agent_id)
+    if (next !== undefined && event.index < next) return
+    const known = this.transcripts.has(event.agent_id)
+    if (!known && event.index === 0) this.complete.add(event.agent_id)
+    this.of(event.agent_id).apply(event.event, at)
+    this.next.set(event.agent_id, event.index + 1)
+  }
+}
