@@ -214,8 +214,8 @@ your checkout's H7 next to the installed one, in a home of its own
 (`~/.h7-dev`). It builds the server with `-j 2` into `target/dev`, starts
 it hidden, and opens the TUI from the sources:
 
-- saving a TUI file restarts the window (on a new chat: pick yours
-  again);
+- saving a TUI file restarts the window (on a new chat: `/resume`
+  opens yours again);
 - saving a default plugin in `plugin-registry/` reloads that plugin;
 - saving the server or the protocol rebuilds the server, and restarts it
   once no turn runs.
