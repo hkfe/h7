@@ -2219,6 +2219,8 @@ impl Host {
                 // And what its plugins raised, with their rate limit.
                 if let Some(old) = self.runtime(&key) {
                     scripts.adopt_problems(old);
+                    // What its plugins had open closes in every window.
+                    scripts.adopt_views(old);
                 }
                 match &key {
                     RuntimeKey::Global => self.global = scripts,

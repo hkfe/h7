@@ -65,7 +65,8 @@ h7.command("sloppy", "Enable without saying on", function(args, ctx)
   local ok, err = pcall(h7.plugins.enable, args)
   local ok2, err2 = pcall(h7.plugins.enable, args, "false")
   local ok3, err3 = pcall(h7.plugins.enable, "../x", false)
-  ctx.notify(tostring(ok) .. " " .. tostring(ok2) .. " " .. tostring(ok3) .. " " .. tostring(err))
+  local ok4, err4 = pcall(h7.plugins.enable, "builtin", false)
+  ctx.notify(tostring(ok) .. " " .. tostring(ok2) .. " " .. tostring(ok3) .. " " .. tostring(ok4) .. " " .. tostring(err) .. " " .. tostring(err4))
 end)
 "#;
 
@@ -247,7 +248,8 @@ fn enable_needs_a_boolean_and_a_plugin_name() {
     let mut scripts = world.scripts();
     let before = fs::read_to_string(world.home.join("config.toml")).unwrap();
     let text = run(&mut scripts, "sloppy", "sleepy").join("\n");
-    assert!(text.starts_with("false false false "), "{text}");
+    assert!(text.starts_with("false false false false "), "{text}");
+    assert!(text.contains("builtin is part of H7"), "{text}");
     assert!(text.contains("on must be true or false"), "{text}");
     assert_eq!(
         fs::read_to_string(world.home.join("config.toml")).unwrap(),
@@ -304,4 +306,27 @@ fn health_answers_later_through_the_callback() {
     run(&mut scripts, "doctor", "ghost");
     scripts.answer_health();
     assert_eq!(notices(&mut scripts), ["health no plugin ghost here"]);
+}
+
+#[test]
+fn a_runtime_built_again_closes_what_the_old_one_had_open() {
+    let world = World::new();
+    fs::write(
+        world.home.join("scripts/opener.luau"),
+        r#"h7.command("open", "Open", function(args, ctx)
+  ctx.list("mine", { title = "t", columns = { { key = "a" } }, rows = {} }, function() end)
+end)"#,
+    )
+    .unwrap();
+    let mut old = world.scripts();
+    assert!(old.run_command_from(Some(3), "open", "", None));
+    old.take_output();
+    let mut new = world.scripts();
+    new.adopt_views(&old);
+    let closes: Vec<_> = (new.take_output().into_iter())
+        .filter(|ui| matches!(&ui.piece, UiPiece::Close { key } if key == "mine"))
+        .collect();
+    assert_eq!(closes.len(), 1);
+    // In the window that had it.
+    assert_eq!(new.take_windows().get(&closes[0].ui_id), Some(&3));
 }

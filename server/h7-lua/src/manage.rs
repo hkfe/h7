@@ -276,6 +276,12 @@ pub(crate) fn table(
                     "h7.plugins.enable(name, on): on must be true or false",
                 ));
             };
+            // H7 always loads builtin: plugins.disabled cannot turn it off.
+            if name == "builtin" {
+                return Err(mlua::Error::runtime(
+                    "h7.plugins.enable: builtin is part of H7 and cannot be turned off",
+                ));
+            }
             if !plugin_name(&name) {
                 return Err(crate::error::bad_argument(format!(
                     "h7.plugins.enable: {name:?} is not a plugin name"
