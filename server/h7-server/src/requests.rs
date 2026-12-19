@@ -230,6 +230,13 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ui_key(hub, conn, session_id, key)
         }
         ClientMessage::BackendsList { .. } => Ok(json!(backends(hub))),
+        // The connection answers these itself (it holds the tap).
+        ClientMessage::DebugTap { .. }
+        | ClientMessage::DebugUntap { .. }
+        | ClientMessage::DebugState { .. } => Err((
+            ErrorCode::BadRequest,
+            "not here: the connection answers it".into(),
+        )),
         ClientMessage::ServerStop { .. } => {
             // Every window hears it is on purpose: none starts a new server.
             hub.stopping();

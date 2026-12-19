@@ -54,10 +54,12 @@ mod env;
 pub mod error;
 mod exports;
 pub mod health;
+mod http;
 pub mod json;
 mod lazy;
 mod problems;
 pub mod scrub;
+pub mod secret;
 mod settings;
 pub mod stats;
 mod store;
@@ -70,6 +72,7 @@ pub use budget::{Budgets, FAULT_LIMIT, FAULT_WINDOW, FaultBook, TIMEOUT_LIMIT};
 pub use bus::BusEvent;
 pub use consent::{Consent, Settled};
 pub use health::Check;
+pub use http::{HttpHeader, HttpRequest, HttpResponse, NetAccess, StartFetch};
 pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 pub use scrub::{ScrubError, Scrubber};
 pub use stats::{PluginStats, StatsBook, Times};
@@ -229,12 +232,17 @@ pub struct Setup {
     pub model: Option<ModelAccess>,
     /// Gives scripts that declare the `presence` permission `h7.presence`.
     pub presence: Option<PresenceAccess>,
+    /// Gives scripts that declare the `notify` permission `h7.os.notify`.
+    pub notify: Option<NotifyAccess>,
     /// Gives scripts that declare the `run` permission `h7.run`.
     pub run: Option<RunAccess>,
     /// Gives scripts that declare the `agents` permission `h7.agents`.
     pub agents: Option<AgentsAccess>,
     /// Gives scripts that declare the `history` permission `h7.history`.
     pub history: Option<HistoryAccess>,
+    /// Gives plugins whose manifest declares `[permissions] network`
+    /// `h7.http`.
+    pub net: Option<NetAccess>,
     /// Lets scripts that declare the `bypass` permission turn Claude's
     /// approvals off (`bypassPermissions`).
     pub bypass: Option<BypassAccess>,
@@ -441,6 +449,39 @@ pub struct PresenceAccess {
     pub status: Arc<dyn Fn() -> (String, String) + Send + Sync>,
 }
 
+/// What lets plugins show OS notifications (`h7.os.notify`): whether the
+/// user let a plugin, letting it, and handing a note on to be shown. `show`
+/// must not block: the server queues the note for a worker.
+#[derive(Clone)]
+pub struct NotifyAccess {
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
+    pub show: ShowNote,
+}
+
+/// Hands plugin `id`'s note on, or says why it will not be shown.
+pub type ShowNote = Arc<dyn Fn(&PluginId, OsNote) -> Result<(), NoteRefused> + Send + Sync>;
+
+/// Why a note is not shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteRefused {
+    /// The plugin sent too many lately.
+    TooMany(String),
+    /// Nothing can show it now.
+    Unavailable(String),
+}
+
+/// A notification a plugin asked for (`h7.os.notify`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OsNote {
+    pub title: String,
+    pub body: String,
+    /// Notes with the same tag are about the same thing (a thread).
+    pub tag: Option<String>,
+    /// `low`, `normal` or `critical`.
+    pub urgency: String,
+}
+
 #[cfg(feature = "discord")]
 pub use h7_discord::{Activity, Button};
 
@@ -624,6 +665,11 @@ struct Registry {
     runs_declared: BTreeMap<String, BTreeSet<String>>,
     /// Runs under way: id to the callback.
     runs: BTreeMap<u64, Pick>,
+    /// HTTP requests under way, by id.
+    fetches: BTreeMap<u64, http::Waiting>,
+    /// Plugins the user is being asked about for `network`, and the
+    /// requests that wait.
+    net_asking: BTreeMap<String, Vec<(HttpRequest, http::Waiting)>>,
     /// Plugins the user is being asked about for `run`, and the runs that wait.
     run_asking: BTreeMap<String, Vec<(Run, Pick)>>,
     /// Plugins the user is being asked about for `agents`, and the starts
@@ -2902,6 +2948,40 @@ impl Scripts {
         true
     }
 
+    /// Hands an HTTP request's response (or its error) to the plugin
+    /// that made it, as its future's result. False if no request waits
+    /// under `id` (its plugin was reloaded or turned off).
+    pub fn fetched(
+        &mut self,
+        id: u64,
+        result: std::result::Result<HttpResponse, error::H7Error>,
+    ) -> bool {
+        let Some(waiting) = self.registry.borrow_mut().fetches.remove(&id) else {
+            return false;
+        };
+        let values = match result {
+            Ok(response) => {
+                http::response(&self.lua, response).map(|t| (Value::Table(t), Value::Nil))
+            }
+            Err(e) => task::failure(&self.lua, &e),
+        };
+        match values {
+            Ok((value, error)) => {
+                task::resolve(
+                    &mut self.registry.borrow_mut(),
+                    &waiting.state,
+                    value,
+                    error,
+                );
+            }
+            Err(e) => {
+                let script = api::script_of(&self.registry.borrow(), &waiting.owner);
+                self.error(&script, &e);
+            }
+        }
+        true
+    }
+
     /// What scripts showed since the last call, errors as `error` notices.
     pub fn take_output(&mut self) -> Vec<Ui> {
         self.take_output_for(|| true)
@@ -3665,6 +3745,7 @@ impl Scripts {
         r.picks.retain(|_, pick| !mine(&pick.owner));
         r.completions.retain(|_, pick| !mine(&pick.owner));
         r.runs.retain(|_, pick| !mine(&pick.owner));
+        r.fetches.retain(|_, waiting| !mine(&waiting.owner));
         r.timers.retain(|_, timer| !mine(&timer.owner));
         r.tasks.retain(|_, task| !mine(&task.owner));
         let pending = r.take_pending(id);
@@ -3707,6 +3788,7 @@ impl Scripts {
         r.asking.remove(&name);
         r.presence_asking.remove(&name);
         r.run_asking.remove(&name);
+        r.net_asking.remove(&name);
         r.agents_asking.remove(&name);
         r.history_asking.remove(&name);
         r.bypass_asking.remove(&name);

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::debug::{TapFilter, TapRecord};
 use crate::{Agent, Chat, ClientDeclaration, Command, Event, SessionInfo, UiPiece};
 
 /// A message a client sends. Every one carries an `id` the reply repeats.
@@ -187,6 +188,22 @@ pub enum ClientMessage {
     /// `config.toml` (`[backends.<id>]`). Claude Code is always first.
     #[serde(rename = "backends.list")]
     BackendsList { id: u64 },
+    /// Protocol 7, `debug`: `tap` messages follow the `ok`, each a record
+    /// `filter` lets through (all, without one), until `debug.untap`. A
+    /// second `debug.tap` replaces the filter.
+    #[serde(rename = "debug.tap")]
+    DebugTap {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<TapFilter>,
+    },
+    /// Protocol 7, `debug`: stops the tap; `ok {tapping}` says whether one
+    /// ran.
+    #[serde(rename = "debug.untap")]
+    DebugUntap { id: u64 },
+    /// Protocol 7, `debug`: the server and every client, as `ok`.
+    #[serde(rename = "debug.state")]
+    DebugState { id: u64 },
 }
 
 impl ClientMessage {
@@ -212,7 +229,10 @@ impl ClientMessage {
             | ClientMessage::UiLoad { id, .. }
             | ClientMessage::UiKey { id, .. }
             | ClientMessage::ServerStop { id }
-            | ClientMessage::BackendsList { id } => *id,
+            | ClientMessage::BackendsList { id }
+            | ClientMessage::DebugTap { id, .. }
+            | ClientMessage::DebugUntap { id }
+            | ClientMessage::DebugState { id } => *id,
         }
     }
 }
@@ -317,6 +337,8 @@ pub enum ServerMessage {
         events: Vec<Event>,
         last: bool,
     },
+    /// Protocol 7, after `debug.tap`: one thing the server did.
+    Tap { record: TapRecord },
 }
 
 /// What one connection may cost the server (`hello_ok`, protocol 7).
