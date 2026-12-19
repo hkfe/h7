@@ -1,7 +1,7 @@
 name = "chats"
-version = "0.3.0"
+version = "0.4.0"
 description = "The chat commands: /clear, /resume, /rename, /pin, /unpin"
 author = "h7"
 requires = []
-min_h7 = "0.3.0"
+min_h7 = "0.4.0"
 default = true

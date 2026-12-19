@@ -1,8 +1,8 @@
 name = "autotitle"
-version = "0.3.0"
+version = "0.4.0"
 description = "Names each chat from what it is about, with a small model"
 author = "h7"
 requires = []
 permissions = ["model"]
-min_h7 = "0.3.0"
+min_h7 = "0.4.0"
 default = true

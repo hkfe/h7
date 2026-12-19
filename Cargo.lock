@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "fake-claude"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "h7-acp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "h7-backend",
  "serde",
@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "h7-backend"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "serde",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "h7-claude"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "h7-backend",
  "proptest",
@@ -426,7 +426,7 @@ dependencies = [
 
 [[package]]
 name = "h7-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "h7-protocol",
  "serde",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "h7-codex"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "h7-backend",
  "serde",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "h7-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "h7-acp",
  "h7-backend",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "h7-discord"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "serde",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "h7-fuzz-targets"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "h7-claude",
  "h7-core",
@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "h7-history"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "h7-lua"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "h7-core",
  "h7-discord",
@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "h7-manifest"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "regex-lite",
  "semver",
@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "h7-notify"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "notify-rust",
  "serde",
@@ -535,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "h7-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.4.4",
  "serde",
@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "h7-qa"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "h7-client",
  "h7-protocol",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "h7-search"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "h7-history",
  "rusqlite",
@@ -569,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "h7-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "h7-core",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "h7-snap"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fontdue",
  "png",
