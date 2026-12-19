@@ -346,11 +346,31 @@ class StopTest(Temp):
         self.assertTrue(dev.read_state(self.tmp)["stopped"])
 
 
+class RestartTest(Temp):
+    def test_it_waits_for_running_turns_unless_now(self):
+        home = self.tmp / "dev"
+        home.mkdir()
+        dev.write_state(home, {})
+        started = []
+
+        def start(h, exe, env):
+            started.append(exe)
+            return 7
+
+        busy = FakeLink([1, 1])
+        self.assertEqual(dev.restart(home, self.tmp / "real", {}, False, connect=busy, start_fn=start), 1)
+        self.assertEqual(started, [])
+
+    def test_a_home_without_dev_json_is_refused(self):
+        self.assertEqual(dev.restart(self.tmp, self.tmp / "real", {}, True), 1)
+
+
 class ArgsTest(unittest.TestCase):
     def test_commands_and_names(self):
         self.assertEqual(dev.parse([]).command, "run")
         self.assertEqual(dev.parse(["stop", "--name", "b"]).name, "b")
         self.assertTrue(dev.parse(["--no-tui"]).no_tui)
+        self.assertTrue(dev.parse(["restart", "--now"]).now)
         with self.assertRaises(SystemExit):
             dev.parse(["--name", "../x"])
 

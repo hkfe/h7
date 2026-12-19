@@ -23,6 +23,7 @@ h7 dev --name b            a second dev home, ~/.h7-dev-b
 h7 dev status              the pid, whether it answers, the threads and running turns
 h7 dev logs [-f]           what it did: builds, restarts, plugin copies (<devhome>/dev.log)
 h7 dev stop                stop the dev server
+h7 dev restart [--now]     the dev server again on the newest build (--now: even with turns running)
 ```
 
 From a checkout without an installed H7: `scripts\dev.cmd` (cmd.exe) or `scripts/dev`, with the same arguments. An installed `h7 dev` finds the checkout through `H7_CHECKOUT`, else the clone `install.py` built it from.

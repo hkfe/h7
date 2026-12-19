@@ -3,7 +3,7 @@
 you edit. Python 3.9 or newer, standard library only.
 
     python devtools/dev/dev.py [--name N] [--no-tui] [--no-watch]
-    python devtools/dev/dev.py stop | status | logs [-f] [--name N]
+    python devtools/dev/dev.py stop | status | logs [-f] | restart [--now] [--name N]
 
 What it does:
 
@@ -907,17 +907,40 @@ def run(root: Path, home: Path, args: argparse.Namespace, env: Dict[str, str], r
         print(f"h7 dev: the dev server keeps running; `h7 dev stop{name_arg(args)}` stops it")
 
 
+def restart(home: Path, real: Path, env: Dict[str, str], now: bool,
+            connect: Optional[Callable[[Path], "Link"]] = None, start_fn=start_server) -> int:
+    """``h7 dev restart [--now]``: the dev server again, on the newest
+    build, without building. Only when no turn runs, unless ``--now``."""
+    if not (home / "dev.json").is_file():
+        print(f"h7 dev: {home} is not a dev home yet; run h7 dev first", file=sys.stderr)
+        return 1
+    live = turns(home, connect)
+    if live != 0 and not now:
+        what = f"{live} turn(s) running" if live else "the dev server does not answer"
+        print(f"h7 dev: {what}; `h7 dev restart --now` restarts it anyway", file=sys.stderr)
+        return 1
+    exe = server_exe(target_dir(ROOT, real, home))
+    if not exe.is_file():
+        print(f"h7 dev: no build at {exe}; run h7 dev first", file=sys.stderr)
+        return 1
+    print(f"h7 dev: {stop_server(home, connect)}")
+    pid = start_fn(home, exe, dev_env(env, home, exe))
+    print(f"h7 dev: the dev server runs again (pid {pid}); windows reconnect by themselves")
+    return 0
+
+
 def name_arg(args: argparse.Namespace) -> str:
     return f" --name {args.name}" if args.name else ""
 
 
 def parse(argv: List[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="h7 dev", description="Run this checkout's H7 in a dev home.")
-    p.add_argument("command", nargs="?", default="run", choices=["run", "stop", "status", "logs"])
+    p.add_argument("command", nargs="?", default="run", choices=["run", "stop", "status", "logs", "restart"])
     p.add_argument("--name", help="a dev home of its own: ~/.h7-dev-NAME")
     p.add_argument("--no-tui", action="store_true", help="no window: build, start and watch")
     p.add_argument("--no-watch", action="store_true", help="build and start once")
     p.add_argument("-f", "--follow", action="store_true", help="logs: keep printing")
+    p.add_argument("--now", action="store_true", help="restart: even with turns running")
     args = p.parse_args(argv)
     if args.name is not None and not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", args.name):
         p.error("--name: letters, digits, '.', '_' and '-' only")
@@ -938,6 +961,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return status(home)
     if args.command == "logs":
         return logs(home, args.follow)
+    if args.command == "restart":
+        return restart(home, real, env, args.now)
     copied = setup_home(home, real)
     if copied:
         print(f"h7 dev: a new dev home at {home}; copied {', '.join(copied)} from your H7 home")
