@@ -48,3 +48,14 @@ chats and fake-claude scripts in `qa/fixtures/`.
 
 For a bug: write the scenario first, show it fail for the reported
 reason, commit it, then fix the code so it passes.
+
+From a recording: `h7 debug --conn N --out trace.jsonl` while the bug
+happens, then `h7-qa record trace.jsonl --conn N --name my-bug`. It
+writes `qa/private/my-bug.toml` (never committed): the client's requests
+again, with `$WORK` for its folder, `$s1` for the threads it opened, the
+same error codes and a wait for each turn that ended. It refuses a
+recording that lost records, was `--redact`ed or has a request without
+its reply. Read it, cut what a person typed down to what the bug needs,
+then move it with `--reviewed --out qa/scenarios/regressions/my-bug.toml`
+or by hand. Ids from events (approvals, questions) and Claude's replies
+are not recorded yet: add those steps by hand.

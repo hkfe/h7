@@ -4,12 +4,14 @@
 //! ```text
 //! h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
 //! h7-qa repl [--home DIR] [--client NAME]... [--server BIN]
+//! h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]
 //! ```
 //!
 //! PATH is a scenario file or a folder of them (`protocol/conformance`,
 //! `qa/scenarios/smoke`). It exits 0 when every scenario passed.
 
 mod matcher;
+mod record;
 mod repl;
 mod runner;
 mod scenario;
@@ -19,7 +21,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
-       h7-qa repl [--home DIR] [--client NAME]... [--server BIN]";
+       h7-qa repl [--home DIR] [--client NAME]... [--server BIN]
+       h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]";
 
 struct Args {
     paths: Vec<PathBuf>,
@@ -68,6 +71,23 @@ async fn main() -> ExitCode {
         && command == "repl"
     {
         return repl::run(rest).await;
+    }
+    if let Some((command, rest)) = args.split_first()
+        && command == "record"
+    {
+        return match record::run(rest) {
+            Ok(out) => {
+                println!(
+                    "wrote {} (read it before you share it: it holds what was typed)",
+                    out.display()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("h7-qa record: {why}");
+                ExitCode::from(2)
+            }
+        };
     }
     let args = match parse(&args) {
         Ok(args) => args,
