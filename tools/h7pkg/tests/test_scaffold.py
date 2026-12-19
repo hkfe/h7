@@ -138,6 +138,24 @@ class ScaffoldTest(unittest.TestCase):
 
     def test_missing_server(self):
         self.assertIn("H7_SERVER", self.fails("test"))
+        self.assertIn("H7_SERVER", self.fails("check"))
+
+    def test_check_passes_every_path_to_the_server(self):
+        self.env["H7_SERVER"] = sys.executable
+        Path("plugin-check").write_text(
+            "import sys\n"
+            "print(sys.argv[1:], flush=True)\n"
+            "sys.exit(0 if sys.argv[1:] == ['.'] else 1)\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(cli.run(["check"], self.env), (0, ["['.']"]))
+        dash = os.path.join(".", "-x")
+        self.assertEqual(
+            cli.run(["check", "a", "b c", "--", "-x"], self.env),
+            (1, [repr(["a", "b c", dash])]),
+        )
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.run(["check", "--editor", "vscode"], self.env)[0], 2)
 
     def test_runner_passes_path_output_and_exit_code_through(self):
         # With Python as H7_SERVER, its first argument names the script to run.

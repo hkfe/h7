@@ -48,6 +48,36 @@ class PluginsTest(unittest.TestCase):
         f = self.fixture({"format": 2, "plugins": [{"name": "x", "version": "1"}]})
         self.assertEqual(list(plugins.load_index(f.root / "plugin-registry")), ["x"])
 
+    def test_schema_2_plugins_come_from_index_v2(self):
+        f = self.fixture({"format": 1, "plugins": {"old": {"version": "1"}}})
+        v2 = {
+            "format": 2,
+            "plugins": {
+                "old": {"latest": "9", "versions": {"9": {}}},
+                "new": {
+                    "latest": "0.2.0",
+                    "default": True,
+                    "description": "New things",
+                    "authors": ["a", "b"],
+                    "versions": {
+                        "0.1.0": {},
+                        "0.2.0": {"dependencies": {"motion": "^0.3"}, "h7": {"min": "0.3.0"}},
+                    },
+                },
+                "gone": {"latest": "1.0.0", "versions": {"1.0.0": {"yanked": "broken"}}},
+            },
+        }
+        (f.root / "plugin-registry" / "index.v2.json").write_text(json.dumps(v2), encoding="utf-8")
+        index = plugins.load_index(f.root / "plugin-registry")
+        self.assertEqual(sorted(index), ["new", "old"])
+        # index.json's entry stays as it is.
+        self.assertEqual(index["old"]["version"], "1")
+        new = index["new"]
+        self.assertEqual(
+            (new["version"], new["default"], new["requires"], new["min_h7"], new["author"]),
+            ("0.2.0", True, ["motion"], "0.3.0", "a, b"),
+        )
+
     def test_the_manifest_reader(self):
         f = self.fixture(
             {"format": 1, "plugins": {}},

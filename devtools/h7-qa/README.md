@@ -93,7 +93,7 @@ protocol = 6                 # the only protocol its hello speaks (default: this
 [chats]                      # stored chats Claude has for $WORK
 "00000000-0000-0000-0000-000000000000" = "stored-chat.jsonl"
 
-[scripts]                    # plugin files for <home>/scripts
+[scripts]                    # plugin files for <home>/scripts (name.luau, or name/file in a plugin folder)
 "hi.luau" = 'h7.command("hi", "Say hi", function(args, ctx) ctx.notify("hi") end)'
 
 [config]                     # more of config.toml (not claude or discord)
@@ -117,7 +117,8 @@ never = [{ type = "error" }] # no client ever got a message like this
 
 A step does one of `send`, `send_raw` (a line sent as it is),
 `sleep_ms`, `restart_server` (`server.stop`, start again, every client
-connects again), `disconnect` or `reconnect`, and then checks:
+connects again), `disconnect`, `reconnect` or `await` (below), and then
+checks:
 
 - `expect` after a `send`, when it is reply-shaped (`ok`, `error`,
   `hello_ok`, or no `type`), is matched against that request's reply
@@ -133,6 +134,32 @@ prefix, or `{ "$all" = [...] }` for elements anywhere; `"*"` is anything
 present; `"~text"` is a string containing `text` (`~^text` starts with it,
 `~text$` ends with it). `"$name"` is a saved value whole; `"${name}"` puts
 its text inside a string. `$WORK` and `$HOME7` are always there.
+
+**Requests in flight.** `send` with `as = "name"` sends the request and
+goes on at once. A later step with `await = "name"` (same client) takes
+its reply, even if it came during the steps in between: a reply-shaped
+`expect`, `save` and `expect_absent` apply to it, and an `error` fails
+unless expected. `before = "other"` on an await step checks that this
+reply came before the reply to `other`. Ids are given by h7-qa, so
+scenarios need no hard-coded ones.
+
+```toml
+[[step]]
+send = { type = "command.run", cwd = "", name = "slow", args = "" }
+as = "slow"
+
+[[step]]
+send = { type = "sessions.list" }
+as = "list"
+
+[[step]]
+await = "list"
+before = "slow"        # with lanes, the read finished first
+expect = { type = "ok", result = { sessions = [] } }
+
+[[step]]
+await = "slow"
+```
 
 **Tap assertions.** A client sends `debug.tap` (QA clients declare the
 `debug` capability), then `expect_tap = { ... }` is the next `tap` message

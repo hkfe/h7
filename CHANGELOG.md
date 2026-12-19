@@ -12,10 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Plugin registry.** `index.v2.json` lists each plugin's versions, builds,
   release notes and reasons for yanking a version. `/plugin install` and
   `/plugin update` read it, so schema-2 plugins install from the registry.
+- **Settings forms.** `/plugin settings <name>` opens a schema-2 plugin's
+  settings as a form: typed fields, errors next to each one, `ctrl+s`
+  saves to `[plugins.<name>]` in `config.toml`, and a save from a second
+  window that would overwrite the first is refused.
 - **Lazy plugins.** A schema-2 plugin with `[load] lazy = true` loads on
   first use: one of its declared commands or keys, an event in
   `load.events`, a session opening in a folder matching `load.files`, or
   `h7.require`. Its commands and keys are listed before it loads.
+
+### Changed
+
+- **discord 0.3.0** declares its settings in `plugin.toml` (schema 2):
+  they are checked, shown in `/plugin info discord`, and editable with
+  `/plugin settings discord`.
 
 ## [0.3.0] - 2026-12-18
 

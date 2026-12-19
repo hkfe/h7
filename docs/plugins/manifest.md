@@ -4,9 +4,19 @@ Every plugin folder has a `plugin.toml`. H7 reads it before any of the
 plugin's code runs. Schema 2 declares everything about a plugin; schema 1,
 the older form, is still read.
 
-The checker is `h7-manifest` (`server/h7-manifest`):
+Check a plugin before you publish or install it:
 
-    h7-manifest check <folder>        every problem, with file, line and column
+    h7 plugin check [folder...]       every problem, with file, line and column
+                                      (default: the current folder)
+
+It reads the manifest, the folder's name and a lazy plugin's `init.luau`,
+and never runs the plugin's code. It prints `ok <folder>` for a clean one
+and exits 1 if any folder has an error.
+
+The same checker is `h7-manifest` (`server/h7-manifest`), for the registry
+scripts:
+
+    h7-manifest check <folder>        the same problems
     h7-manifest json <folder>         the manifest as canonical JSON
 
 The shared cases are in [`qa/fixtures/manifest/`](../../qa/fixtures/manifest/README.md).
@@ -129,6 +139,17 @@ order: that table's key, its `renamed_from` key, the old `[<name>]` table
 (until 0.5, with the note `h7/legacy_setting`), then the default. A value
 that does not check is replaced by the default, with `h7/setting_invalid`;
 a key the plugin does not declare gives `h7/setting_unknown`.
+
+`/plugin settings <name>` opens the plugin's settings as a form in the
+window: each setting with its title, help, value and default, the
+advanced ones on `a`. `ctrl+s` saves the values changed: H7 checks each
+one first and writes nothing while one is wrong (the error shows on its
+field), refuses a save when `config.toml` changed since the form opened
+(`h7/stale_form`; the form shows the file as it is now), and removes a
+value equal to the default, with its `renamed_from` key and the old
+table's key. `r` resets a field. A window that cannot draw forms says to
+edit `config.toml` instead. A secret shows masked: its value goes in
+`secrets.toml` (below), never through the form.
 
 `secret = true` masks a value in the UI and logs, and its value is never
 read from `config.toml`: it lives in `<home>/secrets.toml`, under the same

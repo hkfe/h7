@@ -26,7 +26,7 @@ mod set;
 mod settings;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use json::{index_entry, to_json};
 pub use parse::{interface_name, lazy_lasting, parse, parse_dir, parse_loose, valid_name};
@@ -231,4 +231,45 @@ pub enum Origin {
     Folder(PathBuf),
     /// A single-file script, `<name>.luau`.
     Loose,
+}
+
+/// Every problem of a plugin folder: its manifest, its name against the
+/// folder's, and the lasting calls a lazy plugin may not make.
+pub fn check_dir(dir: &Path) -> Vec<Problem> {
+    let m: Manifest = match parse_dir(dir) {
+        Ok(m) => m,
+        Err(problems) => return problems,
+    };
+    let mut out = m.warnings.clone();
+    let folder = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !folder.is_empty() && folder != m.name {
+        out.push(
+            Problem::core(
+                &m.name,
+                "manifest_invalid",
+                format!(
+                    "the folder is {folder:?} but the manifest's name is {:?}",
+                    m.name
+                ),
+            )
+            .with_key(vec!["name".into()]),
+        );
+    }
+    if m.load.lazy {
+        let init = dir.join("init.luau");
+        let code = std::fs::read_to_string(&init).unwrap_or_default();
+        for (line, call) in lazy_lasting(&code) {
+            let mut p = Problem::core(
+                &m.name,
+                "lazy_lasting",
+                format!("a lazy plugin calls {call} when it loads"),
+            );
+            p.at = Some((init.to_string_lossy().into_owned(), line, 1));
+            out.push(p);
+        }
+    }
+    out
 }
