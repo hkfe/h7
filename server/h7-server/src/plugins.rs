@@ -603,15 +603,15 @@ fn history_job(job: HistoryJob, claude_dir: &Path, path: &Path) -> std::io::Resu
         }
         HistoryJob::Index => {
             let _guard = lock();
-            h7_search::Index::open(path)?
-                .update(claude_dir, h7_lua::SCAN_BYTES)
-                .map(HistoryAnswer::Index)
+            let done = h7_search::Index::open(path, claude_dir)
+                .and_then(|mut index| index.update(claude_dir, h7_lua::SCAN_BYTES));
+            purge_if_corrupt(path, done).map(HistoryAnswer::Index)
         }
         HistoryJob::Search { query, limit } => {
             let _guard = lock();
-            h7_search::Index::open(path)?
-                .search(&query, limit)
-                .map(HistoryAnswer::Search)
+            let found = h7_search::Index::open(path, claude_dir)
+                .and_then(|index| index.search(&query, limit));
+            purge_if_corrupt(path, found).map(HistoryAnswer::Search)
         }
         HistoryJob::Purge => {
             let _guard = lock();
@@ -619,6 +619,20 @@ fn history_job(job: HistoryJob, claude_dir: &Path, path: &Path) -> std::io::Resu
             Ok(HistoryAnswer::Purged)
         }
     }
+}
+
+/// A damaged index is deleted, so the next `h7.history.index` builds it
+/// again; the error still goes back.
+fn purge_if_corrupt<T>(path: &Path, result: std::io::Result<T>) -> std::io::Result<T> {
+    if let Err(e) = &result
+        && h7_search::is_corrupt(e)
+    {
+        log::write(format!("the chat index is damaged, deleting it: {e}"));
+        if let Err(e) = h7_search::purge(path) {
+            log::write(format!("cannot delete the damaged chat index: {e}"));
+        }
+    }
+    result
 }
 
 /// How plugins of a runtime read every Claude chat (`h7.history`):

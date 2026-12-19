@@ -17,7 +17,7 @@ fn user(text: &str) -> String {
 }
 
 fn open(dir: &Path) -> Index {
-    Index::open(&dir.join("index").join("chats.sqlite")).unwrap()
+    Index::open(&dir.join("index").join("chats.sqlite"), dir).unwrap()
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn garbage_is_replaced_and_purge_removes_the_database_and_sidecars() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chats.sqlite");
     fs::write(&path, b"not a database").unwrap();
-    let index = Index::open(&path).unwrap();
+    let index = Index::open(&path, dir.path()).unwrap();
     assert_eq!(index.stats().unwrap().items, 0);
     drop(index);
     let wal = dir.path().join("chats.sqlite-wal");
@@ -202,4 +202,62 @@ fn garbage_is_replaced_and_purge_removes_the_database_and_sidecars() {
     purge(&path).unwrap();
     assert!(!path.exists() && !wal.exists() && !shm.exists());
     purge(&path).unwrap();
+}
+
+#[test]
+fn another_claude_folder_never_sees_this_index() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let path = first.path().join("chats.sqlite");
+    chat(first.path(), "mine", &user("private plans"));
+    let mut index = Index::open(&path, first.path()).unwrap();
+    index.update(first.path(), u64::MAX).unwrap();
+    assert_eq!(index.search("private", 50).unwrap().len(), 1);
+    drop(index);
+    let index = Index::open(&path, second.path()).unwrap();
+    assert!(index.search("private", 50).unwrap().is_empty());
+    assert_eq!(index.stats().unwrap().items, 0);
+}
+
+#[test]
+fn long_text_is_cut_and_nuls_are_spaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = format!("needle {}", "-".repeat(100_000));
+    chat(
+        dir.path(),
+        "a",
+        &(user(&long) + &user("some\u{0}embedded salt")),
+    );
+    let mut index = open(dir.path());
+    index.update(dir.path(), u64::MAX).unwrap();
+    let hits = index.search("needle", 50).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(
+        hits[0].snippet.chars().count() <= MAX_SNIPPET,
+        "{}",
+        hits[0].snippet.len()
+    );
+    let hits = index.search("salt", 50).unwrap();
+    assert_eq!(hits[0].snippet, "some embedded [salt]");
+    assert_eq!(kept_text(&"é".repeat(MAX_TEXT)).len(), MAX_TEXT);
+}
+
+#[test]
+fn punctuation_terms_do_not_count() {
+    let dir = tempfile::tempdir().unwrap();
+    chat(dir.path(), "chat", &user("salt AND pepper"));
+    let mut index = open(dir.path());
+    index.update(dir.path(), u64::MAX).unwrap();
+    assert_eq!(index.search("pep #", 50).unwrap().len(), 1);
+    assert!(index.search("# ! ?", 50).unwrap().is_empty());
+}
+
+#[test]
+fn corruption_is_recognised() {
+    let error = Error::other(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+        None,
+    ));
+    assert!(is_corrupt(&error));
+    assert!(!is_corrupt(&Error::other("busy")));
 }

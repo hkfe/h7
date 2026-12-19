@@ -1168,7 +1168,15 @@ async fn a_home_plugin_indexes_and_searches_chats_in_other_projects() {
     );
     let dir = server.folder("chat", "text.jsonl");
     let mut client = server.client().await;
-    assert!(run(&mut client, &Value::Null, &dir, "findchat kingfisher").await);
+    // The server may have loaded its scripts before the test wrote this one.
+    let start = std::time::Instant::now();
+    while !run(&mut client, &Value::Null, &dir, "findchat kingfisher").await {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "never loaded"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
     assert_eq!(next_ui(&mut client).await["piece"]["text"], "river");
     let index = server.home.join("index").join("chats.sqlite");
     assert!(index.is_file());

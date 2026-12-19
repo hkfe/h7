@@ -14,18 +14,28 @@ pub use std::io::Error;
 
 const FORMAT: &str = "1";
 
+/// The most text kept of one message, in bytes: a long paste is found by
+/// its start, and snippets stay small and quick.
+pub const MAX_TEXT: usize = 16 * 1024;
+
+/// The most a snippet shows, in characters.
+pub const MAX_SNIPPET: usize = 300;
+
 pub struct Index {
     conn: Connection,
 }
 
 impl Index {
-    /// Opens the index, recreating a corrupt database once. Other failures
-    /// (in particular, a busy or inaccessible database) leave it in place.
-    pub fn open(path: &Path) -> Result<Self, Error> {
+    /// Opens the index of the chats in `source` (Claude's folder),
+    /// recreating a corrupt database once. Other failures (in particular, a
+    /// busy or inaccessible database) leave it in place. An index of
+    /// another folder's chats is emptied first: it never answers for them.
+    pub fn open(path: &Path, source: &Path) -> Result<Self, Error> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let error = match Self::open_once(path) {
+        let source = source.to_string_lossy();
+        let error = match Self::open_once(path, &source) {
             Ok(index) => return Ok(index),
             Err(error) => error,
         };
@@ -36,10 +46,10 @@ impl Index {
             return Err(Error::other(error));
         }
         purge(path)?;
-        Self::open_once(path).map_err(Error::other)
+        Self::open_once(path, &source).map_err(Error::other)
     }
 
-    fn open_once(path: &Path) -> rusqlite::Result<Self> {
+    fn open_once(path: &Path, source: &str) -> rusqlite::Result<Self> {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
@@ -55,6 +65,10 @@ impl Index {
                  );",
             )?;
             tx.execute("INSERT INTO meta VALUES ('format', ?1)", [FORMAT])?;
+        }
+        if meta(&tx, "source")?.as_deref() != Some(source) {
+            tx.execute_batch("DELETE FROM docs; DELETE FROM meta WHERE key <> 'format';")?;
+            tx.execute("INSERT INTO meta VALUES ('source', ?1)", [source])?;
         }
         // Make SQLite open the virtual table while we can still recover.
         tx.execute_batch("SELECT rowid FROM docs LIMIT 0")?;
@@ -85,6 +99,9 @@ impl Index {
         let mut expression = query
             .replace('\0', " ")
             .split_whitespace()
+            // The tokenizer drops a term of punctuation alone; so does this,
+            // rather than let it quietly match anything.
+            .filter(|term| term.chars().any(char::is_alphanumeric))
             .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
             .collect::<Vec<_>>()
             .join(" ");
@@ -105,7 +122,7 @@ impl Index {
                     entry_id: row.get(2)?,
                     at_ms: row.get(3)?,
                     role: row.get(4)?,
-                    snippet: row.get(5)?,
+                    snippet: cut(row.get(5)?, MAX_SNIPPET),
                     score: row.get(6)?,
                 })
             })
@@ -149,7 +166,7 @@ fn apply(conn: &rusqlite::Transaction<'_>, batch: &ScanBatch) -> rusqlite::Resul
     for chat in batch.items.chunk_by(|a, b| a.chat_id == b.chat_id) {
         for item in chat {
             insert.execute(params![
-                item.text,
+                kept_text(&item.text),
                 item.chat_id,
                 item.cwd,
                 item.entry_id,
@@ -164,6 +181,37 @@ fn apply(conn: &rusqlite::Transaction<'_>, batch: &ScanBatch) -> rusqlite::Resul
         params![batch.cursor, batch.done],
     )?;
     Ok(())
+}
+
+/// A message's text as indexed: at most [`MAX_TEXT`] bytes, NULs as
+/// spaces (a snippet would stop at one).
+fn kept_text(text: &str) -> String {
+    let mut end = text.len().min(MAX_TEXT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].replace('\0', " ")
+}
+
+/// At most `max` characters, `…` at the end when cut.
+fn cut(text: String, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text;
+    }
+    let mut kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    kept.push('…');
+    kept
+}
+
+/// Whether `error` says the database is damaged: purge it and index again.
+pub fn is_corrupt(error: &Error) -> bool {
+    let code = (error.get_ref())
+        .and_then(|e| e.downcast_ref::<rusqlite::Error>())
+        .and_then(|e| e.sqlite_error_code());
+    matches!(
+        code,
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
 }
 
 fn totals(conn: &Connection) -> rusqlite::Result<Progress> {
