@@ -452,7 +452,7 @@ Since 1.0.
 h7.http: {...}
 ```
 
-HTTP requests, only to the hosts in the plugin's [permissions] network (the user is asked once per host). H7 checks every host, redirects included, before connecting; bare and wildcard hosts never reach a private address. Failures are h7/net_* errors.
+HTTP requests, only to the hosts in the plugin's [permissions] network (the user is asked once per host). H7 checks every host, redirects included, before connecting; bare and wildcard hosts never reach a private address. Failures are h7/net_* errors, h7/perm_denied when the user said no, and h7/unavailable without a network.
 
 ### `h7.http.request`
 
@@ -2968,7 +2968,7 @@ export type HttpOptions = {
 }
 ```
 
-Options of h7.http.get and h7.http.post. timeout_ms covers the whole request, redirects included (default 30000, at most 120000); max_bytes caps the body after decoding (default 8 MiB, at most 32 MiB).
+Options of h7.http.get and h7.http.post. timeout_ms covers the whole request, redirects included (default 30000, at most 60000); max_bytes caps the body after decoding (default 8 MiB, at most 32 MiB).
 
 Since 1.0.
 

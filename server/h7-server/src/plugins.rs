@@ -1416,8 +1416,7 @@ impl Host {
                     return true;
                 };
                 scripts.fetched(id, result);
-                let ui = scripts.take_output();
-                self.deliver(&runtime, None, ui);
+                self.flush(&runtime);
             }
             Job::Scanned {
                 runtime,

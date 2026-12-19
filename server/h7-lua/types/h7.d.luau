@@ -1764,7 +1764,7 @@ export type H7Error = {
 }
 
 --- Options of h7.http.get and h7.http.post. timeout_ms covers the whole
---- request, redirects included (default 30000, at most 120000); max_bytes
+--- request, redirects included (default 30000, at most 60000); max_bytes
 --- caps the body after decoding (default 8 MiB, at most 32 MiB).
 --- @since 1.0
 export type HttpOptions = {
@@ -2027,7 +2027,8 @@ declare h7: {
   --- HTTP requests, only to the hosts in the plugin's [permissions] network
   --- (the user is asked once per host). H7 checks every host, redirects
   --- included, before connecting; bare and wildcard hosts never reach a
-  --- private address. Failures are h7/net_* errors.
+  --- private address. Failures are h7/net_* errors, h7/perm_denied when
+  --- the user said no, and h7/unavailable without a network.
   http: {
     --- Send a request; its future gets the response or an error.
     --- @since 1.0

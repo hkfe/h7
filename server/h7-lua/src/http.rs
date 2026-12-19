@@ -27,7 +27,8 @@ use crate::{PluginId, Registry, api, json, task};
 
 /// The default and largest time a request may take, redirects included.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-pub const MAX_TIMEOUT: Duration = Duration::from_secs(120);
+/// A handler that awaits the request has 60 s in all (`task::WALL`).
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(60);
 /// The default and largest body a response may have, after decoding.
 pub const DEFAULT_MAX_BYTES: u64 = 8 << 20;
 pub const MAX_BYTES: u64 = 32 << 20;
@@ -315,6 +316,10 @@ fn fetch(
         if index == Some(1) {
             (access.allow)(&owner, &unasked);
             for (request, waiting) in queue {
+                // One the plugin cancelled meanwhile is not sent.
+                if waiting.state.borrow().result.is_some() {
+                    continue;
+                }
                 start(lua, &mut r, &access, hosts.clone(), request, waiting)?;
             }
             return Ok(());
