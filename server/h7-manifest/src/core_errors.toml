@@ -32,6 +32,16 @@ level = "error"
 message = "A plugin this one needs is installed, but in a version outside the range it asks for."
 help = "Update the plugin it needs, or this one."
 
+[export_missing]
+level = "error"
+message = "No loaded plugin provides the requested interface in this runtime."
+help = "Check the interface name and that its provider has loaded before calling h7.use."
+
+[export_version]
+level = "error"
+message = "No loaded provider offers a version of the interface in the requested range."
+help = "Check the range passed to h7.use or install a compatible provider."
+
 [dep_cycle]
 level = "error"
 message = "Plugins need each other in a cycle, so none of them can load first."
