@@ -224,6 +224,8 @@ class InstallCase(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             creationflags=NO_WINDOW,
+            # No terminal to ask on: install.sh would otherwise ask on /dev/tty.
+            start_new_session=not WINDOWS,
             timeout=300,
         )
         print(f"\n$ {' '.join(command)}\n{done.stdout}{done.stderr}", file=sys.stderr)
@@ -239,6 +241,7 @@ class InstallCase(unittest.TestCase):
             "--channel": "-Channel",
             "--from-source": "-FromSource",
             "--help": "-Help",
+            "--uninstall": "-Uninstall",
         }
         return [names.get(a, a) if WINDOWS else a for a in more]
 
@@ -289,6 +292,62 @@ class InstallTest(InstallCase):
         done = self.run_script(*self.args("--help"))
         self.assertEqual(done.returncode, 0)
         self.assertIn("Installs H7", done.stdout)
+        self.assertIn(self.args("--uninstall")[0], done.stdout)
+        self.assertNotIn("\x1b", done.stdout)
+        done = self.run_script(*self.args("--help"), env=dict(self.env, H7_INSTALL_UI="tty", COLUMNS="80"))
+        self.assertIn("\x1b[", done.stdout)
+        self.assertIn("Options", done.stdout)
+
+    def test_steps_and_summary(self):
+        # Off a terminal: numbered steps, one status word each, plain lines.
+        done = self.run_script(*self.args("--yes", "--dir", str(self.home), "--no-path"))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        out = done.stdout
+        self.assertNotIn("\x1b", out)
+        for line in ("[1/7] release  ok   v0.9.0 (stable, the latest)", "[3/7] verify   ok   checked its SHA-256",
+                     "[5/7] install  ok   installed h7 0.9.0", "[6/7] path     skip left your PATH alone"):
+            self.assertIn(line, out)
+        self.assertIn("H7 0.9.0 is installed", out)
+        self.assertIn("uninstall", out)
+        # As on a terminal: colours, the box, and no colours with NO_COLOR.
+        tty = dict(self.env, H7_INSTALL_UI="tty", COLUMNS="72")
+        done = self.run_script(*self.args("--yes", "--dir", str(self.home), "--no-path"), env=tty)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("\x1b[", done.stdout)
+        self.assertIn("\u256d", done.stdout)
+        for line in done.stdout.replace("\r", "\n").splitlines():
+            plain = line
+            while "\x1b[" in plain:
+                start = plain.index("\x1b[")
+                end = start + 2
+                while end < len(plain) and not plain[end].isalpha():
+                    end += 1
+                plain = plain[:start] + plain[end + 1:]
+            self.assertLessEqual(len(plain), 72, plain)
+        done = self.run_script(*self.args("--yes", "--dir", str(self.home), "--no-path"), env=dict(tty, NO_COLOR="1"))
+        self.assertNotIn("\x1b[38", done.stdout)
+        self.assertIn("\u256d", done.stdout)
+
+    def test_uninstall(self):
+        done = self.run_script(*self.args("--yes", "--dir", str(self.home), "--no-path"))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        # No terminal to confirm on and no --yes: nothing is removed.
+        done = self.run_script(*self.args("--uninstall", "--dir", str(self.home)))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("needs a yes", done.stdout + done.stderr)
+        self.assertTrue((self.home / "install.json").is_file())
+        done = self.run_script(*self.args("--uninstall", "--yes", "--dir", str(self.home)))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("H7 is uninstalled", done.stdout)
+        self.assertFalse(self.home.exists())
+        # A folder that is not H7's is never removed.
+        other = self.root / "other"
+        other.mkdir()
+        (other / "keep.txt").write_text("mine")
+        done = self.run_script(*self.args("--uninstall", "--yes", "--dir", str(other)))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("does not look like an H7 folder", done.stdout + done.stderr)
+        self.assertTrue((other / "keep.txt").is_file())
 
     def test_latest_release(self):
         done = self.run_script(*self.args("--yes", "--dir", str(self.home), "--no-path"))
@@ -312,7 +371,7 @@ class InstallTest(InstallCase):
     def test_the_nightly_build(self):
         done = self.run_script(*self.args("--yes", "--channel", "nightly", "--dir", str(self.home), "--no-path"))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn(f"installing h7 {NIGHTLY}", done.stdout)
+        self.assertIn(f"{NIGHTLY} (nightly)", done.stdout)
         self.assertIn("checked its SHA-256", done.stdout)
         self.check_installed(NIGHTLY, channel="nightly")
         # h7 update follows the nightly from then on.
@@ -374,6 +433,12 @@ class InstallTest(InstallCase):
             done = self.run_script("--yes", "--dir", str(self.home))
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(rc.read_text().count(f'export PATH="{self.home / "bin"}:$PATH"'), 1)
+        # --uninstall takes the line out again, and nothing else.
+        rc.write_text("alias ll='ls -l'\n" + rc.read_text())
+        done = self.run_script("--uninstall", "--yes", "--dir", str(self.home))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn(str(self.home / "bin"), rc.read_text())
+        self.assertIn("alias ll='ls -l'", rc.read_text())
 
     @unittest.skipUnless(IN_CI, "takes the defaults, which change the PATH: CI only")
     def test_piped_with_no_terminal_takes_the_defaults(self):
@@ -390,16 +455,13 @@ class InstallTest(InstallCase):
         self.assertIn("taking the defaults", done.stdout)
         self.check_installed("0.9.0")
         if WINDOWS:
-            # The PATH a new terminal reads from the registry has it, and so
-            # does this PowerShell, checked before it says so.
-            # (Or, off CI, the h7 on this PC's PATH that comes first, named.)
-            # The home may be spelled with 8.3 names (RUNNER~1) or in full.
-            self.assertTrue(
-                "new terminals run h7 from " in done.stdout
-                or "comes first on your PATH" in done.stdout,
-                done.stdout,
-            )
-            self.assertIn("h7 runs in this PowerShell now", done.stdout)
+            # On the user's PATH, which a new terminal reads from the registry,
+            # and on this PowerShell's, checked before it says so. (Off CI, an
+            # h7 on this PC's PATH that comes first is named instead.)
+            out = done.stdout
+            self.assertIn("[6/7] path     ok   added ", out)
+            self.assertIn("h7 runs in this PowerShell now", out)
+            self.assertTrue("[7/7] check    ok   h7 runs " in out or "A new terminal runs" in out, out)
 
 
 if __name__ == "__main__":
