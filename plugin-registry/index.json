@@ -261,6 +261,18 @@
         "motion"
       ],
       "version": "0.3.0"
+    },
+    "worktrees": {
+      "author": "h7",
+      "description": "/wt starts a thread in its own Git worktree, lists worktrees and their threads, and removes finished worktrees",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "d6870e14268f92cd356b60f0af6a81f19a6da4f05fd8b9be83641d75aecc5f22",
+      "min_h7": "0.3.0",
+      "requires": [],
+      "version": "0.1.0"
     }
   }
 }
