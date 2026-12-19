@@ -49,28 +49,44 @@ export class AgentTranscripts {
    * The whole transcript of `id` is being fetched: live events hold until
    * the returned function gets the reply (`undefined`: it failed), then
    * come after it. A reply to a fetch a later one or a switch overtook
-   * changes nothing, and the function returns false.
+   * changes nothing, and the function returns false; the later fetch keeps
+   * the events it held. A held event that cannot be shown is thrown once
+   * the rest are, and the agent is fetched again next time; the failure's
+   * own call after that returns true, so the error shows.
    */
   fetching(id: string): (reply?: { events: Event[]; next: number }) => boolean {
     this.complete.add(id)
-    const held: Held = []
+    const held: Held = [...(this.held.get(id) ?? [])]
     this.held.set(id, held)
+    let settled = false
     return (reply) => {
+      if (settled) return !this.held.has(id)
       if (this.held.get(id) !== held) return false
       if (reply) {
         // Built before the held events let go: if a bad reply throws, they
         // stay held, and the failure's own call (no reply) still shows them.
         const transcript = new Transcript(this.cwd())
         for (const event of reply.events) transcript.apply(event)
-        this.held.delete(id)
         this.transcripts.set(id, transcript)
         this.next.set(id, reply.next)
         this.complete.add(id)
       } else {
-        this.held.delete(id)
         this.complete.delete(id)
       }
-      for (const { event, at } of held) this.apply(event, at)
+      settled = true
+      this.held.delete(id)
+      let failed: { error: unknown } | undefined
+      for (const { event, at } of held) {
+        try {
+          this.apply(event, at)
+        } catch (error) {
+          failed ??= { error }
+        }
+      }
+      if (failed) {
+        this.complete.delete(id)
+        throw failed.error
+      }
       return true
     }
   }

@@ -577,9 +577,12 @@ export class App {
       await this.openSession(sessionId)
       if (this.session?.session_id !== sessionId) return
       if (!this.agents.has(id)) {
+        // A switch away and back (same session id) is another visit: its reply is old.
+        const visit = this.attaches
         const result = await this.server.request({ type: "session.agent", session_id: sessionId, agent_id: id })
-        if (this.session?.session_id !== sessionId) return
-        this.agents.set(id, result.agent)
+        if (this.attaches !== visit || this.session?.session_id !== sessionId) return
+        // An `agent` event that came meanwhile is newer than the reply.
+        if (!this.agents.has(id)) this.agents.set(id, result.agent)
       }
       this.openAgent(id)
       this.viewBack = this.viewing === id ? back : undefined
@@ -607,7 +610,11 @@ export class App {
       })
       .catch((error) => {
         if (this.session?.session_id !== session.session_id) return
-        if (!done()) return
+        try {
+          if (!done()) return
+        } catch {
+          // A held event that cannot be shown: the error below says enough.
+        }
         this.fail("could not open the agent", error)
       })
   }

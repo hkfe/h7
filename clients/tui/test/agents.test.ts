@@ -229,11 +229,9 @@ test("an agent's transcript fetched before a switch away and back is dropped", a
   const a = w.app.session!.session_id
   agentNine(w, a)
   await waitFor(() => w!.app.agents.has("a9"), "agent 9")
-  w.server.slow.set("session.agent", 500)
-  const asked = w.server.received.length
+  const first = holdAgentFetch(w)
   w.app.openAgent("a9")
-  await waitFor(() => w!.server.received.slice(asked).some((m) => m.type === "session.agent"), "the first fetch")
-  w.server.slow.delete("session.agent")
+  await waitFor(first.asked, "the first fetch")
   await w.app.open()
   await w.app.openSession(a)
   expect(w.app.session!.session_id).toBe(a)
@@ -245,10 +243,65 @@ test("an agent's transcript fetched before a switch away and back is dropped", a
   const agent = w.app.agents.get("a9")
   const transcript = w.app.agentTranscript("a9")
   // The first fetch's reply comes now, and changes nothing.
-  await Bun.sleep(600)
+  await first.answer((reply) => ({ ...reply, agent: { ...reply.agent, state: "running" }, events: [], next: 0 }))
+  await Bun.sleep(20)
   expect(w.app.agents.get("a9")).toBe(agent)
   expect(w.app.agentTranscript("a9")).toBe(transcript)
   expect(texts(w, "a9")).toEqual(["Fresh."])
+})
+
+// The held events were let go before they were replayed: a bad one lost
+// the rest, no error showed, and the agent was never fetched again.
+test("a held live event that cannot be shown shows the error, keeps the others, and the agent is fetched again", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  const fetch = holdAgentFetch(w)
+  w.app.openAgent("a9")
+  await waitFor(fetch.asked, "the fetch")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 0, event: null as never })
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 1, event: { kind: "text", text: "Live." } })
+  await Bun.sleep(20)
+  await fetch.answer((reply) => ({ ...reply, events: [], next: 0 }))
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open the agent")), "the error")
+  expect(texts(w, "a9")).toEqual(["Live."])
+  const asked = w.server.received.length
+  w.app.openAgent("a9")
+  await waitFor(() => w!.server.received.slice(asked).some((m) => m.type === "session.agent"), "a second fetch")
+})
+
+/** Holds the window's next `session.agent` request; `answer` settles it with `agent`. */
+function holdAgentLookup(w: World) {
+  const server = w.app.server
+  const request = server.request.bind(server)
+  let answer: ((agent: unknown) => void) | undefined
+  server.request = ((r: { type: string }, attached?: unknown) => {
+    if (r.type !== "session.agent" || answer) return request(r as never, attached as never)
+    return new Promise((resolve) => {
+      answer = (agent) => resolve({ agent, events: [], next: 0 } as never)
+    })
+  }) as typeof server.request
+  return { answer: (agent: unknown) => answer!(agent), asked: () => answer !== undefined }
+}
+
+// open_agent's lookup only checked the session id: after A -> B -> A its
+// late reply put back an older agent and opened the view unasked.
+test("open_agent's lookup of an agent, overtaken by a switch away and back, changes nothing", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  await w.app.open()
+  const b = w.app.session!.session_id
+  const lookup = holdAgentLookup(w)
+  w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: a })
+  await waitFor(lookup.asked, "the lookup")
+  await w.app.openSession(b)
+  await w.app.openSession(a)
+  expect(w.app.session!.session_id).toBe(a)
+  lookup.answer({ id: "a7", n: 7, name: "old agent", kind: "general-purpose", state: "running", started_at: 1000, tools: 0, tokens: 0, todos: [] })
+  await Bun.sleep(20)
+  expect(w.app.agents.has("a7")).toBe(false)
+  expect(w.app.viewing).toBeUndefined()
 })
 
 // An event the window already had (it came live, and again with the

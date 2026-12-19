@@ -57,3 +57,31 @@ test("a reply to a fetch a later one overtook changes nothing", () => {
   expect(second({ events: [text("New.")], next: 1 })).toBe(true)
   expect(texts(t)).toEqual(["New."])
 })
+
+// The held entry went before the held events were replayed: a bad one threw,
+// the rest were lost, the failure's call returned false (no error shown),
+// and the agent stayed marked whole, so it was never fetched again.
+test("a held event that cannot be shown: the rest still show, the error can show, and the agent is fetched again", () => {
+  const t = new AgentTranscripts(() => "/work")
+  const done = t.fetching("a9")
+  t.add({ kind: "agent_event", agent_id: "a9", index: 1, event: null as unknown as Event }, undefined)
+  t.add(live(2, "After."), undefined)
+  expect(() => done({ events: [text("First.")], next: 1 })).toThrow()
+  expect(texts(t)).toEqual(["First.", "After."])
+  expect(t.isComplete("a9")).toBe(false)
+  // The failure's own call: true, so the window shows the error.
+  expect(done()).toBe(true)
+  expect(texts(t)).toEqual(["First.", "After."])
+})
+
+// The second fetch put a fresh held list in place of the first one's.
+test("a second fetch keeps the events the first one held", () => {
+  const t = new AgentTranscripts(() => "/work")
+  const first = t.fetching("a9")
+  t.add(live(0, "Held first."), undefined)
+  const second = t.fetching("a9")
+  t.add(live(1, "Held second."), undefined)
+  expect(first()).toBe(false)
+  expect(second()).toBe(true)
+  expect(texts(t)).toEqual(["Held first.", "Held second."])
+})

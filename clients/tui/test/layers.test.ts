@@ -24,9 +24,10 @@ function importsOf(file: string, text: string): { files: string[]; packages: str
   return { files, packages }
 }
 
-/** The file under src/ an import path names (`state/app` -> `state/app.ts`). */
+/** The file under src/ an import path names (`state/app`, `state/app.js` -> `state/app.ts`). */
 function resolve(path: string): string | undefined {
-  for (const candidate of [path, `${path}.ts`, `${path}.tsx`, `${path}/index.ts`])
+  const bare = path.replace(/\.jsx?$/, "")
+  for (const candidate of [path, `${bare}.ts`, `${bare}.tsx`, `${path}/index.ts`, `${path}/index.tsx`])
     if (/\.tsx?$/.test(candidate) && existsSync(join(src, candidate))) return candidate
   return undefined
 }
@@ -34,10 +35,10 @@ function resolve(path: string): string | undefined {
 /** The layer of a file under src/, or a package's name: `ui`, `state`, `@opentui/core`, ... */
 const layerOf = (file: string) => file.split("/")[0]!
 
-/** Each file under src/`dir` with everything it loads at runtime, through every file on the way. */
-function reach(dir: string): { file: string; via: string[]; loads: string }[] {
-  const found: { file: string; via: string[]; loads: string }[] = []
-  for (const start of new Bun.Glob(`${dir}/**/*.{ts,tsx}`).scanSync({ cwd: src })) {
+/** Each file under src/`dir` (or matching `glob`) with everything it loads at runtime, through every file on the way. */
+function reach(dir: string, glob = `${dir}/**/*.{ts,tsx}`): { file: string; via: string[]; loads: string; unresolved?: true }[] {
+  const found: { file: string; via: string[]; loads: string; unresolved?: true }[] = []
+  for (const start of new Bun.Glob(glob).scanSync({ cwd: src })) {
     const file = start.replace(/\\/g, "/")
     const seen = new Set([file])
     const queue: { file: string; via: string[] }[] = [{ file, via: [] }]
@@ -46,9 +47,14 @@ function reach(dir: string): { file: string; via: string[]; loads: string }[] {
       const { files, packages } = importsOf(at.file, readFileSync(join(src, at.file), "utf8"))
       for (const name of packages) found.push({ file, via: at.via, loads: name })
       for (const path of files) {
-        const next = resolve(path) ?? path
+        const next = resolve(path)
+        // One it cannot find is not followed: the test below fails on it.
+        if (!next) {
+          found.push({ file, via: at.via, loads: path, unresolved: true })
+          continue
+        }
         found.push({ file, via: at.via, loads: next })
-        if (seen.has(next) || !resolve(path)) continue
+        if (seen.has(next)) continue
         seen.add(next)
         queue.push({ file: next, via: [...at.via, next] })
       }
@@ -75,6 +81,25 @@ test("every runtime import form is seen, and type-only ones are not", () => {
   expect(importsOf("state/deep/x.ts", `import "../../ui/h"`).files).toEqual(["ui/h"])
   // Packages are seen; a type-only one is not.
   expect(importsOf("view/x.ts", `import { RGBA } from "@opentui/core"\nimport type { T } from "@opentui/solid"`).packages).toEqual(["@opentui/core"])
+})
+
+test("an import path finds its file however it is written", () => {
+  expect(resolve("state/app")).toBe("state/app.ts")
+  expect(resolve("state/app.js")).toBe("state/app.ts")
+  expect(resolve("state/app.ts")).toBe("state/app.ts")
+  expect(resolve("state/nothing")).toBeUndefined()
+})
+
+test("the drawing library counts as drawing; data layers do not", () => {
+  expect(drawing("@opentui/core")).toBe(true)
+  expect(drawing("@opentui/solid")).toBe(true)
+  expect(drawing("ui/theme.ts")).toBe(true)
+  expect(drawing("view/text.ts")).toBe(false)
+  expect(drawing("state/app.ts")).toBe(false)
+})
+
+test("every relative import under src/ names a file the guard can follow", () => {
+  expect(reach("", "**/*.{ts,tsx}").filter((i) => i.unresolved)).toEqual([])
 })
 
 test("imports are followed through the files they load", () => {
