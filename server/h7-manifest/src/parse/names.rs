@@ -1,0 +1,79 @@
+//! Name shapes: plugins, settings, interfaces, events, programs and commands.
+
+use crate::RESERVED;
+
+/// Whether `name` is a plugin name schema 2 allows: `^[a-z][a-z0-9-]{0,39}$`
+/// and not reserved.
+pub fn valid_name(name: &str) -> bool {
+    shaped_name(name) && !RESERVED.contains(&name)
+}
+
+pub(super) fn shaped_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= 40
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+/// A name schema 1 still accepts (with a warning when schema 2 would not):
+/// lowercase letters, digits, dashes and dots, starting with a letter.
+pub(super) fn legacy_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_lowercase()
+        && b.iter().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'.' || *c == b'_'
+        })
+}
+
+pub(super) fn setting_key(key: &str) -> bool {
+    let b = key.as_bytes();
+    !b.is_empty()
+        && b.len() <= 40
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+/// An interface name has at least two parts, such as `git.status`.
+pub fn interface_name(name: &str) -> bool {
+    name.contains('.')
+        && name.split('.').all(|p| {
+            let b = p.as_bytes();
+            !b.is_empty()
+                && b[0].is_ascii_lowercase()
+                && b.iter()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        })
+}
+
+pub(super) fn event_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b[0].is_ascii_lowercase()
+        && b.iter().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'.' | b'-')
+        })
+}
+
+/// A bare program name, as `h7.run` takes it: `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`.
+pub(super) fn program_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_alphanumeric() || b[0] == b'_')
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+}
+
+pub(super) fn command_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= 40
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
+}
