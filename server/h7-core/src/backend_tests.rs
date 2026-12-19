@@ -218,3 +218,64 @@ fn dont_ask_again_from_a_window_without_scopes_allows_once_where_session_is_not_
     assert!(session.rules().is_empty());
     assert!(!home.path().join("h7").join("rules.json").exists());
 }
+
+fn shell(vars: &[(&str, &str)]) -> crate::ThreadEnv {
+    crate::ThreadEnv::capture(vars.iter().map(|(k, v)| (k.to_string(), v.to_string())))
+}
+
+#[test]
+fn two_threads_opened_from_two_shells_launch_in_their_own_environments() {
+    let one = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let two = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let a = on(&one, None);
+    let b = on(&two, None);
+    a.set_env(Some(shell(&[
+        ("PATH", "/one/bin"),
+        ("VIRTUAL_ENV", "/one/.venv"),
+    ])));
+    b.set_env(Some(shell(&[("PATH", "/two/bin"), ("SECRET_TOKEN", "x")])));
+    for (session, _) in [(&a, &one), (&b, &two)] {
+        let events = session.subscribe();
+        session.send("hi").unwrap();
+        until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    }
+    let a_env = &one.handles()[0].launch.env;
+    let b_env = &two.handles()[0].launch.env;
+    assert_eq!(a_env["PATH"].as_deref(), Some("/one/bin"));
+    assert_eq!(a_env["VIRTUAL_ENV"].as_deref(), Some("/one/.venv"));
+    assert_eq!(b_env["PATH"].as_deref(), Some("/two/bin"));
+    assert_eq!(b_env["VIRTUAL_ENV"], None);
+    assert!(!b_env.contains_key("SECRET_TOKEN"));
+    assert!(
+        a.env_lines()
+            .contains(&"Python: venv /one/.venv".to_string())
+    );
+}
+
+#[test]
+fn a_thread_that_slept_resumes_in_the_environment_it_had() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let session = on(&fake, None);
+    session.set_env(Some(shell(&[("PATH", "/one/bin")])));
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(session.transition().sleep());
+    session.send("again").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let handles = fake.handles();
+    assert_eq!(handles.len(), 2);
+    assert_eq!(handles[1].launch.resume.as_deref(), Some("fake-1"));
+    assert_eq!(handles[1].launch.env, handles[0].launch.env);
+    assert_eq!(handles[1].launch.env["PATH"].as_deref(), Some("/one/bin"));
+}
+
+#[test]
+fn a_thread_without_a_kept_environment_launches_as_before() {
+    let fake = FakeBackend::new("fake").with_reply(Reply::Echo);
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(fake.handles()[0].launch.env.is_empty());
+}

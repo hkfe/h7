@@ -34,6 +34,10 @@
 //! (milliseconds) it waits that long first, like a CLI that takes a moment
 //! to finish writing its chat.
 //!
+//! With `fake-claude.env` present (variable names, one a line) it logs
+//! `{"env": {name: value or null}}` after its arguments: the environment
+//! H7 launched it in.
+//!
 //! With `fake-claude.stall` present it never reads stdin (like a hung
 //! `claude`), and exits after 30 seconds.
 //!
@@ -341,6 +345,14 @@ fn main() {
     if let Some(log) = &mut fake.log {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let _ = writeln!(log, "{}", json!(args));
+        if let Ok(names) = std::fs::read_to_string("fake-claude.env") {
+            let env: serde_json::Map<String, serde_json::Value> = (names.lines())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(|n| (n.to_string(), json!(std::env::var(n).ok())))
+                .collect();
+            let _ = writeln!(log, "{}", json!({ "env": env }));
+        }
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args

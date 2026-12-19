@@ -85,6 +85,7 @@ fn client_messages() {
             session_id: None,
             chat_id: None,
             cwd: "/w".into(),
+            env: None,
         },
         json!({"type":"session.open","id":3,"cwd":"/w"}),
     );
@@ -92,8 +93,19 @@ fn client_messages() {
         C::SessionOpen {
             id: 3,
             session_id: None,
+            chat_id: None,
+            cwd: "/w".into(),
+            env: Some(BTreeMap::from([("PATH".into(), "/w/bin".into())])),
+        },
+        json!({"type":"session.open","id":3,"cwd":"/w","env":{"PATH":"/w/bin"}}),
+    );
+    check(
+        C::SessionOpen {
+            id: 3,
+            session_id: None,
             chat_id: Some("c1".into()),
             cwd: "/w".into(),
+            env: None,
         },
         json!({"type":"session.open","id":3,"chat_id":"c1","cwd":"/w"}),
     );
@@ -103,6 +115,7 @@ fn client_messages() {
             session_id: Some("s2-1".into()),
             chat_id: Some("c1".into()),
             cwd: "/w".into(),
+            env: None,
         },
         json!({"type":"session.open","id":4,"session_id":"s2-1","chat_id":"c1","cwd":"/w"}),
     );

@@ -633,3 +633,82 @@ async fn a_dormant_thread_keeps_its_last_activity_across_a_restart() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// The environments fake-claude logged in `dir`, oldest first.
+fn launched_envs(dir: &Path) -> Vec<Value> {
+    fs::read_to_string(dir.join("fake-claude.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|v| v.get("env").cloned())
+        .collect()
+}
+
+/// The notices `/info` shows for thread `id`.
+async fn info(client: &mut Client, id: &Value, dir: &Path) -> Vec<String> {
+    let run = json!({"type":"command.run","session_id":id,"cwd":dir,"name":"info","args":""});
+    client.request(run).await.unwrap();
+    let mut lines = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lines.iter().any(|l: &String| l.starts_with(".h7/env.toml")) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = client.next_within(left).await.expect("the notices come");
+        if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
+            lines.push(message["piece"]["text"].as_str().unwrap().to_string());
+        }
+    }
+    lines
+}
+
+#[tokio::test]
+async fn a_thread_keeps_the_environment_of_the_shell_that_opened_it_across_a_restart() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    fs::write(dir.join("fake-claude.env"), "VIRTUAL_ENV\nSECRET_TOKEN\n").unwrap();
+    // The shell's own PATH, so fake-claude still starts.
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir,
+                        "env":{"PATH":path,"VIRTUAL_ENV":"/venv-a","SECRET_TOKEN":"x"}}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    a.events_until("turn_ended").await;
+    let lines = info(&mut a, &id, &dir).await;
+    assert!(
+        lines.contains(&"Python: venv /venv-a".to_string()),
+        "{lines:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(server.home.join("threads.json"))
+        .unwrap_or_default()
+        .contains("/venv-a")
+    {
+        assert!(Instant::now() < deadline, "the environment was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let kept = fs::read_to_string(server.home.join("threads.json")).unwrap();
+    assert!(!kept.contains("SECRET_TOKEN"), "{kept}");
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = server.client().await;
+    let again = listed(&mut b, CHAT).await;
+    b.request(json!({"type":"session.open","session_id":again["session_id"],"cwd":""}))
+        .await
+        .unwrap();
+    b.request(json!({"type":"session.send","session_id":again["session_id"],"text":"more"}))
+        .await
+        .unwrap();
+    b.events_until("turn_ended").await;
+    let envs = launched_envs(&dir);
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+    assert_eq!(envs.len(), 2, "{envs:?} {log}");
+    for env in &envs {
+        assert_eq!(env["VIRTUAL_ENV"], "/venv-a", "{envs:?}");
+        assert_eq!(env["SECRET_TOKEN"], Value::Null, "{envs:?}");
+    }
+}

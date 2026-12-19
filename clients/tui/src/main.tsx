@@ -9,6 +9,7 @@ import { type Args, parseArgs, USAGE } from "./args"
 import { runBug, runServer } from "./bug"
 import { h7Home, serverAddress, serverKey } from "./connection/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
+import { shellEnv } from "./connection/env"
 import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
 import { stopServer } from "./connection/stop"
@@ -54,7 +55,7 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   const connect = () => connectOrStart({ address, key, log: join(h7Home(), "server.log") })
   const find = () => Client.connect(address, undefined, key)
   const client = new Link(await connect(), { connect, find })
-  const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir() })
+  const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir(), env: shellEnv() })
   let leaving = false
   const leave = async (code: number, message?: string) => {
     // A crash being handled leaves with 1, whatever comes next.

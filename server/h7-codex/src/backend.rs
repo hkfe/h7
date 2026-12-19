@@ -141,8 +141,9 @@ impl Backend for CodexBackend {
                 "To start Codex, trust the folder first.",
             ));
         }
-        let mut child = self
-            .command()
+        let mut command = self.command();
+        h7_backend::proc::set_env(&mut command, &launch.env);
+        let mut child = command
             .current_dir(&launch.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

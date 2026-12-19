@@ -53,6 +53,13 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chat_id: Option<String>,
         cwd: String,
+        /// Protocol 7: the opening shell's toolchain variables (PATH, a
+        /// venv, nvm's ...; the server keeps only those it allows). A
+        /// thread this open makes keeps them and runs its CLI in them; a
+        /// thread held already keeps its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(type = "Record<string, string>"))]
+        env: Option<BTreeMap<String, String>>,
     },
     #[serde(rename = "session.detach")]
     SessionDetach { id: u64, session_id: String },

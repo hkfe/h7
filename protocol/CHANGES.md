@@ -7,6 +7,10 @@ client declares (`protocol/rust/src/caps.rs`).
 
 ## 7
 
+- `session.open` gains `env`: the opening shell's toolchain variables.
+  A thread the open makes keeps the ones the server allows (PATH, venv,
+  Node and the names in `H7_ENV_ALLOW`), runs its CLI in them, and keeps
+  them across restarts. `/info` shows them.
 - Event `goal`: the chat's goal (Claude Code's `/goal`) changed.
   `condition` is the goal, `state` is `set`, `unmet` (a check at the end
   of a turn found it not met yet; `reason` says why), `met` or

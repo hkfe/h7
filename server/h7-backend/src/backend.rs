@@ -35,6 +35,10 @@ pub struct Launch {
     /// Register the CLI's hooks, for a backend that has them
     /// (`[hooks] enabled` in config.toml). Off by default.
     pub hooks: bool,
+    /// Changes to the server's environment for the CLI: a value sets a
+    /// variable, `None` removes it (the thread's environment, see
+    /// `h7_core::env`).
+    pub env: BTreeMap<String, Option<String>>,
 }
 
 /// Whether a backend's CLI is there and usable. Finding out never opens

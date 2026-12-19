@@ -118,6 +118,8 @@ export interface AppOptions {
   now?: () => number
   /** The image on the clipboard, as bytes (tests give a fake). */
   clipboard?: () => Promise<Uint8Array | undefined>
+  /** The shell's toolchain variables (`shellEnv`): a thread this window opens keeps them. */
+  env?: Record<string, string>
 }
 
 /** A script's full-window screen. */
@@ -205,6 +207,8 @@ export class App {
   /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
   private mentionClosed: string | undefined
   private readonly clipboard: () => Promise<Uint8Array | undefined>
+  /** The shell's toolchain variables, sent when the window opens a thread. */
+  private readonly env?: Record<string, string>
   /** The first row the menu shows. */
   menuTop = 0
   commands: Command[] = []
@@ -329,6 +333,7 @@ export class App {
     this.home = options.home ?? ""
     this.now = options.now ?? Date.now
     this.clipboard = options.clipboard ?? clipboardImage
+    this.env = options.env
     this.transcript = new Transcript(this.cwd)
     server.onEvent((message) => this.event(message))
     server.onUi((message) => this.ui(message))
@@ -867,6 +872,8 @@ export class App {
    */
   private async attach(request: Extract<Request, { type: "session.open" }>) {
     const n = ++this.attaches
+    // A new thread keeps them; one the server holds keeps its own.
+    if (this.env) request = { ...request, env: this.env }
     await this.server.request(request, (reply) => {
       const id = reply.session.session_id
       const again = id === this.on

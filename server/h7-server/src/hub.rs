@@ -205,6 +205,9 @@ struct Live {
     /// The approvals and questions open, oldest first: their request id,
     /// and what each asks, one line.
     asks: Vec<(String, String)>,
+    /// What it keeps of the shell that opened it, as its session has it
+    /// (set before it is added; kept for the next server).
+    env: Option<h7_core::ThreadEnv>,
     /// Open approvals whose input was cut to send: they cannot be edited.
     cut: BTreeSet<String>,
     /// Its record changed since every client last heard.
@@ -247,6 +250,9 @@ pub struct Target {
     pub chat_id: Option<String>,
     /// A new thread in a folder.
     pub cwd: PathBuf,
+    /// What a thread it makes keeps of the opening shell (see
+    /// `h7_core::env`). A thread held already keeps its own.
+    pub env: Option<h7_core::ThreadEnv>,
 }
 
 /// A request that failed: its error code and message.
@@ -416,6 +422,7 @@ impl Hub {
         };
         let first_user = log.iter().find_map(first_user);
         let fork_of = session.forking();
+        let env = session.env();
         let log: Vec<Arc<Event>> = log.into_iter().map(Arc::new).collect();
         let seq = log.len() as u64;
         let log = match snapshot.asleep() {
@@ -458,6 +465,7 @@ impl Hub {
             action: None,
             action_id: None,
             asks: Vec::new(),
+            env,
             cut: BTreeSet::new(),
             announce: false,
             news: self.news.clone(),
@@ -575,6 +583,7 @@ impl Hub {
     fn reopen_one(self: &Arc<Self>, thread: &Kept, naming: Naming) -> std::io::Result<String> {
         // Dormant: its chat is read, and its `claude` started, once used.
         let session = self.core.dormant(&thread.chat_id, thread.cwd.clone());
+        session.set_env(thread.env.clone());
         session.set_rules(thread.rules.clone());
         session.set_cost(thread.cost_usd);
         if let Some(model) = &thread.model {
@@ -698,12 +707,17 @@ impl Hub {
     }
 
     /// Opens the stored chat `chat_id`, or finds the session that has it.
-    pub fn open_chat(self: &Arc<Self>, chat_id: &str) -> std::io::Result<String> {
+    pub fn open_chat(
+        self: &Arc<Self>,
+        chat_id: &str,
+        env: Option<h7_core::ThreadEnv>,
+    ) -> std::io::Result<String> {
         let _opening = self.opening.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(id) = self.find_chat(chat_id) {
             return Ok(id);
         }
         let session = self.core.open(h7_core::Open::Chat(chat_id.into()))?;
+        session.set_env(env);
         Ok(self.add(session))
     }
 
@@ -754,6 +768,8 @@ impl Hub {
         }
         // The parent's effort, or none (Claude's default) if it has none.
         let _ = fork.set_effort(status.effort.as_deref().unwrap_or("default"));
+        // And the environment of the shell that opened the parent.
+        fork.set_env(parent.env());
         let name = (spec.name.as_deref())
             .and_then(h7_core::clean_name)
             .or_else(|| {
@@ -881,10 +897,12 @@ impl Hub {
             return Ok(id);
         }
         if let Some(chat_id) = target.chat_id {
-            return self.open_chat(&chat_id).map_err(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => (ErrorCode::NotFound, e.to_string()),
-                _ => (ErrorCode::Internal, e.to_string()),
-            });
+            return self
+                .open_chat(&chat_id, target.env)
+                .map_err(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => (ErrorCode::NotFound, e.to_string()),
+                    _ => (ErrorCode::Internal, e.to_string()),
+                });
         }
         if !target.cwd.is_dir() {
             let why = format!("{} is not a folder", target.cwd.display());
@@ -892,6 +910,7 @@ impl Hub {
         }
         let session = (self.core.open(h7_core::Open::New(target.cwd)))
             .map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+        session.set_env(target.env);
         Ok(self.add(session))
     }
 
@@ -2084,6 +2103,7 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         aliases: live.aliases.clone(),
         cost_usd: status.cost_usd,
         since_ms: live.sent.since_ms,
+        env: live.env.clone(),
     })
 }
 

@@ -6,6 +6,7 @@ pub mod agents;
 mod backend_tests;
 pub mod backends;
 pub mod config;
+pub mod env;
 pub mod gate;
 mod home;
 pub mod plugins_lock;
@@ -18,6 +19,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use agents::{Agent, AgentState, Change, Todo};
+pub use env::ThreadEnv;
 pub use h7_claude::complete;
 pub use h7_claude::help_has as claude_help_has;
 pub use h7_claude::json::lenient as lenient_json;

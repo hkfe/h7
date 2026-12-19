@@ -242,6 +242,7 @@ impl Backend for AcpBackend {
             ));
         }
         let mut command = self.command();
+        h7_backend::proc::set_env(&mut command, &launch.env);
         command
             .args(self.args())
             .current_dir(&launch.cwd)

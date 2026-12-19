@@ -53,6 +53,9 @@ pub struct Launch {
     /// Register every hook in the first stdin line (`initialize`): the
     /// CLI then calls H7 back on each, and H7 answers at once.
     pub hooks: bool,
+    /// Changes to the server's environment: a value sets a variable,
+    /// `None` removes it (the thread's environment).
+    pub env: BTreeMap<String, Option<String>>,
 }
 
 impl Launch {
@@ -69,6 +72,7 @@ impl Launch {
             fork_session: false,
             resume_at: None,
             hooks: false,
+            env: BTreeMap::new(),
         }
     }
 
@@ -257,6 +261,7 @@ impl Claude {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        h7_backend::proc::set_env(&mut command, &launch.env);
         hide_console(&mut command);
         tree::own_group(&mut command);
         let mut child = command

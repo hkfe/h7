@@ -13,6 +13,7 @@ use h7_backend::{Approval, Backend, Driver, Event, Image, Launch};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
+use crate::env::ThreadEnv;
 use crate::gate::{self, Eligible, Final, GateRequest, Offer, Policy, RuleScope, Verdicts};
 use crate::rules::Rule;
 
@@ -207,6 +208,9 @@ struct State {
     /// at. Until Claude gives it its own id, each launch forks again: a
     /// plain resume would continue the chat it forks.
     fork: Option<(String, Option<String>)>,
+    /// What it keeps of the shell that opened it: every launch runs in it
+    /// (see [`crate::env`]).
+    env: Option<ThreadEnv>,
 }
 
 impl Session {
@@ -286,6 +290,7 @@ impl Session {
             store: None,
             trust: None,
             fork: None,
+            env: None,
         };
         Session {
             inner: Arc::new(Inner {
@@ -339,6 +344,23 @@ impl Session {
             }
         }
         self
+    }
+
+    /// Keeps `env`, a shell's environment, for its launches from now on
+    /// (a running CLI keeps the one it started with).
+    pub fn set_env(&self, env: Option<ThreadEnv>) {
+        self.state().env = env;
+    }
+
+    /// What it keeps of the shell that opened it.
+    pub fn env(&self) -> Option<ThreadEnv> {
+        self.state().env.clone()
+    }
+
+    /// Its environment as `/info` shows it.
+    pub fn env_lines(&self) -> Vec<String> {
+        let state = self.state();
+        crate::env::describe(state.env.as_ref(), &state.folder_env())
     }
 
     /// The chat this session forks, while Claude has not given it its own id.
@@ -869,6 +891,12 @@ impl Session {
             fork_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
             hooks: (state.trust.as_ref())
                 .is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
+            env: crate::env::launch(
+                state.env.as_ref(),
+                &state.folder_env(),
+                &state.status.cwd,
+                std::env::var("PATH").ok(),
+            ),
         };
         let (claude, events) = self.inner.backend.spawn(&launch)?;
         state.claude = Some(claude);
@@ -1189,6 +1217,14 @@ impl Transition<'_> {
 }
 
 impl State {
+    /// Its folder's `.h7/env.toml`: read only if the user trusted the
+    /// folder (never for a session that does not know where trust is kept).
+    fn folder_env(&self) -> crate::env::Folder {
+        let trusted = (self.trust.as_ref())
+            .is_some_and(|(h7_home, _)| crate::home::trusted(h7_home, &self.status.cwd));
+        crate::env::folder(&self.status.cwd, trusted)
+    }
+
     fn phase(&self) -> Phase {
         match self.life {
             Life::Closed => Phase::Closed,

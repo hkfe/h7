@@ -1,8 +1,20 @@
 //! Starting agent CLIs without side effects on the desktop.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
+
+/// Applies a launch's environment changes (`Launch::env`): a value sets a
+/// variable, `None` removes it.
+pub fn set_env(command: &mut Command, env: &BTreeMap<String, Option<String>>) {
+    for (key, value) in env {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+}
 
 /// Starts `command` without a console window (Windows): a background CLI
 /// must never open one, or it steals focus.
@@ -81,5 +93,21 @@ mod tests {
         hide_console(&mut command);
         let status = command.status().expect("runs");
         assert_eq!(status.code(), Some(3));
+    }
+
+    #[test]
+    fn a_launch_environment_sets_and_removes_variables() {
+        let mut command = Command::new("x");
+        let env = BTreeMap::from([
+            ("PATH".to_string(), Some("/shell/bin".to_string())),
+            ("VIRTUAL_ENV".to_string(), None),
+        ]);
+        set_env(&mut command, &env);
+        let got: BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(|v| v.to_os_string())))
+            .collect();
+        assert_eq!(got[&OsString::from("PATH")], Some("/shell/bin".into()));
+        assert_eq!(got[&OsString::from("VIRTUAL_ENV")], None);
     }
 }
