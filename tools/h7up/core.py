@@ -36,6 +36,7 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -47,6 +48,8 @@ EXE = ".exe" if WINDOWS else ""
 STATE_VERSION = 1
 #: Seconds to wait for the server to stop.
 STOP_TIMEOUT = 30.0
+#: Seconds a new build's ``h7-server`` has for each step of its self-test.
+SELF_TEST_TIMEOUT = 30.0
 
 Say = Callable[[str], None]
 
@@ -122,7 +125,9 @@ class System:
     def __init__(self, env: Optional[dict[str, str]] = None):
         self.env = dict(os.environ) if env is None else env
 
-    def run(self, argv: list[str], cwd: Optional[Path] = None) -> subprocess.CompletedProcess:
+    def run(
+        self, argv: list[str], cwd: Optional[Path] = None, timeout: Optional[float] = None
+    ) -> subprocess.CompletedProcess:
         """Runs a program and returns its output (text, both streams)."""
         return subprocess.run(
             [find_program(argv[0], self.env), *argv[1:]],
@@ -135,6 +140,7 @@ class System:
             encoding="utf-8",
             errors="replace",
             creationflags=_no_window(),
+            timeout=timeout,
         )
 
     def stream(self, argv: list[str], cwd: Path, env: dict[str, str], say: Say) -> int:
@@ -175,6 +181,53 @@ class System:
         if listening(home):
             return "listening"
         return "closing" if lock_held(home / "server.lock") else "gone"
+
+    def listening(self, home: Path) -> bool:
+        return listening(home)
+
+    def self_test(self, server: list[str], timeout: float) -> tuple[bool, str]:
+        """Runs ``server --self-test`` with ``H7_HOME`` set to a new
+        temporary home. It starts a server in a home of its own, which must
+        listen, stops it and prints ``self-test ok``. An older h7-server,
+        which does not know ``--self-test``, serves that temporary home
+        instead: it passes once it listens there, and is then stopped.
+        Returns whether it passed, and what it said or what went wrong."""
+        tmp = Path(tempfile.mkdtemp(prefix="h7-self-test-"))
+        try:
+            home = tmp / "home"
+            home.mkdir()
+            with open(tmp / "out.txt", "w+b") as out:
+                proc = subprocess.Popen(
+                    [find_program(server[0], self.env), *server[1:], "--self-test"],
+                    env={**self.env, "H7_HOME": str(home)},
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=subprocess.STDOUT,
+                    creationflags=_no_window(),
+                )
+                deadline = time.monotonic() + timeout
+                listened = timed_out = False
+                try:
+                    while proc.poll() is None and not listened and not timed_out:
+                        listened = self.listening(home)
+                        timed_out = time.monotonic() >= deadline
+                        if not (listened or timed_out):
+                            time.sleep(0.1)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+                out.seek(0)
+                said = out.read().decode("utf-8", "replace").strip()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if listened:
+            return True, "an h7-server without --self-test listened in a temporary home"
+        if proc.returncode == 0 and "self-test ok" in said:
+            return True, said.splitlines()[-1]
+        if timed_out:
+            return False, f"it did not listen within {timeout:g} seconds"
+        return False, said or f"it exited with code {proc.returncode}"
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
@@ -585,6 +638,36 @@ def seed(home: Home, name: str, system: System, say: Say) -> None:
         say(f"warning: `h7-server seed` failed ({(done.stderr or '').strip()}); the server seeds when it starts")
 
 
+def self_test(home: Home, state: State, name: str, system: System, say: Say) -> None:
+    """Tries the build ``name`` before H7 switches to it: its ``h7-server
+    --version``, then ``h7-server --self-test`` (see ``System.self_test``).
+    A build that fails is deleted (unless it is the one in use or the
+    previous one) and the switch refused: the server and ``bin/`` are left
+    as they are."""
+    server = system.tool(home.folder(name), "h7-server")
+    say(f"self-testing {name}")
+    passed = False
+    try:
+        done = system.run(server + ["--version"], timeout=SELF_TEST_TIMEOUT)
+        printed = (done.stdout or "").strip()
+        if done.returncode != 0 or not printed.startswith("h7-server "):
+            said = (done.stderr or "").strip() or printed or f"exit code {done.returncode}"
+            detail = f"`h7-server --version` failed: {said}"
+        else:
+            passed, detail = system.self_test(server, SELF_TEST_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        detail = f"`h7-server --version` did not answer within {SELF_TEST_TIMEOUT:g} seconds"
+    except OSError as e:
+        detail = f"cannot run h7-server: {e}"
+    if passed:
+        say(f"self-test passed: {detail}")
+        return
+    old = home.in_use() or state.current
+    if name != old and name not in state.previous:
+        shutil.rmtree(home.folder(name), ignore_errors=True)
+    raise Failure(f"{name} failed its self-test ({detail}). Nothing was switched: H7 stays on {old}.")
+
+
 def switch(
     home: Home,
     state: State,
@@ -594,10 +677,13 @@ def switch(
     timeout: float = STOP_TIMEOUT,
     stopper: Optional[Path] = None,
 ) -> None:
-    """Stops the server, points ``bin/`` at ``name``, keeps the version it
-    replaces as the previous one and deletes the others."""
-    stop_server(home, system, say, timeout, stopper)
+    """Self-tests ``name`` when it replaces another version, then stops the
+    server, points ``bin/`` at ``name``, keeps the version it replaces as the
+    previous one and deletes the others."""
     old = home.in_use() or state.current
+    if old and old != name:
+        self_test(home, state, name, system, say)
+    stop_server(home, system, say, timeout, stopper)
     home.link(name)
     build = home.build_of(name)
     # The branch stays the one install.py recorded: h7 update follows it.

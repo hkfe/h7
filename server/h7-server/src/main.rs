@@ -5,6 +5,9 @@
 //! `h7-server --version` prints its version, and `h7-server
 //! --registry-ref` the branch it was built from (the plugin registry's
 //! default ref).
+//! `h7-server --self-test` starts a server in a temporary home of its own,
+//! checks that it listens, stops it and deletes that home (see
+//! [`self_test`]): `h7 update` runs it on a new build before switching.
 //! `h7-server seed [--reset] [--force] [name...]` installs the default
 //! plugins into the H7 home and exits (see [`seed`]); the server seeds by
 //! itself at every start.
@@ -77,6 +80,7 @@ fn main() -> ExitCode {
             println!("{}", pkg::REGISTRY_REF);
             return ExitCode::SUCCESS;
         }
+        Some("--self-test") => return self_test(),
         _ => {}
     }
     let home = match transport::canonical_home(&transport::resolve_home()) {
@@ -86,17 +90,65 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    private_home(&home);
-    log::init(&home);
+    start(&home, false)
+}
+
+/// `h7-server --self-test`: a server starts in a new temporary home (never
+/// `H7_HOME`), as it would in the H7 home, and stops as soon as it listens.
+/// That home is then deleted. Prints `self-test ok` when all went well.
+fn self_test() -> ExitCode {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let made =
+        std::env::temp_dir().join(format!("h7-self-test-{}-{nanos:08x}", std::process::id()));
+    if let Err(e) = fs::create_dir(&made) {
+        eprintln!("h7-server: cannot make {}: {e}", made.display());
+        return ExitCode::FAILURE;
+    }
+    let code = match transport::canonical_home(&made) {
+        Ok(home) => start(&home, true),
+        Err(e) => {
+            eprintln!("h7-server: cannot use {}: {e}", made.display());
+            ExitCode::FAILURE
+        }
+    };
+    // Windows may hold a file of it a moment longer (an antivirus scan).
+    let mut removed = fs::remove_dir_all(&made);
+    for _ in 0..20 {
+        if removed.is_ok() || !made.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        removed = fs::remove_dir_all(&made);
+    }
+    if let Err(e) = removed {
+        eprintln!("h7-server: cannot delete {}: {e}", made.display());
+    }
+    if code == ExitCode::SUCCESS {
+        println!("h7-server {}: self-test ok", env!("CARGO_PKG_VERSION"));
+    }
+    code
+}
+
+/// Starts the server for `home` and serves until it is stopped. A
+/// `self_test` server stops as soon as it listens, and leaves no log and no
+/// working folder in `home`, so that home can be deleted.
+fn start(home: &Path, self_test: bool) -> ExitCode {
+    private_home(home);
+    if !self_test {
+        log::init(home);
+    }
     h7_core::set_claude_log(|text| log::write(text));
     h7_core::set_claude_tap(tap::claude_line);
     h7_lua::stats::set_tap(tap::plugin_entry);
-    h7_core::testkit::set_home(&home);
+    h7_core::testkit::set_home(home);
     // A panic from here on leaves a record in <home>/crashes.
-    crash::install_hook(home.clone());
+    crash::install_hook(home.to_path_buf());
     // The home is this server's before anything in it changes.
-    let endpoint = transport::endpoint(&home);
-    let _lock = match lock::take(&home, &endpoint, lock::WAIT) {
+    let endpoint = transport::endpoint(home);
+    let _lock = match lock::take(home, &endpoint, lock::WAIT) {
         Ok(Ok(lock)) => lock,
         Ok(Err(lock::Refused::Served)) => {
             return fail(format!("another server listens on {}", endpoint.display()));
@@ -109,25 +161,26 @@ fn main() -> ExitCode {
     // The server outlives the window that started it: it does not keep
     // that window's folder as its own (on Windows that folder could not be
     // deleted or renamed while the server runs).
-    if let Err(e) = std::env::set_current_dir(&home) {
+    // A self-test keeps its own, or its home could not be deleted.
+    if !self_test && let Err(e) = std::env::set_current_dir(home) {
         log::write(format!("cannot work in {}: {e}", home.display()));
     }
     // What a client asks this server to prove it knows (see `transport`).
-    let key: Arc<str> = match transport::server_key(&home) {
+    let key: Arc<str> = match transport::server_key(home) {
         Ok(key) => key.into(),
         Err(e) => return fail(format!("cannot read the server key: {e}")),
     };
     job::contain_children();
-    match seed::seed_at_start(&home) {
+    match seed::seed_at_start(home) {
         Ok(report) => report
             .into_iter()
             .for_each(|line| log::write(format!("default plugins: {line}"))),
         Err(e) => log::write(format!("cannot install the default plugins: {e}")),
     }
-    if let Err(e) = install_types(&home) {
+    if let Err(e) = install_types(home) {
         log::write(format!("cannot install types/h7.d.luau: {e}"));
     }
-    let core = match Core::with_home(home.clone()) {
+    let core = match Core::with_home(home.to_path_buf()) {
         Ok(core) => core,
         Err(e) => return fail(format!("cannot read the config: {e}")),
     };
@@ -137,7 +190,7 @@ fn main() -> ExitCode {
         .build();
     match runtime {
         Ok(runtime) => {
-            let code = runtime.block_on(serve(&home, core, key));
+            let code = runtime.block_on(serve(home, core, key, self_test));
             // A request handler stuck on the blocking pool must not keep
             // a stopped server alive.
             runtime.shutdown_timeout(Duration::from_secs(5));
@@ -162,7 +215,7 @@ fn install_types(home: &Path) -> io::Result<()> {
     h7_core::write_replacing(&path, types)
 }
 
-async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
+async fn serve(home: &Path, core: Core, key: Arc<str>, self_test: bool) -> ExitCode {
     // A new epoch, written before anything is held or served: no id this
     // server gives was an earlier server's. One that cannot be written
     // stops the start, or the next server would give the same ids again.
@@ -214,6 +267,10 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     let reopening = Arc::clone(&hub);
     let _ = tokio::task::spawn_blocking(move || reopening.reopen(held.threads)).await;
     let stop = Arc::new(Notify::new());
+    // A self-test has seen all it needed: the server is ready to serve.
+    if self_test {
+        stop.notify_one();
+    }
     let mut failing = Failing::default();
     loop {
         tokio::select! {

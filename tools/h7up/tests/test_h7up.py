@@ -62,11 +62,30 @@ FAKE_H7 = textwrap.dedent(
         server.write_text("gone")
     """
 )
+# The self-test (--version, --self-test) goes by the marker the build wrote
+# into h7-server: "noversion" fails --version, "deaf" fails --self-test,
+# "hang" never ends, and "old" is an older h7-server that does not know
+# --self-test and serves its H7_HOME. It is not logged.
 FAKE_SERVER = textwrap.dedent(
     """\
-    import os, sys
+    import os, sys, time
     from pathlib import Path
     folder, args = Path(sys.argv[1]), sys.argv[2:]
+    marker = (folder / ("h7-server" + (".exe" if os.name == "nt" else ""))).read_text().strip()
+    if args == ["--version"]:
+        if "noversion" in marker:
+            sys.exit("h7-server: broken")
+        print("h7-server " + marker)
+        sys.exit(0)
+    if args == ["--self-test"]:
+        if "deaf" in marker:
+            sys.exit("h7-server: cannot listen")
+        if "old" in marker:
+            (Path(os.environ["H7_HOME"]) / "fake-listening").write_text("")
+        if "old" in marker or "hang" in marker:
+            time.sleep(60)
+        print("h7-server " + marker + ": self-test ok")
+        sys.exit(0)
     with open(os.environ["FAKE_LOG"], "a") as log:
         log.write(f"h7-server {' '.join(args)} {folder.name}\\n")
     print("installed motion")
@@ -106,6 +125,9 @@ class FakeSystem(core.System):
     def server_state(self, home):
         state = Path(self.env["FAKE_SERVER"]).read_text()
         return "listening" if state in ("listening", "stuck") else "gone"
+
+    def listening(self, home):
+        return (home / "fake-listening").exists()
 
     def sleep(self, seconds):
         self.clock += seconds
@@ -383,6 +405,48 @@ class UpdateTest(Case):
         state = w.state()
         self.assertEqual((state["current"], state["previous"], state["commit"]), (name, [self.first], new))
         self.assertIn("updated H7 to 0.2.0", w.text())
+
+    def test_the_new_build_is_self_tested_before_the_server_stops(self):
+        w = self.w
+        w.server.write_text("listening")
+        w.push("two")
+        self.assertEqual(w.run("update"), 0, w.text())
+        tested = next(i for i, line in enumerate(w.out) if "self-test passed" in line)
+        self.assertIn("h7-server two: self-test ok", w.out[tested])
+        self.assertLess(tested, w.out.index("stopping h7-server"))
+
+    def test_a_build_that_fails_its_self_test_is_refused_and_the_old_one_kept(self):
+        for marker, why in [("deaf", "cannot listen"), ("noversion", "--version")]:
+            with self.subTest(marker=marker):
+                w = self.w
+                w.server.write_text("listening")
+                w.log.write_text("")
+                w.push(marker)
+                self.assertEqual(w.run("update"), 1, w.text())
+                self.assertIn("failed its self-test", w.text())
+                self.assertIn(why, w.text())
+                self.assertIn(f"H7 stays on {self.first}", w.text())
+                # Nothing was stopped or switched, and the broken build is gone.
+                self.assertEqual(w.server.read_text(), "listening")
+                self.assertEqual(w.in_use(), self.first)
+                self.assertEqual(w.state()["current"], self.first)
+                self.assertEqual(w.versions(), [self.first])
+                self.assertNotIn(f"h7 stop {self.first}", w.log_lines())
+
+    def test_an_older_server_without_self_test_passes_when_it_listens(self):
+        w = self.w
+        w.push("old")
+        self.assertEqual(w.run("update"), 0, w.text())
+        self.assertIn("self-test passed: an h7-server without --self-test listened", w.text())
+        self.assertEqual(w.in_use(), f"0.2.0-{w.head()[:7]}")
+
+    def test_a_server_that_never_listens_is_refused(self):
+        w = self.w
+        w.push("hang")
+        with unittest.mock.patch.object(core, "SELF_TEST_TIMEOUT", 1.0):
+            self.assertEqual(w.run("update"), 1, w.text())
+        self.assertIn("did not listen within 1 seconds", w.text())
+        self.assertEqual(w.in_use(), self.first)
 
     def test_keeps_current_and_previous_only(self):
         w = self.w

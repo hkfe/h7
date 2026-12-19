@@ -49,7 +49,9 @@ An H7 installed with install.py is rebuilt from its clone: fetch,
 fast-forward, build. One unpacked from a release archive (zip or tar.gz)
 downloads the latest GitHub release, checks its SHA-256 and unpacks it
 into <home>/versions/ (the first time, leaving the unpacked folder as is).
-Then both stop the server and switch <home>/bin to the new version.
+Then both self-test the new version (h7-server --version, then a server
+in a temporary home that must listen; a version that fails is refused and
+H7 stays as it is), stop the server and switch <home>/bin to it.
 
   (no option)     Update, as above
   --check         Only say whether there is an update

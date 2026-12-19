@@ -35,12 +35,13 @@ class ReleaseSystem(FakeSystem):
         return self.machine
 
 
-def archive_bytes(version: str, target: str) -> tuple[str, bytes]:
-    """``h7-<version>-<target>`` as build.yml packs it."""
+def archive_bytes(version: str, target: str, server: str = "") -> tuple[str, bytes]:
+    """``h7-<version>-<target>`` as build.yml packs it; ``server`` is what
+    the stand-in h7-server says (its version by default)."""
     top = f"h7-{version}-{target}"
     files = {
         f"{top}/h7{EXE}": version,
-        f"{top}/h7-server{EXE}": version,
+        f"{top}/h7-server{EXE}": server or version,
         f"{top}/h7pkg/__main__.py": "",
         f"{top}/h7up/__main__.py": "",
         f"{top}/README.txt": "h7",
@@ -121,7 +122,8 @@ class FakeGitHub:
         self.server.shutdown()
         self.server.server_close()
 
-    def publish(self, version: str, prerelease: bool = False, corrupt: bool = False, targets=(TARGET,), tag=None):
+    def publish(self, version: str, prerelease: bool = False, corrupt: bool = False, targets=(TARGET,), tag=None,
+                server: str = ""):
         """A release of ``version``; with ``tag``, the rolling release of
         that name (``nightly``, ``preview-pr-<N>``) now holds it."""
         rolling = tag is not None
@@ -131,7 +133,7 @@ class FakeGitHub:
             prerelease = True
         assets, sums = [], []
         for target in targets:
-            name, data = archive_bytes(version, target)
+            name, data = archive_bytes(version, target, server)
             digest = hashlib.sha256(data).hexdigest()
             if corrupt:
                 data = data + b"tampered"
@@ -285,6 +287,20 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertFalse((self.home / "install.json").exists())
         self.assertFalse((self.home / "current").exists())
         self.assertEqual(self.snapshot(self.unpacked), self.before)
+
+    def test_a_broken_release_is_refused_and_the_old_one_kept(self):
+        self.github.publish("0.2.1")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.server.write_text("listening")
+        self.github.publish("0.2.2", server="deaf")
+        self.assertEqual(self.run_update(), 1, self.text())
+        self.assertIn("0.2.2 failed its self-test", self.text())
+        self.assertIn("cannot listen", self.text())
+        self.assertIn("H7 stays on 0.2.1", self.text())
+        self.assertEqual(self.in_use(), "0.2.1")
+        self.assertEqual(self.state()["current"], "0.2.1")
+        self.assertNotIn("0.2.2", self.versions())
+        self.assertEqual(self.server.read_text(), "listening")
 
     def test_rollback_after_adopting_and_forward_again(self):
         self.github.publish("0.2.1")
