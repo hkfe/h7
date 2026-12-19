@@ -22,8 +22,18 @@ struct Kind {
     latencies: Vec<u64>,
 }
 
+/// What one plugin's entries did (`h7 debug --kind plugin` records).
+#[derive(Debug, Default, PartialEq)]
+struct Plugin {
+    /// Microseconds each entry took.
+    times: Vec<u64>,
+    errors: u64,
+    overruns: u64,
+}
+
 #[derive(Debug, Default)]
 pub struct Stats {
+    plugins: BTreeMap<String, Plugin>,
     records: u64,
     by_kind: BTreeMap<&'static str, u64>,
     requests: BTreeMap<String, Kind>,
@@ -84,6 +94,23 @@ impl Stats {
                 waiting.push_back((kind.to_string(), record.ts_us));
             }
             TapKind::WireOut if is_reply => self.pair(record),
+            TapKind::Plugin => {
+                let Some(name) = body.get("plugin").and_then(Value::as_str) else {
+                    return;
+                };
+                let plugin = self.plugins.entry(name.to_string()).or_default();
+                match kind {
+                    "plugin.error" => plugin.errors += 1,
+                    "plugin.overrun" => plugin.overruns += 1,
+                    _ => {
+                        if let Some(ms) = body.get("ms").and_then(Value::as_f64)
+                            && ms.is_finite()
+                        {
+                            plugin.times.push((ms.max(0.0) * 1000.0) as u64);
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -157,7 +184,30 @@ impl Stats {
             "lost": self.lost,
             "requests": requests,
             "unanswered": unanswered,
+            "plugins": self.plugins_json(),
         })
+    }
+
+    fn plugins_json(&self) -> Value {
+        let plugins: serde_json::Map<String, Value> = (self.plugins.iter())
+            .map(|(name, plugin)| {
+                let mut sorted = plugin.times.clone();
+                sorted.sort_unstable();
+                (
+                    name.clone(),
+                    json!({
+                        "entries": sorted.len(),
+                        "p50_ms": percentile(&sorted, 50).map(ms),
+                        "p95_ms": percentile(&sorted, 95).map(ms),
+                        "max_ms": sorted.last().copied().map(ms),
+                        "total_ms": ms(sorted.iter().sum()),
+                        "errors": plugin.errors,
+                        "overruns": plugin.overruns,
+                    }),
+                )
+            })
+            .collect();
+        Value::Object(plugins)
     }
 
     /// The report for a person.
@@ -210,6 +260,37 @@ impl Stats {
                     } else {
                         errors.join(", ")
                     }
+                ));
+            }
+        }
+        let plugins = report["plugins"].as_object().cloned().unwrap_or_default();
+        if !plugins.is_empty() {
+            out.push_str(&format!(
+                "\n{:<22} {:>7} {:>9} {:>9} {:>9} {:>10} {:>6} {:>8}\n",
+                "plugin", "entries", "p50 ms", "p95 ms", "max ms", "total ms", "errors", "overruns"
+            ));
+            // The busiest first: where H7's time went.
+            let mut rows: Vec<(&String, &Value)> = plugins.iter().collect();
+            rows.sort_by(|a, b| {
+                let total = |row: &Value| row["total_ms"].as_f64().unwrap_or(0.0);
+                total(b.1).total_cmp(&total(a.1)).then_with(|| a.0.cmp(b.0))
+            });
+            for (name, row) in rows {
+                let num = |key: &str| {
+                    row[key]
+                        .as_f64()
+                        .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"))
+                };
+                out.push_str(&format!(
+                    "{:<22} {:>7} {:>9} {:>9} {:>9} {:>10} {:>6} {:>8}\n",
+                    name,
+                    row["entries"].to_string(),
+                    num("p50_ms"),
+                    num("p95_ms"),
+                    num("max_ms"),
+                    num("total_ms"),
+                    row["errors"].to_string(),
+                    row["overruns"].to_string(),
                 ));
             }
         }
@@ -287,6 +368,37 @@ mod tests {
             sensitive: false,
             body,
         }
+    }
+
+    #[test]
+    fn plugin_entries_are_summed_busiest_first() {
+        let mut stats = Stats::default();
+        let entry = |ts, plugin: &str, kind: &str, ms: Option<f64>| {
+            let mut body = json!({"type": kind, "plugin": plugin});
+            if let Some(ms) = ms {
+                body["ms"] = json!(ms);
+            }
+            record(ts, TapKind::Plugin, None, body)
+        };
+        for r in [
+            entry(1, "motion", "plugin.timer", Some(0.5)),
+            entry(2, "motion", "plugin.timer", Some(1.5)),
+            entry(3, "git", "plugin.call", Some(40.0)),
+            entry(4, "git", "plugin.error", None),
+            entry(5, "git", "plugin.overrun", None),
+        ] {
+            stats.add(&r, true);
+        }
+        let report = stats.to_json();
+        assert_eq!(report["plugins"]["motion"]["entries"], 2);
+        assert_eq!(report["plugins"]["motion"]["max_ms"], 1.5);
+        assert_eq!(report["plugins"]["motion"]["total_ms"], 2.0);
+        assert_eq!(report["plugins"]["git"]["errors"], 1);
+        assert_eq!(report["plugins"]["git"]["overruns"], 1);
+        let text = stats.to_text();
+        let git = text.find("\ngit ").unwrap();
+        let motion = text.find("\nmotion ").unwrap();
+        assert!(git < motion, "{text}");
     }
 
     fn sample() -> Stats {
