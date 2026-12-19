@@ -165,6 +165,31 @@ the plugin's own checks: a module that has `health(check)` calls
 `(text, code?)`. That function runs under the call budget, and an error
 or an overrun shows as a failed check. Health never loads a plugin.
 
+### Lazy loading
+
+A plugin loads when H7 starts, unless `[load] lazy = true`. A lazy plugin
+waits for its first use:
+
+- a command in `[commands]`: `/` lists it before it loads;
+- a key in `[keys]`: the window binds it before it loads;
+- an event kind in `load.events`: one H7 sends plugins, such as
+  `thinking` or `turn_ended` (not a bus event or `settings_changed`);
+- a session opening in a folder where one of `load.files` matches, such
+  as `Cargo.toml` or `src/*.rs` (`*` and `?` within one part of the path);
+- another plugin's `h7.require`.
+
+It then loads into the running runtime, under its own load budget, and the
+command, key or event goes on to it. A lazy plugin with no trigger is a
+library. Once it has loaded it loads at start, until H7 restarts or
+`plugins.disabled` changes. A command or key another plugin already has
+does not load it. `load.files` patterns match names case-sensitively.
+
+As it loads, a lazy plugin cannot set what lasts (`h7.theme`, `h7.motion`,
+`h7.working_words`, `h7.key("idle", ...)`): H7 ignores the call and says
+`h7/lazy_lasting`. A command or key declared in `plugin.toml` that the
+plugin does not add is `h7/lazy_undeclared`. A plugin with a hook
+permission loads at start.
+
 ## Schema 1
 
 No `schema` key. Only `name` is required; `version`, `description`,

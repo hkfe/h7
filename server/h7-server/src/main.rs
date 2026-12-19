@@ -126,7 +126,13 @@ fn main() -> ExitCode {
         .enable_all()
         .build();
     match runtime {
-        Ok(runtime) => runtime.block_on(serve(&home, core, key)),
+        Ok(runtime) => {
+            let code = runtime.block_on(serve(&home, core, key));
+            // A request handler stuck on the blocking pool must not keep
+            // a stopped server alive.
+            runtime.shutdown_timeout(Duration::from_secs(5));
+            code
+        }
         Err(e) => fail(format!("cannot start: {e}")),
     }
 }
@@ -228,9 +234,13 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     log::write("stopping");
     let bound = listener.close();
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
-    writer.drain();
+    let saved = writer.drain();
     bound.cleanup();
     crash::stopped(home);
+    // Some plugin data did not reach the disk.
+    if !saved {
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
