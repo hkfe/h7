@@ -193,6 +193,16 @@ test("/clear in a thread from another folder starts the new chat in the thread's
     expect(open).toHaveLength(1)
     expect(open[0]).toMatchObject({ cwd: "/work/elsewhere" })
     expect(open[0]).not.toHaveProperty("chat_id")
+    // The home screen lists the shown folder's chats, not the window's.
+    await waitFor(
+      () => w!.server.received.some((m) => m.type === "chats.list" && m.scope === "here" && m.cwd === "/work/elsewhere"),
+      "the recent chats",
+    )
+    // Ctrl+R ranks chats against the same folder.
+    await w.app.openChatPicker()
+    const lists = w.server.received.filter((m) => m.type === "chats.list" && m.scope === "all")
+    expect(lists.at(-1)).toMatchObject({ cwd: "/work/elsewhere" })
+    expect(w.app.here()).toBe("/work/elsewhere")
   } finally {
     background.close()
   }

@@ -404,9 +404,14 @@ export class App {
     this.typedAt = this.now()
   }
 
+  /** The shown chat's folder; the window's folder when no chat is shown. */
+  here(): string {
+    return this.session?.cwd || this.cwd
+  }
+
   /** The chat's folder, with the home folder as `~`. */
   folder(): string {
-    const folder = this.session?.cwd || this.cwd
+    const folder = this.here()
     const home = this.home.replace(/[\\/]+$/, "")
     if (!home || !folder.toLowerCase().startsWith(home.toLowerCase())) return folder
     // Only the home folder itself or one inside it: not a sibling whose name starts the same.
@@ -1013,8 +1018,11 @@ export class App {
 
   /** This folder's latest chats, for the home screen. */
   async loadRecent() {
+    const sessionId = this.session?.session_id
     try {
-      const { chats } = await this.server.request({ type: "chats.list", cwd: this.cwd, scope: "here" })
+      const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "here" })
+      // A reply after a switch lists the folder left.
+      if (this.session?.session_id !== sessionId) return
       const current = this.session?.chat_id
       this.recent = byPin(chats.filter((chat) => chat.id !== current)).slice(0, RECENT)
       this.recentSelected = undefined
@@ -1346,7 +1354,7 @@ export class App {
 
   async openChatPicker() {
     try {
-      const { chats } = await this.server.request({ type: "chats.list", cwd: this.cwd, scope: "all" })
+      const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "all" })
       // An open pick-list is not dropped unanswered: it waits, first, until the chat picker closes.
       if (this.picker?.kind === "pick") this.picks.unshift(this.picker)
       this.picker = { kind: "chats", picker: chatPicker(chats) }
