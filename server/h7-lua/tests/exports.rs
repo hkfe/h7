@@ -385,8 +385,9 @@ error("failed after provide")"#,
         "{said:?}"
     );
     assert_eq!(run(&mut scripts), ["h7/export_missing"]);
-    assert!(scripts.run_timers());
-    assert_eq!(notices(&mut scripts), ["timer ran"]);
+    // Its timer went with it, so it cannot publish later either.
+    let _ = scripts.run_timers();
+    assert!(notices(&mut scripts).is_empty());
     assert_eq!(run(&mut scripts), ["h7/export_missing"]);
     Ok(())
 }

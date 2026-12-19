@@ -59,10 +59,14 @@ export interface Results {
   "commands.list": CommandsListResult
   "command.run": CommandRunResult
   "ui.reply": Record<string, never>
+  "ui.form.reply": Record<string, never>
   "ui.load": UiLoadResult
   "ui.key": UiKeyResult
   "server.stop": Record<string, never>
   "backends.list": BackendsListResult
+  "debug.tap": Record<string, never>
+  "debug.untap": { tapping: boolean }
+  "debug.state": Record<string, unknown>
 }
 
 /** An `error` reply. */

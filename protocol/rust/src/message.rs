@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::debug::{TapFilter, TapRecord};
 use crate::{Agent, Chat, ClientDeclaration, Command, Event, SessionInfo, UiPiece};
 
 /// A message a client sends. Every one carries an `id` the reply repeats.
@@ -144,6 +145,20 @@ pub enum ClientMessage {
         #[cfg_attr(test, ts(optional = false))]
         value: Option<u64>,
     },
+    /// The answer to a `form` (the item's `ui_id`): save the fields
+    /// changed (`values`, by field id; `null` unsets an optional one),
+    /// reset one field to its default, or close it. `rev` is the form's.
+    /// Only for a client with the `ui.form` capability.
+    #[serde(rename = "ui.form.reply")]
+    UiFormReply {
+        id: u64,
+        ui_id: String,
+        rev: String,
+        op: FormOp,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[cfg_attr(test, ts(type = "Record<string, unknown>", optional))]
+        values: BTreeMap<String, Value>,
+    },
     /// The folder's lasting script UI (`theme`, `keys`), in the reply.
     #[serde(rename = "ui.load")]
     UiLoad { id: u64, cwd: String },
@@ -173,6 +188,22 @@ pub enum ClientMessage {
     /// `config.toml` (`[backends.<id>]`). Claude Code is always first.
     #[serde(rename = "backends.list")]
     BackendsList { id: u64 },
+    /// Protocol 7, `debug`: `tap` messages follow the `ok`, each a record
+    /// `filter` lets through (all, without one), until `debug.untap`. A
+    /// second `debug.tap` replaces the filter.
+    #[serde(rename = "debug.tap")]
+    DebugTap {
+        id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<TapFilter>,
+    },
+    /// Protocol 7, `debug`: stops the tap; `ok {tapping}` says whether one
+    /// ran.
+    #[serde(rename = "debug.untap")]
+    DebugUntap { id: u64 },
+    /// Protocol 7, `debug`: the server and every client, as `ok`.
+    #[serde(rename = "debug.state")]
+    DebugState { id: u64 },
 }
 
 impl ClientMessage {
@@ -194,10 +225,14 @@ impl ClientMessage {
             | ClientMessage::CommandsList { id, .. }
             | ClientMessage::CommandRun { id, .. }
             | ClientMessage::UiReply { id, .. }
+            | ClientMessage::UiFormReply { id, .. }
             | ClientMessage::UiLoad { id, .. }
             | ClientMessage::UiKey { id, .. }
             | ClientMessage::ServerStop { id }
-            | ClientMessage::BackendsList { id } => *id,
+            | ClientMessage::BackendsList { id }
+            | ClientMessage::DebugTap { id, .. }
+            | ClientMessage::DebugUntap { id }
+            | ClientMessage::DebugState { id } => *id,
         }
     }
 }
@@ -302,6 +337,8 @@ pub enum ServerMessage {
         events: Vec<Event>,
         last: bool,
     },
+    /// Protocol 7, after `debug.tap`: one thing the server did.
+    Tap { record: TapRecord },
 }
 
 /// What one connection may cost the server (`hello_ok`, protocol 7).
@@ -401,6 +438,19 @@ pub enum ApproveScope {
     Session,
     Folder,
     Global,
+}
+
+/// What a `ui.form.reply` does.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FormOp {
+    /// Checks and saves `values`.
+    Save,
+    /// Puts field `field` back to its default.
+    Reset { field: String },
+    /// Closes the form; nothing is saved.
+    Cancel,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

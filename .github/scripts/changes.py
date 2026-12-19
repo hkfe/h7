@@ -122,6 +122,8 @@ GROUPS = {
         "clients/tui/package-lock.json",
         "clients/tui/scripts/*",
         ".github/workflows/build.yml",
+        # Packed into the server-only archives.
+        "packaging/systemd/h7-server.service",
         ".github/workflows/release.yml",
         ".github/workflows/tag-release.yml",
         ".github/workflows/prepare-release.yml",
@@ -158,10 +160,12 @@ CI_ITSELF = [
     ".github/scripts/affected.py",
     ".github/scripts/junit_report.py",
     ".github/scripts/bun-test.sh",
+    ".github/scripts/ci_summary.py",
     "scripts/check-deps.py",
     "tools/test_changes.py",
     "tools/test_affected.py",
     "tools/test_junit_report.py",
+    "tools/test_ci_summary.py",
 ]
 
 # Events that always run everything.

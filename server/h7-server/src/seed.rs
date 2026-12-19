@@ -783,7 +783,11 @@ mod tests {
         assert_eq!(lock.plugins["saver"].requires, ["motion"]);
         let manifest =
             fs::read_to_string(plugins_dir(home.path()).join("saver/plugin.toml")).unwrap();
-        assert!(manifest.contains("requires = [\"motion\"]"), "{manifest}");
+        // saver is schema 2: it names motion under [dependencies].
+        assert!(
+            manifest.contains("[dependencies]") && manifest.contains("motion = \"^"),
+            "{manifest}"
+        );
         // Again: nothing to do.
         assert_eq!(seed(home.path()).unwrap(), Report::new());
     }

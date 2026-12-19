@@ -5,8 +5,12 @@ name: Build
 # SHA-256. Releases are published by release.yml, which calls this one.
 #
 # Archives are named h7-<version>-<target>.(zip|tar.gz), each in an
-# artifact named h7-<target>. The version is the workspace version in
-# Cargo.toml; untagged builds add the short commit sha (0.2.0-1a2b3c4).
+# artifact named h7-<target>, next to the server-only archive
+# h7-server-<version>-<target>.(zip|tar.gz) (h7-server, h7pkg/ and, outside
+# Windows, a systemd user unit). The version is the workspace version in
+# Cargo.toml; untagged builds add the short commit sha (0.2.0-1a2b3c4),
+# unless the caller names one (`version`: nightly.yml and preview.yml, for
+# 0.4.0-nightly.202612190317 and 0.4.0-pr.42.202612190317).
 #
 # release.yml calls this one (workflow_call) with the tag, downloads the
 # h7-* artifacts and publishes them. See RELEASING.md.
@@ -14,20 +18,28 @@ name: Build
 # CI (ci.yml) calls this one: on pull requests only when a build input
 # changed or the pull request is labelled `build` or `preview`
 # (.github/scripts/changes.py), and always on pushes to staging and master
-# and in the merge queue. It also runs nightly, by hand, and for releases.
+# and in the merge queue. It also runs by hand, for releases (release.yml),
+# for the nightly release (nightly.yml) and for pull request previews
+# (preview.yml), which publish what it built.
 #
 # Uploads: always, except on pull requests, where only the `preview` label
-# uploads them (kept 14 days). `h7 update --pr N` takes them from the
-# latest successful CI run of the pull request's head commit: artifacts
-# h7-<target>, as for a release.
+# uploads them (kept 14 days).
 on:
-  schedule:
-    - cron: "17 3 * * *"
   workflow_dispatch:
   workflow_call:
     inputs:
       tag:
         description: "Tag to build, e.g. v0.2.0; it must match the Cargo.toml version. Empty: an untagged build."
+        type: string
+        required: false
+        default: ""
+      version:
+        description: "Untagged builds: the version in the archive names, e.g. 0.4.0-nightly.202612190317. Empty: <Cargo version>-<short sha>."
+        type: string
+        required: false
+        default: ""
+      ref:
+        description: "Untagged builds: the commit to build. Empty: the event's."
         type: string
         required: false
         default: ""
@@ -87,12 +99,14 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || '' }}
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || inputs.ref || '' }}
 
       - name: Version
         id: version
         env:
-          TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+          # A caller's version wins over the tag the event ran on.
+          TAG: ${{ inputs.tag || (!inputs.version && github.ref_type == 'tag' && github.ref_name) || '' }}
+          WANTED: ${{ inputs.version }}
         run: |
           set -euo pipefail
           # The first version = "..." is [workspace.package]'s.
@@ -107,6 +121,14 @@ jobs:
               exit 1
             fi
             version="$base"
+          elif [ -n "$WANTED" ]; then
+            # A pre-release version: it goes into file names and h7up sorts it.
+            id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+            if ! printf '%s' "$WANTED" | grep -Eq "^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-$id(\.$id)*\$"; then
+              echo "::error::version '$WANTED' is not X.Y.Z-<pre-release>."
+              exit 1
+            fi
+            version="$WANTED"
           else
             version="$base-$(git rev-parse --short=7 HEAD)"
           fi
@@ -229,21 +251,44 @@ jobs:
 
           https://github.com/${GITHUB_REPOSITORY}
           EOF
+          # The server only: for a machine that runs H7 with no terminal
+          # client (a home server, a VM, a container).
+          server="h7-server-$VERSION-$TARGET"
+          mkdir -p "$out/$server"
+          cp "dist/h7-server$exe" LICENSE "$out/$server/"
+          cp -R dist/h7pkg "$out/$server/h7pkg"
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            cp packaging/systemd/h7-server.service "$out/$server/"
+          fi
+          cat > "$out/$server/README.txt" <<EOF
+          h7-server $VERSION ($TARGET), the server only
+
+          h7-server   the server: clients (h7) connect to it on this machine,
+                      at ~/.h7/h7.sock (a named pipe on Windows), or over SSH
+          h7pkg/      the plugin install handler (needs Python 3.9+)
+
+          The full archive, h7-$VERSION-$TARGET, adds the terminal client
+          and h7 update.
+
+          https://github.com/${GITHUB_REPOSITORY}
+          EOF
           cd "$out"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            archive="$name.zip"
-            7z a -tzip "$archive" "$name" > /dev/null
-          else
-            archive="$name.tar.gz"
-            tar -czf "$archive" "$name"
-          fi
-          if command -v sha256sum > /dev/null; then
-            sha256sum "$archive" > "$archive.sha256"
-          else
-            shasum -a 256 "$archive" > "$archive.sha256"
-          fi
-          rm -rf "$name"
-          cat "$archive.sha256"
+          for folder in "$name" "$server"; do
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              archive="$folder.zip"
+              7z a -tzip "$archive" "$folder" > /dev/null
+            else
+              archive="$folder.tar.gz"
+              tar -czf "$archive" "$folder"
+            fi
+            if command -v sha256sum > /dev/null; then
+              sha256sum "$archive" > "$archive.sha256"
+            else
+              shasum -a 256 "$archive" > "$archive.sha256"
+            fi
+            rm -rf "$folder"
+            cat "$archive.sha256"
+          done
           ls -l
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -175,13 +175,30 @@ def plugins_dir(home: Path) -> Path:
     return home / "scripts"
 
 
+def _stable_hash(data: bytes) -> str:
+    """FNV-1a, 128 bits, as in server/h7-lua/src/store.rs."""
+    value = 0x6C62272E07BB014262B821756295C58D
+    for byte in data:
+        value = ((value ^ byte) * 0x0000000001000000000000000000013B) % (1 << 128)
+    return f"{value:032x}"
+
+
 def directory_name(name: str) -> str:
     """Plugin data folder name. Must match server/h7-lua/src/store.rs (directory_name)."""
     if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name) and not re.fullmatch(
         r"con|prn|aux|nul|(?:com|lpt)[1-9]", name
     ):
         return name
-    return "~" + name.encode("utf-8").hex()
+    data = name.encode("utf-8")
+    if len(data) <= 127:
+        return "~" + data.hex()
+    return "~h" + _stable_hash(data)
+
+
+def _data_folders(home: Path, name: str) -> tuple[Path, Path]:
+    """The live store and its reserved sibling during deletion (store.rs: purging)."""
+    folder = home / "plugin-data" / directory_name(name)
+    return folder, folder.with_name(".purging-" + _stable_hash(folder.name.encode("utf-8")))
 
 
 def lock_path(home: Path) -> Path:
@@ -1197,28 +1214,64 @@ def _check_purge(home: Path, folder: Path) -> None:
         raise Failure(f"refusing to purge a linked data folder: {folder}")
 
 
-def _purge_data(home: Path, name: str, folder: Path) -> str:
+def _check_live_purge(home: Path, names: list[str]) -> None:
+    # A loose script survives removal and keeps using its old store generation.
+    for script in plugins_dir(home).glob("*.luau"):
+        if script.suffix == ".luau" and script.stem in names and script.is_file():
+            raise Failure(f"stop H7 before purging data used by {script.name}")
+
+
+def _remove_retired(retired: Path) -> None:
+    # As in store.rs, persist the rename before removing even the marker.
+    # A previous attempt may have stopped before syncing the directory.
+    if os.name == "posix":
+        fd = os.open(retired.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    shutil.rmtree(retired, onerror=_remove_readonly)
+
+
+def _mark_purge(folder: Path) -> None:
+    # Each request supersedes even a marker H7 is still processing. Publish
+    # a complete id in one rename, staging it outside the directory H7 moves.
+    purge_id = uuid.uuid4().hex
+    temp = folder.parent / f".purge-{purge_id}.tmp"
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temp.write_bytes(purge_id.encode("ascii"))
+        try:
+            rename(temp, folder / ".purge")
+        except FileNotFoundError:
+            # The first write is queued or H7 just retired the old marker.
+            folder.mkdir(exist_ok=True)
+            rename(temp, folder / ".purge")
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _purge_data(home: Path, name: str, folder: Path, retired: Path) -> str | None:
     _check_purge(home, folder)
-    # The server holds server.lock for its lifetime (h7-server/src/lock.rs).
-    # Under it the folder moves aside, which is quick, so a server that
-    # starts meanwhile neither waits long nor sees it; the delete follows.
-    retired = None
+    _check_purge(home, retired)
+    # Either H7 or a previous offline purge may have stopped after the rename.
+    # Keep server.lock until deletion finishes, as H7 recovers the same path.
     with (home / "server.lock").open("a+b") as handle:
         if _try_lock(handle):
-            retired = folder.with_name(f".purged-{folder.name}-{os.getpid()}")
-            os.replace(folder, retired)
-    if retired is not None:
-        shutil.rmtree(retired, onerror=_remove_readonly)
-        return f"deleted {name}'s data in {folder}"
-    marker = folder / ".purge"
-    try:
-        marker.touch(exist_ok=False)
-    except FileExistsError:
-        if not marker.is_file():
-            raise
+            if not folder.is_dir() and not retired.is_dir():
+                return None
+            if retired.is_dir():
+                _remove_retired(retired)
+            if folder.is_dir():
+                os.replace(folder, retired)
+                _remove_retired(retired)
+            return f"deleted {name}'s data in {folder}"
+    _check_live_purge(home, [name])  # H7 may have started since the checks in remove.
+    # Even the first write can be queued in memory with no directory yet.
+    _mark_purge(folder)
     return (
         f"marked {name}'s data in {folder} for deletion. H7 is running, so "
-        "the data is deleted when H7 next writes it; or run this again once H7 is stopped."
+        "the data is deleted when H7 next reads or writes it. You can also run this again once H7 is stopped."
     )
 
 
@@ -1230,15 +1283,28 @@ def remove(
     seeding does not bring it back. With ``purge``, also remove data left
     by a previously removed plugin."""
     installed = home.installed()
-    data = {name: home.path / "plugin-data" / directory_name(name) for name in names}
-    for name, folder in data.items():
-        if name not in installed and not (purge and folder.is_dir()):
-            raise Failure(f"{name} is not installed")
+    data = {name: _data_folders(home.path, name) for name in names}
+    for name, folders in data.items():
+        if name not in installed:
+            if not purge:
+                raise Failure(f"{name} is not installed")
+            if not any(path.is_dir() for path in folders):
+                # After a plain remove only a running server can still
+                # have data for a name with no directory. Accept the same
+                # local plugin names as remove, including escaped ones.
+                plugin_folder(home.path, name)
+                with (home.path / "server.lock").open("a+b") as handle:
+                    # The server may have drained its first write before unlocking.
+                    if _try_lock(handle) and not any(path.is_dir() for path in folders):
+                        raise Failure(f"{name} is not installed")
+        if purge:
+            # Before anything is removed: a refusal leaves everything as it was.
+            for path in folders:
+                _check_purge(home.path, path)
     if purge:
-        # Before anything is removed: a refusal leaves everything as it was.
-        for folder in data.values():
-            if folder.is_dir() or folder.is_symlink():
-                _check_purge(home.path, folder)
+        with (home.path / "server.lock").open("a+b") as handle:
+            if not _try_lock(handle):
+                _check_live_purge(home.path, names)
     names = [name for name in data if name in installed]
     if not force:
         for name in names:
@@ -1272,12 +1338,12 @@ def remove(
         else:
             report.append(f"removed {name}")
         home.save()
-    for name, folder in data.items():
-        if not folder.is_dir():
-            continue
+    for name, (folder, retired) in data.items():
         if purge:
-            report.append(_purge_data(home.path, name, folder))
-        else:
+            line = _purge_data(home.path, name, folder, retired)
+            if line is not None:
+                report.append(line)
+        elif folder.is_dir():
             try:
                 size = _data_size(folder)
             except OSError:
