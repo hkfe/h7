@@ -95,8 +95,12 @@ holding:
 - `h7up/`, the updater behind `h7 update` (Python 3.9 or newer);
 - `LICENSE`, `CHANGELOG.md` and a short `README.txt`.
 
-Targets: `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`,
-`aarch64-apple-darwin` and `x86_64-apple-darwin`. The release also has
+Targets: `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`,
+`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
+`aarch64-apple-darwin` and `x86_64-apple-darwin`. On Linux, `h7-server`
+is built with `cargo zigbuild` against glibc 2.28, so it runs on Debian
+10, RHEL 8, Ubuntu 20.04 and newer; the smoke test fails a build that
+needs a newer glibc. The release also has
 `SHA256SUMS`, covering every archive.
 
 ### How installs pick a release up

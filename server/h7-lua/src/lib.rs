@@ -52,6 +52,7 @@ pub mod bus;
 mod consent;
 mod env;
 pub mod error;
+mod exports;
 pub mod health;
 pub mod json;
 mod problems;
@@ -619,6 +620,8 @@ struct Registry {
     sources: BTreeMap<String, Source>,
     /// What each loaded script returned: its module.
     modules: BTreeMap<String, Value>,
+    /// Interfaces provided in this runtime.
+    exports: Vec<exports::Export>,
     /// Scripts that failed to load; they are not tried again.
     failed: BTreeSet<String>,
     /// The scripts being loaded, outermost first: a cycle shows here.
@@ -958,6 +961,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
     r.stack.pop();
     match result {
         Ok(module) => {
+            exports::commit(&mut r, &file);
             let module = if module.is_nil() {
                 Value::Boolean(true)
             } else {
@@ -971,6 +975,8 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         Err(e) => {
             r.failed.insert(name.to_string());
             // What it registered before the error goes: it did not load.
+            r.exports
+                .retain(|export| export.script != file && export.owner.name != name);
             before.restore(&mut r, &file);
             drop(r);
             // Its own error goes under its own name, once.
@@ -3433,6 +3439,7 @@ impl Scripts {
         let mine = |owner: &Rc<PluginId>| **owner == *id;
         r.commands.retain(|(_, owner, _)| !mine(owner));
         r.handlers.retain(|(_, _, owner, ..)| !mine(owner));
+        r.exports.retain(|export| !mine(&export.owner));
         r.keys.retain(|(_, _, owner, _)| !mine(owner));
         r.picks.retain(|_, pick| !mine(&pick.owner));
         r.completions.retain(|_, pick| !mine(&pick.owner));

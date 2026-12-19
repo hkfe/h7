@@ -22,6 +22,7 @@ mod kept;
 mod listener;
 mod lock;
 mod log;
+mod net;
 mod notify;
 mod pkg;
 mod plugin_test;

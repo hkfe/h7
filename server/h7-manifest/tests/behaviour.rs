@@ -286,6 +286,8 @@ fn the_core_catalog_has_every_code_used() {
         "h7_too_old",
         "dep_missing",
         "dep_version",
+        "export_missing",
+        "export_version",
         "dep_cycle",
         "dep_blocked",
         "conflict",
