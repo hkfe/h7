@@ -148,12 +148,30 @@ def setup_home(dev: Path, real: Path) -> List[str]:
     return copied
 
 
-def dev_env(env: Dict[str, str], home: Path, server: Path) -> Dict[str, str]:
+def git_label(root: Path, run=subprocess.run) -> str:
+    """``dev <branch>@<sha7>`` of the checkout at ``root``, as the dev
+    window shows it; ``dev`` when git cannot say."""
+    def git(*args: str) -> str:
+        try:
+            done = run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                       timeout=5, stdin=subprocess.DEVNULL,
+                       creationflags=0x08000000 if os.name == "nt" else 0)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return done.stdout.strip() if done.returncode == 0 else ""
+    branch, sha = git("rev-parse", "--abbrev-ref", "HEAD"), git("rev-parse", "--short=7", "HEAD")
+    if not sha:
+        return "dev"
+    return f"dev {branch}@{sha}" if branch and branch != "HEAD" else f"dev {sha}"
+
+
+def dev_env(env: Dict[str, str], home: Path, server: Path, label: str = "dev") -> Dict[str, str]:
     """The environment of the dev server and window."""
     out = dict(env)
     out["H7_HOME"] = str(home)
     out["H7_SERVER"] = str(server)
     out["H7_DEV"] = "1"
+    out["H7_DEV_LABEL"] = label
     out.pop("H7_LOCK_DIR", None)
     return out
 
@@ -866,7 +884,7 @@ def run(root: Path, home: Path, args: argparse.Namespace, env: Dict[str, str], r
         if not exe.exists():
             return 1
         log_line(home, "using the last good build", True)
-    denv = dev_env(env, home, exe)
+    denv = dev_env(env, home, exe, git_label(root))
     watcher = Watcher(root, home, target, denv, echo=args.no_tui)
     live = turns(home)
     if live != 0:

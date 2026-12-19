@@ -238,7 +238,9 @@ it hidden, and opens the TUI from the sources:
 
 `h7 dev status`, `h7 dev logs -f` and `h7 dev stop` look after the dev
 server; `--name b` gives you a second dev home. The first run copies your
-`config.toml` and `trusted.json`; nothing is written to `~/.h7`.
+`config.toml` and `trusted.json`; nothing is written to `~/.h7`. The dev
+window never looks like the real one: its top line shows a `dev
+<branch>@<commit>` badge and its tab says `h7 dev`.
 
 ## Run
 
