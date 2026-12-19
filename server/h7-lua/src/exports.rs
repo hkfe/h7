@@ -3,15 +3,15 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use mlua::{Lua, MultiValue, Result, Table, Value};
+use mlua::{Function, Lua, MultiValue, Result, Table, Value};
 use semver::{Version, VersionReq};
 
 use crate::error::{Code, H7Error, bad_argument, throw};
-use crate::{PluginId, Registry, env, json, task};
+use crate::{PluginId, Registry, env, error, json, task};
 
 pub(super) struct Export {
     pub owner: Rc<PluginId>,
-    /// The file that can still fail to load, empty outside a load.
+    /// The file that can still fail to load, empty once committed.
     pub script: String,
     interface: String,
     version: Version,
@@ -70,23 +70,43 @@ pub(super) fn provide(
     let Value::Table(api) = api else {
         return Err(bad_argument("h7.provide takes an API table"));
     };
-    if registry.borrow().library(owner) {
+    let r = registry.borrow();
+    if r.library(owner) || r.failed.contains(&owner.name) || r.off.contains(owner.as_ref()) {
         return Ok(());
     }
-    check(&registry.borrow(), owner, &interface, &version)?;
-    let api = snapshot(lua, &api)?;
-    let mut r = registry.borrow_mut();
+    check(&r, owner, &interface, &version)?;
     let script = r.loading.clone();
-    r.exports
-        .retain(|e| e.owner != *owner || e.interface != interface || e.version != version);
-    r.exports.push(Export {
+    drop(r);
+    let api = snapshot(lua, &api)?;
+    let export = Export {
         owner: Rc::clone(owner),
         script,
         interface,
         version,
         api,
-    });
+    };
+    publish(&mut registry.borrow_mut().exports, export);
     Ok(())
+}
+
+/// Until the file succeeds, keep the previous API alive in case it fails.
+/// A second write by the same file supersedes its first one immediately.
+fn publish(exports: &mut Vec<Export>, export: Export) {
+    exports.retain(|e| {
+        e.owner != export.owner
+            || e.interface != export.interface
+            || e.version != export.version
+            || (!export.script.is_empty() && e.script != export.script)
+    });
+    exports.push(export);
+}
+
+pub(super) fn commit(r: &mut Registry, file: &str) {
+    let loaded: Vec<_> = r.exports.extract_if(.., |e| e.script == file).collect();
+    for mut export in loaded {
+        export.script.clear();
+        publish(&mut r.exports, export);
+    }
 }
 
 /// Keep one frozen copy. Only the registry holds a strong reference to it.
@@ -113,7 +133,18 @@ pub(super) fn lookup(
         Value::Nil => None,
         v => Some(VersionReq::parse(&string(v, "range")?).map_err(bad_argument)?),
     };
-    let mut providers = r.exports.iter().filter(|e| e.interface == name).peekable();
+    // A submodule can finish before its plugin's entry file even starts.
+    // The entry appears in modules only once it has left the stack successfully.
+    // Only the owner sees provisional writes (max_by takes the last equal one).
+    let mut providers = r
+        .exports
+        .iter()
+        .filter(|e| {
+            e.interface == name
+                && (r.acting.as_ref() == Some(&e.owner)
+                    || (e.script.is_empty() && r.modules.contains_key(&e.owner.name)))
+        })
+        .peekable();
     if providers.peek().is_none() {
         let error = H7Error::new(
             Code::ExportMissing,
@@ -147,6 +178,50 @@ fn copy_values(lua: &Lua, values: MultiValue, live: &Weak<Table>) -> Result<Mult
         .collect()
 }
 
+/// JSON has already ruled out cycles and bounded the depth. Restore only
+/// H7's shared error metatable, including on errors nested in other data.
+fn freeze_copy(lua: &Lua, source: &Table, copy: &Table) -> Result<()> {
+    if let Some(meta) = source.metatable()
+        && meta == error::meta(lua)?
+    {
+        copy.set_metatable(Some(meta))?;
+    }
+    for pair in copy.pairs::<Value, Value>() {
+        if let (key, Value::Table(child)) = pair? {
+            match source.raw_get::<Option<Table>>(key)? {
+                Some(original) => freeze_copy(lua, &original, &child)?,
+                // A weak value may already have been collected.
+                None => env::freeze_deep(&Value::Table(child)),
+            }
+        }
+    }
+    copy.set_readonly(true);
+    Ok(())
+}
+
+/// Raise a failed pcall's value in Luau. Letting it unwind through mlua
+/// would turn a thrown error table into a string with a traceback.
+fn wrapper(lua: &Lua) -> Result<Function> {
+    const WRAPPER: &str = "h7.exports.wrapper";
+    if let Some(wrap) = lua.named_registry_value::<Option<Function>>(WRAPPER)? {
+        return Ok(wrap);
+    }
+    let wrap: Function = lua
+        .load(
+            r#"local function finish(ok, ...)
+  if not ok then error((...), 0) end
+  return ...
+end
+return function(invoke)
+  return function(...) return finish(invoke(...)) end
+end"#,
+        )
+        .set_name("=h7.provide")
+        .eval()?;
+    lua.set_named_registry_value(WRAPPER, &wrap)?;
+    Ok(wrap)
+}
+
 /// Call directly so the acting plugin stays the caller. Callbacks and
 /// returned functions cross the same boundary as the API's functions.
 fn copy_value(lua: &Lua, value: Value, live: &Weak<Table>) -> Result<Value> {
@@ -155,7 +230,8 @@ fn copy_value(lua: &Lua, value: Value, live: &Weak<Table>) -> Result<Value> {
         Value::Nil => Ok(Value::Nil),
         Value::Function(f) => {
             let live = live.clone();
-            let wrapped = lua.create_function(move |lua, args: MultiValue| {
+            let pcall: Function = lua.globals().get("pcall")?;
+            let invoke = lua.create_function(move |lua, args: MultiValue| {
                 // A cached function stops working when its export goes away.
                 if live.upgrade().is_none() {
                     return Err(throw(
@@ -164,14 +240,20 @@ fn copy_value(lua: &Lua, value: Value, live: &Weak<Table>) -> Result<Value> {
                     ));
                 }
                 let args = copy_values(lua, args, &live)?;
-                let results = f.call::<MultiValue>(args)?;
-                copy_values(lua, results, &live)
+                let (ok, results): (bool, MultiValue) = pcall.call((&f, args))?;
+                // Rust errors (such as h7/not_async) are not JSON data.
+                if !ok && matches!(results.front(), Some(Value::Error(_) | Value::String(_))) {
+                    return Ok((false, results));
+                }
+                Ok((ok, copy_values(lua, results, &live)?))
             })?;
-            Ok(Value::Function(wrapped))
+            Ok(Value::Function(wrapper(lua)?.call(invoke)?))
         }
         data => {
             let copy = json::copy(lua, &data).map_err(bad_argument)?;
-            env::freeze_deep(&copy);
+            if let (Value::Table(source), Value::Table(dest)) = (&data, &copy) {
+                freeze_copy(lua, source, dest)?;
+            }
             Ok(copy)
         }
     }

@@ -926,6 +926,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
     r.stack.pop();
     match result {
         Ok(module) => {
+            exports::commit(&mut r, &file);
             let module = if module.is_nil() {
                 Value::Boolean(true)
             } else {

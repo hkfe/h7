@@ -1946,7 +1946,8 @@ declare h7: {
   require: (name: string) -> any,
   --- Publish an interface such as "git.status" at a version such as "1.3.0".
   --- A schema-2 plugin declares the name and version in [exports] provides.
-  --- Functions run as the caller. H7 copies JSON data in the API, arguments
+  --- Exported functions answer at once and cannot wait on a future.
+  --- They run as the caller. H7 copies JSON data in the API, arguments
   --- and results and makes the copies read-only.
   --- @since 1.0
   provide: (interface: string, version: string, api: {[string]: any}) -> (),
