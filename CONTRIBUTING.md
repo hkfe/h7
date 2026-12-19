@@ -596,7 +596,8 @@ Plugins reach the registry by pull request to this repo:
 3. Run `python scripts/registry.py build` in a full checkout with release
    tags. Commit both indexes with the plugin. `plugin-registry/index.json`
    lists schema-1 plugins for older installers. `index.v2.json` includes
-   both schemas and the builds from each `v*` tag.
+   both schemas and the builds from each `v*` tag; `/plugin` and
+   `h7 plugin` read it, and read `index.json` from a registry without one.
 4. Check it: `python scripts/registry.py check` (both indexes are up to date,
    names are unique, dependencies resolve without cycles) and
    `cargo test -p h7-server --test registry` (every Luau file loads next

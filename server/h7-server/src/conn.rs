@@ -275,6 +275,11 @@ impl Conn {
     /// capabilities cover. The one gate for pieces: [`Conn::send`] and the
     /// `ui.load` reply use it.
     pub fn wants(&self, piece: &UiPiece) -> bool {
+        // A form is new in protocol 7: only a client that says it reads
+        // one gets it.
+        if let UiPiece::Form { .. } = piece {
+            return self.info().is_some_and(|info| info.caps.has(caps::UI_FORM));
+        }
         let Some(info) = self.info() else {
             return true;
         };
@@ -908,7 +913,9 @@ fn lane(message: &ClientMessage) -> Lane {
         | SessionSetModel { .. }
         | SessionSetMode { .. }
         | ServerStop { .. } => Lane::Control,
-        CommandRun { .. } | UiLoad { .. } | UiKey { .. } | UiReply { .. } => Lane::Ui,
+        CommandRun { .. } | UiLoad { .. } | UiKey { .. } | UiReply { .. } | UiFormReply { .. } => {
+            Lane::Ui
+        }
         ChatsList { .. }
         | SessionsList { .. }
         | CommandsList { .. }

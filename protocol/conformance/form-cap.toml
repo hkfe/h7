@@ -1,0 +1,21 @@
+# The ui.form capability: granted to a protocol-7 client that declares it.
+# A reply to a form that is not open is not_found.
+name = "form-cap"
+clients = ["a"]
+
+[client.a]
+no_hello = true
+
+[[step]]
+client = "a"
+send = { type = "hello", protocol = 7, min_protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "qa", name = "h7-qa", version = "0.3.0", caps = ["ui.form"], instance = "0123456789abcdef" } }
+expect = { type = "hello_ok", protocol = 7, caps = ["ui.form"] }
+
+[[step]]
+client = "a"
+expect = { type = "sessions_changed", full = true, sessions = [] }
+
+[[step]]
+client = "a"
+send = { type = "ui.form.reply", ui_id = "nope", rev = "x", op = { kind = "cancel" } }
+expect = { type = "error", code = "not_found" }
