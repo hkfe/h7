@@ -13,6 +13,7 @@ import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
 import { stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
+import { runDev } from "./dev"
 import { runPlugin } from "./plugin"
 import { runUpdate } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
@@ -124,6 +125,8 @@ async function main() {
       return process.exit(runUpdate(args.argv))
     case "bug":
       return process.exit(runBug(args.argv))
+    case "dev":
+      return process.exit(runDev(args.argv))
     case "run":
       return run(args)
   }

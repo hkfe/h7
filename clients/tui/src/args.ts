@@ -7,6 +7,7 @@ export type Args =
   | { kind: "plugin"; argv: string[] }
   | { kind: "update"; argv: string[] }
   | { kind: "bug"; argv: string[] }
+  | { kind: "dev"; argv: string[] }
   | { kind: "version" }
   | { kind: "help" }
 
@@ -17,6 +18,7 @@ Usage: h7 [--resume [ID] | --continue]
        h7 plugin <search|info|install|update|remove|list|reset-defaults> ...
        h7 update [--check | --rollback] [--pre] [--path]
        h7 bug [--list] [--crash ID] [--with-log] [--out FILE] [--issue]
+       h7 dev [stop | status | logs] [--name N] [--no-tui] [--no-watch]
 
   --resume [ID]   Continue a chat by its id; without an id, pick one
   -c, --continue  Continue the newest chat in this folder
@@ -24,12 +26,14 @@ Usage: h7 [--resume [ID] | --continue]
   plugin          Find, install, update and remove plugins (h7 plugin help)
   update          Update H7 (from its clone, or from GitHub releases); h7 update -h
   bug             Write a scrubbed bug report to a file you can read; nothing is sent
+  dev             Run your h7 checkout in a dev home, reloading it as you edit
   -V, --version   Print the version`
 
 export function parseArgs(argv: string[]): Args {
   if (argv[0] === "plugin") return { kind: "plugin", argv: argv.slice(1) }
   if (argv[0] === "update") return { kind: "update", argv: argv.slice(1) }
   if (argv[0] === "bug") return { kind: "bug", argv: argv.slice(1) }
+  if (argv[0] === "dev") return { kind: "dev", argv: argv.slice(1) }
   const run = { kind: "run" as const, pick: false, continueNewest: false, resume: undefined as string | undefined }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!

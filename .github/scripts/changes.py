@@ -97,6 +97,10 @@ GROUPS = {
         "docs/plugins/api.md",
         # The docs generator (h7.dev/docs) and its tests.
         "devtools/docs/*",
+        # `h7 dev` and its shims (tools/test_dev.py).
+        "devtools/dev/*",
+        "scripts/dev",
+        "scripts/dev.cmd",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.

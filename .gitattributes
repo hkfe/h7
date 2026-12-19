@@ -1,5 +1,6 @@
 *.cmd text eol=crlf
 scripts/build text eol=lf
+scripts/dev text eol=lf
 packaging/install/install.sh text eol=lf
 devtools/fuzz/regressions/** -text
 # Snapshot grids are compared byte for byte.

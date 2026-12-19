@@ -207,6 +207,22 @@ next to itself, or at `H7_SERVER`. Run it from there, or put `dist` on
 your `PATH`. `h7 update` run from there treats the folder like an
 unpacked release: it installs the latest release into `~/.h7`.
 
+### Working on H7
+
+`h7 dev` (or, in a checkout, `scripts\dev.cmd` or `scripts/dev`) runs
+your checkout's H7 next to the installed one, in a home of its own
+(`~/.h7-dev`). It builds the server with `-j 2` into `target/dev`, starts
+it hidden, and opens the TUI from the sources:
+
+- saving a TUI file restarts the window;
+- saving a default plugin in `plugin-registry/` reloads that plugin;
+- saving the server or the protocol rebuilds the server, and restarts it
+  once no turn runs.
+
+`h7 dev status`, `h7 dev logs -f` and `h7 dev stop` look after the dev
+server; `--name b` gives you a second dev home. The first run copies your
+`config.toml` and `trusted.json`; nothing is written to `~/.h7`.
+
 ## Run
 
 In the folder you want to work in:
