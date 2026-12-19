@@ -1,0 +1,17 @@
+name = "Chat"
+key = "chat"
+version = "2.0.0"
+stability = "stable"
+set = "core"
+sensitivity = "sensitive"
+plain = "Reads and names your chats"
+# Today: h7.chat/h7.chats.*, rename_chat/pin_chat (duplicates dropped),
+# Session:fork, session:history (h7-core chats.json, fork in hub.rs:715-801).
+primitive = "server/h7-core chats.json + h7-server fork verb (exists); transcript via the per-backend history port (audit 1.2)"
+
+[scopes.read]
+plain = "Reads your chats' names and their messages"
+
+[scopes.write]
+plain = "Renames, pins and forks your chats"
+implies = ["read"]

@@ -1,0 +1,17 @@
+name = "Plugins"
+key = "plugins"
+version = "2.0.0"
+stability = "stable"
+set = "plugin"
+sensitivity = "basic"
+plain = "Uses the plugins it depends on"
+# Today: h7.provide/use (exports.rs, one runtime), h7.plugins.* (manage.rs),
+# install/update in Python (h7-server pkg.rs -> tools/h7pkg). To build:
+# cross-VM exports (copied data, mirrored values, async calls), and package
+# install/update/verify in Rust (audit top-10 #10).
+primitive = "server/h7-lua/src/exports.rs + manage.rs (exist); cross-VM calls and Rust pkg to build"
+
+[scopes.manage]
+plain = "Installs, updates, removes and turns plugins on or off"
+# Only Official plugins may hold manage (the manager). Others are refused at load.
+tiers = ["official"]

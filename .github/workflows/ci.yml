@@ -630,7 +630,8 @@ jobs:
       - name: Install handler and dispatch bot tests
         run: python -m unittest discover -s tools -v
 
-  # Every registry Luau file loads in the server's test harness.
+  # Every registry Luau file loads in the server's test harness, and the
+  # plugin API v2 type bundle (apis/) type-checks.
   luau:
     needs: changes
     if: needs.changes.outputs.luau == 'true'
@@ -639,8 +640,29 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: 0
+      # Pinned and checked, as `h7 plugin tools` will (design D6).
+      LUAU_LSP_VERSION: 1.71.0
+      LUAU_LSP_SHA256: 8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2
     steps:
       - uses: actions/checkout@v4
+      # luau-analyze cannot load definition files (`declare class`), so the
+      # bundle is loaded by luau-lsp's analyze, which fails on any error in
+      # it, and a probe gets every service through its GetService overload.
+      - name: The apis/ type bundle
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/apis_bundle.py check
+          zip="$RUNNER_TEMP/luau-lsp.zip"
+          curl -fsSL -o "$zip" \
+            "https://github.com/JohnnyMorganz/luau-lsp/releases/download/${LUAU_LSP_VERSION}/luau-lsp-linux-x86_64.zip"
+          echo "$LUAU_LSP_SHA256  $zip" | sha256sum -c -
+          unzip -q -o "$zip" -d "$RUNNER_TEMP/luau-lsp"
+          lsp="$RUNNER_TEMP/luau-lsp/luau-lsp"
+          chmod +x "$lsp"
+          out="$RUNNER_TEMP/apis"
+          python3 .github/scripts/apis_bundle.py write "$out"
+          "$lsp" analyze --platform=standard --definitions="@h7=$out/h7.d.luau" "$out/probe.luau"
+          "$lsp" analyze --platform=standard --definitions="@h7=$out/h7-test.d.luau" "$out/probe.luau"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

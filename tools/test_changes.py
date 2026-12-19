@@ -48,6 +48,12 @@ class PlanTest(unittest.TestCase):
         for path in ("plugin-registry/index.v2.json", "plugin-registry/yanked.toml", "server/h7-lua/src/api_version.rs"):
             self.assertIn("index", runs([path]), path)
 
+    def test_apis(self):
+        # The layout test (python) and the type bundle under luau-lsp (luau).
+        self.assertEqual(runs(["apis/log/Log.d.luau"]), {"python", "luau"})
+        self.assertEqual(runs(["apis/apis.toml"]), {"python", "luau"})
+        self.assertEqual(runs([".github/scripts/apis_bundle.py"]), {"python", "luau"})
+
     def test_python_tools(self):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
         self.assertEqual(runs(["install.py"]), {"python"})

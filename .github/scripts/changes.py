@@ -101,6 +101,8 @@ GROUPS = {
         "devtools/dev/*",
         "scripts/dev",
         "scripts/dev.cmd",
+        # The plugin API v2 folder (tools/test_apis_bundle.py checks its layout).
+        "apis/*",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.
@@ -110,7 +112,8 @@ GROUPS = {
         "plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*",
         "server/h7-manifest/*", "server/h7-lua/src/api_version.rs",
     ],
-    "luau": ["plugin-registry/*"],
+    # The plugin API v2 type bundle (apis/), checked by luau-lsp.
+    "luau": ["plugin-registry/*", "apis/*", ".github/scripts/apis_bundle.py"],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
     "build": [

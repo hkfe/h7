@@ -1,0 +1,10 @@
+name = "Workspace"
+key = "workspace"
+version = "2.0.0"
+stability = "stable"
+set = "extra"
+sensitivity = "basic"
+plain = "Sees which folders and repositories your threads are in"
+# Today: h7.fs.find_up, folder_key, each plugin's own path tidying (groups,
+# worktrees). To build: one folder model (keys, roots, trust, per-thread env).
+primitive = "server/h7-api workspace host (to build) over h7-core folder_key + trust (exist)"

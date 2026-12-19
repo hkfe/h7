@@ -1,0 +1,19 @@
+name = "Git"
+key = "git"
+version = "2.0.0"
+stability = "stable"
+set = "extra"
+sensitivity = "sensitive"
+plain = "Reads the git status of your threads' folders"
+# Today: none (the git plugin reads .git/HEAD by hand; worktrees runs git).
+# To build: a per-repository watcher in core: `git status --porcelain=v2
+# --branch -z` on HEAD/index/refs changes and after each turn, debounced,
+# one per repository shared by every plugin.
+primitive = "server/h7-server/src/git/ (to build)"
+
+[scopes.read]
+plain = "Reads the git status, branches and worktrees of your threads' folders"
+
+[scopes.write]
+plain = "Adds and removes git worktrees and branches, and fetches"
+implies = ["read"]

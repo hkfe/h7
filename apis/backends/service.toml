@@ -1,0 +1,14 @@
+name = "Backends"
+key = "backends"
+version = "2.0.0"
+stability = "preview"
+set = "extra"
+sensitivity = "basic"
+plain = "Sees which agent CLIs are available and what they can do"
+# Today: h7-core backends.rs registry (no Lua API). Prerequisite (audit top-10
+# #3): h7-core depends only on h7-backend; drivers built by a BackendFactory in
+# h7-server.
+primitive = "server/h7-backend Caps + BackendFactory (to build) in h7-server"
+
+[scopes.hooks]
+plain = "Sees the raw hook events of the agent CLIs"

@@ -1,0 +1,17 @@
+--!strict
+-- Secrets: handles to secret settings (secret = true, in <home>/secrets.toml)
+-- and redaction of text before it leaves H7.
+
+declare class Secrets
+	--- The handle for a secret setting, or nil while unset (always nil for a
+	--- folder's view).
+	--- @since 2.0
+	function Get(self, key: string): Secret?
+	--- Take home paths, user names, emails, tokens, keys and account or session
+	--- ids out of text, and the extra names given.
+	--- @since 2.0
+	function Redact(self, text: string, extraNames: { string }?): string
+	--- The user names in the home paths of text, to pass to Redact.
+	--- @since 2.0
+	function NamesIn(self, text: string): { string }
+end

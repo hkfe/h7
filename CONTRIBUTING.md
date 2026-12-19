@@ -270,6 +270,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
 | `plugin-registry/` | rust, e2e, qa, snap, index, luau |
+| `apis/` (plugin API v2), `.github/scripts/apis_bundle.py` | python, luau |
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*` | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |

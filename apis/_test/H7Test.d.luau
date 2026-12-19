@@ -1,0 +1,153 @@
+--!strict
+-- The test harness `h7 plugin test` loads for tests/*.spec.luau. Each H7Test
+-- is a fake H7: it loads the plugin's src/init.luau in a fresh VM with a mock
+-- for every service the manifest declares (and refuses the rest, as H7 does),
+-- a fake clock, and windows that render surfaces to text.
+-- Nothing touches the network, the disk (outside a temp home) or a real CLI.
+
+--- @since 2.0
+export type Expectation = {
+	toBe: (self: Expectation, expected: any) -> (),
+	--- Deep equality for tables.
+	toEqual: (self: Expectation, expected: any) -> (),
+	toMatch: (self: Expectation, pattern: string) -> (),
+	toContain: (self: Expectation, part: any) -> (),
+	toBeNil: (self: Expectation) -> (),
+	toBeTruthy: (self: Expectation) -> (),
+	toThrow: (self: Expectation, code: string?) -> (),
+	--- Compare with tests/snapshots/<spec>.<name>.txt; `--update` rewrites.
+	toMatchSnapshot: (self: Expectation, name: string) -> (),
+	never: Expectation,
+}
+
+declare function describe(name: string, body: () -> ()): ()
+declare function it(name: string, body: () -> ()): ()
+declare function beforeEach(body: () -> ()): ()
+declare function expect(value: any): Expectation
+
+--- A thread under test: a real Session handle whose values the test sets.
+--- @since 2.0
+export type FakeSessionSpec = {
+	Cwd: string,
+	Id: string?,
+	ChatId: string?,
+	Title: string?,
+	Name: string?,
+	Model: string?,
+	Mode: string?,
+	State: SessionState?,
+	Backend: string?,
+	--- The stored transcript Chat:Transcript returns.
+	Transcript: { Entry }?,
+}
+
+--- @since 2.0
+export type FakeSession = Session & {
+	--- Set a live field: s:Set("State", "busy").
+	Set: (self: FakeSession, field: string, value: any) -> (),
+	--- What plugins sent with Send/Steer, in order.
+	Sent: { string },
+	--- Add a subagent (Agents mock); returns it, with settable values.
+	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState? }) -> FakeSubagent,
+}
+
+--- @since 2.0
+export type FakeSubagent = Subagent & {
+	Set: (self: FakeSubagent, field: string, value: any) -> (),
+}
+
+--- A window that renders to plain text (no colours), a cell per character.
+--- Its methods act as the user: OpenSession here needs no Windows scope.
+--- @since 2.0
+export type FakeWindow = Window & {
+	--- A bar's text ("top", "status"...), segments joined as the TUI joins them.
+	Bar: (self: FakeWindow, bar: BarName) -> string,
+	--- The transcript as drawn, decorations included.
+	Transcript: (self: FakeWindow) -> string,
+	--- The top-most open float or screen, or "" if none.
+	Front: (self: FakeWindow) -> string,
+	--- Everything, as the TUI would lay it out.
+	Screen: (self: FakeWindow) -> string,
+	--- Press a key, through the keymap ("enter", "ctrl+b", "<leader>g").
+	Press: (self: FakeWindow, key: string) -> (),
+	--- Run a slash command as if typed.
+	Command: (self: FakeWindow, line: string) -> (),
+	--- Enter transcript mode with this row focused.
+	FocusRow: (self: FakeWindow, rowId: string) -> (),
+	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>".
+	Actions: { string },
+	Toasts: { string },
+	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
+}
+
+--- @since 2.0
+export type FakeClock = {
+	Now: (self: FakeClock) -> number,
+	--- Move time on, running due timers and tasks in order.
+	Advance: (self: FakeClock, ms: number) -> (),
+}
+
+--- @since 2.0
+export type ModelMock = {
+	--- Answer every Complete with fn's text (or an error string after "!").
+	Reply: (self: ModelMock, fn: (spec: CompleteSpec) -> string) -> (),
+	Calls: { CompleteSpec },
+}
+
+--- @since 2.0
+export type ExecMock = {
+	Stub: (self: ExecMock, program: string, args: { string }?, result: RunResult) -> (),
+	Calls: { RunSpec },
+}
+
+--- @since 2.0
+export type NetMock = {
+	Stub: (self: NetMock, url: string, response: { Status: number, Body: string }) -> (),
+	Calls: { Request },
+}
+
+--- @since 2.0
+export type GitMock = {
+	--- Set the status Git:Watch/Status return for folder (nil: not a repo).
+	SetStatus: (self: GitMock, folder: string, status: GitStatus?) -> (),
+}
+
+declare class H7TestHarness
+	Clock: FakeClock
+	Model: ModelMock
+	Exec: ExecMock
+	Net: NetMock
+	Git: GitMock
+	--- Log lines and problems the plugin wrote.
+	Logs: { string }
+	Problems: { string }
+	--- OS notifications sent.
+	Notes: { Note }
+	--- Settings, as config.toml would set them.
+	function SetSetting(self, key: string, value: any): ()
+	function Session(self, spec: FakeSessionSpec): FakeSession
+	function Window(self, spec: { Columns: number?, Rows: number?, Session: Session? }?): FakeWindow
+	--- Fire a service signal: h:Fire("Sessions.TurnEnded", s, { IsError = false, ... }).
+	--- Runs the handlers and every task they start until all are done or
+	--- parked on the clock; mock futures (Model, Exec, Net, Git) resolve at
+	--- once. Sessions.ToolCalled/ThinkingFinished/TextFinished/UserSent also
+	--- add the row to the thread's fake transcript.
+	function Fire(self, signal: string, ...: any): ()
+	--- Rename a chat as the user would (Chat NamedBy = "user").
+	function RenameAsUser(self, session: Session, name: string): ()
+	--- Load the plugin (runs src/init.luau). Lazy triggers are ignored.
+	function Start(self): ()
+	--- Unload and load again with the same store contents (tests persistence
+	--- and migrations).
+	function Restart(self): ()
+	--- The chat names set through Chat:Rename, by session id.
+	function NameOf(self, session: Session): string?
+	--- A store's raw contents: by key, or for a record store by target (a
+	--- thread's chat id, a folder path, "").
+	function Store(self, name: string): { [string]: any }
+end
+
+declare H7Test: {
+	--- A fresh fake H7 for this plugin.
+	new: () -> H7TestHarness,
+}
