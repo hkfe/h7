@@ -69,6 +69,8 @@ class FakeGitHub:
         self.files: dict[str, bytes] = {}
         self.rate_limited = False
         self.requests: list[str] = []
+        #: What the list of releases shows (a test may hide some).
+        self.releases_page = lambda: self.releases
         github = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -78,11 +80,22 @@ class FakeGitHub:
             def do_GET(self):
                 github.requests.append(self.path)
                 path = self.path.split("?", 1)[0]
+                if path.startswith("/repos/hkfe/h7/releases/tags/"):
+                    tag = path[len("/repos/hkfe/h7/releases/tags/"):]
+                    found = [r for r in github.releases if r["tag_name"] == tag]
+                    if not found:
+                        return self._send(404, b'{"message": "Not Found"}')
+                    return self._send(200, json.dumps(found[0]).encode())
+                if path == "/repos/hkfe/h7/releases/latest":
+                    stable = [r for r in github.releases if not r["prerelease"] and not r["draft"]]
+                    if not stable:
+                        return self._send(404, b'{"message": "Not Found"}')
+                    return self._send(200, json.dumps(stable[0]).encode())
                 if path == "/repos/hkfe/h7/releases":
                     if github.rate_limited:
                         return self._send(403, b'{"message": "API rate limit exceeded"}',
                                           {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(time.time()) + 600)})
-                    return self._send(200, json.dumps(github.releases).encode())
+                    return self._send(200, json.dumps(github.releases_page()).encode())
                 if path.startswith("/download/"):
                     return self._send(302, b"", {"Location": github.url("/files/" + path[len("/download/"):])})
                 if path.startswith("/files/") and path[len("/files/"):] in github.files:
@@ -108,8 +121,14 @@ class FakeGitHub:
         self.server.shutdown()
         self.server.server_close()
 
-    def publish(self, version: str, prerelease: bool = False, corrupt: bool = False, targets=(TARGET,)):
-        tag = f"v{version}"
+    def publish(self, version: str, prerelease: bool = False, corrupt: bool = False, targets=(TARGET,), tag=None):
+        """A release of ``version``; with ``tag``, the rolling release of
+        that name (``nightly``, ``preview-pr-<N>``) now holds it."""
+        rolling = tag is not None
+        tag = tag or f"v{version}"
+        if rolling:
+            self.unpublish(tag)
+            prerelease = True
         assets, sums = [], []
         for target in targets:
             name, data = archive_bytes(version, target)
@@ -128,6 +147,9 @@ class FakeGitHub:
             "draft": False,
             "assets": assets,
         })
+
+    def unpublish(self, tag: str):
+        self.releases = [r for r in self.releases if r["tag_name"] != tag]
 
 
 class ReleaseCase(unittest.TestCase):
@@ -313,6 +335,111 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertEqual(self.state()["channel"], "pre")
         self.assertEqual(self.in_use(), "0.2.1-rc.1")
 
+    def test_nightly_channel_and_back_to_stable(self):
+        self.github.publish("0.2.0")
+        self.github.publish("0.3.0-nightly.202612190317", tag="nightly")
+        # Plain h7 update stays on the releases.
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertIn("up to date", self.text())
+        self.assertEqual(self.run_update("--channel", "nightly"), 0, self.text())
+        self.assertEqual(self.in_use(), "0.3.0-nightly.202612190317")
+        self.assertEqual(self.state()["channel"], "nightly")
+        self.assertIn("--channel stable", self.text())
+        # It follows the rolling release from then on.
+        self.system.env["H7_UPDATE_EXE"] = str(self.home / "versions" / self.in_use() / f"h7{EXE}")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertIn("up to date", self.text())
+        self.github.publish("0.3.0-nightly.202612200317", tag="nightly")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertEqual(self.in_use(), "0.3.0-nightly.202612200317")
+        # Back to stable, although 0.2.0 is older.
+        self.assertEqual(self.run_update("--channel", "stable"), 0, self.text())
+        self.assertIn("switching from the nightly channel to the stable channel", self.text())
+        self.assertEqual(self.in_use(), "0.2.0")
+        self.assertEqual(self.state()["channel"], "stable")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertIn("up to date", self.text())
+
+    def test_nightly_takes_a_newer_stable_release(self):
+        self.github.publish("0.3.0-nightly.202612190317", tag="nightly")
+        self.github.publish("0.3.0")
+        self.assertEqual(self.run_update("--channel", "nightly"), 0, self.text())
+        self.assertEqual(self.in_use(), "0.3.0")
+        self.assertEqual(self.state()["channel"], "nightly")
+        self.assertNotIn("This is a nightly build", self.text())
+
+    def test_the_latest_release_counts_however_many_previews_come_first(self):
+        self.github.publish("0.2.1")
+        # Pushed off the list's first page by rolling releases.
+        self.github.releases_page = lambda: [r for r in self.github.releases if r["tag_name"] != "v0.2.1"]
+        self.github.publish("0.3.0-pr.5.202612190317", tag="preview-pr-5")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertEqual(self.in_use(), "0.2.1")
+
+    def test_rollback_from_a_preview_follows_the_releases_again(self):
+        self.github.publish("0.2.1")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.github.publish("0.3.0-pr.42.202612190400", tag="preview-pr-42")
+        self.assertEqual(self.run_update("--pr", "42"), 0, self.text())
+        self.assertEqual(self.run_update("--rollback"), 0, self.text())
+        self.assertEqual((self.in_use(), self.state()["channel"]), ("0.2.1", "stable"))
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertIn("up to date", self.text())
+        self.assertEqual(self.in_use(), "0.2.1")
+        # And forward again: the preview's channel comes back with it.
+        self.assertEqual(self.run_update("--rollback"), 0, self.text())
+        self.assertEqual((self.in_use(), self.state()["channel"]), ("0.3.0-pr.42.202612190400", "pr:42"))
+
+    def test_switching_channel_with_nothing_newer_records_it(self):
+        self.github.publish("0.2.1")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.system.env["H7_UPDATE_EXE"] = str(self.home / "versions" / "0.2.1" / f"h7{EXE}")
+        self.assertEqual(self.run_update("--check", "--channel", "pre"), 0, self.text())
+        self.assertEqual(self.state()["channel"], "stable")
+        self.assertEqual(self.run_update("--channel", "pre"), 0, self.text())
+        self.assertIn("up to date", self.text())
+        self.assertEqual(self.state()["channel"], "pre")
+
+    def test_a_pull_request_preview_and_back(self):
+        self.github.publish("0.2.1")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.system.env["H7_UPDATE_EXE"] = str(self.home / "versions" / "0.2.1" / f"h7{EXE}")
+        self.assertEqual(self.run_update("--pr", "42"), 1)
+        self.assertIn("pull request #42 has no preview build", self.text())
+        self.assertEqual(self.in_use(), "0.2.1")
+        self.github.publish("0.3.0-pr.42.202612190400", tag="preview-pr-42")
+        self.assertEqual(self.run_update("--check", "--pr", "#42"), 0, self.text())
+        self.assertIn("0.2.1 \u2192 0.3.0-pr.42.202612190400", self.text())
+        self.assertEqual(self.run_update("--pr", "42"), 0, self.text())
+        self.assertEqual(self.in_use(), "0.3.0-pr.42.202612190400")
+        self.assertEqual(self.state()["channel"], "pr:42")
+        self.assertIn("preview of pull request #42", self.text())
+        self.assertIn("h7 update --channel stable", self.text())
+        # A new push to the pull request: h7 update takes it.
+        self.github.publish("0.3.0-pr.42.202612190500", tag="preview-pr-42")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertEqual(self.in_use(), "0.3.0-pr.42.202612190500")
+        # The pull request closed: its preview is gone.
+        self.github.unpublish("preview-pr-42")
+        self.assertEqual(self.run_update(), 1)
+        self.assertIn("h7 update --channel stable", self.text())
+        self.assertEqual(self.run_update("--channel", "stable"), 0, self.text())
+        self.assertEqual(self.in_use(), "0.2.1")
+        self.assertEqual(self.state()["channel"], "stable")
+
+    def test_a_corrupt_preview_installs_nothing(self):
+        self.github.publish("0.3.0-pr.9.202612190400", tag="preview-pr-9", corrupt=True)
+        self.assertEqual(self.run_update("--pr", "9"), 1)
+        self.assertIn("Nothing was installed", self.text())
+        self.assertEqual(self.versions(), [])
+
+    def test_bad_channel_options(self):
+        for argv in (["--channel", "beta"], ["--pr", "x"], ["--pr", "0"], ["--pre", "--channel", "nightly"],
+                     ["--pr=", "--channel", "nightly"], ["--channel="],
+                     ["--pr", "3", "--channel", "stable"], ["--rollback", "--pr", "3"]):
+            self.assertEqual(self.run_update(*argv), 2, argv)
+        self.assertFalse(self.home.exists())
+
     def test_rate_limit_is_named(self):
         self.github.rate_limited = True
         self.assertEqual(self.run_update("--check"), 1)
@@ -340,8 +467,43 @@ class ReleasePiecesTest(unittest.TestCase):
         self.assertEqual(release.target_for("Linux", "x86_64"), "x86_64-unknown-linux-gnu")
         self.assertEqual(release.target_for("Darwin", "arm64"), "aarch64-apple-darwin")
         self.assertEqual(release.target_for("Darwin", "x86_64"), "x86_64-apple-darwin")
-        self.assertIsNone(release.target_for("Linux", "aarch64"))
-        self.assertIsNone(release.target_for("Windows", "ARM64"))
+        self.assertEqual(release.target_for("Linux", "aarch64"), "aarch64-unknown-linux-gnu")
+        self.assertEqual(release.target_for("Windows", "ARM64"), "aarch64-pc-windows-msvc")
+        self.assertIsNone(release.target_for("Linux", "riscv64"))
+
+    def test_channels(self):
+        self.assertTrue(release.known_channel("nightly"))
+        self.assertTrue(release.known_channel("pr:442"))
+        self.assertFalse(release.known_channel("pr:0"))
+        self.assertFalse(release.known_channel("pr:x"))
+        self.assertFalse(release.known_channel("beta"))
+        self.assertEqual(release.preview_number("pr:7"), 7)
+        self.assertEqual(release.preview_tag(7), "preview-pr-7")
+        self.assertEqual(release.channel_of("0.4.0-nightly.202612190317", "stable"), "nightly")
+        self.assertEqual(release.channel_of("0.4.0-pr.42.202612190317", "nightly"), "pr:42")
+        self.assertEqual(release.channel_of("0.3.0", "pr:42"), "stable")
+        self.assertEqual(release.channel_of("0.3.0-rc.1", "pre"), "pre")
+
+    def test_a_rolling_release_takes_its_version_from_its_archives(self):
+        def data(*names):
+            return {"tag_name": "nightly", "assets": [{"name": n, "browser_download_url": "u/" + n} for n in names]}
+
+        nightly = "0.4.0-nightly.202612190317"
+        got = release.Release.rolling(data(f"h7-{nightly}-x86_64-unknown-linux-gnu.tar.gz", "SHA256SUMS"))
+        assert got is not None
+        self.assertEqual((got.version, got.tag, got.prerelease), (nightly, "nightly", False))
+        self.assertEqual(got.archive_name("x86_64-unknown-linux-gnu"), f"h7-{nightly}-x86_64-unknown-linux-gnu.tar.gz")
+        # Empty, or half-way through being replaced: no build to take.
+        self.assertIsNone(release.Release.rolling(data("SHA256SUMS")))
+        self.assertIsNone(release.Release.rolling(data(
+            f"h7-{nightly}-x86_64-unknown-linux-gnu.tar.gz",
+            "h7-0.4.0-nightly.202612180317-aarch64-apple-darwin.tar.gz",
+        )))
+        # A nightly sorts after the release before it and before the next one.
+        self.assertTrue(release.newer(nightly, "0.3.0"))
+        self.assertTrue(release.newer("0.4.0", nightly))
+        self.assertTrue(release.newer(nightly, "0.4.0-nightly.202612180317"))
+        self.assertTrue(release.newer("0.4.0-pr.12.202612190317", nightly))
 
     def test_sums(self):
         h = "a" * 64
@@ -405,6 +567,15 @@ class InstallArchiveTest(ReleaseCase):
         self.assertEqual(self.install(str(archive)), 1)
         self.assertIn("built from source", self.text())
         self.assertEqual(self.versions(), [])
+
+    def test_channels_it_records(self):
+        archive, sums = self.write_archive("0.3.0-nightly.202612190317")
+        self.assertEqual(self.install(str(archive), "--sums", str(sums), "--channel", "nightly", "--no-path"), 0,
+                         self.text())
+        self.assertEqual(self.state()["channel"], "nightly")
+        self.assertEqual(self.install(str(archive), "--channel", "beta"), 2)
+        self.assertEqual(self.install(str(archive), "--channel", "pr:12", "--no-path"), 0, self.text())
+        self.assertEqual(self.state()["channel"], "pr:12")
 
     def test_a_name_that_is_no_release_archive(self):
         bad = self.root / "h7.zip"

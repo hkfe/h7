@@ -365,8 +365,9 @@ fn probe(code: &str) -> String {
 }
 
 // The local agent's instructions: the issue, the branch, tests before the
-// push, the branded pull request, CI watched and fixed at most twice, and
-// never a merge.
+// push, the branded pull request as the last commit's message (the dispatch
+// bot opens it as the App; the agent only after 3 minutes without one), CI
+// watched and fixed at most twice, and never a merge.
 #[test]
 fn the_agent_is_told_the_whole_way_to_a_pull_request_with_green_ci() {
     let text = probe(
@@ -385,6 +386,12 @@ fn the_agent_is_told_the_whole_way_to_a_pull_request_with_green_ci() {
         "Before pushing, run the project's tests",
         "gh repo fork hkfe/h7",
         "git push -u fork dispatch/12",
+        "git commit --cleanup=verbatim -F <file>",
+        "Title: `[Dispatch #12] Fix: Crash on resume`",
+        "Do not open the pull request yourself",
+        "gh pr list --repo hkfe/h7 --head dispatch/12 --state all",
+        "for at most 3 minutes",
+        "gh pr create --repo hkfe/h7",
         "--base preview-iteration02",
         "--label dispatch",
         "--title \"[Dispatch #12] Fix: Crash on resume\"",
@@ -837,10 +844,21 @@ fn the_debug_section_is_tried_again_at_the_next_turns_end() {
     assert_eq!(heads(&h).len(), 1);
     let head = heads(&h)[0];
     answer(&mut h, head, "abc1234\n");
-    let list = (h.runs.lock().unwrap().iter())
-        .find(|(_, r)| r.cmd == "gh" && r.args.first().is_some_and(|a| a == "pr"))
+    // Your login first: the pull request is the App's or yours.
+    let user = (h.runs.lock().unwrap().iter())
+        .find(|(_, r)| r.cmd == "gh" && r.args == ["api", "user", "--jq", ".login"])
         .map(|(id, _)| *id)
         .unwrap();
+    answer(&mut h, user, "ann\n");
+    let (list, args) = (h.runs.lock().unwrap().iter())
+        .find(|(_, r)| r.cmd == "gh" && r.args.first().is_some_and(|a| a == "pr"))
+        .map(|(id, r)| (*id, r.args.clone()))
+        .unwrap();
+    assert!(!args.iter().any(|a| a == "--author"), "{args:?}");
+    assert!(
+        args.iter().any(|a| a.contains(r#".author.login == "ann""#)),
+        "{args:?}"
+    );
     // No pull request yet.
     answer(&mut h, list, "");
 
