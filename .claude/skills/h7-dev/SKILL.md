@@ -12,6 +12,7 @@ description: Run an H7 checkout in a dev home of its own and reload it as you ed
 - Chat locks are not in H7 yet. Do not send to a chat in the dev window while the real H7 has the same chat open.
 - `h7 dev stop` stops only the dev server: by `server.stop`, else by the pid in `<devhome>/dev.json` when that pid still runs the copy h7 dev started. It refuses a dev home that is, holds or lies in the real home (a link included). Never stop H7 processes by name.
 - An agent runs it with `--no-tui`: no window is opened, and the server starts hidden.
+- A dev window shows a `dev <branch>@<commit>` badge in its top line, its tab says `h7 dev`, and it declares that label to the server (`h7 debug clients` shows it). A window without the badge is the real H7.
 
 ## Commands
 
