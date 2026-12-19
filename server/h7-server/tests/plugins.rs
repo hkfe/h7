@@ -689,6 +689,41 @@ async fn a_new_script_is_picked_up_while_the_server_runs() {
     }
 }
 
+// Issue #603: a reload put "scripts reloaded" in every window, and a
+// window with no chat yet lost its home screen to it. Only a thread with
+// a chat is told.
+#[tokio::test]
+async fn only_a_thread_with_a_chat_hears_that_scripts_reloaded() {
+    let server = Server::start();
+    without_bundled(&server);
+    let dir = server.folder("chat", "text.jsonl");
+    let mut chat = server.client().await;
+    let mut home = server.client().await;
+    let id = chat
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap()["session"]["session_id"]
+        .clone();
+    chat.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    chat.events_until("turn_ended").await;
+    home.request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+
+    script(&server, "new.luau", "");
+    let texts = notices_until(&mut chat, |t| t == "scripts reloaded").await;
+    assert_eq!(texts, ["scripts reloaded"]);
+    // What the reload sent the other window is there by now.
+    home.request(json!({"type":"sessions.list"})).await.unwrap();
+    let sent = home.queued();
+    assert!(
+        !sent.iter().any(|m| m["piece"]["kind"] == "notice"),
+        "{sent:?}"
+    );
+}
+
 /// While a plugin command holds the plugin folder, what it has written so
 /// far does not load; it does once the command ends.
 #[tokio::test]
