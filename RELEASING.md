@@ -73,12 +73,10 @@ That is all. The push to `master` runs *Tag release*, which:
 - opens **Back-merge vX.Y.Z into staging** (branch `back-merge/vX.Y.Z`, cut
   from the release commit) so `staging` gets the version bump and the
   changelog, starts the required workflows on it, and turns on auto-merge
-  (*Create a merge commit*): it merges itself once `ci` is green. If it
-  conflicts, resolve on the `back-merge/vX.Y.Z` branch (merge
-  `origin/staging` into it, never rebase) and it merges then.
-- builds the server image `ghcr.io/hkfe/h7-server` from the release's
-  archives (`docker.yml`, a job of its own: if it fails, the release and
-  the back-merge are unaffected; retry with *Actions → Docker*).
+  (*Create a merge commit*; it needs *Allow auto-merge* in the repository
+  settings): it merges itself once `ci` is green. If it conflicts, resolve
+  on the `back-merge/vX.Y.Z` branch (merge `origin/staging` into it, never
+  rebase) and it merges then. If it sits there green, merge it by hand.
 
 Why the build runs inside *Tag release* rather than on a tag push: a tag
 pushed with the workflow's `GITHUB_TOKEN` does not start other workflows,
@@ -167,9 +165,11 @@ lines. To see what the next release would say, without changing
 anything:
 
 ```sh
-gh pr list --state merged --limit 300 --json number,title,mergeCommit,labels,body > prs.json
-python3 .github/scripts/release.py notes prs.json --since "$(git describe --tags --abbrev=0 origin/master)"
+gh pr list --state merged --limit 1000 --json number,title,mergeCommit,labels,body > prs.json
+python3 .github/scripts/release.py notes prs.json --since "$(git describe --tags --abbrev=0 origin/master)" --until origin/staging
 ```
+
+(`--until origin/master` previews a hotfix release instead.)
 
 To fix a line: before the release, edit the PR's `## Changelog` section
 (the source of truth); during it, edit `CHANGELOG.md` on the

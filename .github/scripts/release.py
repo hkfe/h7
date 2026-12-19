@@ -242,14 +242,31 @@ def changelog_lines(body: str | None) -> list[str] | None:
     no such section (the title is used), [] when it says none."""
     if not body:
         return None
-    match = re.search(r"^##[ \t]+Changelog[ \t]*\r?$", body, re.MULTILINE | re.IGNORECASE)
-    if not match:
-        return None
-    rest = body[match.end() :]
-    nxt = re.search(r"^##[ \t]", rest, re.MULTILINE)
-    text = re.sub(r"<!--.*?-->", "", rest[: nxt.start()] if nxt else rest, flags=re.DOTALL)
-    bullets: list[str] = []
+    # Comments first (an unclosed one hides the rest), then the lines
+    # outside code fences, from a `## Changelog` heading to the next
+    # heading of level 1 or 2.
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL)
+    section: list[str] | None = None
+    fence = None
     for line in text.splitlines():
+        marker = re.match(r"^\s{0,3}(```|~~~)", line)
+        if marker:
+            fence = None if fence == marker.group(1) else (fence or marker.group(1))
+            if section is not None:
+                section.append(line)
+            continue
+        if fence is None and re.match(r"^\s{0,3}#{1,2}(?:\s|$)", line):
+            if section is not None:
+                break
+            if re.match(r"^\s{0,3}##\s+changelog\s*$", line, re.IGNORECASE):
+                section = []
+            continue
+        if section is not None:
+            section.append(line)
+    if section is None:
+        return None
+    bullets: list[str] = []
+    for line in section:
         line = line.rstrip()
         m = re.match(r"^\s*[-*+]\s+(.*)$", line)
         if m:
@@ -318,7 +335,7 @@ def merge_sections(body: str, grouped: dict[str, list[str]]) -> str:
         if not lines:
             continue
         bullets = "\n".join(lines)
-        found = re.search(rf"^### {section}[^\n]*\n", body, re.MULTILINE)
+        found = re.search(rf"^### {section}[^\n]*(?:\n|\Z)", body, re.MULTILINE)
         if found:
             after = body[found.end() :]
             nxt = re.search(r"^### ", after, re.MULTILINE)
@@ -407,6 +424,10 @@ def main() -> None:
     elif args.command == "section":
         print(changelog_section(args.version))
     elif args.command == "notes":
+        for ref in [r for r in (args.since, args.until) if r]:
+            if subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                              cwd=ROOT, capture_output=True).returncode != 0:
+                fail(f"{ref} is no commit, tag or branch here")
         print(render_sections(group_entries(merged_prs(args.prs_json, args.since or None, args.until))))
 
 

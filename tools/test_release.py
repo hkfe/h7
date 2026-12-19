@@ -111,6 +111,15 @@ class ChangelogFromLabelsTest(unittest.TestCase):
             release.group_entries([pr(3, "T", ["type:fix"], "## Changelog\n<!-- help -->\n\n## Tests\n")]),
             {"Fixed": ["- T (#3)"]},
         )
+        # A fenced example, a later heading of any level, and a comment that
+        # mentions a heading are no part of it.
+        body = (
+            "## Summary\n\n```md\n## Changelog\n- not this\n```\n\n<!-- ## Changelog\n- nor this -->\n"
+            "## Changelog\n\n- This.\n\n# Tests\n\n- not this\n"
+        )
+        self.assertEqual(release.changelog_lines(body), ["This."])
+        self.assertEqual(release.changelog_lines("## Changelog\n- A\n  ## Tests\n- B\n"), ["A"])
+        self.assertEqual(release.changelog_lines("## Changelog\n- A\n<!-- unclosed\n- B\n"), ["A"])
         self.assertIsNone(release.changelog_lines(None))
         self.assertIsNone(release.changelog_lines("## Summary\n- x\n"))
 
@@ -123,6 +132,8 @@ class ChangelogFromLabelsTest(unittest.TestCase):
             "### Fixed\n\n- A hand fix.\n\n### Security\n\n- S (#3)",
         )
         self.assertEqual(release.merge_sections("", {"Fixed": ["- F (#4)"]}), "### Fixed\n\n- F (#4)")
+        # An empty heading at the very end is filled, not doubled.
+        self.assertEqual(release.merge_sections("### Fixed", {"Fixed": ["- F (#4)"]}), "### Fixed\n- F (#4)")
         self.assertEqual(
             release.render_sections({"Fixed": ["- F (#4)"], "Added": ["- A (#1)"]}),
             "### Added\n\n- A (#1)\n\n### Fixed\n\n- F (#4)",

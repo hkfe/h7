@@ -139,7 +139,14 @@ jobs:
             echo
             echo "## CHANGELOG"
             echo
-            cat "$RUNNER_TEMP/section.md"
+            # A pull request body holds at most 65536 characters.
+            if [ "$(wc -c < "$RUNNER_TEMP/section.md")" -gt 60000 ]; then
+              head -c 60000 "$RUNNER_TEMP/section.md" | sed '$d'
+              echo
+              echo "(Cut short here: the whole section is in CHANGELOG.md on this branch.)"
+            else
+              cat "$RUNNER_TEMP/section.md"
+            fi
           } > "$RUNNER_TEMP/body.md"
           gh pr create --base master --head "$branch" \
             --title "Release v$NEXT" --body-file "$RUNNER_TEMP/body.md"
