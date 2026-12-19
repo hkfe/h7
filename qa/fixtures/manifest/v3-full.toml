@@ -78,4 +78,5 @@ schema = { title = "string", tags = "string[]", at_ms = "number?", meta = { off 
 
 [storage.stores.cache]
 scope = "global"
+version = 1
 schema = "any"

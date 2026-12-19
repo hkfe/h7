@@ -1692,10 +1692,14 @@ impl Scripts {
             let wanted: Vec<String> = (check.order.into_iter())
                 .filter(|name| moving.contains(name) && !refused.contains(name))
                 .collect();
-            // What each needs loads before it (`h7.require` or not).
+            // What each needs loads before it (`h7.require` or not). An
+            // optional one that is refused does not load, so it is not
+            // waited for.
             for (m, _, _) in members.iter().filter(|(m, _, _)| v2(m)) {
                 let required: Vec<String> = (m.dependencies.iter())
-                    .filter(|(dep, d)| !d.optional || present(dep).is_some())
+                    .filter(|(dep, d)| {
+                        !d.optional || (present(dep).is_some() && !refused.contains(*dep))
+                    })
                     .map(|(dep, _)| dep.clone())
                     .collect();
                 book.needs.insert(m.name.clone(), required);

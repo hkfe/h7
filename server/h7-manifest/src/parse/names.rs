@@ -10,18 +10,32 @@ pub fn valid_name(name: &str) -> bool {
 
 pub(super) fn shaped_name(name: &str) -> bool {
     let b = name.as_bytes();
-    !b.is_empty()
+    !device_name(name)
+        && !b.is_empty()
         && b.len() <= 40
         && b[0].is_ascii_lowercase()
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
+/// Whether `name` is one Windows keeps for a device (`con`, `nul`, `com1`
+/// and so on): a plugin's folder has its name, and Windows cannot make
+/// that folder.
+pub(super) fn device_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.split('.').next().unwrap_or_default();
+    matches!(stem, "con" | "prn" | "aux" | "nul")
+        || ((stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit())
+}
+
 /// A name schema 1 still accepts (with a warning when schema 2 would not):
 /// lowercase letters, digits, dashes and dots, starting with a letter.
 pub(super) fn legacy_name(name: &str) -> bool {
     let b = name.as_bytes();
-    !b.is_empty()
+    !device_name(name)
+        && !b.is_empty()
         && b.len() <= 64
         && b[0].is_ascii_lowercase()
         && b.iter().all(|c| {

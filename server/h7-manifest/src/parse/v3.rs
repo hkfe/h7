@@ -52,15 +52,58 @@ const REPLACED: &[(&str, &str)] = &[
     ),
 ];
 
+/// Schema-2 keys inside a table that schema 3 dropped, and what to write
+/// instead: (table, key, hint).
+const REPLACED_KEYS: &[(&str, &str, &str)] = &[
+    (
+        "h7",
+        "api",
+        "schema 3 has no [h7] api: each service has its own range under [services]",
+    ),
+    (
+        "load",
+        "lazy",
+        "schema 3 has no [load] lazy: a plugin is lazy unless eager = true, and loads on the triggers in on = [...]",
+    ),
+    (
+        "load",
+        "events",
+        "schema 3 has no [load] events: list triggers in on = [...], such as \"event:Sessions.TurnEnded\"",
+    ),
+    (
+        "load",
+        "files",
+        "schema 3 has no [load] files: list triggers in on = [...], such as \"file:Cargo.toml\"",
+    ),
+    (
+        "storage",
+        "files",
+        "schema 3 has no [storage] files: declare fs = { version = \"^2.0\", write = [\"$data\"] } under [services]",
+    ),
+    (
+        "storage",
+        "log_quota",
+        "schema 3 has no [storage] log_quota: Log keeps its own limit",
+    ),
+];
+
+/// A VM needs a few MiB to start.
+const MEMORY_MIN: u64 = 4 << 20;
 const MEMORY_DEFAULT: u64 = 64 << 20;
 const MEMORY_MAX: u64 = 256 << 20;
 const TOOL_TIMEOUT_DEFAULT: u64 = 30_000;
 const TOOL_TIMEOUT_MAX: u64 = 600_000;
 const MAX_TOOLS: usize = 32;
+/// The longest tool name Claude takes; H7 names a plugin's tools
+/// `mcp__h7__<plugin>_<tool>`.
+const TOOL_NAME_MAX: usize = 64;
+const TOOL_PREFIX: &str = "mcp__h7__";
 /// The longest `why`, in characters.
 const WHY_MAX: usize = 200;
 const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
 const TRIGGERS: &[&str] = &["command", "key", "event", "file", "folder", "row", "tool"];
+/// The kinds of transcript row (`RowKind` in `UI.d.luau`).
+const ROW_KINDS: &[&str] = &["user", "assistant", "thinking", "tool", "notice", "custom"];
 const STORE_SCOPES: &[&str] = &["global", "folder", "thread"];
 const STORE_TYPES: &[&str] = &["string", "number", "boolean", "any"];
 /// Where Fs paths may point.
@@ -84,7 +127,7 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
     m.categories = ck.strings(t, &[], "categories", false).unwrap_or_default();
     if let Some(h7) = ck.table(t, &[], "h7") {
         let at = path!["h7"];
-        ck.only(h7, &at, &["min"]);
+        only(ck, h7, "h7", &["min"]);
         m.h7.min = ck.version(h7, &at, "min");
     }
     relations(ck, t, &mut m, name.as_deref());
@@ -102,6 +145,20 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
     exports(ck, t, &mut m);
     storage(ck, t, &mut m);
     name.map(|_| m)
+}
+
+/// [`Ck::only`] for a top-level table, naming what replaced a schema-2 key.
+fn only(ck: &mut Ck<'_>, t: &Table, table: &str, allowed: &[&str]) {
+    let mut known = allowed.to_vec();
+    for (in_table, key, hint) in REPLACED_KEYS {
+        if *in_table == table {
+            known.push(*key);
+            if t.contains_key(*key) {
+                ck.bad(path![table, *key], *hint);
+            }
+        }
+    }
+    ck.only(t, &[table.to_string()], &known);
 }
 
 /// `[keys.<action>]`: an action with its default keys.
@@ -178,6 +235,16 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
             ck.bad(
                 p.clone(),
                 format!("{tool:?} is not a tool name: lowercase letters, digits and _, starting with a letter"),
+            );
+        }
+        let full = TOOL_PREFIX.len() + m.name.len() + 1 + tool.len();
+        if full > TOOL_NAME_MAX {
+            ck.bad(
+                p.clone(),
+                format!(
+                    "the agent sees this tool as {TOOL_PREFIX}{}_{tool}, {full} characters; the limit is {TOOL_NAME_MAX}, so shorten the tool's name",
+                    m.name
+                ),
             );
         }
         let Some(d) = v.as_table() else {
@@ -305,7 +372,8 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                     continue;
                 }
                 if let Some(items) = ck.strings(d, &p, param, false) {
-                    match check_param(*kind, &items) {
+                    let required = def.params.iter().any(|(n, _, r)| n == param && *r);
+                    match check_param(*kind, &items, required.then_some(def.name)) {
                         Ok(items) => {
                             svc.params.insert((*param).to_string(), items);
                         }
@@ -340,9 +408,17 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
 }
 
 /// A parameter's items, checked and normalized (no duplicates).
-fn check_param(kind: Param, items: &[String]) -> Result<Vec<String>, String> {
+/// `required_by` names the service when the parameter is required.
+fn check_param(
+    kind: Param,
+    items: &[String],
+    required_by: Option<&str>,
+) -> Result<Vec<String>, String> {
     if items.is_empty() {
-        return Err("lists nothing; leave it out instead".into());
+        return Err(match required_by {
+            Some(service) => format!("lists nothing; {service} needs at least one"),
+            None => "lists nothing; leave it out instead".into(),
+        });
     }
     let mut out: Vec<String> = Vec::new();
     for item in items {
@@ -352,18 +428,12 @@ fn check_param(kind: Param, items: &[String]) -> Result<Vec<String>, String> {
                 return Err(format!("{item:?} must be a program name, such as \"git\""));
             }
             Param::Hosts => normalize_host(item)?,
+            Param::Paths if portable_path(item) => item.trim_end_matches('/').to_string(),
             Param::Paths => {
-                let root = PATH_ROOTS.iter().find(|r| {
-                    item.strip_prefix(**r)
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                });
-                if root.is_none() || item.split(['/', '\\']).any(|part| part == "..") {
-                    return Err(format!(
-                        "{item:?} must start with {} and stay under it",
-                        PATH_ROOTS.join(", ")
-                    ));
-                }
-                item.trim_end_matches('/').to_string()
+                return Err(format!(
+                    "{item:?} must be {} or a path under one, such as \"$data/cache\": parts joined by /, with no \\, : or ..",
+                    PATH_ROOTS.join(", ")
+                ));
             }
             Param::OneOf(values) if values.contains(&item.as_str()) => item.clone(),
             Param::OneOf(values) => {
@@ -378,6 +448,27 @@ fn check_param(kind: Param, items: &[String]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// An Fs path that means the same on every system: a root, then parts
+/// joined by `/`, none of them empty, `.` or `..`, and no `\` or `:`
+/// (a drive) anywhere.
+fn portable_path(item: &str) -> bool {
+    let Some(rest) = PATH_ROOTS.iter().find_map(|r| item.strip_prefix(*r)) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    let Some(rest) = rest.strip_prefix('/') else {
+        return false;
+    };
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.is_empty() {
+        return true;
+    }
+    rest.split('/')
+        .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', ':']))
+}
+
 /// `[load]`: the triggers, eager and the heap limit. Runs after the
 /// tables its triggers name.
 fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
@@ -385,7 +476,7 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     let at = path!["load"];
     let mut eager_set = None;
     if let Some(load) = ck.table(t, &[], "load") {
-        ck.only(load, &at, &["on", "eager", "memory"]);
+        only(ck, load, "load", &["on", "eager", "memory"]);
         for (i, trigger) in (ck.strings(load, &at, "on", false).unwrap_or_default())
             .into_iter()
             .enumerate()
@@ -398,10 +489,14 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         eager_set = ck.boolean(load, &at, "eager");
         if let Some(v) = load.get("memory") {
             match parse_size(v) {
-                Ok(n) if (1..=MEMORY_MAX).contains(&n) => m.load.memory = n,
+                Ok(n) if (MEMORY_MIN..=MEMORY_MAX).contains(&n) => m.load.memory = n,
                 Ok(_) => ck.bad(
                     path!["load", "memory"],
-                    format!("memory is at most {} MiB", MEMORY_MAX >> 20),
+                    format!(
+                        "memory is from {} to {} MiB",
+                        MEMORY_MIN >> 20,
+                        MEMORY_MAX >> 20
+                    ),
                 ),
                 Err(e) => ck.bad(path!["load", "memory"], format!("memory: {e}")),
             }
@@ -437,6 +532,8 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
     }
     match kind {
         "command" if m.commands.contains_key(value) => Ok(()),
+        "command" if value == "*" && !m.commands.is_empty() => Ok(()),
+        "command" if value == "*" => Err("command:* needs at least one [commands] table".into()),
         "command" => Err(format!("/{value} is not declared in [commands]")),
         "key" => match value.strip_prefix(&format!("{}.", m.name)) {
             Some(action) if m.keys.contains_key(action) => Ok(()),
@@ -453,22 +550,38 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
             if services::by_name(service).is_none() {
                 return Err(format!("{service:?} is not a service, such as Sessions"));
             }
-            let b = signal.as_bytes();
-            if b.first().is_some_and(u8::is_ascii_uppercase)
-                && b.iter().all(u8::is_ascii_alphanumeric)
-            {
+            let known = services::signals(service);
+            if known.contains(&signal) {
                 Ok(())
+            } else if known.is_empty() {
+                Err(format!("{service} has no signals"))
             } else {
                 Err(format!(
-                    "{value:?} is not a signal such as Sessions.TurnEnded"
+                    "{signal:?} is not a signal of {service}: {}",
+                    known.join(", ")
                 ))
             }
         }
-        "file" if relative_glob(value) => Ok(()),
+        "file" if relative_glob(value) && !value.contains(['/', '\\']) && !value.contains("**") => {
+            Ok(())
+        }
         "file" => Err(format!(
-            "{value:?} must be a pattern relative to the folder's root"
+            "{value:?} must be a name or pattern at the folder's root, such as \"Cargo.toml\" or \"*.csproj\" (no / and no **)"
         )),
-        "folder" | "row" => Ok(()),
+        "folder" => Ok(()),
+        "row" => {
+            let (row, sub) = value.split_once(':').unwrap_or((value, "x"));
+            if !ROW_KINDS.contains(&row) {
+                Err(format!(
+                    "{row:?} is not a row kind: {}",
+                    ROW_KINDS.join(", ")
+                ))
+            } else if sub.is_empty() {
+                Err(format!("{trigger:?} names nothing after {row}:"))
+            } else {
+                Ok(())
+            }
+        }
         "tool" if m.tools.contains_key(value) => Ok(()),
         "tool" => Err(format!("{value:?} is not declared in [tools]")),
         _ => Err(format!(
@@ -503,7 +616,7 @@ fn storage(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         return;
     };
     let at = path!["storage"];
-    ck.only(storage, &at, &["quota", "stores"]);
+    only(ck, storage, "storage", &["quota", "stores"]);
     let quota = match storage.get("quota") {
         None => QUOTA_DEFAULT,
         Some(v) => match parse_size(v) {
@@ -563,12 +676,19 @@ fn store(ck: &mut Ck<'_>, s: &Table, p: &[String]) -> Option<Store> {
         );
     }
     let version = match ck.integer(s, p, "version") {
-        None => 1,
+        None if !s.contains_key("version") => {
+            ck.bad(
+                path_of(p, "version"),
+                "a store needs version = 1, raised when its schema changes",
+            );
+            None
+        }
+        None => None,
         Some(n) => match u32::try_from(n) {
-            Ok(n) if n >= 1 => n,
+            Ok(n) if n >= 1 => Some(n),
             _ => {
                 ck.bad(path_of(p, "version"), "version is a whole number from 1");
-                1
+                None
             }
         },
     };
@@ -592,7 +712,7 @@ fn store(ck: &mut Ck<'_>, s: &Table, p: &[String]) -> Option<Store> {
     }
     Some(Store {
         scope: scope?,
-        version,
+        version: version?,
         schema: schema?,
         record,
         inherit,

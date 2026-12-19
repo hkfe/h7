@@ -1341,6 +1341,16 @@ help = "Retry"
         self.assertIn("h7/manifest_invalid", err)
         self.assertIn("colour", err)
 
+    def test_a_schema_3_plugin_is_refused(self):
+        text = 'schema = 3\nname = "shiny"\nversion = "0.1.0"\ndescription = "shiny plugin"\n'
+        self.newer("shiny", text)
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("plugin-registry/shiny/plugin.toml: schema 3 cannot go in the registry yet", err)
+        with self.assertRaises(registry_script.core.Failure) as raised:
+            registry_script.v2_entry(self.w.registry / "shiny", TOOL, "shiny")
+        self.assertIn("schema 3 plugins cannot go in the registry's index", str(raised.exception))
+
     def test_reserved_names_are_refused(self):
         self.newer("builtin", manifest_v2("builtin"))
         code, err = self.check()

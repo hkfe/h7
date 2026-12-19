@@ -24,8 +24,8 @@ mod v3;
 
 use ck::Ck;
 pub use dir::{lazy_lasting, parse_dir, parse_loose};
+use names::{device_name, legacy_name, shaped_name};
 pub use names::{interface_name, valid_name};
-use names::{legacy_name, shaped_name};
 
 /// The largest `plugin.toml` read.
 const MAX_MANIFEST: usize = 256 << 10;
@@ -185,6 +185,15 @@ fn check_name(ck: &mut Ck<'_>, legacy: bool) -> Option<String> {
         ck.bad(
             path!["name"],
             format!("the name {name:?} is H7's own; choose another"),
+        );
+        ck.lenient = legacy;
+        return None;
+    }
+    if device_name(&name) {
+        ck.lenient = false;
+        ck.bad(
+            path!["name"],
+            format!("the name {name:?} is a Windows device name, which cannot be a folder; choose another"),
         );
         ck.lenient = legacy;
         return None;

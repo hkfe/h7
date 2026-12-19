@@ -36,12 +36,20 @@ fn main() -> ExitCode {
             match parse_dir(Path::new(dir)) {
                 Ok(m) => {
                     let out = if cmd == "json" {
-                        to_json(&m)
+                        Ok(to_json(&m))
                     } else {
                         index_entry(&m)
                     };
-                    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
-                    ExitCode::SUCCESS
+                    match out {
+                        Ok(out) => {
+                            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                            ExitCode::SUCCESS
+                        }
+                        Err(e) => {
+                            eprintln!("{dir}: {e}");
+                            ExitCode::FAILURE
+                        }
+                    }
                 }
                 Err(problems) => {
                     for p in &problems {

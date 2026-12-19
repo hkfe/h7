@@ -262,3 +262,34 @@ fn a_folders_copy_keeps_the_order_of_what_it_needs() {
     assert!(said.is_empty(), "{said:?}");
     assert_eq!(commands(&scripts), ["zulu", "alpha"]);
 }
+
+#[test]
+fn an_optional_dependency_that_is_refused_does_not_block_its_dependent() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(
+        dir.path(),
+        "older",
+        "[dependencies]\nnewer = { version = \"*\", optional = true }",
+    );
+    // A schema-3 plugin: this runtime refuses it on the API.
+    let newer = dir.path().join("newer");
+    fs::create_dir_all(&newer).unwrap();
+    fs::write(
+        newer.join("plugin.toml"),
+        "schema = 3\nname = \"newer\"\nversion = \"1.0.0\"\ndescription = \"x\"\n",
+    )
+    .unwrap();
+    fs::write(
+        newer.join("init.luau"),
+        "h7.command(\"newer\", \"x\", function() end)",
+    )
+    .unwrap();
+    let (scripts, said) = load(dir.path());
+    assert!(
+        said.iter()
+            .any(|t| t.contains("newer") && t.contains("h7/api_mismatch")),
+        "{said:?}"
+    );
+    assert!(!said.iter().any(|t| t.contains("did not load")), "{said:?}");
+    assert_eq!(commands(&scripts), ["older"]);
+}

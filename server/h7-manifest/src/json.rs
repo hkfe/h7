@@ -333,7 +333,16 @@ pub fn to_json(m: &Manifest) -> J {
 /// What the registry's index (format 2) says about one version of a
 /// plugin, from its manifest (`h7-manifest index-entry`). The registry
 /// script adds the files, hashes, notes and builds.
-pub fn index_entry(m: &Manifest) -> J {
+///
+/// Only schemas 1 and 2: the format has no services or `[load] on`, and
+/// the installer would take a schema-3 plugin that H7 then refuses.
+pub fn index_entry(m: &Manifest) -> Result<J, String> {
+    if m.schema >= 3 {
+        return Err(format!(
+            "schema {} plugins cannot go in the registry's index yet; it takes schemas 1 and 2",
+            m.schema
+        ));
+    }
     let full = to_json(m);
     let required: Map<String, J> = (m.dependencies.iter())
         .filter(|(_, d)| !d.optional)
@@ -353,7 +362,7 @@ pub fn index_entry(m: &Manifest) -> J {
     } else {
         J::Null
     };
-    json!({
+    Ok(json!({
         "schema": m.schema,
         "name": m.name,
         "version": m.version.to_string(),
@@ -371,5 +380,5 @@ pub fn index_entry(m: &Manifest) -> J {
         "lazy": lazy,
         "settings": m.settings.len(),
         "errors": m.errors.len(),
-    })
+    }))
 }
