@@ -1,6 +1,6 @@
 # An approval the user denies.
 name = "golden-approval-denied"
-fake_claude = "approval_deny.jsonl"
+fake_claude = "write-deny.jsonl"
 
 [[step]]
 send = { type = "session.open", cwd = "$WORK" }

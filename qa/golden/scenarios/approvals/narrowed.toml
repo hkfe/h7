@@ -1,6 +1,6 @@
 # The approvals plugin's deny list refuses the call before anyone is asked.
 name = "golden-approval-narrowed"
-fake_claude = "approval_allow.jsonl"
+fake_claude = "write-allow.jsonl"
 
 [config.plugins.approvals]
 deny = ["Write"]

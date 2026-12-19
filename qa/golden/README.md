@@ -12,6 +12,9 @@ target/debug/h7-qa golden qa/golden --check    # compare, write nothing
 
 - `scenarios/<area>/<name>.toml` are `h7-qa` scenarios (see
   `devtools/h7-qa/README.md`); fixtures they name sit next to them.
+  A capture must be the same on every OS: a fixture's paths are
+  relative (`write-allow.jsonl` is `approval_allow.jsonl` with
+  `probe.txt` for its Windows path).
 - `v1/<area>/<name>.jsonl` is what each client got, client by client:
   its events and transcripts in order, each thread's last
   `session_updated`, then the UI pieces (notices and actions in order,
