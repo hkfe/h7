@@ -47,6 +47,7 @@ impl ClaudeBackend {
             project_settings: launch.project_settings,
             fork_session: launch.fork,
             resume_at: launch.fork_at.clone(),
+            hooks: launch.hooks,
         }
     }
 }

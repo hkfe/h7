@@ -50,6 +50,9 @@ pub struct Launch {
     /// With `fork_session`: the message the fork ends at
     /// (`--resume-session-at`), when the CLI can.
     pub resume_at: Option<String>,
+    /// Register every hook in the first stdin line (`initialize`): the
+    /// CLI then calls H7 back on each, and H7 answers at once.
+    pub hooks: bool,
 }
 
 impl Launch {
@@ -65,6 +68,7 @@ impl Launch {
             project_settings: true,
             fork_session: false,
             resume_at: None,
+            hooks: false,
         }
     }
 
@@ -242,8 +246,9 @@ pub struct Claude {
 
 impl Claude {
     /// Starts `claude`. Its events arrive on the receiver, ending with
-    /// [`Event::Ended`] when the process exits. With `H7_CLAUDE_INITIALIZE=1`
-    /// the first line to the CLI is `initialize` with no hooks.
+    /// [`Event::Ended`] when the process exits. With [`Launch::hooks`] the
+    /// first line to the CLI is `initialize` with every hook; else, with
+    /// `H7_CLAUDE_INITIALIZE=1`, `initialize` with none.
     pub fn spawn(launch: &Launch) -> io::Result<(Claude, Receiver<Event>)> {
         let mut command = Command::new(&launch.program);
         command
@@ -278,8 +283,13 @@ impl Claude {
         let mut parser = Parser::with_context(launch.context_tokens);
         // Queue initialize before either thread starts. Even if the child
         // already exited, the reader must report its stderr in Ended.
-        if std::env::var_os("H7_CLAUDE_INITIALIZE").is_some_and(|v| v == "1") {
-            stdin.lock().replies.push_back(parser.initialize());
+        if launch.hooks {
+            stdin
+                .lock()
+                .replies
+                .push_back(parser.initialize(crate::wire::HookEvent::ALL));
+        } else if std::env::var_os("H7_CLAUDE_INITIALIZE").is_some_and(|v| v == "1") {
+            stdin.lock().replies.push_back(parser.initialize(&[]));
         }
         let claude = Claude {
             stdin: Arc::clone(&stdin),

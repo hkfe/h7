@@ -108,7 +108,7 @@ impl Wanted {
             return true;
         }
         let named = || (self.kinds.read().unwrap_or_else(|e| e.into_inner())).contains(kind);
-        match h7_lua::OPT_IN_KINDS.contains(&kind) {
+        match h7_lua::opt_in(kind) {
             true => named(),
             false => self.star.load(Ordering::Relaxed) || named(),
         }
@@ -840,6 +840,22 @@ impl At {
     }
 }
 
+/// A hook's name as an event kind's: `PreToolUse` gives `pre_tool_use`.
+fn snake(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else if c.is_ascii_alphanumeric() {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn now_ms() -> u64 {
     h7_core::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1191,6 +1207,35 @@ impl Plugins {
     /// knows of the folder at once.
     pub fn opened(&self, session_id: &str, session: Session) {
         self.told(session_id, session, "opened");
+    }
+
+    /// Tells the scripts that Claude ran hook `event` (`PreToolUse`):
+    /// `{kind = "claude.pre_tool_use", input, tool_use_id, cwd}`, only to
+    /// handlers that name the kind. H7 already answered the CLI, with no
+    /// change, so a handler only watches.
+    pub fn hook(
+        &self,
+        session_id: &str,
+        session: Session,
+        hook: &str,
+        input: serde_json::Value,
+        tool_use_id: Option<String>,
+    ) {
+        let kind = format!("claude.{}", snake(hook));
+        if !self.wanted.wants(&kind) {
+            return;
+        }
+        let cwd = session.status().cwd.to_string_lossy().into_owned();
+        let event = serde_json::json!({
+            "kind": kind, "input": input, "tool_use_id": tool_use_id,
+            "cwd": cwd, "at_ms": now_ms(),
+        });
+        let session_id = session_id.into();
+        let _ = (self.jobs).send(Job::Event {
+            session_id,
+            session,
+            event,
+        });
     }
 
     /// Tells the scripts something about a session that is not one of its
@@ -2620,6 +2665,15 @@ fn needs_trust(core: &Core, cwd: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_names_become_kinds() {
+        assert_eq!(snake("PreToolUse"), "pre_tool_use");
+        assert_eq!(snake("UserPromptSubmit"), "user_prompt_submit");
+        assert_eq!(snake("Stop"), "stop");
+        assert_eq!(snake("weird-Name"), "weird_name");
+        assert_eq!(snake(""), "");
+    }
 
     fn grants(home: &Path, intact: &[&str]) -> Grants {
         std::fs::create_dir_all(home.join("h7")).unwrap();

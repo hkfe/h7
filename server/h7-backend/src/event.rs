@@ -128,6 +128,15 @@ pub enum Event {
     Ended {
         reason: String,
     },
+    /// The CLI ran one of the hooks H7 registers (`[hooks] enabled`):
+    /// `event` is its name as the CLI spells it (`PreToolUse`, ...) and
+    /// `input` what the CLI passed. H7 has answered it already, with no
+    /// change: this only tells what happened.
+    Hook {
+        event: String,
+        input: Value,
+        tool_use_id: Option<String>,
+    },
     /// Something a subagent did: `parent` is the id of the `Task` (or
     /// `Agent`) tool call that started it. `event` is a finished `Text`,
     /// `Thinking`, `ToolCall`, `ToolResult` or `ToolOutput`, or the

@@ -867,6 +867,8 @@ impl Session {
             }),
             fork: state.fork.is_some(),
             fork_at: state.fork.as_ref().and_then(|(_, at)| at.clone()),
+            hooks: (state.trust.as_ref())
+                .is_some_and(|(h7_home, _)| crate::home::hooks_enabled(h7_home)),
         };
         let (claude, events) = self.inner.backend.spawn(&launch)?;
         state.claude = Some(claude);
