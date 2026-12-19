@@ -13,7 +13,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use h7_claude::complete::{Completion, complete};
-use h7_claude::{Claude, ClaudeBackend, Launch, help_has, help_has_later};
+use h7_claude::{Claude, ClaudeBackend, Launch, help_answer, help_has, help_has_later};
 
 const CHILD: &str = "H7_CLAUDE_ENV_TEST_CHILD";
 
@@ -37,14 +37,17 @@ fn rerun(name: &str, vars: &[(&str, &str)]) -> bool {
     }
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args([name, "--exact", "--test-threads=1", "--nocapture"]);
-    // Only `vars`, whatever shell runs the tests.
-    for (key, _) in std::env::vars_os() {
+    // Only `vars`, whatever shell runs the tests. The environment is built
+    // anew: on Windows a removed `Claude_Code_X` would lend its spelling
+    // to a `CLAUDE_CODE_X` set after it.
+    command.env_clear();
+    for (key, value) in std::env::vars_os() {
         let name = key.to_string_lossy().to_ascii_uppercase();
-        if ["CLAUDE", "FAKE_CLAUDE_", "H7_CLAUDE_"]
+        if !["CLAUDE", "FAKE_CLAUDE_", "H7_CLAUDE_"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
         {
-            command.env_remove(&key);
+            command.env(key, value);
         }
     }
     let out = command
@@ -82,15 +85,26 @@ fn names(text: &str) -> Vec<&str> {
 // user's own CLAUDE_CODE_* settings get through.
 #[test]
 fn children_never_see_a_parent_sessions_variables() {
-    let vars = [
+    let markers = [
         ("CLAUDECODE", "1"),
         ("CLAUDE_CODE_ENTRYPOINT", "cli"),
         ("CLAUDE_CODE_SESSION_ID", "s"),
+        ("CLAUDE_CODE_MESSAGING_SOCKET", "/tmp/s.sock"),
+        ("CLAUDE_CODE_MESSAGING_TOKEN", "secret"),
+        ("CLAUDE_CODE_BRIDGE_SESSION_ID", "b"),
+        ("CLAUDE_CODE_REMOTE_SESSION_ID", "r"),
+        ("CLAUDE_CODE_CHILD_NOTES_DIR", "/tmp/notes"),
+        ("CLAUDE_CODE_EXECPATH", "/bin/claude"),
+        ("CLAUDE_CODE_SESSION_ATTENDED", "1"),
+        ("CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS", "1"),
         ("CLAUDE_PID", "1"),
+    ];
+    let settings = [
         ("CLAUDE_CODE_OAUTH_TOKEN", "t"),
         ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "9"),
         ("CLAUDE_CODE_STOP_HOOK_BLOCK_CAP", "20"),
     ];
+    let vars: Vec<_> = markers.iter().chain(&settings).copied().collect();
     if !rerun("children_never_see_a_parent_sessions_variables", &vars) {
         return;
     }
@@ -123,7 +137,7 @@ fn children_never_see_a_parent_sessions_variables() {
     for name in seen {
         assert!(help_has(&fake_claude(), name), "{name}");
     }
-    for (name, _) in &vars[..4] {
+    for (name, _) in markers {
         assert!(!help_has(&fake_claude(), name), "{name}");
     }
 }
@@ -184,4 +198,25 @@ fn subagent_text_is_not_asked_of_a_cli_without_the_flag() {
         true
     )));
     assert!(!forwards(&ClaudeBackend::new(fake_claude())));
+}
+
+// Switched on, building the backend asks --help: in a fresh process the
+// first chat already gets the flag, with nothing else starting the probe.
+#[test]
+fn the_first_chat_gets_subagent_text() {
+    let vars = [
+        ("FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT", "1"),
+        ("H7_CLAUDE_FORWARD_SUBAGENT_TEXT", "1"),
+    ];
+    if !rerun("the_first_chat_gets_subagent_text", &vars) {
+        return;
+    }
+    let program = fake_claude();
+    let backend = ClaudeBackend::new(&program);
+    let start = Instant::now();
+    while help_answer(&program, "--forward-subagent-text").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no probe");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(backend.launch(&h7_launch()).forward_subagent_text);
 }
