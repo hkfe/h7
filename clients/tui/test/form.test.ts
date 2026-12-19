@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test"
 
 import type { FormField } from "../src/protocol"
-import { type FormPiece, type FormView, adoptForm, formKey, formScreen, parseText, shown } from "../src/ui/form"
+import { type FormPiece, type FormView, adoptForm, formKey, formPaste, formScreen, parseText, shown } from "../src/ui/form"
 import { plain } from "../src/view/text"
 
 const field = (id: string, kind: FormField["kind"], value: unknown, more: Partial<FormField> = {}): FormField => ({
@@ -74,7 +74,7 @@ test("text is edited in a box, checked, then kept or dropped", () => {
   const v = view()
   formKey(v, "down")
   formKey(v, "enter")
-  expect(v.editing).toEqual({ id: "every", text: "4" })
+  expect(v.editing).toEqual({ id: "every", text: "4", start: "4" })
   expect(text(v).join("\n")).toContain("edit")
   formKey(v, "backspace")
   for (const c of "x") formKey(v, c, c)
@@ -176,4 +176,74 @@ test("a long form keeps the selected field in sight", () => {
   const lines = text(v, 60, 12)
   expect(lines.length).toBeLessThanOrEqual(10)
   expect(lines.some((l) => l.includes("f30"))).toBe(true)
+})
+
+test("a form that changed elsewhere drops what was typed here and says so", () => {
+  const v = view()
+  formKey(v, "enter")
+  const again = adoptForm(v, piece(fields, { rev: "r2", note: "h7/stale_form: config.toml changed elsewhere; reloaded, nothing saved" }), "u1")
+  expect(again.edits.size).toBe(0)
+  expect(text(again).join("\n")).toContain("changed elsewhere")
+})
+
+test("a redraw keeps the text being typed, but not in a field now secret", () => {
+  const v = view()
+  formKey(v, "down")
+  formKey(v, "enter")
+  formKey(v, "7", "7")
+  const again = adoptForm(v, piece(fields, { note: "saved" }), "u1")
+  expect(again.editing).toEqual({ id: "every", text: "47", start: "4" })
+  const secret = fields.map((f) => (f.id === "every" ? { ...f, secret: true } : f))
+  const locked = adoptForm(v, piece(secret), "u1")
+  expect(locked.editing).toBeUndefined()
+})
+
+test("accepting a list unchanged is no edit, and a paste goes into the box", () => {
+  const v = view()
+  for (let i = 0; i < 4; i++) formKey(v, "down")
+  expect(v.selected).toBe("words")
+  formKey(v, "enter")
+  formKey(v, "enter")
+  expect(v.edits.size).toBe(0)
+  expect(formPaste(v, "x")).toBe(false)
+  formKey(v, "enter")
+  expect(formPaste(v, ", three\n")).toBe(true)
+  formKey(v, "enter")
+  expect(v.edits.get("words")).toEqual(["one", "two", "three"])
+})
+
+test("an advanced field reverted while advanced fields hide keeps its place", () => {
+  const v = view()
+  formKey(v, "a")
+  formKey(v, "end")
+  expect(v.selected).toBe("deep")
+  formKey(v, "enter")
+  formKey(v, "a")
+  formKey(v, "enter")
+  expect(v.edits.size).toBe(0)
+  // r is about the field still selected, not the first one.
+  expect(formKey(v, "r")).toEqual({ kind: "reply", op: { kind: "reset", field: "deep" } })
+})
+
+test("a whole number past what is exact is refused", () => {
+  const big = field("big", { type: "number", integer: true }, 1)
+  expect(parseText(big, "9007199254740993")).toEqual({ error: "too large" })
+})
+
+test("the edit box shows whole on a short window, and wide text keeps the cursor inside", () => {
+  const v = view()
+  formKey(v, "down")
+  formKey(v, "enter")
+  const short = formScreen(v, 72, 9)
+  expect(short.cursor).toBeDefined()
+  expect(short.lines.map(plain).join("\n")).toContain("4")
+  formPaste(v, "界".repeat(20) + "Z")
+  const narrow = formScreen(v, 40, 24)
+  expect(narrow.cursor![0]).toBeLessThan(40)
+  expect(narrow.lines.map(plain).join("\n")).toContain("Z")
+})
+
+test("a narrow window keeps room for values", () => {
+  const all = text(view(), 24).join("\n")
+  expect(all).toContain("on")
 })

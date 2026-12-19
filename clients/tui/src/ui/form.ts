@@ -31,8 +31,8 @@ export interface FormView {
   selected?: string
   /** Values changed here and not saved yet, by field id. */
   edits: Map<string, FieldValue>
-  /** The field whose text is being edited, and the text so far. */
-  editing?: { id: string; text: string }
+  /** The field whose text is being edited, the text so far, and the text it opened with. */
+  editing?: { id: string; text: string; start: string }
   /** Advanced fields show. */
   advanced: boolean
   /** Esc was pressed with unsaved edits: a second one discards them. */
@@ -57,12 +57,18 @@ const MARK: Style = { fg: "accent" }
 
 const same = (a: FieldValue, b: FieldValue) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 
+/** The server's note for a form that changed elsewhere: what was typed here is dropped. */
+export const STALE = "h7/stale_form"
+
 /**
  * The form a new piece makes, keeping what the old one (same key) had:
- * the selection, the advanced toggle and the edits the server's values do
- * not already hold (a save that worked clears them; one refused keeps them).
+ * the selection, the advanced toggle, a field being typed in, and the
+ * edits the server's values do not already hold (a save that worked
+ * clears them; one refused keeps them). A form that changed elsewhere
+ * keeps none: they were based on values no longer there.
  */
 export function adoptForm(old: FormView | undefined, piece: FormPiece, uiId: string): FormView {
+  const stale = piece.note?.startsWith(STALE) ?? false
   const view: FormView = {
     piece,
     uiId,
@@ -71,10 +77,15 @@ export function adoptForm(old: FormView | undefined, piece: FormPiece, uiId: str
     advanced: old?.advanced ?? false,
     closing: false,
   }
-  for (const [id, value] of old?.edits ?? []) {
+  const editable = (id: string) => {
     const field = piece.fields.find((f) => f.id === id)
+    return field !== undefined && !field.secret ? field : undefined
+  }
+  for (const [id, value] of stale ? [] : (old?.edits ?? [])) {
+    const field = editable(id)
     if (field && !same(field.value, value)) view.edits.set(id, value)
   }
+  if (old?.editing && !stale && editable(old.editing.id)) view.editing = old.editing
   const shown = visible(view)
   if (!shown.some((f) => f.id === view.selected)) view.selected = shown[0]?.id
   return view
@@ -82,7 +93,9 @@ export function adoptForm(old: FormView | undefined, piece: FormPiece, uiId: str
 
 /** The fields that show: all, or all but the advanced ones. */
 export function visible(view: FormView): FormField[] {
-  return view.piece.fields.filter((f) => view.advanced || !f.advanced || view.edits.has(f.id) || f.error)
+  return view.piece.fields.filter(
+    (f) => view.advanced || !f.advanced || view.edits.has(f.id) || f.error || f.id === view.selected,
+  )
 }
 
 /** A field's value as the form shows it: the edit, else the server's. */
@@ -121,6 +134,7 @@ export function parseText(field: FormField, text: string): { value: FieldValue }
       const n = Number(trimmed)
       if (trimmed === "" || !Number.isFinite(n)) return { error: "not a number" }
       if (kind.integer && !Number.isInteger(n)) return { error: "a whole number" }
+      if (kind.integer && !Number.isSafeInteger(n)) return { error: "too large" }
       if (kind.min !== undefined && n < kind.min) return { error: `at least ${kind.min}` }
       if (kind.max !== undefined && n > kind.max) return { error: `at most ${kind.max}` }
       return { value: n }
@@ -234,7 +248,8 @@ function change(view: FormView, field: FormField, key: string): FormAction {
     return { kind: "none" }
   }
   if (key === "left" || key === "right") return { kind: "none" }
-  view.editing = { id: field.id, text: editText(field, value) }
+  const text = editText(field, value)
+  view.editing = { id: field.id, text, start: text }
   return { kind: "none" }
 }
 
@@ -247,6 +262,7 @@ function editKey(view: FormView, key: string, char?: string): FormAction {
     return { kind: "none" }
   }
   if (key === "esc") view.editing = undefined
+  else if (key === "enter" && editing.text === editing.start) view.editing = undefined
   else if (key === "enter") {
     const parsed = parseText(field, editing.text)
     if ("error" in parsed) view.hint = parsed.error
@@ -259,6 +275,26 @@ function editKey(view: FormView, key: string, char?: string): FormAction {
   else if (key === "space") editing.text += " "
   else if (char !== undefined && [...key].length === 1) editing.text += char
   return { kind: "none" }
+}
+
+/** Pasted text into the field being typed in (one line); false when none is. */
+export function formPaste(view: FormView, text: string): boolean {
+  if (!view.editing) return false
+  view.editing.text += [...text].filter((c) => !/\p{Cc}/u.test(c)).join("")
+  return true
+}
+
+/** The end of `text` that fits in `cells` columns, with `…` before it when cut. */
+function tail(text: string, cells: number): string {
+  if (width(text) <= cells) return text
+  const out: string[] = []
+  let used = 1
+  for (const c of [...text].reverse()) {
+    if (used + width(c) > cells) break
+    used += width(c)
+    out.unshift(c)
+  }
+  return `…${out.join("")}`
 }
 
 /** The keys line under the form. */
@@ -291,10 +327,11 @@ export function formScreen(view: FormView, columns: number, rows: number): { lin
   head.push(status ? [span(` ${status.text}`, status.style)] : [])
   head.push([])
   const fields = visible(view)
-  const labelWidth = Math.min(32, Math.max(8, ...fields.map((f) => width(f.label) + 2)))
+  const labelWidth = Math.min(32, Math.floor(columns / 2), Math.max(8, ...fields.map((f) => width(f.label) + 2)))
   const valueWidth = Math.max(4, columns - labelWidth - 6)
   const body: Line[] = []
   let selectedRow = 0
+  let selectedEnd = 0
   let cursor: [number, number] | undefined
   let group: string | undefined
   for (const field of fields) {
@@ -321,10 +358,11 @@ export function formScreen(view: FormView, columns: number, rows: number): { lin
     if (selected && view.editing?.id === field.id) {
       const inner = Math.max(8, columns - 8)
       const text = view.editing.text
-      const shownText = width(text) > inner - 2 ? `…${[...text].slice(-(inner - 3)).join("")}` : text
+      const shownText = tail(text, inner - 2)
       const boxed = box([[span(shownText, VALUE)]], inner + 4, { title: [span("edit", T2)] })
       boxed.forEach((l) => body.push([span("    "), ...l]))
       cursor = [4 + 2 + width(shownText), body.length - 2]
+      selectedEnd = body.length - 1
     }
     if (field.error) for (const l of wrap([span(`error: ${field.error}`, ERR)], columns - 8)) body.push([span("      "), ...l])
     if (selected && field.help) for (const l of wrap([span(field.help, T3)], columns - 8)) body.push([span("      "), ...l])
@@ -332,7 +370,9 @@ export function formScreen(view: FormView, columns: number, rows: number): { lin
   if (fields.length === 0) body.push([span("   no settings", T3)])
   // Keep the selected field in sight.
   const room = Math.max(1, rows - head.length - hint.length)
-  const top = Math.max(0, Math.min(selectedRow - Math.floor(room / 3), body.length - room))
+  let top = Math.max(0, Math.min(selectedRow - Math.floor(room / 3), body.length - room))
+  // The edit box shows whole when there is room for it.
+  if (selectedEnd >= top + room) top = Math.max(0, Math.min(selectedRow, selectedEnd - room + 1))
   const shownBody = body.slice(top, top + room)
   const lines = [...head, ...shownBody].map((l) => clip(l, columns))
   if (cursor) {
@@ -349,6 +389,7 @@ function statusText(view: FormView): { text: string; style: Style } | undefined 
   const errors = view.piece.fields.filter((f) => f.error).length
   if (errors > 0) return { text: `${errors} ${errors === 1 ? "value was" : "values were"} not saved`, style: ERR }
   if (view.edits.size > 0) return { text: `${view.edits.size} unsaved ${view.edits.size === 1 ? "change" : "changes"}`, style: T2 }
-  if (view.piece.note) return { text: view.piece.note, style: NOTE }
+  const note = view.piece.note
+  if (note) return { text: note, style: note.startsWith(STALE) || note.startsWith("not ") ? ERR : NOTE }
   return undefined
 }
