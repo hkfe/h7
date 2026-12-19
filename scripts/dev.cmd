@@ -6,10 +6,9 @@ rem   scripts\dev.cmd [stop ^| status ^| logs [-f]] [--name N] [--no-tui] [--no-
 
 setlocal
 set "DEV=%~dp0..\devtools\dev\dev.py"
-where py >nul 2>&1
-if not errorlevel 1 (
-    py -3 -B "%DEV%" %*
-    exit /b
-)
+where py >nul 2>&1 || goto python
+py -3 -B "%DEV%" %*
+exit /b %ERRORLEVEL%
+:python
 python -B "%DEV%" %*
-exit /b
+exit /b %ERRORLEVEL%
