@@ -347,7 +347,8 @@ h7 debug --kind plugin            each plugin event, command and timer, with its
 h7 debug --out trace.jsonl        also record to a file, one JSON line each
 h7 debug --redact                 keep only the type and ids of what you typed
 h7 debug view trace.jsonl         read a recording, with the same filters
-h7 debug stats trace.jsonl        per request type: count, p50/p95/max time, errors; and unanswered requests
+h7 debug stats trace.jsonl        per request type: count, p50/p95/max time, errors; unanswered requests;
+                                  and, recorded with --kind plugin, each plugin's entries and time
 h7 debug chrome trace.jsonl --out trace.json
                                   a timeline for ui.perfetto.dev: each request from send to reply
 h7 debug clients                  the windows and tools on the server
@@ -435,7 +436,7 @@ first run into `~/.h7/scripts/<name>/`, where you can edit or remove them:
 | `working` | playful words on the working line while Claude thinks |
 | `saver` | the Game of Life screensaver after five idle minutes |
 | `autotitle` | names each chat from what it is about (Haiku), after the first exchange and when the topic moves; a name you give is kept |
-| `manager` | `/plugins`: every plugin with its state, version and load time, what each costs (`tab`), what is wrong, a plugin's log (`enter`) and health (`h`); `d` turns one on or off, `s` opens its settings |
+| `manager` | `/plugins`: every plugin with its state, version and load time, the registry's plugins and newer versions with their notes, what each costs (`tab`), what is wrong, a plugin's log (`enter`) and health (`h`); `d` turns one on or off, `s` opens its settings |
 
 H7 never overwrites your edits: a new H7 updates only the defaults you
 have not changed. `h7 plugin remove saver` removes one for good;

@@ -63,6 +63,34 @@ A failed wait reports the last messages on stderr and exits 1. Bad JSON,
 unknown directives and invalid arguments exit 2. On failure the REPL
 keeps its server's temp folder and prints the path on stderr.
 
+## Record
+
+```
+h7 debug --conn 3 --out trace.jsonl          while the bug happens
+h7-qa record trace.jsonl --conn 3 --name my-bug
+```
+
+`record` turns what one client did in a recording into a scenario: each
+request it sent is a `send` step, in order (not its `hello`, which h7-qa
+says itself, nor `debug.*`). The folder of its first `session.open`
+becomes `$WORK`; the thread ids replies gave are saved as `$s1`, `$s2`
+and used where later requests named them; a request that failed expects
+the same `error` code; and after a request whose thread's turn ended, a
+step waits for that `turn_ended`. `--conn` may be left out when one
+connection sent requests.
+
+It refuses a recording that lost records, a `--redact`ed one, a request
+with no reply, a request in another folder than the first chat's, and
+text a scenario would read as a saved value (`${...}`). The scenario must
+load before it is written.
+
+What a person typed is in it, so it goes to `qa/private/<name>.toml`,
+which git ignores, until someone has read it: `--reviewed --out FILE`
+writes it elsewhere. Not recorded yet: ids that came in events
+(approvals, questions) and Claude's replies (the scenario uses the
+default fixture, which replays one turn). It also refuses images (the
+tap keeps only their size) and nulls (TOML has none).
+
 ## Isolation
 
 Each scenario and the default REPL get a temp folder holding the server's

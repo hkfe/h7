@@ -3,6 +3,10 @@
 --
 --   Installed  every plugin: its state (loaded, lazy, off, ...), version,
 --              load time and what it does
+--   Browse     the registry's plugins: enter composes /plugin install
+--   Updates    installed plugins with a newer version, and its notes:
+--              enter shows the notes, u composes /plugin update <name>,
+--              U /plugin update (all)
 --   Profile    what each costs since H7 started: load time, calls, the
 --              slowest and the 95th percentile, errors and overruns
 --   Problems   only what is wrong: plugins that did not load, are off or
@@ -27,8 +31,15 @@ local KEY = "plugins"
 local LOG_KEY = "plugins.log"
 local HEALTH_KEY = "plugins.health"
 local LEVELS = { error = { "✗", "err" }, warn = { "!", "warn" }, info = { "·", "t2" } }
-local VIEWS = { "installed", "profile", "problems" }
-local TITLES = { installed = "Installed", profile = "Profile", problems = "Problems" }
+local NOTES_KEY = "plugins.notes"
+local VIEWS = { "installed", "browse", "updates", "profile", "problems" }
+local TITLES = {
+  installed = "Installed",
+  browse = "Browse",
+  updates = "Updates",
+  profile = "Profile",
+  problems = "Problems",
+}
 
 -- Each state: its order in the list, its glyph and colour.
 local STATES = {
@@ -64,6 +75,23 @@ local PROBLEMS = {
   { key = "state", min = 7, max = 10 },
   { key = "problem", min = 10, flex = true },
 }
+
+local BROWSE = {
+  { key = "name", min = 10, max = 18 },
+  { key = "version", min = 5, max = 9 },
+  { key = "mark", min = 9, max = 11, drop = 2 },
+  { key = "about", min = 10, flex = true, drop = 1 },
+}
+local UPDATES = {
+  { key = "name", min = 10, max = 18 },
+  { key = "change", min = 17, max = 24 },
+  { key = "notes", min = 10, flex = true, drop = 1 },
+}
+
+-- What the registry has, read once and again on r: {plugins} or {error};
+-- nil before the first read; `reading` while one runs.
+local catalog = nil
+local reading = false
 
 -- What each window shows: {view, selected}.
 local shown: { [number]: any } = {}
@@ -218,9 +246,137 @@ local function problem_rows(list, stats)
   return rows
 end
 
+-- The registry's plugins, by name.
+local function catalog_rows(view)
+  if catalog == nil or catalog.error then
+    return {}
+  end
+  local rows = {}
+  for _, p in catalog.plugins do
+    -- What `/plugin update` would change, as the installer says: a
+    -- registry plugin whose files differ (a default updates with H7).
+    local newer = p.update == true
+    if view == "browse" then
+      local mark, fg = "", "t3"
+      if p.installed then
+        mark, fg = if newer then "update" else "installed", if newer then "warn" else "ok"
+      elseif p.default then
+        mark = "default"
+      end
+      table.insert(rows, {
+        id = p.name,
+        glyph = if p.installed then { text = "●", fg = fg } else { text = "○", fg = "t3" },
+        cells = {
+          name = p.name,
+          version = { { text = p.version, fg = "t3" } },
+          mark = { { text = mark, fg = fg } },
+          about = { { text = p.description or "", fg = "t2" } },
+        },
+      })
+    elseif newer then
+      local first = string.match(p.notes or "", "^%s*(.-)%s*\n") or p.notes or ""
+      first = string.gsub(first, "^[-*#%s]+", "")
+      table.insert(rows, {
+        id = p.name,
+        glyph = { text = "↑", fg = "warn" },
+        cells = {
+          name = p.name,
+          change = {
+            {
+              text = if p.installed == p.version then p.version .. " rebuilt" else p.installed .. " → " .. p.version,
+              fg = "warn",
+            },
+          },
+          notes = {
+            {
+              text = (if p.edited then "(edited) " else "") .. (if p.pinned then "(pinned) " else "") .. first,
+              fg = "t2",
+            },
+          },
+        },
+      })
+    end
+  end
+  return rows
+end
+
+local function catalog_entry(name: string)
+  for _, p in (catalog and catalog.plugins) or {} do
+    if p.name == name then
+      return p
+    end
+  end
+  return nil
+end
+
+local draw
+
+-- Reads the registry (off the plugin thread: it may fetch it) and draws
+-- the windows that show Browse or Updates again with the answer.
+local function read_catalog()
+  if reading then
+    return
+  end
+  reading = true
+  local ok, err = pcall(h7.plugins.registry, function(found)
+    reading = false
+    catalog = found
+    for window, view in shown do
+      if view.view == "browse" or view.view == "updates" then
+        h7.window(window, function(w)
+          draw(w, view)
+        end)
+      end
+    end
+  end)
+  if not ok then
+    reading = false
+    catalog = { error = tostring(err) }
+  end
+end
+
+local function notes_of(ctx, p)
+  local rows = {}
+  local i = 0
+  -- Lines wrap at 90 cells, at a space when there is one: a list row
+  -- does not scroll sideways.
+  for line in string.gmatch((p.notes or "no notes") .. "\n", "(.-)\n") do
+    repeat
+      local piece = line
+      if utf8.len(line) and utf8.len(line) > 90 then
+        local cut = utf8.offset(line, 91) - 1
+        local space = string.find(string.sub(line, 1, cut), " [^ ]*$")
+        cut = if space and space > 20 then space else cut
+        piece = string.sub(line, 1, cut)
+        line = string.gsub(string.sub(line, cut + 1), "^ +", "")
+      else
+        line = ""
+      end
+      i += 1
+      table.insert(rows, { id = tostring(i), cells = { line = piece } })
+    until line == ""
+  end
+  ctx.list(NOTES_KEY, {
+    title = p.name .. " " .. p.version .. " · notes",
+    columns = { { key = "line", min = 20, flex = true } },
+    rows = rows,
+    keys = { { "u", "update" }, { "esc", "back" } },
+    empty = "no notes",
+  }, function(key, c)
+    if key == "esc" or key == "q" then
+      c.close(NOTES_KEY)
+    elseif key == "u" then
+      c.close(NOTES_KEY)
+      c.close(KEY)
+      shown[c.window or 0] = nil
+      c.action("compose", "/plugin update " .. p.name)
+    end
+  end)
+end
+
 local key_of
 
-local function draw(ctx, view)
+draw = function(ctx, view)
   local list = plugins()
   local stats = h7.plugins.stats()
   local tabs = {}
@@ -252,7 +408,32 @@ local function draw(ctx, view)
       { "esc", "close" },
     },
   }
-  if view.view == "profile" then
+  if view.view == "browse" or view.view == "updates" then
+    if catalog == nil then
+      read_catalog()
+    end
+    spec.columns = if view.view == "browse" then BROWSE else UPDATES
+    spec.rows = catalog_rows(view.view)
+    if view.view == "browse" then
+      spec.keys = { { "tab", "view" }, { "enter", "install" }, { "r", "read again" }, { "esc", "close" } }
+      spec.empty = "the registry has no plugins"
+    else
+      spec.keys = {
+        { "tab", "view" },
+        { "enter", "notes" },
+        { "u", "update" },
+        { "U", "update all" },
+        { "r", "read again" },
+        { "esc", "close" },
+      }
+      spec.empty = "every plugin is up to date"
+    end
+    if catalog == nil or reading then
+      spec.empty = "reading the registry…"
+    elseif catalog.error then
+      spec.empty = "the registry: " .. catalog.error
+    end
+  elseif view.view == "profile" then
     spec.columns = PROFILE
     spec.rows = profile_rows(list, stats, view.sort)
     spec.title ..= " · by " .. (view.sort or "load")
@@ -346,7 +527,34 @@ key_of = function(key, ctx)
     view.view = VIEWS[(at - 1 + step) % #VIEWS + 1]
     draw(ctx, view)
   elseif key == "r" then
+    if view.view == "browse" or view.view == "updates" then
+      catalog = nil
+    end
     draw(ctx, view)
+  elseif view.view == "browse" or view.view == "updates" then
+    local p = ctx.row and catalog_entry(ctx.row)
+    local function compose(text)
+      shown[window] = nil
+      ctx.close(KEY)
+      ctx.action("compose", text)
+    end
+    if key == "U" and view.view == "updates" then
+      compose("/plugin update")
+    elseif p == nil then
+      return
+    elseif key == "enter" and view.view == "browse" then
+      if p.update then
+        ctx.notify(p.name .. " " .. p.installed .. " is installed; Updates has " .. p.version)
+      elseif p.installed then
+        ctx.notify(p.name .. " is installed (" .. p.installed .. ")")
+      else
+        compose("/plugin install " .. p.name)
+      end
+    elseif key == "enter" then
+      notes_of(ctx, p)
+    elseif key == "u" and view.view == "updates" then
+      compose("/plugin update " .. p.name)
+    end
   elseif key == "o" and view.view == "profile" then
     local at = table.find(SORTS, view.sort or "load") or 1
     view.sort = SORTS[at % #SORTS + 1]

@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "e7839c09e52183b909ff95268db046c2c0d9cd5e",
+  "generated_from": "397ab56e00a0f17af176db0a56170fbd1d2d300c",
   "plugins": {
     "agents": {
       "authors": [
@@ -920,7 +920,7 @@
                 "init.luau",
                 "plugin.toml"
               ],
-              "hash": "678faf3352d9ea9dee988c83d151b882dbde643e8067917a3cd86c654bbeec86"
+              "hash": "0b4c4eebba05dc5a750f0484d475440fdf7f65eccea063a9d73845534ff2c2e6"
             }
           ],
           "conflicts": {},
@@ -936,7 +936,7 @@
             "min": "0.3.0"
           },
           "lazy": null,
-          "notes": "- First version: `/plugins` lists every plugin with its state, version and\n  load time (Installed), their costs (Profile), what is wrong\n  (Problems) and a plugin's log; `o` sorts Profile by load, total\n  time, p95 or problems; `d`\n  turns a plugin on or off, `s` opens its settings, `h` its health.",
+          "notes": "- First version: `/plugins` lists every plugin with its state, version and\n  load time (Installed), the registry's plugins (Browse), newer versions\n  with their notes (Updates), their costs (Profile), what is wrong\n  (Problems) and a plugin's log; `o` sorts Profile by load, total\n  time, p95 or problems; `d`\n  turns a plugin on or off, `s` opens its settings, `h` its health.",
           "optional": {},
           "permissions": {
             "manage": true

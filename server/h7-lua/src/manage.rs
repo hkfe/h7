@@ -19,6 +19,10 @@
 //!   own `health()`, later (the host runs them between entry points):
 //!   `done({ name, checks = { {level?, text, code?} } }, ctx)`; at most 8
 //!   wait at once per manager;
+//! - `h7.plugins.registry(done)`: what the plugin registry has, later:
+//!   `done({ plugins = { {name, version, description, default, requires,
+//!   min_h7?, notes?, installed?, edited?} } }, ctx)` or `done({ error })`;
+//!   one read at a time per manager;
 //! - `h7.plugins.enable(name, on)`: takes `name` out of, or puts it in,
 //!   `plugins.disabled` in `config.toml`; the plugins reload with it.
 
@@ -262,6 +266,36 @@ pub(crate) fn table(
                 session: r.session.clone(),
             };
             r.health_asks.push((name, pick));
+            Ok(())
+        })?,
+    )?;
+    let (r, s, owner) = (Rc::clone(registry), Rc::clone(setup), Rc::clone(id));
+    plugins.set(
+        "registry",
+        lua.create_function(move |_, done: mlua::Function| {
+            let mut r = r.borrow_mut();
+            may(&r, &s, &owner, "registry")?;
+            let Some(start) = s.manage.as_ref().and_then(|m| m.registry.clone()) else {
+                return Err(mlua::Error::runtime(
+                    "h7.plugins.registry: this H7 cannot read the registry",
+                ));
+            };
+            if r.registry_reads.values().any(|p| p.owner == owner) {
+                return Err(mlua::Error::runtime(
+                    "h7.plugins.registry: busy: a read of this plugin still waits",
+                ));
+            }
+            let id = crate::next_call_id();
+            let pick = crate::Pick {
+                script: crate::api::script_of(&r, &owner),
+                owner: Rc::clone(&owner),
+                function: done,
+                session: r.session.clone(),
+            };
+            let session = pick.session.clone();
+            r.registry_reads.insert(id, pick);
+            drop(r);
+            start(id, session.as_ref());
             Ok(())
         })?,
     )?;

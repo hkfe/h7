@@ -22,6 +22,8 @@ struct World {
     _temp: tempfile::TempDir,
     home: std::path::PathBuf,
     scripts: Scripts,
+    /// The registry reads the manager started, by id.
+    reads: Arc<std::sync::Mutex<Vec<u64>>>,
 }
 
 fn copy_plugin(name: &str, to: &Path) {
@@ -48,12 +50,17 @@ fn world(config: &str) -> World {
     fs::write(home.join("config.toml"), config).unwrap();
     let core = Arc::new(Core::new(home.clone(), temp.path().join("claude")).unwrap());
     let open: BTreeSet<u64> = [1].into();
+    let reads: Arc<std::sync::Mutex<Vec<u64>>> = Arc::default();
     let mut scripts = Scripts::load_with(Setup {
         dirs: vec![scripts],
         core: Some(core),
         disabled: vec!["sleepy".into()],
         manage: Some(ManageAccess {
             allowed: Arc::new(|p: &PluginId| p.name == "manager"),
+            registry: Some(Arc::new({
+                let reads = Arc::clone(&reads);
+                move |id, _| reads.lock().unwrap().push(id)
+            })),
         }),
         window: Some(Arc::new(move |id| open.contains(&id).then_some(None))),
         ..Setup::default()
@@ -63,6 +70,7 @@ fn world(config: &str) -> World {
         _temp: temp,
         home,
         scripts,
+        reads,
     }
 }
 
@@ -109,7 +117,9 @@ fn plugins_lists_every_plugin_problems_first() {
     let list = list(&mut w.scripts, "plugins");
     let title = list["title"].as_str().unwrap();
     assert!(
-        title.starts_with("plugins · [Installed]  Profile  Problems · 4 installed · 1 problem"),
+        title.starts_with(
+            "plugins · [Installed]  Browse  Updates  Profile  Problems · 4 installed · 1 problem"
+        ),
         "{title}"
     );
     assert_eq!(ids(&list), ["broken", "git", "manager", "sleepy"]);
@@ -131,6 +141,14 @@ fn tab_shows_the_costs_and_enter_a_plugins_log() {
     let mut w = world("");
     assert!(w.scripts.run_command_from(Some(1), "plugins", "", None));
     shown(&mut w.scripts);
+    // Installed, Browse, Updates, then Profile.
+    for _ in 0..2 {
+        assert!(
+            w.scripts
+                .view_key_from(Some(1), "plugins", "tab", None, SIZE, None)
+        );
+        shown(&mut w.scripts);
+    }
     assert!(
         w.scripts
             .view_key_from(Some(1), "plugins", "tab", None, SIZE, Some("git".into()))
@@ -324,4 +342,101 @@ fn problems_lists_only_what_is_wrong() {
             .unwrap()
             .contains("[Installed]")
     );
+}
+
+const CATALOG: &[&str] = &[
+    r#"{"name":"git","version":"0.4.0","description":"The branch","default":true,"requires":[],"installed":"0.3.0","edited":false,"source":"registry","update":true,"notes":"- Shows the upstream too.\n- Faster."}"#,
+    r#"{"name":"shiny","version":"1.0.0","description":"Shiny things","default":false,"requires":[]}"#,
+    r#"{"name":"manager","version":"0.3.0","description":"/plugins","default":true,"requires":[],"installed":"0.3.0","edited":false}"#,
+    // A default with other files: it updates with H7, never here.
+    r#"{"name":"motion","version":"0.3.1","description":"Motion","default":true,"requires":[],"installed":"0.3.0","edited":false,"source":"default","update":false}"#,
+];
+
+fn answer_registry(w: &mut World) {
+    let id = *w.reads.lock().unwrap().last().expect("a registry read");
+    let lines = CATALOG.iter().map(|l| l.to_string()).collect();
+    assert!(w.scripts.registry_read(id, Ok(lines)));
+}
+
+#[test]
+fn browse_reads_the_registry_and_enter_composes_the_install() {
+    let mut w = world("");
+    assert!(
+        w.scripts
+            .run_command_from(Some(1), "plugins", "browse", None)
+    );
+    let reading = list(&mut w.scripts, "plugins");
+    assert_eq!(reading["empty"], "reading the registry…");
+    answer_registry(&mut w);
+    let browse = list(&mut w.scripts, "plugins");
+    assert!(
+        browse["title"].as_str().unwrap().contains("[Browse]"),
+        "{browse}"
+    );
+    assert_eq!(ids(&browse), ["git", "shiny", "manager", "motion"]);
+    assert_eq!(cell(&browse, "motion", "mark"), "installed");
+    assert_eq!(cell(&browse, "git", "mark"), "update");
+    assert_eq!(cell(&browse, "manager", "mark"), "installed");
+    assert_eq!(cell(&browse, "shiny", "mark"), "");
+    assert!(w.scripts.view_key_from(
+        Some(1),
+        "plugins",
+        "enter",
+        None,
+        SIZE,
+        Some("shiny".into())
+    ));
+    let out = shown(&mut w.scripts);
+    assert!(
+        out.iter()
+            .any(|p| p["kind"] == "action" && p["arg"] == "/plugin install shiny"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn updates_shows_what_is_newer_with_its_notes() {
+    let mut w = world("");
+    assert!(
+        w.scripts
+            .run_command_from(Some(1), "plugins", "updates", None)
+    );
+    shown(&mut w.scripts);
+    answer_registry(&mut w);
+    let updates = list(&mut w.scripts, "plugins");
+    assert_eq!(ids(&updates), ["git"]);
+    assert_eq!(cell(&updates, "git", "change"), "0.3.0 → 0.4.0");
+    assert_eq!(cell(&updates, "git", "notes"), "Shows the upstream too.");
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "enter", None, SIZE, Some("git".into()))
+    );
+    let notes = list(&mut w.scripts, "plugins.notes");
+    assert_eq!(notes["title"], "git 0.4.0 · notes");
+    assert_eq!(notes["rows"].as_array().unwrap().len(), 2);
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins.notes", "u", None, SIZE, None)
+    );
+    let out = shown(&mut w.scripts);
+    assert!(
+        out.iter()
+            .any(|p| p["kind"] == "action" && p["arg"] == "/plugin update git"),
+        "{out:?}"
+    );
+    // r reads the registry again; an error says why.
+    assert!(
+        w.scripts
+            .run_command_from(Some(1), "plugins", "updates", None)
+    );
+    shown(&mut w.scripts);
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "r", None, SIZE, None)
+    );
+    shown(&mut w.scripts);
+    let id = *w.reads.lock().unwrap().last().unwrap();
+    assert!(w.scripts.registry_read(id, Err("no Python".into())));
+    let failed = list(&mut w.scripts, "plugins");
+    assert_eq!(failed["empty"], "the registry: no Python");
 }

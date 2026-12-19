@@ -136,6 +136,8 @@ def command(args, home: core.Home, registry, version, server) -> tuple[int, list
     try:
         if command == "search":
             return 0, core.search(" ".join(names), registry(), home)
+        if command == "available":
+            return 0, core.available(registry(), home)
         if command == "info":
             if len(names) != 1:
                 return 2, ["usage: h7 plugin info <name>"]

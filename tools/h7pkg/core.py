@@ -602,6 +602,8 @@ def flatten_v2(index: dict) -> dict[str, dict]:
             entry["min_h7"] = h7["min"]
         if plugin.get("default"):
             entry["default"] = True
+        if isinstance(version.get("notes"), str):
+            entry["notes"] = version["notes"]
         out[name] = entry
     return out
 
@@ -1390,6 +1392,42 @@ def search(query: str, registry: Registry, home: Home) -> list[str]:
         mark += "  [installed]" if name in installed else ""
         lines.append(f"{name} {entry['version']}  {entry.get('description', '')}{mark}")
     return lines or [f"no plugin matches {query!r}" if query else "the registry is empty"]
+
+
+def available(registry: Registry, home: Home) -> list[str]:
+    """Every registry plugin as one JSON object a line, for a plugin
+    manager: ``name``, ``version``, ``description``, ``default``,
+    ``requires``, ``min_h7``, ``notes`` (the latest version's, from
+    index.v2.json) and, when installed, ``installed`` (its version, or
+    ``"?"`` for one H7 did not install), ``source`` (``registry``,
+    ``default``, ...), ``edited``, ``pinned`` and ``update``: whether
+    ``h7 plugin update <name>`` would change it (a registry plugin whose
+    files differ from the registry's; defaults update with H7)."""
+    installed = home.installed()
+    lines = []
+    for name, entry in sorted(registry.plugins().items()):
+        item = {
+            "name": name,
+            "version": entry.get("version", ""),
+            "description": entry.get("description", ""),
+            "default": bool(entry.get("default")),
+            "requires": list(entry.get("requires", [])),
+        }
+        if entry.get("min_h7"):
+            item["min_h7"] = entry["min_h7"]
+        if entry.get("notes"):
+            item["notes"] = entry["notes"]
+        if name in installed:
+            local = installed[name]
+            item["installed"] = local.get("version", "?") if local else "?"
+            item["edited"] = bool(local) and home.edited(name)
+            item["source"] = local.get("source", "") if local else ""
+            item["pinned"] = bool(local.get("pinned")) if local else False
+            item["update"] = (
+                item["source"] == FROM_REGISTRY and local.get("hash") != entry.get("hash")
+            )
+        lines.append(json.dumps(item, sort_keys=True))
+    return lines
 
 
 def info(name: str, registry: Registry, home: Home) -> list[str]:
