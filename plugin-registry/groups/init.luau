@@ -135,6 +135,11 @@ function M.group_of(info): { key: string, label: string }?
   local cwd = info.cwd or ""
   if by == "none" then
     return nil
+  elseif cwd == "" and by ~= "tag" then
+    return { key = "dir:", label = "no folder" }
+  end
+  if by == "none" then
+    return nil
   elseif by == "tag" then
     local list = M.tags_of(info.chat_id)
     if #list == 0 then
