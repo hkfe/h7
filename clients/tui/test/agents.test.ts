@@ -165,6 +165,63 @@ test("live events that come while an agent's transcript is fetched are held, the
   expect(texts(w, "a9")).toEqual(["Held.", "After."])
 })
 
+/** Holds the window's next `session.agent` request; `answer` settles it with the server's reply, changed by `edit`. */
+function holdAgentFetch(w: World) {
+  const server = w.app.server
+  const request = server.request.bind(server)
+  let answer: ((edit: (reply: any) => any) => Promise<void>) | undefined
+  server.request = ((r: { type: string }, attached?: unknown) => {
+    if (r.type !== "session.agent" || answer) return request(r as never, attached as never)
+    const reply = request(r as never, attached as never)
+    return new Promise((resolve, reject) => {
+      answer = async (edit) => {
+        try {
+          resolve(edit(await reply))
+        } catch (error) {
+          reject(error)
+        }
+      }
+    })
+  }) as typeof server.request
+  return { answer: (edit: (reply: any) => any = (r) => r) => answer!(edit), asked: () => answer !== undefined }
+}
+
+// The fetch's reply put back the agent as it was when the reply was built,
+// over an `agent` event that came while it was on its way.
+test("an agent's record that comes live during its fetch is not overwritten by the reply", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  const fetch = holdAgentFetch(w)
+  w.app.openAgent("a9")
+  await waitFor(fetch.asked, "the fetch")
+  const old = w.app.agents.get("a9")!
+  w.server.play(id, { kind: "agent", agent: { ...old, state: "done", tools: 4 } })
+  await waitFor(() => w!.app.agents.get("a9")?.tools === 4, "the live record")
+  await fetch.answer((reply) => ({ ...reply, agent: old }))
+  await Bun.sleep(20)
+  expect(w.app.agents.get("a9")).toMatchObject({ state: "done", tools: 4 })
+})
+
+test("a fetched transcript that cannot be shown shows the error, keeps live events, and is fetched again next time", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  const fetch = holdAgentFetch(w)
+  w.app.openAgent("a9")
+  await waitFor(fetch.asked, "the fetch")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 2, event: { kind: "text", text: "Live." } })
+  await Bun.sleep(20)
+  await fetch.answer((reply) => ({ ...reply, events: [null], next: 2 }))
+  await waitFor(() => w!.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open the agent")), "the error")
+  expect(texts(w, "a9")).toEqual(["Live."])
+  const asked = w.server.received.length
+  w.app.openAgent("a9")
+  await waitFor(() => w!.server.received.slice(asked).some((m) => m.type === "session.agent"), "a second fetch")
+})
+
 // A -> B -> A reuses A's session id, so a late reply from the first visit
 // passed the session check and put back an older transcript and agent.
 test("an agent's transcript fetched before a switch away and back is dropped", async () => {

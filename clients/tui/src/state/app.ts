@@ -593,6 +593,7 @@ export class App {
     const session = this.session
     if (!session) return
     const done = this.agentTranscripts.fetching(id)
+    const before = this.agents.get(id)
     this.server
       .request({ type: "session.agent", session_id: session.session_id, agent_id: id })
       .then((result) => {
@@ -600,7 +601,8 @@ export class App {
         if (this.session?.session_id !== session.session_id) return
         // One a later fetch or a switch away and back overtook changes nothing.
         if (!done(result)) return
-        this.agents.set(id, result.agent)
+        // An `agent` event that came during the fetch is newer than the reply.
+        if (this.agents.get(id) === before) this.agents.set(id, result.agent)
         this.changed()
       })
       .catch((error) => {

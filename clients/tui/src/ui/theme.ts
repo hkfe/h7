@@ -1,11 +1,6 @@
-// Every colour the TUI draws comes from a palette: names (`accent`, `t3`,
-// `user_bg`, ...) to `#rrggbb`. The server sends it (the bundled themes
-// plugin, or the user's); until it does, and for names it leaves out, the
-// built-in ember palette here stands in. A colour may also be a `#rrggbb`
-// of its own, or `fg`, the terminal's own text colour. Text without a
-// colour is the terminal's own; nothing paints a background but the spans
-// that ask for one (your message's band, diff lines, the selection row),
-// so the window keeps the terminal's background.
+// The drawing side of colour: palette colours (see `view/palette`, which
+// holds the names, the ember fallback and the colour math) to OpenTUI's
+// RGBA and styled chunks. Text without a colour is the terminal's own.
 // Nothing outside this module and `view/palette` names a colour value.
 
 import { RGBA, StyledText, TextAttributes, type TextChunk } from "@opentui/core"

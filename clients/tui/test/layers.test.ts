@@ -2,56 +2,92 @@
 // window shows and what keys do, `ui` draws. Drawing may read the state;
 // the state never runs drawing code, so it can be tested and reused
 // without a terminal. Type-only imports are fine: they vanish at runtime.
+// Imports are followed through every file they load (state -> input -> ui
+// counts), and the drawing library itself (@opentui/*) counts as drawing.
 
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { dirname, join, relative } from "node:path"
+import { existsSync, readFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 
 const src = join(import.meta.dir, "..", "src")
 // verbatimModuleSyntax: every import but a type-only one stays at runtime.
 const transpilers = { ts: new Bun.Transpiler({ loader: "ts" }), tsx: new Bun.Transpiler({ loader: "tsx" }) }
 
-/** The layers `text` (file `file`, under src/) loads at runtime: `ui`, `state`, ... */
-function layersOf(file: string, text: string): string[] {
-  return transpilers[file.endsWith(".tsx") ? "tsx" : "ts"]
-    .scanImports(text)
-    .filter((i) => i.path.startsWith("."))
-    .map((i) => relative(src, join(src, dirname(file), i.path)).split(/[\\/]/)[0]!)
+/** What `text` (file `file`, a path under src/ with `/`) loads at runtime: files under src/, and packages. */
+function importsOf(file: string, text: string): { files: string[]; packages: string[] } {
+  const files: string[] = []
+  const packages: string[] = []
+  for (const { path } of transpilers[file.endsWith(".tsx") ? "tsx" : "ts"].scanImports(text)) {
+    if (!path.startsWith(".")) packages.push(path)
+    else files.push(join(dirname(file), path).replace(/\\/g, "/"))
+  }
+  return { files, packages }
 }
 
-/** Each file under src/`dir`, nested ones too, with the layers it loads at runtime. */
-function runtimeImports(dir: string): { file: string; layer: string }[] {
-  const found: { file: string; layer: string }[] = []
-  for (const file of new Bun.Glob(`${dir}/**/*.{ts,tsx}`).scanSync({ cwd: src })) {
-    const path = file.replace(/\\/g, "/")
-    for (const layer of layersOf(path, readFileSync(join(src, path), "utf8"))) found.push({ file: path, layer })
+/** The file under src/ an import path names (`state/app` -> `state/app.ts`). */
+function resolve(path: string): string | undefined {
+  for (const candidate of [path, `${path}.ts`, `${path}.tsx`, `${path}/index.ts`])
+    if (/\.tsx?$/.test(candidate) && existsSync(join(src, candidate))) return candidate
+  return undefined
+}
+
+/** The layer of a file under src/, or a package's name: `ui`, `state`, `@opentui/core`, ... */
+const layerOf = (file: string) => file.split("/")[0]!
+
+/** Each file under src/`dir` with everything it loads at runtime, through every file on the way. */
+function reach(dir: string): { file: string; via: string[]; loads: string }[] {
+  const found: { file: string; via: string[]; loads: string }[] = []
+  for (const start of new Bun.Glob(`${dir}/**/*.{ts,tsx}`).scanSync({ cwd: src })) {
+    const file = start.replace(/\\/g, "/")
+    const seen = new Set([file])
+    const queue: { file: string; via: string[] }[] = [{ file, via: [] }]
+    while (queue.length > 0) {
+      const at = queue.shift()!
+      const { files, packages } = importsOf(at.file, readFileSync(join(src, at.file), "utf8"))
+      for (const name of packages) found.push({ file, via: at.via, loads: name })
+      for (const path of files) {
+        const next = resolve(path) ?? path
+        found.push({ file, via: at.via, loads: next })
+        if (seen.has(next) || !resolve(path)) continue
+        seen.add(next)
+        queue.push({ file: next, via: [...at.via, next] })
+      }
+    }
   }
   return found
 }
 
+const drawing = (loads: string) => layerOf(loads) === "ui" || loads.startsWith("@opentui/")
+
 test("every runtime import form is seen, and type-only ones are not", () => {
   const forms: [string, string[]][] = [
-    [`import "../ui/theme"`, ["ui"]],
-    [`import { a } from '../ui/a'`, ["ui"]],
-    [`export { b } from "../ui/b"`, ["ui"]],
-    [`export * from "../ui/c"`, ["ui"]],
-    [`async function f() { await import("../ui/d") }`, ["ui"]],
+    [`import "../ui/theme"`, ["ui/theme"]],
+    [`import { a } from '../ui/a'`, ["ui/a"]],
+    [`export { b } from "../ui/b"`, ["ui/b"]],
+    [`export * from "../ui/c"`, ["ui/c"]],
+    [`async function f() { await import("../ui/d") }`, ["ui/d"]],
     [`import type { E } from "../ui/e"`, []],
     [`import { type F } from "../ui/f"`, []],
-    [`import "./theme"\nimport { g } from "../view/g"`, ["state", "view"]],
+    [`import "./theme"\nimport { g } from "../view/g"`, ["state/theme", "view/g"]],
   ]
-  for (const [text, layers] of forms) expect({ text, layers: layersOf("state/x.ts", text) }).toEqual({ text, layers })
+  for (const [text, files] of forms) expect({ text, files: importsOf("state/x.ts", text).files }).toEqual({ text, files })
   // A nested file's `../../ui/` is the ui layer too.
-  expect(layersOf("state/deep/x.ts", `import "../../ui/h"`)).toEqual(["ui"])
+  expect(importsOf("state/deep/x.ts", `import "../../ui/h"`).files).toEqual(["ui/h"])
+  // Packages are seen; a type-only one is not.
+  expect(importsOf("view/x.ts", `import { RGBA } from "@opentui/core"\nimport type { T } from "@opentui/solid"`).packages).toEqual(["@opentui/core"])
 })
 
-test("state runs no drawing code", () => {
-  const imports = runtimeImports("state")
-  expect(imports.some((i) => i.file === "state/app.ts" && i.layer === "view")).toBe(true)
-  expect(imports.filter((i) => i.layer === "ui")).toEqual([])
+test("imports are followed through the files they load", () => {
+  const all = reach("state")
+  // state/app loads view/transcript directly, and view/text through it.
+  expect(all.some((i) => i.file === "state/app.ts" && i.loads === "view/transcript.ts" && i.via.length === 0)).toBe(true)
+  expect(all.some((i) => i.file === "state/app.ts" && i.loads === "view/text.ts" && i.via.length > 0)).toBe(true)
 })
 
-test("view runs neither state nor drawing code", () => {
-  const bad = runtimeImports("view").filter((i) => i.layer === "ui" || i.layer === "state")
-  expect(bad).toEqual([])
+test("state runs no drawing code, directly or through another file", () => {
+  expect(reach("state").filter((i) => drawing(i.loads))).toEqual([])
+})
+
+test("view runs neither state nor drawing code, directly or through another file", () => {
+  expect(reach("view").filter((i) => drawing(i.loads) || layerOf(i.loads) === "state")).toEqual([])
 })

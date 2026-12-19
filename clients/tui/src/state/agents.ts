@@ -57,14 +57,19 @@ export class AgentTranscripts {
     this.held.set(id, held)
     return (reply) => {
       if (this.held.get(id) !== held) return false
-      this.held.delete(id)
       if (reply) {
+        // Built before the held events let go: if a bad reply throws, they
+        // stay held, and the failure's own call (no reply) still shows them.
         const transcript = new Transcript(this.cwd())
         for (const event of reply.events) transcript.apply(event)
+        this.held.delete(id)
         this.transcripts.set(id, transcript)
         this.next.set(id, reply.next)
         this.complete.add(id)
-      } else this.complete.delete(id)
+      } else {
+        this.held.delete(id)
+        this.complete.delete(id)
+      }
       for (const { event, at } of held) this.apply(event, at)
       return true
     }
