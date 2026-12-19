@@ -402,6 +402,16 @@ pub fn plugin_h7(
         "require",
         lua.create_function(move |lua, name: String| require(lua, &r, &name))?,
     )?;
+    let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
+    h7.set(
+        "provide",
+        lua.create_function(move |lua, args| crate::exports::provide(lua, &r, &owner, args))?,
+    )?;
+    let r = Rc::clone(registry);
+    h7.set(
+        "use",
+        lua.create_function(move |lua, args| crate::exports::lookup(lua, &r.borrow(), args))?,
+    )?;
     let clients = setup.clients.clone();
     h7.set(
         "clients",
