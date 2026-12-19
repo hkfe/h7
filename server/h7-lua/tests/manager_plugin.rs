@@ -115,7 +115,8 @@ fn plugins_lists_every_plugin_problems_first() {
     assert_eq!(ids(&list), ["broken", "git", "manager", "sleepy"]);
     assert_eq!(cell(&list, "broken", "state"), "failed");
     assert_eq!(cell(&list, "manager", "state"), "loaded");
-    assert_eq!(cell(&list, "manager", "version"), "0.3.0");
+    // Default plugins have H7's version.
+    assert_eq!(cell(&list, "manager", "version"), env!("CARGO_PKG_VERSION"));
     assert!(cell(&list, "manager", "about").starts_with("/plugins:"));
     assert_eq!(cell(&list, "sleepy", "state"), "disabled");
     assert!(
@@ -159,12 +160,13 @@ fn tab_shows_the_costs_and_enter_a_plugins_log() {
     ));
     let log = list(&mut w.scripts, "plugins.log");
     assert_eq!(log["title"], "manager · log (newest first)");
-    assert_eq!(log["placement"], "popup");
+    // Over the list (a popup would show under it).
+    assert!(log["placement"].is_null(), "{log}");
 }
 
 #[test]
 fn d_turns_a_plugin_off_and_on_but_never_the_manager() {
-    let mut w = world("# mine\nmodel = \"opus\"\n");
+    let mut w = world("# mine\nmodel = \"opus\"\n\n[plugins]\ndisabled = [\"sleepy\"]\n");
     assert!(w.scripts.run_command_from(Some(1), "plugins", "", None));
     shown(&mut w.scripts);
     assert!(
@@ -201,6 +203,11 @@ fn d_turns_a_plugin_off_and_on_but_never_the_manager() {
             .as_str()
             .is_some_and(|t| t.starts_with("sleepy turned on"))
     }));
+    let text = fs::read_to_string(w.home.join("config.toml")).unwrap();
+    assert!(
+        !text.contains("sleepy") && text.contains("\"git\""),
+        "{text}"
+    );
     assert!(w.scripts.run_command_from(Some(1), "plugins", "", None));
     shown(&mut w.scripts);
     assert!(
@@ -232,6 +239,15 @@ fn s_composes_the_settings_command_and_esc_closes() {
             .any(|p| p["kind"] == "action" && p["arg"] == "/plugin settings git"),
         "{action:?}"
     );
+    // The list closes so the input shows.
+    assert!(
+        action
+            .iter()
+            .any(|p| p["kind"] == "close" && p["key"] == "plugins"),
+        "{action:?}"
+    );
+    assert!(w.scripts.run_command_from(Some(1), "plugins", "", None));
+    shown(&mut w.scripts);
     assert!(
         w.scripts
             .view_key_from(Some(1), "plugins", "esc", None, SIZE, None)
@@ -261,7 +277,7 @@ fn h_shows_a_plugins_health_in_its_window() {
     w.scripts.answer_health();
     let health = list(&mut w.scripts, "plugins.health");
     assert_eq!(health["title"], "broken · health");
-    assert_eq!(health["placement"], "popup");
+    assert!(health["placement"].is_null(), "{health}");
     let rows = health["rows"].as_array().unwrap();
     assert!(!rows.is_empty(), "{health}");
     // A failed plugin: its problem comes first.

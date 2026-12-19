@@ -18,6 +18,8 @@
 -- It reads and changes plugins with h7.plugins (the manage permission,
 -- which only H7's own plugins have unless you allow one from a shell).
 --
+-- A plugin's log and health open over the list; esc goes back to it.
+--
 -- H7 installs this file as <h7-home>/scripts/manager/init.luau; edit or
 -- remove it there.
 
@@ -54,7 +56,7 @@ local PROFILE = {
   { key = "p95", min = 6, align = "right", drop = 2 },
   { key = "max", min = 6, align = "right", drop = 1 },
   { key = "bar", min = 6, flex = true, drop = 3 },
-  { key = "problems", min = 8, align = "right" },
+  { key = "problems", min = 16, align = "right", drop = 4 },
 }
 
 local PROBLEMS = {
@@ -96,15 +98,19 @@ end
 
 -- The calls of every kind, the slowest and the worst p95.
 local function totals(cost)
-  local calls, worst, p95 = 0, 0, nil
+  local calls, worst, p95, over = 0, 0, nil, false
   for _, e in cost.entries do
     calls += e.count
     worst = math.max(worst, e.max_ms)
     if e.p95_ms then
       p95 = math.max(p95 or 0, e.p95_ms)
+    elseif e.count > 0 then
+      -- H7 gives no p95 past its range (100 ms): it is at least that.
+      over = true
+      p95 = math.max(p95 or 0, 100)
     end
   end
-  return calls, worst, p95
+  return calls, worst, p95, over
 end
 
 local function installed_rows(list, stats)
@@ -136,7 +142,7 @@ local function profile_rows(list, stats, sort)
   for _, p in list do
     local cost = stats[p.name]
     if cost then
-      local calls, worst, p95 = totals(cost)
+      local calls, worst, p95, over = totals(cost)
       local load = cost.load_ms or 0
       local total = load
       for _, e in cost.entries do
@@ -149,6 +155,7 @@ local function profile_rows(list, stats, sort)
         calls = calls,
         worst = worst,
         p95 = p95,
+        over = over,
         load = load,
         total = total,
         problems = cost.errors + cost.overruns,
@@ -173,7 +180,7 @@ local function profile_rows(list, stats, sort)
         name = r.p.name,
         load = ms(r.cost.load_ms),
         calls = tostring(r.calls),
-        p95 = { { text = ms(r.p95), fg = "t2" } },
+        p95 = { { text = (if r.over then "> " else "") .. ms(r.p95), fg = if r.over then "warn" else "t2" } },
         max = { { text = ms(r.worst), fg = "t2" } },
         bar = { len = if most > 0 then (r.load + (r.p95 or 0)) / most else 0 },
         problems = if problems > 0
@@ -271,7 +278,6 @@ local function log_of(ctx, name: string)
   end
   ctx.list(LOG_KEY, {
     title = name .. " · log (newest first)",
-    placement = "popup",
     columns = { { key = "line", min = 20, flex = true } },
     rows = rows,
     keys = { { "esc", "back" } },
@@ -305,7 +311,6 @@ local function health_of(report, c)
   end
   c.list(HEALTH_KEY, {
     title = report.name .. " · health",
-    placement = "popup",
     columns = { { key = "text", min = 20, flex = true } },
     rows = rows,
     keys = { { "esc", "back" } },
@@ -351,14 +356,16 @@ key_of = function(key, ctx)
   elseif key == "h" and ctx.row then
     -- The checks run after this key, between entry points; the answer
     -- goes back to this window.
-    h7.plugins.health(ctx.row, function(report, c)
-      if not h7.window(window, function(w)
+    -- A window closed meanwhile gets nothing.
+    h7.plugins.health(ctx.row, function(report)
+      h7.window(window, function(w)
         health_of(report, w)
-      end) then
-        health_of(report, c)
-      end
+      end)
     end)
   elseif key == "s" and ctx.row then
+    -- The list closes so the input with the command shows.
+    shown[window] = nil
+    ctx.close(KEY)
     ctx.action("compose", "/plugin settings " .. ctx.row)
   elseif key == "d" and ctx.row then
     local target
@@ -375,7 +382,12 @@ key_of = function(key, ctx)
       return
     end
     local on = target.state == "disabled"
-    h7.plugins.enable(target.name, on)
+    -- A refusal (builtin, a name H7 cannot write) is said, not raised.
+    local ok, err = pcall(h7.plugins.enable, target.name, on)
+    if not ok then
+      ctx.notify("plugins: " .. tostring(err), "warn")
+      return
+    end
     -- The plugins load again with it, this one too: the list closes
     -- rather than wait on a view the new runtime does not have.
     shown[window] = nil
