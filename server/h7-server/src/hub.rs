@@ -87,8 +87,11 @@ struct ChatChange {
     what: String,
     /// The chat it changes: its sessions are told once it is made.
     chat: String,
-    change: Box<dyn Fn(&Core) -> std::io::Result<()> + Send>,
+    change: ChatEdit,
 }
+
+/// What makes a [`ChatChange`].
+type ChatEdit = Box<dyn Fn(&Core) -> std::io::Result<()> + Send>;
 
 /// What a fork is (see [`Hub::fork`]).
 #[derive(Debug, Default, Clone)]
@@ -768,7 +771,7 @@ impl Hub {
     ) {
         let mut waiting = self.chat_changes();
         if waiting.is_empty() {
-            match change(&*self.core) {
+            match change(&self.core) {
                 Ok(()) => return,
                 Err(e) if h7_core::atomic::is_disk_full(&e) => {}
                 Err(e) => return log::write(format!("{what}: {e}")),
@@ -791,7 +794,7 @@ impl Hub {
         let mut changed = BTreeSet::new();
         let mut done = true;
         while let Some(next) = waiting.first() {
-            match (next.change)(&*self.core) {
+            match (next.change)(&self.core) {
                 Ok(()) => {
                     changed.insert(next.chat.clone());
                 }
