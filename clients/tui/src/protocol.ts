@@ -23,6 +23,7 @@ export type ClientMessage =
   | { "type": "commands.list", id: number, session_id?: string, cwd: string }
   | { "type": "command.run", id: number, session_id?: string, cwd: string, name: string, args: string }
   | { "type": "ui.reply", id: number, ui_id: string, value: number | null }
+  | { "type": "ui.form.reply", id: number, ui_id: string, rev: string, op: FormOp, values?: Record<string, unknown> }
   | { "type": "ui.load", id: number, cwd: string }
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
   | { "type": "server.stop", id: number }
@@ -74,6 +75,7 @@ export type UiPiece =
   | { "kind": "screen", key: string, lines: Array<Array<Span>>, view?: ScreenView, hint?: Array<Span>, tick_ms?: number, transition?: Transition }
   | { "kind": "popup", key: string, title: string, right?: string, footer?: string, lines: Array<Array<Span>>, width?: number, transition?: Transition }
   | { "kind": "list", key: string, title: string, placement?: Placement, columns: Array<Column>, rows: Array<Row>, selected?: string, right?: string, keys?: Array<Hint>, empty?: string, width?: number, transition?: Transition }
+  | { "kind": "form", key: string, title: string, fields: Array<FormField>, note?: string, rev: string }
   | { "kind": "close", key: string }
   | { "kind": "answered", ui_id: string }
   | { "kind": "label", target: string, text: string, style?: Style }
@@ -271,6 +273,39 @@ export type Hint = {
   key: string,
   label: string,
 };
+
+export type FormField = {
+  id: string,
+  label: string,
+  help?: string,
+  group?: string,
+  advanced: boolean,
+  kind: FieldKind,
+  value: unknown,
+  default: unknown,
+  error?: string,
+  secret: boolean,
+  optional: boolean,
+};
+
+export type FieldKind =
+  | { "type": "toggle" }
+  | { "type": "number", min?: number, max?: number, integer: boolean }
+  | { "type": "text", pattern?: string, max_len?: number }
+  | { "type": "choice", options: Array<Choice>, free: boolean }
+  | { "type": "multi", options: Array<Choice> }
+  | { "type": "text_list", max_items?: number }
+  | { "type": "path", dir: boolean }
+
+export type Choice = {
+  value: string,
+  label: string,
+};
+
+export type FormOp =
+  | { "kind": "save" }
+  | { "kind": "reset", field: string }
+  | { "kind": "cancel" }
 
 export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal" | "unauthorized" | "forbidden" | "overloaded" | "deadline_exceeded" | "cancelled" | "too_large" | "unavailable" | "unknown";
 

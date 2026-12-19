@@ -133,6 +133,23 @@ pub enum UiPiece {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         transition: Option<Transition>,
     },
+    /// A settings form: typed fields the client edits itself, then sends
+    /// back with `ui.form.reply` (the item's `ui_id`, and `rev`). A newer
+    /// one with the same key replaces it: after a save it comes again with
+    /// `note`, or with an `error` on each field that was wrong. Only for a
+    /// client with the `ui.form` capability.
+    Form {
+        key: String,
+        title: String,
+        fields: Vec<FormField>,
+        /// One line above the fields: `saved`, `changed elsewhere;
+        /// reloaded`, ...
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        /// The revision of what the form shows; a save based on an older
+        /// one is refused, and the form comes again.
+        rev: String,
+    },
     /// Closes the screen, popup or list with this key.
     Close { key: String },
     /// A pick-list was answered (in any window) or withdrawn: the client
@@ -296,6 +313,94 @@ pub struct BarCell {
     pub len: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<Style>,
+}
+
+/// A field of a form.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FormField {
+    /// What the reply calls it.
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    /// Fields with the same group show together, under its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Shown only when the user asks for advanced fields.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub advanced: bool,
+    pub kind: FieldKind,
+    /// The value now: a boolean, number, string or list of strings, or
+    /// `null` for an optional field that is unset. A secret field's is
+    /// `{"set": bool}`, never the value.
+    #[cfg_attr(test, ts(type = "unknown"))]
+    pub value: serde_json::Value,
+    /// What `reset` puts back (`null`: unset).
+    #[cfg_attr(test, ts(type = "unknown"))]
+    pub default: serde_json::Value,
+    /// Why the value last sent was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+    /// It may be left empty (unset).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+}
+
+/// How a form field is edited. The limits are hints: the server checks
+/// the value again.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FieldKind {
+    /// On or off.
+    Toggle,
+    Number {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<f64>,
+        /// Whole numbers only.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        integer: bool,
+    },
+    Text {
+        /// A regular expression the whole value matches.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_len: Option<u32>,
+    },
+    /// One of `options`; with `free`, any text too (a model name, say).
+    Choice {
+        options: Vec<Choice>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        free: bool,
+    },
+    /// Any of `options`, as a list.
+    Multi { options: Vec<Choice> },
+    /// A list of strings.
+    TextList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_items: Option<u32>,
+    },
+    /// A file or (`dir`) folder path.
+    Path {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dir: bool,
+    },
+}
+
+/// An option of a choice field.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
 }
 
 /// A key and what it does, for a keys line.
@@ -501,6 +606,85 @@ mod tests {
     fn round_trip(piece: UiPiece, wire: serde_json::Value) {
         assert_eq!(serde_json::to_value(&piece).unwrap(), wire);
         assert_eq!(serde_json::from_value::<UiPiece>(wire).unwrap(), piece);
+    }
+
+    #[test]
+    fn a_form_piece_round_trips_with_each_field_kind() {
+        let field = |id: &str, kind: FieldKind, value: serde_json::Value| FormField {
+            id: id.into(),
+            label: id.into(),
+            help: None,
+            group: None,
+            advanced: false,
+            kind,
+            value,
+            default: serde_json::Value::Null,
+            error: None,
+            secret: false,
+            optional: false,
+        };
+        let piece = UiPiece::Form {
+            key: "settings:discord".into(),
+            title: "discord settings".into(),
+            fields: vec![
+                field("on", FieldKind::Toggle, json!(true)),
+                field(
+                    "every",
+                    FieldKind::Number {
+                        min: Some(0.0),
+                        max: None,
+                        integer: true,
+                    },
+                    json!(4),
+                ),
+                field(
+                    "id",
+                    FieldKind::Text {
+                        pattern: Some("^[0-9]*$".into()),
+                        max_len: None,
+                    },
+                    json!("12"),
+                ),
+                field(
+                    "model",
+                    FieldKind::Choice {
+                        options: vec![Choice {
+                            value: "haiku".into(),
+                            label: "Haiku".into(),
+                        }],
+                        free: true,
+                    },
+                    json!("haiku"),
+                ),
+                field(
+                    "words",
+                    FieldKind::TextList { max_items: None },
+                    json!(["a"]),
+                ),
+                field(
+                    "dir",
+                    FieldKind::Path { dir: true },
+                    serde_json::Value::Null,
+                ),
+            ],
+            note: Some("saved".into()),
+            rev: "abc".into(),
+        };
+        round_trip(
+            piece,
+            json!({
+                "kind": "form", "key": "settings:discord", "title": "discord settings",
+                "note": "saved", "rev": "abc",
+                "fields": [
+                    {"id": "on", "label": "on", "kind": {"type": "toggle"}, "value": true, "default": null},
+                    {"id": "every", "label": "every", "kind": {"type": "number", "min": 0.0, "integer": true}, "value": 4, "default": null},
+                    {"id": "id", "label": "id", "kind": {"type": "text", "pattern": "^[0-9]*$"}, "value": "12", "default": null},
+                    {"id": "model", "label": "model", "kind": {"type": "choice", "options": [{"value": "haiku", "label": "Haiku"}], "free": true}, "value": "haiku", "default": null},
+                    {"id": "words", "label": "words", "kind": {"type": "text_list"}, "value": ["a"], "default": null},
+                    {"id": "dir", "label": "dir", "kind": {"type": "path", "dir": true}, "value": null, "default": null},
+                ],
+            }),
+        );
     }
 
     #[test]

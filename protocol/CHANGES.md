@@ -39,6 +39,11 @@ client declares (`protocol/rust/src/caps.rs`).
   `internal` (the TUI). A line over 16 MiB is `too_large` with
   `details.limit`; a refused hello has `details.server` and
   `details.client`, the two ranges.
+- Capability `ui.form`: the `form` UI piece, typed fields (`toggle`,
+  `number`, `text`, `choice`, `multi`, `text_list`, `path`) a client edits
+  itself, and the client message `ui.form.reply` (`ui_id`, `rev`, `op`:
+  `save` with the changed `values`, `reset` of one field, or `cancel`). A
+  client without it, protocol 6 included, never gets a form.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 

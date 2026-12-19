@@ -188,6 +188,10 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 None => Err((ErrorCode::NotFound, format!("no pick-list {ui_id}"))),
             }
         }
+        // Forms come with the settings flow; none is open yet.
+        ClientMessage::UiFormReply { ui_id, .. } => {
+            Err((ErrorCode::NotFound, format!("no form {ui_id}")))
+        }
         ClientMessage::UiLoad { cwd, .. } => {
             hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
             let pieces = hub
