@@ -521,7 +521,31 @@ print(json.dumps(scrub(data), sort_keys=True))
         self.assertEqual(clean, [{"uuid-1": [{"<user>": "<user>"}, {"<user>": "<user>"},
                                              {"~": ["~"] * len(paths)}, {"REDACTED_PATH": "uuid-1"}]}])
 
-    def test_rejects_private_data_split_across_deltas(self):
+    def test_field_names_skip_the_secret_check(self):
+        # h7-server's secret check took Claude 2.1.353's two usage fields for
+        # tokens; both became "<secret>" and the record failed on duplicates.
+        self.server.write_text(FAKE_SERVER.replace("print(json.dumps(data))", """
+data[0] = ["<secret>" if len(key) > 30 else key for key in data[0]]
+print(json.dumps(data))
+"""), encoding="utf-8")
+        lines = [{"usage": {"cacheCreationEphemeral1hInputTokens": 1,
+                            "cacheCreationEphemeral5mInputTokens": 2, "input_tokens": 3}}]
+        clean = drift.sanitize(lines, self.out, drift.command(self.server), {})
+        self.assertEqual(clean, lines)
+
+    def test_an_auto_tool_need_not_ask(self):
+        scenarios = drift.load_scenarios()
+        self.assertEqual(scenarios["read_file"]["tools"], {"Read": "auto"})
+
+    def test_field_name(self):
+        names = ("login", "Zoe.PC", r"C:\Users\login")
+        for key in ["input_tokens", "cacheCreationEphemeral5mInputTokens", "modelUsage", "costUSD", "type"]:
+            self.assertTrue(drift.is_field_name(key, names), key)
+        for key in ["login-name", "myLoginKey", "sk_ant_api03_AbCdEfGhIjKlMnOpQr", "a/b", "x" * 70,
+                    "abcd1234-1234-4567-8123-123456789abc", "AKIAIOSFODNN7EXAMPLEKEYZ"]:
+            self.assertFalse(drift.is_field_name(key, names), key)
+
+    def test_masks_private_data_split_across_deltas(self):
         home = PureWindowsPath(r"C:\Profiles\Private")
         uid = "abcd1234-1234-4567-8123-123456789abc"
         for field, value in [("text", uid), ("text", str(home).upper()),
@@ -544,12 +568,18 @@ print(json.dumps({"type": "result", "subtype": "success"}))
                 target = self.out / "plain_reply.jsonl"
                 target.write_text("stale", encoding="utf-8")
                 status, report = self.record()
-                self.assertEqual(status, 2, report)
-                self.assertIn("streamed content", report)
+                self.assertNotIn("streamed content", report)
                 self.assertNotIn(uid, report)
                 self.assertNotIn(str(home), report)
                 self.assertTrue((self.out / "plain_reply.raw.jsonl").exists())
-                self.assertFalse(target.exists())
+                # The split value is joined into the block's first delta and masked.
+                written = target.read_text(encoding="utf-8")
+                self.assertNotIn(uid, written)
+                self.assertNotIn(str(home).lower(), written.lower().replace("\\\\", "\\"))
+                deltas = [json.loads(line)["event"]["delta"][field] for line in written.splitlines()
+                          if json.loads(line).get("event", {}).get("type") == "content_block_delta"
+                          and json.loads(line)["event"]["index"] == 0]
+                self.assertEqual(deltas[1:], [""] * (len(deltas) - 1))
 
     def test_delta_check_respects_block_boundaries(self):
         uid = "abcd1234-1234-4567-8123-123456789abc"
@@ -563,7 +593,10 @@ print(json.dumps({"type": "result", "subtype": "success"}))
                  {"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}},
                  delta(uid[10:]), delta(uid)]
         clean = drift.sanitize(lines, self.out, drift.command(self.server), {})
-        self.assertEqual(clean[-1]["event"]["delta"]["text"], "uuid-1")
+        texts = [line["event"]["delta"]["text"] for line in clean if line["event"]["type"] == "content_block_delta"]
+        # Pieces in other blocks are left alone; the block after the stop is joined and masked.
+        self.assertEqual(texts[:4], [uid[:10], uid[10:], uid[10:], uid[10:]])
+        self.assertEqual(texts[4:], [uid[10:] + "uuid-1", ""])
 
     def test_control_responses(self):
         for name, tool in [("write_file", "Write"), ("deny_bash", "Bash"),

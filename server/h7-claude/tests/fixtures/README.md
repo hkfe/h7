@@ -8,6 +8,10 @@ names, home paths, emails, tokens or account ids.
 
 `fake-claude` (devtools/fake-claude) replays these files in tests.
 
+Last drift check: 2.1.353 on 2026-12-19, no breaking changes (46 new
+fields, such as `tool_use_result.questions` and `result.tool_calls`;
+reads in the session's folder no longer ask `can_use_tool`).
+
 | File | Recorded with | What it shows |
 |---|---|---|
 | `text.jsonl`, `tool.jsonl` | 2.1.337, iteration 01 | a plain reply; a `Read` call and its result |

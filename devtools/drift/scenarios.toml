@@ -4,7 +4,8 @@ messages = ["Reply with just the word hello."]
 
 [read_file]
 messages = ["Use Read once on probe.txt in the current directory. Reply with its contents."]
-tools.Read = "allow"
+# Claude 2.1.353 reads files in its own folder without asking.
+tools.Read = "auto"
 
 [write_file]
 messages = ["Use Write once to create written.txt in the current directory containing hello. Then reply done."]

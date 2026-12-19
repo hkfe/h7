@@ -193,7 +193,7 @@ def load_scenarios():
                 raise RecordError(f"scenarios.toml:{number}: expected a list of messages")
             scenario["messages"] = value
         elif tool := re.fullmatch(r"tools\.(\w+)", key):
-            if tool[1] in scenario["tools"] or value not in ("allow", "deny"):
+            if tool[1] in scenario["tools"] or value not in ("allow", "deny", "auto"):
                 raise RecordError(f"scenarios.toml:{number}: invalid tool rule")
             scenario["tools"][tool[1]] = value
         else:
@@ -316,6 +316,41 @@ def verify_deltas(lines, patterns):
         check(parts)
 
 
+def join_split_private(lines, patterns):
+    """Claude streams a tool's input in pieces, so a path can be split across
+    deltas where no one piece matches. For each streamed block whose joined
+    text matches, the first delta gets the whole text and the others become
+    empty, so masking sees it. Returns new lines; the input is not changed."""
+    lines = json.loads(json.dumps(lines))
+    blocks = defaultdict(list)
+
+    def settle(deltas):
+        if len(deltas) > 1:
+            text = "".join(delta[field] for delta, field in deltas)
+            if any(pattern.search(text) for pattern in patterns):
+                first, field = deltas[0]
+                first[field] = text
+                for delta, field in deltas[1:]:
+                    delta[field] = ""
+
+    for line in lines:
+        event = line.get("event")
+        kind = tag(event, "type")
+        if kind not in ("content_block_start", "content_block_delta", "content_block_stop"):
+            continue
+        block = (tag(line, "parent_tool_use_id"), tag(line, "api_message_id"), str(event.get("index")))
+        for field in ("partial_json", "text"):
+            key = (*block, field)
+            delta = event.get("delta")
+            if kind != "content_block_delta":
+                settle(blocks.pop(key, []))
+            elif isinstance(delta, dict) and isinstance(delta.get(field), str):
+                blocks[key].append((delta, field))
+    for deltas in blocks.values():
+        settle(deltas)
+    return lines
+
+
 def map_strings(value, key_fn, value_fn):
     if isinstance(value, str):
         return value_fn(value)
@@ -347,14 +382,20 @@ def sanitize(lines, scratch, server, aliases, stderr=subprocess.DEVNULL):
         keys[key] = None
         return key
 
-    masked = map_strings(lines, mask_key, mask)
     # A scratch path under home may have had only its prefix masked.
     short_folder = path_pattern(profile.sub("~", str(scratch)))
     patterns = (UUID, folder, short_folder, profile)
+    lines = join_split_private(lines, patterns)
+    masked = map_strings(lines, mask_key, mask)
     verify_deltas(masked, patterns)
 
-    # The server scrubs values only. Include keys as strings in the same pass.
+    # The server scrubs values only. Include keys as strings in the same pass,
+    # except plain field names: its secret check takes long camelCase names
+    # (Claude's `cacheCreationEphemeral5mInputTokens`) for tokens, and two of
+    # them would both become `<secret>`.
     names = (getpass.getuser(), home.name, str(home))
+    plain = {key for key in keys if is_field_name(key, names)}
+    keys = {key: None for key in keys if key not in plain}
     args = [*server, "scrub", "--json"]
     for name in names:
         args.extend(["--name", name])
@@ -370,7 +411,26 @@ def sanitize(lines, scratch, server, aliases, stderr=subprocess.DEVNULL):
         raise RecordError("unexpected output from h7-server scrub --json")
     verify_deltas(data[1:], patterns)
     renamed = dict(zip(keys, data[0]))
+    renamed.update((key, key) for key in plain)
     return map_strings(data[1:], renamed.__getitem__, str)
+
+
+FIELD_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+")
+
+
+def is_field_name(key, names):
+    """A JSON field name like `input_tokens` or `cacheCreationEphemeral5mInputTokens`:
+    an identifier made of words and numbers (few under three letters), naming no one. Anything else
+    goes through the server's scrubber like any string."""
+    if not FIELD_NAME.fullmatch(key):
+        return False
+    if any(name and name.lower() in key.lower() for name in names):
+        return False
+    words = WORDS.findall(key.replace("_", " "))
+    short = [word for word in words if not word.isdigit() and len(word) < 3]
+    return ("".join(words) == key.replace("_", "") and all(len(word) <= 12 for word in words)
+            and len(short) <= 2 and not any(word.isupper() and len(word) > 4 for word in words))
 
 
 def control_response(line, tools, scratch, problems):
@@ -385,7 +445,7 @@ def control_response(line, tools, scratch, problems):
     tool = tag(request, "tool_name")
     data = request.get("input")
     decision = {"behavior": "deny", "message": "denied by user"}
-    if tools.get(tool) == "allow":
+    if tools.get(tool) in ("allow", "auto"):
         try:
             if tool in ("Read", "Write"):
                 name = data["file_path"]
@@ -460,7 +520,7 @@ def capture(claude, scenario, scratch, raw, problems):
         problems.append(f"claude exited with status {status}")
     if unexpected := sum(count for tool, count in requested.items() if tool not in tools):
         problems.append(f"unexpected tool requests denied: {unexpected}")
-    if missing := tools.keys() - requested.keys():
+    if missing := {tool for tool, rule in tools.items() if rule != "auto"} - requested.keys():
         problems.append("missing can_use_tool for " + ", ".join(sorted(missing)))
     return lines
 
