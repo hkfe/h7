@@ -149,3 +149,18 @@ test("a crash that cannot be recorded still puts the terminal back", async () =>
   expect(said.join("")).toContain("could not record the crash")
   expect(said.join("")).not.toContain("h7 bug")
 })
+
+test("what was typed and not sent is said after the terminal is back", async () => {
+  const home = temp()
+  const steps: string[] = []
+  const handle = crashHandler(() => home, {
+    restore: async () => void steps.push("restore"),
+    exit: (code) => void steps.push(`exit ${code}`),
+    stderr: (text) => void steps.push(text),
+    unsent: () => "[/w/s1]\nhalf a thought",
+  })
+  await handle(new Error("x"))
+  expect(steps[0]).toBe("restore")
+  expect(steps).toContain("h7: not sent:\n[/w/s1]\nhalf a thought\n")
+  expect(steps.at(-1)).toBe("exit 1")
+})

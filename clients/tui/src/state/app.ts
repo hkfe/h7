@@ -89,10 +89,12 @@ type Parked = {
   /** The `/` menu pick that sends the draft's command to Claude, not a plugin's of the same name. */
   picked?: string
   scroll: ScrollSpot
-  /** The items unfolded: the saved row shows the same content. */
+  /** The items unfolded: with `own` put back, the saved row shows the same content. */
   expanded: Set<number>
-  /** The transcript's items when left: more when shown again are new messages. */
-  items: number
+  /** The window's own items (notices, help): the server's replay lacks them. */
+  own: { after: number; item: Item }[]
+  /** A mark of the server's items when left: another one when shown again means messages came. */
+  mark: { items: number; last: string }
   /** What to call the thread when its draft has to be shown elsewhere. */
   label: string
 }
@@ -336,8 +338,11 @@ export class App {
   private movingOn = false
   /** Each thread's unsent input and scroll position while another thread is shown, by session id. */
   private parked = new Map<string, Parked>()
-  /** Drafts of closed threads that the input had no room for: shown in a notice, and printed if the window crashes. */
-  private stray: { label: string; text: string }[] = []
+  /**
+   * Drafts with no thread to wait in (closed, or its input holds another):
+   * shown in a notice, kept for Up, and printed when the window goes.
+   */
+  private stray: { label: string; draft: Draft }[] = []
   /** Threads that went while shown, and the new chat the window moved on to from each. */
   private movedTo = new Map<string, string>()
   private listeners: (() => void)[] = []
@@ -583,6 +588,11 @@ export class App {
       // A full list leaves out the threads that went.
       const live = new Set(message.sessions.map((info) => info.session_id))
       for (const id of this.parked.keys()) if (!live.has(id)) removed.push(id)
+      // The shown thread too, on a reconnect (a chat nobody wrote in ends
+      // with the connection): a thread picked meanwhile must not park its
+      // draft there. The reconnect opens a new chat if it is still shown.
+      const shown = this.session?.session_id
+      if (this.reconnecting && shown !== undefined && !live.has(shown) && !removed.includes(shown)) removed.push(shown)
     }
     for (const info of message.sessions) this.keepRecord(info)
     for (const id of removed) {
@@ -1015,7 +1025,11 @@ export class App {
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
-    const switched = rejoin ? undefined : this.unpark(before, session.session_id, carry !== undefined && carry === before?.session_id)
+    // The window's own items (notices, help) stay with their thread, and
+    // go on to a new chat shown in its place: the server's replay lacks them.
+    const carrying = carry !== undefined && carry === before?.session_id
+    const own = rejoin || carrying ? this.transcript.ownItems() : undefined
+    const switched = rejoin ? undefined : this.unpark(before, session.session_id, carrying)
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.corner.clear()
@@ -1035,9 +1049,14 @@ export class App {
     this.recentSelected = undefined
     for (const event of transcript) this.follow(event, false)
     const parked = switched?.parked
+    this.transcript.putOwn(own ?? parked?.own ?? [])
     if (parked) {
       this.expanded = parked.expanded
-      this.scroll.restore(parked.scroll, this.transcript.items.length > parked.items)
+      const mark = this.transcript.mark()
+      // More items, or the last one grew. A replay shorter than what was
+      // seen live (a thought cut off) is not new.
+      const came = mark.items > parked.mark.items || (mark.items === parked.mark.items && mark.last !== parked.mark.last)
+      this.scroll.restore(parked.scroll, came)
     }
     if (!session.busy) {
       // A subagent may still ask after the main turn ends, as on
@@ -1060,72 +1079,92 @@ export class App {
     this.refreshCommands()
     if (this.transcript.items.length === 0) void this.loadRecent()
     // The thread left was closed already: its draft has nowhere to wait.
-    if (switched?.stray) this.putBack(switched.stray.draft, switched.stray.label, switched.stray.picked)
+    if (switched?.stray) this.putBack(switched.stray.draft, switched.stray.label, switched.stray.closed, switched.stray.picked)
     this.changed()
   }
 
   /**
    * The window leaves thread `from` for `to`: `from` keeps what is typed in
-   * it (an approval's input being edited is not) and its `/` menu pick, and
-   * `to` gets back its own; what `to` kept, if it was shown before. A draft
-   * of a `from` that is closed already comes back as `stray`. `carry`: the
-   * input stays as it is.
+   * it (an approval's input being edited is not), its `/` menu pick and its
+   * own items, and `to` gets back its own; what `to` kept, if it was shown
+   * before. A draft with nowhere to go comes back as `stray`: that of a
+   * `from` closed already, or with `carry`, `to`'s while the input holds
+   * another. `carry`: the input stays as it is.
    */
-  private unpark(from: SessionInfo | undefined, to: string, carry: boolean): { parked?: Parked; stray?: { draft: Draft; label: string; picked?: string } } {
+  private unpark(from: SessionInfo | undefined, to: string, carry: boolean): { parked?: Parked; stray?: { draft: Draft; label: string; closed: boolean; picked?: string } } {
     this.endEdit()
     const kept = this.parked.get(to)
     this.parked.delete(to)
     if (carry || from === undefined) {
       if (!kept?.draft) return {}
       if (this.composer.isEmpty()) {
-        this.composer.restore(kept.draft)
-        this.pickedForClaude = kept.picked
+        this.restoreInput(kept.draft, kept.picked)
         return {}
       }
-      return { stray: { draft: kept.draft, label: kept.label, picked: kept.picked } }
+      return { stray: { draft: kept.draft, label: kept.label, closed: false, picked: kept.picked } }
     }
     const left: Parked = {
       draft: this.composer.draft(),
       picked: this.pickedForClaude,
       scroll: this.scroll.save(),
       expanded: new Set(this.expanded),
-      items: this.transcript.items.length,
+      own: this.transcript.ownItems(),
+      mark: this.transcript.mark(),
       label: label(from),
     }
     if (!this.gone.has(from.session_id)) this.parked.set(from.session_id, left)
-    this.pickedForClaude = kept?.picked
-    if (kept?.draft) this.composer.restore(kept.draft)
-    else this.composer.clear()
-    if (this.gone.has(from.session_id) && left.draft) return { parked: kept, stray: { draft: left.draft, label: left.label, picked: left.picked } }
+    if (kept?.draft) this.restoreInput(kept.draft, kept.picked)
+    else {
+      this.composer.clear()
+      this.pickedForClaude = undefined
+    }
+    if (this.gone.has(from.session_id) && left.draft) return { parked: kept, stray: { draft: left.draft, label: left.label, closed: true, picked: left.picked } }
     return { parked: kept }
   }
 
   /**
-   * Thread `sessionId` was closed: a draft it kept goes into the shown
-   * input, or a notice, rather than wait under a thread nobody can show.
+   * Puts `draft` in the input, with its `/` menu pick: the menu's highlight
+   * goes to the picked command, so Enter sends it where it was picked to go.
+   */
+  private restoreInput(draft: Draft, picked?: string) {
+    this.composer.restore(draft)
+    this.pickedForClaude = picked
+    this.highlightPick()
+  }
+
+  /** The `/` menu's highlight on the command picked for Claude, if one is. */
+  private highlightPick() {
+    const picked = this.pickedForClaude
+    if (picked === undefined) return
+    const at = (this.menu() ?? []).findIndex((entry) => entry.name === picked && toClaude(entry, this.commands))
+    if (at >= 0) this.menuSelected = at
+  }
+
+  /**
+   * Thread `sessionId` was closed: a draft it kept is shown in a notice
+   * rather than wait under a thread nobody can show.
    */
   private closed(sessionId: string) {
     const left = this.parked.get(sessionId)
     this.parked.delete(sessionId)
     for (const [from, to] of this.movedTo) if (to === sessionId) this.movedTo.delete(from)
-    if (left?.draft) this.putBack(left.draft, left.label, left.picked)
+    if (left?.draft) this.putBack(left.draft, left.label, true, left.picked)
   }
 
   /**
-   * A draft of a thread that is gone: into the input if it is empty, else
-   * shown in a notice (and printed if the window crashes). Either way the
-   * user sees it before it can be sent anywhere.
+   * A draft with no input to wait in (its thread closed, or its input
+   * holds another): never put into another thread's input, where Enter
+   * would send it there. A notice says so; Up in an empty input brings it
+   * back, images too, for the user to send where they choose; and it is
+   * printed when the window goes. `where`: the thread's name; `closed`:
+   * it is closed, else its input holds another draft; `picked`: its `/`
+   * menu pick, which Up brings back with it.
    */
-  private putBack(draft: Draft, where: string, picked?: string) {
-    if (this.session && this.editing === undefined && this.composer.isEmpty()) {
-      this.composer.restore(draft)
-      this.pickedForClaude = picked
-      this.notice(`A message for a closed thread (${where}) is back in the input. It was not sent.`, "warn")
-    } else {
-      const text = draftText(draft)
-      this.stray.push({ label: where, text })
-      this.notice(`A message for a closed thread (${where}) was not sent:\n${text}`, "warn")
-    }
+  private putBack(draft: Draft, where: string, closed: boolean, picked?: string) {
+    this.stray.push({ label: where, draft })
+    this.composer.keep(draft, picked)
+    const what = closed ? `A message for a closed thread (${where}) was not sent.` : `A message to ${where} was not sent: its input holds another.`
+    this.notice(`${what} Up in an empty input brings it back:\n${draftText(draft)}`, "warn")
   }
 
   /** The window's thread `from` is now `to`: what was sent to `from` and fails comes back to `to`. */
@@ -1135,31 +1174,29 @@ export class App {
   }
 
   /**
-   * A message to thread `session` was not sent: it goes back there (or to
-   * the chat that replaced it), unless something was typed there since.
-   * Never silently into another thread's input: for a thread that is
-   * closed (`gone`), see `putBack`.
+   * A message to thread `session` was not sent: it goes back to that
+   * thread's input (or that of the chat that replaced it) if it is empty.
+   * Otherwise, and for a thread that is closed, see `putBack`.
    */
   private unsent(session: SessionInfo, draft: Draft, gone: boolean, picked?: string) {
     const sessionId = session.session_id
     const id = this.movedTo.get(sessionId) ?? sessionId
+    const name = label(session)
     if (id === this.session?.session_id) {
-      if (this.composer.isEmpty()) {
-        this.composer.restore(draft)
-        this.pickedForClaude = picked
-      }
+      // An approval's input being edited holds the composer: not empty.
+      if (this.editing === undefined && this.composer.isEmpty()) this.restoreInput(draft, picked)
+      else this.putBack(draft, name, false, picked)
       return
     }
     // Every thread left and not closed keeps an entry.
     const parked = this.parked.get(id)
     if (!parked || (gone && id === sessionId)) {
       if (parked) this.closed(id)
-      return this.putBack(draft, parked?.label ?? label(session), picked)
+      return this.putBack(draft, parked?.label ?? name, true, picked)
     }
-    if (!parked.draft) {
-      parked.draft = draft
-      parked.picked = picked
-    }
+    if (parked.draft) return this.putBack(draft, parked.label, false, picked)
+    parked.draft = draft
+    parked.picked = picked
   }
 
   /** This folder's latest chats, for the home screen. */
@@ -1185,7 +1222,12 @@ export class App {
       })
       // A reply after a switch lists the chat left's commands.
       if (this.session?.session_id !== sessionId) return
+      // The menu's highlight stays on the same command (one picked for Claude, say).
+      const entries = this.menu()
+      const was = entries?.[Math.min(this.menuSelected, entries.length - 1)]
       this.commands = commands
+      const at = was ? (this.menu() ?? []).findIndex((e) => e.name === was.name && e.source === was.source) : -1
+      if (at >= 0) this.menuSelected = at
       this.changed()
     } catch (error) {
       // Lost with the connection: the list comes again once it is back.
@@ -2212,7 +2254,12 @@ export class App {
       if (tooBig) return this.showToast(tooBig)
     }
     const draft = this.composer.save()
-    const taken = this.composer.takeMessage()
+    // One kept with nowhere to go and brought back with Up: it goes now.
+    const sending = draftText(draft)
+    this.stray = this.stray.filter((s) => draftText(s.draft) !== sending)
+    // A message recalled with Up goes where it was picked to go.
+    if (this.pickedForClaude === undefined) this.pickedForClaude = this.composer.recalledPick()
+    const taken = this.composer.takeMessage(this.editing === undefined ? this.pickedForClaude : undefined)
     this.sends++
     const text = taken.text.trimEnd()
     const images = taken.images
@@ -2262,9 +2309,9 @@ export class App {
         })
       } catch (error) {
         // Not sent (a thread that is gone, a dropped connection): the
-        // message, images too, goes back to its thread's input, unless
-        // something else was typed there meanwhile.
-        const gone = await this.failed("could not send", error, session.session_id)
+        // message, images too, goes back to its thread's input, or if that
+        // holds another, it is kept (see `unsent`).
+        const gone = await this.failed(`could not send to ${label(session)}`, error, session.session_id)
         this.unsent(session, draft, gone, picked)
         this.changed()
       }
@@ -2273,13 +2320,17 @@ export class App {
 
   /**
    * What is typed and not sent, for when the window goes without sending
-   * it: the shown thread's input, and with other threads' drafts each
-   * under the thread's name.
+   * it: the shown thread's input (its own draft, while an approval's input
+   * is edited), and with other threads' drafts each under the thread's name.
    */
   draft(): string {
-    const shown = this.composer.message().text
+    const editing = this.editing !== undefined
+    // A message recalled with Up and not edited is not a draft: it is kept already.
+    const input = editing ? this.editDraft : this.composer.draft()
+    const shown = input ? draftText(input) : ""
     const others = [...this.parked.values()].flatMap((p) => (p.draft ? [{ label: p.label, text: draftText(p.draft) }] : []))
-    others.push(...this.stray)
+    // A kept draft brought back into the input is printed once.
+    others.push(...this.stray.flatMap((s) => (draftText(s.draft) === shown ? [] : [{ label: s.label, text: draftText(s.draft) }])))
     if (others.length === 0) return shown
     const all = shown ? [{ label: this.session ? label(this.session) : "this window", text: shown }, ...others] : others
     return all.map((d) => `[${d.label}]\n${d.text}`).join("\n\n")

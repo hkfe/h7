@@ -38,11 +38,14 @@ async function newestChatHere(client: Link, cwd: string): Promise<string | undef
 async function run(args: Extract<Args, { kind: "run" }>) {
   // The window is drawn later: until then leaving has no screen to put back.
   let renderer: CliRenderer | undefined
+  // What is typed and not sent: none until the app exists.
+  let unsent = () => ""
   // An error nobody caught: recorded, the terminal put back, exit 1.
   installCrashHandlers(() => h7Home(), {
     restore: () => Promise.race([shutdown(renderer), Bun.sleep(1_000)]),
     exit: (code) => process.exit(code),
     stderr: (text) => void process.stderr.write(text),
+    unsent: () => unsent(),
   })
   const cwd = process.cwd()
   const address = serverAddress(h7Home())
@@ -55,14 +58,16 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   const find = () => Client.connect(address, undefined, key)
   const client = new Link(await connect(), { connect, find })
   const app = new App(client, { cwd, version: CLIENT_VERSION, home: homedir() })
+  unsent = () => app.draft()
   let leaving = false
   const leave = async (code: number, message?: string) => {
     // A crash being handled leaves with 1, whatever comes next.
     if (leaving || isCrashing()) return
     leaving = true
     // The window's thread lets it go as the connection closes.
-    // A message not sent yet is not lost with the window.
-    const draft = code === 0 ? "" : app.draft()
+    // A message not sent yet is not lost with the window: nor other
+    // threads' drafts on a quit (Ctrl+D with the shown input empty).
+    const draft = app.draft()
     await shutdown(renderer)
     client.close()
     if (message) process.stderr.write(`${message}\n`)

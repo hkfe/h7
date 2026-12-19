@@ -99,6 +99,21 @@ export interface Label {
   style?: Style
 }
 
+/** What changes in an item as more of it comes. */
+function markOf(item: Item): string {
+  switch (item.kind) {
+    case "user":
+    case "assistant":
+    case "thinking":
+    case "notice":
+      return `${item.kind}:${item.text.length}`
+    case "tool":
+      return `tool:${item.tool.id}:${(item.tool.live ?? []).join("\n").length}:${item.tool.result ? 1 : 0}`
+    default:
+      return item.kind
+  }
+}
+
 /** A block: one item, or a batch of tools. */
 type Block = { kind: "item"; index: number } | { kind: "batch"; first: number; last: number; closed: boolean }
 
@@ -109,6 +124,8 @@ export class Transcript {
   private cache = new Map<Item, { key: string; lines: Line[] }>()
   /** Counts what came: events, notices, records. Unfolding or a resize does not count. */
   changes = 0
+  /** Items the window added (notices, help, records), not the server's: a replay of the chat lacks them. */
+  private own = new WeakSet<Item>()
 
   /** `cwd`: the folder paths are shown relative to. */
   constructor(public cwd = "") {}
@@ -116,7 +133,9 @@ export class Transcript {
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
     this.changes++
-    const last = this.items[this.items.length - 1]
+    // The server's last item: a notice of the window's own after a reply
+    // still streaming does not cut it in two.
+    const last = this.lastServer()
     switch (event.kind) {
       case "user":
         this.settle(now)
@@ -144,7 +163,7 @@ export class Transcript {
         break
       case "text": {
         this.finishThinking(now)
-        const current = this.items[this.items.length - 1]
+        const current = this.lastServer()
         if (current?.kind === "assistant" && !current.done) {
           current.text = event.text
           current.done = true
@@ -187,6 +206,11 @@ export class Transcript {
     }
   }
 
+  private lastServer(): Item | undefined {
+    for (let i = this.items.length - 1; i >= 0; i--) if (!this.own.has(this.items[i]!)) return this.items[i]
+    return undefined
+  }
+
   private tool(id: string): Tool | undefined {
     for (let i = this.items.length - 1; i >= 0; i--) {
       const item = this.items[i]!
@@ -203,18 +227,68 @@ export class Transcript {
 
   notice(text: string, level: "info" | "warn" | "error" = "info") {
     this.changes++
-    this.items.push({ kind: "notice", text, level })
+    this.ownPush({ kind: "notice", text, level })
   }
 
   info(lines: Line[]) {
     this.changes++
-    this.items.push({ kind: "info", lines })
+    this.ownPush({ kind: "info", lines })
   }
 
   /** A record of what the user answered subagent `n`. */
   record(item: Omit<Extract<Item, { kind: "record" }>, "kind">) {
     this.changes++
-    this.items.push({ kind: "record", ...item })
+    this.ownPush({ kind: "record", ...item })
+  }
+
+  private ownPush(item: Item) {
+    this.own.add(item)
+    this.items.push(item)
+  }
+
+  /** The window's own items, each with how many of the server's come before it (see `putOwn`). */
+  ownItems(): { after: number; item: Item }[] {
+    const out: { after: number; item: Item }[] = []
+    let server = 0
+    for (const item of this.items) {
+      if (this.own.has(item)) out.push({ after: server, item })
+      else server++
+    }
+    return out
+  }
+
+  /**
+   * Puts back what `ownItems` took from this chat shown before: each after
+   * as many of the server's items as it followed, so the items and rows
+   * before a spot are the same as they were.
+   */
+  putOwn(kept: { after: number; item: Item }[]) {
+    if (kept.length === 0) return
+    const out: Item[] = []
+    let server = 0
+    let k = 0
+    for (const item of this.items) {
+      while (k < kept.length && kept[k]!.after <= server) out.push(this.kept(kept[k++]!.item))
+      out.push(item)
+      if (!this.own.has(item)) server++
+    }
+    while (k < kept.length) out.push(this.kept(kept[k++]!.item))
+    this.items = out
+  }
+
+  private kept(item: Item): Item {
+    this.own.add(item)
+    return item
+  }
+
+  /**
+   * The server's items and a mark of the last one: one that differs later
+   * means messages came (a new item, or a reply that went on streaming).
+   */
+  mark(): { items: number; last: string } {
+    const server = this.items.filter((item) => !this.own.has(item))
+    const last = server[server.length - 1]
+    return { items: server.length, last: last ? markOf(last) : "" }
   }
 
   /** Marks everything finished: streaming text, and tools that will get no result. */
@@ -224,7 +298,7 @@ export class Transcript {
   }
 
   private finishThinking(now?: number) {
-    const last = this.items[this.items.length - 1]
+    const last = this.lastServer()
     if (last?.kind === "thinking" && !last.done) {
       last.done = true
       if (last.ms === undefined && last.started !== undefined && now !== undefined) last.ms = now - last.started
@@ -233,7 +307,7 @@ export class Transcript {
 
   private settle(now?: number) {
     this.finishThinking(now)
-    const last = this.items[this.items.length - 1]
+    const last = this.lastServer()
     if (last?.kind === "assistant") last.done = true
   }
 

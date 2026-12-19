@@ -9,6 +9,9 @@ import type { Image } from "./attach"
 /** A placeholder in the text and what it stands for: pasted text or an image. */
 type Chip = { label: string; text?: string; image?: Image }
 
+/** A message kept for recall; `picked`: the `/` menu pick it was sent with. */
+type Sent = { text: string; chips: Chip[]; picked?: string }
+
 /** What the composer holds, to put back later: its text, cursor and chips. */
 export interface Draft {
   text: string
@@ -74,8 +77,8 @@ export class Composer {
   private _text = ""
   /** Offset of the cursor in `text` (UTF-16 units, on a code point boundary). */
   private cursor = 0
-  /** Messages sent, oldest first, for Up/Down recall, with their chips. */
-  private sent: { text: string; chips: Chip[] }[] = []
+  /** Messages sent, oldest first, for Up/Down recall, with their chips and `/` menu pick (see `recalledPick`). */
+  private sent: Sent[] = []
   /** Position in `sent` while recalling. */
   private recall: number | undefined
   /** Large pastes and images: the placeholder in `text` and what it stands for. */
@@ -137,12 +140,13 @@ export class Composer {
   /**
    * Takes the message out: its text with pastes put back (an image's
    * `[Image #N]` stays, for Claude to refer to), and its images in the
-   * order they appear. It is remembered, chips and all, for recall.
+   * order they appear. It is remembered, chips and all, for recall, with
+   * `picked`, the `/` menu pick it goes with.
    */
-  takeMessage(): { text: string; images: Image[] } {
+  takeMessage(picked?: string): { text: string; images: Image[] } {
     const { text, images } = this.message()
     const present = this.pastes.filter((p) => this._text.includes(p.label))
-    if (text.trim().length > 0) this.remember({ text: this._text, chips: present })
+    if (text.trim().length > 0) this.remember({ text: this._text, chips: present, picked })
     this._text = ""
     this.cursor = 0
     this.recall = undefined
@@ -150,8 +154,26 @@ export class Composer {
     return { text, images }
   }
 
+  /**
+   * Keeps `draft` for recall, as if sent (once: as the newest if it is
+   * kept already): Up in an empty input brings it back, chips and all.
+   */
+  keep(draft: Draft, picked?: string) {
+    if (draft.text.trim().length === 0) return
+    const chips = draft.pastes.filter((p) => draft.text.includes(p.label))
+    const same = (e: Sent) => e.text === draft.text && e.chips.length === chips.length && e.chips.every((c, i) => c === chips[i] || (c.label === chips[i]!.label && c.text === chips[i]!.text))
+    this.sent = this.sent.filter((e) => !same(e))
+    this.recall = undefined
+    this.remember({ text: draft.text, chips, picked })
+  }
+
+  /** The `/` menu pick of the sent message recalled and not edited, if any. */
+  recalledPick(): string | undefined {
+    return this.recall === undefined ? undefined : this.sent[this.recall]?.picked
+  }
+
   /** Keeps a sent message for recall: the newest SENT_MAX, only the newest SENT_IMAGES with their images. */
-  private remember(entry: { text: string; chips: Chip[] }) {
+  private remember(entry: Sent) {
     this.sent.push(entry)
     if (this.sent.length > SENT_MAX) this.sent.splice(0, this.sent.length - SENT_MAX)
     const older = this.sent[this.sent.length - 1 - SENT_IMAGES]

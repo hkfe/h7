@@ -153,6 +153,8 @@ export type Leaving = {
   exit: (code: number) => void
   stderr: (text: string) => void
   now?: () => Date
+  /** What is typed and not sent, said after the terminal is back so it is not lost. */
+  unsent?: () => string
 }
 
 /**
@@ -185,6 +187,11 @@ export function crashHandler(home: () => string, leaving: Leaving): (error: unkn
       // After the terminal is back, or it would be drawn over.
       say(`h7: stopped on an error nobody expected: ${describe(error)}\n`)
       say(said)
+      let unsent = ""
+      try {
+        unsent = leaving.unsent?.() ?? ""
+      } catch {}
+      if (unsent) say(`h7: not sent:\n${unsent}\n`)
     } finally {
       leaving.exit(1)
     }
