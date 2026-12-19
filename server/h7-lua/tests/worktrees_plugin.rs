@@ -139,8 +139,9 @@ impl World {
 
     fn top(&mut self) -> String {
         let top = self.temp.path().join("my repo").display().to_string();
-        let stdout = format!("{top}\n");
-        self.git(&["rev-parse", "--show-toplevel"], 0, &stdout, "");
+        let stdout = format!("{top}/.git\n");
+        let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        self.git(&args, 0, &stdout, "");
         top.replace('\\', "/")
     }
 }
@@ -222,7 +223,7 @@ fn bad_arguments_and_an_occupied_path_stop_before_git_can_add() {
     assert!(w.agents.started.lock().unwrap().is_empty());
 }
 
-const LIST: &[&str] = &["worktree", "list", "--porcelain"];
+const LIST: &[&str] = &["worktree", "list", "--porcelain", "-z"];
 const TREES: &str = "worktree C:/code/repo
 HEAD 12345678
 branch refs/heads/trunk
@@ -394,7 +395,10 @@ fn worktrees_exports_its_helpers() {
            end
            local bad = {
              "", "-n", ".bad", "a..b", "a/", "x.lock", "x y", "x:y", string.rep("a", 101),
+             "a//b", "a/.b", "a.lock/b", "a.", "HEAD", "a@{1}",
            }
+           local z = wt.parse_porcelain("worktree /a\nline\0HEAD abc\0branch refs/heads/m\0\0worktree /b\0HEAD def\0detached\0\0")
+           assert(#z == 2 and z[1].path == "/a\nline" and z[1].branch == "m" and z[2].detached)
            for _, name in bad do
              assert(wt.valid_branch(name) == false, name)
            end
@@ -406,4 +410,36 @@ fn worktrees_exports_its_helpers() {
     let mut scripts = Scripts::load(vec![temp.path().to_path_buf()]);
     assert_eq!(scripts.take_output(), []);
     assert!(scripts.loaded().contains("probe.luau"));
+}
+
+#[test]
+fn verify_errors_other_than_absent_stop_and_a_thread_in_a_nested_worktree_is_its_own() {
+    let mut w = World::new(vec![SessionInfo {
+        session_id: "s-nested".into(),
+        name: Some("nested".into()),
+        cwd: r"c:\CODE\repo\.trees\feat".into(),
+        ..SessionInfo::default()
+    }]);
+    w.wt("new feat/x fix it");
+    w.top();
+    w.git(VERIFY, 128, "", "fatal: bad object\n");
+    assert!(w.notice(Level::Error).contains("bad object"));
+
+    let trees = "worktree C:/code/repo\0HEAD 1234567\0branch refs/heads/trunk\0\0\
+                 worktree C:/code/repo/.trees/feat\0HEAD 2345678\0branch refs/heads/feat\0\0";
+    w.wt("list");
+    w.git(LIST, 0, trees, "");
+    let shown = w.output();
+    let [UiPiece::List { rows, .. }] = &shown[..] else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(cell(&rows[0], "thread"), "-");
+    assert_eq!(cell(&rows[1], "thread"), "nested");
+    // Case-blind: the guard sees the thread.
+    w.wt("rm feat");
+    w.git(LIST, 0, trees, "");
+    assert_eq!(
+        w.notice(Level::Warn),
+        "feat has a live thread: close it first"
+    );
 }

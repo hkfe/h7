@@ -29,7 +29,13 @@ function M.valid_branch(name: string?): boolean
   return type(name) == "string" and #name >= 1 and #name <= 100
     and string.match(name, "^[%w][%w._/-]*$") ~= nil
     and not string.find(name, "..", 1, true)
-    and string.sub(name, -1) ~= "/" and string.sub(name, -5) ~= ".lock"
+    and not string.find(name, "//", 1, true)
+    and not string.find(name, "/.", 1, true)
+    and not string.find(name, ".lock/", 1, true)
+    and not string.find(name, "@{", 1, true)
+    and name ~= "HEAD"
+    and string.sub(name, -1) ~= "/" and string.sub(name, -1) ~= "."
+    and string.sub(name, -5) ~= ".lock"
 end
 
 local function normalized(path: string): string
@@ -48,10 +54,27 @@ function M.path_for(top: string, branch: string, dir: string?): string
 end
 
 -- Git lists the main worktree first, even when called from a linked one.
+-- `-z` output (fields end with NUL) keeps a path with a newline whole;
+-- plain lines are read too.
 function M.parse_porcelain(text: string)
   local trees = {}
   local tree
-  for line in string.gmatch(text, "[^\r\n]+") do
+  local lines = {}
+  if string.find(text, "\0", 1, true) then
+    local at = 1
+    while at <= #text do
+      local stop = string.find(text, "\0", at, true) or (#text + 1)
+      if stop > at then
+        table.insert(lines, string.sub(text, at, stop - 1))
+      end
+      at = stop + 1
+    end
+  else
+    for line in string.gmatch(text, "[^\r\n]+") do
+      table.insert(lines, line)
+    end
+  end
+  for _, line in lines do
     local key, value = string.match(line, "^(%a+) ?(.*)$")
     if key == "worktree" then
       tree = { path = value, head = "", detached = false, main = #trees == 0 }
@@ -134,8 +157,13 @@ local function start(caller, branch: string, path: string, task: string)
 end
 
 local function new(caller, branch: string, task: string)
-  git(caller, { "rev-parse", "--show-toplevel" }, function(stdout)
-    local top = string.gsub(stdout, "[\r\n]+$", "")
+  -- The main repository's folder, also from inside a linked worktree.
+  git(caller, { "rev-parse", "--path-format=absolute", "--git-common-dir" }, function(stdout)
+    local common = normalized((string.gsub(stdout, "[\r\n]+$", "")))
+    local top = string.match(common, "^(.*)/%.git$")
+    if not top then
+      return notify(caller, "wt: not in a repository with a work tree (" .. common .. ")", "warn")
+    end
     local dir = setting("dir")
     if dir then
       local cwd = if caller.session then caller.session:status().cwd else top
@@ -147,7 +175,8 @@ local function new(caller, branch: string, task: string)
     end
     local verify = { "rev-parse", "--verify", "--quiet", "refs/heads/" .. branch }
     h7.run({ cmd = "git", args = verify }, function(found)
-      if found.error or found.code == nil then
+      -- 0: the branch is there; 1: it is not; anything else is an error.
+      if found.error or (found.code ~= 0 and found.code ~= 1) then
         return notify(caller, why(found), "error")
       end
       local add = if ok(found) then { "worktree", "add", path, branch }
@@ -171,7 +200,9 @@ local function folder_key(path: string): string
     end
   end
   local root = if string.match(path, "^[/\\]") then "/" else ""
-  return root .. table.concat(parts, "/") .. (if #parts > 0 then "/" else "")
+  -- Case-blind: Windows and macOS folders usually are, and a guard that
+  -- matches too much only refuses more.
+  return string.lower(root .. table.concat(parts, "/") .. (if #parts > 0 then "/" else ""))
 end
 
 local function live_threads()
@@ -184,17 +215,40 @@ local function live_threads()
   return live
 end
 
-local function live_thread(path: string, live)
+-- The live thread in worktree `path`: in its folder, else below it, but
+-- not in another worktree nested inside it (`trees`: all their paths).
+local function live_thread(path: string, live, trees: { string }?)
   local root = folder_key(path)
+  local nested = {}
+  for _, other in trees or {} do
+    local key = folder_key(other)
+    if #key > #root and string.sub(key, 1, #root) == root then
+      table.insert(nested, key)
+    end
+  end
   local inside
   for _, entry in live do
     if entry.folder == root then
       return entry.thread
     elseif not inside and string.sub(entry.folder, 1, #root) == root then
-      inside = entry.thread
+      local elsewhere = false
+      for _, key in nested do
+        elsewhere = elsewhere or string.sub(entry.folder, 1, #key) == key
+      end
+      if not elsewhere then
+        inside = entry.thread
+      end
     end
   end
   return inside
+end
+
+local function paths(trees): { string }
+  local list = {}
+  for _, tree in trees do
+    table.insert(list, tree.path)
+  end
+  return list
 end
 
 local function thread_name(s): string
@@ -212,10 +266,11 @@ end
 
 local function list(ctx, trees)
   local live = live_threads()
+  local all = paths(trees)
   local rows, threads = {}, {}
   for _, tree in trees do
     local branch = tree.branch or ("detached " .. string.sub(tree.head, 1, 7))
-    local thread = live_thread(tree.path, live)
+    local thread = live_thread(tree.path, live, all)
     threads[tree.path] = thread and thread.session_id
     table.insert(rows, {
       id = tree.path,
@@ -255,7 +310,7 @@ local function remove(caller, trees, branch: string)
       if tree.main then
         return notify(caller, "cannot remove the main worktree", "warn")
       end
-      if live_thread(tree.path, live_threads()) then
+      if live_thread(tree.path, live_threads(), paths(trees)) then
         return notify(caller, branch .. " has a live thread: close it first", "warn")
       end
       return git(caller, { "worktree", "remove", tree.path }, function()
@@ -281,7 +336,7 @@ h7.command("wt", "Start a thread in a Git worktree, list worktrees or clean them
   elseif command == "new" and M.valid_branch(branch) then
     new(ctx, branch, string.match(task, '^"(.*)"$') or task)
   elseif text == "" or text == "list" or (command == "rm" and M.valid_branch(branch) and task == "") then
-    git(ctx, { "worktree", "list", "--porcelain" }, function(stdout)
+    git(ctx, { "worktree", "list", "--porcelain", "-z" }, function(stdout)
       local trees = M.parse_porcelain(stdout)
       if command == "rm" then
         remove(ctx, trees, branch)
