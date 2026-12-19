@@ -370,7 +370,9 @@ fn user_agent(plugin: &str, headers: &[Header]) -> String {
 }
 
 /// Runs `request` for plugin `plugin`, whose `[permissions] network`
-/// hosts are `hosts`, on this thread.
+/// hosts are `hosts`, on this thread (the tests'; plugins go through
+/// [`Net`]).
+#[cfg(test)]
 pub fn fetch(plugin: &str, hosts: &[String], request: Request) -> Result<Response, H7Error> {
     let deadline = Instant::now() + request.timeout.min(MAX_TIMEOUT);
     fetch_by(plugin, hosts, request, deadline)
