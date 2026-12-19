@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Runs this checkout's H7 in a dev home (~/.h7-dev), reloading it as you
+# edit: devtools/dev/dev.py. From cmd.exe, use scripts\dev.cmd.
+#
+#   scripts/dev [stop | status | logs [-f]] [--name N] [--no-tui] [--no-watch]
+
+set -euo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if command -v python3 > /dev/null 2>&1; then py=python3; else py=python; fi
+exec "$py" -B "$root/devtools/dev/dev.py" "$@"

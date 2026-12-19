@@ -1833,6 +1833,19 @@ impl Hub {
         for update in updates {
             let session = self.session(session_id);
             let mut out: Vec<Event> = match update {
+                // A hook call Claude made (H7 answered it already): only
+                // for scripts that listen for its `claude.*` kind.
+                Update::Event(h7_core::Event::Hook {
+                    event,
+                    input,
+                    tool_use_id,
+                }) => {
+                    if let Some(session) = session {
+                        self.plugins
+                            .hook(session_id, session, &event, input, tool_use_id);
+                    }
+                    continue;
+                }
                 Update::Event(event) => [
                     events::convert(&event),
                     blocks.follow(&event),

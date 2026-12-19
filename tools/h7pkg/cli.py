@@ -25,6 +25,8 @@ h7 plugin <command> [options]
                          Bring the default plugins back as H7 ships them
   new <name>             Create a plugin in a new or empty folder
   test [path]            Run a plugin's tests (default: current folder)
+  check [path...]        Check plugin folders' manifests without running
+                         them (default: current folder)
   types [path]           Copy H7's Luau definitions into .h7-types/
 
 Options:
@@ -102,6 +104,11 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
             ]
         folder = scaffold.new(args.names[0], args.dir, args.template, args.editor)
         return 0, [f"created {folder}"]
+    if args.command == "check":
+        options = args.dir != "." or args.editor or args.template != "minimal"
+        if options:
+            return 2, ["usage: h7 plugin check [path...]"]
+        return scaffold.run_server(env.get("H7_SERVER"), "check", args.names or ["."])
     if args.command in ("test", "types"):
         options = args.dir != "." or args.editor or args.template != "minimal"
         if len(args.names) > 1 or options:

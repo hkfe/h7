@@ -13,6 +13,7 @@ h7-lua = { path = "../h7-lua", default-features = false }
 h7-manifest = { path = "../h7-manifest" }
 h7-notify = { path = "../h7-notify" }
 h7-protocol = { path = "../../protocol/rust" }
+h7-search = { path = "../h7-search" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

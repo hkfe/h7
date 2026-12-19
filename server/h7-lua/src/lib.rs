@@ -62,6 +62,7 @@ mod problems;
 pub mod scrub;
 pub mod secret;
 mod settings;
+mod settings_form;
 pub mod stats;
 mod store;
 mod task;
@@ -76,6 +77,7 @@ pub use health::Check;
 pub use http::{HttpHeader, HttpRequest, HttpResponse, NetAccess, StartFetch};
 pub use problems::{Problem, SHOWN as PROBLEMS_SHOWN};
 pub use scrub::{ScrubError, Scrubber};
+pub use settings_form::{FormAnswer, form_key};
 pub use stats::{PluginStats, StatsBook, Times};
 pub use store::{StoreBook, StoreWrite};
 pub use task::{MAX_PARKED, MAX_TASKS, WALL};
@@ -93,7 +95,7 @@ use std::time::{Duration, Instant, SystemTime};
 use budget::{Gate, Stamps, Trip, Verdict};
 use h7_core::gate::{GateRequest, Narrow, OfferChoice, RuleScope, Verdicts};
 use h7_core::{Completion, Core, Session};
-pub use h7_protocol::{KeyBinding, Level, SessionInfo, UiPiece};
+pub use h7_protocol::{FieldKind, FormField, FormOp, KeyBinding, Level, SessionInfo, UiPiece};
 use mlua::thread::ThreadStatus;
 use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Table, Value};
 use serde::Serialize;
@@ -283,10 +285,9 @@ pub struct About {
     pub home: PathBuf,
 }
 
-/// What lets plugins read every Claude chat on the computer
-/// (`h7.history.scan`): whether the user let a plugin, letting it, and
-/// starting scan `id` off the plugin thread, whose batch comes back
-/// through [`Scripts::scanned`] with the same id.
+/// What lets plugins read every Claude chat on the computer (`h7.history`).
+/// Each job runs off the plugin thread and comes back through
+/// [`Scripts::scanned`] with the same id.
 #[derive(Clone)]
 pub struct HistoryAccess {
     pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
@@ -294,7 +295,7 @@ pub struct HistoryAccess {
     pub start: StartHistory,
 }
 
-/// Starts scan `id` from `cursor` for a script, in the session it runs in.
+/// Starts history job `id` for a script in the session it runs in.
 pub type StartHistory = Arc<dyn Fn(u64, HistoryJob, Option<&Session>) + Send + Sync>;
 
 /// What a plugin asked of Claude's chats.
@@ -304,6 +305,12 @@ pub enum HistoryJob {
     Scan(Option<String>),
     /// `h7.history.usage` since this time (Unix ms).
     Usage(Option<u64>),
+    /// `h7.history.index` adds one batch to the shared index.
+    Index,
+    /// `h7.history.search` returns the best matches in the index.
+    Search { query: String, limit: usize },
+    /// `h7.history.purge` removes the shared index.
+    Purge,
 }
 
 /// What came back.
@@ -311,12 +318,15 @@ pub enum HistoryJob {
 pub enum HistoryAnswer {
     Scan(ScanBatch),
     Usage(Vec<UsageRow>),
+    Index(IndexProgress),
+    Search(Vec<SearchHit>),
+    Purged,
 }
 
-/// The most chat lines, in bytes, one `h7.history.scan` reads.
+/// The most chat lines, in bytes, one `h7.history.scan` or `h7.history.index` reads.
 pub const SCAN_BYTES: u64 = 4 << 20;
 
-pub use h7_core::{ScanBatch, ScanItem, UsageRow};
+pub use h7_core::{IndexProgress, ScanBatch, ScanItem, SearchHit, UsageRow};
 
 /// Forks a thread (`session:fork`): the thread, the message to end at and
 /// the new thread's name; the new thread's id, or why there is none.
@@ -2879,7 +2889,7 @@ impl Scripts {
             k if k == old => Some(new),
             _ => None,
         });
-        let star = !OPT_IN_KINDS.contains(&kind.as_str());
+        let star = !opt_in(&kind);
         let handlers: Vec<_> = (self.registry.borrow().handlers.iter())
             .filter(|(wanted, ..)| {
                 (star && wanted == "*") || *wanted == kind || Some(wanted.as_str()) == alias
@@ -2970,9 +2980,8 @@ impl Scripts {
         true
     }
 
-    /// Calls back the script that started history job `id` with its
-    /// answer: a scan's batch (`{cursor, done, restarted, reset, gone,
-    /// items}`), usage rows, or `{error}`. False if no script waits for it.
+    /// Calls back the script that started history job `id` with its answer
+    /// or `{error}`. False if no script waits for it.
     pub fn scanned(&mut self, id: u64, result: Result<HistoryAnswer, String>) -> bool {
         let Some(waiting) = self.registry.borrow_mut().scans.remove(&id) else {
             return false;
@@ -2980,11 +2989,10 @@ impl Scripts {
         let answer = match result {
             Ok(HistoryAnswer::Scan(batch)) => api::batch_table(&self.lua, batch),
             Ok(HistoryAnswer::Usage(rows)) => api::usage_table(&self.lua, rows),
-            Err(why) => (|| {
-                let t = self.lua.create_table()?;
-                t.set("error", why)?;
-                Ok(t)
-            })(),
+            Ok(HistoryAnswer::Index(progress)) => api::progress_table(&self.lua, progress),
+            Ok(HistoryAnswer::Search(hits)) => api::hits_table(&self.lua, hits),
+            Ok(HistoryAnswer::Purged) => self.lua.create_table_from([("ok", true)]),
+            Err(why) => self.lua.create_table_from([("error", why)]),
         };
         match answer {
             Ok(answer) => self.call(
@@ -4154,6 +4162,12 @@ fn narrowing(value: Value) -> mlua::Result<(Narrow, OfferChoice, bool)> {
 /// (`agent_event`) come many to a turn, and most plugins want the main
 /// agent's finished blocks.
 pub const OPT_IN_KINDS: [&str; 3] = ["text_delta", "thinking_delta", "agent_event"];
+
+/// Whether only handlers that name `kind` get it, not `*`: the
+/// [`OPT_IN_KINDS`] and Claude's hook calls (`claude.pre_tool_use`, ...).
+pub fn opt_in(kind: &str) -> bool {
+    OPT_IN_KINDS.contains(&kind) || kind.starts_with("claude.")
+}
 
 /// The event a session opening sends (`{kind = "opened", cwd}`).
 pub const OPENED: &str = "opened";

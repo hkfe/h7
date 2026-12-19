@@ -169,6 +169,36 @@ async fn the_filter_picks_a_client_and_the_tap_never_shows_itself() {
 }
 
 #[tokio::test]
+async fn a_tapper_asking_for_claude_sees_its_stdin_and_stdout() {
+    let server = Server::start();
+    let (mut tap, _) = tapper(&server, json!({"kinds":["claude_in","claude_out"]})).await;
+    let dir = server.folder("chat", "text.jsonl");
+    let mut chat = server.client().await;
+    let opened = chat
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    chat.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        .await
+        .unwrap();
+    let (sent, _) = record(&mut tap, |r| {
+        r["kind"] == "claude_in" && r["body"]["type"] == "user"
+    })
+    .await;
+    assert_eq!(sent["sensitive"], true);
+    assert!(sent["body"]["pid"].as_u64().is_some(), "{sent}");
+    assert_eq!(sent["body"]["line"]["message"]["content"], "hi", "{sent}");
+    let (printed, before) = record(&mut tap, |r| r["kind"] == "claude_out").await;
+    assert!(printed["body"]["line"].is_object(), "{printed}");
+    // The filter asked for Claude's lines only.
+    assert!(
+        before.iter().all(|r| r["kind"] == "claude_in"),
+        "{before:#?}"
+    );
+}
+
+#[tokio::test]
 async fn secrets_never_reach_the_tap() {
     let server = Server::start();
     let (mut tap, _) = tapper(&server, json!({"types":["hello*"]})).await;
