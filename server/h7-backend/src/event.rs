@@ -94,6 +94,15 @@ pub enum Event {
         status: String,
         summary: String,
     },
+    /// The chat's goal (Claude Code's `/goal`) changed: `state` is `set`
+    /// (it works toward `condition`), `unmet` (a check at the end of a
+    /// turn found it not met yet, `reason` says why; it goes on), `met`
+    /// (it ended with the goal met) or `cleared` (the user cleared it).
+    Goal {
+        condition: String,
+        state: String,
+        reason: Option<String>,
+    },
     /// The conversation was compacted.
     Compacted {
         pre_tokens: u64,

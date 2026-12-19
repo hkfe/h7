@@ -1,5 +1,9 @@
 {
   "assistant|block=text": [
+    "local_command_run.args:string",
+    "local_command_run.command:string",
+    "local_command_run:object",
+    "local_command_source:string",
     "message.container:null",
     "message.content:array",
     "message.content[].text:string",
@@ -21,6 +25,7 @@
     "message.role:string",
     "message.stop_details:null",
     "message.stop_reason:null",
+    "message.stop_reason:string",
     "message.stop_sequence:null",
     "message.type:string",
     "message.usage.cache_creation.ephemeral_1h_input_tokens:number",
@@ -28,10 +33,19 @@
     "message.usage.cache_creation:object",
     "message.usage.cache_creation_input_tokens:number",
     "message.usage.cache_read_input_tokens:number",
+    "message.usage.fallback_credit:null",
+    "message.usage.inference_geo:null",
     "message.usage.inference_geo:string",
     "message.usage.input_tokens:number",
+    "message.usage.iterations:null",
     "message.usage.output_tokens:number",
+    "message.usage.output_tokens_details:null",
+    "message.usage.server_tool_use.web_fetch_requests:number",
+    "message.usage.server_tool_use.web_search_requests:number",
+    "message.usage.server_tool_use:object",
+    "message.usage.service_tier:null",
     "message.usage.service_tier:string",
+    "message.usage.speed:null",
     "message.usage.speed:string",
     "message.usage:object",
     "message:object",
@@ -559,6 +573,15 @@
     "uuid:string",
     "written_at:string"
   ],
+  "system|subtype=informational": [
+    "content:string",
+    "level:string",
+    "session_id:string",
+    "subtype:string",
+    "type:string",
+    "uuid:string",
+    "written_at:string"
+  ],
   "system|subtype=init": [
     "additional_directories:array",
     "additional_directories[]:string",
@@ -610,6 +633,17 @@
     "ultrathink_typed_raises:boolean",
     "uuid:string",
     "view_mode:string",
+    "written_at:string"
+  ],
+  "system|subtype=notification": [
+    "color:string",
+    "key:string",
+    "priority:string",
+    "session_id:string",
+    "subtype:string",
+    "text:string",
+    "type:string",
+    "uuid:string",
     "written_at:string"
   ],
   "system|subtype=status": [
@@ -664,6 +698,10 @@
     "uuid:string"
   ],
   "user|block=text": [
+    "goal_not_met:boolean",
+    "hook_feedback.event:string",
+    "hook_feedback.text_at:number",
+    "hook_feedback:object",
     "isSynthetic:boolean",
     "message.content:array",
     "message.content[].text:string",

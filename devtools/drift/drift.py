@@ -544,7 +544,8 @@ def sampled_paths(entries, observed, optional):
 
 def recording_changes(old, lines, denied):
     new = fingerprint(lines)
-    optional = set()
+    # Only a /goal's lines have these, and the scenarios set none.
+    optional = {"local_command_run", "local_command_run.command", "goal_not_met"}
     if not denied:
         optional.add("message.content[].is_error")
     if not any(tag(line["event"].get("delta"), "type") == "thinking_delta"

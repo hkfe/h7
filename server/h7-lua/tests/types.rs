@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use h7_core::{Core, Open};
 use h7_lua::{ClientView, Level, Scripts, Setup, Size, TYPES, UiPiece};
-use h7_protocol::{Agent, AgentState, ApproveScope, ClientKind, Event, Platform};
+use h7_protocol::{Agent, AgentState, ApproveScope, ClientKind, Event, GoalState, Platform};
 use serde_json::json;
 
 /// One field per line. Only a bare opening brace starts a nested table,
@@ -366,5 +366,10 @@ fn protocol_events() -> Vec<Event> {
             event: Box::new(Event::Text { text: "hi".into() }),
         },
         Event::Todos { todos: vec![] },
+        Event::Goal {
+            condition: "tests pass".into(),
+            state: GoalState::Unmet,
+            reason: Some("one fails".into()),
+        },
     ]
 }

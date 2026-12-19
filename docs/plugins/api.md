@@ -1726,6 +1726,35 @@ The main agent updated its todo list. This event table is read-only, including a
 
 Since 1.0.
 
+### `GoalEvent`
+
+```luau
+export type GoalEvent = {
+  --- Event name for h7.on.
+  --- @since 1.1
+  kind: "goal",
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.1
+  at_ms: number?,
+  --- H7 session id.
+  --- @since 1.1
+  session_id: string,
+  --- What Claude works toward, as the user wrote it.
+  --- @since 1.1
+  condition: string,
+  --- "set": Claude works toward it. "unmet": a check at the end of a turn found it not met yet, and Claude goes on. "met": a turn ended with it met, and it is off now. "cleared": the user cleared it.
+  --- @since 1.1
+  state: "set" | "unmet" | "met" | "cleared",
+  --- Why a check found it unmet.
+  --- @since 1.1
+  reason: string?,
+}
+```
+
+The chat's goal (Claude Code's /goal) changed. This event table is read-only, including all nested tables.
+
+Since 1.1.
+
 ### `BackgroundEndedEvent`
 
 ```luau
@@ -1920,7 +1949,7 @@ export type WildcardEvent =
   | UsageEvent | ToolCallEvent | ToolOutputEvent | ToolResultEvent
   | ApprovalNeededEvent | QuestionEvent | ApprovalCancelledEvent | ApprovalResolvedEvent
   | TurnEndedEvent | StatusEvent | EndedEvent | NoticeEvent
-  | AgentEvent | TodosEvent | BackgroundEndedEvent
+  | AgentEvent | TodosEvent | GoalEvent | BackgroundEndedEvent
 ```
 
 Events sent to "*" handlers. Check kind to narrow the fields. This event table is read-only, including all nested tables.
@@ -3256,6 +3285,7 @@ export type On =
   & ((kind: "agent", callback: Handler<AgentEvent>) -> Subscription)
   & ((kind: "agent_event", callback: Handler<AgentStreamEvent>) -> Subscription)
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
+  & ((kind: "goal", callback: Handler<GoalEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
   & ((kind: "claude.pre_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "claude.post_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
