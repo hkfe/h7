@@ -537,6 +537,8 @@ type Handler = (String, String, Rc<PluginId>, Function, bool);
 struct Registry {
     /// The script being loaded.
     loading: String,
+    /// Increases at the start of each file, including nested requires.
+    load_number: u64,
     /// The settings of every plugin that declares some, read now.
     settings: settings::Book,
     /// The problems plugins raised (`ctx.problem`, `h7.fail`).
@@ -674,6 +676,7 @@ struct Registry {
     /// Store writes whose futures this runtime resolves.
     flushes: Vec<store::Flush>,
     store: StoreBook,
+    store_generations: store::Generations,
     /// What runs once the entry point under way returns.
     ready: std::collections::VecDeque<task::Ready>,
     /// Whether [`Scripts::settle`] runs.
@@ -877,6 +880,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
     let (outer, outer_acting, counted) = {
         let mut r = registry.borrow_mut();
         r.stack.push(name.to_string());
+        r.load_number += 1;
         let (wanted, runs) = permissions_of(&mut r, &id, name, &code);
         if !wanted.is_empty() {
             let plugin = plugin_of(&file).to_string();
@@ -891,7 +895,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         // A library acts as the plugin that required it.
         let acting = match r.library(&id) {
             true => r.acting.clone(),
-            false => Some(id),
+            false => Some(Rc::clone(&id)),
         };
         (
             std::mem::replace(&mut r.loading, file.clone()),
@@ -899,7 +903,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             counted,
         )
     };
-    let before = Registered::of(&registry.borrow());
+    let before = Registered::of(&registry.borrow(), id);
     registry.borrow_mut().load_clock.push(Duration::ZERO);
     let started = Instant::now();
     let result = (lua.load(code).set_name(format!("@{file}")))
@@ -936,7 +940,7 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
         Err(e) => {
             r.failed.insert(name.to_string());
             // What it registered before the error goes: it did not load.
-            before.restore(&mut r, &file, counted.as_deref());
+            before.restore(&mut r, &file);
             drop(r);
             // Its own error goes under its own name, once.
             registry.borrow_mut().show(UiPiece::Notice {
@@ -951,6 +955,8 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
 /// What scripts had registered before one loads, to take back what that
 /// one registered if it fails part-way.
 struct Registered {
+    load_number: u64,
+    owner: Rc<PluginId>,
     commands: Vec<(ScriptCommand, Rc<PluginId>, Function)>,
     approvals: Vec<(String, Rc<PluginId>, Function)>,
     keys: Vec<(KeyBinding, String, Rc<PluginId>, Function)>,
@@ -960,8 +966,10 @@ struct Registered {
 }
 
 impl Registered {
-    fn of(r: &Registry) -> Registered {
+    fn of(r: &Registry, plugin: Rc<PluginId>) -> Registered {
         Registered {
+            load_number: r.load_number,
+            owner: r.acting.clone().unwrap_or(plugin),
             commands: r.commands.clone(),
             approvals: r.approvals.clone(),
             keys: r.keys.clone(),
@@ -973,19 +981,27 @@ impl Registered {
 
     /// Drops the commands, handlers and keys of `file`, puts back what
     /// they replaced, and the theme, motion and words as they were.
-    fn restore(self, r: &mut Registry, file: &str, entry: Option<&PluginId>) {
+    fn restore(self, r: &mut Registry, file: &str) {
         r.commands.retain(|(c, ..)| c.script != file);
         r.handlers.retain(|(_, script, ..)| script != file);
-        // What it spawned before it failed never runs.
-        r.tasks.retain(|_, task| task.script != file);
-        // A library may register a timer that runs as its caller.
-        // A failed entry file also takes its other modules' timers.
-        r.timers.retain(|_, timer| {
-            let loading = timer.loading.as_deref().unwrap_or(&timer.script);
-            timer.script != file
-                && loading != file
-                && entry.is_none_or(|id| *timer.owner != *id && plugin_of(loading) != id.name)
+        // Roll back only work registered during this load for the plugin
+        // it acted as. A folder's libraries act as their caller. Earlier
+        // registrations and dependencies with their own owners survive.
+        let keep =
+            |number: u64, owner: &Rc<PluginId>| number < self.load_number || self.owner != *owner;
+        r.timers.retain(|_, t| keep(t.load_number, &t.owner));
+        r.tasks.retain(|_, t| keep(t.ctx.load_number, &t.owner));
+        // An on_done callback may already be queued or still on its future.
+        let keep_call = |call: &task::DoneCall| keep(call.ctx.load_number, &call.owner);
+        r.ready.retain(|ready| match ready {
+            task::Ready::Call(call, ..) => keep_call(call),
+            task::Ready::Start(id) | task::Ready::Resume(id, ..) => r.tasks.contains_key(id),
         });
+        for (_, future) in &r.pending {
+            if let Some(state) = future.upgrade() {
+                state.borrow_mut().on_done.retain(keep_call);
+            }
+        }
         // What it emitted is not delivered: it never loaded.
         r.bus
             .retain(|emitted| emitted.script.as_deref() != Some(file));
@@ -1267,9 +1283,7 @@ struct Timer {
     /// An `h7.after` callback continues the bus event that scheduled it.
     depth: u32,
     script: String,
-    /// The file registering the timer when it differs from the acting
-    /// script, so a library that fails to load can roll it back.
-    loading: Option<String>,
+    load_number: u64,
     owner: Rc<PluginId>,
     function: Function,
     /// The task of its last run, while that waits: an `h7.every` timer
@@ -1853,6 +1867,7 @@ impl Scripts {
             ..Registry::default()
         }));
         let found = scan(&self.dirs());
+        self.registry.borrow_mut().store_generations = self.store.generations(&found);
         self.stamps = stamps(&found);
         self.manifest_stamps = manifest_stamps(&found);
         self.plugin_stamps = plugin_stamps(&found);
@@ -2855,8 +2870,8 @@ impl Scripts {
             own: session.cloned(),
             window: from.window,
             row: from.row,
-            within: None,
             depth: from.depth,
+            ..task::EntryCtx::default()
         };
         let parked = match self.lua.create_thread(function.clone()) {
             Ok(thread) => {

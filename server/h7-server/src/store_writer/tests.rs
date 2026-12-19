@@ -19,14 +19,19 @@ const FILE: &str = "plugin-data/p/store.json";
 /// A fresh runtime and book. A second call reads the first one's stores from disk.
 fn load(home: &Path) -> (Scripts, StoreBook) {
     let book = StoreBook::new(home);
+    (home_runtime(home, book.clone()), book)
+}
+
+/// A new runtime in the same server still shares its book.
+fn home_runtime(home: &Path, book: StoreBook) -> Scripts {
     let mut scripts = Scripts::load_with(Setup {
         dirs: vec![home.join("scripts")],
-        store: Some(book.clone()),
+        store: Some(book),
         ..Setup::default()
     });
     let output = scripts.take_output();
     assert!(output.is_empty(), "{output:?}");
-    (scripts, book)
+    scripts
 }
 
 /// The test plugins. Neither touches its store until a command runs.
@@ -38,6 +43,13 @@ fn setup() -> (TempDir, Scripts, StoreBook) {
         dir.join("p.luau"),
         r#"h7.command("put", "", function(arg) assert(h7.store.set("k", arg)) end)
 h7.command("read", "", function(_, ctx) ctx.notify(tostring(h7.store.get("k"))) end)
+h7.command("capture", "", function()
+  local old = assert(h7.store.get("k"))
+  h7.after(0, function()
+    local ok, err = h7.store.set("k", old)
+    assert(ok == false and err.code == "h7/store_io")
+  end)
+end)
 h7.command("flush", "", function(_, ctx)
   local ok, err = h7.store.flush():await()
   ctx.notify(tostring(ok) .. " " .. tostring(err and err.code))
@@ -217,16 +229,49 @@ fn folder_data_reloads_under_its_folder_hash() {
 }
 
 #[test]
-fn purge_removes_the_directory_and_forgets_the_cached_value() {
+fn a_purge_during_debounce_discards_the_first_write_and_cached_value() {
     let (home, mut scripts, book) = setup();
     let dir = home.path().join("plugin-data/p");
+    // Hold off starting the writer until h7pkg has created the marker.
     put(&mut scripts, "gone");
+    assert!(!dir.exists());
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join(".purge"), "").unwrap();
+    fs::write(dir.join(".purge"), "first").unwrap();
     fs::write(dir.join("extra"), "gone too").unwrap();
     assert!(StoreWriter::start(book).unwrap().drain());
     assert!(!dir.exists());
     assert_eq!(notice(&mut scripts, "read"), "nil");
+}
+
+#[test]
+fn an_old_timer_cannot_restore_purged_data_before_reload() {
+    for reinstalled in [false, true] {
+        let (home, mut old, book) = setup();
+        let writer = StoreWriter::start(book.clone()).unwrap();
+        put(&mut old, "old");
+        assert_eq!(notice(&mut old, "flush"), "true nil");
+        assert!(old.run_command("capture", "", None));
+        let dir = home.path().join("plugin-data/p");
+        fs::write(dir.join(".purge"), "removed").unwrap();
+
+        if reinstalled {
+            // Another runtime has already consumed the marker.
+            let mut fresh = home_runtime(home.path(), book);
+            put(&mut fresh, "new");
+            assert_eq!(notice(&mut fresh, "flush"), "true nil");
+            assert!(!dir.join(".purge").exists());
+        }
+
+        assert!(old.run_timers());
+        let output = old.take_output();
+        assert!(writer.drain());
+        assert!(output.is_empty(), "{output:?}");
+        if reinstalled {
+            assert_eq!(read(&home.path().join(FILE))["data"]["k"], "new");
+        } else {
+            assert!(!dir.exists());
+        }
+    }
 }
 
 #[test]
@@ -241,12 +286,7 @@ fn a_reinstalled_plugin_starts_empty_and_keeps_its_first_write() {
         fs::write(dir.join(".purge"), "").unwrap();
         fs::write(dir.join("extra"), "old").unwrap();
 
-        // A new runtime in the same server still shares its book.
-        let mut replacement = Scripts::load_with(Setup {
-            dirs: vec![home.path().join("scripts")],
-            store: Some(book),
-            ..Setup::default()
-        });
+        let mut replacement = home_runtime(home.path(), book);
         if read_first {
             assert_eq!(notice(&mut replacement, "read"), "nil");
         }

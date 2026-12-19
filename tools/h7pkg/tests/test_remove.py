@@ -1,5 +1,6 @@
 """Plugin data on removal, in a temporary H7 home."""
 
+import os
 import stat
 import tempfile
 import unittest
@@ -82,6 +83,38 @@ class RemoveDataTest(unittest.TestCase):
         self.assertTrue((self.data / ".purge").is_file())
         self.assertEqual((self.data / "store").read_bytes(), b"data")
 
+    def test_running_server_gets_a_fresh_id_for_each_purge(self):
+        self.data.mkdir(parents=True)
+        marker = self.data / ".purge"
+        marker.touch()  # A marker from an older h7pkg.
+        with (self.home / "server.lock").open("a+b") as held:
+            self.assertTrue(core._try_lock(held))
+            self.remove("--purge")
+            first = marker.read_bytes()
+            self.assertTrue(first)
+            self.remove("--purge")
+            second = marker.read_bytes()
+            self.assertTrue(second)
+            self.assertNotEqual(second, first)
+
+    def test_server_can_retire_the_old_marker_while_a_new_one_is_published(self):
+        self.data.mkdir(parents=True)
+        marker = self.data / ".purge"
+        marker.write_bytes(b"old")
+        rename = core.rename
+
+        def retire_first(source, target):
+            if not self.retired.exists():
+                self.data.rename(self.retired)
+            rename(source, target)
+
+        with (self.home / "server.lock").open("a+b") as held:
+            self.assertTrue(core._try_lock(held))
+            with mock.patch.object(core, "rename", retire_first):
+                self.remove("--purge")
+        self.assertEqual((self.retired / ".purge").read_bytes(), b"old")
+        self.assertNotEqual(marker.read_bytes(), b"old")
+
     def test_purge_after_removal_does_not_change_the_plugin_lockfile(self):
         self.data.mkdir(parents=True)
         (self.data / "store").touch()
@@ -125,9 +158,29 @@ class RemoveDataTest(unittest.TestCase):
         self.retired.mkdir(parents=True)
         with (self.home / "server.lock").open("a+b") as held:
             self.assertTrue(core._try_lock(held))
-            self.assertIn("pending deletion", self.remove("--purge")[1])
+            self.remove("--purge")
         self.assertTrue(self.retired.is_dir())
-        self.assertFalse(self.data.exists())
+        self.assertTrue((self.data / ".purge").read_bytes())
+
+    @unittest.skipUnless(os.name == "posix", "directory fsync is Unix-only")
+    def test_purge_syncs_the_parent_before_deleting_on_rename_and_recovery(self):
+        self.data.mkdir(parents=True)
+        (self.data / ".purge").write_bytes(b"pending")
+        self.remove()
+
+        def fail_sync(fd):
+            self.assertTrue(os.path.samestat(os.fstat(fd), self.data.parent.stat()))
+            raise OSError("sync failed")
+
+        for attempt in ("rename", "recovery"):
+            with self.subTest(attempt=attempt), mock.patch.object(os, "fsync", fail_sync):
+                code, lines = cli.run(["remove", "sparkle", "--purge"], self.env)
+                self.assertEqual(code, 1)
+                self.assertIn("sync failed", lines[0])
+                self.assertFalse(self.data.exists())
+                self.assertEqual((self.retired / ".purge").read_bytes(), b"pending")
+        self.remove("--purge")
+        self.assertFalse(self.retired.exists())
 
     def test_offline_purge_can_be_retried_after_the_rename(self):
         self.data.mkdir(parents=True)
@@ -158,11 +211,29 @@ class RemoveDataTest(unittest.TestCase):
         self.data.mkdir(parents=True)
         self.assertEqual(self.remove(), ["removed sparkle"])
 
-    def test_purge_does_not_create_a_data_folder_for_a_running_server(self):
+    def test_purge_marks_a_first_write_still_waiting_for_debounce(self):
         with (self.home / "server.lock").open("a+b") as held:
             self.assertTrue(core._try_lock(held))
-            self.assertEqual(self.remove("--purge"), ["removed sparkle"])
+            self.remove("--purge")
+        self.assertTrue((self.data / ".purge").read_bytes())
+
+    def test_purge_after_plain_removal_marks_a_pending_first_write(self):
+        plugin = self.home / "scripts" / "a.b"
+        plugin.mkdir()
+        (plugin / "init.luau").write_bytes(b"return {}")
+        with (self.home / "server.lock").open("a+b") as held:
+            self.assertTrue(core._try_lock(held))
+            self.remove("a.b", "--force")
+            self.remove("a.b", "--purge")
+        self.assertTrue((self.data / ".purge").read_bytes())
+        self.assertTrue((self.data.parent / "~612e62" / ".purge").read_bytes())
+
+    def test_offline_purge_without_data_needs_no_marker(self):
+        self.assertEqual(self.remove("--purge"), ["removed sparkle"])
         self.assertFalse(self.data.exists())
+        code, lines = cli.run(["remove", "sparkle", "--purge"], self.env)
+        self.assertEqual(code, 1)
+        self.assertIn("not installed", lines[0])
 
     def test_purge_does_not_bypass_edit_checks(self):
         self.data.mkdir(parents=True)

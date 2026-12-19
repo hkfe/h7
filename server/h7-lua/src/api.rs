@@ -1104,7 +1104,7 @@ fn timer(
     let id = r.next_timer;
     let due = r.now() + wait;
     let depth = if repeat { 0 } else { r.bus_depth };
-    let loading = (!r.loading.is_empty() && r.loading != script).then(|| r.loading.clone());
+    let load_number = r.load_number;
     r.timers.insert(
         id,
         crate::Timer {
@@ -1112,7 +1112,7 @@ fn timer(
             every: repeat.then_some(wait),
             depth,
             script,
-            loading,
+            load_number,
             owner,
             function,
             task: None,

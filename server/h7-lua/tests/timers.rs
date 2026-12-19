@@ -159,6 +159,69 @@ assert(not pcall(h7.require, "lib"))"#,
 }
 
 #[test]
+fn a_failed_library_load_keeps_another_callers_earlier_submodule_timer() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path().join(".h7/scripts");
+    fs::create_dir_all(&dir).unwrap();
+    let lib = home.path().join("lib");
+    fs::create_dir(&lib).unwrap();
+    write(
+        &lib,
+        "extra.luau",
+        r#"h7.after(0, function(ctx) ctx.notify("extra") end)"#,
+    );
+    write(
+        &lib,
+        "init.luau",
+        r#"h7.require("lib/extra")
+error("library failed")"#,
+    );
+    write(&dir, "a.luau", r#"h7.require("lib/extra")"#);
+    write(&dir, "b.luau", r#"assert(not pcall(h7.require, "lib"))"#);
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![home.path().into()],
+        folder: Some(project.path().into()),
+        folder_only: true,
+        ..Setup::default()
+    });
+    let said = notices(&scripts.take_output());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("library failed"), "{said:?}");
+    assert!(scripts.run_timers());
+    assert_eq!(notices(&scripts.take_output()), ["extra"]);
+}
+
+#[test]
+fn a_failed_load_drops_queued_and_pending_callbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "bad.luau",
+        r#"local function later()
+  h7.after(0, function(ctx) ctx.notify("failed plugin") end)
+end
+h7.store.flush():on_done(later)
+h7.require("good"):on_done(later)
+error("load failed")"#,
+    );
+    write(
+        dir.path(),
+        "good.luau",
+        r#"local f = h7.spawn(function() return true end)
+f:on_done(function() h7.after(0, function(ctx) ctx.notify("good") end) end)
+return f"#,
+    );
+    let mut scripts = Scripts::load(vec![dir.path().into()]);
+    let said = notices(&scripts.take_output());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("load failed"), "{said:?}");
+    assert!(scripts.run_timers());
+    assert_eq!(notices(&scripts.take_output()), ["good"]);
+    assert_eq!(scripts.next_timer(), None);
+}
+
+#[test]
 fn every_repeats_no_faster_than_the_minimum_until_cancelled() {
     let dir = tempfile::tempdir().unwrap();
     write(

@@ -1126,27 +1126,53 @@ def _check_purge(home: Path, folder: Path) -> None:
         raise Failure(f"refusing to purge a linked data folder: {folder}")
 
 
-def _purge_data(home: Path, name: str, folder: Path, retired: Path) -> str:
+def _remove_retired(retired: Path) -> None:
+    # As in store.rs, persist the rename before removing even the marker.
+    # A previous attempt may have stopped before syncing the directory.
+    if os.name == "posix":
+        fd = os.open(retired.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    shutil.rmtree(retired, onerror=_remove_readonly)
+
+
+def _mark_purge(folder: Path) -> None:
+    # Each request supersedes even a marker H7 is still processing. Publish
+    # a complete id in one rename, staging it outside the directory H7 moves.
+    purge_id = uuid.uuid4().hex
+    temp = folder.parent / f".purge-{purge_id}.tmp"
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temp.write_bytes(purge_id.encode("ascii"))
+        try:
+            rename(temp, folder / ".purge")
+        except FileNotFoundError:
+            # The first write is queued or H7 just retired the old marker.
+            folder.mkdir(exist_ok=True)
+            rename(temp, folder / ".purge")
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _purge_data(home: Path, name: str, folder: Path, retired: Path) -> str | None:
     _check_purge(home, folder)
     _check_purge(home, retired)
     # Either H7 or a previous offline purge may have stopped after the rename.
     # Keep server.lock until deletion finishes, as H7 recovers the same path.
     with (home / "server.lock").open("a+b") as handle:
         if _try_lock(handle):
+            if not folder.is_dir() and not retired.is_dir():
+                return None
             if retired.is_dir():
-                shutil.rmtree(retired, onerror=_remove_readonly)
+                _remove_retired(retired)
             if folder.is_dir():
                 os.replace(folder, retired)
-                shutil.rmtree(retired, onerror=_remove_readonly)
+                _remove_retired(retired)
             return f"deleted {name}'s data in {folder}"
-    if not folder.is_dir():
-        return f"{name}'s data is pending deletion. Run this again once H7 is stopped."
-    marker = folder / ".purge"
-    try:
-        marker.touch(exist_ok=False)
-    except FileExistsError:
-        if not marker.is_file():
-            raise
+    # Even the first write can be queued in memory with no directory yet.
+    _mark_purge(folder)
     return (
         f"marked {name}'s data in {folder} for deletion. H7 is running, so "
         "the data is deleted when H7 next reads or writes it. You can also run this again once H7 is stopped."
@@ -1163,13 +1189,21 @@ def remove(
     installed = home.installed()
     data = {name: _data_folders(home.path, name) for name in names}
     for name, folders in data.items():
-        if name not in installed and not (purge and any(path.is_dir() for path in folders)):
-            raise Failure(f"{name} is not installed")
+        if name not in installed:
+            if not purge:
+                raise Failure(f"{name} is not installed")
+            if not any(path.is_dir() for path in folders):
+                # After a plain remove only a running server can still
+                # have data for a name with no directory. Accept the same
+                # local plugin names as remove, including escaped ones.
+                plugin_folder(home.path, name)
+                with (home.path / "server.lock").open("a+b") as handle:
+                    if _try_lock(handle):
+                        raise Failure(f"{name} is not installed")
         if purge:
             # Before anything is removed: a refusal leaves everything as it was.
             for path in folders:
-                if path.is_dir() or path.is_symlink():
-                    _check_purge(home.path, path)
+                _check_purge(home.path, path)
     names = [name for name in data if name in installed]
     if not force:
         for name in names:
@@ -1205,8 +1239,9 @@ def remove(
         home.save()
     for name, (folder, retired) in data.items():
         if purge:
-            if folder.is_dir() or retired.is_dir():
-                report.append(_purge_data(home.path, name, folder, retired))
+            line = _purge_data(home.path, name, folder, retired)
+            if line is not None:
+                report.append(line)
         elif folder.is_dir():
             try:
                 size = _data_size(folder)

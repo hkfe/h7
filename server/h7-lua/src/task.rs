@@ -48,6 +48,8 @@ pub const MAX_PARKED: usize = 256;
 /// row, and the session of `h7.with` around it.
 #[derive(Clone, Default)]
 pub(crate) struct EntryCtx {
+    /// The load counter when this task or callback was registered.
+    pub load_number: u64,
     pub session: Option<Session>,
     pub own: Option<Session>,
     pub window: Option<u64>,
@@ -331,6 +333,7 @@ impl Registry {
     /// The entry state now, for a task or callback started from here.
     pub(crate) fn entry_ctx(&self) -> EntryCtx {
         EntryCtx {
+            load_number: self.load_number,
             session: self.session.clone(),
             own: self.own.clone(),
             window: self.window,

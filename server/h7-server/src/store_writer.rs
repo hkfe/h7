@@ -33,7 +33,12 @@ impl StoreWriter {
             .name("store-writer".into())
             .spawn(move || {
                 if let Some(home) = stores.home() {
-                    while stores.write_next(QUIET, MAX_AGE, |dir, bytes| write(home, dir, bytes)) {}
+                    while stores.write_next_reporting(
+                        QUIET,
+                        MAX_AGE,
+                        |dir, bytes| write(home, dir, bytes),
+                        log::write,
+                    ) {}
                 }
                 let _ = stop.send(());
             })?;
@@ -85,23 +90,20 @@ impl StoreWriter {
 /// A purge requested while H7 holds the home lock takes precedence over
 /// writing even if the change was already waiting to go to disk.
 fn write(_home: &Path, dir: &Path, bytes: &[u8]) -> io::Result<StoreWrite> {
-    let save = || {
-        // Leave the marker in place until the book can retire the cache
-        // and the on-disk store together, also checking again after sync.
-        if dir.join(".purge").try_exists()? {
-            return Ok(StoreWrite::Purged);
-        }
-        fs::create_dir_all(dir)?;
-        kept::write_synced(dir, "store.json", bytes)?;
-        // Persist the rename and each directory entry create_dir_all may
-        // have added, including plugin-data in the home.
-        #[cfg(unix)]
-        for parent in dir.ancestors().take_while(|p| p.starts_with(_home)) {
-            fs::File::open(parent)?.sync_all()?;
-        }
-        Ok(StoreWrite::Written)
-    };
-    save().inspect_err(|e| log::write(format!("cannot save the store in {}: {e}", dir.display())))
+    // Leave the marker in place until the book can retire the cache
+    // and the on-disk store together, also checking again after sync.
+    if dir.join(".purge").try_exists()? {
+        return Ok(StoreWrite::Purged);
+    }
+    fs::create_dir_all(dir)?;
+    kept::write_synced(dir, "store.json", bytes)?;
+    // Persist the rename and each directory entry create_dir_all may
+    // have added, including plugin-data in the home.
+    #[cfg(unix)]
+    for parent in dir.ancestors().take_while(|p| p.starts_with(_home)) {
+        fs::File::open(parent)?.sync_all()?;
+    }
+    Ok(StoreWrite::Written)
 }
 
 #[cfg(test)]
