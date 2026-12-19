@@ -175,7 +175,9 @@ impl Parser {
     /// `resetsAt`, Unix seconds); only `allowed` has been recorded so far.
     /// A rejected plan window still serves turns while extra usage
     /// (overage) is in use or allowed. Any other status leaves `limited`
-    /// as it was.
+    /// as it was. The reset is the top-level `resetsAt`, else the limiting
+    /// window's, else the last one known. Info with no known status and no
+    /// use says nothing.
     fn limits(&mut self, info: &Value) -> Vec<Event> {
         if !info.is_object() {
             return Vec::new();
@@ -193,19 +195,27 @@ impl Parser {
                     .flatten()
             })
         };
-        limits.session = used("five_hour").or(limits.session);
-        limits.weekly = used("seven_day").or(limits.weekly);
+        let (session, weekly) = (used("five_hour"), used("seven_day"));
         let status = info["status"].as_str();
-        if matches!(status, Some("allowed" | "allowed_warning" | "rejected")) {
+        let known = matches!(status, Some("allowed" | "allowed_warning" | "rejected"));
+        if !known && session.is_none() && weekly.is_none() {
+            return Vec::new();
+        }
+        limits.session = session.or(limits.session);
+        limits.weekly = weekly.or(limits.weekly);
+        if known {
             let overage = info["isUsingOverage"] == true
                 || matches!(
                     info["overageStatus"].as_str(),
                     Some("allowed" | "allowed_warning")
                 );
+            let window = info["rateLimitType"].as_str().unwrap_or_default();
+            let reset = (info["resetsAt"].as_u64())
+                .or_else(|| info["unifiedWindows"][window]["resetsAt"].as_u64())
+                .map(|s| s.saturating_mul(1000))
+                .or(limits.resets_at_ms);
             limits.limited = status == Some("rejected") && !overage;
-            limits.resets_at_ms = (info["resetsAt"].as_u64())
-                .filter(|_| limits.limited)
-                .map(|s| s.saturating_mul(1000));
+            limits.resets_at_ms = reset.filter(|_| limits.limited);
         }
         if self.limits.as_ref() == Some(&limits) {
             return Vec::new();

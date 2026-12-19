@@ -480,6 +480,63 @@ fn a_rejected_plan_window_on_extra_usage_is_not_limited() {
 }
 
 #[test]
+fn using_extra_usage_alone_keeps_a_rejected_plan_window_open() {
+    let mut parser = Parser::new();
+    let using = json!({"isUsingOverage": true, "overageStatus": "rejected"});
+    let seen = limits(parser.line(&rate_limit_with("rejected", using)));
+    assert!(!seen[0].limited);
+}
+
+#[test]
+fn a_weekly_rejection_resets_with_the_weekly_window() {
+    let mut parser = Parser::new();
+    let weekly = json!({
+        "rateLimitType": "seven_day", "resetsAt": 1797000000, "overageStatus": "rejected",
+        "unifiedWindows": {
+            "five_hour": {"utilization": 0.3, "resetsAt": 1796593800, "status": "allowed"},
+            "seven_day": {"utilization": 1.0, "resetsAt": 1797000000, "status": "rejected"},
+        },
+    });
+    let seen = limits(parser.line(&rate_limit_with("rejected", weekly)));
+    assert_eq!(
+        seen,
+        [Limits {
+            session: Some(0.3),
+            weekly: Some(1.0),
+            resets_at_ms: Some(1_797_000_000_000),
+            limited: true,
+        }]
+    );
+}
+
+#[test]
+fn a_rejection_without_its_reset_falls_back() {
+    let mut parser = Parser::new();
+    // No top-level `resetsAt`: the limiting window's is used.
+    let partial = json!({"resetsAt": null, "overageStatus": "rejected"});
+    let seen = limits(parser.line(&rate_limit_with("rejected", partial)));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(1_796_593_800_000));
+    // Neither: the last reset known is kept.
+    let bare = json!({"resetsAt": null, "overageStatus": "rejected", "unifiedWindows": null,
+        "utilization": 0.99});
+    let seen = limits(parser.line(&rate_limit_with("rejected", bare)));
+    assert_eq!(seen[0].session, Some(0.99));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(1_796_593_800_000));
+}
+
+#[test]
+fn an_empty_rate_limit_info_says_nothing() {
+    let mut parser = Parser::new();
+    assert!(
+        parser
+            .line(r#"{"type":"rate_limit_event","rate_limit_info":{}}"#)
+            .is_empty()
+    );
+}
+
+#[test]
 fn the_top_level_utilization_counts_for_its_window() {
     let mut parser = Parser::new();
     let session = json!({"unifiedWindows": null, "utilization": 0.4});
