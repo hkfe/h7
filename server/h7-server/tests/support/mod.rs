@@ -114,7 +114,83 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if std::thread::panicking()
+            && let Some(dir) = std::env::var_os("H7_ARTIFACTS").filter(|d| !d.is_empty())
+        {
+            keep_evidence(self.temp.path(), &self.home, Path::new(&dir));
+        }
     }
+}
+
+/// The most of one file kept as evidence: its end, where a failure is.
+const EVIDENCE_FILE: u64 = 2 * 1024 * 1024;
+
+/// For a test that failed, copies what explains it into
+/// `<artifacts>/rust/<test>/`: the home's logs, thread list and crash
+/// records, and each folder's `fake-claude.log`. Never the server key. CI
+/// uploads the folder (`.github/workflows/ci.yml`); a copy that fails is
+/// skipped, as the test has already failed.
+pub fn keep_evidence(temp: &Path, home: &Path, artifacts: &Path) {
+    let thread = std::thread::current();
+    let test: String = thread
+        .name()
+        .unwrap_or("unnamed")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let to = artifacts
+        .join("rust")
+        .join(format!("{test}-{}", std::process::id()));
+    let keep = |from: &Path, name: &str| {
+        let _ = fs::create_dir_all(&to);
+        let _ = copy_tail(from, &to.join(name));
+    };
+    if let Ok(entries) = fs::read_dir(home) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let wanted = name.starts_with("server.log")
+                || name == "threads.json"
+                || name == "config.toml"
+                || name.ends_with(".out");
+            if wanted && entry.path().is_file() {
+                keep(&entry.path(), &name);
+            }
+        }
+    }
+    if let Ok(crashes) = fs::read_dir(home.join("crashes")) {
+        for entry in crashes.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            keep(&entry.path(), &format!("crash-{name}"));
+        }
+    }
+    if let Ok(folders) = fs::read_dir(temp) {
+        for entry in folders.flatten() {
+            let log = entry.path().join("fake-claude.log");
+            if log.is_file() {
+                let folder = entry.file_name().to_string_lossy().into_owned();
+                keep(&log, &format!("fake-claude-{folder}.log"));
+            }
+        }
+    }
+}
+
+/// Copies `from` to `to`, only its last [`EVIDENCE_FILE`] bytes if longer.
+fn copy_tail(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(from)?;
+    let len = file.metadata()?.len();
+    if len > EVIDENCE_FILE {
+        file.seek(SeekFrom::Start(len - EVIDENCE_FILE))?;
+    }
+    let mut bytes = Vec::new();
+    file.take(EVIDENCE_FILE).read_to_end(&mut bytes)?;
+    fs::write(to, bytes)
 }
 
 /// A process killed when the test ends, even one that fails.

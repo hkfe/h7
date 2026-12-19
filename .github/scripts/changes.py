@@ -155,10 +155,12 @@ CI_ITSELF = [
     ".github/scripts/affected.py",
     ".github/scripts/junit_report.py",
     ".github/scripts/bun-test.sh",
+    ".github/scripts/ci_summary.py",
     "scripts/check-deps.py",
     "tools/test_changes.py",
     "tools/test_affected.py",
     "tools/test_junit_report.py",
+    "tools/test_ci_summary.py",
 ]
 
 # Events that always run everything.
