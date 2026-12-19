@@ -14,6 +14,7 @@ import { connectOrStart } from "./connection/start"
 import { stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
 import { runDev } from "./dev"
+import { rememberChat, rememberedChat } from "./dev_window"
 import { runPlugin } from "./plugin"
 import { runUpdate } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
@@ -75,8 +76,15 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   client.onLost((stopped) => app.lost(stopped))
   client.onBack(() => void app.reconnected())
   client.onGone((error) => void leave(1, `h7: lost the connection to h7-server and could not get it back: ${error.message}`))
-  const chatId = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
-  await app.open(chatId)
+  const asked = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
+  // A dev window started again by a saved file goes back to its chat.
+  const noted = asked || args.pick ? undefined : rememberedChat(h7Home(), cwd)
+  if (noted) {
+    // A chat that is gone (deleted, another dev home) opens a new one.
+    await app.open(noted).catch(() => app.open())
+  } else {
+    await app.open(asked)
+  }
   if (args.pick) await app.openChatPicker()
   if (leaving) return
 
@@ -94,8 +102,14 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     app.input(fromTerminal(event))
   })
   renderer.keyInput.on("paste", (event: PasteEvent) => app.pasted(new TextDecoder().decode(event.bytes)))
+  let notedChat = ""
   app.onChange(() => {
     if (app.quit) void leave(0)
+    const id = app.session?.chat_id
+    if (id && id !== notedChat) {
+      notedChat = id
+      rememberChat(h7Home(), cwd, id)
+    }
   })
   await render(() => <Window app={app} clipboard={SYSTEM_CLIPBOARD} />, renderer)
 }

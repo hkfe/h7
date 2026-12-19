@@ -33,7 +33,7 @@ From a checkout without an installed H7: `scripts\dev.cmd` (cmd.exe) or `scripts
 
 | You edit | What happens |
 |---|---|
-| `clients/tui/**` | `bun --watch` restarts the window, on a new chat (open yours again with `/resume`) |
+| `clients/tui/**` | `bun --watch` restarts the window, back on its chat (`<dev home>/dev-window.json`, per folder; a chat that is gone opens a new one) |
 | `plugin-registry/<default>/**` | the file is copied into `<devhome>/scripts/<name>/`; the server's watcher reloads the plugin. An edited default asks for its permissions again |
 | `server/**`, `protocol/**`, `Cargo.*` | rebuild. A failed build keeps the old server (see `<devhome>/dev-build.log`). A good one restarts the server once no turn runs and no approval waits; windows reconnect |
 
