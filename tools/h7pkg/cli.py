@@ -33,7 +33,7 @@ Options:
   --force                Replace or remove plugins even if you edited them
   --purge                With remove, delete plugin data even if you already
                          removed the plugin. If H7 is running, it deletes
-                         the data on its next write.
+                         the data on its next read or write.
   --dev                  Reserved (no effect in this version)
 
 Options for new:

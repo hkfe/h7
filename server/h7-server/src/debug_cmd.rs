@@ -27,6 +27,7 @@ usage: h7 debug [filters] [--out FILE] [--json] [--redact] [--count N]
        h7 debug state [--json]
        h7 debug clients
        h7 debug view FILE [filters] [--json] [--redact]
+       h7 debug stats FILE [filters] [--json]
 
 Watches what this home's H7 server does, live: every line each client
 sends and gets, clients coming and going, and server.log lines. Bodies are
@@ -61,9 +62,14 @@ struct Options {
 #[derive(Debug, PartialEq)]
 enum Action {
     Tap(Box<Options>),
-    State { json: bool },
+    State {
+        json: bool,
+    },
     Clients,
     View(PathBuf, Box<Options>),
+    /// `h7 debug stats FILE`: request counts, latencies, errors and
+    /// unanswered requests in a recording.
+    Stats(PathBuf, Box<Options>),
     Help,
 }
 
@@ -81,6 +87,9 @@ pub fn command(args: &[String]) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Action::View(path, options) => view(&path, &options),
+        Action::Stats(path, options) => {
+            crate::debug_stats::stats(&path, &options.filter, options.json)
+        }
         live => live_command(live),
     };
     match run {
@@ -97,6 +106,7 @@ fn parse(args: &[String]) -> Result<Action, String> {
         Some("state") => ("state", &args[1..]),
         Some("clients") => ("clients", &args[1..]),
         Some("view") => ("view", &args[1..]),
+        Some("stats") => ("stats", &args[1..]),
         Some("help" | "-h" | "--help") => return Ok(Action::Help),
         _ => ("tap", args),
     };
@@ -149,7 +159,11 @@ fn parse(args: &[String]) -> Result<Action, String> {
                 }
                 options.count = Some(count);
             }
-            other if verb == "view" && file.is_none() && !other.starts_with('-') => {
+            other
+                if matches!(verb, "view" | "stats")
+                    && file.is_none()
+                    && !other.starts_with('-') =>
+            {
                 file = Some(PathBuf::from(other));
             }
             other => return Err(format!("unknown argument: {other}")),
@@ -159,6 +173,10 @@ fn parse(args: &[String]) -> Result<Action, String> {
         "state" => Action::State { json: options.json },
         "clients" => Action::Clients,
         "view" => Action::View(file.ok_or("view needs a file")?, Box::new(options)),
+        "stats" if options.grep.is_some() || options.out.is_some() || options.redact => {
+            return Err("stats takes filters and --json only".into());
+        }
+        "stats" => Action::Stats(file.ok_or("stats needs a file")?, Box::new(options)),
         _ => Action::Tap(Box::new(options)),
     })
 }
@@ -237,7 +255,7 @@ fn live_command(action: Action) -> Result<(), String> {
                 Ok(())
             }
             Action::Tap(options) => tap(&mut server, &options).await,
-            Action::View(..) | Action::Help => Ok(()),
+            Action::View(..) | Action::Stats(..) | Action::Help => Ok(()),
         }
     })
 }
@@ -717,6 +735,15 @@ mod tests {
         assert_eq!(file, PathBuf::from("t.jsonl"));
         assert_eq!(options.filter.kinds, [TapKind::Log]);
         assert!(parse(&args("view")).is_err());
+        assert!(parse(&args("stats")).is_err());
+        assert!(parse(&args("stats t.jsonl --grep x")).is_err());
+        let Action::Stats(file, options) = parse(&args("stats t.jsonl --conn 3 --json")).unwrap()
+        else {
+            panic!("not stats");
+        };
+        assert_eq!(file, PathBuf::from("t.jsonl"));
+        assert_eq!(options.filter.conns, [3]);
+        assert!(options.json);
         assert!(parse(&args("--kind teleport")).is_err());
         assert!(parse(&args("--client-kind robot")).is_err());
         assert!(parse(&args("--conn x")).is_err());
