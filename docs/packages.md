@@ -39,6 +39,14 @@ The files here are always the latest release's (never a staging build),
 copied from its assets. Brew and Scoop read them from `staging`, the
 default branch. Pre-releases (`-rc.N`) are not published anywhere.
 
+Each release does this itself: after the GitHub Release is published,
+the `packages` job of `tag-release.yml` downloads the release's `h7.rb`,
+`h7.json` and `hkfe.H7*.yaml`, and opens the pull request
+"Packages: X.Y.Z formula and manifests" into staging on the branch
+`packages/vX.Y.Z`. Like the back-merge, it starts CI itself and merges
+itself once `ci` is green. If the job fails, re-run it, or copy the three
+kinds of file by hand and open the same pull request.
+
 The separate repositories `hkfe/homebrew-h7` and `hkfe/scoop-h7` are
 archived: their READMEs point here.
 
@@ -114,8 +122,10 @@ Users then run `winget install hkfe.H7`. Two things to know:
 - Without Authenticode signing, SmartScreen may warn on first run of a
   browser download; winget installs are affected less.
 
-To automate it later: `vedantmgoyal9/winget-releaser` in `release.yml`,
-with a classic token (`public_repo`) saved as `WINGET_TOKEN`.
+The `winget` job of `tag-release.yml` does this submission with
+`wingetcreate submit` when the secret `WINGET_TOKEN` exists: a classic
+token with `public_repo` from the account that owns the fork. Without the
+secret it only leaves a notice, and the steps above are done by hand.
 
 ## apt or yum repositories
 
