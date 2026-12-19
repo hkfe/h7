@@ -1,0 +1,227 @@
+//! The manager plugin as H7 installs it: `/plugins` lists every plugin
+//! with its state, `tab` shows their costs, `enter` a plugin's log, `d`
+//! turns a plugin on or off, `s` composes its settings command.
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use h7_core::Core;
+use h7_lua::{ManageAccess, PluginId, Scripts, Setup, Size, UiPiece};
+use serde_json::Value;
+
+const SIZE: Size = Size {
+    columns: 100,
+    rows: 30,
+};
+
+struct World {
+    _temp: tempfile::TempDir,
+    home: std::path::PathBuf,
+    scripts: Scripts,
+}
+
+fn copy_plugin(name: &str, to: &Path) {
+    let dir = to.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugin-registry")
+        .join(name);
+    for entry in fs::read_dir(&from).unwrap() {
+        let path = entry.unwrap().path();
+        fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
+    }
+}
+
+/// The manager, a plugin that fails, one turned off, and git, in window 1.
+fn world(config: &str) -> World {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("h7");
+    let scripts = home.join("scripts");
+    copy_plugin("manager", &scripts);
+    copy_plugin("git", &scripts);
+    fs::write(scripts.join("broken.luau"), "error('no')").unwrap();
+    fs::write(scripts.join("sleepy.luau"), "-- off").unwrap();
+    fs::write(home.join("config.toml"), config).unwrap();
+    let core = Arc::new(Core::new(home.clone(), temp.path().join("claude")).unwrap());
+    let open: BTreeSet<u64> = [1].into();
+    let mut scripts = Scripts::load_with(Setup {
+        dirs: vec![scripts],
+        core: Some(core),
+        disabled: vec!["sleepy".into()],
+        manage: Some(ManageAccess {
+            allowed: Arc::new(|p: &PluginId| p.name == "manager"),
+        }),
+        window: Some(Arc::new(move |id| open.contains(&id).then_some(None))),
+        ..Setup::default()
+    });
+    scripts.take_output();
+    World {
+        _temp: temp,
+        home,
+        scripts,
+    }
+}
+
+/// What was shown, as JSON pieces.
+fn shown(scripts: &mut Scripts) -> Vec<Value> {
+    (scripts.take_output().into_iter())
+        .map(|ui| serde_json::to_value(&ui.piece).unwrap())
+        .collect()
+}
+
+fn list(scripts: &mut Scripts, key: &str) -> Value {
+    let all = shown(scripts);
+    (all.iter())
+        .find(|p| p["kind"] == "list" && p["key"] == key)
+        .cloned()
+        .unwrap_or_else(|| panic!("no list {key}: {all:?}"))
+}
+
+fn ids(list: &Value) -> Vec<String> {
+    (list["rows"].as_array().unwrap().iter())
+        .map(|r| r["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn cell(list: &Value, id: &str, key: &str) -> String {
+    let row = (list["rows"].as_array().unwrap().iter())
+        .find(|r| r["id"] == id)
+        .unwrap();
+    let cell = &row["cells"][key];
+    match cell {
+        Value::String(s) => s.clone(),
+        Value::Array(spans) => spans
+            .iter()
+            .map(|s| s["text"].as_str().unwrap_or(""))
+            .collect(),
+        other => other.to_string(),
+    }
+}
+
+#[test]
+fn plugins_lists_every_plugin_problems_first() {
+    let mut w = world("");
+    assert!(w.scripts.run_command_from(Some(1), "plugins", "", None));
+    let list = list(&mut w.scripts, "plugins");
+    let title = list["title"].as_str().unwrap();
+    assert!(
+        title.starts_with("plugins · [Installed]  Profile · 4 installed · 1 problem"),
+        "{title}"
+    );
+    assert_eq!(ids(&list), ["broken", "git", "manager", "sleepy"]);
+    assert_eq!(cell(&list, "broken", "state"), "failed");
+    assert_eq!(cell(&list, "manager", "state"), "loaded");
+    assert_eq!(cell(&list, "manager", "version"), "0.3.0");
+    assert!(cell(&list, "manager", "about").starts_with("/plugins:"));
+    assert_eq!(cell(&list, "sleepy", "state"), "disabled");
+    assert!(
+        cell(&list, "git", "load").ends_with("ms"),
+        "{}",
+        cell(&list, "git", "load")
+    );
+}
+
+#[test]
+fn tab_shows_the_costs_and_enter_a_plugins_log() {
+    let mut w = world("");
+    assert!(w.scripts.run_command_from(Some(1), "plugins", "", None));
+    shown(&mut w.scripts);
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "tab", None, SIZE, Some("git".into()))
+    );
+    let profile = list(&mut w.scripts, "plugins");
+    assert!(profile["title"].as_str().unwrap().contains("[Profile]"));
+    assert!(ids(&profile).contains(&"manager".to_string()));
+    assert_eq!(profile["selected"], "git");
+    assert!(w.scripts.view_key_from(
+        Some(1),
+        "plugins",
+        "enter",
+        None,
+        SIZE,
+        Some("manager".into())
+    ));
+    let log = list(&mut w.scripts, "plugins.log");
+    assert_eq!(log["title"], "manager · log (newest first)");
+    assert_eq!(log["placement"], "popup");
+}
+
+#[test]
+fn d_turns_a_plugin_off_and_on_but_never_the_manager() {
+    let mut w = world("# mine\nmodel = \"opus\"\n");
+    assert!(w.scripts.run_command_from(Some(1), "plugins", "", None));
+    shown(&mut w.scripts);
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "d", None, SIZE, Some("git".into()))
+    );
+    let notes: Vec<Value> = shown(&mut w.scripts);
+    assert!(
+        notes
+            .iter()
+            .any(|p| p["text"] == "git turned off (plugins.disabled)"),
+        "{notes:?}"
+    );
+    let text = fs::read_to_string(w.home.join("config.toml")).unwrap();
+    assert!(
+        text.starts_with("# mine") && text.contains("\"git\""),
+        "{text}"
+    );
+    // sleepy is off: d turns it on.
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "d", None, SIZE, Some("sleepy".into()))
+    );
+    assert!(
+        shown(&mut w.scripts)
+            .iter()
+            .any(|p| p["text"] == "sleepy turned on")
+    );
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "d", None, SIZE, Some("manager".into()))
+    );
+    let refused = shown(&mut w.scripts);
+    assert!(
+        refused.iter().any(|p| p["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("does not turn itself off"))),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn s_composes_the_settings_command_and_esc_closes() {
+    let mut w = world("");
+    assert!(w.scripts.run_command_from(Some(1), "plugins", "", None));
+    shown(&mut w.scripts);
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "s", None, SIZE, Some("git".into()))
+    );
+    let action = shown(&mut w.scripts);
+    assert!(
+        action
+            .iter()
+            .any(|p| p["kind"] == "action" && p["arg"] == "/plugin settings git"),
+        "{action:?}"
+    );
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "esc", None, SIZE, None)
+    );
+    let closed = shown(&mut w.scripts);
+    assert!(
+        closed
+            .iter()
+            .any(|p| p["kind"] == "close" && p["key"] == "plugins"),
+        "{closed:?}"
+    );
+    // Nothing of it is left to show.
+    let _ = UiPiece::Close { key: String::new() };
+}

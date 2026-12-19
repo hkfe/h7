@@ -122,6 +122,20 @@
       "requires": [],
       "version": "0.3.0"
     },
+    "manager": {
+      "author": "h7",
+      "default": true,
+      "description": "/plugins: every plugin, its state and costs, its log; turn plugins on or off",
+      "files": [
+        "CHANGELOG.md",
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "e0d7dbdaad073007b6e182c24900daad15ce52168cfd1634f193f82e03a42748",
+      "min_h7": "0.3.0",
+      "requires": [],
+      "version": "0.3.0"
+    },
     "models": {
       "author": "h7",
       "default": true,

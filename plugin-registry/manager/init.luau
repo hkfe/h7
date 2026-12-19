@@ -1,0 +1,284 @@
+--! permissions: manage
+-- /plugins: the plugin manager.
+--
+--   Installed  every plugin: its state (loaded, lazy, off, ...), version,
+--              load time and what it does
+--   Profile    what each costs since H7 started: load time, calls, the
+--              slowest and the 95th percentile, errors and overruns
+--
+--   tab    next view          enter  the plugin's log
+--   d      turn it on or off  s      its settings (/plugin settings)
+--   r      read again         esc    close
+--
+-- It reads and changes plugins with h7.plugins (the manage permission,
+-- which only H7's own plugins have unless you allow one from a shell).
+--
+-- H7 installs this file as <h7-home>/scripts/manager/init.luau; edit or
+-- remove it there.
+
+local KEY = "plugins"
+local LOG_KEY = "plugins.log"
+local VIEWS = { "installed", "profile" }
+local TITLES = { installed = "Installed", profile = "Profile" }
+
+-- Each state: its order in the list, its glyph and colour.
+local STATES = {
+  failed = { 1, "✗", "err" },
+  blocked = { 2, "✗", "err" },
+  unreadable = { 3, "✗", "err" },
+  off = { 4, "!", "warn" },
+  loaded = { 5, "●", "ok" },
+  lazy = { 6, "○", "t2" },
+  waiting = { 7, "○", "t3" },
+  disabled = { 8, "–", "t3" },
+}
+
+local INSTALLED = {
+  { key = "name", min = 10, max = 18 },
+  { key = "version", min = 5, max = 9, drop = 3 },
+  { key = "state", min = 7, max = 10 },
+  { key = "load", min = 6, align = "right", drop = 2 },
+  { key = "about", min = 10, flex = true, drop = 1 },
+}
+local PROFILE = {
+  { key = "name", min = 10, max = 18 },
+  { key = "load", min = 7, align = "right" },
+  { key = "calls", min = 5, align = "right" },
+  { key = "p95", min = 6, align = "right", drop = 2 },
+  { key = "max", min = 6, align = "right", drop = 1 },
+  { key = "bar", min = 6, flex = true, drop = 3 },
+  { key = "problems", min = 8, align = "right" },
+}
+
+-- What each window shows: {view, selected}.
+local shown: { [number]: any } = {}
+
+local function ms(n: number?): string
+  if n == nil then
+    return ""
+  elseif n >= 1000 then
+    return string.format("%.1fs", n / 1000)
+  elseif n >= 10 then
+    return string.format("%d ms", math.floor(n + 0.5))
+  end
+  return string.format("%.1f ms", n)
+end
+
+local function state_of(p)
+  return STATES[p.state] or { 9, "?", "t3" }
+end
+
+-- The plugins, problems first, then by name.
+local function plugins()
+  local list = h7.plugins.list()
+  table.sort(list, function(a, b)
+    local sa, sb = state_of(a)[1], state_of(b)[1]
+    if sa ~= sb then
+      return sa < sb
+    end
+    return a.name < b.name
+  end)
+  return list
+end
+
+-- The calls of every kind, the slowest and the worst p95.
+local function totals(cost)
+  local calls, worst, p95 = 0, 0, nil
+  for _, e in cost.entries do
+    calls += e.count
+    worst = math.max(worst, e.max_ms)
+    if e.p95_ms then
+      p95 = math.max(p95 or 0, e.p95_ms)
+    end
+  end
+  return calls, worst, p95
+end
+
+local function installed_rows(list, stats)
+  local rows = {}
+  for _, p in list do
+    local s = state_of(p)
+    local cost = stats[p.name]
+    local about = p.why or p.description or ""
+    table.insert(rows, {
+      id = p.name,
+      glyph = { text = s[2], fg = s[3] },
+      dim = p.state == "disabled",
+      cells = {
+        name = p.name,
+        version = { { text = p.version or "", fg = "t3" } },
+        state = { { text = p.state, fg = s[3] } },
+        load = { { text = if cost and p.state == "loaded" then ms(cost.load_ms) else "", fg = "t2" } },
+        about = { { text = about, fg = if p.why then "warn" else "t2" } },
+      },
+    })
+  end
+  return rows
+end
+
+local function profile_rows(list, stats)
+  local rows, most = {}, 0
+  for _, p in list do
+    local cost = stats[p.name]
+    if cost then
+      local calls, worst, p95 = totals(cost)
+      local load = cost.load_ms or 0
+      most = math.max(most, load + (p95 or 0))
+      table.insert(rows, { p = p, cost = cost, calls = calls, worst = worst, p95 = p95, load = load })
+    end
+  end
+  -- The costliest to load first.
+  table.sort(rows, function(a, b)
+    if a.load ~= b.load then
+      return a.load > b.load
+    end
+    return a.p.name < b.p.name
+  end)
+  local out = {}
+  for _, r in rows do
+    local problems = r.cost.errors + r.cost.overruns
+    table.insert(out, {
+      id = r.p.name,
+      cells = {
+        name = r.p.name,
+        load = ms(r.cost.load_ms),
+        calls = tostring(r.calls),
+        p95 = { { text = ms(r.p95), fg = "t2" } },
+        max = { { text = ms(r.worst), fg = "t2" } },
+        bar = { len = if most > 0 then (r.load + (r.p95 or 0)) / most else 0 },
+        problems = if problems > 0
+          then { { text = r.cost.errors .. " err · " .. r.cost.overruns .. " slow", fg = "warn" } }
+          else { { text = "", fg = "t3" } },
+      },
+    })
+  end
+  return out
+end
+
+local key_of
+
+local function draw(ctx, view)
+  local list = plugins()
+  local stats = h7.plugins.stats()
+  local tabs = {}
+  for _, v in VIEWS do
+    table.insert(tabs, if v == view.view then "[" .. TITLES[v] .. "]" else TITLES[v])
+  end
+  local loaded, problems = 0, 0
+  for _, p in list do
+    if p.state == "loaded" or p.state == "lazy" then
+      loaded += 1
+    elseif state_of(p)[1] <= 4 then
+      problems += 1
+    end
+  end
+  local title = "plugins · " .. table.concat(tabs, "  ") .. " · " .. #list .. " installed"
+  if problems > 0 then
+    title ..= " · " .. problems .. (if problems == 1 then " problem" else " problems")
+  end
+  local spec = {
+    title = title,
+    selected = view.selected,
+    keys = {
+      { "tab", "view" },
+      { "enter", "log" },
+      { "d", "on/off" },
+      { "s", "settings" },
+      { "r", "refresh" },
+      { "esc", "close" },
+    },
+  }
+  if view.view == "profile" then
+    spec.columns = PROFILE
+    spec.rows = profile_rows(list, stats)
+    spec.empty = "nothing has run yet"
+  else
+    spec.columns = INSTALLED
+    spec.rows = installed_rows(list, stats)
+    spec.empty = "no plugins"
+  end
+  ctx.list(KEY, spec, key_of)
+end
+
+local function log_of(ctx, name: string)
+  local lines = h7.plugins.log(name, 200)
+  local rows = {}
+  for i = #lines, 1, -1 do
+    table.insert(rows, { id = tostring(i), cells = { line = lines[i] } })
+  end
+  ctx.list(LOG_KEY, {
+    title = name .. " · log (newest first)",
+    placement = "popup",
+    columns = { { key = "line", min = 20, flex = true } },
+    rows = rows,
+    keys = { { "esc", "back" } },
+    empty = "nothing logged since H7 started",
+  }, function(key, c)
+    if key == "esc" or key == "q" then
+      c.close(LOG_KEY)
+    end
+  end)
+end
+
+key_of = function(key, ctx)
+  local window = ctx.window or 0
+  local view = shown[window]
+  if key == "close" then
+    shown[window] = nil
+    return
+  end
+  if key == "esc" or key == "q" then
+    shown[window] = nil
+    ctx.close(KEY)
+    return
+  end
+  if not view then
+    return
+  end
+  if ctx.row then
+    view.selected = ctx.row
+  end
+  if key == "tab" then
+    view.view = if view.view == "installed" then "profile" else "installed"
+    draw(ctx, view)
+  elseif key == "r" then
+    draw(ctx, view)
+  elseif key == "enter" and ctx.row then
+    log_of(ctx, ctx.row)
+  elseif key == "s" and ctx.row then
+    ctx.action("compose", "/plugin settings " .. ctx.row)
+  elseif key == "d" and ctx.row then
+    local target
+    for _, p in h7.plugins.list() do
+      if p.name == ctx.row then
+        target = p
+      end
+    end
+    if target == nil then
+      return
+    end
+    if target.name == "manager" then
+      ctx.notify("plugins: the manager does not turn itself off; /plugin remove manager does", "warn")
+      return
+    end
+    local on = target.state == "disabled"
+    h7.plugins.enable(target.name, on)
+    ctx.notify(if on then target.name .. " turned on" else target.name .. " turned off (plugins.disabled)")
+  end
+end
+
+h7.command("plugins", "The plugin manager: every plugin, its state and costs", function(args, ctx)
+  local window = ctx.window or 0
+  local view = { view = "installed" }
+  if string.match(args or "", "^%s*profile%s*$") then
+    view.view = "profile"
+  end
+  -- Without the manage permission (an edited copy is no longer H7's
+  -- own), say how to get it rather than fail.
+  local ok, err = pcall(draw, ctx, view)
+  if not ok then
+    ctx.notify("plugins: " .. tostring(err), "warn")
+    return
+  end
+  shown[window] = view
+end)
