@@ -91,6 +91,14 @@ writes it elsewhere. Not recorded yet: ids that came in events
 default fixture, which replays one turn). It also refuses images (the
 tap keeps only their size) and nulls (TOML has none).
 
+## Golden
+
+`h7-qa golden [DIR] [--check] [--server BIN] [--filter TEXT]` runs the
+scenarios in `DIR/scenarios` (default `qa/golden`) and writes what every
+client got to `DIR/v1/<area>/<name>.jsonl`, with paths, ids and times
+made stable, and a text render to `.txt`. `--check` writes nothing and
+exits 1 when a capture differs from the file. See `qa/golden/README.md`.
+
 ## Isolation
 
 Each scenario and the default REPL get a temp folder holding the server's

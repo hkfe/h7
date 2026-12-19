@@ -28,6 +28,8 @@ class PlanTest(unittest.TestCase):
     def test_qa_scenarios_run_rust_and_qa(self):
         self.assertEqual(runs(["qa/scenarios/smoke/open-send.toml"]), {"rust", "e2e", "qa", "snap"})
         self.assertEqual(runs(["protocol/conformance/hello-v6.toml"]), {"rust", "e2e", "qa", "snap"})
+        # The golden captures: h7-qa parses their scenarios and checks them.
+        self.assertEqual(runs(["qa/golden/v1/transcript/text.jsonl"]), {"rust", "e2e", "qa", "snap"})
         # The manifest fixtures are the Python tools' and the server's, not h7-qa's.
         self.assertNotIn("qa", runs(["qa/fixtures/manifest/api-errors.toml"]))
 

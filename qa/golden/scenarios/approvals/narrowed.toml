@@ -1,0 +1,16 @@
+# The approvals plugin's deny list refuses the call before anyone is asked.
+name = "golden-approval-narrowed"
+fake_claude = "approval_allow.jsonl"
+
+[config.plugins.approvals]
+deny = ["Write"]
+
+[[step]]
+send = { type = "session.open", cwd = "$WORK" }
+save = { sid = "result.session.session_id" }
+
+[[step]]
+send = { type = "session.send", session_id = "$sid", text = "write it" }
+
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "turn_ended" } }

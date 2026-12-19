@@ -1,0 +1,21 @@
+# /fork on a stored chat: a new thread with its transcript, opened.
+name = "golden-fork"
+fake_claude = "resume.jsonl"
+
+[chats]
+"00000000-0000-0000-0000-000000000000" = "stored-chat.jsonl"
+
+[[step]]
+send = { type = "session.open", chat_id = "00000000-0000-0000-0000-000000000000", cwd = "$WORK" }
+save = { sid = "result.session.session_id" }
+
+[[step]]
+send = { type = "command.run", session_id = "$sid", cwd = "$WORK", name = "fork", args = "try2" }
+expect = { type = "ok", result = { handled = true } }
+
+[[step]]
+expect = { type = "ui", piece = { kind = "action", name = "open_session" } }
+save = { fork = "piece.arg" }
+
+[[step]]
+send = { type = "session.open", session_id = "$fork", cwd = "" }

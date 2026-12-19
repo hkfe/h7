@@ -534,7 +534,11 @@ await = "slow"
     #[test]
     fn every_file_under_protocol_and_qa_parses() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let paths = [root.join("protocol/conformance"), root.join("qa/scenarios")];
+        let paths = [
+            root.join("protocol/conformance"),
+            root.join("qa/scenarios"),
+            root.join("qa/golden/scenarios"),
+        ];
         let files = files(&paths).unwrap();
         assert!(files.len() >= 2, "{files:?}");
         for file in files {

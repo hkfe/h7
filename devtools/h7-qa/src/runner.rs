@@ -47,6 +47,8 @@ pub struct Failure {
 
 pub struct Options {
     pub keep: bool,
+    /// How long, after the last step, messages still on their way count.
+    pub settle: Duration,
 }
 
 /// One client: its connection and everything it got, with how far the
@@ -82,19 +84,40 @@ struct Run<'a> {
     /// Requests sent with `as`: name to request id, and how much the
     /// client had seen when it was sent (its reply comes after).
     named: BTreeMap<String, (u64, usize)>,
+    settle: Duration,
+}
+
+/// What a scenario's clients got, for a golden capture.
+pub struct Capture {
+    pub outcome: Outcome,
+    /// Each client's name and every message it got, in order.
+    pub clients: Vec<(String, Vec<Value>)>,
+    /// `$WORK`, `$HOME7` and `$TEMP` (the sandbox), and the paths they
+    /// stood for.
+    pub paths: Vec<(&'static str, String)>,
 }
 
 /// Runs the scenario in `file`.
 pub async fn run(file: &Path, bins: &Bins, options: &Options) -> Outcome {
+    capture(file, bins, options).await.outcome
+}
+
+/// Runs the scenario in `file` and keeps what its clients got.
+pub async fn capture(file: &Path, bins: &Bins, options: &Options) -> Capture {
     let begun = Instant::now();
     let display = file.display().to_string();
+    let nothing = |outcome| Capture {
+        outcome,
+        clients: Vec::new(),
+        paths: Vec::new(),
+    };
     let scenario = match Scenario::load(file) {
         Ok(scenario) => scenario,
-        Err(why) => return failed(&display, &display, begun, 0, why),
+        Err(why) => return nothing(failed(&display, &display, begun, 0, why)),
     };
-    let mut run = match Run::start(&scenario, file, bins).await {
+    let mut run = match Run::start(&scenario, file, bins, options.settle).await {
         Ok(run) => run,
-        Err(why) => return failed(&scenario.name, &display, begun, 0, why),
+        Err(why) => return nothing(failed(&scenario.name, &display, begun, 0, why)),
     };
     let failure = run.steps().await.err();
     let passed = failure.is_none();
@@ -102,13 +125,26 @@ pub async fn run(file: &Path, bins: &Bins, options: &Options) -> Outcome {
         run.sandbox.root.keep = true;
         run.sandbox.root.path.display().to_string()
     });
-    Outcome {
-        name: scenario.name.clone(),
-        file: display,
-        passed,
-        ms: begun.elapsed().as_millis() as u64,
-        failure,
-        kept,
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let paths = vec![
+        ("$WORK", text(&run.sandbox.work)),
+        ("$HOME7", text(&run.sandbox.home)),
+        ("$TEMP", text(&run.sandbox.root.path)),
+    ];
+    let clients = (run.windows.iter_mut())
+        .map(|w| (w.name.clone(), std::mem::take(&mut w.seen)))
+        .collect();
+    Capture {
+        outcome: Outcome {
+            name: scenario.name.clone(),
+            file: display,
+            passed,
+            ms: begun.elapsed().as_millis() as u64,
+            failure,
+            kept,
+        },
+        clients,
+        paths,
     }
 }
 
@@ -130,7 +166,12 @@ fn failed(name: &str, file: &str, begun: Instant, step: usize, why: String) -> O
 }
 
 impl<'a> Run<'a> {
-    async fn start(scenario: &'a Scenario, file: &Path, bins: &Bins) -> Result<Run<'a>, String> {
+    async fn start(
+        scenario: &'a Scenario,
+        file: &Path,
+        bins: &Bins,
+        settle: Duration,
+    ) -> Result<Run<'a>, String> {
         let mut sandbox = Sandbox::start(bins, |root| {
             spawn::setup(
                 root,
@@ -183,6 +224,7 @@ impl<'a> Run<'a> {
             windows,
             saved,
             named: BTreeMap::new(),
+            settle,
         };
         for i in 0..run.windows.len() {
             if let Err(why) = run.connect(i).await {
@@ -238,7 +280,7 @@ impl<'a> Run<'a> {
         }
         // Whatever is still on its way counts for `never`.
         for at in 0..self.windows.len() {
-            self.drain(at, Duration::from_millis(200)).await;
+            self.drain(at, self.settle).await;
         }
         for never in &scenario.assert.never {
             let never =

@@ -1,0 +1,5 @@
+a  s1-1 transcript  user  "earlier question"
+a  s1-1 transcript  text  "earlier answer"
+a  s1-2 transcript  user  "earlier question"
+a  s1-2 transcript  text  "earlier answer"
+a  ui <ui 1>  action  {"arg":"s1-2","name":"open_session"}

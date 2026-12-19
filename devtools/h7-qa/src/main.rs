@@ -5,11 +5,13 @@
 //! h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
 //! h7-qa repl [--home DIR] [--client NAME]... [--server BIN]
 //! h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]
+//! h7-qa golden [DIR] [--check] [--server BIN] [--filter TEXT]
 //! ```
 //!
 //! PATH is a scenario file or a folder of them (`protocol/conformance`,
 //! `qa/scenarios/smoke`). It exits 0 when every scenario passed.
 
+mod golden;
 mod matcher;
 mod record;
 mod repl;
@@ -22,7 +24,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: h7-qa run PATH... [--server BIN] [--json] [--keep] [--filter TEXT]
        h7-qa repl [--home DIR] [--client NAME]... [--server BIN]
-       h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]";
+       h7-qa record TRACE [--conn N] [--name NAME] [--reviewed --out FILE]
+       h7-qa golden [DIR] [--check] [--server BIN] [--filter TEXT]";
 
 struct Args {
     paths: Vec<PathBuf>,
@@ -73,6 +76,11 @@ async fn main() -> ExitCode {
         return repl::run(rest).await;
     }
     if let Some((command, rest)) = args.split_first()
+        && command == "golden"
+    {
+        return golden::run(rest).await;
+    }
+    if let Some((command, rest)) = args.split_first()
         && command == "record"
     {
         return match record::run(rest) {
@@ -110,7 +118,10 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let options = runner::Options { keep: args.keep };
+    let options = runner::Options {
+        keep: args.keep,
+        settle: std::time::Duration::from_millis(200),
+    };
     let mut failed = 0;
     let mut ran = 0;
     for file in files {

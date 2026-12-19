@@ -374,6 +374,14 @@ jobs:
           export TMPDIR="$RUNNER_TEMP/qa/kept" TEMP="$RUNNER_TEMP/qa/kept" TMP="$RUNNER_TEMP/qa/kept"
           target/debug/h7-qa run protocol/conformance qa/scenarios/smoke --json --keep \
             | tee "$RUNNER_TEMP/qa/results.jsonl"
+      # The golden captures (qa/golden): each scenario captured again
+      # must be what is committed. A difference is a change in what v1
+      # shows; record it with `h7-qa golden` and explain it in the PR.
+      - name: Golden captures
+        if: ${{ !cancelled() }}
+        env:
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: target/debug/h7-qa golden qa/golden --check
       - name: Failed scenarios
         if: failure()
         run: |
