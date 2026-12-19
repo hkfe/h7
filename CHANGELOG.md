@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Plugin registry.** `index.v2.json` lists each plugin's versions, builds,
   release notes and reasons for yanking a version. `/plugin install` and
   `/plugin update` read it, so schema-2 plugins install from the registry.
+- **Settings forms.** `/plugin settings <name>` opens a schema-2 plugin's
+  settings as a form: typed fields, errors next to each one, `ctrl+s`
+  saves to `[plugins.<name>]` in `config.toml`, and a save from a second
+  window that would overwrite the first is refused.
 - **`h7.plugins` for plugin managers.** A plugin with the `manage`
   permission lists every plugin and its state, reads each one's costs and
   log, looks up an error code, and turns plugins on or off.

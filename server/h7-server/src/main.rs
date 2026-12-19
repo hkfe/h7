@@ -86,6 +86,7 @@ fn main() -> ExitCode {
     private_home(&home);
     log::init(&home);
     h7_core::set_claude_log(|text| log::write(text));
+    h7_core::set_claude_tap(tap::claude_line);
     h7_core::testkit::set_home(&home);
     // A panic from here on leaves a record in <home>/crashes.
     crash::install_hook(home.clone());

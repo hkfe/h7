@@ -93,7 +93,7 @@ protocol = 6                 # the only protocol its hello speaks (default: this
 [chats]                      # stored chats Claude has for $WORK
 "00000000-0000-0000-0000-000000000000" = "stored-chat.jsonl"
 
-[scripts]                    # plugin files for <home>/scripts
+[scripts]                    # plugin files for <home>/scripts (name.luau, or name/file in a plugin folder)
 "hi.luau" = 'h7.command("hi", "Say hi", function(args, ctx) ctx.notify("hi") end)'
 
 [config]                     # more of config.toml (not claude or discord)
