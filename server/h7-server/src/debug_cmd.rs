@@ -173,6 +173,9 @@ fn parse(args: &[String]) -> Result<Action, String> {
         "state" => Action::State { json: options.json },
         "clients" => Action::Clients,
         "view" => Action::View(file.ok_or("view needs a file")?, Box::new(options)),
+        "stats" if options.grep.is_some() || options.out.is_some() || options.redact => {
+            return Err("stats takes filters and --json only".into());
+        }
         "stats" => Action::Stats(file.ok_or("stats needs a file")?, Box::new(options)),
         _ => Action::Tap(Box::new(options)),
     })
@@ -733,6 +736,7 @@ mod tests {
         assert_eq!(options.filter.kinds, [TapKind::Log]);
         assert!(parse(&args("view")).is_err());
         assert!(parse(&args("stats")).is_err());
+        assert!(parse(&args("stats t.jsonl --grep x")).is_err());
         let Action::Stats(file, options) = parse(&args("stats t.jsonl --conn 3 --json")).unwrap()
         else {
             panic!("not stats");

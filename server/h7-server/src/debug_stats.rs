@@ -5,7 +5,7 @@
 //! recording itself lost records. A `--redact`ed recording works as well:
 //! types, ids and codes are all it needs.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -28,8 +28,9 @@ pub struct Stats {
     by_kind: BTreeMap<&'static str, u64>,
     requests: BTreeMap<String, Kind>,
     /// Requests sent but not answered in the recording: (conn, id) to
-    /// (type, when).
-    open: HashMap<(u64, u64), (String, u64)>,
+    /// (type, when), oldest first (a client may reuse an id while its
+    /// first request runs; replies then pair in order).
+    open: HashMap<(u64, u64), VecDeque<(String, u64)>>,
     lost: u64,
     connections: u64,
     first_us: Option<u64>,
@@ -37,7 +38,21 @@ pub struct Stats {
 }
 
 impl Stats {
-    pub fn add(&mut self, record: &TapRecord) {
+    /// Counts `record`. One the filter left out (`kept` false) still
+    /// pairs a reply with a request that was counted, so `--type
+    /// sessions.list` still sees those requests answered.
+    pub fn add(&mut self, record: &TapRecord, kept: bool) {
+        let is_reply = record.kind == TapKind::WireOut
+            && matches!(
+                record.body.get("type").and_then(Value::as_str),
+                Some("ok" | "error")
+            );
+        if !kept {
+            if is_reply {
+                self.pair(record);
+            }
+            return;
+        }
         self.records += 1;
         self.by_kind
             .entry(record.kind.as_str())
@@ -65,29 +80,38 @@ impl Stats {
                     return;
                 }
                 self.requests.entry(kind.to_string()).or_default().count += 1;
-                self.open
-                    .insert((conn, id), (kind.to_string(), record.ts_us));
+                let waiting = self.open.entry((conn, id)).or_default();
+                waiting.push_back((kind.to_string(), record.ts_us));
             }
-            TapKind::WireOut if kind == "ok" || kind == "error" => {
-                let (Some(conn), Some(id)) = (record.conn, body.get("id").and_then(Value::as_u64))
-                else {
-                    return;
-                };
-                let Some((request, sent)) = self.open.remove(&(conn, id)) else {
-                    return;
-                };
-                let entry = self.requests.entry(request).or_default();
-                entry.latencies.push(record.ts_us.saturating_sub(sent));
-                if kind == "error" {
-                    let code = body
-                        .get("code")
-                        .and_then(Value::as_str)
-                        .unwrap_or("error")
-                        .to_string();
-                    *entry.errors.entry(code).or_default() += 1;
-                }
-            }
+            TapKind::WireOut if is_reply => self.pair(record),
             _ => {}
+        }
+    }
+
+    /// Pairs a reply with the oldest open request of its connection and id.
+    fn pair(&mut self, record: &TapRecord) {
+        let body = &record.body;
+        let (Some(conn), Some(id)) = (record.conn, body.get("id").and_then(Value::as_u64)) else {
+            return;
+        };
+        let Some(waiting) = self.open.get_mut(&(conn, id)) else {
+            return;
+        };
+        let Some((request, sent)) = waiting.pop_front() else {
+            return;
+        };
+        if waiting.is_empty() {
+            self.open.remove(&(conn, id));
+        }
+        let entry = self.requests.entry(request).or_default();
+        entry.latencies.push(record.ts_us.saturating_sub(sent));
+        if body.get("type").and_then(Value::as_str) == Some("error") {
+            let code = body
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("error")
+                .to_string();
+            *entry.errors.entry(code).or_default() += 1;
         }
     }
 
@@ -115,7 +139,11 @@ impl Stats {
         let mut unanswered: Vec<Value> = self
             .open
             .iter()
-            .map(|((conn, id), (kind, at))| json!({"conn": conn, "id": id, "type": kind, "ts_us": at}))
+            .flat_map(|((conn, id), waiting)| {
+                waiting.iter().map(
+                    move |(kind, at)| json!({"conn": conn, "id": id, "type": kind, "ts_us": at}),
+                )
+            })
             .collect();
         unanswered.sort_by_key(|v| v["ts_us"].as_u64());
         json!({
@@ -231,9 +259,8 @@ pub fn stats(path: &Path, filter: &TapFilter, json_out: bool) -> Result<(), Stri
         }
         let record: TapRecord = serde_json::from_str(&line)
             .map_err(|e| format!("{}:{}: not a tap record: {e}", path.display(), n + 1))?;
-        if filter.matches(&record, None) {
-            stats.add(&record);
-        }
+        let kept = filter.matches(&record, None);
+        stats.add(&record, kept);
     }
     if json_out {
         println!("{}", stats.to_json());
@@ -313,9 +340,70 @@ mod tests {
             record(31_000, TapKind::Lost, None, json!({"lost": 5})),
         ];
         for r in &records {
-            stats.add(r);
+            stats.add(r, true);
         }
         stats
+    }
+
+    #[test]
+    fn a_filter_keeps_the_replies_of_the_requests_it_keeps() {
+        let mut stats = Stats::default();
+        let request = record(
+            0,
+            TapKind::WireIn,
+            Some(1),
+            json!({"type":"sessions.list","id":1}),
+        );
+        let reply = record(
+            5_000,
+            TapKind::WireOut,
+            Some(1),
+            json!({"type":"ok","id":1}),
+        );
+        // `--type sessions.list`: the reply (type ok) is not kept, but pairs.
+        stats.add(&request, true);
+        stats.add(&reply, false);
+        let report = stats.to_json();
+        assert_eq!(report["requests"]["sessions.list"]["answered"], 1);
+        assert_eq!(report["unanswered"], json!([]));
+        assert_eq!(report["records"], 1);
+    }
+
+    #[test]
+    fn a_reused_id_pairs_in_order() {
+        let mut stats = Stats::default();
+        for r in [
+            record(
+                0,
+                TapKind::WireIn,
+                Some(1),
+                json!({"type":"backends.list","id":7}),
+            ),
+            record(
+                1_000,
+                TapKind::WireIn,
+                Some(1),
+                json!({"type":"sessions.list","id":7}),
+            ),
+            record(
+                2_000,
+                TapKind::WireOut,
+                Some(1),
+                json!({"type":"ok","id":7}),
+            ),
+            record(
+                9_000,
+                TapKind::WireOut,
+                Some(1),
+                json!({"type":"ok","id":7}),
+            ),
+        ] {
+            stats.add(&r, true);
+        }
+        let report = stats.to_json();
+        assert_eq!(report["requests"]["backends.list"]["max_ms"], 2.0);
+        assert_eq!(report["requests"]["sessions.list"]["max_ms"], 8.0);
+        assert_eq!(report["unanswered"], json!([]));
     }
 
     #[test]
