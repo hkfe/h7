@@ -4,7 +4,18 @@
 import { expect, test } from "bun:test"
 
 import type { FormField } from "../src/protocol"
-import { type FormPiece, type FormView, adoptForm, formKey, formPaste, formScreen, parseText, shown } from "../src/ui/form"
+import {
+  type FormPiece,
+  type FormView,
+  adoptForm,
+  formKey,
+  formPaste,
+  formScreen,
+  joinItems,
+  parseText,
+  shown,
+  splitItems,
+} from "../src/ui/form"
 import { plain } from "../src/view/text"
 
 const field = (id: string, kind: FormField["kind"], value: unknown, more: Partial<FormField> = {}): FormField => ({
@@ -210,6 +221,23 @@ test("accepting a list unchanged is no edit, and a paste goes into the box", () 
   expect(formPaste(v, ", three\n")).toBe(true)
   formKey(v, "enter")
   expect(v.edits.get("words")).toEqual(["one", "two", "three"])
+})
+
+// A v0.3.0 list such as [working] words = ["Ready, set", "Go"] must come
+// back whole after an edit, not split at the comma inside an item.
+test("a list item holding a comma goes in quotes and survives an edit", () => {
+  const items = ["Ready, set", "Go", '"quoted"', " padded "]
+  expect(joinItems(items)).toBe('"Ready, set", Go, """quoted""", " padded "')
+  expect(splitItems(joinItems(items))).toEqual(items)
+  expect(splitItems(' a , "b, c" ,, "" , d')).toEqual(["a", "b, c", "d"])
+  expect(splitItems('"unclosed, x')).toEqual(["unclosed, x"])
+
+  const v = adoptForm(undefined, piece([field("words", { type: "text_list" }, ["Ready, set", "Go"])]), "u1")
+  formKey(v, "enter")
+  expect(v.editing?.text).toBe('"Ready, set", Go')
+  expect(formPaste(v, ", Think")).toBe(true)
+  formKey(v, "enter")
+  expect(v.edits.get("words")).toEqual(["Ready, set", "Go", "Think"])
 })
 
 test("an advanced field reverted while advanced fields hide keeps its place", () => {

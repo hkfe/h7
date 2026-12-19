@@ -120,8 +120,53 @@ export function shown(field: FormField, value: FieldValue): string {
 /** The text a field's value is edited as. */
 function editText(field: FormField, value: FieldValue): string {
   if (value === null || value === undefined) return ""
-  if (Array.isArray(value)) return value.map(String).join(", ")
+  if (Array.isArray(value)) return joinItems(value.map(String))
   return String(value)
+}
+
+/** A list as `a, b`: an item with a comma, a quote at its start or spaces
+ * at its ends goes in double quotes (`"Ready, set"`), a quote in it doubled. */
+export function joinItems(items: string[]): string {
+  return items
+    .map((item) => (/,|^"|^\s|\s$/.test(item) ? `"${item.replaceAll('"', '""')}"` : item))
+    .join(", ")
+}
+
+/** `a, "b, c"` as its items, the reverse of {@link joinItems}: empty and
+ * blank items are dropped. */
+export function splitItems(text: string): string[] {
+  const items: string[] = []
+  let at = 0
+  while (at <= text.length) {
+    while (at < text.length && /\s/.test(text[at]!)) at++
+    let item = ""
+    if (text[at] === '"') {
+      at++
+      while (at < text.length) {
+        if (text[at] === '"' && text[at + 1] === '"') {
+          item += '"'
+          at += 2
+        } else if (text[at] === '"') {
+          at++
+          break
+        } else item += text[at++]!
+      }
+      // Anything after the closing quote, up to the comma, belongs to it.
+      const comma = text.indexOf(",", at)
+      const end = comma === -1 ? text.length : comma
+      item += text.slice(at, end).trimEnd()
+      at = end
+      if (item !== "") items.push(item)
+    } else {
+      const comma = text.indexOf(",", at)
+      const end = comma === -1 ? text.length : comma
+      item = text.slice(at, end).trim()
+      at = end
+      if (item !== "") items.push(item)
+    }
+    at++
+  }
+  return items
 }
 
 /** Edited text as a value, or why it cannot be one. */
@@ -141,7 +186,7 @@ export function parseText(field: FormField, text: string): { value: FieldValue }
     }
     case "text_list":
     case "multi": {
-      const items = trimmed === "" ? [] : trimmed.split(",").map((s) => s.trim()).filter((s) => s !== "")
+      const items = splitItems(trimmed)
       if (kind.type === "text_list" && kind.max_items !== undefined && items.length > kind.max_items) {
         return { error: `at most ${kind.max_items}` }
       }
