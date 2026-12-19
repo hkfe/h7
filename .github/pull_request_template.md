@@ -17,7 +17,8 @@
 
 ## Tests
 
-<!-- What covers this change, and what you ran (the checks you ran). -->
+<!-- What covers this change, and what you ran (the checks you ran).
+Rows of the parity ledger (qa/parity) this PR covers, one line each: Parity: P-GIT-01, P-GIT-02 -->
 
 ## Follow-ups
 

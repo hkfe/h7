@@ -57,6 +57,11 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["docs/plugins/api.md"]), {"python"})
         self.assertIn("python", runs(["server/h7-lua/types/h7.d.luau"]))
 
+    def test_the_parity_ledger_runs_python(self):
+        # tools/test_parity.py checks the ledger and its script.
+        self.assertEqual(runs(["qa/parity/ledger.toml"]), {"python"})
+        self.assertEqual(runs(["qa/parity/coverage.py"]), {"python"})
+
     def test_drift_and_its_fixtures(self):
         self.assertEqual(runs(["devtools/drift/drift.py"]), {"python"})
         self.assertEqual(runs(["devtools/drift/reads.toml"]), {"rust", "e2e", "qa", "snap", "python"})

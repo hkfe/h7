@@ -596,6 +596,36 @@ jobs:
       - name: Run actionlint
         run: ./actionlint -color
 
+  # The parity ledger (qa/parity, spec §22.1). Every run checks the ledger.
+  # A pull request's `Parity:` lines tick rows, which must have tests, and
+  # it may delete an area's v1 code only once the area's rows are done or
+  # ticked. It runs on every change: it takes seconds, and a deletion or a
+  # Parity line can come with any path. The body is read when the job
+  # starts: after editing it, re-run this job.
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ledger
+        if: github.event_name != 'pull_request'
+        run: python3 qa/parity/coverage.py check
+      - name: Parity lines and deleted v1 code
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$RUNNER_TEMP/body"
+          gh api --paginate "repos/$REPO/pulls/$PR/files" \
+            --jq '.[] | select(.status == "removed") | .filename' > "$RUNNER_TEMP/removed"
+          python3 qa/parity/coverage.py pr --body "$RUNNER_TEMP/body" --removed "$RUNNER_TEMP/removed"
+
   # The plugin registry and the install handler: the index is up to date,
   # names are unique, dependencies resolve without cycles
   # (scripts/registry.py check), and the handler's tests pass.
@@ -755,7 +785,7 @@ jobs:
   # a job skipped as irrelevant counts as passed, a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, index, luau, build, coverage, report]
+    needs: [changes, rust, tui, e2e, qa, snap, python, actionlint, parity, index, luau, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

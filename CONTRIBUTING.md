@@ -273,6 +273,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*` | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
+| `qa/parity/` (the parity ledger and its gate) | python |
 | `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
@@ -284,7 +285,7 @@ Rust tests run only for the crates a change touches and the crates that
 depend on them (`.github/scripts/affected.py`); a change to
 `h7-protocol`, `fake-claude`, the workspace `Cargo.toml` or `Cargo.lock`
 tests them all. The TUI always runs all its tests: they are fast.
-| docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
+| docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes`, `parity` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
 
 Pushes to `staging` and `master`, the merge queue, a manual run
 (*Run workflow*) and the `ci:full` label run everything, the build too;
@@ -299,6 +300,11 @@ requests that change `scripts/build*`, `tools/h7up/`, `install.py`,
 `.gitignore`, `Cargo.toml` or the TUI's `package.json`, and from
 *Run workflow* with another `from` tag. It is not required and not part
 of `ci`: if your change touches those paths, check that it is green.
+
+The `parity` job runs on every change. It checks the parity ledger
+(`qa/parity/`): the rows a pull request ticks with `Parity:` lines in its
+description need tests, and v1 plugin code may be deleted only once its
+area's rows are done. `qa/parity/README.md` has the details.
 
 Reports:
 

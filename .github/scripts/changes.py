@@ -101,6 +101,9 @@ GROUPS = {
         "devtools/dev/*",
         "scripts/dev",
         "scripts/dev.cmd",
+        # The parity ledger and its gate (tools/test_parity.py). The
+        # `parity` job in ci.yml runs on every change, so it is not planned.
+        "qa/parity/*",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.
