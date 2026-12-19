@@ -1892,6 +1892,23 @@ export type PluginCost = {
   entries: {[string]: EntryCost},
 }
 
+--- One check of a plugin's health.
+--- @since 1.1
+export type HealthCheck = {
+  --- nil when it passed; else "error", "warn" or "info".
+  level: string?,
+  text: string,
+  code: string?,
+}
+
+--- What h7.plugins.health found.
+--- @since 1.1
+export type HealthReport = {
+  name: string,
+  checks: {HealthCheck}?,
+  error: string?,
+}
+
 --- An entry of H7's error catalog (h7.plugins.help).
 --- @since 1.1
 export type ErrorHelp = {
@@ -2094,6 +2111,11 @@ declare h7: {
     --- H7's catalog entry for an error code (h7/<code> or <code>), or nil.
     --- @since 1.1
     help: (code: string) -> ErrorHelp?,
+    --- H7's checks of a plugin and its own health(), later: done gets
+    --- {name, checks = {{level?, text, code?}}} (level nil when the check
+    --- passed), or {name, error}. At most 8 wait at once.
+    --- @since 1.1
+    health: (name: string, done: (report: HealthReport, ctx: Context) -> ()) -> (),
     --- Turn a plugin on or off (plugins.disabled in config.toml); the
     --- plugins reload with it.
     --- @since 1.1

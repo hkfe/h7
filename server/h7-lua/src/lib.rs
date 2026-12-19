@@ -535,7 +535,7 @@ struct View {
 
 /// A pick-list waiting for its answer (or a model call, for its result).
 #[derive(Clone)]
-struct Pick {
+pub(crate) struct Pick {
     script: String,
     owner: Rc<PluginId>,
     function: Function,
@@ -635,6 +635,9 @@ struct Registry {
     runs_declared: BTreeMap<String, BTreeSet<String>>,
     /// Runs under way: id to the callback.
     runs: BTreeMap<u64, Pick>,
+    /// `h7.plugins.health` calls waiting for the host: the plugin each is
+    /// about, and the callback.
+    health_asks: Vec<(String, Pick)>,
     /// Plugins the user is being asked about for `run`, and the runs that wait.
     run_asking: BTreeMap<String, Vec<(Run, Pick)>>,
     /// Plugins the user is being asked about for `agents`, and the starts
@@ -2882,6 +2885,57 @@ impl Scripts {
             Err(e) => self.error(&waiting.script, &e),
         }
         true
+    }
+
+    /// Whether a plugin manager waits on a plugin's health.
+    pub fn health_asked(&self) -> bool {
+        !self.registry.borrow().health_asks.is_empty()
+    }
+
+    /// Answers the `h7.plugins.health` calls waiting: each callback gets
+    /// `{ name, checks = { {level?, text, code?} } }` (`level` nil for a
+    /// check that passed, else "error", "warn" or "info"), or `{ name,
+    /// error }` for a plugin not here.
+    pub fn answer_health(&mut self) {
+        let asks = std::mem::take(&mut self.registry.borrow_mut().health_asks);
+        for (name, waiting) in asks {
+            let checks = self.health(&name);
+            let answer = (|| {
+                let t = self.lua.create_table()?;
+                t.set("name", name.as_str())?;
+                match checks {
+                    Some(checks) => {
+                        let list = self.lua.create_table()?;
+                        for c in checks {
+                            let item = self.lua.create_table()?;
+                            if let Some(level) = c.level {
+                                item.set("level", format!("{level:?}").to_lowercase())?;
+                            }
+                            item.set("text", c.text)?;
+                            if let Some(code) = c.code {
+                                item.set("code", code)?;
+                            }
+                            list.push(item)?;
+                        }
+                        crate::json::mark_array(&self.lua, &list)?;
+                        t.set("checks", list)?;
+                    }
+                    None => t.set("error", format!("no plugin {name} here"))?,
+                }
+                Ok(t)
+            })();
+            match answer {
+                Ok(answer) => self.call(
+                    &waiting.owner,
+                    &waiting.script,
+                    &waiting.function,
+                    waiting.session.as_ref(),
+                    Entry::Call,
+                    answer,
+                ),
+                Err(e) => self.error(&waiting.script, &e),
+            }
+        }
     }
 
     /// Hands a run's result (or why there is none) to the script that

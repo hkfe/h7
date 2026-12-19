@@ -15,6 +15,10 @@
 //! - `h7.plugins.log(name, n?)`: its last `n` log lines (at most 200);
 //! - `h7.plugins.help(code)`: H7's catalog entry for `h7/<code>`,
 //!   `{ level, message, help }`, or nil;
+//! - `h7.plugins.health(name, done)`: H7's checks of plugin `name` and its
+//!   own `health()`, later (the host runs them between entry points):
+//!   `done({ name, checks = { {level?, text, code?} } }, ctx)`; at most 8
+//!   wait at once per manager;
 //! - `h7.plugins.enable(name, on)`: takes `name` out of, or puts it in,
 //!   `plugins.disabled` in `config.toml`; the plugins reload with it.
 
@@ -24,6 +28,9 @@ use std::rc::Rc;
 use mlua::{Lua, Result, Table, Value};
 
 use crate::{Origin, PluginId, Registry, Setup, Source};
+
+/// The most `h7.plugins.health` calls of one plugin that wait at once.
+const MAX_HEALTH_ASKS: usize = 8;
 
 /// A name a plugin can have here (old plugins too: `my_tool`, `tool.v1`),
 /// never a path.
@@ -232,6 +239,30 @@ pub(crate) fn table(
             out.set("message", doc.message.as_str())?;
             out.set("help", doc.help.as_str())?;
             Ok(Value::Table(out))
+        })?,
+    )?;
+    let (r, s, owner) = (Rc::clone(registry), Rc::clone(setup), Rc::clone(id));
+    plugins.set(
+        "health",
+        lua.create_function(move |_, (name, done): (String, mlua::Function)| {
+            let mut r = r.borrow_mut();
+            may(&r, &s, &owner, "health")?;
+            let waiting = (r.health_asks.iter())
+                .filter(|(_, p)| p.owner == owner)
+                .count();
+            if waiting >= MAX_HEALTH_ASKS {
+                return Err(mlua::Error::runtime(
+                    "h7.plugins.health: busy: 8 asks of this plugin still wait",
+                ));
+            }
+            let pick = crate::Pick {
+                script: crate::api::script_of(&r, &owner),
+                owner: Rc::clone(&owner),
+                function: done,
+                session: r.session.clone(),
+            };
+            r.health_asks.push((name, pick));
+            Ok(())
         })?,
     )?;
     let (r, s, owner) = (Rc::clone(registry), Rc::clone(setup), Rc::clone(id));
