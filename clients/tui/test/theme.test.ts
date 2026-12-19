@@ -61,9 +61,11 @@ test("a row's spans reach the terminal with no line breaks or control characters
 test("no colour is named outside the theme modules", () => {
   const glob = new Bun.Glob("src/**/*.{ts,tsx}")
   for (const file of glob.scanSync({ cwd: join(import.meta.dir, "..") })) {
-    if (["src/ui/theme.ts", "src/view/palette.ts"].includes(file.replace(/\\/g, "/"))) continue
+    const path = file.replace(/\\/g, "/")
+    if (path === "src/ui/theme.ts") continue
     const text = readFileSync(join(import.meta.dir, "..", file), "utf8")
-    expect({ file, hex: text.match(/#[0-9a-fA-F]{6}\b/g) }).toEqual({ file, hex: null })
+    // The palette names colours as data; only the drawing side makes terminal colours of them.
+    if (path !== "src/view/palette.ts") expect({ file, hex: text.match(/#[0-9a-fA-F]{6}\b/g) }).toEqual({ file, hex: null })
     expect({ file, rgba: /RGBA\.(fromHex|fromInts|fromValues|default)/.test(text) }).toEqual({ file, rgba: false })
   }
 })

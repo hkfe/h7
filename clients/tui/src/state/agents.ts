@@ -48,13 +48,16 @@ export class AgentTranscripts {
   /**
    * The whole transcript of `id` is being fetched: live events hold until
    * the returned function gets the reply (`undefined`: it failed), then
-   * come after it.
+   * come after it. A reply to a fetch a later one or a switch overtook
+   * changes nothing, and the function returns false.
    */
-  fetching(id: string): (reply?: { events: Event[]; next: number }) => void {
+  fetching(id: string): (reply?: { events: Event[]; next: number }) => boolean {
     this.complete.add(id)
     const held: Held = []
     this.held.set(id, held)
     return (reply) => {
+      if (this.held.get(id) !== held) return false
+      this.held.delete(id)
       if (reply) {
         const transcript = new Transcript(this.cwd())
         for (const event of reply.events) transcript.apply(event)
@@ -62,9 +65,8 @@ export class AgentTranscripts {
         this.next.set(id, reply.next)
         this.complete.add(id)
       } else this.complete.delete(id)
-      if (this.held.get(id) !== held) return
-      this.held.delete(id)
       for (const { event, at } of held) this.apply(event, at)
+      return true
     }
   }
 

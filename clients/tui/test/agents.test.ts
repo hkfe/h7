@@ -138,6 +138,62 @@ test("an agent's transcript that comes after a switch is dropped", async () => {
   expect(w.app.toastText() ?? "").not.toContain("could not open the agent")
 })
 
+/** Agent 9 joins chat `id` with none of its events: opening it fetches them. */
+function agentNine(w: World, id: string) {
+  const agent = { id: "a9", n: 9, name: "late agent", kind: "general-purpose", state: "running" as const, started_at: 1000, tools: 0, tokens: 0, todos: [] }
+  w.server.play(id, { kind: "agent", agent })
+}
+
+const texts = (w: World, id: string) => w.app.agentTranscript(id).items.flatMap((i) => (i.kind === "assistant" ? [i.text] : []))
+
+test("live events that come while an agent's transcript is fetched are held, then shown after it, once", async () => {
+  w = await agents()
+  const id = w.app.session!.session_id
+  agentNine(w, id)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  w.server.slow.set("session.agent", 300)
+  const asked = w.server.received.length
+  w.app.openAgent("a9")
+  await waitFor(() => w!.server.received.slice(asked).some((m) => m.type === "session.agent"), "the fetch")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 0, event: { kind: "text", text: "Held." } })
+  await Bun.sleep(100)
+  // Held until the reply is in.
+  expect(texts(w, "a9")).toEqual([])
+  await waitFor(() => texts(w!, "a9").includes("Held."), "the held event")
+  w.server.play(id, { kind: "agent_event", agent_id: "a9", index: 1, event: { kind: "text", text: "After." } })
+  await waitFor(() => texts(w!, "a9").includes("After."), "the next event")
+  expect(texts(w, "a9")).toEqual(["Held.", "After."])
+})
+
+// A -> B -> A reuses A's session id, so a late reply from the first visit
+// passed the session check and put back an older transcript and agent.
+test("an agent's transcript fetched before a switch away and back is dropped", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  agentNine(w, a)
+  await waitFor(() => w!.app.agents.has("a9"), "agent 9")
+  w.server.slow.set("session.agent", 500)
+  const asked = w.server.received.length
+  w.app.openAgent("a9")
+  await waitFor(() => w!.server.received.slice(asked).some((m) => m.type === "session.agent"), "the first fetch")
+  w.server.slow.delete("session.agent")
+  await w.app.open()
+  await w.app.openSession(a)
+  expect(w.app.session!.session_id).toBe(a)
+  const again = w.server.received.length
+  w.app.openAgent("a9")
+  await waitFor(() => w!.server.received.slice(again).some((m) => m.type === "session.agent"), "the second fetch")
+  w.server.play(a, { kind: "agent_event", agent_id: "a9", index: 0, event: { kind: "text", text: "Fresh." } })
+  await waitFor(() => texts(w!, "a9").includes("Fresh."), "the live event")
+  const agent = w.app.agents.get("a9")
+  const transcript = w.app.agentTranscript("a9")
+  // The first fetch's reply comes now, and changes nothing.
+  await Bun.sleep(600)
+  expect(w.app.agents.get("a9")).toBe(agent)
+  expect(w.app.agentTranscript("a9")).toBe(transcript)
+  expect(texts(w, "a9")).toEqual(["Fresh."])
+})
+
 // An event the window already had (it came live, and again with the
 // agent's fetched transcript or late from the server) showed twice.
 test("a subagent's event is shown once, however often it comes", async () => {

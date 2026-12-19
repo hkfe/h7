@@ -598,13 +598,14 @@ export class App {
       .then((result) => {
         // A reply after a switch belongs to the chat left.
         if (this.session?.session_id !== session.session_id) return
+        // One a later fetch or a switch away and back overtook changes nothing.
+        if (!done(result)) return
         this.agents.set(id, result.agent)
-        done(result)
         this.changed()
       })
       .catch((error) => {
         if (this.session?.session_id !== session.session_id) return
-        done()
+        if (!done()) return
         this.fail("could not open the agent", error)
       })
   }
