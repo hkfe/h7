@@ -345,26 +345,17 @@ fn plugin_command(args: &[String]) -> ExitCode {
         eprintln!("{usage}");
         return ExitCode::from(2);
     };
-    let word = |w: &str| {
-        !w.is_empty()
-            && w.len() <= 64
-            && (w.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    };
-    if verb != "allow" || !word(name) {
+    if verb != "allow" || !allow_word(name) {
         eprintln!("{usage}");
         return ExitCode::from(2);
     }
-    // What plugins ask for: a known permission, or `run:<program>`.
-    const KNOWN: &[&str] = &[
-        "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage",
-        "guard", "network",
-    ];
-    let known =
-        KNOWN.contains(&permission.as_str()) || permission.strip_prefix("run:").is_some_and(word);
-    if !known {
+    if !allowable(permission) {
+        let plain: Vec<&str> = (h7_manifest::services::keys())
+            .filter(|k| allowable(k))
+            .collect();
         eprintln!(
             "h7-server: {permission} is not a permission (they are {}, and run:<program>)",
-            KNOWN.join(", ")
+            plain.join(", ")
         );
         return ExitCode::from(2);
     }
@@ -391,6 +382,24 @@ fn plugin_command(args: &[String]) -> ExitCode {
             eprintln!("h7-server: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// A plugin or program name `h7-server plugin allow` takes.
+fn allow_word(w: &str) -> bool {
+    !w.is_empty()
+        && w.len() <= 64
+        && (w.chars()).all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// What the user can let a plugin have: a service from the registry
+/// ([`h7_manifest::services`]), or `run:<program>` (never `run` alone).
+fn allowable(permission: &str) -> bool {
+    use h7_manifest::services::{self, Form};
+    match permission.split_once(':') {
+        Some(("run", program)) => allow_word(program),
+        Some(_) => false,
+        None => services::get(permission).is_some_and(|s| s.form != Form::Programs),
     }
 }
 
@@ -590,6 +599,26 @@ fn private_home(home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The registry, the manifest's known keys and this allow list are one
+    // set (the manifest side is h7-manifest's tests/services.rs).
+    #[test]
+    fn plugin_allow_takes_exactly_the_registry() {
+        use h7_manifest::services::{self, Form};
+        for s in services::SERVICES {
+            assert_eq!(allowable(s.key), s.form != Form::Programs, "{}", s.key);
+        }
+        let run = (services::SERVICES.iter())
+            .find(|s| s.form == Form::Programs)
+            .map(|s| s.key);
+        assert_eq!(run, Some("run"));
+        assert!(allowable("run:git"));
+        for other in [
+            "run:", "run:a b", "index", "context", "steer", "model:x", "",
+        ] {
+            assert!(!allowable(other), "{other}");
+        }
+    }
 
     #[test]
     fn plugin_types_are_written_only_when_missing_or_changed() -> io::Result<()> {
