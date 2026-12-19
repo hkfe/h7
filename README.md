@@ -437,7 +437,7 @@ first run into `~/.h7/scripts/<name>/`, where you can edit or remove them:
 | `working` | playful words on the working line while Claude thinks |
 | `saver` | the Game of Life screensaver after five idle minutes |
 | `autotitle` | names each chat from what it is about (Haiku), after the first exchange and when the topic moves; a name you give is kept |
-| `manager` | `/plugins`: every plugin with its state, version and load time, the registry's plugins and newer versions with their notes, what each costs (`tab`), what is wrong, a plugin's log (`enter`) and health (`h`); `d` turns one on or off, `s` opens its settings |
+| `manager` | `/plugins`: every plugin with its state, version and load time, the registry's plugins and newer versions with their notes, what each costs (`tab`), what is wrong, a plugin's log (`enter`) and health (`h`); `d` turns one on or off, `s` opens its settings; `/plugins git` (or `/`) finds plugins by their words |
 
 H7 never overwrites your edits: a new H7 updates only the defaults you
 have not changed. `h7 plugin remove saver` removes one for good;

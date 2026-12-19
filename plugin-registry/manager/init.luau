@@ -376,6 +376,49 @@ end
 
 local key_of
 
+-- A row's words: its name and every cell's text, lower case.
+local function row_text(row): string
+  local parts = { row.id }
+  for _, cell in row.cells do
+    if type(cell) == "string" then
+      table.insert(parts, cell)
+    elseif type(cell) == "table" then
+      for _, span in cell do
+        if type(span) == "table" and type(span.text) == "string" then
+          table.insert(parts, span.text)
+        end
+      end
+    end
+  end
+  return string.lower(table.concat(parts, " "))
+end
+
+-- The rows with every word of `find` in them (any case); all without.
+local function only_matching(rows, find: string?)
+  if find == nil or find == "" then
+    return rows
+  end
+  local words = {}
+  for word in string.gmatch(string.lower(find), "%S+") do
+    table.insert(words, word)
+  end
+  local out = {}
+  for _, row in rows do
+    local text = row_text(row)
+    local all = true
+    for _, word in words do
+      if not string.find(text, word, 1, true) then
+        all = false
+        break
+      end
+    end
+    if all then
+      table.insert(out, row)
+    end
+  end
+  return out
+end
+
 draw = function(ctx, view)
   local list = plugins()
   local stats = h7.plugins.stats()
@@ -448,6 +491,14 @@ draw = function(ctx, view)
     spec.rows = installed_rows(list, stats)
     spec.empty = "no plugins"
   end
+  if view.find then
+    spec.rows = only_matching(spec.rows, view.find)
+    spec.title ..= " · \"" .. view.find .. "\""
+    if not (spec.empty or ""):match("^reading") and not (spec.empty or ""):match("^the registry:") then
+      spec.empty = "nothing matches \"" .. view.find .. "\""
+    end
+  end
+  table.insert(spec.keys, #spec.keys, { "/", "find" })
   ctx.list(KEY, spec, key_of)
 end
 
@@ -520,6 +571,13 @@ key_of = function(key, ctx)
   end
   if ctx.row then
     view.selected = ctx.row
+  end
+  if key == "/" then
+    -- The words go on the command line: /plugins <view> <words>.
+    shown[window] = nil
+    ctx.close(KEY)
+    ctx.action("compose", "/plugins " .. view.view .. " " .. (view.find or ""))
+    return
   end
   if key == "tab" or key == "shift+tab" then
     local at = table.find(VIEWS, view.view) or 1
@@ -607,12 +665,19 @@ key_of = function(key, ctx)
   end
 end
 
-h7.command("plugins", "The plugin manager: /plugins [installed|profile|problems]", function(args, ctx)
+local USAGE = "The plugin manager: /plugins [installed|browse|updates|profile|problems] [words to find]"
+
+h7.command("plugins", USAGE, function(args, ctx)
   local window = ctx.window or 0
   local view = { view = "installed" }
-  local asked = string.match(args or "", "^%s*(%a+)%s*$")
-  if asked and TITLES[asked] then
-    view.view = asked
+  local rest = string.match(args or "", "^%s*(.-)%s*$") or ""
+  local first, after = string.match(rest, "^(%S+)%s*(.*)$")
+  if first and TITLES[string.lower(first)] then
+    view.view = string.lower(first)
+    rest = after
+  end
+  if rest ~= "" then
+    view.find = rest
   end
   -- Without the manage permission (an edited copy is no longer H7's
   -- own), say how to get it rather than fail.
