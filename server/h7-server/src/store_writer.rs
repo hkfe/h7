@@ -49,14 +49,22 @@ impl StoreWriter {
         self.drain_until(Instant::now() + DRAIN_WAIT, log::write)
     }
 
-    fn drain_until(self, deadline: Instant, report: impl Fn(String)) -> bool {
+    fn drain_until(self, deadline: Instant, report: fn(String)) -> bool {
         self.book.begin_drain();
         let wait = deadline.saturating_duration_since(Instant::now());
         let stopped = self.stopped.recv_timeout(wait);
         let unwritten = self.book.finish_drain();
-        // The stalled writer may hold the log lock. Even reporting the
-        // timeout here could wait forever.
+        // The stalled writer may hold the log lock, so report the timeout
+        // from a thread of its own: shutdown never waits for it.
         if stopped == Err(RecvTimeoutError::Timeout) && !self.thread.is_finished() {
+            let count = unwritten.len();
+            let _ = thread::Builder::new()
+                .name("store-drain-report".into())
+                .spawn(move || {
+                    report(format!(
+                        "timed out writing plugin stores at shutdown ({count} left unwritten)"
+                    ))
+                });
             return false;
         }
         // A disconnected sender can also mean the writer panicked.
