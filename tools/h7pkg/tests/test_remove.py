@@ -228,6 +228,33 @@ class RemoveDataTest(unittest.TestCase):
         self.assertTrue((self.data / ".purge").read_bytes())
         self.assertTrue((self.data.parent / "~612e62" / ".purge").read_bytes())
 
+    def test_live_purge_refuses_a_loose_script_that_would_keep_running(self):
+        self.remove()
+        loose = self.home / "scripts" / "sparkle.luau"
+        loose.write_bytes(b"return {}")
+        with (self.home / "server.lock").open("a+b") as held:
+            self.assertTrue(core._try_lock(held))
+            code, lines = cli.run(["remove", "sparkle", "--purge"], self.env)
+        self.assertEqual(code, 1)
+        self.assertIn("sparkle.luau", lines[0])
+        self.assertFalse(self.data.exists())
+        self.assertTrue(loose.is_file())
+
+    def test_purge_rechecks_for_a_first_write_drained_at_shutdown(self):
+        self.remove()
+        try_lock = core._try_lock
+
+        def finish_shutdown(handle):
+            if Path(handle.name).name == "server.lock" and not self.data.exists():
+                self.data.mkdir(parents=True)
+                (self.data / "store.json").write_bytes(b"data")
+            return try_lock(handle)
+
+        with mock.patch.object(core, "_try_lock", finish_shutdown):
+            lines = self.remove("--purge")
+        self.assertIn("deleted sparkle's data", lines[0])
+        self.assertFalse(self.data.exists())
+
     def test_offline_purge_without_data_needs_no_marker(self):
         self.assertEqual(self.remove("--purge"), ["removed sparkle"])
         self.assertFalse(self.data.exists())

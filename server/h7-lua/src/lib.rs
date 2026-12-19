@@ -950,8 +950,14 @@ fn load_module(lua: &Lua, registry: &Rc<RefCell<Registry>>, name: &str) -> mlua:
             // What it registered before the error goes: it did not load.
             r.exports
                 .retain(|export| export.script != file && export.owner.name != name);
-            before.restore(&mut r, &file);
+            let futures = before.restore(&mut r, &file);
             drop(r);
+            // A cached submodule can still hand out a removed task's future.
+            let cancelled =
+                error::H7Error::new(error::Code::Cancelled, "the script failed to load");
+            for future in futures {
+                let _ = task::cancel_with(lua, registry, &future, &cancelled);
+            }
             // Its own error goes under its own name, once.
             registry.borrow_mut().show(UiPiece::Notice {
                 text: format!("script {file}: {}", clean(&e)),
@@ -991,7 +997,8 @@ impl Registered {
 
     /// Drops the commands, handlers and keys of `file`, puts back what
     /// they replaced, and the theme, motion and words as they were.
-    fn restore(self, r: &mut Registry, file: &str) {
+    /// Returns the futures to cancel once its callbacks are gone.
+    fn restore(self, r: &mut Registry, file: &str) -> Vec<Rc<RefCell<task::FutureState>>> {
         r.commands.retain(|(c, ..)| c.script != file);
         r.handlers.retain(|(_, script, ..)| script != file);
         // Roll back only work registered during this load for the plugin
@@ -1000,7 +1007,11 @@ impl Registered {
         let keep =
             |number: u64, owner: &Rc<PluginId>| number < self.load_number || self.owner != *owner;
         r.timers.retain(|_, t| keep(t.load_number, &t.owner));
-        r.tasks.retain(|_, t| keep(t.ctx.load_number, &t.owner));
+        let futures = r
+            .tasks
+            .extract_if(.., |_, t| !keep(t.ctx.load_number, &t.owner))
+            .filter_map(|(_, t)| t.future)
+            .collect();
         // An on_done callback may already be queued or still on its future.
         let keep_call = |call: &task::DoneCall| keep(call.ctx.load_number, &call.owner);
         r.ready.retain(|ready| match ready {
@@ -1036,6 +1047,7 @@ impl Registered {
         r.theme = self.theme;
         r.motion = self.motion;
         r.words = self.words;
+        futures
     }
 }
 

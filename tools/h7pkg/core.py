@@ -1126,6 +1126,13 @@ def _check_purge(home: Path, folder: Path) -> None:
         raise Failure(f"refusing to purge a linked data folder: {folder}")
 
 
+def _check_live_purge(home: Path, names: list[str]) -> None:
+    # A loose script survives removal and keeps using its old store generation.
+    for script in plugins_dir(home).glob("*.luau"):
+        if script.suffix == ".luau" and script.stem in names and script.is_file():
+            raise Failure(f"stop H7 before purging data used by {script.name}")
+
+
 def _remove_retired(retired: Path) -> None:
     # As in store.rs, persist the rename before removing even the marker.
     # A previous attempt may have stopped before syncing the directory.
@@ -1171,6 +1178,7 @@ def _purge_data(home: Path, name: str, folder: Path, retired: Path) -> str | Non
                 os.replace(folder, retired)
                 _remove_retired(retired)
             return f"deleted {name}'s data in {folder}"
+    _check_live_purge(home, [name])  # H7 may have started since the checks in remove.
     # Even the first write can be queued in memory with no directory yet.
     _mark_purge(folder)
     return (
@@ -1198,12 +1206,17 @@ def remove(
                 # local plugin names as remove, including escaped ones.
                 plugin_folder(home.path, name)
                 with (home.path / "server.lock").open("a+b") as handle:
-                    if _try_lock(handle):
+                    # The server may have drained its first write before unlocking.
+                    if _try_lock(handle) and not any(path.is_dir() for path in folders):
                         raise Failure(f"{name} is not installed")
         if purge:
             # Before anything is removed: a refusal leaves everything as it was.
             for path in folders:
                 _check_purge(home.path, path)
+    if purge:
+        with (home.path / "server.lock").open("a+b") as handle:
+            if not _try_lock(handle):
+                _check_live_purge(home.path, names)
     names = [name for name in data if name in installed]
     if not force:
         for name in names:

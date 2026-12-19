@@ -222,6 +222,45 @@ return f"#,
 }
 
 #[test]
+fn a_failed_load_cancels_the_future_a_cached_submodule_returned() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("p");
+    fs::create_dir(&plugin).unwrap();
+    write(
+        &plugin,
+        "extra.luau",
+        "return h7.spawn(function() return true end)",
+    );
+    write(
+        &plugin,
+        "bad.luau",
+        r#"h7.require("p/extra"):on_done(function() error("rolled back callback") end)
+error("load failed")"#,
+    );
+    write(
+        &plugin,
+        "init.luau",
+        r#"assert(not pcall(h7.require, "p/bad"))
+local f = h7.require("p/extra")
+f:on_done(function(_, err)
+  h7.after(0, function(ctx)
+    local _, awaited = f:await()
+    ctx.notify(err.code .. " " .. awaited.code)
+  end)
+end)"#,
+    );
+    let mut scripts = Scripts::load(vec![dir.path().into()]);
+    let said = notices(&scripts.take_output());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("load failed"), "{said:?}");
+    assert!(scripts.run_timers());
+    assert_eq!(
+        notices(&scripts.take_output()),
+        ["h7/cancelled h7/cancelled"]
+    );
+}
+
+#[test]
 fn every_repeats_no_faster_than_the_minimum_until_cancelled() {
     let dir = tempfile::tempdir().unwrap();
     write(

@@ -234,6 +234,48 @@ end)"#,
 }
 
 #[test]
+fn a_marker_read_error_during_discovery_can_recover_without_a_reload() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("plugin-data/p");
+    let marker = dir.join(".purge");
+    fs::create_dir_all(&marker).unwrap(); // Cannot be read as a file.
+    fs::write(
+        home.path().join("p.luau"),
+        r#"h7.command("use", "", function(_, ctx)
+  assert(h7.store.get("k") == nil)
+  assert(h7.store.flush():await())
+  assert(h7.store.set("k", "new"))
+  ctx.notify(h7.store.get("k"))
+end)
+h7.command("late", "", function(_, ctx)
+  assert(not h7.store.set("k", "stale"))
+  ctx.notify("blocked")
+end)"#,
+    )
+    .unwrap();
+    let book = StoreBook::new(home.path());
+    let runtime = || {
+        Scripts::load_with(Setup {
+            dirs: vec![home.path().into()],
+            store: Some(book.clone()),
+            ..Setup::default()
+        })
+    };
+    let mut scripts = runtime();
+    let mut delayed = runtime();
+    fs::remove_dir(&marker).unwrap();
+    fs::write(&marker, "first").unwrap();
+    assert_eq!(run(&mut scripts, "use", ""), ["new"]);
+    // Neither the recovered binding nor another runtime still waiting
+    // for its first use may adopt a purge after the script was removed.
+    fs::remove_file(home.path().join("p.luau")).unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::write(&marker, "second").unwrap();
+    assert_eq!(run(&mut delayed, "late", ""), ["blocked"]);
+    assert_eq!(run(&mut scripts, "late", ""), ["blocked"]);
+}
+
+#[test]
 fn an_unreadable_store_is_not_replaced() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("plugin-data/p");
