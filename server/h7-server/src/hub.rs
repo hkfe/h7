@@ -10,8 +10,8 @@
 //! removed, `sessions_changed` goes to all of them, changes close together
 //! in one message (see [`COALESCE`]).
 //!
-//! The sessions that have a chat are kept in the H7 home (see [`kept`]):
-//! the next server holds them again.
+//! The sessions that have a chat, and forks not started yet, are kept in
+//! the H7 home (see [`kept`]): the next server holds them again.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -21,13 +21,15 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_core::{Change, Core, Phase, Session, Snapshot, Update};
+use h7_core::{Change, Core, Phase, Sent, Session, Snapshot, Update};
 use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
-use h7_protocol::{Background, Chat, ErrorCode, Event, ServerMessage, SessionInfo, Slot};
+use h7_protocol::{
+    Background, Chat, ErrorCode, Event, SendResult, SendState, ServerMessage, SessionInfo, Slot,
+};
 
 use crate::conn::{self, Attach, ClientInfo, Conn};
 use crate::events::{self, Blocks, Status};
-use crate::kept::{self, Kept};
+use crate::kept::{self, Kept, KeptFork, Receipt, Settle};
 use crate::log;
 use crate::plugins::{Plugins, RuntimeKey, Shown, TurnFacts, client_view};
 
@@ -187,8 +189,17 @@ struct Live {
     /// Ids the chat had before, if Claude gave it a new one on resume.
     aliases: Vec<String>,
     /// A fork not started yet: the chat it forks. It has no chat id until
-    /// Claude gives it its own, so it is not kept and finds no chat.
+    /// Claude gives it its own, so it finds no chat; it is kept with the
+    /// chat it forks.
     fork_of: Option<String>,
+    /// The message a fork not started yet ends at, if not the last.
+    fork_at: Option<String>,
+    /// What became of its last messages sent with a `send_id`, oldest
+    /// first (see [`Hub::send`]).
+    sends: Vec<Receipt>,
+    /// `chats.json` does not follow the chat's new id yet (see
+    /// [`Hub::read_status`]).
+    settle: Option<Settle>,
     /// A plugin started it in the background, and what it does now.
     background: Option<Background>,
     /// For a background session: where it was started from, told when its
@@ -452,6 +463,9 @@ impl Hub {
             naming,
             aliases: Vec::new(),
             fork_of,
+            fork_at: None,
+            sends: Vec::new(),
+            settle: None,
             background,
             origin: None,
             plugin_bypass: false,
@@ -518,6 +532,18 @@ impl Hub {
                 None
             }
         };
+        // Changes across files a crash cut short are finished first, so
+        // each thread is listed as its chat is named now.
+        for thread in &threads {
+            if let Some(settle) = &thread.settle {
+                let id = thread.id.as_deref().unwrap_or("kept");
+                log::write(format!(
+                    "session {id}: finishing {} -> {} after a restart",
+                    settle.from, thread.chat_id
+                ));
+                self.settle_chat(id, &thread.chat_id, settle);
+            }
+        }
         let extras = self.core.chat_extras();
         // Rules the user wrote that allow nothing: the first window hears
         // why, as it does of threads that could not be reopened.
@@ -530,38 +556,50 @@ impl Hub {
             self.state().unopened.push(e.to_string());
         }
         for thread in threads {
+            let chat = thread.chat();
+            if chat.is_empty() {
+                log::write("a kept thread has no chat and forks none: not held again");
+                continue;
+            }
             if kept::folder_gone(&thread.cwd) {
                 log::write(format!(
-                    "chat {}: its folder {} is gone, not held again",
-                    thread.chat_id,
+                    "chat {chat}: its folder {} is gone, not held again",
                     thread.cwd.display()
                 ));
                 continue;
             }
-            if stored
-                .as_ref()
-                .is_some_and(|ids| !ids.contains(&thread.chat_id))
-            {
+            if stored.as_ref().is_some_and(|ids| !ids.contains(chat)) {
                 log::write(format!(
-                    "chat {}: Claude no longer has it, not held again",
-                    thread.chat_id
+                    "chat {chat}: Claude no longer has it, not held again"
                 ));
                 continue;
             }
-            let extra = extras.get(&thread.chat_id).cloned().unwrap_or_default();
-            let naming = Naming {
-                chat_id: Some(thread.chat_id.clone()),
-                name: extra.name,
-                pinned: extra.pinned,
-                claude_title: thread.title.clone(),
+            let naming = match &thread.fork {
+                // Not started: no chat of its own to read a name from.
+                Some(fork) => Naming {
+                    chat_id: None,
+                    name: fork.name.clone(),
+                    pinned: false,
+                    claude_title: None,
+                },
+                None => {
+                    let extra = extras.get(chat).cloned().unwrap_or_default();
+                    Naming {
+                        chat_id: Some(thread.chat_id.clone()),
+                        name: extra.name,
+                        pinned: extra.pinned,
+                        claude_title: thread.title.clone(),
+                    }
+                }
             };
             match self.reopen_one(&thread, naming) {
-                Ok(id) => log::write(format!("session {id}: chat {} held again", thread.chat_id)),
+                Ok(id) => log::write(format!("session {id}: chat {chat} held again")),
                 Err(e) => {
-                    log::write(format!("cannot reopen chat {}: {e}", thread.chat_id));
+                    log::write(format!("cannot reopen chat {chat}: {e}"));
                     let title = (thread.title.as_deref())
+                        .or(thread.fork.as_ref().and_then(|f| f.name.as_deref()))
                         .or(thread.background.as_ref().map(|b| b.name.as_str()))
-                        .unwrap_or(&thread.chat_id);
+                        .unwrap_or(chat);
                     let notice = format!("could not reopen {}: {e}", h7_core::one_line(title));
                     self.state().unopened.push(notice);
                 }
@@ -573,8 +611,12 @@ impl Hub {
 
     /// Reopens one kept thread as it was.
     fn reopen_one(self: &Arc<Self>, thread: &Kept, naming: Naming) -> std::io::Result<String> {
-        // Dormant: its chat is read, and its `claude` started, once used.
-        let session = self.core.dormant(&thread.chat_id, thread.cwd.clone());
+        let session = match &thread.fork {
+            // A fork not started yet forks again when its first message goes.
+            Some(fork) => self.core.fork(&fork.of, fork.at.clone())?,
+            // Dormant: its chat is read, and its `claude` started, once used.
+            None => self.core.dormant(&thread.chat_id, thread.cwd.clone()),
+        };
         session.set_rules(thread.rules.clone());
         session.set_cost(thread.cost_usd);
         if let Some(model) = &thread.model {
@@ -595,7 +637,7 @@ impl Hub {
         }
         // A file from before it was kept: when the chat last changed.
         let since_ms = (thread.since_ms).or_else(|| {
-            let (chat, _) = self.core.chat(&thread.chat_id)?;
+            let (chat, _) = self.core.chat(thread.chat())?;
             let at = chat.modified.duration_since(std::time::UNIX_EPOCH).ok()?;
             Some(at.as_millis() as u64)
         });
@@ -609,12 +651,15 @@ impl Hub {
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
             live.aliases = thread.aliases.clone();
+            live.fork_at = thread.fork.as_ref().and_then(|f| f.at.clone());
+            live.sends = kept::after_restart(&thread.sends, thread.interrupted);
         }
         if thread.interrupted {
             // Its transcript, read once it is opened, ends with a turn that
             // never finished: the window says why.
             let text = "H7's server stopped while this thread was working or waiting \
-                        for an answer: that turn was cut short. Send a message to go on.";
+                        for an answer: that turn was cut short (interrupted). Send a \
+                        message, such as \"continue\", to go on.";
             self.publish(
                 &id,
                 vec![Event::Notice {
@@ -663,8 +708,9 @@ impl Hub {
     /// Writes the threads to keep, if they changed since last written:
     /// each as its session is now (its status read outside the hub's
     /// lock), so a change its events have not brought to the hub yet is
-    /// kept too. Only the news thread calls it, after each change (see
-    /// [`tell`]), and [`Hub::shutdown`] once more.
+    /// kept too. The news thread calls it after each change (see
+    /// [`tell`]), and [`Hub::shutdown`] once more; [`Hub::send`] and
+    /// [`Hub::read_status`] call it before a step a crash must not undo.
     fn save(&self) {
         let mut memory = self.memory();
         if !memory.serving {
@@ -739,6 +785,7 @@ impl Hub {
                 }
             }
         }
+        let at = spec.at_entry.clone();
         let fork = (self.core)
             .fork(&chat, spec.at_entry)
             .map_err(|e| ForkError::Failed(e.to_string()))?;
@@ -766,7 +813,13 @@ impl Hub {
             pinned: false,
             claude_title: None,
         };
-        Ok(self.add_with(fork, None, Some(naming), None, None))
+        let id = self.add_with(fork, None, Some(naming), None, None);
+        if let Some(live) = self.state().sessions.get_mut(&id) {
+            live.fork_at = at;
+        }
+        // Kept from now on, though it has no chat yet.
+        self.news.wake();
+        Ok(id)
     }
 
     /// Whether this `claude` can fork at a message (`--resume-session-at`),
@@ -1261,39 +1314,124 @@ impl Hub {
                 // finds this session.
                 live.aliases.push(old.clone());
             }
-            (old, new, forked)
+            let settle = match (&old, &new, forked) {
+                (_, Some(_), Some((parent, name))) => Some(Settle {
+                    from: parent,
+                    fork: true,
+                    name,
+                }),
+                (Some(old), Some(_), None) => Some(Settle {
+                    from: old.clone(),
+                    fork: false,
+                    name: None,
+                }),
+                _ => None,
+            };
+            live.settle = settle.clone();
+            (new, settle)
         };
-        match &new_id {
-            (_, Some(new), Some((parent, name))) => {
-                // The chat forked may have a new id by now.
-                let parent = self.current_chat(parent);
-                let parent = &parent;
-                if let Err(e) = self.core.copy_inheritable(parent, new) {
-                    log::write(format!("session {session_id}: fork of {parent}: {e}"));
-                }
-                if let Some(name) = name
-                    && let Err(e) = self.core.rename_chat(new, name)
-                {
-                    log::write(format!("session {session_id}: cannot name fork {new}: {e}"));
-                }
-                // Kept from now on.
-                self.news.wake();
+        if let (Some(new), Some(settle)) = &new_id {
+            // Crash ordering: threads.json names the new id (and what is
+            // left to do) first, then chats.json follows it. A server that
+            // stops in between finishes it at its next start.
+            self.save();
+            self.settle_chat(session_id, new, settle);
+            if let Some(live) = self.state().sessions.get_mut(session_id)
+                && live.settle.as_ref() == Some(settle)
+            {
+                live.settle = None;
             }
-            (Some(old), Some(new), None) => {
-                if let Err(e) = self.core.move_chat(old, new) {
-                    log::write(format!("session {session_id}: {old} -> {new}: {e}"));
-                }
-            }
-            _ => {}
+            // Kept as done.
+            self.news.wake();
         }
-        let new_id = (new_id.0, new_id.1);
-        let naming = self.naming(new_id.1.clone());
+        let naming = self.naming(new_id.0);
         let mut state = self.state();
         if let Some(live) = state.sessions.get_mut(session_id) {
             if live.naming.chat_id == naming.chat_id {
                 live.naming = naming;
             }
             update(session_id, live, None);
+        }
+    }
+
+    /// Sends a message in thread `session_id` with `send`, at most once
+    /// for each `send_id`: an id the thread has a receipt for is not sent
+    /// again, and the reply says what became of it. The receipt is kept
+    /// (written to `threads.json`) before the message goes, so the next
+    /// server knows the id too; one it finds still `sending` is `unknown`.
+    /// None if there is no such thread.
+    pub fn send(
+        &self,
+        session_id: &str,
+        send_id: &str,
+        send: impl FnOnce(&Session) -> std::io::Result<Sent>,
+    ) -> Option<std::io::Result<SendResult>> {
+        let result = |state, duplicate| SendResult {
+            send_id: send_id.into(),
+            state,
+            duplicate,
+        };
+        let session = {
+            let mut state = self.state();
+            let live = state.sessions.get_mut(session_id)?;
+            if let Some(receipt) = live.sends.iter().find(|r| r.id == send_id) {
+                return Some(Ok(result(receipt.state, true)));
+            }
+            live.sends.push(Receipt {
+                id: send_id.into(),
+                state: SendState::Sending,
+            });
+            let over = live.sends.len().saturating_sub(kept::RECEIPTS);
+            live.sends.drain(..over);
+            live.session.clone()
+        };
+        // Kept before it goes: a crash now never makes it go twice.
+        self.save();
+        let sent = send(&session);
+        let state = match &sent {
+            Ok(Sent::Now) => Some(SendState::Accepted),
+            Ok(Sent::Queued) => Some(SendState::Queued),
+            Err(_) => None,
+        };
+        if let Some(live) = self.state().sessions.get_mut(session_id) {
+            match state {
+                Some(state) => {
+                    if let Some(receipt) = live.sends.iter_mut().find(|r| r.id == send_id) {
+                        receipt.state = state;
+                    }
+                }
+                // Not sent: the same id may be sent again.
+                None => live.sends.retain(|r| r.id != send_id),
+            }
+        }
+        self.news.wake();
+        Some(sent.map(|_| result(state.unwrap_or(SendState::Unknown), false)))
+    }
+
+    /// Makes `chats.json` follow chat `chat_id`'s new id (see [`Settle`]):
+    /// a fork inherits its plugin meta and gets its name; a chat resumed
+    /// under a new id takes its extras along. Each step may have been done
+    /// already (a restart finishes what a crash cut short): done again, it
+    /// changes nothing.
+    fn settle_chat(&self, session_id: &str, chat_id: &str, settle: &Settle) {
+        if !settle.fork {
+            let from = &settle.from;
+            if let Err(e) = self.core.move_chat(from, chat_id) {
+                log::write(format!("session {session_id}: {from} -> {chat_id}: {e}"));
+            }
+            return;
+        }
+        // The chat forked may have a new id by now.
+        let parent = self.current_chat(&settle.from);
+        if let Err(e) = self.core.copy_inheritable(&parent, chat_id) {
+            log::write(format!("session {session_id}: fork of {parent}: {e}"));
+        }
+        if let Some(name) = &settle.name
+            && let Err(e) = self.core.rename_chat(chat_id, name)
+        {
+            log::write(format!(
+                "session {session_id}: cannot name fork {chat_id}: {e}"
+            ));
         }
     }
 
@@ -2064,14 +2202,27 @@ fn approve_scope(scope: h7_core::gate::RuleScope) -> Option<h7_protocol::Approve
 }
 
 /// What is kept of a session for the next server, with its status as
-/// `snapshot` says: nothing before it has a chat.
+/// `snapshot` says: nothing before it has a chat, unless it is a fork not
+/// started yet.
 fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
     let status = &snapshot.status;
+    let (chat_id, fork) = match (&status.session_id, &live.fork_of) {
+        (Some(chat), _) => (chat.clone(), None),
+        (None, Some(of)) => {
+            let fork = KeptFork {
+                of: of.clone(),
+                at: live.fork_at.clone(),
+                name: live.naming.name.clone(),
+            };
+            (String::new(), Some(fork))
+        }
+        (None, None) => return None,
+    };
     // Approvals come back off only for a thread a plugin started so.
     let mode = Some(status.mode.clone()).filter(|m| m != BYPASS || live.plugin_bypass);
     Some(Kept {
         id: Some(id.into()),
-        chat_id: status.session_id.clone()?,
+        chat_id,
         cwd: status.cwd.clone(),
         model: status.model.clone(),
         mode,
@@ -2084,6 +2235,9 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
         aliases: live.aliases.clone(),
         cost_usd: status.cost_usd,
         since_ms: live.sent.since_ms,
+        fork,
+        sends: live.sends.clone(),
+        settle: live.settle.clone(),
     })
 }
 

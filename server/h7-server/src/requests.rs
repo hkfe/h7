@@ -67,10 +67,12 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             session_id,
             text,
             attachments,
+            send_id,
             ..
-        } => match images(attachments.unwrap_or_default()) {
-            Ok(images) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
-            Err(failure) => Err(failure),
+        } => match (images(attachments.unwrap_or_default()), send_id) {
+            (Ok(images), None) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+            (Ok(images), Some(send_id)) => send_once(hub, &session_id, &send_id, &text, &images),
+            (Err(failure), _) => Err(failure),
         },
         ClientMessage::SessionApprove {
             session_id,
@@ -331,14 +333,43 @@ fn with_session(
     let session = hub
         .session(session_id)
         .ok_or_else(|| no_session(session_id))?;
-    run(&session).map(|()| json!({})).map_err(|e| {
-        log::write(format!("session {session_id}: {e}"));
-        let code = match e.kind() {
-            io::ErrorKind::NotFound => ErrorCode::NotFound,
-            _ => ErrorCode::ClaudeFailed,
-        };
-        (code, e.to_string())
-    })
+    run(&session)
+        .map(|()| json!({}))
+        .map_err(|e| session_failure(session_id, e))
+}
+
+/// A session's error as a reply, logged.
+fn session_failure(session_id: &str, e: io::Error) -> Failure {
+    log::write(format!("session {session_id}: {e}"));
+    let code = match e.kind() {
+        io::ErrorKind::NotFound => ErrorCode::NotFound,
+        _ => ErrorCode::ClaudeFailed,
+    };
+    (code, e.to_string())
+}
+
+/// The longest `send_id` taken.
+const MAX_SEND_ID: usize = 128;
+
+/// `session.send` with a `send_id`: sent at most once (see [`Hub::send`]).
+fn send_once(
+    hub: &Hub,
+    session_id: &str,
+    send_id: &str,
+    text: &str,
+    images: &[Image],
+) -> Result<serde_json::Value, Failure> {
+    if send_id.is_empty() || send_id.len() > MAX_SEND_ID {
+        return Err((
+            ErrorCode::BadRequest,
+            format!("a send_id is 1 to {MAX_SEND_ID} bytes"),
+        ));
+    }
+    match hub.send(session_id, send_id, |s| s.deliver(text, images)) {
+        None => Err(no_session(session_id)),
+        Some(Ok(result)) => Ok(json!(result)),
+        Some(Err(e)) => Err(session_failure(session_id, e)),
+    }
 }
 
 /// H7's and Claude's commands; with a session, those of its folder and its

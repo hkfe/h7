@@ -16,6 +16,7 @@ import {
   type Event,
   MIN_PROTOCOL,
   PROTOCOL,
+  type SendResult,
   type ServerMessage,
   type SessionResult,
   type SessionsListResult,
@@ -51,7 +52,8 @@ export interface Results {
   "session.open": SessionResult
   "session.detach": Record<string, never>
   "session.close": Record<string, never>
-  "session.send": Record<string, never>
+  /** A `SendResult` when the request has a `send_id`. */
+  "session.send": Record<string, never> | SendResult
   "session.approve": Record<string, never>
   "session.answer": Record<string, never>
   "session.interrupt": Record<string, never>

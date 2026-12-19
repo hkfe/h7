@@ -99,6 +99,13 @@ client declares (`protocol/rust/src/caps.rs`).
   client without it, protocol 6 included, never gets a form.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
+- `session.send` takes an optional `send_id`, the client's own id for
+  the message. Its reply is then `{send_id, state, duplicate}`: `state`
+  is `sending`, `queued`, `accepted`, `interrupted` (the server stopped
+  before its turn ended) or `unknown` (the server stopped while sending
+  it or while it was queued). The thread keeps the last 32 ids across
+  restarts, and an id it has is never sent again (`duplicate: true`). An
+  empty `send_id`, or one over 128 bytes, is `bad_request`.
 
 ## 6
 

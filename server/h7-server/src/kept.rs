@@ -16,7 +16,13 @@
 //! background (and if that ended). The chat itself is in Claude's files; a dormant thread
 //! reads it when a window opens it or a message comes, and its `claude`
 //! starts with `--resume`. Only a thread closed with `session.close` is
-//! forgotten (or one dropped before it ever had a chat).
+//! forgotten (or one dropped before it ever had a chat). A fork not
+//! started yet is kept too, with the chat it forks: it has no chat yet.
+//!
+//! Each thread also keeps the receipts of its last messages sent with a
+//! `send_id`, so the same id is never sent twice, even by the next server;
+//! and a change across files not finished yet (a chat's new id, a fork's
+//! first id), which the next server finishes ([`Settle`]).
 
 use std::fs;
 use std::io::{self, Write};
@@ -24,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use h7_core::Rule;
-use h7_protocol::Background;
+use h7_protocol::{Background, SendState};
 use serde::{Deserialize, Serialize};
 
 use crate::log;
@@ -38,7 +44,9 @@ pub struct Kept {
     /// The thread's id; none in a file from before ids were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Claude's id for the chat.
+    /// Claude's id for the chat; none for a fork not started yet. Left
+    /// out then, so a server from before forks were kept skips it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub chat_id: String,
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +86,89 @@ pub struct Kept {
     /// next server lists it as idle since then, not since it started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
+    /// A fork not started yet: what it forks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<KeptFork>,
+    /// What became of its last messages sent with a `send_id`, oldest
+    /// first (at most [`RECEIPTS`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<Receipt>,
+    /// A change to `chats.json` that follows a new chat id, if it was not
+    /// known to be done when this was written: the next server does it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settle: Option<Settle>,
+}
+
+impl Kept {
+    /// The chat the thread opens: its own, or the one a fork not started
+    /// yet forks.
+    pub fn chat(&self) -> &str {
+        match &self.fork {
+            Some(fork) => &fork.of,
+            None => &self.chat_id,
+        }
+    }
+}
+
+/// A fork not started yet (see [`Kept::fork`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeptFork {
+    /// The chat it forks.
+    pub of: String,
+    /// The message it ends at, if not the last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// Its name; its chat gets it once it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// The steps that follow a chat's new id, written before they are done
+/// (crash ordering): `threads.json` names the new id first, then
+/// `chats.json` follows it, then this is cleared. Each step can be done
+/// twice, so the next server simply does them all again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Settle {
+    /// The id the chat had, or the chat a fork forked.
+    pub from: String,
+    /// A fork's first id: its extras are inherited from `from` and it is
+    /// named; else the chat was resumed under a new id and its extras
+    /// move from `from`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork: bool,
+    /// A fork's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// What became of one message sent with a `send_id`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub id: String,
+    pub state: SendState,
+}
+
+/// The most receipts a thread keeps.
+pub const RECEIPTS: usize = 32;
+
+/// A thread's receipts as the next server holds them: what was being sent
+/// or waited in the queue when the server stopped is not known to have
+/// reached the agent (`unknown`); the last message the agent had is
+/// `interrupted` if its turn was cut short.
+pub fn after_restart(sends: &[Receipt], interrupted: bool) -> Vec<Receipt> {
+    let mut sends = sends.to_vec();
+    for receipt in &mut sends {
+        if matches!(receipt.state, SendState::Sending | SendState::Queued) {
+            receipt.state = SendState::Unknown;
+        }
+    }
+    // The turn cut short is the last one the agent had.
+    let last = (sends.iter_mut().rev())
+        .find(|r| matches!(r.state, SendState::Accepted | SendState::Interrupted));
+    if interrupted && let Some(last) = last {
+        last.state = SendState::Interrupted;
+    }
+    sends
 }
 
 fn is_zero(cost: &f64) -> bool {
@@ -542,18 +633,114 @@ mod tests {
             aliases: vec!["old".into()],
             cost_usd: 1.5,
             since_ms: Some(2),
+            fork: None,
+            sends: Vec::new(),
+            settle: None,
         };
-        write(temp.path(), 7, &[thread.clone(), thread]).unwrap();
+        let receipts = Kept {
+            sends: vec![Receipt {
+                id: "w1-1".into(),
+                state: SendState::Accepted,
+            }],
+            settle: Some(Settle {
+                from: "older".into(),
+                fork: false,
+                name: None,
+            }),
+            ..thread.clone()
+        };
+        // A fork not started yet has no chat: an old server skips it
+        // rather than take the chat it forks for its own.
+        let fork = Kept {
+            chat_id: String::new(),
+            fork: Some(KeptFork {
+                of: "chat".into(),
+                at: None,
+                name: Some("later".into()),
+            }),
+            ..thread.clone()
+        };
+        write(temp.path(), 7, &[thread.clone(), receipts, fork]).unwrap();
         let text = fs::read_to_string(temp.path().join(FILE)).unwrap();
         let stored: v020::Stored = serde_json::from_str(&text).unwrap();
         assert_eq!(stored.epoch, 7);
-        assert_eq!(stored.threads.len(), 2);
-        for value in stored.threads {
-            let old: v020::Kept = serde_json::from_value(value).unwrap();
+        assert_eq!(stored.threads.len(), 3);
+        let read: Vec<v020::Kept> = (stored.threads.into_iter())
+            .filter_map(|value| serde_json::from_value(value).ok())
+            .collect();
+        assert_eq!(read.len(), 2);
+        for old in read {
             assert_eq!(old.chat_id, "chat");
             assert_eq!(old.rules.len(), 4);
             assert!(old.background.is_some_and(|b| b.ended && b.tools == 2));
         }
+    }
+
+    fn receipt(id: &str, state: SendState) -> Receipt {
+        Receipt {
+            id: id.into(),
+            state,
+        }
+    }
+
+    // A crash left the window guessing whether its message got through,
+    // and a retry could send it twice.
+    #[test]
+    fn receipts_after_a_restart_say_what_is_known() {
+        use SendState::*;
+        let sends = vec![
+            receipt("a", Accepted),
+            receipt("b", Accepted),
+            receipt("c", Queued),
+            receipt("d", Sending),
+        ];
+        let cut = after_restart(&sends, true);
+        assert_eq!(
+            cut,
+            vec![
+                receipt("a", Accepted),
+                receipt("b", Interrupted),
+                receipt("c", Unknown),
+                receipt("d", Unknown),
+            ]
+        );
+        let ended = after_restart(&sends[..2], false);
+        assert_eq!(ended, sends[..2].to_vec());
+        // Read back after one more restart, nothing changes.
+        assert_eq!(after_restart(&cut, true), cut);
+    }
+
+    #[test]
+    fn a_fork_not_started_names_the_chat_it_forks() {
+        let fork = Kept {
+            id: Some("s1-2".into()),
+            chat_id: String::new(),
+            cwd: PathBuf::from("/a"),
+            model: None,
+            mode: None,
+            effort: None,
+            background: None,
+            title: None,
+            plugin_bypass: false,
+            interrupted: false,
+            rules: Vec::new(),
+            aliases: Vec::new(),
+            cost_usd: 0.0,
+            since_ms: None,
+            fork: Some(KeptFork {
+                of: "parent".into(),
+                at: Some("m1".into()),
+                name: Some("later".into()),
+            }),
+            sends: Vec::new(),
+            settle: None,
+        };
+        assert_eq!(fork.chat(), "parent");
+        let home = tempfile::tempdir().unwrap();
+        write(home.path(), 2, std::slice::from_ref(&fork)).unwrap();
+        let text = fs::read_to_string(home.path().join(FILE)).unwrap();
+        assert!(!text.contains("chat_id"), "{text}");
+        assert_eq!(read(home.path()).unwrap().threads, vec![fork]);
     }
 
     // A thread whose folder could not be reached at start (a network or
@@ -612,6 +799,16 @@ mod tests {
                 aliases: vec!["c0".into()],
                 cost_usd: 1.25,
                 since_ms: Some(1_700_000_000_000),
+                fork: None,
+                sends: vec![
+                    receipt("w1-1", SendState::Accepted),
+                    receipt("w1-2", SendState::Unknown),
+                ],
+                settle: Some(Settle {
+                    from: "c0".into(),
+                    fork: true,
+                    name: Some("fork: x".into()),
+                }),
             },
             Kept {
                 id: None,
@@ -633,6 +830,9 @@ mod tests {
                 aliases: Vec::new(),
                 cost_usd: 0.0,
                 since_ms: None,
+                fork: None,
+                sends: Vec::new(),
+                settle: None,
             },
         ];
         write(home.path(), 3, &threads).unwrap();
@@ -711,6 +911,9 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            fork: None,
+            sends: Vec::new(),
+            settle: None,
         };
         write(home.path(), 5, &[kept("s5-1")]).unwrap();
         let whole = fs::read_to_string(home.path().join(FILE)).unwrap();
@@ -963,6 +1166,9 @@ mod tests {
             aliases: Vec::new(),
             cost_usd: 0.0,
             since_ms: None,
+            fork: None,
+            sends: Vec::new(),
+            settle: None,
         };
         std::thread::scope(|scope| {
             for n in 0..8 {

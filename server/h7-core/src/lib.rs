@@ -33,7 +33,7 @@ pub use h7_history::{
 };
 pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
 pub use rules::Rule;
-pub use session::{EFFORTS, Phase, Session, Snapshot, Status, Transition, Update};
+pub use session::{EFFORTS, Phase, Sent, Session, Snapshot, Status, Transition, Update};
 
 use h7_history::Entry;
 

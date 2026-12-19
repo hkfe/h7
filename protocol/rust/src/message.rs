@@ -69,6 +69,12 @@ pub enum ClientMessage {
         /// Images sent with the text (files go in the text as `@path`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attachments: Option<Vec<Attachment>>,
+        /// Protocol 7: the client's own id for this message, unique per
+        /// thread. The reply is then a [`SendResult`], and the same id sent
+        /// again (after a reconnect, or to the next server) is never sent
+        /// twice: the reply says what became of the first.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        send_id: Option<String>,
     },
     #[serde(rename = "session.approve")]
     SessionApprove {
@@ -515,6 +521,37 @@ pub struct SessionResult {
     /// events that follow the reply go on from it, one after another.
     #[serde(default)]
     pub seq: u64,
+}
+
+/// `result` of `session.send` with a `send_id` (protocol 7).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SendResult {
+    pub send_id: String,
+    pub state: SendState,
+    /// The id was sent before: nothing was sent now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub duplicate: bool,
+}
+
+/// What became of a message sent with a `send_id` (protocol 7).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendState {
+    /// On its way to the agent now.
+    Sending,
+    /// It waits for the running turn to end.
+    Queued,
+    /// The agent has it.
+    Accepted,
+    /// The agent had it, and the server stopped before its turn ended.
+    Interrupted,
+    /// The server stopped while sending it, or while it was queued:
+    /// whether the agent got it is not known. The transcript shows.
+    Unknown,
 }
 
 /// `result` of `sessions.list`.

@@ -133,8 +133,19 @@ fn client_messages() {
             session_id: "s1".into(),
             text: "hi".into(),
             attachments: None,
+            send_id: None,
         },
         json!({"type":"session.send","id":6,"session_id":"s1","text":"hi"}),
+    );
+    check(
+        C::SessionSend {
+            id: 6,
+            session_id: "s1".into(),
+            text: "hi".into(),
+            attachments: None,
+            send_id: Some("w1-42".into()),
+        },
+        json!({"type":"session.send","id":6,"session_id":"s1","text":"hi","send_id":"w1-42"}),
     );
     check(
         C::SessionSend {
@@ -145,6 +156,7 @@ fn client_messages() {
                 media_type: "image/png".into(),
                 data: "iVBORw0K".into(),
             }]),
+            send_id: None,
         },
         json!({"type":"session.send","id":7,"session_id":"s1","text":"what is in [Image #1]?",
                "attachments":[{"kind":"image","media_type":"image/png","data":"iVBORw0K"}]}),
@@ -1008,6 +1020,29 @@ fn answered_serialises_as_type_answered() {
 
 #[test]
 fn shapes_and_results() {
+    check(
+        SendResult {
+            send_id: "w1-42".into(),
+            state: SendState::Accepted,
+            duplicate: false,
+        },
+        json!({"send_id":"w1-42","state":"accepted"}),
+    );
+    check(
+        SendResult {
+            send_id: "w1-42".into(),
+            state: SendState::Unknown,
+            duplicate: true,
+        },
+        json!({"send_id":"w1-42","state":"unknown","duplicate":true}),
+    );
+    for (state, name) in [
+        (SendState::Sending, "sending"),
+        (SendState::Queued, "queued"),
+        (SendState::Interrupted, "interrupted"),
+    ] {
+        assert_eq!(serde_json::to_value(state).unwrap(), json!(name));
+    }
     let chat = Chat {
         id: "c1".into(),
         title: "T".into(),

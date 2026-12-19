@@ -4,7 +4,7 @@
 import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
-import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
+import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type SendState, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
 
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
@@ -57,6 +57,8 @@ interface Session {
   waiting: Map<string, (reply: ClientMessage) => void>
   /** Messages sent during a turn, each run as a turn of its own after it. */
   queued: string[]
+  /** What became of each message sent with a `send_id`. */
+  sends: Map<string, SendState>
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
   pieces: Map<string, UiPiece>
 }
@@ -272,6 +274,7 @@ export class MockServer {
           turn: 0,
           waiting: new Map(),
           queued: [],
+          sends: new Map(),
           pieces: new Map(),
         }
         this.sessions.set(id, s)
@@ -293,9 +296,18 @@ export class MockServer {
         for (const x of s.clients) if (x !== c) this.write(x, { type: "event", session_id: m.session_id, seq: s.seq, event: ended })
         return this.tell([], [m.session_id])
       }
-      case "session.send":
+      case "session.send": {
         if (!needSession()) return
-        this.ok(c, m.id)
+        const sendId = m.send_id
+        if (sendId !== undefined) {
+          // As the server does: an id is sent at most once.
+          if (sendId.length === 0 || sendId.length > 128) return this.error(c, m.id, "bad_request", "a send_id is 1 to 128 bytes")
+          const had = session!.sends.get(sendId)
+          if (had) return this.ok(c, m.id, { send_id: sendId, state: had, duplicate: true })
+        }
+        const state: SendState = session!.info.busy ? "queued" : "accepted"
+        if (sendId !== undefined) session!.sends.set(sendId, state)
+        this.ok(c, m.id, sendId === undefined ? {} : { send_id: sendId, state })
         // As the server does: a message sent during a turn waits for it to end.
         if (session!.info.busy) {
           session!.queued.push(m.text)
@@ -303,6 +315,7 @@ export class MockServer {
           return
         }
         return this.runTurn(session!, m.text)
+      }
       case "session.approve":
       case "session.answer": {
         if (!needSession()) return

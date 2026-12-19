@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use h7_core::{Approval, Core, Event, Open, Phase, Scope};
+use h7_core::{Approval, Core, Event, Open, Phase, Scope, Sent};
 use serde_json::{Value, json};
 
 fn fake_claude() -> PathBuf {
@@ -884,12 +884,13 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     fs::write(dir.join("fake-claude.jsonl"), format!("{turn}\n{turn}")).unwrap();
     let session = world.core.open(Open::New(dir.clone())).unwrap();
     let events = session.subscribe();
-    session.send("create a file").unwrap();
+    assert_eq!(session.deliver("create a file", &[]).unwrap(), Sent::Now);
     let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
     let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
         unreachable!()
     };
-    session.send("also update the docs").unwrap();
+    let queued = session.deliver("also update the docs", &[]).unwrap();
+    assert_eq!(queued, Sent::Queued);
     // Held: claude got one message so far.
     let users = |dir: &Path| {
         (log_lines(dir).into_iter())

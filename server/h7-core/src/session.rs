@@ -87,6 +87,15 @@ pub enum Phase {
     Closed,
 }
 
+/// Where a message went (see [`Session::deliver`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    /// To the agent.
+    Now,
+    /// Into the queue: it goes when the running turn ends.
+    Queued,
+}
+
 /// A session's status and phase, read together.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
@@ -552,6 +561,12 @@ impl Session {
 
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
+        self.deliver(text, images).map(|_| ())
+    }
+
+    /// [`Session::send_with`], saying whether the message went to the
+    /// agent now or waits for the running turn to end.
+    pub fn deliver(&self, text: &str, images: &[Image]) -> io::Result<Sent> {
         let _transition = self.transition();
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
@@ -607,7 +622,7 @@ impl Session {
             state.broadcast(Event::Notice {
                 text: "Queued: this message is sent when the current turn ends.".into(),
             });
-            return Ok(());
+            return Ok(Sent::Queued);
         }
         if state.claude.is_none() {
             self.start(&mut state)?;
@@ -617,7 +632,7 @@ impl Session {
         state.claude_mut()?.send(text, images)?;
         state.broadcast(Event::UserMessage { text: text.into() });
         state.status.busy = true;
-        Ok(())
+        Ok(Sent::Now)
     }
 
     /// Answers an approval. An error if it is not open (answered already,
