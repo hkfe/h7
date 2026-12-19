@@ -148,8 +148,22 @@ fn exchanges(records: &[TapRecord], conn: u64) -> Result<Vec<Exchange>, String> 
             continue;
         }
         let body = &record.body;
-        if record.kind == TapKind::WireIn && body.get("redacted").is_some() {
+        if body.get("redacted").is_some() {
             return Err("a --redact recording has no bodies to send again".into());
+        }
+        if record.kind == TapKind::WireIn && is_request(body) {
+            if holds_image(body) {
+                return Err(format!(
+                    "{} sends an image, which the recording keeps only by its size",
+                    kind(body)
+                ));
+            }
+            if holds_null(body) {
+                return Err(format!(
+                    "{} holds a null, which TOML cannot say",
+                    kind(body)
+                ));
+            }
         }
         match record.kind {
             TapKind::WireIn if is_request(body) => {
@@ -174,9 +188,7 @@ fn exchanges(records: &[TapRecord], conn: u64) -> Result<Vec<Exchange>, String> 
             TapKind::WireOut
                 if body.pointer("/event/kind").and_then(Value::as_str) == Some("turn_ended") =>
             {
-                if let (Some(last), Some(thread)) = (out.last_mut(), record.session.clone())
-                    && last.reply.is_some()
-                {
+                if let (Some(last), Some(thread)) = (out.last_mut(), record.session.clone()) {
                     last.ended.push(thread);
                 }
             }
@@ -190,6 +202,34 @@ fn exchanges(records: &[TapRecord], conn: u64) -> Result<Vec<Exchange>, String> 
         ));
     }
     Ok(out)
+}
+
+/// Image data, which the tap replaces with its size and hash.
+fn holds_image(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            (map.contains_key("media_type") && map.get("data").is_some_and(Value::is_object))
+                || map.values().any(holds_image)
+        }
+        Value::Array(items) => items.iter().any(holds_image),
+        _ => false,
+    }
+}
+
+fn holds_null(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Object(map) => map.values().any(holds_null),
+        Value::Array(items) => items.iter().any(holds_null),
+        _ => false,
+    }
+}
+
+/// `text` under `work`: what follows it (`""` for the folder itself), at
+/// a path separator.
+fn under<'a>(text: &'a str, work: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(work)?;
+    (rest.is_empty() || rest.starts_with(['/', '\\'])).then_some(rest)
 }
 
 /// What later requests name, replaced: the work folder and saved ids.
@@ -208,7 +248,7 @@ impl Names {
                     return Ok(json!(format!("${name}")));
                 }
                 if let Some(work) = &self.work
-                    && let Some(rest) = text.strip_prefix(work.as_str())
+                    && let Some(rest) = under(text, work)
                 {
                     return Ok(json!(if rest.is_empty() {
                         "$WORK".to_string()
@@ -252,16 +292,20 @@ pub fn scenario(
     if exchanges.is_empty() {
         return Err(format!("connection {conn} sent no requests"));
     }
-    let mut names = Names::default();
+    let mut names = Names {
+        // The first chat's folder, though a window says `ui.load` for it
+        // first.
+        work: (exchanges.iter())
+            .filter(|e| kind(&e.send) == "session.open")
+            .filter_map(|e| e.send.get("cwd").and_then(Value::as_str))
+            .find(|cwd| !cwd.is_empty())
+            .map(|cwd| cwd.trim_end_matches(['/', '\\']).to_string())
+            // A root folder would make every path one in `$WORK`.
+            .filter(|work| !work.is_empty()),
+        ..Names::default()
+    };
     let mut steps: Vec<Value> = Vec::new();
     for exchange in &exchanges {
-        if names.work.is_none()
-            && kind(&exchange.send) == "session.open"
-            && let Some(cwd) = exchange.send.get("cwd").and_then(Value::as_str)
-            && !cwd.is_empty()
-        {
-            names.work = Some(cwd.to_string());
-        }
         let send = names.rewrite(&exchange.send)?;
         if let Some(cwd) = send.get("cwd").and_then(Value::as_str)
             && !cwd.is_empty()
@@ -279,9 +323,13 @@ pub fn scenario(
             let code = reply.get("code").and_then(Value::as_str).unwrap_or("error");
             step["expect"] = json!({ "type": "error", "code": code });
         }
-        if let Some(thread) = reply
-            .pointer("/result/session/session_id")
-            .and_then(Value::as_str)
+        // The tap shows a `session.open` reply by its size, with the
+        // thread's id beside it; h7-qa reads the whole reply.
+        let open = kind(&exchange.send) == "session.open";
+        let thread = (reply.pointer("/result/session/session_id"))
+            .or_else(|| open.then(|| reply.get("session_id")).flatten())
+            .and_then(Value::as_str);
+        if let Some(thread) = thread
             && !names.threads.contains_key(thread)
         {
             let saved = format!("s{}", names.threads.len() + 1);
@@ -309,7 +357,8 @@ pub fn scenario(
     Ok(format!(
         "# Recorded by h7-qa record from {from} (connection {conn}).\n\
          # It holds what was typed: read it before you share or commit it.\n\
-         # Claude's replies come from the default fixture (text.jsonl).\n\n{text}"
+         # Claude's replies come from the default fixture (text.jsonl), which\n\
+         # replays one turn: a second turn needs a fixture with more.\n\n{text}"
     ))
 }
 
@@ -330,6 +379,16 @@ fn to_toml(value: &Value) -> Option<toml::Value> {
                 .collect(),
         ),
     })
+}
+
+/// The checkout this runs in (the folder with `.git`, from here up):
+/// `qa/private` is ignored there.
+fn checkout() -> Result<PathBuf, String> {
+    let here = std::env::current_dir().map_err(|e| format!("no current folder: {e}"))?;
+    (here.ancestors())
+        .find(|dir| dir.join(".git").exists() && dir.join(".gitignore").is_file())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "run it in the h7 checkout, or give --reviewed --out FILE".into())
 }
 
 /// Runs `h7-qa record`; the path it wrote.
@@ -363,7 +422,10 @@ pub fn run(args: &[String]) -> Result<PathBuf, String> {
     )?;
     let out = match (&args.out, args.reviewed) {
         (Some(out), true) => out.clone(),
-        _ => Path::new("qa").join("private").join(format!("{name}.toml")),
+        _ => checkout()?
+            .join("qa")
+            .join("private")
+            .join(format!("{name}.toml")),
     };
     if out.exists() {
         return Err(format!(
@@ -402,52 +464,55 @@ mod tests {
         }
     }
 
-    fn chat() -> Vec<TapRecord> {
+    fn pair(conn: u64, send: Value, reply: Value) -> Vec<TapRecord> {
         vec![
-            record(
-                TapKind::WireIn,
-                3,
-                json!({"type": "hello", "id": 1, "protocol": 7}),
-            ),
-            record(TapKind::WireOut, 3, json!({"type": "hello_ok", "id": 1})),
-            record(
-                TapKind::WireIn,
-                3,
-                json!({"type": "session.open", "id": 2, "cwd": "/home/me/proj"}),
-            ),
-            record(
-                TapKind::WireOut,
-                3,
-                json!({"type": "ok", "id": 2, "result": {"session": {"session_id": "s9-1", "cwd": "/home/me/proj"}}}),
-            ),
-            // Another window, left out.
-            record(
-                TapKind::WireIn,
-                4,
-                json!({"type": "sessions.list", "id": 2}),
-            ),
-            record(
-                TapKind::WireIn,
-                3,
-                json!({"type": "session.send", "id": 3, "session_id": "s9-1", "text": "read /home/me/proj/a.txt"}),
-            ),
-            record(TapKind::WireOut, 3, json!({"type": "ok", "id": 3})),
-            record(
-                TapKind::WireOut,
-                3,
-                json!({"type": "event", "session_id": "s9-1", "event": {"kind": "turn_ended"}}),
-            ),
-            record(
-                TapKind::WireIn,
-                3,
-                json!({"type": "session.close", "id": 4, "session_id": "nope"}),
-            ),
-            record(
-                TapKind::WireOut,
-                3,
-                json!({"type": "error", "id": 4, "code": "not_found"}),
-            ),
+            record(TapKind::WireIn, conn, send),
+            record(TapKind::WireOut, conn, reply),
         ]
+    }
+
+    fn chat() -> Vec<TapRecord> {
+        let mut out = pair(
+            3,
+            json!({"type": "hello", "id": 1, "protocol": 7}),
+            json!({"type": "hello_ok", "id": 1}),
+        );
+        // A window loads its plugins' UI for the folder first.
+        out.extend(pair(
+            3,
+            json!({"type": "ui.load", "id": 5, "cwd": "/home/me/proj"}),
+            json!({"type": "ok", "id": 5, "result": {}}),
+        ));
+        // As the tap shows a session.open reply: by its size, with the id.
+        out.extend(pair(
+            3,
+            json!({"type": "session.open", "id": 2, "cwd": "/home/me/proj"}),
+            json!({"type": "ok", "id": 2, "session_id": "s9-1", "transcript_events": 0}),
+        ));
+        // Another window, left out.
+        out.push(record(
+            TapKind::WireIn,
+            4,
+            json!({"type": "sessions.list", "id": 2}),
+        ));
+        out.push(record(
+            TapKind::WireIn,
+            3,
+            json!({"type": "session.send", "id": 3, "session_id": "s9-1", "text": "read /home/me/proj/a.txt"}),
+        ));
+        // The turn can end before the reply is queued.
+        out.push(record(
+            TapKind::WireOut,
+            3,
+            json!({"type": "event", "session_id": "s9-1", "event": {"kind": "turn_ended"}}),
+        ));
+        out.push(record(TapKind::WireOut, 3, json!({"type": "ok", "id": 3})));
+        out.extend(pair(
+            3,
+            json!({"type": "session.close", "id": 4, "session_id": "nope"}),
+            json!({"type": "error", "id": 4, "code": "not_found"}),
+        ));
+        out
     }
 
     #[test]
@@ -456,24 +521,44 @@ mod tests {
         let body = text.split_once("\n\n").unwrap().1;
         let parsed = crate::scenario::Scenario::parse(body).unwrap();
         let steps = &parsed.steps;
-        assert_eq!(steps.len(), 4, "{text}");
+        assert_eq!(steps.len(), 5, "{text}");
         assert_eq!(steps[0].send.as_ref().unwrap()["cwd"], "$WORK");
-        assert_eq!(
-            steps[0].save.get("s1").map(String::as_str),
-            Some("result.session.session_id")
-        );
-        let send = steps[1].send.as_ref().unwrap();
+        assert_eq!(steps[1].send.as_ref().unwrap()["cwd"], "$WORK");
+        let saved = steps[1].save.get("s1").map(String::as_str);
+        assert_eq!(saved, Some("result.session.session_id"));
+        let send = steps[2].send.as_ref().unwrap();
         assert_eq!(send["session_id"], "$s1");
         // Only a string that is a path in the folder becomes one in $WORK.
         assert_eq!(send["text"], "read /home/me/proj/a.txt");
         assert!(send.get("id").is_none());
-        assert_eq!(steps[2].expect.as_ref().unwrap()["session_id"], "$s1");
-        assert_eq!(steps[2].within_ms, Some(30_000));
-        assert_eq!(
-            steps[3].expect.as_ref().unwrap(),
-            &json!({"type": "error", "code": "not_found"})
-        );
+        assert_eq!(steps[3].expect.as_ref().unwrap()["session_id"], "$s1");
+        assert_eq!(steps[3].within_ms, Some(30_000));
+        let failed = json!({"type": "error", "code": "not_found"});
+        assert_eq!(steps[4].expect.as_ref().unwrap(), &failed);
         assert!(text.starts_with("# Recorded by h7-qa record from t.jsonl (connection 3)"));
+    }
+
+    #[test]
+    fn a_path_under_the_folder_is_remapped_and_a_sibling_is_refused() {
+        let mut records = pair(
+            3,
+            json!({"type": "session.open", "id": 1, "cwd": "/a/"}),
+            json!({"type": "ok", "id": 1}),
+        );
+        records.extend(pair(
+            3,
+            json!({"type": "files.list", "id": 2, "cwd": "/a/sub"}),
+            json!({"type": "ok", "id": 2}),
+        ));
+        let text = scenario(&records, Some(3), "x", "t").unwrap();
+        assert!(text.contains("${WORK}/sub"), "{text}");
+        records.extend(pair(
+            3,
+            json!({"type": "session.open", "id": 3, "cwd": "/a2"}),
+            json!({"type": "ok", "id": 3}),
+        ));
+        let err = scenario(&records, Some(3), "x", "t").unwrap_err();
+        assert!(err.contains("outside"), "{err}");
     }
 
     #[test]
@@ -487,65 +572,44 @@ mod tests {
 
     #[test]
     fn an_incomplete_trace_is_refused() {
+        let refused = |records: &[TapRecord], why: &str| {
+            let err = scenario(records, Some(3), "x", "t").unwrap_err();
+            assert!(err.contains(why), "{err}");
+        };
         let mut lost = chat();
         lost.push(TapRecord {
             conn: None,
             ..record(TapKind::Lost, 0, json!({"lost": 5}))
         });
-        assert!(
-            scenario(&lost, Some(3), "x", "t")
-                .unwrap_err()
-                .contains("lost 5")
-        );
+        refused(&lost, "lost 5");
         let mut open = chat();
         open.pop();
-        assert!(
-            scenario(&open, Some(3), "x", "t")
-                .unwrap_err()
-                .contains("session.close has no reply")
-        );
-        let redacted = vec![record(
-            TapKind::WireIn,
+        refused(&open, "session.close has no reply");
+        let redacted = pair(
             3,
             json!({"type": "session.send", "id": 1, "redacted": true}),
-        )];
-        assert!(
-            scenario(&redacted, Some(3), "x", "t")
-                .unwrap_err()
-                .contains("--redact")
+            json!({"type": "ok", "id": 1}),
         );
-        let elsewhere = vec![
-            record(
-                TapKind::WireIn,
-                3,
-                json!({"type": "session.open", "id": 1, "cwd": "/a"}),
-            ),
-            record(TapKind::WireOut, 3, json!({"type": "ok", "id": 1})),
-            record(
-                TapKind::WireIn,
-                3,
-                json!({"type": "session.open", "id": 2, "cwd": "/b"}),
-            ),
-            record(TapKind::WireOut, 3, json!({"type": "ok", "id": 2})),
-        ];
-        assert!(
-            scenario(&elsewhere, Some(3), "x", "t")
-                .unwrap_err()
-                .contains("outside")
+        refused(&redacted, "--redact");
+        let image = json!([{"media_type": "image/png", "data": {"bytes": 9, "sha256": "ab"}}]);
+        let images = pair(
+            3,
+            json!({"type": "session.send", "id": 1, "images": image}),
+            json!({"type": "ok", "id": 1}),
         );
-        let dollar = vec![
-            record(
-                TapKind::WireIn,
-                3,
-                json!({"type": "session.send", "id": 1, "text": "${HOME}"}),
-            ),
-            record(TapKind::WireOut, 3, json!({"type": "ok", "id": 1})),
-        ];
-        assert!(
-            scenario(&dollar, Some(3), "x", "t")
-                .unwrap_err()
-                .contains("saved value")
+        refused(&images, "image");
+        let null = pair(
+            3,
+            json!({"type": "ui.form.reply", "id": 1, "value": null}),
+            json!({"type": "ok", "id": 1}),
         );
+        refused(&null, "null");
+        let dollar = pair(
+            3,
+            json!({"type": "session.send", "id": 1, "text": "${HOME}"}),
+            json!({"type": "ok", "id": 1}),
+        );
+        refused(&dollar, "saved value");
     }
 
     #[test]
