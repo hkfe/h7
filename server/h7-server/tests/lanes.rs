@@ -216,3 +216,245 @@ async fn server_stop_replies_and_stops_with_lanes() {
     client.request(json!({"type":"server.stop"})).await.unwrap();
     assert!(server.wait_exit().success());
 }
+
+/// Opens a thread in `dir` and starts the slow command on it: once this
+/// returns, the command holds the plugin thread (and the UI lane).
+async fn running_slow(client: &mut Client, dir: &Path, id: u64) -> Value {
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"]["session_id"].clone();
+    let mut command = slow(id, dir);
+    command["session_id"] = session.clone();
+    client.send_line(&encode(&command)).await;
+    loop {
+        let message = client.next().await.unwrap();
+        if message["type"] == "chats_changed" && message["chat"]["pinned"] == true {
+            return session;
+        }
+        assert_ne!(message["id"], id, "{message}");
+    }
+}
+
+/// Replies to `count` requests, sorted by id.
+async fn replies(client: &mut Client, count: usize) -> Vec<Value> {
+    let mut all = Vec::new();
+    for _ in 0..count {
+        all.push(reply(client).await);
+    }
+    all.sort_by_key(|m| m["id"].as_u64());
+    all
+}
+
+#[tokio::test]
+async fn a_fifth_read_waits_behind_four() {
+    let (_server, mut client, dir) = setup(&["lanes"]).await;
+    let session = running_slow(&mut client, &dir, 100).await;
+    // Four reads that need the plugin thread take the four read slots.
+    for id in 101..=104 {
+        let list = json!({"id":id,"type":"commands.list","cwd":dir});
+        client.send_line(&encode(&list)).await;
+    }
+    client
+        .send_line(&encode(&json!({"id":105,"type":"sessions.list"})))
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The control lane is free: its reply comes first, the fifth read's
+    // does not, since it has no slot until the plugin lets go.
+    let interrupt = json!({"id":106,"type":"session.interrupt","session_id":session});
+    client.send_line(&encode(&interrupt)).await;
+    let first = reply(&mut client).await;
+    assert_eq!(first["id"], 106, "{first}");
+
+    fs::write(dir.join("release"), "").unwrap();
+    let ids: Vec<_> = replies(&mut client, 6)
+        .await
+        .iter()
+        .map(|m| {
+            assert_eq!(m["type"], "ok", "{m}");
+            m["id"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(ids, [100, 101, 102, 103, 104, 105]);
+}
+
+#[tokio::test]
+async fn overload_without_errors_v2_is_busy() {
+    let (_server, mut client, dir) = setup(&["lanes"]).await;
+    for id in 100..164 {
+        client.send_line(&encode(&slow(id, &dir))).await;
+    }
+    client
+        .send_line(&encode(&json!({"id":200,"type":"sessions.list"})))
+        .await;
+    let error = reply(&mut client).await;
+    assert_eq!(error["id"], 200, "{error}");
+    assert_eq!(error["code"], "busy", "{error}");
+    assert!(error.get("retry").is_none(), "{error}");
+    assert!(error.get("after_ms").is_none(), "{error}");
+    fs::write(dir.join("release"), "").unwrap();
+    for id in 100..164 {
+        let message = reply(&mut client).await;
+        assert_eq!(message["id"], id, "{message}");
+    }
+}
+
+#[tokio::test]
+async fn an_approval_is_admitted_with_the_lanes_full() {
+    let (_server, mut client, dir) = setup(&["lanes", "errors.v2"]).await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let session = &opened["session"]["session_id"];
+    client
+        .request(json!({"type":"session.send","session_id":session,"text":"write it"}))
+        .await
+        .unwrap();
+    let asked = client.events_until("approval_needed").await;
+    let request = &asked.last().unwrap()["event"]["request_id"];
+    for id in 100..164 {
+        client.send_line(&encode(&slow(id, &dir))).await;
+    }
+    client
+        .send_line(&encode(&json!({"id":200,"type":"sessions.list"})))
+        .await;
+    let error = reply(&mut client).await;
+    assert_eq!(error["id"], 200, "{error}");
+    assert_eq!(error["code"], "overloaded", "{error}");
+    // A turn waits on this one: it is not refused.
+    let approve = json!({"id":201,"type":"session.approve","session_id":session,
+                         "request_id":request,"decision":"allow"});
+    client.send_line(&encode(&approve)).await;
+    let approved = reply(&mut client).await;
+    assert_eq!(approved["id"], 201, "{approved}");
+    assert_eq!(approved["type"], "ok", "{approved}");
+    fs::write(dir.join("release"), "").unwrap();
+    for id in 100..164 {
+        let message = reply(&mut client).await;
+        assert_eq!(message["id"], id, "{message}");
+    }
+}
+
+#[tokio::test]
+async fn an_id_may_be_reused_while_its_first_request_runs() {
+    let (_server, mut client, dir) = setup(&["lanes", "errors.v2"]).await;
+    running_slow(&mut client, &dir, 100).await;
+    client
+        .send_line(&encode(&json!({"id":100,"type":"sessions.list"})))
+        .await;
+    let read = reply(&mut client).await;
+    assert_eq!(read["id"], 100, "{read}");
+    assert_eq!(read["type"], "ok", "{read}");
+    assert!(read["result"].get("sessions").is_some(), "{read}");
+    fs::write(dir.join("release"), "").unwrap();
+    let command = reply(&mut client).await;
+    assert_eq!(command["id"], 100, "{command}");
+    assert_eq!(command["result"]["handled"], true, "{command}");
+}
+
+#[tokio::test]
+async fn server_stop_answers_every_admitted_request() {
+    let (mut server, mut client, dir) = setup(&["lanes", "errors.v2"]).await;
+    running_slow(&mut client, &dir, 100).await;
+    // Queued behind the running command, and a read that waits on it.
+    client.send_line(&encode(&slow(101, &dir))).await;
+    let list = json!({"id":102,"type":"commands.list","cwd":dir});
+    client.send_line(&encode(&list)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    client
+        .send_line(&encode(&json!({"id":103,"type":"server.stop"})))
+        .await;
+    // The stop and the refusal of what had not started come at once.
+    let early = replies(&mut client, 2).await;
+    assert_eq!(early[0]["id"], 101, "{early:?}");
+    assert_eq!(early[0]["code"], "unavailable", "{early:?}");
+    assert_eq!(early[1]["id"], 103, "{early:?}");
+    assert_eq!(early[1]["type"], "ok", "{early:?}");
+    // What was running finishes and is answered.
+    fs::write(dir.join("release"), "").unwrap();
+    let late = replies(&mut client, 2).await;
+    assert_eq!(late[0]["id"], 100, "{late:?}");
+    assert_eq!(late[0]["result"]["handled"], true, "{late:?}");
+    assert_eq!(late[1]["id"], 102, "{late:?}");
+    assert_eq!(late[1]["type"], "ok", "{late:?}");
+    assert!(server.wait_exit().success());
+}
+
+/// Many long descriptions: one `commands.list` reply is megabytes, far
+/// more than a pipe holds for a client that does not read.
+const BIG: &str = r#"
+for i = 1, 3000 do
+    h7.command("big" .. i, string.rep("x", 2000), function() end)
+end
+"#;
+
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_client_that_stopped_reading() {
+    let mut server = Server::start_with(&[
+        ("H7_PLUGIN_BUDGET_MS", "4000"),
+        ("H7_PLUGIN_CALL_WAIT_MS", "35000"),
+    ]);
+    let scripts = server.home.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::write(scripts.join("slow.luau"), SLOW).unwrap();
+    fs::write(scripts.join("big.luau"), BIG).unwrap();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    let mut client = connect(&server, &["lanes"]).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let list = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        let names: Vec<_> = list["commands"].as_array().unwrap().iter().collect();
+        if names.iter().any(|c| c["name"] == "slow") && names.iter().any(|c| c["name"] == "big3000")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the commands never loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // The command holds the plugin until its budget ends it; the list
+    // waits for the plugin, then queues its big reply after the stop.
+    client.send_line(&encode(&slow(100, &dir))).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let list = json!({"id":101,"type":"commands.list","cwd":dir});
+    client.send_line(&encode(&list)).await;
+    client
+        .send_line(&encode(&json!({"id":102,"type":"server.stop"})))
+        .await;
+    // The client reads nothing more.
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while !server.exited() {
+        assert!(Instant::now() < deadline, "the server did not stop");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    drop(client);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_half_closed_client_gets_every_reply() {
+    let (_server, mut client, dir) = setup(&["lanes"]).await;
+    running_slow(&mut client, &dir, 100).await;
+    let list = json!({"id":101,"type":"commands.list","cwd":dir});
+    client.send_line(&encode(&list)).await;
+    client.send_line(&encode(&slow(102, &dir))).await;
+    client
+        .send_line(&encode(&json!({"id":103,"type":"sessions.list"})))
+        .await;
+    client.close_write().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    fs::write(dir.join("release"), "").unwrap();
+    let ids: Vec<_> = replies(&mut client, 4)
+        .await
+        .iter()
+        .map(|m| {
+            assert_eq!(m["type"], "ok", "{m}");
+            m["id"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(ids, [100, 101, 102, 103]);
+}

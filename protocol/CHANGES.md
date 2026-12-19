@@ -40,7 +40,8 @@ client declares (`protocol/rust/src/caps.rs`).
   `details.limit`; a refused hello has `details.server` and
   `details.client`, the two ranges.
 - With `lanes`, replies can arrive out of order. Match them by request
-  id and keep ids unique while in flight. Session changes and `server.stop`
+  id; the server does not track ids, so an id is free once its reply has
+  come. Session changes and `server.stop`
   run in order, as do `command.run` and `ui.*` in a separate lane. The
   read lane runs up to four requests at once across `chats.list`,
   `sessions.list`, `commands.list` and `session.agent`. Without `lanes`,
@@ -50,6 +51,13 @@ client declares (`protocol/rust/src/caps.rs`).
   running requests across all lanes on one connection. A request over
   either limit is refused immediately with `overloaded`, `retry: true`
   and `after_ms: 200` (`busy` without `errors.v2`).
+  `session.approve`, `session.answer` and `session.interrupt` have 16
+  more slots of their own (lines up to 256 KiB), so a full connection can
+  still let a waiting turn go.
+- With `lanes`, `server.stop` answers every request it admitted: what had
+  not started is refused with `unavailable` (`busy` without `errors.v2`),
+  and what was running gets a few seconds to finish. A client that closes
+  its write half still gets every reply.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,
   `mobile`, or a protocol-6 client), not to `qa`, `debug` or `cli`.
 
