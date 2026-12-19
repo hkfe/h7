@@ -5,13 +5,15 @@
 # (nothing is compiled here), for linux/amd64 and linux/arm64. The build
 # context is a folder holding:
 #
-#   amd64/  the unpacked h7-<version>-x86_64-unknown-linux-gnu archive
-#   arm64/  the unpacked h7-<version>-aarch64-unknown-linux-gnu archive
+#   amd64/          the unpacked h7-<version>-x86_64-unknown-linux-gnu archive
+#   arm64/          the unpacked h7-<version>-aarch64-unknown-linux-gnu archive
+#   entrypoint.sh   packaging/docker/entrypoint.sh
 #
 # Run it, and open the terminal client inside it:
 #
+#   export CLAUDE_CODE_OAUTH_TOKEN=...   # from `claude setup-token`
 #   docker run -d --name h7 \
-#     -e CLAUDE_CODE_OAUTH_TOKEN=... \
+#     -e CLAUDE_CODE_OAUTH_TOKEN \
 #     -v h7-home:/data/h7 -v h7-claude:/home/h7/.claude -v "$PWD":/work \
 #     ghcr.io/hkfe/h7-server
 #   docker exec -it h7 h7
@@ -37,7 +39,8 @@ RUN useradd --create-home --uid 1000 --shell /bin/bash h7 \
     && chown h7:h7 /data/h7 /home/h7/.claude /work
 
 COPY ${TARGETARCH}/ /opt/h7/
-RUN chmod 0755 /opt/h7/h7 /opt/h7/h7-server \
+COPY entrypoint.sh /usr/local/bin/h7-entrypoint
+RUN chmod 0755 /opt/h7/h7 /opt/h7/h7-server /usr/local/bin/h7-entrypoint \
     && ln -s /opt/h7/h7 /usr/local/bin/h7 \
     && ln -s /opt/h7/h7-server /usr/local/bin/h7-server \
     && printf 'docker\n' > /opt/h7/packaged-by \
@@ -46,8 +49,12 @@ RUN chmod 0755 /opt/h7/h7 /opt/h7/h7-server \
 USER h7
 # `none` leaves it out: docker.yml's pull request builds, which only check
 # that the image builds.
+# Downloaded first, not piped: a failed download must fail the build.
 RUN if [ "${CLAUDE_VERSION}" != none ]; then \
-        curl -fsSL https://claude.ai/install.sh | bash -s "${CLAUDE_VERSION}"; \
+        curl -fsSL -o /tmp/claude-install.sh https://claude.ai/install.sh \
+        && bash /tmp/claude-install.sh "${CLAUDE_VERSION}" \
+        && rm /tmp/claude-install.sh \
+        && test -x /home/h7/.local/bin/claude; \
     fi
 
 ENV PATH=/home/h7/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -59,4 +66,4 @@ WORKDIR /work
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD test -S /data/h7/h7.sock || exit 1
 
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/h7-server"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/h7-entrypoint"]

@@ -9,8 +9,8 @@
 #   loginctl enable-linger "$USER"   # keep it running after you log out
 #
 # It expects h7-server in ~/.h7/bin, where install.sh and h7 update put it.
-# From the server-only archive (h7-server-<version>-<target>.tar.gz), copy
-# h7-server and h7pkg/ there, or change ExecStart below.
+# From the server-only archive (h7-server-<version>-<target>.tar.gz), point
+# ExecStart at where you unpacked it (docs/docker.md), not into ~/.h7/bin.
 
 [Unit]
 Description=H7 server
@@ -20,6 +20,9 @@ After=network-online.target
 [Service]
 Type=simple
 ExecStart=%h/.h7/bin/h7-server
+# Stopped the way h7 stops it, so plugins' pending writes are kept and the
+# shutdown is clean; without h7 (the server-only archive), SIGTERM.
+ExecStop=-%h/.h7/bin/h7 stop
 Restart=on-failure
 RestartSec=5
 # Claude Code is looked up on this PATH (or set its path in config.toml).

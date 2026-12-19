@@ -203,7 +203,9 @@ jobs:
           mkdir -p "$out/$server"
           cp "dist/h7-server$exe" LICENSE "$out/$server/"
           cp -R dist/h7pkg "$out/$server/h7pkg"
-          if [ "$RUNNER_OS" != "Windows" ]; then cp packaging/systemd/h7-server.service "$out/$server/"; fi
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            cp packaging/systemd/h7-server.service "$out/$server/"
+          fi
           cat > "$out/$server/README.txt" <<EOF
           h7-server $VERSION ($TARGET), the server only
 
@@ -212,8 +214,7 @@ jobs:
           h7pkg/      the plugin install handler (needs Python 3.9+)
 
           The full archive, h7-$VERSION-$TARGET, adds the terminal client
-          and h7 update. h7-server.service runs it as a systemd user
-          service: see the comments at its top.
+          and h7 update.
 
           https://github.com/${GITHUB_REPOSITORY}
           EOF

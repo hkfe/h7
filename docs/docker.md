@@ -6,8 +6,9 @@ container image, or the `h7-server` archive with a systemd user service.
 ## The image: `ghcr.io/hkfe/h7-server`
 
 Every release publishes it (`.github/workflows/docker.yml`, called by
-`release.yml`), for `linux/amd64` and `linux/arm64`, tagged `X.Y.Z`, `X.Y`
-and `latest` (pre-releases get only `X.Y.Z`). It is built from that
+*Tag release*), for `linux/amd64`, and `linux/arm64` once releases carry
+a Linux arm64 archive. It is tagged `X.Y.Z`, plus `X.Y` and `latest` for
+the latest release (pre-releases get only `X.Y.Z`). It is built from that
 release's Linux archives, so it holds exactly the published binaries.
 
 What is inside (`packaging/docker/h7-server.Dockerfile`):
@@ -21,11 +22,13 @@ What is inside (`packaging/docker/h7-server.Dockerfile`):
 
 It runs `h7-server` in the foreground. The server listens on its local
 socket only (`/data/h7/h7.sock`), so nothing is exposed on the network:
-you talk to it with `docker exec`.
+you talk to it with `docker exec`. `docker stop` stops it the way `h7
+stop` does, so plugins' pending writes are kept.
 
 ```sh
+export CLAUDE_CODE_OAUTH_TOKEN=...   # from `claude setup-token`; not in the command line
 docker run -d --name h7 --restart unless-stopped \
-  -e CLAUDE_CODE_OAUTH_TOKEN=... \
+  -e CLAUDE_CODE_OAUTH_TOKEN \
   -v h7-home:/data/h7 \
   -v h7-claude:/home/h7/.claude \
   -v "$HOME/code":/work \
@@ -64,18 +67,21 @@ next to the full archive: `h7-server`, `h7pkg/`, `LICENSE` and, outside
 Windows, `h7-server.service`, a systemd user unit
 (`packaging/systemd/h7-server.service`):
 
+The unit runs `~/.h7/bin/h7-server`, where `install.sh` and `h7 update`
+put a full install, so with one the unit works as it is. For the server
+only, unpack it somewhere of its own (not into `~/.h7/bin`, which a later
+full install manages) and point the unit there:
+
 ```sh
-mkdir -p ~/.h7/bin
-tar -xzf h7-server-0.4.0-x86_64-unknown-linux-gnu.tar.gz
-cp -R h7-server-0.4.0-x86_64-unknown-linux-gnu/{h7-server,h7pkg} ~/.h7/bin/
+mkdir -p ~/.local/lib && tar -xzf h7-server-0.4.0-x86_64-unknown-linux-gnu.tar.gz -C ~/.local/lib
+ln -sfn h7-server-0.4.0-x86_64-unknown-linux-gnu ~/.local/lib/h7-server
 mkdir -p ~/.config/systemd/user
-cp h7-server-0.4.0-x86_64-unknown-linux-gnu/h7-server.service ~/.config/systemd/user/
+sed 's|%h/.h7/bin/h7-server|%h/.local/lib/h7-server/h7-server|' \
+  ~/.local/lib/h7-server/h7-server.service > ~/.config/systemd/user/h7-server.service
 systemctl --user daemon-reload
 systemctl --user enable --now h7-server
 loginctl enable-linger "$USER"     # keep it running after you log out
 ```
 
-The unit runs `~/.h7/bin/h7-server`, where `install.sh` and `h7 update`
-put it too, so a full install works with the same unit. Clients connect
-on the same machine, or over SSH (`ssh host h7` with the full archive
-installed there).
+Clients connect on the same machine, or over SSH (`ssh host h7` with the
+full archive installed there).

@@ -4,8 +4,10 @@ name: Docker
 # Release's Linux archives (nothing is compiled twice), for linux/amd64
 # and, when the release has that archive, linux/arm64.
 #
-# - release.yml calls it after it publishes vX.Y.Z: tags X.Y.Z and X.Y,
-#   and latest unless X.Y.Z is a pre-release.
+# - Tag release calls it after Release published vX.Y.Z (a job of its own,
+#   so a failure here never holds up the back-merge): tags X.Y.Z, and X.Y
+#   and latest when vX.Y.Z is the latest release (never a pre-release, nor
+#   an older release rebuilt by hand).
 # - By hand (Actions > Docker > Run workflow) with a tag: the same, to
 #   retry or to publish an older release.
 # - On pull requests that change the image: it builds the image from the
@@ -46,8 +48,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # A same-repository pull request gets packages: write too, but never
+    # logs in or pushes (PUSH is false); a fork's gets a read-only token.
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TAG: ${{ inputs.tag }}
       PUSH: ${{ github.event_name != 'pull_request' }}
@@ -58,6 +61,8 @@ jobs:
 
       - name: The release's Linux archives
         id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ -z "$TAG" ]; then
@@ -72,7 +77,16 @@ jobs:
           gh release download "$TAG" --dir download --pattern SHA256SUMS \
             --pattern "h7-$version-x86_64-unknown-linux-gnu.tar.gz" \
             --pattern "h7-$version-aarch64-unknown-linux-gnu.tar.gz"
+          # Every archive taken must be listed, and match.
+          for file in download/h7-*.tar.gz; do
+            [ -e "$file" ] || continue
+            grep -q "  ${file#download/}\$" download/SHA256SUMS || {
+              echo "::error::SHA256SUMS of $TAG does not list ${file#download/}."
+              exit 1
+            }
+          done
           (cd download && sha256sum --ignore-missing -c SHA256SUMS)
+          cp packaging/docker/entrypoint.sh build/
           platforms=""
           for pair in amd64:x86_64 arm64:aarch64; do
             arch="${pair%%:*}"
@@ -92,13 +106,13 @@ jobs:
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           image="ghcr.io/$owner/h7-server"
           tags="$image:$version"
-          case "$version" in
-            *-*) ;;
-            *)
-              IFS=. read -r major minor _ <<< "$version"
-              tags="$tags,$image:$major.$minor,$image:latest"
-              ;;
-          esac
+          # The moving tags only for the latest release (never a pre-release:
+          # GitHub's latest skips them), so rebuilding an old one moves nothing.
+          latest="$(gh release view --json tagName --jq .tagName)"
+          if [ "$TAG" = "$latest" ]; then
+            IFS=. read -r major minor _ <<< "$version"
+            tags="$tags,$image:$major.$minor,$image:latest"
+          fi
           claude=stable
           if [ "$PUSH" != true ]; then claude=none; fi
           echo "Image $image from $TAG for ${platforms#,}: $tags (Claude Code: $claude)"
