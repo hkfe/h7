@@ -289,7 +289,10 @@ impl Resolver for Pinned {
     }
 }
 
-/// The TLS library's cryptography, chosen once.
+/// The TLS library's cryptography, chosen once. rustls deprecates ring's
+/// provider for lacking post-quantum key exchange; aws-lc-rs has it but
+/// needs a heavier C toolchain on every platform H7 builds for.
+#[allow(deprecated)]
 fn crypto() -> Arc<rustls::crypto::CryptoProvider> {
     static PROVIDER: std::sync::OnceLock<Arc<rustls::crypto::CryptoProvider>> =
         std::sync::OnceLock::new();
