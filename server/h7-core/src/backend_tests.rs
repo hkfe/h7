@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use h7_backend::fake::{Call, FakeBackend, Reply};
@@ -322,20 +322,24 @@ fn an_open_ask_defers_the_stop_until_it_is_answered() {
 }
 
 /// Hooks that never answer: a request stays held until the deadline.
-struct Silent;
+/// Each request they are asked about is sent on.
+struct Silent(Sender<()>);
 
 impl Policy for Silent {
     fn active(&self, _: &std::path::Path) -> bool {
         true
     }
-    fn decide(&self, _: GateRequest, _: Duration, _: Box<dyn FnOnce(Verdicts) + Send>) {}
+    fn decide(&self, _: GateRequest, _: Duration, _: Box<dyn FnOnce(Verdicts) + Send>) {
+        let _ = self.0.send(());
+    }
 }
 
 #[test]
 fn a_request_the_hooks_hold_defers_the_stop() {
     let fake = FakeBackend::new("fake");
     let (session, events) = stuck(&fake, Duration::from_millis(50));
-    session.set_policy(Arc::new(Silent));
+    let (asked, held) = mpsc::channel();
+    session.set_policy(Arc::new(Silent(asked)));
     let handle = fake.handles()[0].clone();
     handle.emit(Event::ApprovalNeeded {
         request_id: "r1".into(),
@@ -343,6 +347,8 @@ fn a_request_the_hooks_hold_defers_the_stop() {
         input: json!({"command": "ls"}),
         tool_use_id: None,
     });
+    // Held before the interrupt: the hooks were asked.
+    held.recv_timeout(Duration::from_secs(5)).unwrap();
     session.interrupt().unwrap();
     // Shown once the hooks' deadline passes, long after the timeout: the
     // stop waited for it.
@@ -380,4 +386,43 @@ fn a_second_interrupt_gets_its_own_timeout() {
     until(&events, |e| matches!(e, Event::Ended { .. }));
     assert!(second.elapsed() >= timeout, "{:?}", second.elapsed());
     stopped(&handle);
+}
+
+// An ask answered before the watchdog's first look still gives the turn
+// the whole timeout from the answer.
+#[test]
+fn an_ask_answered_early_gives_the_turn_the_whole_timeout_again() {
+    let fake = FakeBackend::new("fake");
+    let timeout = Duration::from_millis(400);
+    let (session, events) = stuck(&fake, timeout);
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "r1".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "ls"}),
+        tool_use_id: None,
+    });
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.interrupt().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let answered = Instant::now();
+    session.approve("r1", Approval::Allow).unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(answered.elapsed() >= timeout, "{:?}", answered.elapsed());
+    stopped(&handle);
+}
+
+#[test]
+fn an_interrupt_that_could_not_be_sent_still_stops_the_turn() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    fake.fail_interrupt(true);
+    assert!(session.interrupt().is_err());
+    let ended = until(&events, |e| matches!(e, Event::Ended { .. }));
+    let Event::Ended { reason } = ended else {
+        unreachable!()
+    };
+    assert!(reason.contains("interrupt"), "{reason}");
+    stopped(&fake.handles()[0]);
+    assert!(!session.status().running);
 }

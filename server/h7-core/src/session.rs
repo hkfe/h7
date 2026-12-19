@@ -200,6 +200,9 @@ struct State {
     stopping: Option<(u64, u64)>,
     /// Counts interrupts that started a watchdog: each has its own id.
     interrupts: u64,
+    /// When the last open approval or question closed: a stop deferred
+    /// for it gives the turn the whole timeout from then.
+    asks_closed: Option<Instant>,
     /// The effort, or a mode the CLI takes only at launch, changed while
     /// `claude` ran: the next message restarts it with `--resume` and them.
     relaunch: bool,
@@ -291,6 +294,7 @@ impl Session {
             stop_timeout: STOP_TIMEOUT,
             stopping: None,
             interrupts: 0,
+            asks_closed: None,
             subscribers: Vec::new(),
             listeners: Vec::new(),
             agents,
@@ -794,13 +798,16 @@ impl Session {
     /// starts it again, resuming the chat. The clock waits while an
     /// approval or question is open: stopping would drop it. A stop drops
     /// the messages queued behind the turn, with a notice, as when `claude`
-    /// exits on its own (a turn that ends in time sends them).
+    /// exits on its own (a turn that ends in time sends them). An
+    /// interrupt that could not be sent is an error, and is watched too.
     pub fn interrupt(&self) -> io::Result<()> {
         let mut state = self.state();
         let Some(claude) = state.claude.as_mut() else {
             return Ok(());
         };
-        claude.interrupt()?;
+        // Watched even if it did not go: a `claude` whose stdin broke may
+        // still run, and nothing else would end its turn.
+        let sent = claude.interrupt();
         let generation = state.generation;
         let watched = matches!(state.stopping, Some((g, _)) if g == generation);
         if state.status.busy && !watched {
@@ -820,7 +827,7 @@ impl Session {
                 });
             }
         }
-        Ok(())
+        sent
     }
 
     /// How long a turn gets to end after [`Session::interrupt`] before
@@ -963,6 +970,7 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     if let Event::ApprovalCancelled { request_id } = &event
         && state.gating.remove(request_id).is_some()
     {
+        state.ask_closed();
         return true;
     }
     // Never ask the hooks with the lock held: the user answers other
@@ -998,10 +1006,10 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
 
 /// Stops process `generation` if the turn interrupt `id` interrupted has
 /// not ended `timeout` from now. While an approval or question is open it
-/// waits, and gives the turn `timeout` again once the last one is answered.
+/// waits, and gives the turn `timeout` again once the last one closes.
 fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) {
-    let mut due = Instant::now() + timeout;
-    let mut asked = false;
+    let interrupted = Instant::now();
+    let mut due = interrupted + timeout;
     loop {
         thread::sleep(due.saturating_duration_since(Instant::now()));
         let Some(inner) = inner.upgrade() else { return };
@@ -1018,13 +1026,17 @@ fn watch_stop(inner: &Weak<Inner>, generation: u64, id: u64, timeout: Duration) 
             return;
         }
         if !state.pending.is_empty() || !state.gating.is_empty() {
-            asked = true;
             due = Instant::now() + ASK_POLL.min(timeout);
             continue;
         }
-        if asked {
-            asked = false;
-            due = Instant::now() + timeout;
+        // An ask that closed after the interrupt, even before the first
+        // look, gives the turn the whole timeout from then.
+        let from = state
+            .asks_closed
+            .map_or(interrupted, |at| at.max(interrupted));
+        let end = from + timeout;
+        if Instant::now() < end {
+            due = end;
             continue;
         }
         let claude = state.claude.take();
@@ -1096,6 +1108,7 @@ fn gated(inner: &Weak<Inner>, request_id: &str, attempt: u64, verdicts: Option<V
     let Some(held) = state.gating.remove(request_id) else {
         return;
     };
+    state.ask_closed();
     let verdicts = verdicts.filter(|_| Instant::now() <= held.due);
     // Only rules the session still has: one taken back meanwhile allows
     // nothing.
@@ -1366,6 +1379,14 @@ impl State {
         })
     }
 
+    /// An approval or question closed: if none is open now, a deferred
+    /// stop counts its timeout from here.
+    fn ask_closed(&mut self) {
+        if self.pending.is_empty() && self.gating.is_empty() {
+            self.asks_closed = Some(Instant::now());
+        }
+    }
+
     /// Requests held or re-checked for a process that is gone: their
     /// answers no longer count.
     fn forget_gating(&mut self) {
@@ -1517,7 +1538,9 @@ impl State {
                 self.pending.insert(request_id.clone(), asked);
             }
             Event::ApprovalCancelled { request_id } => {
-                self.pending.remove(request_id);
+                if self.pending.remove(request_id).is_some() {
+                    self.ask_closed();
+                }
                 self.offers.remove(request_id);
                 self.regating.remove(request_id);
                 self.vetoed.remove(request_id);
@@ -1634,6 +1657,7 @@ impl State {
                 format!("{request_id} is not open: it was answered or withdrawn"),
             )
         })?;
+        self.ask_closed();
         let changes = self.agents.answered(request_id);
         self.tell(changes);
         self.broadcast(Event::ApprovalResolved {
