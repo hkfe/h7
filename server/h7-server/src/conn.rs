@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use h7_protocol::caps::{self, CapSet};
-use h7_protocol::debug::TapKind;
+use h7_protocol::debug::{TapKind, TapRecord};
 use h7_protocol::framing::{MAX_LINE, encode};
 use h7_protocol::{
     Agent, ClientDeclaration, ClientKind, ClientMessage, ErrorCode, Event, Limits, MIN_PROTOCOL,
@@ -327,28 +327,28 @@ impl Conn {
 
     /// Queues without waiting (see [`Backlog`]).
     fn queue(&self, outgoing: Outgoing) {
-        if tap::listening() {
-            self.tap_out(&outgoing);
-        }
+        let record = if tap::listening() {
+            self.tap_out(&outgoing)
+        } else {
+            None
+        };
         let bytes = outgoing.cost();
         // Counted before the writer can take it.
         self.backlog.queued(bytes);
         if self.outbox.send(outgoing).is_err() {
             self.backlog.written(bytes);
+        } else if let Some(record) = record {
+            tap::emit(|| record);
         }
     }
 
     /// What the tap shows of a message queued for this client. A
     /// `session.open` reply is shown by its size: the transcript is made
     /// into lines later, by the writer.
-    fn tap_out(&self, outgoing: &Outgoing) {
+    fn tap_out(&self, outgoing: &Outgoing) -> Option<TapRecord> {
         match outgoing {
-            Outgoing::Line(text) => {
-                if let Some(record) = tap::wire(TapKind::WireOut, self.id, self.kind(), text) {
-                    tap::emit(|| record);
-                }
-            }
-            Outgoing::Attach(attach) => tap::emit(|| {
+            Outgoing::Line(text) => tap::wire(TapKind::WireOut, self.id, self.kind(), text),
+            Outgoing::Attach(attach) => {
                 let body = json!({
                     "type": "ok",
                     "id": attach.id,
@@ -356,9 +356,14 @@ impl Conn {
                     "transcript_events": attach.transcript.len(),
                     "seq": attach.seq,
                 });
-                tap::record(TapKind::WireOut, Some(self.id), self.kind(), body)
-            }),
-            Outgoing::Flush(_) => {}
+                Some(tap::record(
+                    TapKind::WireOut,
+                    Some(self.id),
+                    self.kind(),
+                    body,
+                ))
+            }
+            Outgoing::Flush(_) => None,
         }
     }
 
@@ -472,6 +477,7 @@ where
         };
     let hub_for_disconnect = Arc::clone(&hub);
     let id = conn.id;
+    let kind = conn.kind();
     let _ = tokio::task::spawn_blocking(move || hub_for_disconnect.disconnect(id)).await;
     drop(conn);
     // A handler still running holds the connection, and a client that
@@ -491,7 +497,7 @@ where
     log::write(format!("client {id} disconnected"));
     life(
         id,
-        None,
+        kind,
         json!({"event": "disconnected", "stopping": stopping}),
     );
     if stopping {
@@ -774,13 +780,15 @@ async fn debug_request(
     }
     match message {
         ClientMessage::DebugTap { filter, .. } => {
-            // The old tap stops first: one stream per client.
+            // The old tap stops first: one stream per client, and no
+            // record of it comes after this reply. Records of the new
+            // one come after it.
             *tapping = None;
+            conn.ok(id, json!({}));
             *tapping = Some(tap::Tapping::start(
                 conn.clone(),
                 filter.unwrap_or_default(),
             ));
-            conn.ok(id, json!({}));
             None
         }
         ClientMessage::DebugUntap { .. } => {

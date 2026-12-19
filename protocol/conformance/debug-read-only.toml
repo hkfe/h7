@@ -20,6 +20,7 @@ expect = { type = "error", code = "forbidden" }
 [[step]]
 send = { type = "sessions.list" }
 expect = { type = "ok", result = { sessions = [] } }
+expect_absent = ["result.sessions.0"]
 
 [[step]]
 send = { type = "debug.state" }

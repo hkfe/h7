@@ -8,8 +8,8 @@
 //! become `"…"`, and image data becomes its size and hash.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_protocol::debug::{TapFilter, TapKind, TapRecord};
 use h7_protocol::{ClientKind, ServerMessage};
@@ -110,10 +110,14 @@ pub fn wire(
     if text.starts_with(r#"{"type":"tap""#) {
         return None;
     }
-    let body = serde_json::from_str(text.trim_end())
-        .unwrap_or_else(|_| json!({"unparsed": cut(text.trim_end(), LONG)}));
+    // A line that is not plain JSON is shown by its size only: its text
+    // could be anything, and could not be redacted.
+    let parsed = serde_json::from_str(text.trim_end()).ok();
+    let unparsed = parsed.is_none();
+    let body = parsed.unwrap_or_else(|| json!({"unparsed": true}));
     let mut record = record(kind, Some(conn), client_kind, body);
     record.bytes = Some(text.len() as u64);
+    record.sensitive |= unparsed;
     Some(record)
 }
 
@@ -123,26 +127,39 @@ fn session_of(body: &Value) -> Option<String> {
         .get("session_id")
         .or_else(|| body.pointer("/session/session_id"))
         .or_else(|| body.pointer("/result/session/session_id"));
-    found.and_then(Value::as_str).map(String::from)
+    (found.and_then(Value::as_str)).map(|id| cut(id, ID))
 }
 
-/// Whether a body can hold what a person typed or a model said.
+/// A thread id longer than this is cut (a real one is a few characters).
+const ID: usize = 128;
+
+/// Whether a body can hold what a person typed or a model said: all but
+/// the messages known to carry only names, ids and settings.
 fn sensitive(body: &Value) -> bool {
+    if body.get("msg").is_some() {
+        return true;
+    }
     let kind = body.get("type").and_then(Value::as_str).unwrap_or("");
-    matches!(
+    !matches!(
         kind,
-        "session.send"
-            | "session.approve"
-            | "session.answer"
-            | "command.run"
-            | "ui.key"
-            | "ok"
-            | "event"
-            | "transcript"
-            | "ui"
-            | "chats_changed"
-            | "sessions_changed"
-    ) || body.get("msg").is_some()
+        "hello"
+            | "hello_ok"
+            | "sessions.list"
+            | "chats.list"
+            | "commands.list"
+            | "backends.list"
+            | "session.open"
+            | "session.detach"
+            | "session.close"
+            | "session.interrupt"
+            | "session.set_model"
+            | "session.set_mode"
+            | "server.stop"
+            | "server_stopping"
+            | "debug.tap"
+            | "debug.untap"
+            | "debug.state"
+    )
 }
 
 /// `body` with secrets and image data replaced and, if it is still over
@@ -156,10 +173,17 @@ pub fn bound(body: Value) -> Value {
     if size(&cut) <= MAX_BODY {
         return cut;
     }
+    // Only short strings and numbers are kept: what is left always fits.
     let mut summary = Map::new();
     for key in ["type", "id", "kind", "session_id", "code"] {
-        if let Some(value) = body.get(key) {
-            summary.insert(key.into(), shorten(value.clone()));
+        match body.get(key) {
+            Some(Value::String(text)) => {
+                summary.insert(key.into(), json!(cut(text, ID)));
+            }
+            Some(number @ Value::Number(_)) => {
+                summary.insert(key.into(), number.clone());
+            }
+            _ => {}
         }
     }
     summary.insert("cut".into(), json!(size(&body)));
@@ -221,14 +245,23 @@ fn cut(text: &str, max: usize) -> String {
 
 /// One `debug.tap`: records that pass `filter` go to the tapper's
 /// connection until this is dropped (`debug.untap`, another `debug.tap`,
-/// or the client leaving).
-pub struct Tapping(JoinHandle<()>);
+/// or the client leaving). Once dropped, nothing more is queued: the
+/// forwarder sends under `open`, which the drop closes.
+pub struct Tapping {
+    task: JoinHandle<()>,
+    open: Arc<Mutex<bool>>,
+}
 
 impl Drop for Tapping {
     fn drop(&mut self) {
-        self.0.abort();
+        *self.open.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.task.abort();
     }
 }
+
+/// How often a tapper that lost records hears of it, if nothing else
+/// comes to carry the news.
+const LOST_EVERY: Duration = Duration::from_millis(500);
 
 /// Counts a tapper while it lives.
 struct Subscriber(broadcast::Receiver<Arc<TapRecord>>);
@@ -252,23 +285,41 @@ impl Tapping {
     /// and never slows anyone else.
     pub fn start(conn: Conn, filter: TapFilter) -> Tapping {
         let mut listener = Subscriber::new();
-        Tapping(tokio::spawn(async move {
+        let open = Arc::new(Mutex::new(true));
+        let gate = Arc::clone(&open);
+        let task = tokio::spawn(async move {
             let mut lost: u64 = 0;
             loop {
-                let record = match listener.0.recv().await {
-                    Ok(record) => record,
-                    Err(RecvError::Lagged(n)) => {
+                let next = if lost > 0 {
+                    match tokio::time::timeout(LOST_EVERY, listener.0.recv()).await {
+                        Ok(next) => Some(next),
+                        Err(_) => None,
+                    }
+                } else {
+                    Some(listener.0.recv().await)
+                };
+                let record = match next {
+                    Some(Ok(record)) => Some(record),
+                    Some(Err(RecvError::Lagged(n))) => {
                         lost += n;
                         continue;
                     }
-                    Err(RecvError::Closed) => return,
+                    Some(Err(RecvError::Closed)) => return,
+                    // Quiet: say what was lost, if there is room now.
+                    None => None,
                 };
-                if !filter.matches(&record, Some(conn.id)) {
+                if let Some(record) = &record
+                    && !filter.matches(record, Some(conn.id))
+                {
                     continue;
                 }
                 if conn.waiting() > TAP_BACKLOG {
-                    lost += 1;
+                    lost += u64::from(record.is_some());
                     continue;
+                }
+                let open = gate.lock().unwrap_or_else(|e| e.into_inner());
+                if !*open {
+                    return;
                 }
                 if lost > 0 {
                     let note = TapRecord {
@@ -284,12 +335,15 @@ impl Tapping {
                     conn.send_line(line(&ServerMessage::Tap { record: note }));
                     lost = 0;
                 }
-                let message = ServerMessage::Tap {
-                    record: (*record).clone(),
-                };
-                conn.send_line(line(&message));
+                if let Some(record) = record {
+                    let message = ServerMessage::Tap {
+                        record: (*record).clone(),
+                    };
+                    conn.send_line(line(&message));
+                }
             }
-        }))
+        });
+        Tapping { task, open }
     }
 }
 
