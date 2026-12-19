@@ -131,11 +131,13 @@ local me: string? = nil
 -- that are this dispatch's: from the repo's own branch, which the H7
 -- Dispatch App opens, or opened by you (the agent's fallback, or a fork's).
 -- `--head` matches the branch name in any fork, so others' are left out.
+-- Without your login (`gh api user` failed) only the repo's own branch's.
 -- `fields` are the --json fields; `jq` applies to the filtered list.
 -- Calls `next(result, ctx)` with gh's result.
 local function dispatch_prs(repo: string, branch: string, fields: string, jq: string, cwd: string?, ctx, next)
-  local function list(login: string, ctx)
-    local mine = '[.[] | select((.isCrossRepository | not) or .author.login == "' .. login .. '")]'
+  local function list(login: string?, ctx)
+    local yours = if login then ' or .author.login == "' .. login .. '"' else ""
+    local mine = "[.[] | select((.isCrossRepository | not)" .. yours .. ")]"
     local args = { "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json",
       fields .. ",isCrossRepository,author", "--jq", mine .. jq }
     h7.run({ cmd = "gh", args = args, cwd = cwd }, next)
@@ -145,12 +147,9 @@ local function dispatch_prs(repo: string, branch: string, fields: string, jq: st
   end
   h7.run({ cmd = "gh", args = { "api", "user", "--jq", ".login" }, cwd = cwd }, function(found, ctx)
     local login = if ok(found) then string.match(found.stdout or "", "^%s*([%w%-]+)%s*$") else nil
-    if not login and ok(found) then
-      return next({ code = 1, stdout = "", stderr = "could not read your GitHub login" }, ctx)
-    elseif not login then
-      return next(found, ctx)
+    if login then
+      me = login
     end
-    me = login
     list(login, ctx)
   end)
 end
