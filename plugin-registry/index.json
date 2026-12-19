@@ -9,7 +9,7 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "5ea896b3255599fa0bbf677a39e9aee313ef7ae6c8aa42ac53e1e652a29aeaee",
+      "hash": "8937e5feb86486a4d90980ebfe50f26c4081910889fbb2b82c6b2936d8042e93",
       "min_h7": "0.3.0",
       "requires": [
         "motion"
@@ -122,6 +122,19 @@
       "requires": [],
       "version": "0.3.0"
     },
+    "groups": {
+      "author": "h7",
+      "default": true,
+      "description": "Threads grouped by repository, folder or tag: /group, /tag",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "e8c8f83c2bb810f548fb4493741ae85aa2f5340f19ba9e36ae648356b005668a",
+      "min_h7": "0.3.0",
+      "requires": [],
+      "version": "0.3.0"
+    },
     "models": {
       "author": "h7",
       "default": true,
@@ -144,6 +157,19 @@
         "plugin.toml"
       ],
       "hash": "90e573024855dbc08e003f4633d789ed89d3ec49ff7a5e007576fca910695dab",
+      "min_h7": "0.3.0",
+      "requires": [],
+      "version": "0.3.0"
+    },
+    "notifications": {
+      "author": "h7",
+      "default": true,
+      "description": "OS notifications when a thread needs you, finishes a long turn while you are away, or fails",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "8e9dc81e15c58b7a8dd69ab65528a63c7ac8e46797b9787106878541b9075f6b",
       "min_h7": "0.3.0",
       "requires": [],
       "version": "0.3.0"
@@ -235,16 +261,17 @@
     },
     "usage": {
       "author": "h7",
-      "description": "/usage [days]: tokens Claude used, by day and by model, with estimated cost",
+      "description": "/usage [days]: tokens and costs by day, model and thread, with per-turn costs",
       "files": [
         "init.luau",
         "plugin.toml",
-        "prices.luau"
+        "prices.luau",
+        "turns.luau"
       ],
-      "hash": "9f2d57fa47f956b014ab7f2488e5b778e085186eb6574dee73224619fc680353",
+      "hash": "b5b876d2d9b8f6bef18524088398bbfd96d53dd4761b363c9aff25193e32b174",
       "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.1.1"
+      "version": "0.2.0"
     },
     "working": {
       "author": "h7",
@@ -260,6 +287,18 @@
         "motion"
       ],
       "version": "0.3.0"
+    },
+    "worktrees": {
+      "author": "h7",
+      "description": "/wt starts a thread in its own Git worktree, lists worktrees and their threads, and removes finished worktrees",
+      "files": [
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "d6870e14268f92cd356b60f0af6a81f19a6da4f05fd8b9be83641d75aecc5f22",
+      "min_h7": "0.3.0",
+      "requires": [],
+      "version": "0.1.0"
     }
   }
 }

@@ -78,6 +78,11 @@ That is all. The push to `master` runs *Tag release*, which:
   on the `back-merge/vX.Y.Z` branch (merge `origin/staging` into it, never
   rebase) and it merges then. If it sits there green, merge it by hand.
 
+It also builds the server image `ghcr.io/hkfe/h7-server` from the
+release's Linux archives (`docker.yml`, a job of its own: if it fails, the
+release and the back-merge are unaffected; retry with *Actions → Docker*
+and the tag). See [docs/docker.md](docs/docker.md).
+
 Why the build runs inside *Tag release* rather than on a tag push: a tag
 pushed with the workflow's `GITHUB_TOKEN` does not start other workflows,
 so a `push: tags` trigger would never fire. *Tag release* therefore calls
@@ -138,6 +143,32 @@ There are no tags yet. Iteration 01 sat at `0.1.0` and was never released.
 *Latest*. The first release lists no PR titles in its CHANGELOG section,
 since the history before it includes iteration 01's; the `[Unreleased]`
 notes cover it.
+
+## Nightly builds and pull request previews
+
+Two rolling pre-releases sit next to the tagged releases. Neither touches
+`Cargo.toml` or `CHANGELOG.md`, and neither is ever *Latest*.
+
+- **`nightly`** (`.github/workflows/nightly.yml`): every night at 03:41
+  UTC, a build of `staging` for every target, published as the
+  pre-release `nightly` with `SHA256SUMS` and `manifest.json`. The
+  version is the next minor after the last stable tag plus the UTC time
+  (`0.4.0-nightly.202612190341`), so each night sorts after the last, and
+  after the release before it. A night when `staging` has not moved is
+  skipped; *Actions → Nightly → Run workflow* (with `force`) builds one at
+  any time. A red night opens or updates the issue "Nightly build broken"
+  (label `nightly`). Users follow it with `h7 update --channel nightly`.
+- **`preview-pr-<N>`** (`.github/workflows/preview.yml`): label a pull
+  request `preview` and every push to it builds every target and replaces
+  the pre-release `preview-pr-<N>` (`0.4.0-pr.<N>.<time>`). Closing the
+  pull request or removing the label deletes it. Branches of this
+  repository only, never forks. Testers run `h7 update --pr N`, and go
+  back with `h7 update --channel stable`.
+
+Both are replaced whole (deleted, then created at the new commit), so a
+download never mixes two builds; `h7 update` reads the version from the
+archive names. The binaries inside print the `Cargo.toml` version
+(`h7 --version` says `0.3.0` in a `0.4.0-nightly...` build).
 
 ## The changelog
 
@@ -285,7 +316,9 @@ These live in GitHub, not in files, so the workflows cannot set them.
   `.github/scripts/changes.py` decides which of them a change needs.
 - `.github/workflows/build.yml`: release archives for every target, called
   by CI (on PRs only when a build input changed or the PR is labelled
-  `build` or `preview`), by *Release*, and nightly.
+  `build` or `preview`), by *Release*, by *Nightly* and by *Preview*.
+- `.github/workflows/nightly.yml`: *Nightly* (scheduled, or manual).
+- `.github/workflows/preview.yml`: *Preview* (pull requests labelled `preview`).
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).
 - `.github/workflows/release.yml`: *Release* (called by *Tag release*;

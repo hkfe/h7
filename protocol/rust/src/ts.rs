@@ -79,6 +79,9 @@ fn generate() -> String {
         Limits::decl(&cfg),
         BackendsListResult::decl(&cfg),
         BackendEntry::decl(&cfg),
+        debug::TapFilter::decl(&cfg),
+        debug::TapRecord::decl(&cfg),
+        debug::TapKind::decl(&cfg),
     ];
     let mut out = format!(
         "{HEADER}\nexport const PROTOCOL = {PROTOCOL}\nexport const MIN_PROTOCOL = {MIN_PROTOCOL}\n"

@@ -104,6 +104,10 @@ export async function play(serverPath: string, scene: Scene): Promise<string> {
             USERPROFILE: world.user,
             H7_HOME: world.home,
             CLAUDE_CONFIG_DIR: world.claudeDir,
+            // Never a real notification, nor a note in the parent's sink:
+            // an empty sink shows nothing.
+            H7_NOTIFY_SINK: "",
+            H7_NOTIFY: "off",
             TZ: "UTC",
             LANG: "C.UTF-8",
           },

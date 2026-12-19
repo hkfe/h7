@@ -6,6 +6,7 @@
 
 pub mod caps;
 mod client;
+pub mod debug;
 mod event;
 pub mod framing;
 mod message;
