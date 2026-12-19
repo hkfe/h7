@@ -38,8 +38,8 @@ filters (each but --grep may repeat, or take a comma-separated list):
   --conn N           one connection (h7 debug clients lists them)
   --client-kind K    tui, web, qa, debug, cli, ...
   --kind K           in, out, wire (both), life, log; claude (its
-                     stdin, stdout and stderr: the chat itself; live,
-                     only when asked), claude_in, claude_out, claude_err
+                     stdin, stdout and stderr: the chat itself; shown
+                     only when named), claude_in, claude_out, claude_err
   --type GLOB        message type: session.*, *error*
   --grep TEXT        records whose body contains TEXT (any case)
   --self             this command's own requests too
@@ -179,18 +179,7 @@ fn parse(args: &[String]) -> Result<Action, String> {
             return Err("stats takes filters and --json only".into());
         }
         "stats" => Action::Stats(file.ok_or("stats needs a file")?, Box::new(options)),
-        _ => {
-            // Claude's own lines (every streamed token) only when asked.
-            if options.filter.kinds.is_empty() {
-                options.filter.kinds = vec![
-                    TapKind::WireIn,
-                    TapKind::WireOut,
-                    TapKind::Life,
-                    TapKind::Log,
-                ];
-            }
-            Action::Tap(Box::new(options))
-        }
+        _ => Action::Tap(Box::new(options)),
     })
 }
 
@@ -408,6 +397,8 @@ fn claude(body: &Value) -> String {
             let kind = map.get("type").and_then(Value::as_str).unwrap_or("?");
             format!("{kind} {line}")
         }
+        // Redacted: only its type is left.
+        Value::Null => body["type"].as_str().unwrap_or("…").to_string(),
         other => other.to_string(),
     };
     format!("claude {} {what}", body["pid"])
@@ -793,11 +784,6 @@ mod tests {
 
     #[test]
     fn claude_lines_show_only_when_asked() {
-        let Action::Tap(plain) = parse(&args("")).unwrap() else {
-            panic!("not a tap");
-        };
-        assert!(!plain.filter.kinds.is_empty());
-        assert!(!plain.filter.kinds.contains(&TapKind::ClaudeOut));
         let Action::Tap(asked) = parse(&args("--kind claude")).unwrap() else {
             panic!("not a tap");
         };
@@ -805,11 +791,6 @@ mod tests {
             asked.filter.kinds,
             [TapKind::ClaudeIn, TapKind::ClaudeOut, TapKind::ClaudeErr]
         );
-        // A recording shows what it holds.
-        let Action::View(_, view) = parse(&args("view t.jsonl")).unwrap() else {
-            panic!("not a view");
-        };
-        assert!(view.filter.kinds.is_empty());
         let line = record(
             TapKind::ClaudeOut,
             json!({"pid": 4242, "type": "result", "line": {"type": "result", "result": "hi"}}),
@@ -821,6 +802,8 @@ mod tests {
             kept.body,
             json!({"type": "result", "pid": 4242, "redacted": true})
         );
+        let shown = pretty(&kept, None, None, false);
+        assert!(shown.ends_with("<<  claude 4242 result"), "{shown}");
     }
 
     #[test]

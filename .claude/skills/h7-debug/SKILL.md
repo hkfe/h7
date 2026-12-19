@@ -45,8 +45,8 @@ not point `H7_SERVER` at one.
   `--client-kind tui,qa`, `--kind in,out,wire,life,log`, `--type GLOB`,
   `--grep TEXT`. Lists may repeat or be comma-separated.
 - `--kind claude` shows each `claude` process's own lines instead: what H7
-  wrote to its stdin and what it printed (stream-json, every token). Live
-  runs leave them out unless asked. Use it when a turn's events look wrong
+  wrote to its stdin and what it printed (stream-json, every token). They
+  show only when `--kind` names them, live or in `view`. Use it when a turn's events look wrong
   and you need to know whether Claude or H7 is at fault.
 - `--count N` stops after N records, so a background run ends by itself.
 - `--json` prints records as JSON lines, for tools.

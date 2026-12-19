@@ -51,6 +51,9 @@ const SECRETS: &[&str] = &[
 
 static BUS: OnceLock<broadcast::Sender<Arc<TapRecord>>> = OnceLock::new();
 static TAPPERS: AtomicUsize = AtomicUsize::new(0);
+/// Tappers whose filter names Claude's lines: only then are they made,
+/// so a flood of tokens never crowds out what other tappers watch.
+static CLAUDE_TAPPERS: AtomicUsize = AtomicUsize::new(0);
 
 fn bus() -> &'static broadcast::Sender<Arc<TapRecord>> {
     BUS.get_or_init(|| broadcast::channel(CAPACITY).0)
@@ -131,6 +134,9 @@ pub fn wire(
 /// for `--type` and for what redaction keeps. Any other line (stderr) is
 /// kept as text, cut to [`LONG`] characters.
 pub fn claude_line(seen: &h7_core::ClaudeLine<'_>) {
+    if CLAUDE_TAPPERS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
     emit(|| claude_record(seen.direction, seen.pid, seen.line));
 }
 
@@ -211,7 +217,7 @@ pub fn bound(body: Value) -> Value {
     }
     // Only short strings and numbers are kept: what is left always fits.
     let mut summary = Map::new();
-    for key in ["type", "id", "kind", "session_id", "code"] {
+    for key in ["type", "id", "kind", "session_id", "code", "pid"] {
         match body.get(key) {
             Some(Value::String(text)) => {
                 summary.insert(key.into(), json!(cut(text, ID)));
@@ -328,7 +334,9 @@ pub fn trace_to_dir() -> Option<JoinHandle<()>> {
         }
     };
     crate::log::write(format!("tracing every record to {}", path.display()));
-    let mut listener = Subscriber::new();
+    // Not Claude's lines: a trace is for H7's own side, and parsing every
+    // token would slow the tests it is there to explain.
+    let mut listener = Subscriber::new(false);
     Some(tokio::spawn(async move {
         let mut out = std::io::BufWriter::new(file);
         loop {
@@ -357,19 +365,25 @@ pub fn trace_to_dir() -> Option<JoinHandle<()>> {
     }))
 }
 
-/// Counts a tapper while it lives.
-struct Subscriber(broadcast::Receiver<Arc<TapRecord>>);
+/// Counts a tapper while it lives (and whether it wants Claude's lines).
+struct Subscriber(broadcast::Receiver<Arc<TapRecord>>, bool);
 
 impl Subscriber {
-    fn new() -> Subscriber {
+    fn new(claude: bool) -> Subscriber {
         TAPPERS.fetch_add(1, Ordering::Relaxed);
-        Subscriber(bus().subscribe())
+        if claude {
+            CLAUDE_TAPPERS.fetch_add(1, Ordering::Relaxed);
+        }
+        Subscriber(bus().subscribe(), claude)
     }
 }
 
 impl Drop for Subscriber {
     fn drop(&mut self) {
         TAPPERS.fetch_sub(1, Ordering::Relaxed);
+        if self.1 {
+            CLAUDE_TAPPERS.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -381,7 +395,7 @@ impl Tapping {
     /// Subscribes at once, but forwards only after [`Tapping::go`]: what
     /// happens in between waits, so the `ok` to `debug.tap` can go first.
     pub fn start(conn: Conn, filter: TapFilter) -> Tapping {
-        let mut listener = Subscriber::new();
+        let mut listener = Subscriber::new(filter.wants_claude());
         let open = Arc::new(Mutex::new(true));
         let gate = Arc::clone(&open);
         let (go, started) = oneshot::channel::<()>();
@@ -489,7 +503,9 @@ mod tests {
         let err = claude_record(ClaudeDirection::Err, 7, &"e".repeat(5000));
         assert_eq!(err.kind, TapKind::ClaudeErr);
         assert!(err.body.get("type").is_none());
-        assert!(err.body["line"].as_str().unwrap().chars().count() <= LONG + 1);
+        let text = err.body["line"].as_str().unwrap();
+        assert!(text.starts_with(&"e".repeat(LONG)), "{text}");
+        assert!(text.ends_with("…(+3976 bytes)"), "{text}");
         assert_eq!(err.bytes, Some(5000));
     }
 

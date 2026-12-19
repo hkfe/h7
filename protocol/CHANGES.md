@@ -77,7 +77,9 @@ client declares (`protocol/rust/src/caps.rs`).
   stderr (`claude_err`). The body is `{pid, line, type}`: `line` parsed
   when it is JSON (with its `type` beside it), stderr text cut to 1024
   characters. These records are always `sensitive` and carry no
-  `session`. An empty `kinds` filter includes them.
+  `session`. A tapper gets them only when its filter's `kinds` names
+  them, and the server makes them only while such a tapper exists, so a
+  stream of tokens never crowds out other tappers' records.
 - A client of kind `debug` is read-only: anything but `debug.*`,
   `sessions.list`, `chats.list` and `backends.list` is `forbidden`.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,

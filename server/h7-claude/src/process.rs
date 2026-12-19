@@ -495,7 +495,6 @@ pub struct ClaudeLine<'a> {
 /// Writes until both queues drain after close, or a pipe write fails.
 fn writer(mut stdin: impl Write, lines: &Stdin, pid: u32) {
     while let Some(mut line) = lines.next() {
-        crate::tap_line(Direction::In, pid, &line);
         line.push('\n');
         if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
             let mut queues = lines.lock();
@@ -505,6 +504,7 @@ fn writer(mut stdin: impl Write, lines: &Stdin, pid: u32) {
             queues.replies.clear();
             return;
         }
+        crate::tap_line(Direction::In, pid, line.trim_end_matches('\n'));
         lines.lock().writing = None;
     }
 }
