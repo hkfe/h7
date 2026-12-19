@@ -2,14 +2,14 @@
 //! values. The server's one writer takes a snapshot when a write is due,
 //! leaving the book unlocked while it encodes and writes the file.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use mlua::{Lua, Table, Value};
 use serde::{Deserialize, Serialize};
@@ -61,34 +61,14 @@ const PURGED: &str = "the plugin's data was purged";
 /// still a purge, distinct from a store that has never been purged.
 type Generation = Option<Vec<u8>>;
 
-/// If discovery failed, retry only while the same entry file is installed.
-struct Unbound {
-    path: PathBuf,
-    time: Option<SystemTime>,
-    recovered: OnceCell<Generation>,
-}
-
 /// Bind the plugin's code, including callbacks, to the generation it
 /// loaded in. Never let a callback adopt the id of a later install.
 #[derive(Default)]
-pub(crate) struct Generations(BTreeMap<PluginId, Result<Generation, Unbound>>);
+pub(crate) struct Generations(BTreeMap<PluginId, Generation>);
 
 impl Generations {
-    fn get(&self, book: &StoreBook, id: &PluginId) -> io::Result<Option<&[u8]>> {
-        let unbound = match self.0.get(id) {
-            Some(Ok(generation)) => return Ok(generation.as_deref()),
-            Some(Err(unbound)) => unbound,
-            None => return Ok(None),
-        };
-        if unbound.recovered.get().is_none() {
-            let generation = book.generation(id)?;
-            let modified = fs::metadata(&unbound.path)?.modified()?;
-            if unbound.time.is_some_and(|time| time != modified) {
-                return Err(io::Error::other(PURGED));
-            }
-            let _ = unbound.recovered.set(generation);
-        }
-        Ok(unbound.recovered.get().and_then(Option::as_deref))
+    fn get(&self, id: &PluginId) -> Option<&[u8]> {
+        self.0.get(id).and_then(Option::as_deref)
     }
 }
 
@@ -123,6 +103,8 @@ struct Store {
     /// The last write failed. Retry on a change, flush or drain, so a
     /// persistent error cannot fill the server log every half second.
     retry: bool,
+    /// Each store gets one retry during shutdown, even if others stall.
+    retried_on_drain: bool,
 }
 
 impl Store {
@@ -135,6 +117,7 @@ impl Store {
             writing: None,
             generation: None,
             retry: false,
+            retried_on_drain: false,
         }
     }
 
@@ -248,7 +231,6 @@ enum WriterState {
     #[default]
     Running,
     Draining,
-    Retrying,
     Stopped,
 }
 
@@ -266,12 +248,12 @@ struct Book {
 }
 
 impl Book {
-    /// Once the queue is empty, the writer has seen every failure,
-    /// even a write in flight when shutdown started.
+    /// Queue retries behind existing changes without waiting for deferred
+    /// snapshots to finish. A deferred write can itself fail later.
     fn retry_failed(&mut self) {
-        self.writer = WriterState::Retrying;
         for store in self.stores.values_mut() {
-            if store.retry {
+            if store.retry && !store.retried_on_drain {
+                store.retried_on_drain = true;
                 store.changed();
             }
         }
@@ -445,18 +427,25 @@ impl StoreBook {
         Arc::clone(self.book().opening.entry(dir.to_owned()).or_default())
     }
 
-    fn generation(&self, id: &PluginId) -> io::Result<Generation> {
+    /// On a read error keep the last known generation. Every operation
+    /// retries the marker in `with` before allowing access to the store.
+    fn generation(&self, id: &PluginId) -> Generation {
         let dir = self.directory(id);
         let opening = self.opening(&dir);
         let renames = opening.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(id) = marker(&dir, *renames)? {
-            return Ok(Some(id));
+        let pending = marker(&dir, *renames);
+        if let Ok(Some(id)) = pending {
+            return Some(id);
         }
-        let Some(cached) = self.book().stores.get(&dir).map(|s| s.generation.clone()) else {
-            return Ok(None);
-        };
+        let cached = self.book().stores.get(&dir)?.generation.clone();
+        if pending.is_err() {
+            return cached;
+        }
         // The rename may have succeeded before we could read the winning id.
-        Ok(marker(&purging(&dir), renames.saturating_sub(1))?.or(cached))
+        marker(&purging(&dir), renames.saturating_sub(1))
+            .ok()
+            .flatten()
+            .or(cached)
     }
 
     /// Capture the marker before reading the plugin's code, even when
@@ -469,11 +458,7 @@ impl StoreBook {
                     name: file.name.clone(),
                     origin: file.origin.clone(),
                 };
-                let generation = self.generation(&id).map_err(|_| Unbound {
-                    path: file.path.clone(),
-                    time: file.time,
-                    recovered: OnceCell::new(),
-                });
+                let generation = self.generation(&id);
                 ids.0.insert(id, generation);
             }
         }
@@ -645,14 +630,14 @@ impl StoreBook {
         self.0.root.as_ref()?;
         let mut book = self.book();
         loop {
+            if book.writer == WriterState::Draining {
+                book.retry_failed();
+            }
             let Some((dir, wait)) = book.next_write(Instant::now(), delay, max_age) else {
-                match book.writer {
-                    WriterState::Running => {
-                        book = self.0.wake.wait(book).unwrap_or_else(|e| e.into_inner());
-                    }
-                    WriterState::Draining => book.retry_failed(),
-                    WriterState::Retrying | WriterState::Stopped => return None,
+                if book.writer != WriterState::Running {
+                    return None;
                 }
+                book = self.0.wake.wait(book).unwrap_or_else(|e| e.into_inner());
                 continue;
             };
             if wait.is_zero() {
@@ -811,10 +796,7 @@ fn key(value: Value, prefix: bool) -> mlua::Result<String> {
 /// The calls with no error return cannot safely use an unreadable store.
 fn read<T>(r: &Registry, f: impl FnOnce(&Store) -> T) -> mlua::Result<T> {
     let owner = acting(r)?;
-    let generation = r
-        .store_generations
-        .get(&r.store, owner)
-        .map_err(|e| error::throw(Code::StoreIo, e))?;
+    let generation = r.store_generations.get(owner);
     r.store
         .with(owner, |s, _| {
             if generation == s.generation.as_deref() {
@@ -828,7 +810,7 @@ fn read<T>(r: &Registry, f: impl FnOnce(&Store) -> T) -> mlua::Result<T> {
 
 fn edit(r: &Registry, owner: &PluginId, key: String, value: Option<Json>) -> io::Result<bool> {
     r.store
-        .edit(owner, r.store_generations.get(&r.store, owner)?, key, value)
+        .edit(owner, r.store_generations.get(owner), key, value)
 }
 
 /// `h7.store`. Only plain JSON crosses the book's lock.
@@ -935,11 +917,7 @@ fn flush(lua: &Lua, registry: &Rc<RefCell<Registry>>) -> mlua::Result<LuaFuture>
         state: Rc::clone(&state),
         registry: Rc::clone(registry),
     };
-    match r
-        .store_generations
-        .get(&r.store, &owner)
-        .and_then(|id| r.store.flush(&owner, id))
-    {
+    match r.store.flush(&owner, r.store_generations.get(&owner)) {
         Ok(Some(done)) => {
             r.track(&owner, &state);
             r.flushes.push(Flush {
@@ -1273,7 +1251,7 @@ mod tests {
         let dir = book.directory(&p);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(".purge"), "").unwrap();
-        let first = book.generation(&p).unwrap();
+        let first = book.generation(&p);
         book.edit(&p, first.as_deref(), "old".into(), Some(Json::Null))
             .unwrap();
         let queued = book.flush(&p, first.as_deref()).unwrap().unwrap();
@@ -1284,7 +1262,7 @@ mod tests {
         assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| panic!("stale write")));
         assert!(queued.get().unwrap().is_err());
         assert!(!dir.exists());
-        assert_ne!(book.generation(&p).unwrap(), first);
+        assert_ne!(book.generation(&p), first);
         assert!(book.with(&p, |s, _| Ok(s.file.data.is_empty())).unwrap());
         assert!(book.finish_drain().is_empty());
     }
@@ -1492,6 +1470,27 @@ mod tests {
             assert_eq!(flush.get().unwrap(), &Err("first failure".into()));
             assert_eq!(book.finish_drain(), [book.directory(&p)]);
         }
+    }
+
+    #[test]
+    fn drain_retries_a_failed_store_while_another_is_deferred() {
+        let home = tempfile::tempdir().unwrap();
+        let book = StoreBook::new(home.path());
+        let (a, b) = (plugin("a"), plugin("b"));
+        assert!(book.edit(&b, None, "k".into(), Some(Json::Null)).unwrap());
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+            Err(io::Error::other("transient failure"))
+        }));
+        assert!(book.edit(&a, None, "k".into(), Some(Json::Null)).unwrap());
+        let opening = book.opening(&book.directory(&a));
+        let _stalled = opening.lock().unwrap();
+        book.begin_drain();
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| panic!("locked")));
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |dir, _| {
+            assert_eq!(dir, book.directory(&b));
+            Ok(StoreWrite::Written)
+        }));
+        assert_eq!(book.finish_drain(), [book.directory(&a)]);
     }
 
     #[test]

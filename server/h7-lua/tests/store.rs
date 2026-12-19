@@ -233,34 +233,46 @@ end)"#,
     assert!(!dir.exists());
 }
 
-#[test]
-fn a_marker_read_error_during_discovery_can_recover_without_a_reload() {
-    let home = tempfile::tempdir().unwrap();
-    let dir = home.path().join("plugin-data/p");
-    let marker = dir.join(".purge");
-    fs::create_dir_all(&marker).unwrap(); // Cannot be read as a file.
+fn marker_plugin(home: &Path, book: &StoreBook) -> impl Fn() -> Scripts {
     fs::write(
-        home.path().join("p.luau"),
-        r#"h7.command("use", "", function(_, ctx)
+        home.join("p.luau"),
+        r#"h7.command("flush", "", function(_, ctx)
+  assert(h7.store.flush():await())
+  ctx.notify("flushed")
+end)
+h7.command("use", "", function(_, ctx)
   assert(h7.store.get("k") == nil)
   assert(h7.store.flush():await())
   assert(h7.store.set("k", "new"))
   ctx.notify(h7.store.get("k"))
 end)
 h7.command("late", "", function(_, ctx)
-  assert(not h7.store.set("k", "stale"))
-  ctx.notify("blocked")
+  local ok, err = h7.store.set("k", "stale")
+  ctx.notify(ok and "overwritten" or err.code)
 end)"#,
     )
     .unwrap();
-    let book = StoreBook::new(home.path());
-    let runtime = || {
+    move || {
         Scripts::load_with(Setup {
-            dirs: vec![home.path().into()],
+            dirs: vec![home.into()],
             store: Some(book.clone()),
             ..Setup::default()
         })
-    };
+    }
+}
+
+#[test]
+fn a_marker_read_error_during_discovery_can_recover_without_a_reload() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("plugin-data/p");
+    let marker = dir.join(".purge");
+    let book = StoreBook::new(home.path());
+    let runtime = marker_plugin(home.path(), &book);
+    // The book already knows this purge id before discovery fails.
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(&marker, "first").unwrap();
+    assert_eq!(run(&mut runtime(), "flush", ""), ["flushed"]);
+    fs::create_dir_all(&marker).unwrap(); // Cannot be read as a file.
     let mut scripts = runtime();
     let mut delayed = runtime();
     fs::remove_dir(&marker).unwrap();
@@ -271,8 +283,37 @@ end)"#,
     fs::remove_file(home.path().join("p.luau")).unwrap();
     fs::create_dir(&dir).unwrap();
     fs::write(&marker, "second").unwrap();
-    assert_eq!(run(&mut delayed, "late", ""), ["blocked"]);
-    assert_eq!(run(&mut scripts, "late", ""), ["blocked"]);
+    assert_eq!(run(&mut delayed, "late", ""), ["h7/store_io"]);
+    assert_eq!(run(&mut scripts, "late", ""), ["h7/store_io"]);
+}
+
+#[test]
+fn an_old_callback_cannot_adopt_a_new_purge_after_a_marker_read_error() {
+    let home = tempfile::tempdir().unwrap();
+    let marker = home.path().join("plugin-data/p/.purge");
+    fs::create_dir_all(&marker).unwrap();
+    let book = StoreBook::new(home.path());
+    let runtime = marker_plugin(home.path(), &book);
+    let mut old = runtime();
+    assert_eq!(run(&mut old, "late", ""), ["h7/store_io"]);
+    // Leave the entry untouched to simulate a reinstall preserving its mtime.
+    fs::remove_dir(&marker).unwrap();
+    fs::write(&marker, "replacement").unwrap();
+    let mut replacement = runtime();
+    assert_eq!(run(&mut replacement, "use", ""), ["new"]);
+    assert!(run(&mut replacement, "flush", "").is_empty());
+    assert!(
+        book.write_next(Duration::ZERO, Duration::ZERO, |dir, bytes| {
+            fs::create_dir_all(dir)?;
+            fs::write(dir.join("store.json"), bytes)?;
+            Ok(StoreWrite::Written)
+        })
+    );
+    replacement.run_timers();
+    assert_eq!(notices(&mut replacement), ["flushed"]);
+    assert_eq!(run(&mut old, "late", ""), ["h7/store_io"]);
+    book.begin_drain();
+    assert!(!book.write_next(Duration::ZERO, Duration::ZERO, |_, _| panic!("stale write")));
 }
 
 #[test]
