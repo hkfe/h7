@@ -711,9 +711,11 @@ fn lane(message: &ClientMessage) -> Lane {
         | SessionSetMode { .. }
         | ServerStop { .. } => Lane::Control,
         CommandRun { .. } | UiLoad { .. } | UiKey { .. } | UiReply { .. } => Lane::Ui,
-        ChatsList { .. } | SessionsList { .. } | CommandsList { .. } | SessionAgent { .. } => {
-            Lane::Read
-        }
+        ChatsList { .. }
+        | SessionsList { .. }
+        | CommandsList { .. }
+        | SessionAgent { .. }
+        | BackendsList { .. } => Lane::Read,
     }
 }
 
