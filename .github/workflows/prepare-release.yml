@@ -102,8 +102,10 @@ jobs:
             since="$(date -u -d "@$((tagged - 86400))" +%Y-%m-%dT%H:%M:%SZ)"
             search="merged:>=$since"
           fi
+          # Labels pick each PR's section, and a `## Changelog` section in its
+          # body its text (release.py's help, "The changelog from pull requests").
           gh pr list --state merged --limit 1000 --search "$search" \
-            --json number,title,mergeCommit > "$RUNNER_TEMP/prs.json"
+            --json number,title,mergeCommit,labels,body > "$RUNNER_TEMP/prs.json"
           python3 .github/scripts/release.py changelog "$NEXT" "$(date -u +%Y-%m-%d)" \
             "$RUNNER_TEMP/prs.json" --last-tag "$LAST_TAG"
           python3 .github/scripts/release.py section "$NEXT" > "$RUNNER_TEMP/section.md"

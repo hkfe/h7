@@ -109,3 +109,8 @@ jobs:
           # workflows: start CI, whose `ci` check staging and master require
           # (it builds the archives too), on this branch's head commit.
           gh workflow run ci.yml --ref "$branch"
+          # It merges itself (a merge commit) once `ci` is green, unless it
+          # conflicts: then a person resolves it on its branch.
+          if ! gh pr merge "$branch" --auto --merge; then
+            echo "::warning::Could not turn on auto-merge for the back-merge (is Allow auto-merge on?): merge it by hand."
+          fi
