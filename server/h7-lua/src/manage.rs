@@ -9,7 +9,9 @@
 //!   one of `loaded`, `lazy`, `waiting`, `failed`, `blocked`, `disabled`,
 //!   `off`, `unreadable`;
 //! - `h7.plugins.stats()`: by name, `{ load_ms?, overruns, errors,
-//!   entries = { [kind] = { count, total_ms, max_ms, p95_ms? } } }`;
+//!   entries = { [kind] = { count, total_ms, max_ms, p95_ms? } } }`, kind
+//!   one of `event`, `key`, `call` (commands and callbacks), `timer`,
+//!   `approval`;
 //! - `h7.plugins.log(name, n?)`: its last `n` log lines (at most 200);
 //! - `h7.plugins.help(code)`: H7's catalog entry for `h7/<code>`,
 //!   `{ level, message, help }`, or nil;
@@ -22,6 +24,17 @@ use std::rc::Rc;
 use mlua::{Lua, Result, Table, Value};
 
 use crate::{Origin, PluginId, Registry, Setup, Source};
+
+/// A name a plugin can have here (old plugins too: `my_tool`, `tool.v1`),
+/// never a path.
+fn plugin_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
 
 /// Whether plugin `id` may use `h7.plugins`, or why not.
 fn may(registry: &Registry, setup: &Setup, id: &PluginId, call: &str) -> Result<()> {
@@ -97,9 +110,16 @@ fn list(lua: &Lua, r: &Registry) -> Result<Table> {
             }
             Source::Disabled => ("disabled", None),
             Source::Off => ("off", None),
-            Source::Unreadable(why, origin) => {
-                item.set("why", why.as_str())?;
-                ("unreadable", Some(origin))
+            // A plugin.toml or dependency H7 refused reads as unreadable
+            // here, with why.
+            Source::Unreadable(text, origin) => {
+                item.set("why", text.as_str())?;
+                let state = if why.is_some() {
+                    "blocked"
+                } else {
+                    "unreadable"
+                };
+                (state, Some(origin))
             }
         };
         item.set("state", state)?;
@@ -118,6 +138,17 @@ fn list(lua: &Lua, r: &Registry) -> Result<Table> {
 fn stats(lua: &Lua, r: &Registry) -> Result<Table> {
     let out = lua.create_table()?;
     for (id, s) in r.stats.all() {
+        // This runtime's plugins: the stats of another's (a folder's copy)
+        // are not these, nor are their logs here.
+        let here = match r.sources.get(&id.name) {
+            Some(Source::Code(_, _, origin) | Source::Unreadable(_, origin)) => {
+                *origin == id.origin
+            }
+            _ => id.origin == Origin::Home,
+        };
+        if !here {
+            continue;
+        }
         let item = lua.create_table()?;
         if let Some(load) = s.load {
             item.set("load_ms", ms(load))?;
@@ -136,10 +167,6 @@ fn stats(lua: &Lua, r: &Registry) -> Result<Table> {
             entries.set(kind.as_str(), e)?;
         }
         item.set("entries", entries)?;
-        // A folder's copy and the home's share a name: the home's wins.
-        if id.origin != Origin::Home && out.contains_key(id.name.as_str())? {
-            continue;
-        }
         out.set(id.name.as_str(), item)?;
     }
     Ok(out)
@@ -210,9 +237,15 @@ pub(crate) fn table(
     let (r, s, owner) = (Rc::clone(registry), Rc::clone(setup), Rc::clone(id));
     plugins.set(
         "enable",
-        lua.create_function(move |_, (name, on): (String, bool)| {
+        lua.create_function(move |_, (name, on): (String, Value)| {
             may(&r.borrow(), &s, &owner, "enable")?;
-            if !h7_manifest::valid_name(&name) {
+            // A missing or "false" on never turns a plugin off by mistake.
+            let Value::Boolean(on) = on else {
+                return Err(crate::error::bad_argument(
+                    "h7.plugins.enable(name, on): on must be true or false",
+                ));
+            };
+            if !plugin_name(&name) {
                 return Err(crate::error::bad_argument(format!(
                     "h7.plugins.enable: {name:?} is not a plugin name"
                 )));

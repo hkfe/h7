@@ -1887,7 +1887,8 @@ export type PluginCost = {
   load_ms: number?,
   overruns: number,
   errors: number,
-  --- By kind: "handler", "command", "key", "timer", ...
+  --- By kind: "event", "key", "call" (commands and callbacks), "timer",
+  --- "approval".
   entries: {[string]: EntryCost},
 }
 
