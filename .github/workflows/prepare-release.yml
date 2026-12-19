@@ -79,6 +79,13 @@ jobs:
             echo "last_tag=$last_tag"
           } >> "$GITHUB_OUTPUT"
 
+      # registry.py (run by the bump) checks schema-2 plugins with it.
+      - name: Build h7-manifest
+        run: |
+          set -euo pipefail
+          cargo build --locked -p h7-manifest
+          echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV"
+
       - name: Bump the version (Cargo.toml, Cargo.lock and the TUI's package files)
         env:
           NEXT: ${{ steps.version.outputs.next }}

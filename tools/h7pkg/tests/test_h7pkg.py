@@ -969,18 +969,27 @@ class RegistryScriptTest(Base):
         self.assertEqual(sparkle["latest"], "0.2.0")
         self.assertEqual(sparkle["authors"], ["test"])
         old, new = (sparkle["versions"][v] for v in ("0.1.0", "0.2.0"))
-        self.assertEqual(old["builds"], [{"commit": one, "hash": first}, {"commit": two, "hash": second}])
+        self.assertEqual(
+            old["builds"],
+            [
+                {"commit": one, "hash": first, "files": ["CHANGELOG.md", "init.luau", "plugin.toml"]},
+                {"commit": two, "hash": second, "files": ["CHANGELOG.md", "init.luau", "lib/a.luau", "plugin.toml"]},
+            ],
+        )
         self.assertEqual(old["files"], ["CHANGELOG.md", "init.luau", "lib/a.luau", "plugin.toml"])
         self.assertEqual(old["dependencies"], {"motion": "*"})
         self.assertEqual(old["h7"], {"api": "^1", "min": "0.2.0"})
         self.assertEqual(old["notes"], "First.")
         self.assertEqual(old["yanked"], "Broken on Windows")
-        self.assertEqual(new["builds"], [{"commit": None, "hash": core.hash_dir(folder)}])
+        self.assertEqual(new["builds"], [{"commit": None, "hash": core.hash_dir(folder), "files": new["files"]}])
         self.assertEqual(new["notes"], "Second.")
         self.assertIsNone(new["yanked"])
         motion = data["plugins"]["motion"]["versions"]["0.2.0"]
         self.assertEqual(motion["notes"], "See H7's changelog.")
-        self.assertEqual(motion["builds"], [{"commit": None, "hash": core.hash_dir(self.w.registry / "motion")}])
+        self.assertEqual(
+            motion["builds"],
+            [{"commit": None, "hash": core.hash_dir(self.w.registry / "motion"), "files": motion["files"]}],
+        )
         self.w.commit()
         self.assertEqual(self.check("--verify-history"), (0, ""))
         (self.w.registry / "yanked.toml").write_text("")
@@ -989,14 +998,16 @@ class RegistryScriptTest(Base):
         self.assertIn("index.v2.json is out of date", error)
         self.assertNotIn("index.json is out of date", error)
 
-    def test_changed_version_needs_notes_and_the_section_is_capped_in_bytes(self):
+    def test_notes_come_from_the_version_section_capped_in_bytes(self):
         self.w.plugin("sparkle")
         self.w.commit()
         self.w.git("tag", "v1.0.0")
         self.w.plugin("sparkle", version="0.2.0")
         log = self.w.registry / "sparkle/CHANGELOG.md"
         log.write_text("## 0.2.01\nOther.\n")
-        self.assertIn("no section for version 0.2.0", self.check()[1])
+        # A schema-1 plugin may have no section: its notes are empty.
+        self.w.build()
+        self.assertEqual(self.w.index_v2()["plugins"]["sparkle"]["versions"]["0.2.0"]["notes"], "")
         heading = "# Changes\n## Unreleased\nLater.\n## [v0.2.0] - 2026-12-18\n\n"
         for body, expected in [
             ("### Added\n\n- This.", "### Added\n\n- This."),
@@ -1019,7 +1030,7 @@ class RegistryScriptTest(Base):
         (plugin / "init.luau").write_text("return {}\n")
         self.w.build()
         builds = self.w.index_v2()["plugins"]["motion"]["versions"]["0.2.0"]["builds"]
-        self.assertEqual(builds, [{"commit": commit, "hash": second}, {"commit": None, "hash": first}])
+        self.assertEqual([(b["commit"], b["hash"]) for b in builds], [(commit, second), (None, first)])
         path = self.w.registry / "index.v2.json"
         path.write_text(path.read_text().replace(second, first))
         self.assertIn("index.v2.json is out of date", self.check("--verify-history")[1])
@@ -1040,6 +1051,25 @@ class RegistryScriptTest(Base):
                 self.assertEqual(registry_script.main(args, shallow), 1)
             self.assertIn("shallow", err.getvalue())
         self.assertEqual([path.read_bytes() for path in paths], before)
+
+    def test_a_clone_without_its_tags_cannot_drop_released_builds(self):
+        self.w.commit()
+        self.w.git("tag", "v1.0.0")
+        (self.w.registry / "motion" / "init.luau").write_text("-- later\n")
+        self.w.build()
+        self.w.commit()
+        self.w.git("tag", "-d", "v1.0.0")
+        code, error = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("git fetch --tags", error)
+
+    def test_a_schema_that_only_looks_like_1_is_refused(self):
+        self.w.plugin("sparkle")
+        toml = self.w.registry / "sparkle" / "plugin.toml"
+        toml.write_text("schema = true\n" + toml.read_text())
+        code, error = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("schema must be 1 or 2", error)
 
     def test_check_passes_on_a_built_registry_and_fails_when_stale(self):
         self.w.plugin("sparkle", requires=["motion"])

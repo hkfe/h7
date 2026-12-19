@@ -199,6 +199,9 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
             continue
         for key in sorted(KEYS - set(manifest)):
             problems.append(f"{where}/plugin.toml: missing {key}")
+        schema = manifest.get("schema", 1)
+        if type(schema) is not int or schema != 1:
+            problems.append(f"{where}/plugin.toml: schema must be 1 or 2, found {schema!r}")
         for key in sorted(set(manifest) - KEYS - OPTIONAL):
             problems.append(f"{where}/plugin.toml: unknown key {key}")
         name = manifest.get("name")
@@ -490,16 +493,15 @@ def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: st
             # HEAD always wins, even when it reverts to a previously released hash.
             builds.remove(build)
             break
-    builds.append({"commit": commit, "hash": digest})
+    builds.append({"commit": commit, "hash": digest, "files": sorted(files)})
 
     log = PurePosixPath((changelog or "CHANGELOG.md").replace("\\", "/")).as_posix()
     notes = release_notes(files.get(log, b""), version)
     if notes is None and entry["default"]:
         notes = "See H7's changelog."
-    # Older schema-1 releases predate the changelog rule. Require a
-    # section when their version changes, and for every schema-2 plugin.
-    changed_version = plugin.get("latest", version) != version
-    if notes is None and commit is None and (schema2 or changed_version):
+    # Schema-1 plugins predate the changelog rule; every schema-2 one has
+    # a section for its version.
+    if notes is None and commit is None and schema2:
         raise core.Failure(f"{REGISTRY}/{name}/{log}: no section for version {version} (## {version})")
     plugin.update({key: entry[key] for key in PLUGIN_FIELDS})
     plugin["latest"] = version
@@ -537,6 +539,20 @@ def index_v2(root: Path, current: dict) -> dict:
 
     plugins = {}
     tags = git(root, "tag", "--list", "v*", "--sort=version:refname").decode("utf-8").splitlines()
+    if not tags:
+        # A clone without its tags would drop every released build.
+        try:
+            old = json.loads((root / REGISTRY / "index.v2.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        released = any(
+            build.get("commit")
+            for plugin in old.get("plugins", {}).values()
+            for version in plugin.get("versions", {}).values()
+            for build in version.get("builds", [])
+        )
+        if released:
+            raise core.Failure("no v* release tags in this clone, but the index lists released builds: git fetch --tags")
     for tag in tags:
         commit = git(root, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}").decode().strip()
         for name, files in tagged_files(root, commit).items():
