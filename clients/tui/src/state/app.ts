@@ -14,6 +14,7 @@ import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../u
 import { Blends } from "../ui/blend"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
 import { type ListView, adopt, move as moveList } from "../ui/list"
+import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
 import { running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query } from "./menu"
@@ -131,6 +132,8 @@ export interface PluginScreen {
   transition?: Transition
   /** A list (the `list` piece) in place of the lines. */
   list?: ListView
+  /** A settings form (the `form` piece) in place of the lines. */
+  form?: FormView
 }
 
 /** A script's popup over the chat. */
@@ -244,6 +247,8 @@ export class App {
   bindings: KeyBinding[] = []
   /** Scripts' full-window screens and popups, by key; the last opened is on top. */
   screens = new Map<string, PluginScreen>()
+  /** Settings forms closed here, by ui_id: a redraw of one that comes late is dropped. */
+  private closedForms = new Set<string>()
   popups = new Map<string, PluginPopup>()
   /** The window's size, for scripts that draw to it. */
   size = { columns: 80, rows: 24 }
@@ -1222,6 +1227,14 @@ export class App {
         }
         break
       }
+      case "form": {
+        // A form closed here comes back no more (a save's redraw after esc).
+        if (this.closedForms.has(message.ui_id)) break
+        // A redraw (after a save, a reset or a refused value) keeps the place and the edits not saved.
+        const old = this.screens.get(piece.key)?.form
+        this.screens.set(piece.key, { key: piece.key, lines: [], form: adoptForm(old, piece, message.ui_id) })
+        break
+      }
       case "theme": {
         const { palette, bad } = themeColors(piece.colors)
         this.palette = palette
@@ -1406,7 +1419,11 @@ export class App {
   paste(text: string) {
     // A paste goes where keys go. A script's screen or popup and a
     // subagent's view have no text field: it is dropped.
-    if (this.pluginOnTop() !== undefined || this.viewing !== undefined) return
+    // A settings form takes it into the field being typed in.
+    const top = this.pluginOnTop()
+    const form = top === undefined ? undefined : this.screens.get(top)?.form
+    if (form && formPaste(form, text)) return this.changed()
+    if (top !== undefined || this.viewing !== undefined) return
     // Fast typing comes as a paste: a pick-list in its guard takes none of it.
     if (this.picker?.kind === "pick" && this.guardLeft() > 0) return this.typed()
     if (this.picker) {
@@ -1502,6 +1519,8 @@ export class App {
     const ctrlC = key.ctrl && key.name === "char" && key.char === "c"
     if (!ctrlC) this.quitArmed = undefined
     if (shown) {
+      const form = this.screens.get(shown)?.form
+      if (form) return this.formKey(key, shown, form, ctrlC === true)
       if (ctrlC) {
         this.dropView(shown)
         // The script hears it, so it does not draw it again.
@@ -1554,6 +1573,37 @@ export class App {
     if (files && this.mentionKey(key, files)) return
     if ((key.ctrl || key.alt) && key.name === "char" && key.char === "v") return this.pasteImage()
     this.inputKey(key)
+  }
+
+  /** A key in a settings form: it edits the form here; a save, a reset or a close goes to the server. */
+  private formKey(key: Key, view: string, form: FormView, ctrlC: boolean) {
+    const name = key.name === "char" && key.char === " " && !key.ctrl && !key.alt ? "space" : keyName(key)
+    const action = ctrlC ? { kind: "close" as const } : formKey(form, name, key.name === "char" ? key.char : undefined)
+    if (action.kind === "reply" || action.kind === "close") {
+      const op = action.kind === "close" ? { kind: "cancel" as const } : action.op
+      const values = action.kind === "reply" ? action.values : undefined
+      if (action.kind === "close") {
+        this.closedForms.add(form.uiId)
+        this.dropView(view)
+      }
+      this.server
+        .request({ type: "ui.form.reply", ui_id: form.uiId, rev: form.piece.rev, op, ...(values ? { values } : {}) })
+        .catch((error) => {
+          if (action.kind === "close") return
+          // A form the server no longer has (it restarted) closes here
+          // too; another failure (busy) keeps it and its edits to retry.
+          const now = this.screens.get(view)?.form
+          if (now?.uiId !== form.uiId) return
+          if ((error as { code?: string }).code === "not_found") {
+            this.dropView(view)
+            this.fail("could not save the settings", error)
+          } else {
+            now.hint = `not sent: ${(error as Error).message ?? error}; try again`
+            this.changed()
+          }
+        })
+    }
+    this.changed()
   }
 
   /** The list screen or popup `key` shows, if it is one. */

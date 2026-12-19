@@ -145,6 +145,20 @@ pub enum ClientMessage {
         #[cfg_attr(test, ts(optional = false))]
         value: Option<u64>,
     },
+    /// The answer to a `form` (the item's `ui_id`): save the fields
+    /// changed (`values`, by field id; `null` unsets an optional one),
+    /// reset one field to its default, or close it. `rev` is the form's.
+    /// Only for a client with the `ui.form` capability.
+    #[serde(rename = "ui.form.reply")]
+    UiFormReply {
+        id: u64,
+        ui_id: String,
+        rev: String,
+        op: FormOp,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[cfg_attr(test, ts(type = "Record<string, unknown>", optional))]
+        values: BTreeMap<String, Value>,
+    },
     /// The folder's lasting script UI (`theme`, `keys`), in the reply.
     #[serde(rename = "ui.load")]
     UiLoad { id: u64, cwd: String },
@@ -211,6 +225,7 @@ impl ClientMessage {
             | ClientMessage::CommandsList { id, .. }
             | ClientMessage::CommandRun { id, .. }
             | ClientMessage::UiReply { id, .. }
+            | ClientMessage::UiFormReply { id, .. }
             | ClientMessage::UiLoad { id, .. }
             | ClientMessage::UiKey { id, .. }
             | ClientMessage::ServerStop { id }
@@ -423,6 +438,19 @@ pub enum ApproveScope {
     Session,
     Folder,
     Global,
+}
+
+/// What a `ui.form.reply` does.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FormOp {
+    /// Checks and saves `values`.
+    Save,
+    /// Puts field `field` back to its default.
+    Reset { field: String },
+    /// Closes the form; nothing is saved.
+    Cancel,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

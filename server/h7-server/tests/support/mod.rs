@@ -174,6 +174,12 @@ pub fn keep_evidence(temp: &Path, home: &Path, artifacts: &Path) {
             keep(&entry.path(), &format!("crash-{name}"));
         }
     }
+    if let Ok(traces) = fs::read_dir(temp.join("traces")) {
+        for entry in traces.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            keep(&entry.path(), &format!("trace-{name}"));
+        }
+    }
     if let Ok(folders) = fs::read_dir(temp) {
         for entry in folders.flatten() {
             let log = entry.path().join("fake-claude.log");
@@ -233,6 +239,13 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
         .env("H7_NOTIFY_SINK", claude_dir.with_file_name("notes.jsonl"))
         // Faults only when a test asks for them.
         .env_remove("H7_CHAOS")
+        // In CI, every tap record goes to <temp>/traces, which a failed
+        // test keeps (keep_evidence).
+        .envs(
+            std::env::var_os("H7_ARTIFACTS")
+                .filter(|d| !d.is_empty())
+                .map(|_| ("H7_TRACE_DIR", claude_dir.with_file_name("traces"))),
+        )
         .envs(env.iter().map(|(k, v)| (k, v)))
         .spawn()
         .unwrap()
@@ -375,9 +388,16 @@ impl Client {
 
     /// Events (whole messages) up to and including the first of `kind`.
     pub async fn events_until(&mut self, kind: &str) -> Vec<Value> {
+        self.events_until_within(kind, WAIT).await
+    }
+
+    /// [`Client::events_until`], each message waited for up to `limit`:
+    /// for a test whose server has slow work to do first (a debug build
+    /// parsing a line of many megabytes, on a slow runner).
+    pub async fn events_until_within(&mut self, kind: &str, limit: Duration) -> Vec<Value> {
         let mut seen = Vec::new();
         loop {
-            let message = self.next().await.expect("connection closed");
+            let message = self.next_within(limit).await.expect("connection closed");
             if message["type"] != "event" {
                 continue;
             }

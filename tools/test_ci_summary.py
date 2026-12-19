@@ -62,6 +62,19 @@ class SummaryTest(unittest.TestCase):
         self.assertLessEqual(len(text.encode("utf-8")), ci_summary.MAX_BYTES)
         self.assertIn("more (see the artifact)", text)
 
+    def test_the_last_trace_records_are_shown(self):
+        test = self.folder("t-1")
+        records = [{"ts_us": n, "kind": "wire_in", "conn": 3, "body": {"type": f"req.{n}"}} for n in range(30)]
+        records.append({"ts_us": 99, "kind": "life", "conn": 3, "body": {"event": "disconnected"}})
+        (test / "trace-server-1.jsonl").write_text("\n".join(json.dumps(r) for r in records) + "\nnot json\n")
+        text = ci_summary.summary(self.root)
+        self.assertIn("trace-server-1.jsonl", text)
+        self.assertIn("disconnected", text)
+        self.assertIn("req.29", text)
+        self.assertIn("req.12\n", text)
+        self.assertNotIn("req.11\n", text)
+        self.assertIn("c3", text)
+
     def test_a_bad_crash_record_is_said(self):
         test = self.folder("t-1")
         (test / "crash-x.json").write_text("not json")
