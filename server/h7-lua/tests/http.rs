@@ -11,11 +11,14 @@ use std::time::Duration;
 use h7_lua::error::{Code, H7Error};
 use h7_lua::{HttpRequest, HttpResponse, NetAccess, PluginId, Scripts, Setup, UiPiece};
 
+/// A request started: its id, plugin, declared hosts and request.
+type Started = (u64, String, Vec<String>, HttpRequest);
+
 /// Records what plugins were let reach and the requests started.
 #[derive(Default)]
 struct FakeNet {
     allowed: Mutex<Vec<(String, String)>>,
-    started: Mutex<Vec<(u64, String, Vec<String>, HttpRequest)>>,
+    started: Mutex<Vec<Started>>,
     /// The next start fails with this.
     refuse: Mutex<Option<H7Error>>,
 }
@@ -41,7 +44,7 @@ impl FakeNet {
         }
     }
 
-    fn started(&self) -> Vec<(u64, String, Vec<String>, HttpRequest)> {
+    fn started(&self) -> Vec<Started> {
         self.started.lock().unwrap().clone()
     }
 }

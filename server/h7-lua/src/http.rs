@@ -75,13 +75,18 @@ pub type StartFetch = Arc<
         + Sync,
 >;
 
+/// Whether the user let a plugin reach a host.
+pub type HostAllowed = Arc<dyn Fn(&PluginId, &str) -> bool + Send + Sync>;
+/// Lets a plugin reach these hosts, from now on.
+pub type AllowHosts = Arc<dyn Fn(&PluginId, &[String]) + Send + Sync>;
+
 /// What lets plugins reach the network: whether the user let a plugin
 /// reach a host, letting it reach its declared ones, and starting a
 /// request.
 #[derive(Clone)]
 pub struct NetAccess {
-    pub allowed: Arc<dyn Fn(&PluginId, &str) -> bool + Send + Sync>,
-    pub allow: Arc<dyn Fn(&PluginId, &[String]) + Send + Sync>,
+    pub allowed: HostAllowed,
+    pub allow: AllowHosts,
     pub start: StartFetch,
 }
 
@@ -427,7 +432,7 @@ pub(crate) fn response(lua: &Lua, response: HttpResponse) -> mlua::Result<Table>
     table.set(
         "json",
         lua.create_function(|lua, this: Table| {
-            let body: mlua::String = this.get("body")?;
+            let body: mlua::LuaString = this.get("body")?;
             let parsed = serde_json::from_slice::<serde_json::Value>(&body.as_bytes());
             match parsed {
                 Ok(data) => Ok((json::decode(lua, &data)?, Value::Nil)),
