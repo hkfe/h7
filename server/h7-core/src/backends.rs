@@ -136,7 +136,8 @@ impl Backends {
                 .or_else(|| (!enabled).then(|| PathBuf::from(id)));
             (program, enabled)
         };
-        for &id in factory.built_in() {
+        // Claude Code stays the always-on default even if a factory lists it.
+        for &id in factory.built_in().iter().filter(|&&id| id != DEFAULT) {
             let (program, enabled) = program(id);
             if let Some(backend) = factory.backend(id, program) {
                 let entry = Entry {
@@ -247,9 +248,10 @@ mod tests {
             id: &str,
             name: &str,
             command: &[String],
-            _env: &[(String, String)],
+            env: &[(String, String)],
         ) -> Option<Arc<dyn Backend>> {
-            let fake = FakeBackend::new(&format!("acp:{id}:{name}:{}", command.join(" ")));
+            // Debug keeps each argument and each variable whole.
+            let fake = FakeBackend::new(&format!("acp:{id}:{name}:{command:?}:{env:?}"));
             Some(Arc::new(fake))
         }
     }
@@ -297,12 +299,15 @@ mod tests {
     #[test]
     fn a_custom_acp_agent_takes_three_lines() {
         let (backends, errors) = parse(
-            "[backends.my-agent]\nkind = \"acp\"\ncommand = [\"my-agent\", \"--acp\"]\n\
-             enabled = true\nname = \"My agent\"\n",
+            "[backends.my-agent]\nkind = \"acp\"\ncommand = [\"my-agent\", \"--acp\", \"a b\"]\n\
+             enabled = true\nname = \"My agent\"\nenv = { TOKEN = \"t 1\" }\n",
         );
         assert!(errors.is_empty(), "{errors:?}");
         let agent = backends.get("my-agent").unwrap();
-        assert_eq!(agent.id(), "acp:my-agent:My agent:my-agent --acp");
+        assert_eq!(
+            agent.id(),
+            r#"acp:my-agent:My agent:["my-agent", "--acp", "a b"]:[("TOKEN", "t 1")]"#
+        );
         assert!(
             backends
                 .list()
@@ -335,6 +340,38 @@ mod tests {
         let (backends, _) = parse("[backends.claude]\nenabled = false\nprogram = \"/opt/c\"\n");
         let claude = backends.get("claude").map(|b| b.id().to_string());
         assert_eq!(claude.as_deref(), Some("claude:/opt/c"));
+    }
+
+    #[test]
+    fn a_factory_that_lists_claude_does_not_replace_the_default() {
+        struct ListsClaude;
+        impl BackendFactory for ListsClaude {
+            fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend> {
+                Fakes.default_backend(program)
+            }
+            fn built_in(&self) -> &[&str] {
+                &["claude", "codex"]
+            }
+            fn backend(&self, id: &str, program: Option<PathBuf>) -> Option<Arc<dyn Backend>> {
+                Fakes.backend(id, program)
+            }
+            fn acp(
+                &self,
+                id: &str,
+                name: &str,
+                command: &[String],
+                env: &[(String, String)],
+            ) -> Option<Arc<dyn Backend>> {
+                Fakes.acp(id, name, command, env)
+            }
+        }
+        let value: toml::Value = toml::from_str("[backends.claude]\nenabled = false\n").unwrap();
+        let (backends, errors) =
+            Backends::from_table(&ListsClaude, Path::new("claude"), value.get("backends"));
+        assert!(errors.is_empty(), "{errors:?}");
+        let claude = backends.get("claude").map(|b| b.id().to_string());
+        assert_eq!(claude.as_deref(), Some("claude:claude"));
+        assert!(!backends.list()[0].experimental);
     }
 
     #[test]

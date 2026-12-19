@@ -14,6 +14,8 @@ pub trait BackendFactory: Send + Sync {
     fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend>;
 
     /// The ids of the other built-in backends, in the order they are listed.
+    /// `claude` is never one of them: it is [`BackendFactory::default_backend`],
+    /// and is skipped if listed.
     fn built_in(&self) -> &[&str];
 
     /// Built-in backend `id` running `program`; `None`: its usual program,

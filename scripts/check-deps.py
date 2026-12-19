@@ -36,8 +36,9 @@ true` (through the root [workspace.dependencies]).
     R9  a leaf crate (LEAVES: the backend seam, server/h7-backend) depends
         on no internal crate, so every driver can use it without a cycle
     R10 h7-core has no normal or build dependency on a driver crate
-        (DRIVERS): h7-server builds the drivers (BackendFactory); core's
-        tests may still use one as a dev-dependency
+        (DRIVERS), directly or through other internal crates: h7-server
+        builds the drivers (BackendFactory); core's tests may still use
+        one as a dev-dependency
 
 TypeScript rule.
 
@@ -278,6 +279,7 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
                     "h7-server. Move the shared code out of h7-server into another server crate, "
                     "or add an ALLOW entry with a reason."
                 )
+    problems += _indirect_drivers(by_dir)
     # R8: members against the tracked manifests.
     manifests = {posixpath.dirname(f) for f in files if posixpath.basename(f) == "Cargo.toml" and f != "Cargo.toml"}
     expected = {d for d in manifests if d.startswith(tuple(r.rstrip("/") + "/" for r in CRATE_ROOTS))}
@@ -296,6 +298,35 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
             "under protocol/, server/, clients/ or devtools/. Fix the members entry."
         )
     return problems
+
+
+def _indirect_drivers(by_dir: dict[str, Crate]) -> list[str]:
+    """R10 through other internal crates: a NO_DRIVERS crate reaches no
+    driver along normal and build dependencies. The direct edge is
+    reported in rust_problems."""
+    problems = []
+    for start in NO_DRIVERS:
+        if start not in by_dir:
+            continue
+        # The internal crates reached so far, -> the chain that reached them.
+        seen: dict[str, list[str]] = {}
+        todo = [(d.path, [start]) for d in by_dir[start].deps if d.kind != "dev-dependencies" and d.path in by_dir]
+        while todo:
+            here, chain = todo.pop()
+            if here in seen or here in DRIVERS:
+                continue
+            seen[here] = chain + [here]
+            for dep in by_dir[here].deps:
+                if dep.kind == "dev-dependencies" or dep.path not in by_dir:
+                    continue
+                if dep.path in DRIVERS and (start, dep.path) not in ALLOW:
+                    problems.append(
+                        f"check-deps: {start} -> {dep.path} (through {' -> '.join(seen[here][1:])}): R10: "
+                        f"{start} depends on no driver crate ({NO_DRIVERS[start]}), not even through another "
+                        "internal crate. Take the driver as an `Arc<dyn Backend>`, or add an ALLOW entry with a reason."
+                    )
+                todo.append((dep.path, seen[here]))
+    return sorted(set(problems))
 
 
 def _strip_comments(text: str) -> str:

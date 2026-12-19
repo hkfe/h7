@@ -40,8 +40,12 @@ impl BackendFactory for Drivers {
         command: &[String],
         env: &[(String, String)],
     ) -> Option<Arc<dyn Backend>> {
-        Some(Arc::new(AcpBackend::custom(id, name, command, env)))
+        Some(Arc::new(agent(id, name, command, env)))
     }
+}
+
+fn agent(id: &str, name: &str, command: &[String], env: &[(String, String)]) -> AcpBackend {
+    AcpBackend::custom(id, name, command, env)
 }
 
 fn on_path(name: &str) -> PathBuf {
@@ -78,9 +82,14 @@ mod tests {
 
     #[test]
     fn a_custom_agent_is_an_acp_driver() {
-        let agent = Drivers.acp("my-agent", "My agent", &["my-agent".into()], &[]);
-        let agent = agent.unwrap();
-        assert_eq!((agent.id(), agent.name()), ("my-agent", "My agent"));
+        let command: Vec<String> = vec!["my-agent".into(), "--acp".into(), "a b".into()];
+        let env = vec![("TOKEN".to_string(), "t 1".to_string())];
+        let acp = Drivers.acp("my-agent", "My agent", &command, &env).unwrap();
+        assert_eq!((acp.id(), acp.name()), ("my-agent", "My agent"));
+        // The arguments stay whole and the environment is kept.
+        let built = agent("my-agent", "My agent", &command, &env);
+        assert_eq!(built.args(), ["--acp", "a b"]);
+        assert_eq!(built.env(), env.as_slice());
     }
 
     #[test]

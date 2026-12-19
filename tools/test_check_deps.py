@@ -174,6 +174,20 @@ class RustTest(Base):
         )
         self.assertRule(self.tree(crates=crates).rust(), "R10")
 
+    def test_r10_reaches_through_internal_crates(self):
+        crates = dict(BASE)
+        crates["server/h7-claude"] = crate("h7-claude")
+        crates["server/h7-history"] = crate("h7-history", 'h7-claude = { path = "../h7-claude" }\n')
+        crates["server/h7-core"] = crate("h7-core", 'h7-history = { path = "../h7-history" }\n')
+        problems = self.tree(crates=crates).rust()
+        self.assertRule(problems, "R10")
+        self.assertIn("through server/h7-history", problems[0])
+        # A dev-dependency on the way does not count.
+        crates["server/h7-history"] = crate(
+            "h7-history", "", '\n[dev-dependencies]\nh7-claude = { path = "../h7-claude" }\n'
+        )
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+
     def test_r7_h7_names_are_path_dependencies(self):
         crates = dict(BASE)
         crates["server/h7-core"] = crate("h7-core", 'h7-protocol = "0.2"\n')
