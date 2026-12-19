@@ -262,8 +262,11 @@ fn reply(conn: &Conn, id: u64, result: Result<serde_json::Value, Failure>) -> Fl
 /// restart. A broken table lists Claude Code alone.
 fn backends(hub: &Hub) -> BackendsListResult {
     let table = h7_core::config::get(hub.core.h7_home(), &["backends"]).unwrap_or_default();
-    let (backends, warnings) =
-        h7_core::backends::Backends::from_table(&hub.core.claude_program(), table.as_ref());
+    let (backends, warnings) = h7_core::backends::Backends::from_table(
+        hub.core.backends().as_ref(),
+        &hub.core.claude_program(),
+        table.as_ref(),
+    );
     for warning in warnings {
         log::write(format!("config.toml [backends]: {warning}"));
     }

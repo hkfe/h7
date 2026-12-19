@@ -16,15 +16,12 @@ pub mod testkit;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub use agents::{Agent, AgentState, Change, Todo};
-pub use h7_claude::complete;
-pub use h7_claude::help_has as claude_help_has;
-pub use h7_claude::json::lenient as lenient_json;
-pub use h7_claude::set_line_tap as set_claude_tap;
-pub use h7_claude::set_log as set_claude_log;
-pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
-pub use h7_claude::{ClaudeLine, Direction as ClaudeDirection};
+pub use h7_backend::{
+    Approval, BackendFactory, Completion, Event, Image, Question, QuestionOption,
+};
 pub use h7_history::scan as history_scan;
 pub use h7_history::usage as history_usage;
 pub use h7_history::{
@@ -59,29 +56,41 @@ pub struct Core {
     h7_home: PathBuf,
     claude_dir: PathBuf,
     config: Config,
+    backends: Arc<dyn BackendFactory>,
 }
 
 impl Core {
-    /// A core with H7's folder and Claude's folder given.
-    pub fn new(h7_home: PathBuf, claude_dir: PathBuf) -> io::Result<Core> {
+    /// A core with H7's folder and Claude's folder given. `backends` builds
+    /// the drivers its sessions run on: h7-core knows none of them.
+    pub fn new(
+        h7_home: PathBuf,
+        claude_dir: PathBuf,
+        backends: Arc<dyn BackendFactory>,
+    ) -> io::Result<Core> {
         let config = Config::load(&h7_home)?;
         Ok(Core {
             h7_home,
             claude_dir,
             config,
+            backends,
         })
     }
 
     /// H7's folder from `$H7_HOME` (default `~/.h7`), Claude's from
     /// `$CLAUDE_CONFIG_DIR` (default `~/.claude`).
-    pub fn from_env() -> io::Result<Core> {
-        Core::with_home(env_dir("H7_HOME", ".h7"))
+    pub fn from_env(backends: Arc<dyn BackendFactory>) -> io::Result<Core> {
+        Core::with_home(env_dir("H7_HOME", ".h7"), backends)
     }
 
     /// A core with H7's folder given and Claude's from `$CLAUDE_CONFIG_DIR`
     /// (default `~/.claude`).
-    pub fn with_home(h7_home: PathBuf) -> io::Result<Core> {
-        Core::new(h7_home, env_dir("CLAUDE_CONFIG_DIR", ".claude"))
+    pub fn with_home(h7_home: PathBuf, backends: Arc<dyn BackendFactory>) -> io::Result<Core> {
+        Core::new(h7_home, env_dir("CLAUDE_CONFIG_DIR", ".claude"), backends)
+    }
+
+    /// What builds the drivers.
+    pub fn backends(&self) -> &Arc<dyn BackendFactory> {
+        &self.backends
     }
 
     pub fn h7_home(&self) -> &Path {
@@ -192,13 +201,13 @@ impl Core {
 
     /// Opens a session. Nothing runs until its first message.
     pub fn open(&self, open: Open) -> io::Result<Session> {
-        let program = self.config.claude.clone().unwrap_or_else(default_claude);
+        let backend = self.backends.default_backend(self.claude_program());
         let model = self.config.model.clone();
         let mode = self.config.permission_mode.clone();
         match open {
             // Its chat is stored too once Claude writes it: read again if
             // it sleeps.
-            Open::New(dir) => Ok(Session::new(program, dir, None, model, mode, Vec::new(), 0)
+            Open::New(dir) => Ok(Session::on(backend, dir, None, model, mode, Vec::new(), 0)
                 .with_effort(self.config.effort.clone())
                 .with_store(self.claude_dir.clone())
                 .with_trust(self.h7_home.clone(), self.claude_dir.clone())),
@@ -217,8 +226,8 @@ impl Core {
                         return Err(io::Error::new(io::ErrorKind::NotFound, why));
                     }
                 };
-                Ok(Session::new(
-                    program,
+                Ok(Session::on(
+                    backend,
                     cwd,
                     Some(id),
                     model,
@@ -249,9 +258,8 @@ impl Core {
     /// transcript is read, and its `claude` started with `--resume`, only
     /// once something needs them (see [`Session::transition`]).
     pub fn dormant(&self, chat_id: &str, cwd: PathBuf) -> Session {
-        let program = self.config.claude.clone().unwrap_or_else(default_claude);
-        let session = Session::new(
-            program,
+        let session = Session::on(
+            self.backends.default_backend(self.claude_program()),
             cwd,
             Some(chat_id.into()),
             self.config.model.clone(),

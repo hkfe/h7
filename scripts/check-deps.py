@@ -35,6 +35,9 @@ true` (through the root [workspace.dependencies]).
         except the root's
     R9  a leaf crate (LEAVES: the backend seam, server/h7-backend) depends
         on no internal crate, so every driver can use it without a cycle
+    R10 h7-core has no normal or build dependency on a driver crate
+        (DRIVERS): h7-server builds the drivers (BackendFactory); core's
+        tests may still use one as a dev-dependency
 
 TypeScript rule.
 
@@ -80,6 +83,12 @@ PUBLIC_PATHS: tuple[str, ...] = (
 #: R9: crates that depend on no internal crate, -> why.
 LEAVES: dict[str, str] = {
     "server/h7-backend": "the backend seam: every driver (h7-claude, h7-codex, h7-acp) and h7-core use it",
+}
+#: R10: the driver crates, one per agent CLI.
+DRIVERS: tuple[str, ...] = ("server/h7-claude", "server/h7-codex", "server/h7-acp")
+#: R10: crates that build no driver themselves, -> who does.
+NO_DRIVERS: dict[str, str] = {
+    "server/h7-core": "h7-server builds the drivers through a BackendFactory",
 }
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
@@ -244,6 +253,13 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
                 problems.append(
                     f"check-deps: {crate.dir} -> {target.dir} ({dep.kind}): R9: {crate.dir} is a leaf "
                     f"({LEAVES[crate.dir]}) and depends on no internal crate. Move what it needs into it, "
+                    "or add an ALLOW entry with a reason."
+                )
+                continue
+            if crate.dir in NO_DRIVERS and target.dir in DRIVERS and dep.kind != "dev-dependencies":
+                problems.append(
+                    f"check-deps: {crate.dir} -> {target.dir} ({dep.kind}): R10: {crate.dir} depends on no "
+                    f"driver crate ({NO_DRIVERS[crate.dir]}). Take the driver as an `Arc<dyn Backend>`, "
                     "or add an ALLOW entry with a reason."
                 )
                 continue

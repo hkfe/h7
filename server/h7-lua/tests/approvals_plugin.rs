@@ -26,7 +26,12 @@ fn load(config: &str) -> (tempfile::TempDir, Scripts) {
     let home = temp.path().join("h7");
     fs::create_dir_all(&home).unwrap();
     fs::write(home.join("config.toml"), config).unwrap();
-    let core = Core::new(home, temp.path().join("claude")).unwrap();
+    let core = Core::new(
+        home,
+        temp.path().join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let scripts = Scripts::load_with(Setup {
         bundled: vec![("approvals.luau", plugin())],
         core: Some(Arc::new(core)),

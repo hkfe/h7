@@ -135,18 +135,18 @@ pub fn wire(
 /// `session_id` is not taken for an H7 thread, with its `type` beside it
 /// for `--type` and for what redaction keeps. Any other line (stderr) is
 /// kept as text, cut to [`LONG`] characters.
-pub fn claude_line(seen: &h7_core::ClaudeLine<'_>) {
+pub fn claude_line(seen: &h7_claude::ClaudeLine<'_>) {
     if CLAUDE_TAPPERS.load(Ordering::Relaxed) == 0 {
         return;
     }
     emit(|| claude_record(seen.direction, seen.pid, seen.line));
 }
 
-fn claude_record(direction: h7_core::ClaudeDirection, pid: u32, line: &str) -> TapRecord {
+fn claude_record(direction: h7_claude::Direction, pid: u32, line: &str) -> TapRecord {
     let kind = match direction {
-        h7_core::ClaudeDirection::In => TapKind::ClaudeIn,
-        h7_core::ClaudeDirection::Out => TapKind::ClaudeOut,
-        h7_core::ClaudeDirection::Err => TapKind::ClaudeErr,
+        h7_claude::Direction::In => TapKind::ClaudeIn,
+        h7_claude::Direction::Out => TapKind::ClaudeOut,
+        h7_claude::Direction::Err => TapKind::ClaudeErr,
     };
     let parsed = serde_json::from_str::<Value>(line).ok();
     let line_type = parsed
@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn a_claude_line_is_sensitive_redacted_and_typed() {
-        use h7_core::ClaudeDirection;
+        use h7_claude::Direction as ClaudeDirection;
         let out = claude_record(
             ClaudeDirection::Out,
             7,

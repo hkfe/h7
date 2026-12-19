@@ -119,7 +119,14 @@ impl World {
         fs::write(home.join("config.toml"), config).unwrap();
         let chat = temp.path().join("project");
         fs::create_dir_all(&chat).unwrap();
-        let core = Arc::new(Core::new(home.clone(), temp.path().join("claude")).unwrap());
+        let core = Arc::new(
+            Core::new(
+                home.clone(),
+                temp.path().join("claude"),
+                std::sync::Arc::new(h7_claude::ClaudeOnly),
+            )
+            .unwrap(),
+        );
         let session = core.open(Open::New(chat)).unwrap();
         let cwd = session.status().cwd.to_string_lossy().into_owned();
         let sessions = Arc::new(Mutex::new(vec![SessionInfo {

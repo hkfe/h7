@@ -176,7 +176,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("h7");
         std::fs::create_dir_all(&home).unwrap();
-        let core = Core::new(home.clone(), dir.path().join("claude")).unwrap();
+        let core = Core::new(
+            home.clone(),
+            dir.path().join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
         assert_eq!(client_id(&core), h7_discord::DEFAULT_CLIENT_ID);
         std::fs::write(
             home.join("config.toml"),

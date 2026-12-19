@@ -210,28 +210,6 @@ struct State {
 }
 
 impl Session {
-    /// A session on Claude Code, the `claude` at `program`.
-    pub(crate) fn new(
-        program: PathBuf,
-        cwd: PathBuf,
-        session_id: Option<String>,
-        model: Option<String>,
-        mode: Option<String>,
-        history: Vec<(Option<u64>, Event)>,
-        context_tokens: u64,
-    ) -> Session {
-        let backend = Arc::new(h7_claude::ClaudeBackend::new(program));
-        Session::on(
-            backend,
-            cwd,
-            session_id,
-            model,
-            mode,
-            history,
-            context_tokens,
-        )
-    }
-
     /// A session on `backend`.
     pub(crate) fn on(
         backend: Arc<dyn Backend>,
@@ -702,7 +680,7 @@ impl Session {
         // Not those the hooks held back: the user answers them.
         let mut covered: Vec<String> = (state.pending.iter())
             .filter(|(id, (tool, input))| {
-                tool != h7_claude::QUESTION_TOOL
+                tool != h7_backend::QUESTION_TOOL
                     && rule.allows(tool, input)
                     && !state.vetoed.contains(*id)
                     && !state.regating.contains_key(*id)
@@ -1414,7 +1392,7 @@ impl State {
             Event::Question {
                 request_id, input, ..
             } => {
-                let asked = (h7_claude::QUESTION_TOOL.to_string(), input.clone());
+                let asked = (h7_backend::QUESTION_TOOL.to_string(), input.clone());
                 self.pending.insert(request_id.clone(), asked);
             }
             Event::ApprovalCancelled { request_id } => {
@@ -1568,8 +1546,8 @@ mod tests {
     // and neither a new effort nor sleep kills it.
     #[test]
     fn a_turn_claude_starts_itself_is_busy_until_it_ends() {
-        let session = Session::new(
-            PathBuf::from("claude"),
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
             PathBuf::from("."),
             None,
             None,
@@ -1605,8 +1583,8 @@ mod tests {
     // open then would leave the thread "needing you" with nothing to answer.
     #[test]
     fn a_turn_end_closes_the_main_agents_requests_but_not_a_subagents() {
-        let session = Session::new(
-            PathBuf::from("claude"),
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
             PathBuf::from("."),
             None,
             None,
@@ -1659,8 +1637,8 @@ mod tests {
     }
 
     fn reopened(history: Vec<(Option<u64>, Event)>) -> Vec<crate::Agent> {
-        let session = Session::new(
-            PathBuf::from("claude"),
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
             PathBuf::from("."),
             None,
             None,
@@ -1738,8 +1716,8 @@ mod tests {
     }
 
     fn gated_session(verdicts: Option<gate::Verdicts>) -> (Session, Arc<Stub>, Receiver<Update>) {
-        let session = Session::new(
-            PathBuf::from("claude"),
+        let session = Session::on(
+            Arc::new(h7_claude::ClaudeBackend::new("claude")),
             PathBuf::from("."),
             None,
             None,

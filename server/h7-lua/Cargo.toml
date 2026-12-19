@@ -26,6 +26,8 @@ discord = ["dep:h7-discord"]
 testkit = ["h7-core/testkit"]
 
 [dev-dependencies]
+# The tests drive sessions on a `claude` stand-in.
+h7-claude = { path = "../h7-claude" }
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 toml.workspace = true

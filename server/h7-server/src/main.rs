@@ -11,6 +11,7 @@
 //! `h7-server plugin-test <dir> [--json]` runs one plugin's specs in
 //! temporary homes (see [`plugin_test`]).
 
+mod backends;
 mod bug;
 mod commands;
 mod conn;
@@ -88,8 +89,8 @@ fn main() -> ExitCode {
     };
     private_home(&home);
     log::init(&home);
-    h7_core::set_claude_log(|text| log::write(text));
-    h7_core::set_claude_tap(tap::claude_line);
+    h7_claude::set_log(|text| log::write(text));
+    h7_claude::set_line_tap(tap::claude_line);
     h7_lua::stats::set_tap(tap::plugin_entry);
     h7_core::testkit::set_home(&home);
     // A panic from here on leaves a record in <home>/crashes.
@@ -127,7 +128,7 @@ fn main() -> ExitCode {
     if let Err(e) = install_types(&home) {
         log::write(format!("cannot install types/h7.d.luau: {e}"));
     }
-    let core = match Core::with_home(home.clone()) {
+    let core = match Core::with_home(home.clone(), Arc::new(backends::Drivers)) {
         Ok(core) => core,
         Err(e) => return fail(format!("cannot read the config: {e}")),
     };
@@ -375,7 +376,7 @@ fn plugin_command(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let core = match Core::with_home(home) {
+    let core = match Core::with_home(home, Arc::new(backends::Drivers)) {
         Ok(core) => core,
         Err(e) => {
             eprintln!("h7-server: cannot read the config: {e}");

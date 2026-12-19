@@ -773,7 +773,7 @@ impl Hub {
     /// asked once.
     fn probe_forks_at(&self) {
         self.forks_at.get_or_init(|| {
-            h7_core::claude_help_has(&self.core.claude_program(), "--resume-session-at")
+            h7_claude::help_has(&self.core.claude_program(), "--resume-session-at")
         });
     }
 

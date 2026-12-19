@@ -19,16 +19,7 @@ use serde_json::Value;
 use crate::process::{hide_console, start_error};
 use h7_backend::tree::{self, Tree};
 
-/// What a plugin asks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Completion {
-    /// A model name or alias: `haiku`, `sonnet`, ...
-    pub model: String,
-    pub prompt: String,
-    /// About how long the answer may be; the CLI has no such limit, so a
-    /// longer answer is cut (at about four characters a token).
-    pub max_tokens: u32,
-}
+pub use h7_backend::Completion;
 
 /// The CLI's cost cap for one call, in US dollars (`--max-budget-usd`).
 /// The CLI checks it after each model response, so it cannot stop a

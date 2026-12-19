@@ -155,6 +155,25 @@ class RustTest(Base):
         crates["server/h7-backend"] = crate("h7-backend", 'h7-protocol = { path = "../../protocol/rust" }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R9")
 
+    def test_r10_h7_core_builds_no_driver(self):
+        crates = dict(BASE)
+        crates["server/h7-backend"] = crate("h7-backend")
+        crates["server/h7-claude"] = crate("h7-claude", 'h7-backend = { path = "../h7-backend" }\n')
+        # Its tests may run a real driver; the crate itself may not.
+        crates["server/h7-core"] = crate(
+            "h7-core",
+            'h7-backend = { path = "../h7-backend" }\n',
+            '\n[dev-dependencies]\nh7-claude = { path = "../h7-claude" }\n',
+        )
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+        crates["server/h7-core"] = crate("h7-core", 'h7-claude = { path = "../h7-claude" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+        crates["server/h7-codex"] = crate("h7-codex")
+        crates["server/h7-core"] = crate(
+            "h7-core", "", "\n[target.'cfg(windows)'.dependencies]\nh7-codex = { path = \"../h7-codex\" }\n"
+        )
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+
     def test_r7_h7_names_are_path_dependencies(self):
         crates = dict(BASE)
         crates["server/h7-core"] = crate("h7-core", 'h7-protocol = "0.2"\n')

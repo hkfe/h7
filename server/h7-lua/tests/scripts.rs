@@ -51,7 +51,12 @@ impl World {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../h7-claude/tests/fixtures/text.jsonl");
         fs::copy(fixture, chat.join("fake-claude.jsonl")).unwrap();
-        let core = Core::new(h7, temp.path().join("claude")).unwrap();
+        let core = Core::new(
+            h7,
+            temp.path().join("claude"),
+            std::sync::Arc::new(h7_claude::ClaudeOnly),
+        )
+        .unwrap();
         let session = core.open(Open::New(chat)).unwrap();
         World {
             temp,
@@ -627,7 +632,12 @@ fn config_and_sessions_are_readable() {
                .. " " .. #list .. " " .. tostring(list[1].waiting))
            end)"#,
     );
-    let core = h7_core::Core::new(home, world.temp.path().join("claude")).unwrap();
+    let core = h7_core::Core::new(
+        home,
+        world.temp.path().join("claude"),
+        std::sync::Arc::new(h7_claude::ClaudeOnly),
+    )
+    .unwrap();
     let mut scripts = Scripts::load_with(Setup {
         dirs: vec![world.scripts_dir.clone()],
         core: Some(std::sync::Arc::new(core)),
