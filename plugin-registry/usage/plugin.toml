@@ -1,6 +1,6 @@
 name = "usage"
-version = "0.1.1"
-description = "/usage [days]: tokens Claude used, by day and by model, with estimated cost"
+version = "0.2.0"
+description = "/usage [days]: tokens and costs by day, model and thread, with per-turn costs"
 author = "h7"
 requires = []
 min_h7 = "0.3.0"

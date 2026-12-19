@@ -335,6 +335,17 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertEqual(self.state()["channel"], "pre")
         self.assertEqual(self.in_use(), "0.2.1-rc.1")
 
+    def test_a_server_only_archive_is_never_taken(self):
+        self.github.publish("0.2.1")
+        # Listed first, as the release may list it.
+        server = f"h7-server-0.2.1-{TARGET}" + (".zip" if WINDOWS else ".tar.gz")
+        self.github.files[f"v0.2.1/{server}"] = b"server only"
+        self.github.releases[0]["assets"].insert(0, {"name": server, "browser_download_url": self.github.url(f"/download/v0.2.1/{server}")})
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertEqual(self.in_use(), "0.2.1")
+        self.assertNotIn(f"/download/v0.2.1/{server}", self.github.requests)
+        self.assertIsNone(release.archive_parts(server))
+
     def test_nightly_channel_and_back_to_stable(self):
         self.github.publish("0.2.0")
         self.github.publish("0.3.0-nightly.202612190317", tag="nightly")

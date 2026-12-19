@@ -1,0 +1,32 @@
+# H7's server as a systemd user service, for a machine that runs H7 with
+# no terminal open (a home server, a VM). Clients (h7, or another machine
+# over SSH with `ssh host h7`) find it at ~/.h7/h7.sock.
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp h7-server.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now h7-server
+#   loginctl enable-linger "$USER"   # keep it running after you log out
+#
+# It expects h7-server in ~/.h7/bin, where install.sh and h7 update put it.
+# From the server-only archive (h7-server-<version>-<target>.tar.gz), point
+# ExecStart at where you unpacked it (docs/docker.md), not into ~/.h7/bin.
+
+[Unit]
+Description=H7 server
+Documentation=https://github.com/hkfe/h7
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.h7/bin/h7-server
+# Stopped the way h7 stops it, so plugins' pending writes are kept and the
+# shutdown is clean; without h7 (the server-only archive), SIGTERM.
+ExecStop=-%h/.h7/bin/h7 stop
+Restart=on-failure
+RestartSec=5
+# Claude Code is looked up on this PATH (or set its path in config.toml).
+Environment=PATH=%h/.local/bin:%h/.h7/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target
