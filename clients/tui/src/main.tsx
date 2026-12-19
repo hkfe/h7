@@ -66,7 +66,7 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     await shutdown(renderer)
     client.close()
     if (message) process.stderr.write(`${message}\n`)
-    if (draft) process.stderr.write(`h7: your unsent message was:\n${draft}\n`)
+    if (draft) process.stderr.write(`h7: not sent:\n${draft}\n`)
     const id = app.session?.chat_id
     if (code === 0 && id) process.stdout.write(`To continue this chat: h7 --resume ${id}\n`)
     process.exit(code)

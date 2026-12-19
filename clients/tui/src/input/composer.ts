@@ -16,6 +16,13 @@ export interface Draft {
   pastes: Chip[]
 }
 
+/** A draft's text with its pasted text put back (an image's `[Image #N]` stays). */
+export function draftText(draft: Draft): string {
+  let text = draft.text
+  for (const { label, text: pasted } of draft.pastes) if (pasted !== undefined) text = text.replace(label, () => pasted)
+  return text
+}
+
 /** Sent messages kept for recall, at most. */
 const SENT_MAX = 100
 /** The newest sent messages that keep their images for recall; older ones keep their text. */

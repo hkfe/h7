@@ -4,8 +4,12 @@
 // under it. The mouse wheel eases: a notch moves part of the way at once and the rest over
 // the next frames.
 
-/** A saved scroll position: the first row shown (none while following) and the rows the chat had. */
-export type ScrollSpot = { top: number | undefined; total: number }
+/**
+ * A saved scroll position: the first row shown (none while following),
+ * the rows the chat had, the width they were laid out at, and whether
+ * new messages waited below.
+ */
+export type ScrollSpot = { top: number | undefined; total: number; width: number | undefined; newBelow: boolean }
 
 export class Scroll {
   /** The first row shown, while not following. */
@@ -13,6 +17,10 @@ export class Scroll {
   /** Rows the chat had when last shown, and how many fit. */
   private total = 0
   private height = 1
+  /** The width the rows were laid out at, if the caller says. */
+  private width: number | undefined
+  /** Put back by `restore` and not shown since: a new width makes its row point elsewhere. */
+  private restored = false
   /** Rows were added below while the user looked further up. */
   newBelow = false
   /** The content's change count when last shown (see `window`). */
@@ -34,10 +42,20 @@ export class Scroll {
   /**
    * The first row to show of `total` in `height` rows; remembers both.
    * `changes` counts what came: more rows with no change to it (a tool
-   * unfolded, a narrower window) are not new messages.
+   * unfolded, a narrower window) are not new messages. `width`: what the
+   * rows were laid out at.
    */
-  window(total: number, height: number, changes?: number): number {
+  window(total: number, height: number, changes?: number, width?: number): number {
     height = Math.max(1, height)
+    if (this.restored) {
+      this.restored = false
+      // Laid out at another width since: the row saved shows something
+      // else now, so the view follows the bottom.
+      if (width !== undefined && this.width !== undefined && width !== this.width) this.toBottom()
+      // `restore` said already whether anything came.
+      this.changes = changes
+    }
+    if (width !== undefined) this.width = width
     const came = changes === undefined || changes !== this.changes
     if (this.top !== undefined && total > this.total && came) this.newBelow = true
     this.changes = changes
@@ -102,18 +120,23 @@ export class Scroll {
 
   /** Where the view is, to put back with `restore` (a chat shown again after another). */
   save(): ScrollSpot {
-    return { top: this.top, total: this.total }
+    return { top: this.top, total: this.total, width: this.width, newBelow: this.newBelow }
   }
 
   /**
-   * Back to where `save` was. Rows that came since show as new below,
-   * as if the user had stayed.
+   * Back to where `save` was, laid out the same way; `came`: messages came
+   * since, which show as new below, as if the user had stayed. Laid out at
+   * another width, it follows the bottom instead.
    */
-  restore(spot: ScrollSpot) {
+  restore(spot: ScrollSpot, came = false) {
     this.toBottom()
+    this.pending = 0
+    if (spot.top === undefined) return
     this.top = spot.top
     this.total = spot.total
-    this.changes = undefined
+    this.width = spot.width
+    this.newBelow = spot.newBelow || came
+    this.restored = true
   }
 
   toBottom() {
