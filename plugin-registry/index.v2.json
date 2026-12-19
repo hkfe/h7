@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "215dc1b495e694309d2f114fcc9c1108fe0aaf4d",
+  "generated_from": "e4bf72c9d967385e5deb3a38ea0e1cac12b978f5",
   "plugins": {
     "agents": {
       "authors": [
@@ -1063,6 +1063,50 @@
           "notes": "See H7's changelog.",
           "optional": {},
           "permissions": {},
+          "settings": 0,
+          "yanked": null
+        }
+      }
+    },
+    "notifications": {
+      "authors": [
+        "h7"
+      ],
+      "default": true,
+      "description": "OS notifications when a thread needs you, finishes a long turn while you are away, or fails",
+      "keywords": [],
+      "latest": "0.3.0",
+      "license": null,
+      "repository": null,
+      "versions": {
+        "0.3.0": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "8e9dc81e15c58b7a8dd69ab65528a63c7ac8e46797b9787106878541b9075f6b"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.3.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {
+            "notify": true
+          },
           "settings": 0,
           "yanked": null
         }
