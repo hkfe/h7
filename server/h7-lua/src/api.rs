@@ -27,9 +27,8 @@ use h7_protocol::PickOption;
 /// `h7.key(key, description, fn(ctx), opts?)`, `h7.config(key)`,
 /// `h7.sessions()`, `h7.clients()`, `h7.require(name)` (another script's
 /// module), and with a core `h7.rename_chat(id, name)` and
-/// `h7.pin_chat(id, pinned)`. Every function in it acts as `id`, whoever
-/// calls it, except the store: it uses the plugin acting at the time of
-/// each call, even inside a library.
+/// `h7.pin_chat(id, pinned)`. The store, timers and spawned tasks use the
+/// plugin acting at the time of each call, even inside a library.
 pub fn plugin_h7(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -114,7 +113,7 @@ pub fn plugin_h7(
         lua.create_function(
             move |_, (name, colors): (String, BTreeMap<String, String>)| {
                 let mut registry = r.borrow_mut();
-                if registry.library(&owner) {
+                if registry.library(&owner) || registry.lazy_lasting(&owner, "h7.theme") {
                     return Ok(());
                 }
                 registry.theme = Some(UiPiece::Theme { name, colors });
@@ -126,7 +125,8 @@ pub fn plugin_h7(
     h7.set(
         "motion",
         lua.create_function(move |lua, spec: Table| {
-            if r.borrow().library(&owner) {
+            let library = r.borrow().library(&owner);
+            if library || r.borrow_mut().lazy_lasting(&owner, "h7.motion") {
                 return Ok(());
             }
             let tokens: BTreeMap<String, u64> = lua.from_value(spec.get("tokens")?)?;
@@ -146,7 +146,8 @@ pub fn plugin_h7(
     h7.set(
         "working_words",
         lua.create_function(move |lua, (words, opts): (Vec<String>, Option<Table>)| {
-            if r.borrow().library(&owner) {
+            let library = r.borrow().library(&owner);
+            if library || r.borrow_mut().lazy_lasting(&owner, "h7.working_words") {
                 return Ok(());
             }
             let (every_ms, style) = match opts {
@@ -175,7 +176,9 @@ pub fn plugin_h7(
                     None => None,
                 };
                 let mut registry = r.borrow_mut();
-                if registry.library(&owner) {
+                if registry.library(&owner)
+                    || (key == "idle" && registry.lazy_lasting(&owner, "h7.key(\"idle\")"))
+                {
                     return Ok(());
                 }
                 let script = script_of(&registry, &owner);
@@ -744,9 +747,8 @@ fn acting_owner(registry: &Registry, owner: &PluginId, api: &str) -> Result<()> 
     }
 }
 
-/// The plugin a callback a `ctx` registers belongs to: the one acting
-/// now, so a `ctx` handed to another plugin registers that plugin's
-/// callbacks, not its maker's. Its file, for errors.
+/// A callback belongs to the plugin acting now, even through a borrowed
+/// `ctx` or a library. Keep its file for errors.
 fn registrant(registry: &Registry, owner: &Rc<PluginId>, script: &str) -> (Rc<PluginId>, String) {
     match &registry.acting {
         Some(acting) if acting != owner => (Rc::clone(acting), script_of(registry, acting)),
@@ -1095,10 +1097,6 @@ fn timer(
     function: Function,
 ) -> Result<LuaTimer> {
     let mut r = registry.borrow_mut();
-    let owner = match &r.acting {
-        Some(acting) if r.library(owner) => Rc::clone(acting),
-        _ => Rc::clone(owner),
-    };
     if !ms.is_finite() {
         return Err(mlua::Error::runtime(format!("h7.{name}: ms is a number")));
     }
@@ -1107,6 +1105,8 @@ fn timer(
     if repeat {
         wait = wait.max(crate::MIN_EVERY);
     }
+    let script = script_of(&r, owner);
+    let (owner, script) = registrant(&r, owner, &script);
     let held = (r.timers.values()).filter(|t| t.owner == owner).count();
     if held >= crate::MAX_TIMERS {
         return Err(mlua::Error::runtime(format!(
@@ -1115,7 +1115,6 @@ fn timer(
             crate::MAX_TIMERS
         )));
     }
-    let script = script_of(&r, &owner);
     r.next_timer += 1;
     let id = r.next_timer;
     let due = r.now() + wait;

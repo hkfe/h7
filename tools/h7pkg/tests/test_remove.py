@@ -22,6 +22,9 @@ class DirectoryNameTest(unittest.TestCase):
             ("café", "~636166c3a9"),
             ("a" * 64, "a" * 64),
             ("a" * 65, "~" + "61" * 65),
+            ("a" * 127, "~" + "61" * 127),
+            ("a" * 128, "~hf1b498a676dd2d2bcba20b4a05a14e0d"),
+            ("é" * 64, "~h465190c9500780fb8e8be9d95ecdc48d"),
         ]:
             with self.subTest(name=name):
                 self.assertEqual(core.directory_name(name), directory)

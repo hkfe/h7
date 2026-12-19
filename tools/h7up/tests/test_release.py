@@ -335,6 +335,17 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertEqual(self.state()["channel"], "pre")
         self.assertEqual(self.in_use(), "0.2.1-rc.1")
 
+    def test_a_server_only_archive_is_never_taken(self):
+        self.github.publish("0.2.1")
+        # Listed first, as the release may list it.
+        server = f"h7-server-0.2.1-{TARGET}" + (".zip" if WINDOWS else ".tar.gz")
+        self.github.files[f"v0.2.1/{server}"] = b"server only"
+        self.github.releases[0]["assets"].insert(0, {"name": server, "browser_download_url": self.github.url(f"/download/v0.2.1/{server}")})
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertEqual(self.in_use(), "0.2.1")
+        self.assertNotIn(f"/download/v0.2.1/{server}", self.github.requests)
+        self.assertIsNone(release.archive_parts(server))
+
     def test_nightly_channel_and_back_to_stable(self):
         self.github.publish("0.2.0")
         self.github.publish("0.3.0-nightly.202612190317", tag="nightly")
@@ -439,6 +450,29 @@ class ReleaseUpdateTest(ReleaseCase):
                      ["--pr", "3", "--channel", "stable"], ["--rollback", "--pr", "3"]):
             self.assertEqual(self.run_update(*argv), 2, argv)
         self.assertFalse(self.home.exists())
+
+    def test_a_package_managers_install_is_left_to_it(self):
+        self.github.publish("0.2.1")
+        (self.unpacked / "packaged-by").write_text("brew\n")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertIn("installed by brew", self.text())
+        self.assertIn("brew upgrade h7", self.text())
+        self.assertFalse(self.home.exists())
+        self.assertFalse([r for r in self.github.requests if r.startswith("/repos/")])
+        for argv in (["--rollback"], ["--channel", "nightly"], ["--pr", "4"], ["--path"]):
+            self.assertEqual(self.run_update(*argv), 2, argv)
+        (self.unpacked / "packaged-by").write_text("pacman")
+        self.assertEqual(self.run_update("--check"), 0, self.text())
+        self.assertIn("installed by pacman", self.text())
+        self.assertFalse(self.home.exists())
+
+    @unittest.skipUnless(WINDOWS, "winget is Windows only")
+    def test_a_winget_install_is_known_by_its_folder(self):
+        folder = self.root / "Microsoft" / "WinGet" / "Packages" / "hkfe.H7_Microsoft.Winget.Source" / "h7-0.2.0"
+        folder.mkdir(parents=True)
+        self.system.env["H7_UPDATE_EXE"] = str(folder / "h7.exe")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertIn("winget upgrade hkfe.H7", self.text())
 
     def test_rate_limit_is_named(self):
         self.github.rate_limited = True

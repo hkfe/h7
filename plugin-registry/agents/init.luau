@@ -15,6 +15,10 @@
 --
 -- Both are `list` pieces: the window lays it out, cuts the text to
 -- its width and counts the times up itself.
+--
+-- With the groups plugin, threads of one repository (or folder, or tag:
+-- /group by) stay together under a heading, each group where its first
+-- thread would be, when there are two or more groups.
 
 local motion = h7.require("motion")
 
@@ -189,15 +193,80 @@ local function agent_row(sid: string, agent, depth: number)
   }
 end
 
+-- The threads in groups (the groups plugin), each group where its first
+-- thread is: a list of {heading} and {i, info}. Nil without the plugin,
+-- with grouping off, or with one group.
+local function grouped(all)
+  local ok, groups = pcall(h7.require, "groups")
+  if not ok or type(groups) ~= "table" or type(groups.group_of) ~= "function" then
+    return nil
+  end
+  local order, by = {}, {}
+  for i, info in all do
+    local fine, group = pcall(groups.group_of, info)
+    if not fine or type(group) ~= "table" or type(group.key) ~= "string" then
+      return nil
+    end
+    local members = by[group.key]
+    if not members then
+      members = { key = group.key, label = tostring(group.label or group.key), items = {} }
+      by[group.key] = members
+      table.insert(order, members)
+    end
+    table.insert(members.items, { i = i, info = info })
+  end
+  if #order < 2 then
+    return nil
+  end
+  local items = {}
+  for _, members in order do
+    table.insert(items, { heading = members })
+    for _, item in members.items do
+      table.insert(items, item)
+    end
+  end
+  return items
+end
+
 -- The rows of the list window `window` shows, and the row to start on.
 local function threads_rows(ctx)
   local state = lists[ctx.window or 0] or { unfolded = {} }
   local here_key = if ctx.session then ctx.session:key() else nil
   local all, has_here, need = ordered_threads(here_key)
+  local items = grouped(all)
+  if not items then
+    items = {}
+    for i, info in all do
+      table.insert(items, { i = i, info = info })
+    end
+  end
   local rows = {}
   local selected = nil
   local after_here = nil
-  for i, info in all do
+  -- The first thread that needs you in the list's own order (the oldest
+  -- wait), whatever group it is shown in.
+  if need > 0 then
+    for i, info in all do
+      if needs_you(info, has_here and i == 1) then
+        selected = "t:" .. info.session_id
+        break
+      end
+    end
+  end
+  for _, item in items do
+    if item.heading then
+      local n = #item.heading.items
+      table.insert(rows, {
+        id = "g:" .. item.heading.key,
+        heading = true,
+        cells = {
+          name = { s(item.heading.label, "t2", { bold = true }) },
+          where = { s(n .. (if n == 1 then " thread" else " threads"), "t3") },
+        },
+      })
+      continue
+    end
+    local i, info = item.i, item.info
     local sid = info.session_id
     local here = has_here and i == 1
     local name = if info.background then info.background.name
@@ -216,9 +285,6 @@ local function threads_rows(ctx)
       },
     }
     table.insert(rows, row)
-    if selected == nil and need > 0 and needs_you(info, here) then
-      selected = row.id
-    end
     if after_here == nil and has_here and i == 2 then
       after_here = row.id
     end
@@ -262,7 +328,15 @@ local function threads_rows(ctx)
     end
   end
   if selected == nil then
-    selected = after_here or (if rows[1] then rows[1].id else nil)
+    selected = after_here
+  end
+  if selected == nil then
+    for _, row in rows do
+      if not row.heading then
+        selected = row.id
+        break
+      end
+    end
   end
   return rows, selected
 end
@@ -324,7 +398,8 @@ threads_key = function(key, ctx)
     close_list(ctx)
     return
   end
-  if key ~= "enter" or not ctx.row then
+  -- A group's heading is not a thread.
+  if key ~= "enter" or not ctx.row or string.sub(ctx.row, 1, 2) == "g:" then
     return
   end
   local state = lists[window] or { unfolded = {} }
