@@ -133,6 +133,64 @@ h7.command("heard", "Threads heard", function(_, ctx) ctx.notify(table.concat(he
 }
 
 #[tokio::test]
+async fn the_bus_routes_folder_events_to_opted_in_home_handlers_and_home_events_to_all() {
+    let server = Server::start();
+    home_script(
+        &server,
+        "relay.luau",
+        r#"local heard = {}
+h7.on("beacon.ping", function() table.insert(heard, "uninvited") end)
+h7.on("beacon.ping", function()
+  table.insert(heard, "ping")
+  h7.emit("reply", "first")
+  h7.emit("reply", "second")
+end, {from_folders = true})
+h7.on("relay.reply", function(message) table.insert(heard, message) end)
+h7.command("homeheard", "Home", function(_, ctx) ctx.notify(table.concat(heard, ",")) end)"#,
+    );
+    let beacon = r#"local heard = {}
+h7.command("ping", "Ping", function() h7.emit("ping") end)
+h7.on("beacon.ping", function() table.insert(heard, "ping") end, {from_folders = true})
+h7.on("relay.reply", function(message) table.insert(heard, message) end)
+h7.command("heard", "Folder", function(_, ctx) ctx.notify(table.concat(heard, ",")) end)"#;
+    let a = folder(&server, "a", &[("beacon.luau", beacon)]);
+    let b = folder(&server, "b", &[("beacon.luau", beacon)]);
+    let mut one = server.client().await;
+    let mut two = server.client().await;
+    trust(&mut one, &a).await;
+    trust(&mut two, &b).await;
+    let in_a = open(&mut one, &a).await;
+    let in_b = open(&mut two, &b).await;
+
+    // The server may have scanned the home scripts before we wrote relay.luau.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = one
+            .request(json!({"type":"commands.list","session_id":in_a,"cwd":a}))
+            .await
+            .unwrap();
+        let commands = listed["commands"].as_array().unwrap();
+        if commands.iter().any(|c| c["name"] == "homeheard") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "relay.luau was not loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    run(&mut one, &in_a, &a, "ping").await;
+    assert_eq!(
+        run(&mut one, &in_a, &a, "homeheard").await,
+        ["ping,first,second"]
+    );
+    assert_eq!(
+        run(&mut one, &in_a, &a, "heard").await,
+        ["ping,first,second"]
+    );
+    // Even an opted-in handler in another folder misses the ping.
+    assert_eq!(run(&mut two, &in_b, &b, "heard").await, ["first,second"]);
+}
+
+#[tokio::test]
 async fn a_folder_command_or_key_replaces_a_global_one_only_there() {
     let server = Server::start();
     home_script(

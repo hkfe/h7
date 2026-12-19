@@ -76,7 +76,7 @@ pub fn run(home: &Path, args: &str) -> Output {
 pub fn run_argv(home: &Path, words: &[String]) -> Output {
     let _one_at_a_time = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
     match command_of(words) {
-        Some("reset-defaults") => return reset_defaults(home, &words[1..]),
+        Some("reset-defaults") => return reset_defaults(home, &reset_words(words)),
         Some("allow") => {
             return Output::failed(
                 "error: /plugin cannot grant permissions; a plugin asks when it needs one \
@@ -133,6 +133,26 @@ fn command_of(words: &[String]) -> Option<&str> {
         }
     }
     None
+}
+
+/// The words of `/plugin reset-defaults` after its command, wherever the
+/// options came (`--force reset-defaults saver`): the command and the
+/// registry options, which it does not use, left out.
+fn reset_words(words: &[String]) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut command = false;
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--registry" | "--ref" => {
+                words.next();
+            }
+            w if w.starts_with("--registry=") || w.starts_with("--ref=") => {}
+            w if !command && !w.starts_with('-') => command = true,
+            _ => kept.push(word.clone()),
+        }
+    }
+    kept
 }
 
 /// Runs `command` with `input` on its stdin; what it wrote to stdout and
@@ -445,6 +465,12 @@ mod tests {
         let out = run(home.path(), "reset-defaults saver");
         assert!(!out.failed);
         assert_eq!(out.lines, ["restored saver"]);
+        // Options before the command, as Python takes them.
+        fs::remove_dir_all(home.path().join("scripts/saver")).unwrap();
+        let out = run(home.path(), "--force reset-defaults saver");
+        assert!(!out.failed, "{:?}", out.lines);
+        // --force counted: what saver needs is put back as shipped too.
+        assert_eq!(out.lines[0], "restored saver");
         let out = run(home.path(), "reset-defaults nope");
         assert!(out.failed);
         assert!(out.lines[0].starts_with("error: nope is not a default plugin"));

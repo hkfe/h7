@@ -7,11 +7,12 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
-use h7_lua::{Level, Ui, UiPiece, next_ui_id};
+use h7_lua::{Check, Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
-    ApproveScope, Attachment, Chat, ChatsListResult, ClientMessage, Command, CommandRunResult,
-    CommandsListResult, Decision, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, Scope,
-    SessionsListResult, Source, UiItem, UiKeyResult, UiLoadResult,
+    ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
+    ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
+    MAX_IMAGE_BYTES, MAX_IMAGES, Scope, SessionsListResult, Source, UiItem, UiKeyResult,
+    UiLoadResult,
 };
 use serde_json::json;
 
@@ -84,15 +85,18 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                 (Decision::Always, _) => {
                     use h7_core::gate::RuleScope;
                     let scope = match scope {
-                        None | Some(ApproveScope::Session) => RuleScope::Session,
-                        Some(ApproveScope::Folder) => RuleScope::Folder,
-                        Some(ApproveScope::Global) => RuleScope::Global,
+                        // A window from before scopes: "this session".
+                        None => None,
+                        Some(ApproveScope::Session) => Some(RuleScope::Session),
+                        Some(ApproveScope::Folder) => Some(RuleScope::Folder),
+                        Some(ApproveScope::Global) => Some(RuleScope::Global),
                     };
                     return reply(
                         conn,
                         id,
-                        with_session(hub, &session_id, |s| {
-                            s.approve_always_in(&request_id, scope)
+                        with_session(hub, &session_id, |s| match scope {
+                            Some(scope) => s.approve_always_in(&request_id, scope),
+                            None => s.approve_always_unscoped(&request_id),
                         }),
                     );
                 }
@@ -221,6 +225,7 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             };
             ui_key(hub, conn, session_id, key)
         }
+        ClientMessage::BackendsList { .. } => Ok(json!(backends(hub))),
         ClientMessage::ServerStop { .. } => {
             // Every window hears it is on purpose: none starts a new server.
             hub.stopping();
@@ -237,6 +242,27 @@ fn reply(conn: &Conn, id: u64, result: Result<serde_json::Value, Failure>) -> Fl
         Err((code, message)) => conn.error(Some(id), code, message),
     }
     Flow::Continue
+}
+
+/// The backends `config.toml` names, read each time: a change needs no
+/// restart. A broken table lists Claude Code alone.
+fn backends(hub: &Hub) -> BackendsListResult {
+    let table = h7_core::config::get(hub.core.h7_home(), &["backends"]).unwrap_or_default();
+    let (backends, warnings) =
+        h7_core::backends::Backends::from_table(&hub.core.claude_program(), table.as_ref());
+    for warning in warnings {
+        log::write(format!("config.toml [backends]: {warning}"));
+    }
+    let backends = (backends.list().into_iter())
+        .map(|b| BackendEntry {
+            id: b.id,
+            name: b.name,
+            enabled: b.enabled,
+            experimental: b.experimental,
+            why: b.why,
+        })
+        .collect();
+    BackendsListResult { backends }
 }
 
 fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
@@ -410,6 +436,46 @@ fn answered(
 /// The built-in `/plugin` command.
 const PLUGIN: &str = "plugin";
 
+/// The plugin `/plugin info` is about: the first name after `info`, past
+/// the options (`--registry` and `--ref` take a value).
+fn info_name(words: &[String]) -> Option<&str> {
+    let mut rest = words.iter();
+    let mut command = None;
+    while let Some(word) = rest.next() {
+        match word.as_str() {
+            // As Python's argparse reads them: a long option may be cut
+            // short (`--reg`), and `--registry=x` holds its value.
+            w if w.len() > 3
+                && !w.contains('=')
+                && ("--registry".starts_with(w) || "--ref".starts_with(w)) =>
+            {
+                rest.next();
+            }
+            w if w.starts_with('-') => {}
+            w if command.is_none() => command = Some(w),
+            w => return (command == Some("info")).then_some(w),
+        }
+    }
+    None
+}
+
+/// A plugin's health as notices under a `health:` line, each at its
+/// check's level.
+fn health_notices(checks: Vec<Check>) -> impl Iterator<Item = Ui> {
+    let head = (!checks.is_empty()).then(|| (String::from("  health:"), None));
+    let lines = checks
+        .into_iter()
+        .map(|c| (format!("    {}", c.line()), c.level));
+    head.into_iter().chain(lines).map(|(text, level)| Ui {
+        ui_id: next_ui_id(),
+        piece: UiPiece::Notice {
+            text,
+            level: level.unwrap_or(Level::Info),
+        },
+        script: String::new(),
+    })
+}
+
 /// Runs `/plugin <args>` with the install handler, off the connection's
 /// thread (it may fetch from the network); its output comes back as
 /// notices. An install or remove changes `<home>/scripts`, and the scripts
@@ -428,6 +494,17 @@ fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args:
         {
             out.lines.push(line);
         }
+        // How the plugin is, as H7 sees it and as it says.
+        let health = match info_name(&words) {
+            Some(name) => match hub.plugins.health(name.to_string()) {
+                plugins::Call::Done(checks) => checks,
+                plugins::Call::NotFound => Vec::new(),
+                plugins::Call::TimedOut => {
+                    vec![Check::at(Level::Warn, "the plugins did not answer in time")]
+                }
+            },
+            None => Vec::new(),
+        };
         let marked = out.lines.iter().any(|l| l.starts_with("error"));
         let ui = out
             .lines
@@ -441,6 +518,7 @@ fn plugin_command(hub: &Arc<Hub>, conn: &Conn, session_id: Option<String>, args:
                     script: String::new(),
                 }
             })
+            .chain(health_notices(health))
             .collect();
         let shown = plugins::Shown {
             session_id,
@@ -551,4 +629,26 @@ fn images(attachments: Vec<Attachment>) -> Result<Vec<Image>, Failure> {
 
 fn no_session(session_id: &str) -> Failure {
     (ErrorCode::NotFound, format!("no session {session_id}"))
+}
+
+#[cfg(test)]
+mod info_tests {
+    use super::info_name;
+
+    fn name(line: &str) -> Option<String> {
+        let words: Vec<String> = line.split(' ').map(String::from).collect();
+        info_name(&words).map(String::from)
+    }
+
+    #[test]
+    fn the_name_info_is_about_is_found_past_the_options() {
+        assert_eq!(name("info pipe").as_deref(), Some("pipe"));
+        assert_eq!(name("info pipe --registry r").as_deref(), Some("pipe"));
+        assert_eq!(name("--ref staging info pipe").as_deref(), Some("pipe"));
+        assert_eq!(name("--force info pipe").as_deref(), Some("pipe"));
+        assert_eq!(name("info --reg r pipe").as_deref(), Some("pipe"));
+        assert_eq!(name("info --registry=r pipe").as_deref(), Some("pipe"));
+        assert_eq!(name("install pipe"), None);
+        assert_eq!(name("info"), None);
+    }
 }

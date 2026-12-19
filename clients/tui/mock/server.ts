@@ -33,7 +33,7 @@ export interface Script {
 export const BUILTINS: Command[] = [
   { name: "clear", description: "Start a new chat in this folder", source: "h7", runs: true },
   { name: "model", description: "Switch the model: /model <name>", source: "h7", runs: true },
-  { name: "mode", description: "Switch the permission mode: /mode <default|acceptEdits|plan>", source: "h7", runs: true },
+  { name: "mode", description: "Switch the permission mode: /mode <default|acceptEdits|plan|auto>", source: "h7", runs: true },
   { name: "resume", description: "Open another chat", source: "h7", runs: true },
   { name: "rename", description: "Name this chat in H7: /rename <name>", source: "h7", runs: true },
   { name: "pin", description: "Pin this chat to the top of the chat list (/unpin to undo)", source: "h7", runs: true },
@@ -359,6 +359,8 @@ export class MockServer {
         }
         return this.ok(c, m.id, { handled: shown !== undefined })
       }
+      case "backends.list":
+        return this.ok(c, m.id, { backends: [{ id: "claude", name: "Claude Code", enabled: true, experimental: false }] })
       case "server.stop":
         // As the server does: every window hears it stops on purpose.
         for (const x of this.connections) this.write(x, { type: "server_stopping" })

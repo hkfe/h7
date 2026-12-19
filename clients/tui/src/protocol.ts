@@ -26,6 +26,7 @@ export type ClientMessage =
   | { "type": "ui.load", id: number, cwd: string }
   | { "type": "ui.key", id: number, session_id?: string, cwd: string, key: string, view?: string, columns: number, rows: number, row?: string }
   | { "type": "server.stop", id: number }
+  | { "type": "backends.list", id: number }
 
 export type ServerMessage =
   | { "type": "hello_ok", id: number, protocol: number, server_version: string, epoch: number, proof?: string, conn?: number, caps?: Array<string>, limits?: Limits }
@@ -354,4 +355,16 @@ export type Limits = {
   max_backlog: number,
   in_flight?: number,
   in_flight_bytes?: number,
+};
+
+export type BackendsListResult = {
+  backends: Array<BackendEntry>,
+};
+
+export type BackendEntry = {
+  id: string,
+  name: string,
+  enabled: boolean,
+  experimental: boolean,
+  why?: string,
 };

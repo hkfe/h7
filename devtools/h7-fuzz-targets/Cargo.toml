@@ -1,0 +1,21 @@
+[package]
+name = "h7-fuzz-targets"
+description = "Fuzz targets shared by cargo-fuzz and the workspace tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-claude = { path = "../../server/h7-claude" }
+h7-core = { path = "../../server/h7-core" }
+h7-lua = { path = "../../server/h7-lua" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

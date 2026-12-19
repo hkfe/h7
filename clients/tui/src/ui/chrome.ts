@@ -105,6 +105,7 @@ export function modeName(mode: string | undefined): string {
   const names: Record<string, string> = {
     acceptEdits: "accept edits",
     plan: "plan mode",
+    auto: "auto mode",
     bypassPermissions: "bypass permissions",
   }
   return mode ? (names[mode] ?? mode) : "default"

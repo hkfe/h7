@@ -1390,7 +1390,7 @@ fn mode_and_effort_typos_are_refused_and_case_does_not_matter() {
     assert!(scripts.run_command("mode", "plna", Some(&session)));
     assert_eq!(
         notices(&mut scripts),
-        ["mode is one of default, acceptEdits, plan, bypassPermissions"]
+        ["mode is one of default, acceptEdits, plan, auto, bypassPermissions"]
     );
     assert_eq!(session.status().mode, mode);
     // Any case: set as `acceptEdits` (Claude confirms it later), no error.

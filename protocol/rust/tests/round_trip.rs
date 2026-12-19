@@ -239,6 +239,10 @@ fn client_messages() {
         json!({"type":"sessions.list","id":12}),
     );
     check(
+        C::BackendsList { id: 31 },
+        json!({"type":"backends.list","id":31}),
+    );
+    check(
         C::CommandsList {
             id: 13,
             session_id: None,
@@ -928,6 +932,29 @@ fn shapes_and_results() {
         },
         json!({"chats":[{"id":"c1","title":"T","cwd":"/w","updated_at":1_700_000_000_000u64,
                "pinned":true,"name":"T"}]}),
+    );
+    check(
+        BackendsListResult {
+            backends: vec![
+                BackendEntry {
+                    id: "claude".into(),
+                    name: "Claude Code".into(),
+                    enabled: true,
+                    experimental: false,
+                    why: None,
+                },
+                BackendEntry {
+                    id: "codex".into(),
+                    name: "Codex CLI".into(),
+                    enabled: false,
+                    experimental: true,
+                    why: Some("off".into()),
+                },
+            ],
+        },
+        json!({"backends":[
+            {"id":"claude","name":"Claude Code","enabled":true,"experimental":false},
+            {"id":"codex","name":"Codex CLI","enabled":false,"experimental":true,"why":"off"}]}),
     );
     let session = SessionInfo {
         session_id: "s1".into(),

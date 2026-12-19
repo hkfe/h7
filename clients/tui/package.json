@@ -1,6 +1,6 @@
 {
   "name": "h7-tui",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,7 +8,8 @@
     "dev:mock": "bun mock/dev.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit -p .",
-    "build": "bun scripts/build.ts"
+    "build": "bun scripts/build.ts",
+    "snap": "bun snap/run.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

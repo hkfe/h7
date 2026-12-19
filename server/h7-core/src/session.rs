@@ -184,11 +184,13 @@ struct State {
     /// The chat's cost before the running `claude` started: the CLI
     /// counts each process's cost from 0.
     cost_base: f64,
-    /// The effort changed while `claude` ran: the next message restarts it
-    /// with `--resume` and the new `--effort`.
+    /// The effort, or a mode the CLI takes only at launch, changed while
+    /// `claude` ran: the next message restarts it with `--resume` and them.
     relaunch: bool,
-    /// The user was told the new effort waits for running subagents.
+    /// The user was told the restart waits for running subagents.
     relaunch_told: bool,
+    /// The mode the running `claude` was launched in.
+    launched_mode: Option<String>,
     /// The mode was chosen (config, user, plugin) or Claude reported it:
     /// every launch passes it. Until then Claude starts in its own
     /// settings' mode.
@@ -277,6 +279,7 @@ impl Session {
             cost_base: 0.0,
             relaunch: false,
             relaunch_told: false,
+            launched_mode: None,
             mode_known: mode.is_some(),
             version: 0,
             life: Life::Awake,
@@ -557,11 +560,11 @@ impl Session {
         if state.life == Life::Closed {
             return Err(closed());
         }
-        // A new effort: between turns, the CLI restarts with it (it takes
-        // `--effort` only at launch), resuming the same chat. The old one
+        // A new effort (or a mode the CLI takes only at launch): between
+        // turns, the CLI restarts with it, resuming the same chat. The old one
         // exits before the new one starts, off the session's lock: two
         // `claude`s never have the chat open at once. Not while a subagent
-        // still works: that would kill it; the effort waits, and the user
+        // still works: that would kill it; the change waits, and the user
         // is told.
         if state.relaunch
             && !state.status.busy
@@ -572,7 +575,7 @@ impl Session {
                 if !state.relaunch_told {
                     state.relaunch_told = true;
                     state.broadcast(Event::Notice {
-                        text: "The new effort applies to the first message after the \
+                        text: "The new setting applies to the first message after the \
                                running agents finish."
                             .into(),
                     });
@@ -581,7 +584,7 @@ impl Session {
                 state.relaunch = false;
                 state.relaunch_told = false;
                 state.broadcast(Event::Notice {
-                    text: "Restarting Claude for the new effort…".into(),
+                    text: "Restarting Claude for the new setting…".into(),
                 });
                 state.status.running = false;
                 // Its last events (its exit) are not passed on.
@@ -634,6 +637,19 @@ impl Session {
     /// they all pass is allowed, the others stay open.
     pub fn approve_always(&self, request_id: &str) -> io::Result<()> {
         self.approve_always_in(request_id, RuleScope::Session)
+    }
+
+    /// "Don't ask again" from a client that names no scope (a protocol-6
+    /// window, which shows the offer as "this session" whatever its
+    /// scopes): the session's rule where that is offered. Where the hooks
+    /// left only other scopes, the call is allowed once and no rule is
+    /// kept, rather than refused while the window has already let it go.
+    pub fn approve_always_unscoped(&self, request_id: &str) -> io::Result<()> {
+        let scopes = self.offer_scopes(request_id);
+        if !scopes.is_empty() && !scopes.contains(&RuleScope::Session) {
+            return self.approve(request_id, Approval::Allow);
+        }
+        self.approve_always(request_id)
     }
 
     /// [`Session::approve_always`], with the rule kept where `scope` says:
@@ -780,9 +796,20 @@ impl Session {
         }
     }
 
-    /// Switches the permission mode now, or for the launch.
+    /// Switches the permission mode now, or for the launch. A mode the
+    /// running CLI cannot switch to (Claude's `bypassPermissions`) applies
+    /// from the next message, which restarts it, as for the effort.
     pub fn set_mode(&self, mode: &str) -> io::Result<()> {
         let mut state = self.state();
+        if state.claude.is_some()
+            && (self.inner.backend).mode_at_launch(state.launched_mode.as_deref(), mode)
+        {
+            state.relaunch = true;
+            state.status.mode = mode.into();
+            state.mode_known = true;
+            state.broadcast(Event::ModeChanged { mode: mode.into() });
+            return Ok(());
+        }
         match state.claude.as_mut() {
             // It changes when Claude confirms it.
             Some(claude) => claude.set_mode(mode),
@@ -843,6 +870,7 @@ impl Session {
         };
         let (claude, events) = self.inner.backend.spawn(&launch)?;
         state.claude = Some(claude);
+        state.launched_mode = launch.mode;
         // Requests of an earlier process are not answered any more.
         state.forget_gating();
         state.cost_base = state.status.cost_usd;
@@ -1419,6 +1447,19 @@ impl State {
                     status.context_window = *context_window;
                 }
                 status.cost_usd = *cost_usd;
+                // The main agent's requests end with its turn (clients drop
+                // their cards on `turn_ended`); a subagent may still ask.
+                let agents = &self.agents;
+                let ended: Vec<String> = (self.pending.keys())
+                    .filter(|id| agents.for_request(id).is_none())
+                    .cloned()
+                    .collect();
+                for id in ended {
+                    self.pending.remove(&id);
+                    self.offers.remove(&id);
+                    self.regating.remove(&id);
+                    self.vetoed.remove(&id);
+                }
             }
             Event::Ended { .. } => {
                 status.busy = false;
@@ -1556,6 +1597,47 @@ mod tests {
             event: Box::new(Event::Text { text: "x".into() }),
         });
         assert!(!state.status.busy);
+    }
+
+    // Clients drop the main agent's cards on `turn_ended`: a request still
+    // open then would leave the thread "needing you" with nothing to answer.
+    #[test]
+    fn a_turn_end_closes_the_main_agents_requests_but_not_a_subagents() {
+        let session = Session::new(
+            PathBuf::from("claude"),
+            PathBuf::from("."),
+            None,
+            None,
+            None,
+            Vec::new(),
+            0,
+        );
+        let mut state = session.state();
+        let see = |state: &mut State, event: Event| {
+            state.fold(&event);
+            state.agents.fold(&event, 0);
+        };
+        see(&mut state, task("task-1", "look around"));
+        see(&mut state, asks("main", "rm -rf build"));
+        let mut from_agent = asks("sub", "ls");
+        if let Event::ApprovalNeeded { tool_use_id, .. } = &mut from_agent {
+            *tool_use_id = Some("task-1".into());
+        }
+        see(&mut state, from_agent);
+        assert_eq!(state.pending.len(), 2);
+        see(
+            &mut state,
+            Event::TurnEnded {
+                usage: serde_json::Value::Null,
+                context_tokens: 0,
+                context_window: 0,
+                cost_usd: 0.0,
+                duration_ms: 0,
+                is_error: false,
+            },
+        );
+        assert_eq!(state.pending.keys().collect::<Vec<_>>(), ["sub"]);
+        assert_eq!(state.phase(), Phase::Waiting);
     }
 
     fn task(id: &str, what: &str) -> Event {

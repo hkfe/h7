@@ -169,6 +169,10 @@ pub enum ClientMessage {
     },
     #[serde(rename = "server.stop")]
     ServerStop { id: u64 },
+    /// Protocol 7: the agent CLIs a thread can run on, from the server's
+    /// `config.toml` (`[backends.<id>]`). Claude Code is always first.
+    #[serde(rename = "backends.list")]
+    BackendsList { id: u64 },
 }
 
 impl ClientMessage {
@@ -192,7 +196,8 @@ impl ClientMessage {
             | ClientMessage::UiReply { id, .. }
             | ClientMessage::UiLoad { id, .. }
             | ClientMessage::UiKey { id, .. }
-            | ClientMessage::ServerStop { id } => *id,
+            | ClientMessage::ServerStop { id }
+            | ClientMessage::BackendsList { id } => *id,
         }
     }
 }
@@ -407,6 +412,31 @@ pub enum Decision {
     /// without asking for the rest of the session.
     Always,
     Deny,
+}
+
+/// `result` of `backends.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackendsListResult {
+    pub backends: Vec<BackendEntry>,
+}
+
+/// One agent CLI in `backends.list`.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackendEntry {
+    /// `claude`, `codex`, `gemini`, `opencode`, or a `config.toml` name.
+    pub id: String,
+    /// The name to show.
+    pub name: String,
+    /// A thread may run on it.
+    pub enabled: bool,
+    /// Its driver is not proven against the real CLI yet.
+    pub experimental: bool,
+    /// Why it is off, if it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// `result` of `chats.list`.
