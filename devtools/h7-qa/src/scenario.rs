@@ -196,9 +196,16 @@ impl Scenario {
                 if !tap.is_object() {
                     return Err(format!("step {n}: expect_tap is a table"));
                 }
-                if step.expect.is_some() || step.send.is_some() {
+                let acts = step.send.is_some()
+                    || step.send_raw.is_some()
+                    || step.sleep_ms.is_some()
+                    || step.restart_server
+                    || step.disconnect
+                    || step.reconnect
+                    || step.expect_closed;
+                if step.expect.is_some() || acts {
                     return Err(format!(
-                        "step {n}: expect_tap goes alone, with no send or expect"
+                        "step {n}: expect_tap goes alone, with no expect and no action"
                     ));
                 }
             }
