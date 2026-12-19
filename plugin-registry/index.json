@@ -228,10 +228,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "89cdcc3233c15522556ead69c7c40d0bfb953673185a553b3ab13c420795befb",
-      "min_h7": "0.2.1",
+      "hash": "820d51b2176df1060817f9b41ad174609765a4e42f6636b88f0a5b26814a0d83",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "usage": {
       "author": "h7",
@@ -241,10 +241,10 @@
         "plugin.toml",
         "prices.luau"
       ],
-      "hash": "60772659f18237a69fbf6060c70383d90f8222948764e2f6191154969aad7ea6",
-      "min_h7": "0.2.1",
+      "hash": "9f2d57fa47f956b014ab7f2488e5b778e085186eb6574dee73224619fc680353",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "working": {
       "author": "h7",
