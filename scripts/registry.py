@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The plugin registry: builds and checks ``plugin-registry/index.json``.
+"""Build and check both indexes in ``plugin-registry/``.
 
-    python scripts/registry.py build   # write plugin-registry/index.json
-    python scripts/registry.py check   # fail if anything is off (CI)
+    python scripts/registry.py build   # write index.json and index.v2.json
+    python scripts/registry.py check [--verify-history]  # check both, including release tags
     python scripts/registry.py bump    # the defaults' versions to H7's, then build
 
 Every plugin lives here, H7's defaults too. Each ``plugin-registry/<name>/`` holds ``init.luau``, any other files, and a
@@ -24,6 +24,10 @@ Schema-2 plugins are left out of ``index.json`` (format 1), which older
 installers read: they would not check what such a plugin needs. A
 schema-2 plugin keeps a ``CHANGELOG.md`` with a section for its version.
 
+``index.v2.json`` includes both schemas, from release tags (v*) and the
+working tree. Build and check need a full checkout. Checking always
+verifies history. ``--verify-history`` also reports how many builds it checked.
+
 ``check`` fails when the index is stale, a manifest is wrong, a name is
 taken, dependencies do not resolve or form a cycle, a default needs a
 plugin that is not a default, or a default's ``version`` is not H7's (the
@@ -39,12 +43,14 @@ Standard library only (Python 3.11+, for ``tomllib``).
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+import tempfile
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = "plugin-registry"
@@ -54,10 +60,10 @@ from h7pkg import core  # noqa: E402
 
 KEYS = {"name", "version", "description", "author", "requires", "min_h7"}
 # Keys a manifest may leave out.
-OPTIONAL = {"permissions", "run", "default"}
+OPTIONAL = {"schema", "permissions", "run", "default"}
 # What a plugin may ask the user for; H7 reads them from init.luau's
 # `--! permissions: model` line, so the two must agree.
-PERMISSIONS = {"model", "presence", "run", "agents", "bypass", "sessions", "notify", "history", "index"}
+PERMISSIONS = {"model", "presence", "run", "agents", "bypass", "sessions", "notify", "history", "index", "manage"}
 EMBED = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]*(?:\.luau|plugin\.toml))"')
 HEADER = re.compile(r"^\s*--!\s*permissions:(.*)$", re.MULTILINE)
 # The programs a plugin with the `run` permission runs: `--! run: gh, git`.
@@ -77,12 +83,54 @@ def manifest_tool(root: Path) -> Path | None:
     return max(found, key=lambda p: p.stat().st_mtime) if found else None
 
 
-CHANGELOG_SECTION = r"^#+\s*\[?v?{version}\]?(\s|$)"
+def release_notes(data: bytes, version: str) -> str | None:
+    """The section body, including subheadings, up to 4 KiB of UTF-8."""
+    text = data.decode("utf-8").replace("\r\n", "\n")
+    heading = re.search(rf"^(#+)[ \t]*\[?v?{re.escape(version)}\]?(?:[ \t].*)?$", text, re.MULTILINE)
+    if not heading:
+        return None
+    rest = text[heading.end():]
+    end = re.search(rf"^#{{1,{len(heading[1])}}}(?:[ \t]|$)", rest, re.MULTILINE)
+    body = rest[:end.start()] if end else rest
+    return body.strip().encode("utf-8")[:4096].decode("utf-8", errors="ignore")
 
 
-def v2_entry(folder: Path, manifest: dict, tool: Path | None, where: str) -> tuple[dict | None, list[str]]:
-    """A schema-2 plugin: its canonical manifest from ``h7-manifest json``,
-    and the problems ``h7-manifest check`` and the changelog rule find."""
+def v1_entry(manifest: dict) -> dict:
+    """The same fields as h7-manifest index-entry, for the old schema."""
+    permissions: dict = {key: True for key in manifest.get("permissions", [])}
+    if "run" in permissions:
+        permissions["run"] = {"programs": manifest["run"]}
+    return {
+        "name": manifest["name"],
+        "version": manifest["version"],
+        "description": manifest["description"],
+        "authors": [manifest["author"]],
+        "keywords": [],
+        "repository": None,
+        "license": None,
+        "default": manifest.get("default", False),
+        "h7": {"api": "^1", "min": manifest["min_h7"]},
+        "dependencies": {dep: "*" for dep in manifest["requires"]},
+        "optional": {},
+        "conflicts": {},
+        "permissions": permissions,
+        "lazy": None,
+        "settings": 0,
+        "errors": 0,
+    }
+
+
+def v2_entry(folder: Path, tool: Path | None, where: str) -> dict:
+    if tool is None:
+        raise core.Failure(f"{where}: schema 2 needs the h7-manifest binary (set H7_MANIFEST)")
+    shown = subprocess.run([str(tool), "index-entry", str(folder)], capture_output=True, text=True, encoding="utf-8")
+    if shown.returncode != 0:
+        raise core.Failure(f"{where}: h7-manifest index-entry failed: {shown.stderr.strip()}")
+    return json.loads(shown.stdout)
+
+
+def check_v2(folder: Path, tool: Path | None, where: str) -> tuple[dict | None, list[str]]:
+    """Validate the live plugin, including its folder name and lazy calls."""
     if tool is None:
         return None, [f"{where}: schema 2 needs the h7-manifest binary: cargo build -p h7-manifest (or set H7_MANIFEST)"]
     problems = []
@@ -96,21 +144,11 @@ def v2_entry(folder: Path, manifest: dict, tool: Path | None, where: str) -> tup
         problems.append(f"{where}: h7-manifest check failed: {(check.stderr or check.stdout).strip()}")
     if problems:
         return None, problems
-    shown = subprocess.run([str(tool), "json", str(folder)], capture_output=True, text=True, encoding="utf-8")
-    if shown.returncode != 0:
-        return None, [f"{where}: h7-manifest json failed: {shown.stderr.strip()}"]
-    canonical = json.loads(shown.stdout)
-    if not canonical.get("default"):
-        log = folder / (canonical.get("changelog") or "CHANGELOG.md")
-        text = log.read_text(encoding="utf-8") if log.is_file() else ""
-        section = re.compile(CHANGELOG_SECTION.format(version=re.escape(canonical["version"])), re.MULTILINE)
-        if not section.search(text):
-            problems.append(f"{where}/{log.name}: no section for version {canonical['version']} (## {canonical['version']})")
-    return canonical, problems
+    return v2_entry(folder, tool, where), problems
 
 
-def load(root: Path) -> tuple[dict, list[str]]:
-    """The index the registry folder makes, and every problem found."""
+def load(root: Path) -> tuple[dict, dict, list[str]]:
+    """Format 1, all current manifests and files for format 2, and problems."""
     try:
         import tomllib
     except ImportError:
@@ -118,6 +156,7 @@ def load(root: Path) -> tuple[dict, list[str]]:
     registry = root / REGISTRY
     problems: list[str] = []
     plugins: dict[str, dict] = {}
+    current = {}
     # Schema-2 plugins: checked, and in the dependency graph, but not in
     # index.json (format 1).
     newer: dict[str, dict] = {}
@@ -141,7 +180,7 @@ def load(root: Path) -> tuple[dict, list[str]]:
                 problems.append(f"{where}: the name is taken by {REGISTRY}/{seen[folder.name.lower()]}")
             seen[folder.name.lower()] = folder.name
             tool = tool or manifest_tool(root)
-            canonical, found = v2_entry(folder, manifest, tool, where)
+            canonical, found = check_v2(folder, tool, where)
             problems += found
             if canonical is not None:
                 problems += file_problems(folder, where, bool(canonical.get("default")))
@@ -153,12 +192,16 @@ def load(root: Path) -> tuple[dict, list[str]]:
                     )
                 newer[folder.name] = {
                     "version": canonical["version"],
-                    "requires": sorted(n for n, d in canonical["dependencies"].items() if not d["optional"]),
+                    "requires": sorted(canonical["dependencies"]),
                     "default": bool(canonical.get("default")),
                 }
+                current[folder.name] = (canonical, core.read_dir(folder), manifest.get("changelog"))
             continue
         for key in sorted(KEYS - set(manifest)):
             problems.append(f"{where}/plugin.toml: missing {key}")
+        schema = manifest.get("schema", 1)
+        if type(schema) is not int or schema != 1:
+            problems.append(f"{where}/plugin.toml: schema must be 1 or 2, found {schema!r}")
         for key in sorted(set(manifest) - KEYS - OPTIONAL):
             problems.append(f"{where}/plugin.toml: unknown key {key}")
         name = manifest.get("name")
@@ -187,6 +230,7 @@ def load(root: Path) -> tuple[dict, list[str]]:
         problems += run_problems(folder, manifest, where)
         problems += file_problems(folder, where, default)
         files = core.read_dir(folder)
+        current[folder.name] = (manifest, files, None)
         plugins[folder.name] = {
             "version": str(manifest.get("version", "")),
             "description": str(manifest.get("description", "")),
@@ -206,7 +250,7 @@ def load(root: Path) -> tuple[dict, list[str]]:
                     f"{REGISTRY}/{name}: requires {dep}, which uses schema 2: older installers cannot see it;"
                     f" move {name} to schema 2 too"
                 )
-    return {"format": core.INDEX_FORMAT, "plugins": plugins}, problems
+    return {"format": core.INDEX_FORMAT, "plugins": plugins}, current, problems
 
 
 def file_problems(folder: Path, where: str, default: bool) -> list[str]:
@@ -331,6 +375,16 @@ def h7_version(root: Path) -> str | None:
     return version if isinstance(version, str) else None
 
 
+def plugin_api(root: Path) -> str:
+    """The API version the server exposes as h7.api.version."""
+    source = "server/h7-lua/src/api_version.rs"
+    text = (root / source).read_text(encoding="utf-8")
+    match = re.search(r'^pub const API_VERSION: &str = "([^"]+)";', text, re.MULTILINE)
+    if not match:
+        raise core.Failure(f"{source}: cannot find API_VERSION")
+    return match[1]
+
+
 def version_problems(root: Path, index: dict) -> list[str]:
     """A default ships with H7, so its version is H7's."""
     version = h7_version(root)
@@ -382,35 +436,193 @@ def render(index: dict) -> str:
     return json.dumps(index, indent=2, sort_keys=True) + "\n"
 
 
+def git(root: Path, *args: str, data: bytes | None = None) -> bytes:
+    result = subprocess.run(["git", *args], cwd=root, input=data, capture_output=True)
+    if result.returncode:
+        raise core.Failure(f"git {args[0]} failed: {result.stderr.decode('utf-8', 'replace').strip()}")
+    return result.stdout
+
+
+def is_shallow(root: Path) -> bool:
+    return git(root, "rev-parse", "--is-shallow-repository").strip() == b"true"
+
+
+def tagged_files(root: Path, commit: str) -> dict[str, dict[str, bytes]]:
+    """Read the actual files at a release, independent of its checked-in index.
+    Batch the blobs so each release takes two git calls regardless of size."""
+    tree = git(root, "ls-tree", "-rz", commit, "--", REGISTRY + "/")
+    paths = []
+    for record in tree.split(b"\0"):
+        if not record:
+            continue
+        info, path = record.split(b"\t", 1)
+        parts = path.decode("utf-8").split("/", 2)
+        if len(parts) == 3 and not core.clutter(parts[2]):
+            paths.append((parts[1], parts[2], info.split()[2]))
+    request = b"".join(oid + b"\n" for _, _, oid in paths)
+    blobs = io.BytesIO(git(root, "cat-file", "--batch", data=request))
+    folders: dict[str, dict[str, bytes]] = {}
+    for name, rel, oid in paths:
+        header = blobs.readline().split()
+        if len(header) != 3 or header[:2] != [oid, b"blob"]:
+            raise core.Failure(f"{commit}:{REGISTRY}/{name}/{rel}: cannot read blob")
+        folders.setdefault(name, {})[rel] = blobs.read(int(header[2]))
+        if blobs.read(1) != b"\n":
+            raise core.Failure(f"{commit}:{REGISTRY}/{name}/{rel}: incomplete blob")
+    return folders
+
+
+PLUGIN_FIELDS = ("description", "authors", "keywords", "repository", "license", "default")
+VERSION_FIELDS = ("h7", "dependencies", "optional", "conflicts", "permissions", "lazy", "settings", "errors")
+
+
+def add_build(plugins: dict, entry: dict, files: dict[str, bytes], changelog: str | None, commit: str | None) -> None:
+    """Fold one snapshot into the index, oldest release first, working tree last."""
+    schema2 = entry.get("schema", 1) != 1
+    if not schema2:
+        entry = v1_entry(entry)
+    name, version = entry["name"], entry["version"]
+    plugin = plugins.setdefault(name, {"versions": {}})
+    versions = plugin["versions"]
+    builds = versions.get(version, {}).get("builds", [])
+    digest = core.hash_files(files)
+    for build in builds:
+        if build["hash"] == digest:
+            if commit is not None:
+                return
+            # HEAD always wins, even when it reverts to a previously released hash.
+            builds.remove(build)
+            break
+    builds.append({"commit": commit, "hash": digest, "files": sorted(files)})
+
+    log = PurePosixPath((changelog or "CHANGELOG.md").replace("\\", "/")).as_posix()
+    notes = release_notes(files.get(log, b""), version)
+    if notes is None and entry["default"]:
+        notes = "See H7's changelog."
+    # Schema-1 plugins predate the changelog rule; every schema-2 one has
+    # a section for its version.
+    if notes is None and commit is None and schema2:
+        raise core.Failure(f"{REGISTRY}/{name}/{log}: no section for version {version} (## {version})")
+    plugin.update({key: entry[key] for key in PLUGIN_FIELDS})
+    plugin["latest"] = version
+    versions[version] = {
+        **{key: entry[key] for key in VERSION_FIELDS},
+        "builds": builds,
+        "files": sorted(files),
+        "notes": notes or "",
+        "yanked": None,
+    }
+
+
+def apply_yanks(path: Path, plugins: dict) -> None:
+    import tomllib
+
+    if not path.exists():
+        return
+    try:
+        yanked = tomllib.loads(path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise core.Failure(f"{REGISTRY}/yanked.toml: {e}") from e
+    for name, versions in yanked.items():
+        if not isinstance(versions, dict):
+            raise core.Failure(f"{REGISTRY}/yanked.toml: expected a table for {name}")
+        for version, reason in versions.items():
+            if not isinstance(reason, str) or not reason.strip():
+                raise core.Failure(f"{REGISTRY}/yanked.toml: {name} {version} needs a reason")
+            if name not in plugins or version not in plugins[name]["versions"]:
+                raise core.Failure(f"{REGISTRY}/yanked.toml: unknown version {name} {version}")
+            plugins[name]["versions"][version]["yanked"] = reason
+
+
+def index_v2(root: Path, current: dict) -> dict:
+    import tomllib
+
+    plugins = {}
+    tags = git(root, "tag", "--list", "v*", "--sort=version:refname").decode("utf-8").splitlines()
+    if not tags:
+        # A clone without its tags would drop every released build.
+        try:
+            old = json.loads((root / REGISTRY / "index.v2.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        released = any(
+            build.get("commit")
+            for plugin in old.get("plugins", {}).values()
+            for version in plugin.get("versions", {}).values()
+            for build in version.get("builds", [])
+        )
+        if released:
+            raise core.Failure("no v* release tags in this clone, but the index lists released builds: git fetch --tags")
+    for tag in tags:
+        commit = git(root, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}").decode().strip()
+        for name, files in tagged_files(root, commit).items():
+            if "plugin.toml" not in files:
+                continue
+            where = f"{tag}:{REGISTRY}/{name}"
+            try:
+                manifest = tomllib.loads(files["plugin.toml"].decode("utf-8"))
+                entry = manifest
+                if manifest.get("schema", 1) != 1:
+                    # index-entry only needs the manifest for schema 2.
+                    with tempfile.TemporaryDirectory() as tmp:
+                        (Path(tmp) / "plugin.toml").write_bytes(files["plugin.toml"])
+                        entry = v2_entry(Path(tmp), manifest_tool(root), where)
+                add_build(plugins, entry, files, manifest.get("changelog"), commit)
+            except (KeyError, ValueError) as e:
+                raise core.Failure(f"{where}: {e}") from e
+    for entry, files, changelog in current.values():
+        add_build(plugins, entry, files, changelog, None)
+    apply_yanks(root / REGISTRY / "yanked.toml", plugins)
+    index = {"format": 2, "api": plugin_api(root), "plugins": plugins}
+    # The Git blob SHA of the canonical data stays valid when the index
+    # itself is committed, and across commits unrelated to the registry.
+    index["generated_from"] = git(root, "hash-object", "--stdin", data=render(index).encode()).decode().strip()
+    return index
+
+
 def main(argv: list[str], root: Path = ROOT) -> int:
-    if argv not in (["build"], ["check"], ["bump"]):
-        print("usage: python scripts/registry.py build|check|bump", file=sys.stderr)
+    if argv not in (["build"], ["check"], ["check", "--verify-history"], ["bump"]):
+        print("usage: python scripts/registry.py build|check [--verify-history]|bump", file=sys.stderr)
         return 2
-    if argv == ["bump"]:
+    try:
+        if is_shallow(root):
+            raise core.Failure("registry history requires a full checkout: shallow repository (git fetch --unshallow --tags)")
+        return run(argv[0], root, report_history="--verify-history" in argv)
+    except (core.Failure, OSError, ValueError) as e:
+        print(e, file=sys.stderr)
+        return 1
+
+
+def run(command: str, root: Path, *, report_history: bool) -> int:
+    if command == "bump":
         for line in bump(root):
             print(f"bumped {line}")
-        argv = ["build"]
-    index, problems = load(root)
+    index, current, problems = load(root)
     problems += embedding_problems(root)
     problems += version_problems(root, index)
-    path = root / REGISTRY / "index.json"
-    if argv == ["build"]:
-        if problems:
-            print("\n".join(problems), file=sys.stderr)
-            return 1
-        path.write_text(render(index), encoding="utf-8", newline="\n")
-        print(f"wrote {path.relative_to(root).as_posix()}: {len(index['plugins'])} plugins")
-        return 0
-    try:
-        current = path.read_text(encoding="utf-8").replace("\r\n", "\n")
-    except FileNotFoundError:
-        current = ""
-    if current != render(index):
-        problems.append(f"{REGISTRY}/index.json is out of date: run python scripts/registry.py build")
     if problems:
-        print("\n".join(problems), file=sys.stderr)
-        return 1
-    print(f"registry ok: {len(index['plugins'])} plugins")
+        raise core.Failure("\n".join(problems))
+    full = index_v2(root, current)
+    indexes = {"index.json": index, "index.v2.json": full}
+    for filename, contents in indexes.items():
+        path = root / REGISTRY / filename
+        expected = render(contents)
+        same = path.is_file() and path.read_bytes().replace(b"\r\n", b"\n") == expected.encode("utf-8")
+        if command == "check":
+            if not same:
+                problems.append(f"{REGISTRY}/{filename} is out of date: run python scripts/registry.py build")
+        else:
+            if not same:
+                path.write_text(expected, encoding="utf-8", newline="\n")
+            print(f"{REGISTRY}/{filename}: {len(contents['plugins'])} plugins")
+    if problems:
+        raise core.Failure("\n".join(problems))
+    if report_history:
+        versions = [v for plugin in full["plugins"].values() for v in plugin["versions"].values()]
+        builds = sum(len(v["builds"]) for v in versions)
+        print(f"verified {builds} builds across {len(versions)} plugin versions")
+    if command == "check":
+        print(f"registry ok: {len(current)} plugins")
     return 0
 
 

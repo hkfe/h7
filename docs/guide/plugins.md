@@ -23,6 +23,7 @@ H7's own look is eleven plugins, marked `default = true` in the registry. They s
 | `working` | words on the working line while Claude thinks |
 | `saver` | the Game of Life screensaver after five idle minutes |
 | `autotitle` | names each chat from what it is about |
+| `manager` | `/plugins`: every plugin, its state, costs, log and health; turn plugins on or off; `/plugins <words>` finds plugins |
 
 H7 never overwrites your edits: a new H7 updates only the defaults you have not changed. `h7 plugin remove saver` removes one for good; `h7 plugin reset-defaults [name...]` brings removed or outdated ones back (`--force` replaces your edits too).
 

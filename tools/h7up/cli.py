@@ -15,9 +15,13 @@ from .release import (
     Release,
     Releases,
     archive_parts,
+    channel_name,
+    channel_of,
+    known_channel,
     newer,
     no_build_message,
     parse_sums,
+    preview_number,
     sha256_of,
     target_for,
     unpack_build,
@@ -38,7 +42,8 @@ Builds H7 from an h7 clone and installs it into <home>/versions/, with
 """
 
 UPDATE_USAGE = """\
-h7 update [--check | --rollback] [--pre] [--path] [--timeout SEC]
+h7 update [--check | --rollback] [--channel NAME | --pre | --pr N] [--path]
+          [--timeout SEC]
 
 An H7 installed with install.py is rebuilt from its clone: fetch,
 fast-forward, build. One unpacked from a release archive (zip or tar.gz)
@@ -46,16 +51,22 @@ downloads the latest GitHub release, checks its SHA-256 and unpacks it
 into <home>/versions/ (the first time, leaving the unpacked folder as is).
 Then both stop the server and switch <home>/bin to the new version.
 
-  (no option)    Update, as above
-  --check        Only say whether there is an update
-  --rollback     Stop the server and go back to the previous version
-  --pre          Releases: take pre-releases (-rc) too
-  --path         Releases: put <home>/bin on your PATH, as install.py does
-  --timeout SEC  How long to wait for the server to stop (30)
+  (no option)     Update, as above
+  --check         Only say whether there is an update
+  --rollback      Stop the server and go back to the previous version
+  --channel NAME  Releases: which builds to follow from now on, and switch
+                  to it now: stable (releases), pre (releases and -rc
+                  pre-releases) or nightly (a build of staging, every night)
+  --pre           Releases: the same as --channel pre
+  --pr N          Releases: try pull request N's preview build (the PR needs
+                  the `preview` label); h7 update then follows its new
+                  builds. Back to the releases: h7 update --channel stable
+  --path          Releases: put <home>/bin on your PATH, as install.py does
+  --timeout SEC   How long to wait for the server to stop (30)
 """
 
 INSTALL_ARCHIVE_USAGE = """\
-h7up install-archive ARCHIVE [--sums FILE] [--home PATH] [--channel stable|pre]
+h7up install-archive ARCHIVE [--sums FILE] [--home PATH] [--channel NAME]
                      [--path | --no-path] [--timeout SEC]
 
 Installs a release archive (h7-<version>-<target>.zip or .tar.gz) into
@@ -66,13 +77,54 @@ they downloaded.
 
   --sums FILE    The release's SHA256SUMS: refuse the archive unless it matches
   --home PATH    Install here instead of H7_HOME or ~/.h7
-  --channel      Which releases h7 update takes later (stable)
+  --channel      Which builds h7 update takes later: stable (the default),
+                 pre, nightly or pr:<N>
   --path         Put <home>/bin on your PATH without asking
   --no-path      Leave your PATH alone
   --timeout SEC  How long to wait for a running server to stop (30)
 """
 
 Ask = Callable[[str], bool]
+
+#: What a package manager's ``packaged-by`` file (next to h7) says -> how
+#: that package manager updates H7 (.github/scripts/packages.py, the
+#: Docker image).
+PACKAGED_BY = {
+    "brew": "brew upgrade h7",
+    "scoop": "close H7, run h7 stop, then scoop update h7",
+    "winget": "winget upgrade hkfe.H7",
+    "deb": "download the new .deb from https://github.com/hkfe/h7/releases and run: sudo apt install ./h7_<version>_<arch>.deb",
+    "docker": "pull the new ghcr.io/hkfe/h7-server image and recreate the container",
+}
+
+
+def packaged_by(system: System) -> Optional[str]:
+    """The package manager that installed the h7 that runs, from the
+    ``packaged-by`` file next to it (through a symlink such as
+    /usr/bin/h7 too); None when there is none."""
+    folders = [system.unpacked()]
+    exe = system.env.get("H7_UPDATE_EXE")
+    if exe:
+        try:
+            folders.append(Path(exe).resolve().parent)
+        except OSError:
+            pass
+    for folder in folders:
+        if folder is None:
+            continue
+        # winget's portable packages keep the zip as it is: no packaged-by.
+        if core.WINDOWS and "\\winget\\packages\\" in str(folder).lower() + "\\":
+            return "winget"
+        try:
+            text = (folder / "packaged-by").read_text(encoding="utf-8", errors="replace").strip()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            # There, but unreadable: still not ours to update.
+            return "a package manager"
+        if text:
+            return text.split()[0]
+    return None
 
 
 def ask_terminal(question: str) -> bool:
@@ -212,6 +264,8 @@ def update(argv: list[str], system: System, say: Say) -> int:
     p.add_argument("--check", action="store_true")
     p.add_argument("--rollback", action="store_true")
     p.add_argument("--pre", action="store_true")
+    p.add_argument("--channel")
+    p.add_argument("--pr")
     p.add_argument("--path", action="store_true")
     args = p.parse_args(argv)
     if args.help:
@@ -220,6 +274,40 @@ def update(argv: list[str], system: System, say: Say) -> int:
     if args.check and args.rollback:
         say("h7 update: --check and --rollback go separately")
         return 2
+    picked = [
+        flag
+        for flag, given in (("--channel", args.channel), ("--pre", args.pre or None), ("--pr", args.pr))
+        if given is not None
+    ]
+    if len(picked) > 1:
+        say(f"h7 update: {' and '.join(picked)} go separately")
+        return 2
+    if args.rollback and picked:
+        say(f"h7 update: --rollback goes back to the previous version; {picked[0]} does not go with it")
+        return 2
+    args.want = None
+    if args.pre:
+        args.want = "pre"
+    elif args.channel is not None:
+        if args.channel not in CHANNELS:
+            say(f"h7 update: unknown channel {args.channel!r} (known: {', '.join(CHANNELS)}; or --pr N)")
+            return 2
+        args.want = args.channel
+    elif args.pr is not None:
+        number = preview_number("pr:" + args.pr.lstrip("#"))
+        if number is None:
+            say(f"h7 update: --pr takes a pull request number, not {args.pr!r}")
+            return 2
+        args.want = f"pr:{number}"
+    manager = packaged_by(system)
+    if manager is not None:
+        how = PACKAGED_BY.get(manager, f"update it with {manager}")
+        say(f"h7 update: this H7 was installed by {manager}, which keeps it up to date: {how}")
+        asked = [flag for flag, given in (("--rollback", args.rollback), ("--path", args.path)) if given]
+        if args.want or asked:
+            say(f"h7 update: {(asked or ['--channel, --pre and --pr'])[0]} cannot change an install {manager} manages")
+            return 2
+        return 0
     home = Home(core.h7_home(system.env))
     state = home.load()
     if state is None and not args.rollback:
@@ -238,8 +326,11 @@ def update(argv: list[str], system: System, say: Say) -> int:
         return update_release(home, state, None, args, system, say)
     if state.mode != "source":
         raise Failure(f"{home.state_file} says mode {state.mode!r}; this h7 update knows source and release")
-    if args.pre or args.path:
-        say("h7 update: --pre and --path are for H7 installed from a release; this one builds from a clone")
+    if args.want or args.path:
+        say(
+            "h7 update: --channel, --pre, --pr and --path are for H7 installed from a release; "
+            "this one builds from a clone (to try a pull request, check out its branch there)"
+        )
         return 2
     if not state.clone:
         raise Failure(f"{home.state_file} names no clone; run python install.py from your h7 clone again")
@@ -298,8 +389,8 @@ def install_archive(argv: list[str], system: System, say: Say, ask: Ask) -> int:
     if not args.archive:
         say("h7up install-archive: the archive is missing")
         return 2
-    if args.channel not in CHANNELS:
-        say(f"h7up install-archive: unknown channel {args.channel!r} (known: {', '.join(CHANNELS)})")
+    if not known_channel(args.channel):
+        say(f"h7up install-archive: unknown channel {args.channel!r} (known: {', '.join(CHANNELS)}, pr:<N>)")
         return 2
     archive = Path(args.archive).resolve()
     parts = archive_parts(archive.name)
@@ -368,9 +459,13 @@ def update_release(
     The new version goes into ``<home>/versions/``; ``unpacked`` is only
     read (on Windows its running h7.exe is locked anyway)."""
     adopting = state is None
-    channel = "pre" if args.pre else ((state.channel if state else None) or "stable")
-    if channel not in CHANNELS:
-        channel = "stable"
+    following = (state.channel if state else None) or "stable"
+    if not known_channel(following):
+        following = "stable"
+    channel = args.want or following
+    # Asked for another channel than the one followed: take its build even
+    # when it is older (from nightly or a preview back to stable).
+    switching = channel != following
     os_name, machine = system.platform()
     target = target_for(os_name, machine)
     if target is None:
@@ -387,11 +482,25 @@ def update_release(
                 f"note: this h7 runs from {here}, not from {home.bin}, which H7 updates. "
                 f"Put {home.bin} on your PATH instead of {here}."
             )
-    say(f"checking {Releases(system.env).api} for a newer release than {current}")
+    if switching:
+        say(f"switching from the {channel_name(following)} to the {channel_name(channel)}")
+    say(f"checking {Releases(system.env).api} for a newer build than {current} ({channel_name(channel)})")
     release = Releases(system.env).latest(channel)
-    if release is None or not newer(release.version, current):
-        latest = f" (latest release: {release.version})" if release else ""
+    if release is None and switching:
+        raise Failure(f"there is no build on the {channel_name(channel)} yet; H7 stays on {current}")
+    if release is None or not (newer(release.version, current) or (switching and release.version != current)):
+        latest = f" (latest: {release.version})" if release else ""
         say(f"H7 is up to date: {current}{latest}")
+        if switching and not args.check and not adopting:
+            assert state is not None
+            state.channel = channel
+            home.save(state)
+            say(f"h7 update follows the {channel_name(channel)} from now on")
+        elif switching and not args.check:
+            say(
+                f"nothing was installed, so nothing records the {channel_name(channel)} yet: "
+                "h7 update follows it once it has a build to install"
+            )
         if args.path and not args.check and not adopting:
             put_on_path(home, system, say, lambda q: True, True, False)
         return 0
@@ -416,6 +525,14 @@ def update_release(
     core.switch(home, state, name, system, say, args.timeout, stopper)
     core.seed(home, name, system, say)
     say(f"updated H7 to {release.version}, from {current}: {home.folder(name)}")
+    number = preview_number(channel)
+    if number is not None:
+        say(
+            f"This is a preview of pull request #{number}, not a release. h7 update takes its new "
+            "builds; to go back to the releases: h7 update --channel stable (or h7 update --rollback)"
+        )
+    elif channel == "nightly" and channel_of(release.version, None) == "nightly":
+        say("This is a nightly build of staging. To go back to the releases: h7 update --channel stable")
     if adopting:
         say(
             f"H7 now lives in {home.path}: {unpacked} is left as it is, and still holds {current}. "
@@ -466,6 +583,10 @@ def rollback(home: Home, state: State, system: System, say: Say, timeout: float)
     if previous is None:
         raise Failure("there is no previous version to go back to")
     current = home.in_use() or state.current
+    if state.mode == "release":
+        # The channel goes back with the version: rolling back from a
+        # preview to the release before it follows the releases again.
+        state.channel = channel_of(previous, state.channel)
     core.switch(home, state, previous, system, say, timeout)
     say(f"rolled back to {previous}; {current} is kept (h7 update --rollback goes back to it)")
     return 0

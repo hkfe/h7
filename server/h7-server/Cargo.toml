@@ -11,12 +11,20 @@ h7-core = { path = "../h7-core" }
 h7-discord = { path = "../h7-discord", optional = true }
 h7-lua = { path = "../h7-lua", default-features = false }
 h7-manifest = { path = "../h7-manifest" }
+h7-notify = { path = "../h7-notify" }
 h7-protocol = { path = "../../protocol/rust" }
+h7-search = { path = "../h7-search" }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 tokio.workspace = true
 toml.workspace = true
+# h7.http: a small blocking client; rustls with ring (no C toolchain
+# beyond cc), webpki roots, gzip. `~3.6`: the resolver used to pin
+# addresses is ureq's unversioned API.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+url = "2.5"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading"] }
@@ -34,6 +42,7 @@ testkit = ["h7-core/testkit", "h7-lua/testkit"]
 toml.workspace = true
 
 [dev-dependencies]
+flate2 = "1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 

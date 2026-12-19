@@ -1,0 +1,42 @@
+# With lanes a read can finish before an earlier plugin command.
+name = "lanes"
+
+[client.a]
+no_hello = true
+
+[env]
+H7_PLUGIN_BUDGET_MS = "3000"
+H7_PLUGIN_CALL_WAIT_MS = "5000"
+
+[scripts]
+"slow.luau" = '''
+h7.command("slow", "Wait a moment", function()
+  local start = os.clock()
+  while os.clock() - start < 0.5 do end
+end)
+'''
+
+[[step]]
+send = { type = "hello", protocol = 7, client = "h7-qa", version = "0.3.0", declaration = { kind = "qa", name = "h7-qa", version = "0.3.0", caps = ["lanes"], instance = "0123456789abcdef" } }
+expect = { type = "hello_ok", protocol = 7, caps = ["lanes"], limits = { in_flight = 64, in_flight_bytes = 33554432 } }
+
+# Send both without waiting; the read's reply must come first.
+[[step]]
+send = { type = "command.run", cwd = "", name = "slow", args = "" }
+as = "slow"
+
+[[step]]
+send = { type = "sessions.list" }
+as = "list"
+
+[[step]]
+await = "list"
+before = "slow"
+expect = { type = "ok", result = { sessions = [] } }
+
+[[step]]
+await = "slow"
+expect = { type = "ok", result = { handled = true } }
+
+[assert]
+never = [{ type = "error" }]

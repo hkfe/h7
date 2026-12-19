@@ -1,7 +1,16 @@
+schema = 2
 name = "saver"
-version = "0.3.0"
+version = "0.4.0"
 description = "The Game of Life screensaver"
-author = "h7"
-requires = ["motion"]
-min_h7 = "0.3.0"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
 default = true
+
+[h7]
+api = "^1.0"
+min = "0.3.0"
+
+[dependencies]
+motion = "*"
+

@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -57,10 +58,14 @@ class World:
         self.home = Path(self.temp.name) / "home"
         self.registry = self.root / "plugin-registry"
         self.registry.mkdir(parents=True)
+        self.git("init", "-q")
         server = self.root / "server/h7-server"
         (server / "src").mkdir(parents=True)
         (server / "build.rs").write_text('let registry = "plugin-registry";\n')
         (server / "src/seed.rs").write_text('include!(concat!(env!("OUT_DIR"), "/defaults.rs"));\n')
+        api = self.root / "server/h7-lua/src/api_version.rs"
+        api.parent.mkdir(parents=True)
+        api.write_text('pub const API_VERSION: &str = "1.2.3";\n')
         (self.root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.2.0"\n')
         for name, requires in DEFAULTS.items():
             self.plugin(name, version="0.2.0", requires=requires, default=True)
@@ -68,6 +73,21 @@ class World:
 
     def close(self):
         self.temp.cleanup()
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+            cwd=self.root, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("commit", "-qm", "Registry fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def index_v2(self):
+        return json.loads((self.registry / "index.v2.json").read_bytes())
 
     def plugin(self, name, code="return {}\n", extra=None, **kw):
         d = self.registry / name
@@ -500,6 +520,8 @@ class InstallTest(Base):
 
     def test_unknown_plugins_and_missing_dependencies_are_clear(self):
         self.assertIn("no plugin nope in the registry", self.fails("install", "nope"))
+        # This index, not index.v2.json, is what is edited here.
+        (self.w.root / "plugin-registry/index.v2.json").unlink()
         self.w.plugin("needy", requires=["ghost"])
         index = json.loads((self.w.root / "plugin-registry/index.json").read_text())
         index["plugins"]["needy"] = dict(index["plugins"]["sparkle"], requires=["ghost"])
@@ -507,6 +529,7 @@ class InstallTest(Base):
         self.assertIn("needy needs ghost, which is not in the registry", self.fails("install", "needy"))
 
     def test_unsafe_plugin_names_in_the_index_delete_nothing(self):
+        (self.w.root / "plugin-registry/index.v2.json").unlink()
         plugins = core.plugins_dir(self.w.home)
         (plugins / "mine.luau").write_text("-- mine\n")
         (self.w.home / "config.toml").write_text("# mine\n")
@@ -830,6 +853,8 @@ class ListingTest(Base):
             if url.startswith("https://api.github.com/"):
                 self.assertEqual(request.get_header("Accept"), "application/vnd.github.sha")
                 body = (sha + "\n").encode()
+            elif url.endswith("/index.v2.json"):
+                raise core.urllib.error.HTTPError(url, 404, "Not Found", {}, None)
             elif url.endswith("/index.json"):
                 body = json.dumps(index).encode()
             else:
@@ -841,7 +866,7 @@ class ListingTest(Base):
             self.assertEqual(r.download("one"), {"init.luau": b"return 1\n"})
         self.assertEqual(asked[0], "https://api.github.com/repos/hkfe/h7/commits/feature/x")
         raw = f"https://raw.githubusercontent.com/hkfe/h7/{sha}/plugin-registry/"
-        self.assertEqual(asked[1:], [raw + "index.json", raw + "one/init.luau"])
+        self.assertEqual(asked[1:], [raw + "index.v2.json", raw + "index.json", raw + "one/init.luau"])
 
         # No answer from the API: the branch, as before.
         asked.clear()
@@ -885,7 +910,7 @@ class ListingTest(Base):
 
         def urlopen(request, timeout=None):
             asked.append(request.full_url)
-            if "/master/" not in request.full_url:
+            if "/master/" not in request.full_url or request.full_url.endswith("/index.v2.json"):
                 raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
             return io.BytesIO(json.dumps({"format": core.INDEX_FORMAT, "plugins": {}}).encode())
 
@@ -918,11 +943,138 @@ class ListingTest(Base):
 
 
 class RegistryScriptTest(Base):
-    def check(self):
+    def check(self, *options):
         err = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
-            code = registry_script.main(["check"], self.w.root)
+            code = registry_script.main(["check", *options], self.w.root)
         return code, err.getvalue()
+
+    def test_build_history_comes_from_release_files_and_the_working_tree(self):
+        self.w.plugin("sparkle", requires=["motion"], extra={"CHANGELOG.md": "## 0.1.0\nFirst.\n"})
+        folder = self.w.registry / "sparkle"
+        first = core.hash_dir(folder)
+        one = self.w.commit()
+        self.w.git("tag", "-a", "v0.2.0", "-m", "First release")
+        (folder / "init.luau").write_text("-- unreleased\n")
+        self.w.commit()
+        self.w.git("tag", "preview")
+        (folder / "lib").mkdir()
+        (folder / "lib/a.luau").write_bytes(b"return 2\r\n")
+        (folder / ".luaurc").write_text("{}")
+        second = core.hash_dir(folder)
+        two = self.w.commit()
+        self.w.git("tag", "v0.10.0")
+        self.w.plugin("sparkle", version="0.2.0", extra={"CHANGELOG.md": "## v0.2.0\nSecond.\n"})
+        (self.w.registry / "yanked.toml").write_text('[sparkle]\n"0.1.0" = "Broken on Windows"\n')
+        self.w.build()
+        data = self.w.index_v2()
+        self.assertEqual((data["format"], data["api"]), (2, "1.2.3"))
+        self.assertRegex(data["generated_from"], r"^[0-9a-f]{40}$")
+        sparkle = data["plugins"]["sparkle"]
+        self.assertEqual(sparkle["latest"], "0.2.0")
+        self.assertEqual(sparkle["authors"], ["test"])
+        old, new = (sparkle["versions"][v] for v in ("0.1.0", "0.2.0"))
+        self.assertEqual(
+            old["builds"],
+            [
+                {"commit": one, "hash": first, "files": ["CHANGELOG.md", "init.luau", "plugin.toml"]},
+                {"commit": two, "hash": second, "files": ["CHANGELOG.md", "init.luau", "lib/a.luau", "plugin.toml"]},
+            ],
+        )
+        self.assertEqual(old["files"], ["CHANGELOG.md", "init.luau", "lib/a.luau", "plugin.toml"])
+        self.assertEqual(old["dependencies"], {"motion": "*"})
+        self.assertEqual(old["h7"], {"api": "^1", "min": "0.2.0"})
+        self.assertEqual(old["notes"], "First.")
+        self.assertEqual(old["yanked"], "Broken on Windows")
+        self.assertEqual(new["builds"], [{"commit": None, "hash": core.hash_dir(folder), "files": new["files"]}])
+        self.assertEqual(new["notes"], "Second.")
+        self.assertIsNone(new["yanked"])
+        motion = data["plugins"]["motion"]["versions"]["0.2.0"]
+        self.assertEqual(motion["notes"], "See H7's changelog.")
+        self.assertEqual(
+            motion["builds"],
+            [{"commit": None, "hash": core.hash_dir(self.w.registry / "motion"), "files": motion["files"]}],
+        )
+        self.w.commit()
+        self.assertEqual(self.check("--verify-history"), (0, ""))
+        (self.w.registry / "yanked.toml").write_text("")
+        code, error = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("index.v2.json is out of date", error)
+        self.assertNotIn("index.json is out of date", error)
+
+    def test_notes_come_from_the_version_section_capped_in_bytes(self):
+        self.w.plugin("sparkle")
+        self.w.commit()
+        self.w.git("tag", "v1.0.0")
+        self.w.plugin("sparkle", version="0.2.0")
+        log = self.w.registry / "sparkle/CHANGELOG.md"
+        log.write_text("## 0.2.01\nOther.\n")
+        # A schema-1 plugin may have no section: its notes are empty.
+        self.w.build()
+        self.assertEqual(self.w.index_v2()["plugins"]["sparkle"]["versions"]["0.2.0"]["notes"], "")
+        heading = "# Changes\n## Unreleased\nLater.\n## [v0.2.0] - 2026-12-18\n\n"
+        for body, expected in [
+            ("### Added\n\n- This.", "### Added\n\n- This."),
+            ("x" * 4100, "x" * 4096),
+            ("a" + "é" * 2050, "a" + "é" * 2047),
+        ]:
+            log.write_text(heading + body + "\n\n## 0.1.0\nEarlier.\n", encoding="utf-8")
+            self.w.build()
+            self.assertEqual(self.w.index_v2()["plugins"]["sparkle"]["versions"]["0.2.0"]["notes"], expected)
+
+    def test_a_reverted_hash_is_only_listed_once_and_head_is_last(self):
+        plugin = self.w.registry / "motion"
+        first = core.hash_dir(plugin)
+        self.w.commit()
+        self.w.git("tag", "v1.0.0")
+        (plugin / "init.luau").write_text("-- changed\n")
+        second = core.hash_dir(plugin)
+        commit = self.w.commit()
+        self.w.git("tag", "v1.0.1")
+        (plugin / "init.luau").write_text("return {}\n")
+        self.w.build()
+        builds = self.w.index_v2()["plugins"]["motion"]["versions"]["0.2.0"]["builds"]
+        self.assertEqual([(b["commit"], b["hash"]) for b in builds], [(commit, second), (None, first)])
+        path = self.w.registry / "index.v2.json"
+        path.write_text(path.read_text().replace(second, first))
+        self.assertIn("index.v2.json is out of date", self.check("--verify-history")[1])
+
+    def test_a_shallow_clone_cannot_write_or_verify_an_index(self):
+        self.w.commit()
+        self.w.git("tag", "v1.0.0")
+        self.w.build()
+        self.w.commit()
+        shallow = self.w.root.parent / "shallow"
+        self.w.git("clone", "--depth=1", "--no-local", str(self.w.root), str(shallow))
+        paths = [shallow / "plugin-registry" / name for name in ("index.json", "index.v2.json")]
+        before = [path.read_bytes() for path in paths]
+        (shallow / "plugin-registry/motion/init.luau").write_text("-- changed\n")
+        for args in (["build"], ["check"], ["check", "--verify-history"]):
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(registry_script.main(args, shallow), 1)
+            self.assertIn("shallow", err.getvalue())
+        self.assertEqual([path.read_bytes() for path in paths], before)
+
+    def test_a_clone_without_its_tags_cannot_drop_released_builds(self):
+        self.w.commit()
+        self.w.git("tag", "v1.0.0")
+        (self.w.registry / "motion" / "init.luau").write_text("-- later\n")
+        self.w.build()
+        self.w.commit()
+        self.w.git("tag", "-d", "v1.0.0")
+        code, error = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("git fetch --tags", error)
+
+    def test_a_schema_that_only_looks_like_1_is_refused(self):
+        self.w.plugin("sparkle")
+        toml = self.w.registry / "sparkle" / "plugin.toml"
+        toml.write_text("schema = true\n" + toml.read_text())
+        code, error = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("schema must be 1 or 2", error)
 
     def test_check_passes_on_a_built_registry_and_fails_when_stale(self):
         self.w.plugin("sparkle", requires=["motion"])
@@ -1024,6 +1176,8 @@ class RegistryScriptTest(Base):
         toml.write_text(manifest("runner") + 'permissions = ["run"]\nrun = ["gh", "git"]\n')
         self.w.build()
         self.assertEqual(self.check(), (0, ""))
+        version = self.w.index_v2()["plugins"]["runner"]["versions"]["0.1.0"]
+        self.assertEqual(version["permissions"], {"run": {"programs": ["gh", "git"]}})
 
     def test_the_index_marks_the_defaults(self):
         self.w.plugin("sparkle", requires=["motion"])
@@ -1075,6 +1229,8 @@ class RegistryScriptTest(Base):
         self.assertNotIn("bumped", again.getvalue())
 
     def test_the_repos_registry_is_up_to_date(self):
+        if registry_script.is_shallow(REPO):
+            self.skipTest("the index job checks the repository with full history")
         err = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             code = registry_script.main(["check"], REPO)
@@ -1123,6 +1279,7 @@ class RegistrySchema2Test(Base):
         for template in ("minimal", "ui", "hook"):
             self.ok("new", f"my-{template}", "--template", template, "--dir", str(self.w.registry),
                     "--editor", "vscode")
+        self.w.build()
         self.assertEqual(self.check(), (0, ""))
 
     def test_a_mixed_tree_builds_and_index_json_is_unchanged(self):
@@ -1130,9 +1287,51 @@ class RegistrySchema2Test(Base):
         self.w.build()
         before = (self.w.registry / "index.json").read_bytes()
         self.newer("shiny", manifest_v2("shiny", extra='[dependencies]\nsparkle = "*"\nmotion = "^0.2"\n'))
+        self.assertIn("index.v2.json is out of date", self.check()[1])
         self.w.build()
         self.assertEqual((self.w.registry / "index.json").read_bytes(), before)
+        shiny = self.w.index_v2()["plugins"]["shiny"]["versions"]["0.1.0"]
+        self.assertEqual(shiny["dependencies"], {"sparkle": "*", "motion": "^0.2"})
+        self.assertEqual(shiny["notes"], "- First.")
         self.assertEqual(self.check(), (0, ""))
+
+    def test_a_tagged_schema_2_version_keeps_its_manifest_fields(self):
+        extra = """
+[dependencies]
+motion = { version = "^0.2", optional = true }
+[conflicts.other]
+version = "*"
+reason = "Same command"
+[permissions]
+presence = "Shares status"
+[load]
+lazy = true
+events = ["thinking"]
+[settings.enabled]
+type = "bool"
+default = true
+[errors.broken]
+level = "warn"
+message = "Broken"
+help = "Retry"
+"""
+        text = manifest_v2("shiny", extra=extra).replace("[h7]", 'changelog = "./NEWS.md"\n[h7]')
+        self.newer("shiny", text, changelog=None)
+        (self.w.registry / "shiny/NEWS.md").write_text("## 0.1.0\nNews.\n")
+        commit = self.w.commit()
+        self.w.git("tag", "v0.2.0")
+        self.newer("shiny", manifest_v2("shiny", version="0.2.0"), changelog="## 0.2.0\nNext.\n")
+        self.w.build()
+        versions = self.w.index_v2()["plugins"]["shiny"]["versions"]
+        old = versions["0.1.0"]
+        self.assertEqual(old["builds"][0]["commit"], commit)
+        self.assertEqual(old["optional"], {"motion": "^0.2"})
+        self.assertEqual(old["dependencies"], {})
+        self.assertEqual(old["conflicts"]["other"], {"version": "*", "reason": "Same command"})
+        self.assertEqual(old["permissions"], {"presence": "Shares status"})
+        self.assertEqual(old["lazy"], {"events": ["thinking"], "commands": [], "keys": [], "files": []})
+        self.assertEqual((old["settings"], old["errors"], old["notes"]), (1, 1, "News."))
+        self.assertEqual(versions["0.2.0"]["notes"], "Next.")
 
     def test_an_invalid_schema_2_manifest_fails_with_its_code(self):
         self.newer("shiny", manifest_v2("shiny", extra='colour = "red"\n'))
@@ -1198,3 +1397,85 @@ class RegistrySchema2Test(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(TOOL is None, "needs the h7-manifest binary (cargo build -p h7-manifest, or H7_MANIFEST)")
+class InstallFromIndexV2Test(Base):
+    """The handler reads index.v2.json when the registry has one: schema-2
+    plugins install too; without one, index.json as before."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict("os.environ", {"H7_MANIFEST": str(TOOL)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        d = self.w.registry / "shiny"
+        d.mkdir()
+        extra = '[dependencies]\nmotion = "^0.2"\n'
+        (d / "plugin.toml").write_text(manifest_v2("shiny", extra=extra), encoding="utf-8")
+        (d / "init.luau").write_text("return {}\n", encoding="utf-8")
+        (d / "CHANGELOG.md").write_text("## 0.1.0\n\n- First.\n", encoding="utf-8")
+        self.w.plugin("sparkle", requires=["motion"])
+        self.w.build()
+        self.w.seed_defaults()
+
+    def test_a_schema_2_plugin_installs_with_its_dependencies_from_index_v2(self):
+        index = json.loads((self.w.registry / "index.json").read_text())
+        self.assertNotIn("shiny", index["plugins"])
+        self.assertEqual(self.ok("install", "shiny"), ["installed shiny 0.1.0"])
+        lock = self.w.lock()
+        build = self.w.index_v2()["plugins"]["shiny"]["versions"]["0.1.0"]["builds"][-1]
+        self.assertEqual(lock["plugins"]["shiny"]["hash"], build["hash"])
+        self.assertEqual(lock["plugins"]["shiny"]["requires"], ["motion"])
+        self.assertTrue((core.plugins_dir(self.w.home) / "shiny" / "CHANGELOG.md").is_file())
+        # A schema-1 plugin reads the same from either index.
+        self.assertEqual(self.ok("install", "sparkle"), ["installed sparkle 0.1.0"])
+
+    def test_without_index_v2_it_reads_index_json(self):
+        (self.w.registry / "index.v2.json").unlink()
+        self.assertIn("no plugin shiny in the registry", self.fails("install", "shiny"))
+        self.assertEqual(self.ok("install", "sparkle"), ["installed sparkle 0.1.0"])
+
+    def test_an_index_v2_of_another_format_is_refused(self):
+        (self.w.registry / "index.v2.json").write_text('{"format": 3, "plugins": {}}')
+        self.assertIn("this handler reads format 2: update H7", self.fails("install", "sparkle"))
+
+    def test_a_yanked_latest_version_is_not_offered(self):
+        path = self.w.registry / "index.v2.json"
+        index = json.loads(path.read_text())
+        index["plugins"]["shiny"]["versions"]["0.1.0"]["yanked"] = "broken"
+        path.write_text(json.dumps(index))
+        self.assertIn("no plugin shiny in the registry", self.fails("install", "shiny"))
+
+    def test_available_lists_every_plugin_as_json_with_its_notes(self):
+        self.ok("install", "shiny")
+        lines = [l for l in self.ok("available") if l.startswith("{")]
+        items = {i["name"]: i for i in map(json.loads, lines)}
+        self.assertEqual(items["shiny"]["version"], "0.1.0")
+        self.assertEqual(items["shiny"]["installed"], "0.1.0")
+        self.assertFalse(items["shiny"]["edited"])
+        # Installed as the registry has it: nothing to update.
+        self.assertEqual(items["shiny"]["source"], "registry")
+        self.assertFalse(items["shiny"]["update"])
+        # A default updates with H7, never through update.
+        self.assertEqual(items["motion"]["source"], "default")
+        self.assertFalse(items["motion"]["update"])
+        self.assertEqual(items["shiny"]["requires"], ["motion"])
+        self.assertIn("First.", items["shiny"]["notes"])
+        self.assertNotIn("installed", items["sparkle"])
+        self.assertTrue(items["motion"]["default"])
+
+    def test_available_says_update_when_the_registry_has_other_files(self):
+        self.ok("install", "shiny")
+        lock = self.w.lock()
+        lock["plugins"]["shiny"]["hash"] = "0" * 64
+        (core.plugins_dir(self.w.home) / "lock.json").write_text(json.dumps(lock))
+        lines = [l for l in self.ok("available") if l.startswith("{")]
+        items = {i["name"]: i for i in map(json.loads, lines)}
+        self.assertTrue(items["shiny"]["update"])
+
+    def test_the_flattened_entries_match_index_json_for_schema_1(self):
+        v1 = json.loads((self.w.registry / "index.json").read_text())["plugins"]
+        v2 = core.flatten_v2(self.w.index_v2())
+        for name, entry in v1.items():
+            self.assertEqual({k: v2[name].get(k) for k in entry}, entry, name)

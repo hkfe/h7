@@ -15,6 +15,9 @@ mod bug;
 mod commands;
 mod conn;
 mod crash;
+mod debug_chrome;
+mod debug_cmd;
+mod debug_stats;
 mod events;
 mod hub;
 mod job;
@@ -22,6 +25,8 @@ mod kept;
 mod listener;
 mod lock;
 mod log;
+mod net;
+mod notify;
 mod pkg;
 mod plugin_test;
 mod plugins;
@@ -29,6 +34,7 @@ mod presence;
 mod requests;
 mod seed;
 mod store_writer;
+mod tap;
 
 use std::fs;
 use std::io;
@@ -47,8 +53,10 @@ use crate::listener::Listener;
 fn main() -> ExitCode {
     // A plugin path need not be Unicode. Dispatch before converting arguments.
     let mut args = std::env::args_os();
-    if args.nth(1).is_some_and(|arg| arg == "plugin-test") {
-        return plugin_test::command(args);
+    match args.nth(1) {
+        Some(arg) if arg == "plugin-test" => return plugin_test::command(args),
+        Some(arg) if arg == "plugin-check" => return plugin_check_command(args),
+        _ => {}
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -58,6 +66,7 @@ fn main() -> ExitCode {
         Some("scrub") => return scrub_command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
         Some("plugin") => return plugin_command(&args[1..]),
+        Some("debug") => return debug_cmd::command(&args[1..]),
         Some("--version" | "-V") => {
             // A testkit build says so: a release must never be one.
             let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
@@ -80,6 +89,8 @@ fn main() -> ExitCode {
     private_home(&home);
     log::init(&home);
     h7_core::set_claude_log(|text| log::write(text));
+    h7_core::set_claude_tap(tap::claude_line);
+    h7_lua::stats::set_tap(tap::plugin_entry);
     h7_core::testkit::set_home(&home);
     // A panic from here on leaves a record in <home>/crashes.
     crash::install_hook(home.clone());
@@ -125,7 +136,13 @@ fn main() -> ExitCode {
         .enable_all()
         .build();
     match runtime {
-        Ok(runtime) => runtime.block_on(serve(&home, core, key)),
+        Ok(runtime) => {
+            let code = runtime.block_on(serve(&home, core, key));
+            // A request handler stuck on the blocking pool must not keep
+            // a stopped server alive.
+            runtime.shutdown_timeout(Duration::from_secs(5));
+            code
+        }
         Err(e) => fail(format!("cannot start: {e}")),
     }
 }
@@ -188,6 +205,8 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
         endpoint.display(),
         std::process::id()
     ));
+    // Kept for the server's life: dropping a JoinHandle does not stop it.
+    let _trace = tap::trace_to_dir();
     let hub = Hub::new(core, &held, stores);
     // The last server's threads are back before any client is served: one
     // that reopens its chat, or its thread by id, finds it as it was.
@@ -227,9 +246,13 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     log::write("stopping");
     let bound = listener.close();
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
-    writer.drain();
+    let saved = writer.drain();
     bound.cleanup();
     crash::stopped(home);
+    // Some plugin data did not reach the disk.
+    if !saved {
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
@@ -281,6 +304,41 @@ impl Failing {
 /// user's plugin folder use a permission without asking, as answering its
 /// question "yes, always" does. Only from a shell: `/plugin` in the app
 /// refuses it, so a plugin cannot grant itself (or another) a permission.
+/// `h7-server plugin-check [dir...]` (`h7 plugin check`): each plugin
+/// folder's manifest, name and lazy-load rules, without running its code.
+/// One line per problem, `ok <dir>` for a clean one; exit 1 on an error.
+fn plugin_check_command(args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    let mut dirs: Vec<std::path::PathBuf> = args.map(Into::into).collect();
+    if dirs.iter().any(|d| d.to_string_lossy().starts_with('-')) {
+        eprintln!("usage: h7-server plugin-check [dir...]");
+        return ExitCode::from(2);
+    }
+    if dirs.is_empty() {
+        dirs.push(".".into());
+    }
+    let mut failed = false;
+    for dir in dirs {
+        // `.` is named by the folder it is, as the manifest names it.
+        let dir = std::path::absolute(&dir).unwrap_or(dir);
+        let shown = dir.display();
+        let problems = h7_manifest::check_dir(&dir);
+        for problem in &problems {
+            println!("{shown}: {problem}");
+        }
+        failed |= problems
+            .iter()
+            .any(|p| p.level == h7_manifest::Level::Error);
+        if problems.is_empty() {
+            println!("ok {shown}");
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn plugin_command(args: &[String]) -> ExitCode {
     let usage = "usage: h7-server plugin allow <name> <permission>";
     let [verb, name, permission] = args else {
@@ -298,8 +356,8 @@ fn plugin_command(args: &[String]) -> ExitCode {
     }
     // What plugins ask for: a known permission, or `run:<program>`.
     const KNOWN: &[&str] = &[
-        "model", "presence", "agents", "bypass", "sessions", "manage", "guard", "context",
-        "prompt", "alter", "steer", "network",
+        "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage",
+        "guard", "context", "prompt", "alter", "steer", "network",
     ];
     let known =
         KNOWN.contains(&permission.as_str()) || permission.strip_prefix("run:").is_some_and(word);

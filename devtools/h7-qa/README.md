@@ -63,6 +63,34 @@ A failed wait reports the last messages on stderr and exits 1. Bad JSON,
 unknown directives and invalid arguments exit 2. On failure the REPL
 keeps its server's temp folder and prints the path on stderr.
 
+## Record
+
+```
+h7 debug --conn 3 --out trace.jsonl          while the bug happens
+h7-qa record trace.jsonl --conn 3 --name my-bug
+```
+
+`record` turns what one client did in a recording into a scenario: each
+request it sent is a `send` step, in order (not its `hello`, which h7-qa
+says itself, nor `debug.*`). The folder of its first `session.open`
+becomes `$WORK`; the thread ids replies gave are saved as `$s1`, `$s2`
+and used where later requests named them; a request that failed expects
+the same `error` code; and after a request whose thread's turn ended, a
+step waits for that `turn_ended`. `--conn` may be left out when one
+connection sent requests.
+
+It refuses a recording that lost records, a `--redact`ed one, a request
+with no reply, a request in another folder than the first chat's, and
+text a scenario would read as a saved value (`${...}`). The scenario must
+load before it is written.
+
+What a person typed is in it, so it goes to `qa/private/<name>.toml`,
+which git ignores, until someone has read it: `--reviewed --out FILE`
+writes it elsewhere. Not recorded yet: ids that came in events
+(approvals, questions) and Claude's replies (the scenario uses the
+default fixture, which replays one turn). It also refuses images (the
+tap keeps only their size) and nulls (TOML has none).
+
 ## Isolation
 
 Each scenario and the default REPL get a temp folder holding the server's
@@ -93,7 +121,7 @@ protocol = 6                 # the only protocol its hello speaks (default: this
 [chats]                      # stored chats Claude has for $WORK
 "00000000-0000-0000-0000-000000000000" = "stored-chat.jsonl"
 
-[scripts]                    # plugin files for <home>/scripts
+[scripts]                    # plugin files for <home>/scripts (name.luau, or name/file in a plugin folder)
 "hi.luau" = 'h7.command("hi", "Say hi", function(args, ctx) ctx.notify("hi") end)'
 
 [config]                     # more of config.toml (not claude or discord)
@@ -117,7 +145,8 @@ never = [{ type = "error" }] # no client ever got a message like this
 
 A step does one of `send`, `send_raw` (a line sent as it is),
 `sleep_ms`, `restart_server` (`server.stop`, start again, every client
-connects again), `disconnect` or `reconnect`, and then checks:
+connects again), `disconnect`, `reconnect` or `await` (below), and then
+checks:
 
 - `expect` after a `send`, when it is reply-shaped (`ok`, `error`,
   `hello_ok`, or no `type`), is matched against that request's reply
@@ -134,4 +163,36 @@ present; `"~text"` is a string containing `text` (`~^text` starts with it,
 `~text$` ends with it). `"$name"` is a saved value whole; `"${name}"` puts
 its text inside a string. `$WORK` and `$HOME7` are always there.
 
-Tap assertions (`expect_tap`) come with `h7 debug`.
+**Requests in flight.** `send` with `as = "name"` sends the request and
+goes on at once. A later step with `await = "name"` (same client) takes
+its reply, even if it came during the steps in between: a reply-shaped
+`expect`, `save` and `expect_absent` apply to it, and an `error` fails
+unless expected. `before = "other"` on an await step checks that this
+reply came before the reply to `other`. Ids are given by h7-qa, so
+scenarios need no hard-coded ones.
+
+```toml
+[[step]]
+send = { type = "command.run", cwd = "", name = "slow", args = "" }
+as = "slow"
+
+[[step]]
+send = { type = "sessions.list" }
+as = "list"
+
+[[step]]
+await = "list"
+before = "slow"        # with lanes, the read finished first
+expect = { type = "ok", result = { sessions = [] } }
+
+[[step]]
+await = "slow"
+```
+
+**Tap assertions.** A client sends `debug.tap` (QA clients declare the
+`debug` capability), then `expect_tap = { ... }` is the next `tap` message
+whose record matches: `kind` (`wire_in`, `wire_out`, `life`, `log`),
+`conn`, `client_kind`, `session` and `body`. It is short for `expect = {
+type = "tap", record = { ... } }`, and goes alone in its step.
+`protocol/conformance/debug-tap.toml` is an example: one client watches
+another's requests and its leaving.

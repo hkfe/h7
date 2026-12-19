@@ -34,13 +34,15 @@ pub struct ModeInfo {
     pub bypass: bool,
 }
 
-/// H7's modes: Claude Code's four permission modes.
+/// H7's modes: Claude Code's permission modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum H7Mode {
     Default,
     AcceptEdits,
     Plan,
+    /// Claude approves or refuses each action itself, asking no one.
+    Auto,
     BypassPermissions,
 }
 
@@ -50,6 +52,7 @@ impl H7Mode {
             H7Mode::Default => "default",
             H7Mode::AcceptEdits => "acceptEdits",
             H7Mode::Plan => "plan",
+            H7Mode::Auto => "auto",
             H7Mode::BypassPermissions => "bypassPermissions",
         }
     }

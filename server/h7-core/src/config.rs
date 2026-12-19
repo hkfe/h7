@@ -172,6 +172,7 @@ pub const RESERVED: &[&str] = &[
     "permission_mode",
     "effort",
     "theme",
+    "backends",
     "hooks",
     "approvals",
     "registry_ref",
@@ -428,6 +429,109 @@ pub fn reset(
     })
 }
 
+/// Puts plugin `name` in `plugins.disabled` (`off`), or takes it out; the
+/// rest of the file stays as it is.
+pub fn set_disabled(home: &Path, name: &str, off: bool) -> Result<Rev, ConfigError> {
+    edit(home, None, |doc| {
+        let plugins = table_at(doc, &["plugins"])?;
+        let item = plugins
+            .entry("disabled")
+            .or_insert(Item::Value(toml_edit::Array::new().into()));
+        let Some(list) = item.as_array_mut() else {
+            return Err(ConfigError::NotATable("plugins.disabled".into()));
+        };
+        // `name` or `name.luau`: H7 reads both.
+        let is = |v: &toml_edit::Value| {
+            (v.as_str()).is_some_and(|s| s.strip_suffix(".luau").unwrap_or(s) == name)
+        };
+        let there = list.iter().any(is);
+        if off && !there {
+            list.push(name);
+        } else if !off && there {
+            list.retain(|v| !is(v));
+        }
+        Ok(())
+    })
+}
+
+/// One setting of a plugin to save: its key, the older names it was read
+/// from (its `renamed_from`), and the value (`None`: back to the default).
+pub struct SettingChange {
+    pub key: String,
+    pub old_names: Vec<String>,
+    pub value: Option<toml::Value>,
+}
+
+/// Saves settings of `plugin` in one write, unless the file changed since
+/// `based_on`. Each goes to `[plugins.<plugin>]`, or is removed there for
+/// the default; its older names there, and its keys in the legacy
+/// `[<plugin>]` table, go, so the file has one place for it. A plugin
+/// named like one of H7's own tables (`theme`) has no legacy table: that
+/// one is H7's, and is left alone.
+pub fn set_plugin_settings(
+    home: &Path,
+    plugin: &str,
+    changes: &[SettingChange],
+    based_on: Option<&Rev>,
+) -> Result<Rev, ConfigError> {
+    if plugin == "plugins" || plugin.is_empty() {
+        return Err(ConfigError::Reserved(plugin.to_string()));
+    }
+    let legacy = !RESERVED.contains(&plugin);
+    let mut values = Vec::new();
+    for change in changes {
+        let value = match &change.value {
+            Some(v) => Some(
+                v.to_string()
+                    .parse::<toml_edit::Value>()
+                    .map_err(|e| ConfigError::Invalid(e.to_string()))?,
+            ),
+            None => None,
+        };
+        values.push(value);
+    }
+    edit(home, based_on, |doc| {
+        for (change, value) in changes.iter().zip(values) {
+            let mut gone: Vec<(Vec<&str>, &str)> = Vec::new();
+            for old in &change.old_names {
+                gone.push((vec!["plugins", plugin], old.as_str()));
+                if legacy {
+                    gone.push((vec![plugin], old.as_str()));
+                }
+            }
+            if legacy {
+                gone.push((vec![plugin], change.key.as_str()));
+            }
+            for (at, key) in gone {
+                if let Some(table) = existing_table(doc, &at) {
+                    remove_keeping_comments(table, key);
+                }
+            }
+            match value {
+                Some(value) => {
+                    let table = table_at(doc, &["plugins", plugin])?;
+                    match table.get_mut(&change.key) {
+                        Some(Item::Value(old)) => {
+                            let decor = old.decor().clone();
+                            *old = value;
+                            *old.decor_mut() = decor;
+                        }
+                        _ => {
+                            table.insert(&change.key, Item::Value(value));
+                        }
+                    }
+                }
+                None => {
+                    if let Some(table) = existing_table(doc, &["plugins", plugin]) {
+                        remove_keeping_comments(table, &change.key);
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -444,6 +548,70 @@ mod tests {
 
     fn text(home: &tempfile::TempDir) -> String {
         fs::read_to_string(home.path().join("config.toml")).unwrap()
+    }
+
+    #[test]
+    fn plugin_settings_are_saved_in_one_place() {
+        let home = home(
+            "model = \"opus\"\n\n[discord]\nclient_id = \"1\"\nold_name = 2\n\n[plugins.discord]\n# shown\nshow_model = true\nevery = 3\n",
+        );
+        let rev = rev(home.path()).unwrap();
+        let changes = [
+            SettingChange {
+                key: "client_id".into(),
+                old_names: vec![],
+                value: Some(toml::Value::String("42".into())),
+            },
+            SettingChange {
+                key: "every".into(),
+                old_names: vec!["old_name".into()],
+                value: None,
+            },
+        ];
+        let next = set_plugin_settings(home.path(), "discord", &changes, Some(&rev)).unwrap();
+        assert_ne!(next, rev);
+        let written = text(&home);
+        let table: toml::Table = toml::from_str(&written).unwrap();
+        assert_eq!(
+            table["plugins"]["discord"]["client_id"].as_str(),
+            Some("42")
+        );
+        assert!(table["plugins"]["discord"].get("every").is_none());
+        assert!(table["discord"].get("client_id").is_none());
+        assert!(table["discord"].get("old_name").is_none());
+        assert!(written.contains("# shown"), "{written}");
+        assert_eq!(table["model"].as_str(), Some("opus"));
+        // Based on the old revision: refused, nothing written.
+        let again = set_plugin_settings(home.path(), "discord", &changes, Some(&rev));
+        assert!(matches!(again, Err(ConfigError::Stale { .. })));
+        assert_eq!(text(&home), written);
+        assert!(set_plugin_settings(home.path(), "plugins", &changes, None).is_err());
+        // A plugin named like H7's own table: [theme] is H7's, untouched.
+        let home = self::home("[theme]\nclient_id = \"keep\"\n");
+        set_plugin_settings(home.path(), "theme", &changes, None).unwrap();
+        let table: toml::Table = toml::from_str(&text(&home)).unwrap();
+        assert_eq!(table["theme"]["client_id"].as_str(), Some("keep"));
+        assert_eq!(table["plugins"]["theme"]["client_id"].as_str(), Some("42"));
+        // [backends.<id>] is H7's too: a plugin named backends with a
+        // setting called like a backend never removes that backend's table.
+        let home = self::home("[backends.codex]\nprogram = \"C:/tools/codex.exe\"\n");
+        let codex = [SettingChange {
+            key: "codex".into(),
+            old_names: vec![],
+            value: Some(toml::Value::Boolean(true)),
+        }];
+        set_plugin_settings(home.path(), "backends", &codex, None).unwrap();
+        let table: toml::Table = toml::from_str(&text(&home)).unwrap();
+        assert_eq!(
+            table["backends"]["codex"]["program"].as_str(),
+            Some("C:/tools/codex.exe")
+        );
+        assert_eq!(table["plugins"]["backends"]["codex"].as_bool(), Some(true));
+        assert!(matches!(
+            reset(home.path(), "backends", &["codex"], None),
+            Err(ConfigError::Reserved(_))
+        ));
+        assert!(text(&home).contains("C:/tools/codex.exe"));
     }
 
     #[test]

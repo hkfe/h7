@@ -104,6 +104,11 @@ impl Server {
         self.child = self.spawn_again();
     }
 
+    /// Whether the server has exited, without waiting.
+    pub fn exited(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_some()
+    }
+
     /// Waits for the server to exit.
     pub fn wait_exit(&mut self) -> ExitStatus {
         wait_exit(&mut self.child)
@@ -114,7 +119,89 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if std::thread::panicking()
+            && let Some(dir) = std::env::var_os("H7_ARTIFACTS").filter(|d| !d.is_empty())
+        {
+            keep_evidence(self.temp.path(), &self.home, Path::new(&dir));
+        }
     }
+}
+
+/// The most of one file kept as evidence: its end, where a failure is.
+const EVIDENCE_FILE: u64 = 2 * 1024 * 1024;
+
+/// For a test that failed, copies what explains it into
+/// `<artifacts>/rust/<test>/`: the home's logs, thread list and crash
+/// records, and each folder's `fake-claude.log`. Never the server key. CI
+/// uploads the folder (`.github/workflows/ci.yml`); a copy that fails is
+/// skipped, as the test has already failed.
+pub fn keep_evidence(temp: &Path, home: &Path, artifacts: &Path) {
+    let thread = std::thread::current();
+    let test: String = thread
+        .name()
+        .unwrap_or("unnamed")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let to = artifacts
+        .join("rust")
+        .join(format!("{test}-{}", std::process::id()));
+    let keep = |from: &Path, name: &str| {
+        let _ = fs::create_dir_all(&to);
+        let _ = copy_tail(from, &to.join(name));
+    };
+    if let Ok(entries) = fs::read_dir(home) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let wanted = name.starts_with("server.log")
+                || name == "threads.json"
+                || name == "config.toml"
+                || name.ends_with(".out");
+            if wanted && entry.path().is_file() {
+                keep(&entry.path(), &name);
+            }
+        }
+    }
+    if let Ok(crashes) = fs::read_dir(home.join("crashes")) {
+        for entry in crashes.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            keep(&entry.path(), &format!("crash-{name}"));
+        }
+    }
+    if let Ok(traces) = fs::read_dir(temp.join("traces")) {
+        for entry in traces.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            keep(&entry.path(), &format!("trace-{name}"));
+        }
+    }
+    if let Ok(folders) = fs::read_dir(temp) {
+        for entry in folders.flatten() {
+            let log = entry.path().join("fake-claude.log");
+            if log.is_file() {
+                let folder = entry.file_name().to_string_lossy().into_owned();
+                keep(&log, &format!("fake-claude-{folder}.log"));
+            }
+        }
+    }
+}
+
+/// Copies `from` to `to`, only its last [`EVIDENCE_FILE`] bytes if longer.
+fn copy_tail(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(from)?;
+    let len = file.metadata()?.len();
+    if len > EVIDENCE_FILE {
+        file.seek(SeekFrom::Start(len - EVIDENCE_FILE))?;
+    }
+    let mut bytes = Vec::new();
+    file.take(EVIDENCE_FILE).read_to_end(&mut bytes)?;
+    fs::write(to, bytes)
 }
 
 /// A process killed when the test ends, even one that fails.
@@ -148,8 +235,17 @@ fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child {
         // Never a real Discord: a pipe or socket nobody listens on, unless
         // a test gives its fake one.
         .env("H7_DISCORD_IPC", claude_dir.join("no-discord-ipc"))
+        // Never a real notification: notes go to a file in the test's dir.
+        .env("H7_NOTIFY_SINK", claude_dir.with_file_name("notes.jsonl"))
         // Faults only when a test asks for them.
         .env_remove("H7_CHAOS")
+        // In CI, every tap record goes to <temp>/traces, which a failed
+        // test keeps (keep_evidence).
+        .envs(
+            std::env::var_os("H7_ARTIFACTS")
+                .filter(|d| !d.is_empty())
+                .map(|_| ("H7_TRACE_DIR", claude_dir.with_file_name("traces"))),
+        )
         .envs(env.iter().map(|(k, v)| (k, v)))
         .spawn()
         .unwrap()
@@ -241,6 +337,12 @@ impl Client {
             .await
     }
 
+    /// Closes the client's write half: the server reads EOF, and the
+    /// client can still read.
+    pub async fn close_write(&mut self) {
+        self.writer.shutdown().await.unwrap();
+    }
+
     pub async fn send_line(&mut self, line: &str) {
         self.writer.write_all(line.as_bytes()).await.unwrap();
         self.writer.flush().await.unwrap();
@@ -286,9 +388,16 @@ impl Client {
 
     /// Events (whole messages) up to and including the first of `kind`.
     pub async fn events_until(&mut self, kind: &str) -> Vec<Value> {
+        self.events_until_within(kind, WAIT).await
+    }
+
+    /// [`Client::events_until`], each message waited for up to `limit`:
+    /// for a test whose server has slow work to do first (a debug build
+    /// parsing a line of many megabytes, on a slow runner).
+    pub async fn events_until_within(&mut self, kind: &str, limit: Duration) -> Vec<Value> {
         let mut seen = Vec::new();
         loop {
-            let message = self.next().await.expect("connection closed");
+            let message = self.next_within(limit).await.expect("connection closed");
             if message["type"] != "event" {
                 continue;
             }

@@ -36,6 +36,9 @@ fn server() -> Server {
         "saver",
         "autotitle",
         "fork",
+        "groups",
+        "notifications",
+        "search",
     ];
     let off = serde_json::to_string(&defaults).unwrap();
     fs::write(&path, format!("{config}[plugins]\ndisabled = {off}\n")).unwrap();

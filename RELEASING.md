@@ -20,8 +20,8 @@ feature/x ──PR──► staging ──"Release vX.Y.Z" PR──► master �
 - Release and back-merge PRs merge with **Create a merge commit**, never
   squash or rebase: `master` has to stay an ancestor of `staging`, or the
   next release PR conflicts.
-- The PR title becomes the CHANGELOG line, so write it for a reader of the
-  changelog.
+- The PR's `type:` label and its `## Changelog` section (else its title)
+  become the CHANGELOG lines: see [The changelog](#the-changelog).
 
 ## Versions
 
@@ -54,9 +54,9 @@ Tags are `vX.Y.Z` and always match `Cargo.toml` on the tagged commit.
 
    It computes the version, bumps `Cargo.toml`, `Cargo.lock` and the TUI's
    package files, moves the `## [Unreleased]` notes in `CHANGELOG.md` into a
-   new `## [X.Y.Z] - date` section together with the titles of the PRs
-   merged since the last tag, commits that on `release/vX.Y.Z` and opens the
-   PR **Release vX.Y.Z** into `master`. It also starts the required
+   new `## [X.Y.Z] - date` section together with the PRs merged since the
+   last tag, sorted by label ([The changelog](#the-changelog)), commits that
+   on `release/vX.Y.Z` and opens the PR **Release vX.Y.Z** into `master`. It also starts the required
    workflow (CI, which builds the archives too) on that
    branch.
 2. Review the PR. Edit `CHANGELOG.md` on the `release/vX.Y.Z` branch if the
@@ -72,9 +72,16 @@ That is all. The push to `master` runs *Tag release*, which:
   `vX.Y.Z` with the CHANGELOG section as its notes;
 - opens **Back-merge vX.Y.Z into staging** (branch `back-merge/vX.Y.Z`, cut
   from the release commit) so `staging` gets the version bump and the
-  changelog, and starts the required workflows on it. **Merge it with
-  *Create a merge commit***. If it conflicts, resolve on the
-  `back-merge/vX.Y.Z` branch.
+  changelog, starts the required workflows on it, and turns on auto-merge
+  (*Create a merge commit*; it needs *Allow auto-merge* in the repository
+  settings): it merges itself once `ci` is green. If it conflicts, resolve
+  on the `back-merge/vX.Y.Z` branch (merge `origin/staging` into it, never
+  rebase) and it merges then. If it sits there green, merge it by hand.
+
+It also builds the server image `ghcr.io/hkfe/h7-server` from the
+release's Linux archives (`docker.yml`, a job of its own: if it fails, the
+release and the back-merge are unaffected; retry with *Actions → Docker*
+and the tag). See [docs/docker.md](docs/docker.md).
 
 Why the build runs inside *Tag release* rather than on a tag push: a tag
 pushed with the workflow's `GITHUB_TOKEN` does not start other workflows,
@@ -95,8 +102,12 @@ holding:
 - `h7up/`, the updater behind `h7 update` (Python 3.9 or newer);
 - `LICENSE`, `CHANGELOG.md` and a short `README.txt`.
 
-Targets: `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`,
-`aarch64-apple-darwin` and `x86_64-apple-darwin`. The release also has
+Targets: `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`,
+`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
+`aarch64-apple-darwin` and `x86_64-apple-darwin`. On Linux, `h7-server`
+is built with `cargo zigbuild` against glibc 2.28, so it runs on Debian
+10, RHEL 8, Ubuntu 20.04 and newer; the smoke test fails a build that
+needs a newer glibc. The release also has
 `SHA256SUMS`, covering every archive.
 
 ### How installs pick a release up
@@ -133,15 +144,103 @@ There are no tags yet. Iteration 01 sat at `0.1.0` and was never released.
 since the history before it includes iteration 01's; the `[Unreleased]`
 notes cover it.
 
+## Nightly builds and pull request previews
+
+Two rolling pre-releases sit next to the tagged releases. Neither touches
+`Cargo.toml` or `CHANGELOG.md`, and neither is ever *Latest*.
+
+- **`nightly`** (`.github/workflows/nightly.yml`): every night at 03:41
+  UTC, a build of `staging` for every target, published as the
+  pre-release `nightly` with `SHA256SUMS` and `manifest.json`. The
+  version is the next minor after the last stable tag plus the UTC time
+  (`0.4.0-nightly.202612190341`), so each night sorts after the last, and
+  after the release before it. A night when `staging` has not moved is
+  skipped; *Actions → Nightly → Run workflow* (with `force`) builds one at
+  any time. A red night opens or updates the issue "Nightly build broken"
+  (label `nightly`). Users follow it with `h7 update --channel nightly`.
+- **`preview-pr-<N>`** (`.github/workflows/preview.yml`): label a pull
+  request `preview` and every push to it builds every target and replaces
+  the pre-release `preview-pr-<N>` (`0.4.0-pr.<N>.<time>`). Closing the
+  pull request or removing the label deletes it. Branches of this
+  repository only, never forks. Testers run `h7 update --pr N`, and go
+  back with `h7 update --channel stable`.
+
+Both are replaced whole (deleted, then created at the new commit), so a
+download never mixes two builds; `h7 update` reads the version from the
+archive names. The binaries inside print the `Cargo.toml` version
+(`h7 --version` says `0.3.0` in a `0.4.0-nightly...` build).
+
+## The changelog
+
+*Prepare release* writes each release's section from two sources:
+
+1. **By hand**: whatever is under `## [Unreleased]` in `CHANGELOG.md`. It
+   goes first, as written.
+2. **From the pull requests** merged since the last tag
+   (`release.py changelog`, git-cliff style). Each PR's `type:` label picks
+   its section, and its body's `## Changelog` section (in the PR template)
+   gives the lines; without one, the title is the line.
+
+| Label | Section |
+| --- | --- |
+| `type:feature` | Added |
+| `type:change`, or no `type:` label | Changed |
+| `type:removal` | Removed |
+| `type:fix` | Fixed |
+| `type:security` | Security |
+| `type:docs`, `type:ci`, `type:chore`, `type:test`, `type:release` | left out |
+
+`changelog:skip` leaves any PR out, and so does a `## Changelog` section
+that says only "None". `breaking` puts **Breaking:** in front of its
+lines. To see what the next release would say, without changing
+anything:
+
+```sh
+gh pr list --state merged --limit 1000 --json number,title,mergeCommit,labels,body > prs.json
+python3 .github/scripts/release.py notes prs.json --since "$(git describe --tags --abbrev=0 origin/master)" --until origin/staging
+```
+
+(`--until origin/master` previews a hotfix release instead.)
+
+To fix a line: before the release, edit the PR's `## Changelog` section
+(the source of truth); during it, edit `CHANGELOG.md` on the
+`release/vX.Y.Z` branch.
+
 ## Hotfixes
 
-1. Branch from `master`, fix, open the PR into **`master`** (checks must
-   pass) and merge it with a merge commit. Nothing is released yet: the
-   version did not change.
-2. **Actions → Prepare release** with `bump` = `patch` and `from` = `master`.
-   Merge the **Release vX.Y.Z** PR it opens; the release happens as above.
-3. Merge the **Back-merge** PR into `staging` (resolve conflicts on its branch
-   if `staging` moved on).
+A hotfix is a patch release cut from `master`, for a fix that cannot wait
+for what `staging` holds.
+
+1. **The fix.** Branch from `master` and open the PR into **`master`**:
+
+   ```sh
+   git fetch origin
+   git switch -c hotfix/<name> origin/master
+   # fix, commit, push
+   gh pr create --base master --label type:fix --title "Fix: ..."
+   ```
+
+   Give it a `## Changelog` line; it goes into the release notes. Keep it
+   to the fix: no protocol change (a hotfix never moves `PROTOCOL`), no
+   refactor. When `ci` is green, merge it with a merge commit. Nothing is
+   released yet: the version did not change. One hotfix at a time: two
+   would claim the same patch number.
+2. **The release.** *Actions → Prepare release* with `bump` = `patch` and
+   `from` = `master`:
+
+   ```sh
+   gh workflow run prepare-release.yml --ref staging -f bump=patch -f from=master
+   ```
+
+   It opens **Release vX.Y.Z** into `master`, with the hotfix PR in its
+   changelog. Review it, and merge it when `ci` is green: *Tag release*
+   tags, builds, publishes, and opens the back-merge.
+3. **Back into staging.** The **Back-merge vX.Y.Z** PR merges itself when
+   it is clean. If the fix touches code `staging` has changed since, it
+   conflicts: merge `origin/staging` into `back-merge/vX.Y.Z`, resolve,
+   push (never force), and it merges once `ci` is green. The same fix may
+   already be on `staging` in another form: keep `staging`'s version and
+   the release's version bump.
 
 ### Back-merges across the move
 
@@ -217,7 +316,9 @@ These live in GitHub, not in files, so the workflows cannot set them.
   `.github/scripts/changes.py` decides which of them a change needs.
 - `.github/workflows/build.yml`: release archives for every target, called
   by CI (on PRs only when a build input changed or the PR is labelled
-  `build` or `preview`), by *Release*, and nightly.
+  `build` or `preview`), by *Release*, by *Nightly* and by *Preview*.
+- `.github/workflows/nightly.yml`: *Nightly* (scheduled, or manual).
+- `.github/workflows/preview.yml`: *Preview* (pull requests labelled `preview`).
 - `.github/workflows/prepare-release.yml`: *Prepare release* (manual).
 - `.github/workflows/tag-release.yml`: *Tag release* (push to `master`).
 - `.github/workflows/release.yml`: *Release* (called by *Tag release*;

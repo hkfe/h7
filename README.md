@@ -163,7 +163,23 @@ h7 update --check    only say whether there is an update
 h7 update --rollback go back to the previous version
 h7 update --pre      (release installs) take pre-releases (-rc) too
 h7 update --path     (release installs) put ~/.h7/bin on your PATH
+h7 update --channel nightly   (release installs) follow the nightly build of staging
+h7 update --pr 123   (release installs) try pull request 123's preview build
+h7 update --channel stable    back to the releases (from nightly or a preview)
 ```
+
+**Channels.** `--channel` picks what `h7 update` follows from then on
+(it is remembered): `stable` (releases, the default), `pre` (releases
+and `-rc` pre-releases, the same as `--pre`) or `nightly`, the rolling
+GitHub release `nightly` that is built from `staging` every night
+(versions such as `0.4.0-nightly.202612190317`; a stable release newer
+than it wins). `--pr N` installs the preview build of pull request N,
+which exists while the pull request is open and labelled `preview`
+(the rolling release `preview-pr-N`), and follows its new pushes.
+Every build is checked against its release's `SHA256SUMS`. Asking for
+another channel switches to its newest build even when that is older,
+so `h7 update --channel stable` is the way back; `h7 update --rollback`
+also returns to the version before.
 
 **Installed from a release.** `h7 update` asks GitHub's Releases API
 (no sign-in; it allows 60 requests an hour per address, and says so
@@ -207,6 +223,26 @@ next to itself, or at `H7_SERVER`. Run it from there, or put `dist` on
 your `PATH`. `h7 update` run from there treats the folder like an
 unpacked release: it installs the latest release into `~/.h7`.
 
+### Working on H7
+
+`h7 dev` (or, in a checkout, `scripts\dev.cmd` or `scripts/dev`) runs
+your checkout's H7 next to the installed one, in a home of its own
+(`~/.h7-dev`). It builds the server with `-j 2` into `target/dev`, starts
+it hidden, and opens the TUI from the sources:
+
+- saving a TUI file restarts the window, back on the chat it was on (the
+  dev home's `dev-window.json` notes it per folder; a real window never
+  reads it);
+- saving a default plugin in `plugin-registry/` reloads that plugin;
+- saving the server or the protocol rebuilds the server, and restarts it
+  once no turn runs.
+
+`h7 dev status`, `h7 dev logs -f` and `h7 dev stop` look after the dev
+server; `--name b` gives you a second dev home. The first run copies your
+`config.toml` and `trusted.json`; nothing is written to `~/.h7`. The dev
+window never looks like the real one: its top line shows a `dev
+<branch>@<commit>` badge and its tab says `h7 dev`.
+
 ## Run
 
 In the folder you want to work in:
@@ -219,6 +255,7 @@ h7 --resume <id>   continue that chat
 h7 stop            stop the server
 h7 update          update H7 (see Install)
 h7 bug             write a bug report to a file (see below)
+h7 debug           watch what the server does, live (see below)
 ```
 
 The first `h7` starts `h7-server`; it keeps running after windows close
@@ -248,7 +285,7 @@ export H7_HOME=~/.h7-test               (bash)
 # config.toml
 claude = 'C:\path\to\claude.exe'   # default: claude on the PATH
 model = "sonnet"                    # model for new chats
-permission_mode = "default"         # or acceptEdits, plan
+permission_mode = "default"         # or acceptEdits, plan, auto
 effort = "high"                     # low, medium, high, xhigh or max
 
 [plugins]
@@ -292,6 +329,38 @@ user name and home folder); if that fails, nothing is written. Nothing is
 sent anywhere: read it, then attach it to an issue if you like.
 `--issue` asks first, in a terminal only, and files that exact file with
 `gh issue create`; without `gh` it gives you the address to paste it.
+
+### Watching the server
+
+`h7 debug` shows what the running server does, one line each: every
+message each window sends and gets, windows coming and going, and
+`server.log` lines. It only watches; it never starts a server and cannot
+change a chat.
+
+```
+h7 debug                          everything, live (Ctrl+C stops)
+h7 debug --session <id>           one thread
+h7 debug --conn 3 --kind wire     one window's messages
+h7 debug --type "session.*"       messages of a type (a glob)
+h7 debug --grep approval          lines whose message holds a word
+h7 debug --kind claude            what H7 writes to Claude and what Claude prints
+h7 debug --kind plugin            each plugin event, command and timer, with its time
+h7 debug --out trace.jsonl        also record to a file, one JSON line each
+h7 debug --redact                 keep only the type and ids of what you typed
+h7 debug view trace.jsonl         read a recording, with the same filters
+h7 debug stats trace.jsonl        per request type: count, p50/p95/max time, errors; unanswered requests;
+                                  and, recorded with --kind plugin, each plugin's entries and time
+h7 debug chrome trace.jsonl --out trace.json
+                                  a timeline for ui.perfetto.dev: each request from send to reply
+h7 debug clients                  the windows and tools on the server
+h7 debug state                    the server and its clients, as JSON
+```
+
+The server cuts each message to 32 KiB and replaces secrets (keys,
+tokens, proofs) and image data before `h7 debug` sees them. What you
+typed and what Claude said are shown, and marked `sensitive` in a
+recording: read a recording, or record with `--redact`, before you share
+it.
 
 A plugin that asks a model (`autotitle`, `thinking` with
 `summary = "model"`) runs your own `claude` headless: no tools, at most
@@ -368,6 +437,7 @@ first run into `~/.h7/scripts/<name>/`, where you can edit or remove them:
 | `working` | playful words on the working line while Claude thinks |
 | `saver` | the Game of Life screensaver after five idle minutes |
 | `autotitle` | names each chat from what it is about (Haiku), after the first exchange and when the topic moves; a name you give is kept |
+| `manager` | `/plugins`: every plugin with its state, version and load time, the registry's plugins and newer versions with their notes, what each costs (`tab`), what is wrong, a plugin's log (`enter`) and health (`h`); `d` turns one on or off, `s` opens its settings; `/plugins git` (or `/`) finds plugins by their words |
 
 H7 never overwrites your edits: a new H7 updates only the defaults you
 have not changed. `h7 plugin remove saver` removes one for good;

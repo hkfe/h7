@@ -6,13 +6,15 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { type Args, parseArgs, USAGE } from "./args"
-import { runBug } from "./bug"
+import { runBug, runServer } from "./bug"
 import { h7Home, serverAddress, serverKey } from "./connection/address"
 import { CLIENT_VERSION, Client } from "./connection/client"
 import { Link } from "./connection/link"
 import { connectOrStart } from "./connection/start"
 import { stopServer } from "./connection/stop"
 import { installCrashHandlers, isCrashing } from "./crash"
+import { runDev } from "./dev"
+import { rememberChat, rememberedChat } from "./dev_window"
 import { runPlugin } from "./plugin"
 import { runUpdate } from "./update"
 import { SYSTEM_CLIPBOARD } from "./input/clipboard"
@@ -74,8 +76,15 @@ async function run(args: Extract<Args, { kind: "run" }>) {
   client.onLost((stopped) => app.lost(stopped))
   client.onBack(() => void app.reconnected())
   client.onGone((error) => void leave(1, `h7: lost the connection to h7-server and could not get it back: ${error.message}`))
-  const chatId = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
-  await app.open(chatId)
+  const asked = args.resume ?? (args.continueNewest ? await newestChatHere(client, cwd) : undefined)
+  // A dev window started again by a saved file goes back to its chat.
+  const noted = asked || args.pick ? undefined : rememberedChat(h7Home(), cwd)
+  if (noted) {
+    // A chat that is gone (deleted, another dev home) opens a new one.
+    await app.open(noted).catch(() => app.open())
+  } else {
+    await app.open(asked)
+  }
   if (args.pick) await app.openChatPicker()
   if (leaving) return
 
@@ -93,8 +102,14 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     app.input(fromTerminal(event))
   })
   renderer.keyInput.on("paste", (event: PasteEvent) => app.pasted(new TextDecoder().decode(event.bytes)))
+  let notedChat = ""
   app.onChange(() => {
     if (app.quit) void leave(0)
+    const id = app.session?.chat_id
+    if (id && id !== notedChat) {
+      notedChat = id
+      rememberChat(h7Home(), cwd, id)
+    }
   })
   await render(() => <Window app={app} clipboard={SYSTEM_CLIPBOARD} />, renderer)
 }
@@ -124,6 +139,10 @@ async function main() {
       return process.exit(runUpdate(args.argv))
     case "bug":
       return process.exit(runBug(args.argv))
+    case "debug":
+      return process.exit(runServer("debug", args.argv))
+    case "dev":
+      return process.exit(runDev(args.argv))
     case "run":
       return run(args)
   }

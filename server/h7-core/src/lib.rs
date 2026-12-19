@@ -21,13 +21,15 @@ pub use agents::{Agent, AgentState, Change, Todo};
 pub use h7_claude::complete;
 pub use h7_claude::help_has as claude_help_has;
 pub use h7_claude::json::lenient as lenient_json;
+pub use h7_claude::set_line_tap as set_claude_tap;
 pub use h7_claude::set_log as set_claude_log;
 pub use h7_claude::{Approval, Completion, Event, Image, Question, QuestionOption};
+pub use h7_claude::{ClaudeLine, Direction as ClaudeDirection};
 pub use h7_history::scan as history_scan;
 pub use h7_history::usage as history_usage;
 pub use h7_history::{
-    ChatSummary, Kind, ScanBatch, ScanItem, SlashCommand, Source, UsageRow, one_line,
-    with_cli_commands,
+    ChatSummary, IndexProgress, Kind, ScanBatch, ScanItem, SearchHit, SlashCommand, Source,
+    UsageRow, one_line, with_cli_commands,
 };
 pub use home::{AllExtras, ChatExtras, Config, RuleHome, RulesFile, folder_key, write_replacing};
 pub use rules::Rule;

@@ -1487,8 +1487,9 @@ fn h7_agents_start_asks_once_then_starts_sessions() {
     ));
     assert!(scripts.run_command("badmode", "", None));
     assert!(
-        error_text(&mut scripts)
-            .contains("mode is one of default, acceptEdits, plan, bypassPermissions, not yolo")
+        error_text(&mut scripts).contains(
+            "mode is one of default, acceptEdits, plan, auto, bypassPermissions, not yolo"
+        )
     );
 
     assert!(scripts.run_command("bg", "one", Some(&world.session)));

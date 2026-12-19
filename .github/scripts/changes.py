@@ -97,12 +97,19 @@ GROUPS = {
         "docs/plugins/api.md",
         # The docs generator (h7.dev/docs) and its tests.
         "devtools/docs/*",
+        # `h7 dev` and its shims (tools/test_dev.py).
+        "devtools/dev/*",
+        "scripts/dev",
+        "scripts/dev.cmd",
     ],
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.
     "qa": RUST_INPUTS + ["plugin-registry/*"],
-    # registry.py checks schema-2 manifests with the h7-manifest binary.
-    "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*", "server/h7-manifest/*"],
+    # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version.
+    "index": [
+        "plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*",
+        "server/h7-manifest/*", "server/h7-lua/src/api_version.rs",
+    ],
     "luau": ["plugin-registry/*"],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.
@@ -119,6 +126,8 @@ GROUPS = {
         "clients/tui/package-lock.json",
         "clients/tui/scripts/*",
         ".github/workflows/build.yml",
+        # Packed into the server-only archives.
+        "packaging/systemd/h7-server.service",
         ".github/workflows/release.yml",
         ".github/workflows/tag-release.yml",
         ".github/workflows/prepare-release.yml",
@@ -155,10 +164,12 @@ CI_ITSELF = [
     ".github/scripts/affected.py",
     ".github/scripts/junit_report.py",
     ".github/scripts/bun-test.sh",
+    ".github/scripts/ci_summary.py",
     "scripts/check-deps.py",
     "tools/test_changes.py",
     "tools/test_affected.py",
     "tools/test_junit_report.py",
+    "tools/test_ci_summary.py",
 ]
 
 # Events that always run everything.

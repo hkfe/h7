@@ -42,6 +42,9 @@ COMMIT_URL = "https://api.github.com/repos/{repo}/commits/{ref}"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 
 INDEX_FORMAT = 1
+#: index.v2.json's format: every version of every plugin, both manifest
+#: schemas (scripts/registry.py writes it).
+INDEX_V2_FORMAT = 2
 #: The lockfile format written. Version 2 adds optional fields per entry
 #: (``explicit``, ``installed_at``, ``pinned``, ``dependencies``, ``commit``,
 #: ``api``, ``registry``); h7-server reads and writes the same (seed.rs).
@@ -172,13 +175,30 @@ def plugins_dir(home: Path) -> Path:
     return home / "scripts"
 
 
+def _stable_hash(data: bytes) -> str:
+    """FNV-1a, 128 bits, as in server/h7-lua/src/store.rs."""
+    value = 0x6C62272E07BB014262B821756295C58D
+    for byte in data:
+        value = ((value ^ byte) * 0x0000000001000000000000000000013B) % (1 << 128)
+    return f"{value:032x}"
+
+
 def directory_name(name: str) -> str:
     """Plugin data folder name. Must match server/h7-lua/src/store.rs (directory_name)."""
     if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name) and not re.fullmatch(
         r"con|prn|aux|nul|(?:com|lpt)[1-9]", name
     ):
         return name
-    return "~" + name.encode("utf-8").hex()
+    data = name.encode("utf-8")
+    if len(data) <= 127:
+        return "~" + data.hex()
+    return "~h" + _stable_hash(data)
+
+
+def _data_folders(home: Path, name: str) -> tuple[Path, Path]:
+    """The live store and its reserved sibling during deletion (store.rs: purging)."""
+    folder = home / "plugin-data" / directory_name(name)
+    return folder, folder.with_name(".purging-" + _stable_hash(folder.name.encode("utf-8")))
 
 
 def lock_path(home: Path) -> Path:
@@ -466,17 +486,64 @@ class Registry:
             reason = getattr(e, "reason", e)
             raise Failure(f"could not fetch {url}: {reason}") from e
 
+    def fetch_optional(self, rel: str) -> bytes | None:
+        """A file, or None when the registry has no such file (an older
+        registry without ``index.v2.json``)."""
+        if not self.remote:
+            path = Path(self.base) / Path(*safe_path(rel).parts)
+            if not path.is_file():
+                return None
+            return self.fetch(rel)
+        self._pin()
+        url = self.base + "/" + urllib.parse.quote(rel)
+        request = urllib.request.Request(url, headers={"User-Agent": "h7-plugin"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return response.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise Failure(f"could not fetch {url}: HTTP {e.code}") from e
+        except (urllib.error.URLError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            raise Failure(f"could not fetch {url}: {reason}") from e
+
+    def _index_v2(self) -> dict | None:
+        """``index.v2.json`` as the entries the handler reads, or None
+        without one."""
+        raw = self.fetch_optional("index.v2.json")
+        if raw is None:
+            return None
+        try:
+            index = json.loads(raw.decode("utf-8"))
+        except ValueError as e:
+            raise Failure(f"the registry index (index.v2.json) is not valid JSON: {e}") from e
+        if not isinstance(index, dict) or index.get("format") != INDEX_V2_FORMAT:
+            got = index.get("format") if isinstance(index, dict) else None
+            raise Failure(
+                f"the registry index.v2.json has format {got!r};"
+                f" this handler reads format {INDEX_V2_FORMAT}: update H7"
+            )
+        return {"format": INDEX_FORMAT, "plugins": flatten_v2(index)}
+
     def index(self) -> dict:
         if self._index is None:
-            try:
-                index = json.loads(self.fetch("index.json").decode("utf-8"))
-            except ValueError as e:
-                raise Failure(f"the registry index is not valid JSON: {e}") from e
-            if index.get("format") != INDEX_FORMAT:
-                raise Failure(
-                    f"the registry index has format {index.get('format')!r};"
-                    f" this handler reads format {INDEX_FORMAT}: update H7"
-                )
+            could_fall_back = self.fallback is not None
+            index = self._index_v2()
+            if index is None:
+                try:
+                    index = json.loads(self.fetch("index.json").decode("utf-8"))
+                except ValueError as e:
+                    raise Failure(f"the registry index is not valid JSON: {e}") from e
+                if index.get("format") != INDEX_FORMAT:
+                    raise Failure(
+                        f"the registry index has format {index.get('format')!r};"
+                        f" this handler reads format {INDEX_FORMAT}: update H7"
+                    )
+                # Read from the default branch instead (the built one is
+                # not on GitHub): it may have the newer index.
+                if could_fall_back and self.fallback is None:
+                    index = self._index_v2() or index
             self._index = index
         return self._index
 
@@ -499,6 +566,46 @@ class Registry:
                 " nothing was installed"
             )
         return files
+
+
+def flatten_v2(index: dict) -> dict[str, dict]:
+    """Each plugin of an ``index.v2.json`` as an ``index.json`` entry: its
+    latest version, and that version's build at the registry's own commit
+    (the files the registry serves)."""
+    out: dict[str, dict] = {}
+    plugins = index.get("plugins")
+    if not isinstance(plugins, dict):
+        raise Failure("the registry index.v2.json has no plugins table")
+    for name, plugin in plugins.items():
+        if not isinstance(plugin, dict):
+            continue
+        latest = plugin.get("latest")
+        version = (plugin.get("versions") or {}).get(latest) if isinstance(latest, str) else None
+        if not isinstance(version, dict) or version.get("yanked"):
+            continue
+        builds = [b for b in version.get("builds") or [] if isinstance(b, dict)]
+        # The registry's own files: the build without a commit, else the
+        # newest (the same files, tagged).
+        build = next((b for b in builds if b.get("commit") is None), builds[-1] if builds else None)
+        if build is None or not isinstance(build.get("hash"), str):
+            continue
+        h7 = version.get("h7") or {}
+        entry = {
+            "version": latest,
+            "description": plugin.get("description", ""),
+            "author": ", ".join(plugin.get("authors") or []),
+            "files": list(build.get("files") or version.get("files") or []),
+            "hash": build["hash"],
+            "requires": sorted((version.get("dependencies") or {}).keys()),
+        }
+        if isinstance(h7, dict) and h7.get("min"):
+            entry["min_h7"] = h7["min"]
+        if plugin.get("default"):
+            entry["default"] = True
+        if isinstance(version.get("notes"), str):
+            entry["notes"] = version["notes"]
+        out[name] = entry
+    return out
 
 
 # ------------------------------------------------------------------ state
@@ -1109,28 +1216,64 @@ def _check_purge(home: Path, folder: Path) -> None:
         raise Failure(f"refusing to purge a linked data folder: {folder}")
 
 
-def _purge_data(home: Path, name: str, folder: Path) -> str:
+def _check_live_purge(home: Path, names: list[str]) -> None:
+    # A loose script survives removal and keeps using its old store generation.
+    for script in plugins_dir(home).glob("*.luau"):
+        if script.suffix == ".luau" and script.stem in names and script.is_file():
+            raise Failure(f"stop H7 before purging data used by {script.name}")
+
+
+def _remove_retired(retired: Path) -> None:
+    # As in store.rs, persist the rename before removing even the marker.
+    # A previous attempt may have stopped before syncing the directory.
+    if os.name == "posix":
+        fd = os.open(retired.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    shutil.rmtree(retired, onerror=_remove_readonly)
+
+
+def _mark_purge(folder: Path) -> None:
+    # Each request supersedes even a marker H7 is still processing. Publish
+    # a complete id in one rename, staging it outside the directory H7 moves.
+    purge_id = uuid.uuid4().hex
+    temp = folder.parent / f".purge-{purge_id}.tmp"
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temp.write_bytes(purge_id.encode("ascii"))
+        try:
+            rename(temp, folder / ".purge")
+        except FileNotFoundError:
+            # The first write is queued or H7 just retired the old marker.
+            folder.mkdir(exist_ok=True)
+            rename(temp, folder / ".purge")
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def _purge_data(home: Path, name: str, folder: Path, retired: Path) -> str | None:
     _check_purge(home, folder)
-    # The server holds server.lock for its lifetime (h7-server/src/lock.rs).
-    # Under it the folder moves aside, which is quick, so a server that
-    # starts meanwhile neither waits long nor sees it; the delete follows.
-    retired = None
+    _check_purge(home, retired)
+    # Either H7 or a previous offline purge may have stopped after the rename.
+    # Keep server.lock until deletion finishes, as H7 recovers the same path.
     with (home / "server.lock").open("a+b") as handle:
         if _try_lock(handle):
-            retired = folder.with_name(f".purged-{folder.name}-{os.getpid()}")
-            os.replace(folder, retired)
-    if retired is not None:
-        shutil.rmtree(retired, onerror=_remove_readonly)
-        return f"deleted {name}'s data in {folder}"
-    marker = folder / ".purge"
-    try:
-        marker.touch(exist_ok=False)
-    except FileExistsError:
-        if not marker.is_file():
-            raise
+            if not folder.is_dir() and not retired.is_dir():
+                return None
+            if retired.is_dir():
+                _remove_retired(retired)
+            if folder.is_dir():
+                os.replace(folder, retired)
+                _remove_retired(retired)
+            return f"deleted {name}'s data in {folder}"
+    _check_live_purge(home, [name])  # H7 may have started since the checks in remove.
+    # Even the first write can be queued in memory with no directory yet.
+    _mark_purge(folder)
     return (
         f"marked {name}'s data in {folder} for deletion. H7 is running, so "
-        "the data is deleted when H7 next writes it; or run this again once H7 is stopped."
+        "the data is deleted when H7 next reads or writes it. You can also run this again once H7 is stopped."
     )
 
 
@@ -1142,15 +1285,28 @@ def remove(
     seeding does not bring it back. With ``purge``, also remove data left
     by a previously removed plugin."""
     installed = home.installed()
-    data = {name: home.path / "plugin-data" / directory_name(name) for name in names}
-    for name, folder in data.items():
-        if name not in installed and not (purge and folder.is_dir()):
-            raise Failure(f"{name} is not installed")
+    data = {name: _data_folders(home.path, name) for name in names}
+    for name, folders in data.items():
+        if name not in installed:
+            if not purge:
+                raise Failure(f"{name} is not installed")
+            if not any(path.is_dir() for path in folders):
+                # After a plain remove only a running server can still
+                # have data for a name with no directory. Accept the same
+                # local plugin names as remove, including escaped ones.
+                plugin_folder(home.path, name)
+                with (home.path / "server.lock").open("a+b") as handle:
+                    # The server may have drained its first write before unlocking.
+                    if _try_lock(handle) and not any(path.is_dir() for path in folders):
+                        raise Failure(f"{name} is not installed")
+        if purge:
+            # Before anything is removed: a refusal leaves everything as it was.
+            for path in folders:
+                _check_purge(home.path, path)
     if purge:
-        # Before anything is removed: a refusal leaves everything as it was.
-        for folder in data.values():
-            if folder.is_dir() or folder.is_symlink():
-                _check_purge(home.path, folder)
+        with (home.path / "server.lock").open("a+b") as handle:
+            if not _try_lock(handle):
+                _check_live_purge(home.path, names)
     names = [name for name in data if name in installed]
     if not force:
         for name in names:
@@ -1184,12 +1340,12 @@ def remove(
         else:
             report.append(f"removed {name}")
         home.save()
-    for name, folder in data.items():
-        if not folder.is_dir():
-            continue
+    for name, (folder, retired) in data.items():
         if purge:
-            report.append(_purge_data(home.path, name, folder))
-        else:
+            line = _purge_data(home.path, name, folder, retired)
+            if line is not None:
+                report.append(line)
+        elif folder.is_dir():
             try:
                 size = _data_size(folder)
             except OSError:
@@ -1236,6 +1392,42 @@ def search(query: str, registry: Registry, home: Home) -> list[str]:
         mark += "  [installed]" if name in installed else ""
         lines.append(f"{name} {entry['version']}  {entry.get('description', '')}{mark}")
     return lines or [f"no plugin matches {query!r}" if query else "the registry is empty"]
+
+
+def available(registry: Registry, home: Home) -> list[str]:
+    """Every registry plugin as one JSON object a line, for a plugin
+    manager: ``name``, ``version``, ``description``, ``default``,
+    ``requires``, ``min_h7``, ``notes`` (the latest version's, from
+    index.v2.json) and, when installed, ``installed`` (its version, or
+    ``"?"`` for one H7 did not install), ``source`` (``registry``,
+    ``default``, ...), ``edited``, ``pinned`` and ``update``: whether
+    ``h7 plugin update <name>`` would change it (a registry plugin whose
+    files differ from the registry's; defaults update with H7)."""
+    installed = home.installed()
+    lines = []
+    for name, entry in sorted(registry.plugins().items()):
+        item = {
+            "name": name,
+            "version": entry.get("version", ""),
+            "description": entry.get("description", ""),
+            "default": bool(entry.get("default")),
+            "requires": list(entry.get("requires", [])),
+        }
+        if entry.get("min_h7"):
+            item["min_h7"] = entry["min_h7"]
+        if entry.get("notes"):
+            item["notes"] = entry["notes"]
+        if name in installed:
+            local = installed[name]
+            item["installed"] = local.get("version", "?") if local else "?"
+            item["edited"] = bool(local) and home.edited(name)
+            item["source"] = local.get("source", "") if local else ""
+            item["pinned"] = bool(local.get("pinned")) if local else False
+            item["update"] = (
+                item["source"] == FROM_REGISTRY and local.get("hash") != entry.get("hash")
+            )
+        lines.append(json.dumps(item, sort_keys=True))
+    return lines
 
 
 def info(name: str, registry: Registry, home: Home) -> list[str]:

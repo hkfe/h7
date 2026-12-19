@@ -75,6 +75,7 @@ server/
   h7-codex/      drives the Codex CLI's app-server (experimental)
   h7-acp/        drives ACP agents: Gemini CLI, OpenCode (experimental)
   h7-history/    reads Claude Code's files: chats, transcripts, commands
+  h7-search/     indexes and searches Claude Code's stored chats with SQLite FTS5
   h7-lua/        the Luau runtime for plugins
   h7-discord/    Discord Rich Presence over its local pipe (the presence permission)
 clients/
@@ -83,7 +84,7 @@ devtools/
   fake-claude/   a stand-in for `claude` in tests
   fuzz/          cargo-fuzz drivers and saved regressions
   h7-fuzz-targets/  fuzz targets, seed generation and regression tests
-plugin-registry/ every plugin, the defaults too: <name>/ and index.json
+plugin-registry/ every plugin, the defaults too: <name>/, index.json and index.v2.json
 tools/h7pkg/     the plugin install handler (Python)
 tools/h7up/      install.py and h7 update (Python)
 install.py       builds and installs H7 from a clone (tools/h7up)
@@ -270,9 +271,9 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`: rust too) |
 | `plugin-registry/` | rust, e2e, qa, snap, index, luau |
 | `tools/h7pkg/` | python, index, rust |
-| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py` | python |
+| `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*` | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
-| `server/h7-manifest/` | rust, e2e, qa, snap, index (`registry.py` runs it) |
+| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
@@ -551,6 +552,21 @@ end)
   however many lines or chats repeat it, with the most tokens any of its
   lines reports. `since_ms` is whole milliseconds since 1970
   (`h7.now_ms()`). It shares the one-at-a-time limit with `scan`.
+- `h7.history.index(fn(progress, ctx))` updates the shared full-text
+  index at `<h7-home>/index/chats.sqlite` by one scan batch. The callback
+  gets the totals `{items, chats, done}` or `{error}`. Call again until
+  `done` to catch up before searching. All `h7.history` calls require
+  `history` and share the one-at-a-time limit per plugin.
+- `h7.history.search(query, {limit}?, fn(hits, ctx))` searches the
+  indexed items. All whitespace-separated terms must match, the last
+  as a prefix. An empty query finds nothing. The query can be up to
+  512 bytes and `limit` is an integer from 1 to 200 (default 50).
+  The callback gets a list of `{chat_id, cwd, entry_id, at_ms, role,
+  snippet, score}` or `{error}`. Lower BM25 scores come first and
+  square brackets mark matches in each snippet.
+- `h7.history.purge(fn(result, ctx))` deletes the shared index for all
+  plugins. Claude's chat files stay intact. The callback gets
+  `{ok = true}` or `{error}`.
 - `h7.require(name)` returns another plugin's module (what its file
   returns), loading it first: `local motion = h7.require("motion")`.
   Inside a plugin folder, `h7.require("sparkle/palette")` loads
@@ -591,9 +607,14 @@ Plugins reach the registry by pull request to this repo:
    version, `python scripts/registry.py bump` sets the defaults' `version`
    and `min_h7` to it and rebuilds the index.
 
-2. Run `python scripts/registry.py build` to update `plugin-registry/index.json`,
-   and commit it with the plugin.
-3. Check it: `python scripts/registry.py check` (the index is up to date,
+2. Add a `## <version>` section to the plugin's `CHANGELOG.md` when you
+   raise its version. Defaults can use H7's changelog.
+3. Run `python scripts/registry.py build` in a full checkout with release
+   tags. Commit both indexes with the plugin. `plugin-registry/index.json`
+   lists schema-1 plugins for older installers. `index.v2.json` includes
+   both schemas and the builds from each `v*` tag; `/plugin` and
+   `h7 plugin` read it, and read `index.json` from a registry without one.
+4. Check it: `python scripts/registry.py check` (both indexes are up to date,
    names are unique, dependencies resolve without cycles) and
    `cargo test -p h7-server --test registry` (every Luau file loads next
    to the defaults, its commands run, and the server seeds exactly the

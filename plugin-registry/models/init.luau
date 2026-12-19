@@ -25,6 +25,7 @@ local MODES = {
   { name = "default", description = "Ask before edits and commands" },
   { name = "acceptEdits", description = "Make edits without asking; ask before commands" },
   { name = "plan", description = "Read and plan only; change nothing" },
+  { name = "auto", description = "Claude checks each action and runs the safe ones without asking" },
   { name = "bypassPermissions", description = "Never ask (only where the CLI allows it)" },
 }
 

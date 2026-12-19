@@ -29,15 +29,16 @@ use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
 use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Check, ClientView, Consent, FaultBook,
-    HistoryAccess, HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess,
-    RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, StatsBook, StoreBook, Ui,
-    UiPiece, bus, next_ui_id,
+    FormAnswer, HistoryAccess, HistoryAnswer, HistoryJob, HttpRequest, HttpResponse, ModelAccess,
+    NetAccess, Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess,
+    Setup, Size, StatsBook, StoreBook, Ui, UiPiece, bus, next_ui_id,
 };
 use h7_protocol::{ClientKind, Event, Level};
 
 use crate::conn::Conn;
 use crate::hub::Hub;
 use crate::log;
+use crate::net::{self, Net};
 use crate::presence::Presence;
 
 const BUILTIN: &str = include_str!("builtin.luau");
@@ -107,7 +108,7 @@ impl Wanted {
             return true;
         }
         let named = || (self.kinds.read().unwrap_or_else(|e| e.into_inner())).contains(kind);
-        match h7_lua::OPT_IN_KINDS.contains(&kind) {
+        match h7_lua::opt_in(kind) {
             true => named(),
             false => self.star.load(Ordering::Relaxed) || named(),
         }
@@ -471,6 +472,38 @@ fn folder_brings(core: &Core, cwd: &Path, plugin: &str) -> bool {
             || folder.join(plugin).join("init.luau").is_file())
 }
 
+/// Which plugins may use `h7.plugins` (the `manage` permission): H7's
+/// default plugins may; others once allowed from a shell. Never asked.
+fn manage_access(grants: &Grants, home: &Path, hub: &Weak<Hub>, at: &At) -> h7_lua::ManageAccess {
+    let grants = grants.clone();
+    let (home, hub, at) = (home.to_path_buf(), hub.clone(), at.clone());
+    h7_lua::ManageAccess {
+        allowed: Arc::new(move |id: &PluginId| grants.allowed(id, "manage")),
+        // `h7 plugin available` (the install handler, in Python), off the
+        // plugin thread: it may fetch the registry.
+        registry: Some(Arc::new(move |id: u64, session: Option<&Session>| {
+            let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
+            let (home, jobs, runtime, here) =
+                (home.clone(), at.jobs.clone(), at.key.clone(), at.now());
+            thread::spawn(move || {
+                let out = crate::pkg::run_argv(&home, &["available".to_string()]);
+                let result = if out.failed {
+                    Err(out.lines.join("\n"))
+                } else {
+                    Ok(out.lines)
+                };
+                let _ = jobs.send(Job::RegistryRead {
+                    runtime,
+                    here,
+                    session_id,
+                    id,
+                    result,
+                });
+            });
+        })),
+    }
+}
+
 /// How plugins turn Claude's approvals off (`bypassPermissions`): H7's
 /// default plugins may; others once the user said so.
 fn bypass_access(grants: &Grants) -> BypassAccess {
@@ -588,40 +621,143 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> RunAccess {
     }
 }
 
-/// How plugins of a runtime read every Claude chat (`h7.history.scan`):
+/// All plugin runtimes share one chat index. Hold the lock from opening
+/// through closing it so a purge cannot remove an open database.
+fn history_job(job: HistoryJob, claude_dir: &Path, path: &Path) -> std::io::Result<HistoryAnswer> {
+    static INDEX: Mutex<()> = Mutex::new(());
+    let lock = || INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    match job {
+        HistoryJob::Scan(cursor) => {
+            h7_core::history_scan(claude_dir, cursor.as_deref(), h7_lua::SCAN_BYTES)
+                .map(HistoryAnswer::Scan)
+        }
+        HistoryJob::Usage(since) => {
+            h7_core::history_usage(claude_dir, since).map(HistoryAnswer::Usage)
+        }
+        HistoryJob::Index => {
+            let _guard = lock();
+            let done = h7_search::Index::open(path, claude_dir)
+                .and_then(|mut index| index.update(claude_dir, h7_lua::SCAN_BYTES));
+            purge_if_corrupt(path, done).map(HistoryAnswer::Index)
+        }
+        HistoryJob::Search { query, limit } => {
+            let _guard = lock();
+            let found = h7_search::Index::open(path, claude_dir)
+                .and_then(|index| index.search(&query, limit));
+            purge_if_corrupt(path, found).map(HistoryAnswer::Search)
+        }
+        HistoryJob::Purge => {
+            let _guard = lock();
+            h7_search::purge(path)?;
+            Ok(HistoryAnswer::Purged)
+        }
+    }
+}
+
+/// A damaged index is deleted, so the next `h7.history.index` builds it
+/// again; the error still goes back.
+fn purge_if_corrupt<T>(path: &Path, result: std::io::Result<T>) -> std::io::Result<T> {
+    if let Err(e) = &result
+        && h7_search::is_corrupt(e)
+    {
+        log::write(format!("the chat index is damaged, deleting it: {e}"));
+        if let Err(e) = h7_search::purge(path) {
+            log::write(format!("cannot delete the damaged chat index: {e}"));
+        }
+    }
+    result
+}
+
+/// How plugins of a runtime reach the network (`h7.http`): the hosts the
+/// user let the plugin reach (`network:<host>` under `[plugins.allowed]`;
+/// H7's defaults may), each request checked and sent by [`Net`] off the
+/// plugin thread; the result comes back to the plugin thread as a job.
+fn net_access(grants: &Grants, net: &Arc<Net>, at: &At) -> NetAccess {
+    let (a, b) = (grants.clone(), grants.clone());
+    let allowed = move |id: &PluginId, host: &str| a.allowed(id, &format!("network:{host}"));
+    let allow = move |id: &PluginId, hosts: &[String]| {
+        for host in hosts {
+            b.allow(id, &format!("network:{host}"), &format!("reach {host}"));
+        }
+    };
+    let start = {
+        let (net, at) = (Arc::clone(net), at.clone());
+        move |id: u64, plugin: &PluginId, hosts: Vec<String>, request: HttpRequest| {
+            let (jobs, runtime, here) = (at.jobs.clone(), at.key.clone(), at.now());
+            let name = plugin.name.clone();
+            let done = Box::new(
+                move |result: Result<net::Response, h7_lua::error::H7Error>| {
+                    if let Err(e) = &result {
+                        log::write(format!("{name}: a request failed: {}", e.code));
+                    }
+                    let result = result.map(|r| HttpResponse {
+                        status: r.status,
+                        headers: r.headers,
+                        body: r.body,
+                        url: r.url,
+                    });
+                    let _ = jobs.send(Job::Fetched {
+                        runtime,
+                        here,
+                        id,
+                        result,
+                    });
+                },
+            );
+            net.submit(&plugin.key(), &plugin.name, hosts, to_net(request), done)
+        }
+    };
+    NetAccess {
+        allowed: Arc::new(allowed),
+        allow: Arc::new(allow),
+        start: Arc::new(start),
+    }
+}
+
+fn to_net(request: HttpRequest) -> net::Request {
+    net::Request {
+        method: request.method,
+        url: request.url,
+        headers: (request.headers.into_iter())
+            .map(|h| net::Header {
+                name: h.name,
+                value: h.value,
+                secret: h.secret,
+            })
+            .collect(),
+        body: request.body,
+        timeout: request.timeout,
+        max_bytes: request.max_bytes,
+    }
+}
+
+/// How plugins of a runtime read every Claude chat (`h7.history`):
 /// once the user let the plugin (`history` under `[plugins.allowed]`;
-/// H7's defaults are asked too). Each scan reads on a thread of its own.
+/// H7's defaults are asked too). Each job runs on a thread of its own.
 fn history_access(grants: &Grants, core: &Arc<Core>, hub: &Weak<Hub>, at: &At) -> HistoryAccess {
     let (a, b) = (grants.clone(), grants.clone());
     let allowed = move |id: &PluginId| a.allowed(id, "history");
     let allow = move |id: &PluginId| b.allow(id, "history", "read every chat");
     let scan = {
         let (claude_dir, hub, at) = (core.claude_dir().to_path_buf(), hub.clone(), at.clone());
+        let index = core.h7_home().join("index").join("chats.sqlite");
         move |id: u64, job: HistoryJob, session: Option<&Session>| {
             let session_id = session.and_then(|s| hub.upgrade().and_then(|hub| hub.id_of(s)));
-            let (claude_dir, jobs, runtime, here) = (
-                claude_dir.clone(),
-                at.jobs.clone(),
-                at.key.clone(),
-                at.now(),
-            );
+            let (claude_dir, index) = (claude_dir.clone(), index.clone());
+            let (jobs, runtime, here) = (at.jobs.clone(), at.key.clone(), at.now());
             let spawned = thread::Builder::new()
                 .name("h7-history-scan".into())
                 .spawn(move || {
-                    let result = match job {
-                        HistoryJob::Scan(cursor) => h7_core::history_scan(
-                            &claude_dir,
-                            cursor.as_deref(),
-                            h7_lua::SCAN_BYTES,
-                        )
-                        .map(HistoryAnswer::Scan),
-                        HistoryJob::Usage(since) => {
-                            h7_core::history_usage(&claude_dir, since).map(HistoryAnswer::Usage)
-                        }
-                    }
-                    .map_err(|e| format!("cannot read Claude's chats: {e}"));
+                    let action = match job {
+                        HistoryJob::Scan(_) | HistoryJob::Usage(_) => "read Claude's chats",
+                        HistoryJob::Index => "update the chat index",
+                        HistoryJob::Search { .. } => "search the chat index",
+                        HistoryJob::Purge => "purge the chat index",
+                    };
+                    let result = history_job(job, &claude_dir, &index)
+                        .map_err(|e| format!("cannot {action}: {e}"));
                     if let Err(e) = &result {
-                        log::write(format!("a plugin scanned the chats: {e}"));
+                        log::write(format!("a plugin called h7.history: {e}"));
                     }
                     let _ = jobs.send(Job::Scanned {
                         runtime,
@@ -736,6 +872,22 @@ impl At {
     }
 }
 
+/// A hook's name as an event kind's: `PreToolUse` gives `pre_tool_use`.
+fn snake(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else if c.is_ascii_alphanumeric() {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn now_ms() -> u64 {
     h7_core::testkit::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -767,6 +919,22 @@ enum Job {
         reply: Sender<Vec<ScriptCommand>>,
     },
     /// A home plugin's health (`/plugin info`), one line per check.
+    /// Opens plugin `name`'s settings form: the piece and its `ui_id`, or
+    /// why there is none.
+    Form {
+        name: String,
+        reply: Sender<Option<Result<Ui, String>>>,
+        given_up: Arc<AtomicBool>,
+    },
+    /// Answers settings form `ui_id`: the form again (`Some`), or closed.
+    FormReply {
+        ui_id: String,
+        rev: String,
+        op: h7_protocol::FormOp,
+        values: BTreeMap<String, serde_json::Value>,
+        reply: Sender<Option<Result<Option<Ui>, String>>>,
+        given_up: Arc<AtomicBool>,
+    },
     Health {
         name: String,
         reply: Sender<Option<Vec<Check>>>,
@@ -801,6 +969,24 @@ enum Job {
         session_id: Option<String>,
         id: u64,
         result: Result<RunOutput, String>,
+    },
+    /// A plugin manager's read of the registry has its answer.
+    RegistryRead {
+        runtime: RuntimeKey,
+        /// The folder of the job that asked.
+        here: Option<PathBuf>,
+        /// The thread the call was about, if any.
+        session_id: Option<String>,
+        id: u64,
+        result: Result<Vec<String>, String>,
+    },
+    /// An HTTP request a script made has its response.
+    Fetched {
+        runtime: RuntimeKey,
+        /// The folder of the job that made it.
+        here: Option<PathBuf>,
+        id: u64,
+        result: Result<HttpResponse, h7_lua::error::H7Error>,
     },
     /// A scan of Claude's chats a script started has its batch.
     Scanned {
@@ -902,6 +1088,8 @@ impl Plugins {
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
                 host.run_timers();
+                host.note_lazy();
+                host.answer_health();
                 if checked.elapsed() >= RELOAD_CHECK {
                     checked = Instant::now();
                     host.reload_changed();
@@ -950,6 +1138,43 @@ impl Plugins {
 
     /// The health of plugin `name` in the user's plugin folder:
     /// [`Call::NotFound`] when it is not there.
+    /// Plugin `name`'s settings form (as the global runtime reads it), or
+    /// why there is none.
+    pub fn settings_form(&self, name: String) -> Call<Result<Ui, String>> {
+        let (reply, answer) = mpsc::channel();
+        let given_up = Arc::new(AtomicBool::new(false));
+        let job = Job::Form {
+            name,
+            reply,
+            given_up: Arc::clone(&given_up),
+        };
+        let _ = self.jobs.send(job);
+        wait_call(&answer, &given_up, "settings form")
+    }
+
+    /// Answers settings form `ui_id`: the form again, or `None` once it
+    /// closed. [`Call::NotFound`] for a form that is not open.
+    pub fn form_reply(
+        &self,
+        ui_id: String,
+        rev: String,
+        op: h7_protocol::FormOp,
+        values: BTreeMap<String, serde_json::Value>,
+    ) -> Call<Result<Option<Ui>, String>> {
+        let (reply, answer) = mpsc::channel();
+        let given_up = Arc::new(AtomicBool::new(false));
+        let job = Job::FormReply {
+            ui_id,
+            rev,
+            op,
+            values,
+            reply,
+            given_up: Arc::clone(&given_up),
+        };
+        let _ = self.jobs.send(job);
+        wait_call(&answer, &given_up, "settings form")
+    }
+
     pub fn health(&self, name: String) -> Call<Vec<Check>> {
         let (reply, answer) = mpsc::channel();
         let given_up = Arc::new(AtomicBool::new(false));
@@ -1025,6 +1250,35 @@ impl Plugins {
     /// knows of the folder at once.
     pub fn opened(&self, session_id: &str, session: Session) {
         self.told(session_id, session, "opened");
+    }
+
+    /// Tells the scripts that Claude ran hook `event` (`PreToolUse`):
+    /// `{kind = "claude.pre_tool_use", input, tool_use_id, cwd}`, only to
+    /// handlers that name the kind. H7 already answered the CLI, with no
+    /// change, so a handler only watches.
+    pub fn hook(
+        &self,
+        session_id: &str,
+        session: Session,
+        hook: &str,
+        input: serde_json::Value,
+        tool_use_id: Option<String>,
+    ) {
+        let kind = format!("claude.{}", snake(hook));
+        if !self.wanted.wants(&kind) {
+            return;
+        }
+        let cwd = session.status().cwd.to_string_lossy().into_owned();
+        let event = serde_json::json!({
+            "kind": kind, "input": input, "tool_use_id": tool_use_id,
+            "cwd": cwd, "at_ms": now_ms(),
+        });
+        let session_id = session_id.into();
+        let _ = (self.jobs).send(Job::Event {
+            session_id,
+            session,
+            event,
+        });
     }
 
     /// Tells the scripts something about a session that is not one of its
@@ -1158,6 +1412,9 @@ struct Host {
     /// Open pick-lists: the runtime that has it, its session, and the
     /// folder of the job that showed it.
     picks: HashMap<String, (RuntimeKey, Option<String>, Option<PathBuf>)>,
+    /// Open settings forms, by `ui_id`: the plugin each is for (one per
+    /// plugin; a form left open stays until it is opened again or closed).
+    forms: HashMap<String, String>,
     /// Open "trust this folder?" questions, by `ui_id`.
     trust_picks: HashMap<String, PathBuf>,
     /// Folders whose question the user answered since the server started.
@@ -1174,6 +1431,8 @@ struct Host {
     consent: Consent,
     /// Each plugin's store, also kept across reloads and runtimes.
     store: StoreBook,
+    /// The workers of every plugin's HTTP requests.
+    net: Arc<Net>,
     defaults: DefaultCache,
     /// The folder of the job that runs.
     here: Here,
@@ -1204,6 +1463,7 @@ impl Host {
             folders: HashMap::new(),
             bare: HashSet::new(),
             picks: HashMap::new(),
+            forms: HashMap::new(),
             trust_picks: HashMap::new(),
             trust_asked: HashSet::new(),
             disabled,
@@ -1212,6 +1472,7 @@ impl Host {
             stats: StatsBook::new(),
             consent: Consent::new(),
             store,
+            net: Arc::new(Net::start()),
             defaults: DefaultCache::default(),
             here: Here::default(),
             wanted,
@@ -1275,6 +1536,68 @@ impl Host {
                 self.at(Some(&cwd));
                 let _ = reply.send(self.commands(&cwd));
             }
+            Job::Form {
+                name,
+                reply,
+                given_up,
+            } => {
+                if given_up.load(Ordering::SeqCst) {
+                    return true;
+                }
+                self.at(None);
+                let form = self.global.settings_form(&name).map(|piece| {
+                    // One form per plugin: opened again, it keeps its id.
+                    let open = (self.forms.iter()).find(|(_, n)| **n == name);
+                    let ui_id = open.map_or_else(next_ui_id, |(id, _)| id.clone());
+                    self.forms.insert(ui_id.clone(), name.clone());
+                    Ui {
+                        ui_id,
+                        piece,
+                        script: String::new(),
+                    }
+                });
+                let _ = reply.send(Some(form));
+            }
+            Job::FormReply {
+                ui_id,
+                rev,
+                op,
+                values,
+                reply,
+                given_up,
+            } => {
+                if given_up.load(Ordering::SeqCst) {
+                    return true;
+                }
+                self.at(None);
+                let Some(name) = self.forms.get(&ui_id).cloned() else {
+                    let _ = reply.send(None);
+                    return true;
+                };
+                // The form keeps its id until it closes, so a reply sent
+                // again (after a timeout) still finds it.
+                let answer = match self.global.settings_reply(&name, &rev, &op, &values) {
+                    Ok(FormAnswer::Again(piece)) => Ok(Some(Ui {
+                        ui_id,
+                        piece: *piece,
+                        script: String::new(),
+                    })),
+                    Ok(FormAnswer::Closed) => {
+                        self.forms.remove(&ui_id);
+                        Ok(None)
+                    }
+                    Err(e) => {
+                        self.forms.remove(&ui_id);
+                        Err(e)
+                    }
+                };
+                let wrote = !matches!(op, h7_protocol::FormOp::Cancel);
+                let _ = reply.send(Some(answer));
+                // The plugins see what was saved now, not at the next poll.
+                if wrote {
+                    self.reload_changed();
+                }
+            }
             Job::Health {
                 name,
                 reply,
@@ -1326,6 +1649,36 @@ impl Host {
                 scripts.ran(id, result);
                 let ui = scripts.take_output();
                 self.deliver(&runtime, session_id, ui);
+            }
+            Job::RegistryRead {
+                runtime,
+                here,
+                session_id,
+                id,
+                result,
+            } => {
+                self.at(here.as_deref());
+                if let Some(scripts) = self.runtime(&runtime) {
+                    scripts.registry_read(id, result);
+                    let ui = scripts.take_output();
+                    self.deliver(&runtime, session_id, ui);
+                }
+            }
+            Job::Fetched {
+                runtime,
+                here,
+                id,
+                result,
+            } => {
+                self.at(here.as_deref());
+                let Some(scripts) = self.runtime(&runtime) else {
+                    log::write(format!(
+                        "plugins: a request ended for a runtime that is gone ({runtime:?})"
+                    ));
+                    return true;
+                };
+                scripts.fetched(id, result);
+                self.flush(&runtime);
             }
             Job::Scanned {
                 runtime,
@@ -1632,6 +1985,35 @@ impl Host {
                 ..Shown::default()
             };
             hub.deliver(None, shown);
+        }
+    }
+
+    /// After a lazy plugin loaded on first use, listens again: it may want
+    /// other events, and no longer the ones that loaded it.
+    /// Answers plugin managers' `h7.plugins.health` calls, between
+    /// entry points.
+    fn answer_health(&mut self) {
+        let mut ran = false;
+        for key in self.keys() {
+            if !self.runtime(&key).is_some_and(|s| s.health_asked()) {
+                continue;
+            }
+            ran = true;
+            self.run_without_session(&key, |scripts| scripts.answer_health());
+        }
+        if ran {
+            self.fan_out();
+            self.forget_dropped();
+        }
+    }
+
+    fn note_lazy(&mut self) {
+        let mut any = self.global.take_activated();
+        for runtime in self.folders.values_mut() {
+            any |= runtime.scripts.take_activated();
+        }
+        if any {
+            self.listen();
         }
     }
 
@@ -1952,10 +2334,13 @@ impl Host {
             })),
             model: Some(model_access(&grants, core, &hub, &at)),
             presence: Some(crate::presence::access(&grants, &self.presence)),
+            notify: Some(crate::notify::access(&grants)),
             run: Some(run_access(&grants, &hub, &at)),
             agents: Some(agents_access(&grants, &hub, &at)),
             history: Some(history_access(&grants, core, &hub, &at)),
+            net: Some(net_access(&grants, &self.net, &at)),
             bypass: Some(bypass_access(&grants)),
+            manage: Some(manage_access(&grants, core.h7_home(), &hub, &at)),
             about: Some(h7_lua::About {
                 version: env!("CARGO_PKG_VERSION").into(),
                 git_ref: crate::pkg::REGISTRY_REF.into(),
@@ -2178,6 +2563,8 @@ impl Host {
                 // And what its plugins raised, with their rate limit.
                 if let Some(old) = self.runtime(&key) {
                     scripts.adopt_problems(old);
+                    // What its plugins had open closes in every window.
+                    scripts.adopt_views(old);
                 }
                 match &key {
                     RuntimeKey::Global => self.global = scripts,
@@ -2237,17 +2624,22 @@ impl Host {
             for session_id in threads {
                 // What a script that is gone showed leaves every window.
                 hub.forget_scripts(&session_id, &loaded);
-                let cwd = hub.session(&session_id).map(|s| s.status().cwd);
+                let status = hub.session(&session_id).map(|s| s.status());
                 let mut ui = ui.clone();
-                ui.extend(cwd.map(|cwd| self.lasting(&cwd)).unwrap_or_default());
-                ui.push(Ui {
-                    ui_id: next_ui_id(),
-                    piece: UiPiece::Notice {
-                        text: "scripts reloaded".into(),
-                        level: Level::Info,
-                    },
-                    script: String::new(),
-                });
+                let chat = status.as_ref().is_some_and(|s| s.session_id.is_some());
+                ui.extend(status.map(|s| self.lasting(&s.cwd)).unwrap_or_default());
+                // Only a thread with a chat is told: in a window with none,
+                // the notice would take the home screen's place (#603).
+                if chat {
+                    ui.push(Ui {
+                        ui_id: next_ui_id(),
+                        piece: UiPiece::Notice {
+                            text: "scripts reloaded".into(),
+                            level: Level::Info,
+                        },
+                        script: String::new(),
+                    });
+                }
                 hub.deliver(
                     None,
                     Shown {
@@ -2350,6 +2742,15 @@ fn needs_trust(core: &Core, cwd: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hook_names_become_kinds() {
+        assert_eq!(snake("PreToolUse"), "pre_tool_use");
+        assert_eq!(snake("UserPromptSubmit"), "user_prompt_submit");
+        assert_eq!(snake("Stop"), "stop");
+        assert_eq!(snake("weird-Name"), "weird_name");
+        assert_eq!(snake(""), "");
+    }
 
     fn grants(home: &Path, intact: &[&str]) -> Grants {
         std::fs::create_dir_all(home.join("h7")).unwrap();

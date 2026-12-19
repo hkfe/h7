@@ -332,10 +332,10 @@ end)"#,
     let dir = server.folder("chat", "text.jsonl");
     let mut client = server.client().await;
     let id = open(&mut client, &dir).await;
-    let said = notices(&run(&mut client, &id, &dir, "m auto").await);
+    let said = notices(&run(&mut client, &id, &dir, "m nope").await);
     assert!(
         said.iter().any(|n| n.contains(
-            "session:set_mode: mode is one of default, acceptEdits, plan, bypassPermissions"
+            "session:set_mode: mode is one of default, acceptEdits, plan, auto, bypassPermissions"
         )),
         "{said:?}"
     );

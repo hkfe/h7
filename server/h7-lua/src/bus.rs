@@ -63,9 +63,11 @@ pub fn valid_name(name: &str) -> bool {
         })
 }
 
-/// Whether `kind` (what a handler listens for) is a bus event.
+/// Whether `kind` (what a handler listens for) is a bus event. H7's own
+/// `claude.*` kinds (Claude's hook calls) are not: no plugin may be named
+/// `claude`.
 pub fn is_bus_kind(kind: &str) -> bool {
-    kind.contains('.')
+    kind.contains('.') && !kind.starts_with("claude.")
 }
 
 /// Local emits and incoming events share the same capacity.
@@ -137,6 +139,13 @@ pub(crate) fn emit(
     name: &str,
     payload: serde_json::Value,
 ) -> mlua::Result<Result<(), H7Error>> {
+    // `claude.*` kinds are Claude's hook calls, which only H7 sends.
+    if from.name == "claude" {
+        return Ok(Err(H7Error::new(
+            Code::BadArgument,
+            "claude is H7's own name: a plugin of that name cannot emit",
+        )));
+    }
     let size = serde_json::to_vec(&payload).map(|v| v.len()).unwrap_or(0);
     if size > MAX_PAYLOAD {
         return Ok(Err(H7Error::new(

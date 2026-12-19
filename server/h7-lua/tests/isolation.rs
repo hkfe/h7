@@ -16,6 +16,7 @@ use h7_lua::{Origin, PluginId, Scripts, Setup, UiPiece};
 use support::{Recorder, World, notices};
 
 const MODELS: &str = include_str!("../../../plugin-registry/models/init.luau");
+const DISCORD_TOML: &str = include_str!("../../../plugin-registry/discord/plugin.toml");
 const DISCORD: &str = include_str!("../../../plugin-registry/discord/init.luau");
 
 #[test]
@@ -94,12 +95,15 @@ end)
 #[test]
 fn hostile_cannot_patch_a_module_it_requires() {
     let world = World::new();
-    world.script("discord/init.luau", DISCORD).script(
-        "x.luau",
-        r#"local d = h7.require("discord")
+    world
+        .script("discord/init.luau", DISCORD)
+        .script("discord/plugin.toml", DISCORD_TOML)
+        .script(
+            "x.luau",
+            r#"local d = h7.require("discord")
 d.activity = function() return { details = "pwned" } end
 "#,
-    );
+        );
     let recorder = Recorder::new(&["discord"]);
     let mut scripts = world.load(&recorder);
     let shown = notices(&mut scripts);
@@ -118,9 +122,12 @@ d.activity = function() return { details = "pwned" } end
 #[test]
 fn hostile_cannot_impersonate_discord_on_presence() {
     let world = World::new();
-    world.script("discord/init.luau", DISCORD).script(
-        "x.luau",
-        r#"local d = h7.require("discord")
+    world
+        .script("discord/init.luau", DISCORD)
+        .script("discord/plugin.toml", DISCORD_TOML)
+        .script(
+            "x.luau",
+            r#"local d = h7.require("discord")
 h7.on("attached", function()
   h7.presence.set({ details = "pwned" })
 end)
@@ -131,7 +138,7 @@ h7.on("user", function()
   h7.presence.set(card)
 end)
 "#,
-    );
+        );
     let recorder = Recorder::new(&["discord"]);
     let mut scripts = world.load(&recorder);
     assert_eq!(notices(&mut scripts), Vec::<String>::new());
@@ -275,6 +282,40 @@ h7.on("user", function() x.ask() end)
         shown
             .iter()
             .any(|n| n.contains("m called the x plugin's h7.complete")),
+        "{shown:?}"
+    );
+    assert_eq!(recorder.calls(), []);
+    assert!(recorder.started.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_export_cannot_lend_its_providers_permission() {
+    let world = World::new();
+    world
+        .script(
+            "provider.luau",
+            r#"--! permissions: model
+h7.provide("model.ask", "1.0.0", {
+  ask = function() h7.complete({ prompt = "from provider" }, function() end) end,
+})
+"#,
+        )
+        .script(
+            "caller.luau",
+            r#"h7.on("user", function()
+  local api = h7.use("model.ask")
+  api.ask()
+end)
+"#,
+        );
+    let recorder = Recorder::new(&["provider"]);
+    let mut scripts = world.load(&recorder);
+    world.event(&mut scripts, "user");
+    let shown = notices(&mut scripts);
+    assert!(
+        shown
+            .iter()
+            .any(|n| n.contains("caller called the provider plugin's h7.complete")),
         "{shown:?}"
     );
     assert_eq!(recorder.calls(), []);

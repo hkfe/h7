@@ -32,6 +32,9 @@ pub struct Launch {
     pub fork: bool,
     /// With `fork`: the message the fork ends at, when the CLI can.
     pub fork_at: Option<String>,
+    /// Register the CLI's hooks, for a backend that has them
+    /// (`[hooks] enabled` in config.toml). Off by default.
+    pub hooks: bool,
 }
 
 /// Whether a backend's CLI is there and usable. Finding out never opens
@@ -63,6 +66,11 @@ pub trait Backend: Send + Sync {
     /// reading that folder's own agent config. False until a backend
     /// proves it, so untrusted folders are refused.
     fn isolates_untrusted(&self) -> bool {
+        false
+    }
+    /// Whether a CLI launched in mode `launched` takes mode `mode` only at
+    /// launch: a running one restarts with it at the next message.
+    fn mode_at_launch(&self, _launched: Option<&str>, _mode: &str) -> bool {
         false
     }
 }

@@ -1,7 +1,38 @@
+schema = 2
 name = "working"
-version = "0.3.0"
+version = "0.4.0"
 description = "Playful words on the working line while Claude thinks"
-author = "h7"
-requires = ["motion"]
-min_h7 = "0.3.0"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
 default = true
+
+[h7]
+api = "^1.0"
+min = "0.3.0"
+
+[dependencies]
+motion = "*"
+
+[settings.words]
+type = "list"
+item = "string"
+optional = true
+title = "Words"
+reload = true
+help = "These words instead of the built-in list; one word works too."
+
+[settings.extra_words]
+type = "list"
+item = "string"
+default = []
+title = "Extra words"
+reload = true
+help = "These words as well as the built-in list."
+
+[settings.every_s]
+type = "float"
+default = 4
+title = "Seconds per word"
+reload = true
+help = "A new word this often; 0 or less: one word a turn."

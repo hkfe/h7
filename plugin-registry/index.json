@@ -9,12 +9,12 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "5ea896b3255599fa0bbf677a39e9aee313ef7ae6c8aa42ac53e1e652a29aeaee",
-      "min_h7": "0.3.0",
+      "hash": "400354b036cff48c8c79bda6c68c82cc0aad434f2b98a611f76caeca3d5367ed",
+      "min_h7": "0.4.0",
       "requires": [
         "motion"
       ],
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
     "approvals": {
       "author": "h7",
@@ -24,10 +24,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "199a130ae911297f26b2677018d03db1597e02913e5d4f65fa15c01fc53fcc03",
-      "min_h7": "0.3.0",
+      "hash": "3050d429c65365bab05635e5522a8389f9f85042b492b9b9a1480f857125303d",
+      "min_h7": "0.4.0",
       "requires": [],
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
     "autotitle": {
       "author": "h7",
@@ -37,10 +37,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "6008394cc4dcb11309230efd678056c23a853a5be95e60a91c531dfe70f8968e",
-      "min_h7": "0.3.0",
+      "hash": "eac8d4349c6be204d74ef7354a9af45302ffb63d2e1ee97e081f9d214e5ec3f9",
+      "min_h7": "0.4.0",
       "requires": [],
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
     "celebrate": {
       "author": "h7",
@@ -65,22 +65,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "712f899a52cef0d6347befe3ab00d0dfd113854bd1d97343a41e9952442e35e5",
-      "min_h7": "0.3.0",
+      "hash": "a0a1cb89f76a75715b3467ac21f093bf781aa17956b19bf290b52c310612c7bb",
+      "min_h7": "0.4.0",
       "requires": [],
-      "version": "0.3.0"
-    },
-    "discord": {
-      "author": "h7",
-      "description": "Discord Rich Presence: what you do in H7 on your Discord profile",
-      "files": [
-        "init.luau",
-        "plugin.toml"
-      ],
-      "hash": "86b1c7f0261e67c39b7b35bdd0c777976f3c3132b1d875d9966a15d2b50e17ef",
-      "min_h7": "0.2.0",
-      "requires": [],
-      "version": "0.2.4"
+      "version": "0.4.0"
     },
     "dispatch": {
       "author": "h7",
@@ -91,10 +79,10 @@
         "prompt.luau",
         "sanitize.luau"
       ],
-      "hash": "a747f55519510619c31845c9d36441a331b7cedd04d531b52189c391fc99d8ed",
+      "hash": "ef5686758abadd0914386351778c079ff7dfa644e6acf82e92f7c25712ee7af3",
       "min_h7": "0.2.0",
       "requires": [],
-      "version": "0.4.7"
+      "version": "0.4.8"
     },
     "fork": {
       "author": "h7",
@@ -104,23 +92,37 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "da43dc4207773303c320aeb0dcd77bbb3fcfdd9f6fa84e7c51ece85bdf873713",
-      "min_h7": "0.3.0",
+      "hash": "520e511e3322065aadce7cdfa6b32b4f02a21e96e8193c64c80d1733790b31b4",
+      "min_h7": "0.4.0",
       "requires": [],
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
-    "git": {
+    "groups": {
       "author": "h7",
       "default": true,
-      "description": "The folder's git branch at the top right",
+      "description": "Threads grouped by repository, folder or tag: /group, /tag",
       "files": [
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "ed3a16b6d8bb7dd17f532619adba7330fae55099da595a33bdf556c8917c1480",
-      "min_h7": "0.3.0",
+      "hash": "b5c71c55aabf03ea962235512a0104d71528d5a6aeadd51a11afa356dc13c6fa",
+      "min_h7": "0.4.0",
       "requires": [],
-      "version": "0.3.0"
+      "version": "0.4.0"
+    },
+    "manager": {
+      "author": "h7",
+      "default": true,
+      "description": "/plugins: every plugin, its state and costs, its log; turn plugins on or off",
+      "files": [
+        "CHANGELOG.md",
+        "init.luau",
+        "plugin.toml"
+      ],
+      "hash": "85d4c61b724383b03edfa5377256dbabcf974d6296a1605f8d45f9bcbefe40b2",
+      "min_h7": "0.4.0",
+      "requires": [],
+      "version": "0.4.0"
     },
     "models": {
       "author": "h7",
@@ -130,10 +132,10 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "f98b12bef966c667c1cec441a62e53f8f374edd4d9371d5adcf0e586acd01ebb",
-      "min_h7": "0.3.0",
+      "hash": "c4e4d9a0c675de36c3101e08b7259449c73d7d84b85598685b7a7f93d940b5d0",
+      "min_h7": "0.4.0",
       "requires": [],
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
     "motion": {
       "author": "h7",
@@ -143,25 +145,36 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "90e573024855dbc08e003f4633d789ed89d3ec49ff7a5e007576fca910695dab",
-      "min_h7": "0.3.0",
+      "hash": "e875e511d48728f62b67ed592bf6d9e9e40d5fb5d4d07f66b46f45013bb049a8",
+      "min_h7": "0.4.0",
       "requires": [],
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
-    "saver": {
+    "notifications": {
       "author": "h7",
       "default": true,
-      "description": "The Game of Life screensaver",
+      "description": "OS notifications when a thread needs you, finishes a long turn while you are away, or fails",
       "files": [
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "38b365ba6368ad94e3d434f6ffda631d04a53cec14b5ab22aed9ea760488b0d2",
-      "min_h7": "0.3.0",
-      "requires": [
-        "motion"
+      "hash": "c08fa27c565a39119fb14e1bb736ad1773ed8049fd8841e0c449ea9e7c352969",
+      "min_h7": "0.4.0",
+      "requires": [],
+      "version": "0.4.0"
+    },
+    "search": {
+      "author": "h7",
+      "default": true,
+      "description": "/search <words>: find any Claude chat on this computer, in any folder",
+      "files": [
+        "init.luau",
+        "plugin.toml"
       ],
-      "version": "0.3.0"
+      "hash": "c1e64ef6bfb29e737f0ebb1323d1f4427f0eec4a46d29df25fa8bf182e8df3a7",
+      "min_h7": "0.4.0",
+      "requires": [],
+      "version": "0.4.0"
     },
     "sparkle": {
       "author": "h7",
@@ -178,34 +191,6 @@
       ],
       "version": "0.1.0"
     },
-    "status": {
-      "author": "h7",
-      "default": true,
-      "description": "The status line: model, context, cost, tasks and agents",
-      "files": [
-        "init.luau",
-        "plugin.toml"
-      ],
-      "hash": "91b3c67c43a113b4bcd4a9c47e118af878bfab25abb95e2c10a40cece44a04dd",
-      "min_h7": "0.3.0",
-      "requires": [
-        "motion"
-      ],
-      "version": "0.3.0"
-    },
-    "themes": {
-      "author": "h7",
-      "default": true,
-      "description": "The ember palette",
-      "files": [
-        "init.luau",
-        "plugin.toml"
-      ],
-      "hash": "bfd87949314927ca53ae8a995dc52077043d132bd6d63a61b185f1be10b6197c",
-      "min_h7": "0.3.0",
-      "requires": [],
-      "version": "0.3.0"
-    },
     "thinking": {
       "author": "h7",
       "default": true,
@@ -214,12 +199,12 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "7a74e0aacdc99b6c5d15a2ac85f7f68785616a2743d01ec85dede4f0497b4aa7",
-      "min_h7": "0.3.0",
+      "hash": "7da87a49a734d3ce4bdf9d1d012415ce80c92ef5f4710bdd1fbf867394edf3fa",
+      "min_h7": "0.4.0",
       "requires": [
         "motion"
       ],
-      "version": "0.3.0"
+      "version": "0.4.0"
     },
     "timeline": {
       "author": "h7",
@@ -228,38 +213,36 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "89cdcc3233c15522556ead69c7c40d0bfb953673185a553b3ab13c420795befb",
-      "min_h7": "0.2.1",
+      "hash": "820d51b2176df1060817f9b41ad174609765a4e42f6636b88f0a5b26814a0d83",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "usage": {
       "author": "h7",
-      "description": "/usage [days]: tokens Claude used, by day and by model, with estimated cost",
+      "description": "/usage [days]: tokens and costs by day, model and thread, with per-turn costs",
       "files": [
         "init.luau",
         "plugin.toml",
-        "prices.luau"
+        "prices.luau",
+        "turns.luau"
       ],
-      "hash": "60772659f18237a69fbf6060c70383d90f8222948764e2f6191154969aad7ea6",
-      "min_h7": "0.2.1",
+      "hash": "b5b876d2d9b8f6bef18524088398bbfd96d53dd4761b363c9aff25193e32b174",
+      "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.1.0"
+      "version": "0.2.0"
     },
-    "working": {
+    "worktrees": {
       "author": "h7",
-      "default": true,
-      "description": "Playful words on the working line while Claude thinks",
+      "description": "/wt starts a thread in its own Git worktree, lists worktrees and their threads, and removes finished worktrees",
       "files": [
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "91252781a51f61a51df164249c035c60e0c0a68a149ef9544277d3ac09621638",
+      "hash": "ad8d3d3c7c95b9cdb3923aa09e96cbaaacbdce8c116f842d7a7d47543fd03722",
       "min_h7": "0.3.0",
-      "requires": [
-        "motion"
-      ],
-      "version": "0.3.0"
+      "requires": [],
+      "version": "0.1.0"
     }
   }
 }

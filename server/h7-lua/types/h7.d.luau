@@ -863,6 +863,34 @@ export type ClientLeftEvent = {
   client: H7Client,
 }
 
+--- A hook Claude ran, with [hooks] enabled = true in config.toml (off by
+--- default). H7 has already answered Claude with no change, so a handler
+--- only watches. Only handlers that name the kind get it, not "*".
+--- This event table is read-only, including all nested tables.
+--- @since 1.0
+export type ClaudeHook = {
+  --- "claude." and the hook's name in snake case: "claude.pre_tool_use".
+  --- @since 1.0
+  kind: string,
+  --- When H7 passed the event on: Unix time in milliseconds.
+  --- @since 1.0
+  at_ms: number,
+  --- H7 session id.
+  --- @since 1.0
+  session_id: string,
+  --- The thread's folder.
+  --- @since 1.0
+  cwd: string,
+  --- What Claude passed the hook, as is (hook_event_name, tool_name,
+  --- tool_input, prompt, ...). Claude's hook input is not a stable
+  --- contract: check fields before use.
+  --- @since 1.0
+  input: unknown,
+  --- The tool call it is about, for tool hooks.
+  --- @since 1.0
+  tool_use_id: string?,
+}
+
 --- Events sent to "*" handlers. Check kind to narrow the fields.
 --- This event table is read-only, including all nested tables.
 --- @since 1.0
@@ -890,7 +918,7 @@ export type Timer = {
 
 --- Permission modes accepted by session:set_mode and h7.agents.start.
 --- @since 1.0
-export type PermissionMode = "default" | "acceptEdits" | "plan" | "bypassPermissions"
+export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions"
 
 --- How hard Claude thinks. Use "default" to let the CLI decide.
 --- @since 1.0
@@ -1629,6 +1657,23 @@ export type PresenceStatus = {
   text: string,
 }
 
+--- An OS notification for h7.os.notify.
+--- @since 1.0
+export type OsNote = {
+  --- First line, at most 120 characters are shown.
+  --- @since 1.0
+  title: string,
+  --- Text under the title, at most 400 characters are shown.
+  --- @since 1.0
+  body: string?,
+  --- Notes with the same tag are about the same thing, such as a thread. At most 64 bytes.
+  --- @since 1.0
+  tag: string?,
+  --- How much the note asks for attention. Defaults to "normal".
+  --- @since 1.0
+  urgency: ("low" | "normal" | "critical")?,
+}
+
 --- A background session to start.
 --- @since 1.0
 export type AgentStart = {
@@ -1763,6 +1808,48 @@ export type H7Error = {
   details: any?,
 }
 
+--- A secret setting's handle (h7.settings.<key>). It never holds the
+--- value: tostring gives "<secret key>", and only h7.http accepts it, as a
+--- header value, for the hosts its setting lists. format wraps the value:
+--- h7.settings.token:format("Bearer {}").
+--- @since 1.0
+export type Secret = {
+  format: (self: Secret, template: string) -> Secret,
+}
+
+--- Options of h7.http.get and h7.http.post. timeout_ms covers the whole
+--- request, redirects included (default 30000, at most 60000); max_bytes
+--- caps the body after decoding (default 8 MiB, at most 32 MiB).
+--- @since 1.0
+export type HttpOptions = {
+  headers: {[string]: string | Secret}?,
+  timeout_ms: number?,
+  max_bytes: number?,
+}
+
+--- A request for h7.http.request. A table body is sent as JSON, with
+--- Content-Type: application/json unless a header sets it.
+--- @since 1.0
+export type HttpRequest = {
+  url: string,
+  method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?,
+  headers: {[string]: string | Secret}?,
+  body: (string | {[string]: any})?,
+  timeout_ms: number?,
+  max_bytes: number?,
+}
+
+--- A response. A 4xx or 5xx is a response too. Header names are
+--- lowercase. :json() decodes the body: (value, nil) or (nil, error).
+--- @since 1.0
+export type HttpResponse = {
+  status: number,
+  headers: {[string]: string},
+  body: string,
+  url: string,
+  json: (self: HttpResponse) -> (any, H7Error?),
+}
+
 
 --- Subscribe by kind. Literal names select the corresponding payload type.
 --- Global handlers hear a folder plugin's bus events only with {from_folders = true}.
@@ -1800,6 +1887,14 @@ export type On =
   & ((kind: "agent_event", callback: Handler<AgentStreamEvent>) -> Subscription)
   & ((kind: "todos", callback: Handler<TodosEvent>) -> Subscription)
   & ((kind: "background_ended", callback: Handler<BackgroundEndedEvent>) -> Subscription)
+  & ((kind: "claude.pre_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.post_tool_use", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.user_prompt_submit", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.stop", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.subagent_stop", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.pre_compact", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.session_start", callback: Handler<ClaudeHook>) -> Subscription)
+  & ((kind: "claude.notification", callback: Handler<ClaudeHook>) -> Subscription)
   & ((kind: "*", callback: Handler<WildcardEvent>) -> Subscription)
   & ((kind: string, callback: BusHandler, opts: {from_folders: boolean?}?) -> Subscription)
 
@@ -1812,7 +1907,7 @@ export type HistoryItem = {
   cwd: string?,
   entry_id: string?,
   at_ms: number?,
-  --- "user" or "assistant".
+  --- "user", "assistant" or "tool" for a tool name.
   role: string,
   text: string,
 }
@@ -1850,6 +1945,143 @@ export type HistoryBatch = {
   items: {HistoryItem}?,
   error: string?,
 }
+
+--- A plugin as h7.plugins.list gives it.
+--- @since 1.1
+export type PluginInfo = {
+  name: string,
+  version: string?,
+  description: string?,
+  --- The plugin.toml schema, 1 or 2; nil without one.
+  schema: number?,
+  --- "loaded", "lazy" (loads on first use), "waiting", "failed",
+  --- "blocked" (its manifest or dependencies refused it), "disabled"
+  --- (plugins.disabled), "off" (after repeated errors) or "unreadable".
+  state: string,
+  --- Why it is not loaded, when H7 knows.
+  why: string?,
+  --- "builtin", "home" or "folder".
+  origin: string,
+  --- H7 ships it.
+  default: boolean,
+  lazy: boolean,
+}
+
+--- What one kind of entry point of a plugin cost (h7.plugins.stats).
+--- @since 1.1
+export type EntryCost = {
+  count: number,
+  total_ms: number,
+  max_ms: number,
+  p95_ms: number?,
+}
+
+--- A plugin's costs since H7 started (h7.plugins.stats).
+--- @since 1.1
+export type PluginCost = {
+  load_ms: number?,
+  overruns: number,
+  errors: number,
+  --- By kind: "event", "key", "call" (commands and callbacks), "timer",
+  --- "approval".
+  entries: {[string]: EntryCost},
+}
+
+--- One check of a plugin's health.
+--- @since 1.1
+export type HealthCheck = {
+  --- nil when it passed; else "error", "warn" or "info".
+  level: string?,
+  text: string,
+  code: string?,
+}
+
+--- A plugin in the registry (h7.plugins.registry).
+--- @since 1.1
+export type RegistryPlugin = {
+  name: string,
+  --- Its latest version.
+  version: string,
+  description: string,
+  --- H7 ships it.
+  default: boolean,
+  requires: {string},
+  min_h7: string?,
+  --- The latest version's release notes.
+  notes: string?,
+  --- The version installed ("?" for one H7 did not install); nil when not.
+  installed: string?,
+  --- Its files differ from what was installed.
+  edited: boolean?,
+}
+
+--- What h7.plugins.registry read.
+--- @since 1.1
+export type RegistryRead = {
+  plugins: {RegistryPlugin}?,
+  error: string?,
+}
+
+--- What h7.plugins.health found.
+--- @since 1.1
+export type HealthReport = {
+  name: string,
+  checks: {HealthCheck}?,
+  error: string?,
+}
+
+--- An entry of H7's error catalog (h7.plugins.help).
+--- @since 1.1
+export type ErrorHelp = {
+  --- "error", "warn" or "info".
+  level: string,
+  message: string,
+  help: string,
+}
+
+--- Totals in the shared index after one batch, or an error.
+--- @since 1.0
+export type IndexProgress = {
+  items: number,
+  chats: number,
+  --- True once the index has caught up with all complete chat lines.
+  done: boolean,
+  error: nil,
+} | { error: string, items: nil, chats: nil, done: nil }
+
+--- Options for h7.history.search.
+--- @since 1.0
+export type SearchOptions = {
+  --- Maximum number of hits, an integer from 1 to 200 (default 50).
+  limit: number?,
+}
+
+--- One matching message, text block or tool name.
+--- @since 1.0
+export type SearchHit = {
+  chat_id: string,
+  cwd: string?,
+  entry_id: string?,
+  --- Unix time in milliseconds, when known.
+  at_ms: number?,
+  role: "user" | "assistant" | "tool",
+  --- Matched text appears in square brackets.
+  snippet: string,
+  --- Lower BM25 scores rank first.
+  score: number,
+}
+
+--- The list of hits from h7.history.search, or an error.
+--- @since 1.0
+export type SearchHits = { [number]: SearchHit, error: nil } | { error: string }
+
+--- Receives the results of h7.history.search.
+--- @since 1.0
+export type SearchCallback = (hits: SearchHits, ctx: Context) -> ()
+
+--- Whether h7.history.purge removed the shared index.
+--- @since 1.0
+export type PurgeResult = { ok: true, error: nil } | { ok: nil, error: string }
 
 declare h7: {
   --- Plugin API version and feature checks.
@@ -1891,12 +2123,15 @@ declare h7: {
   --- @since 1.0
   config: (key: string) -> any,
   --- This plugin's settings, as its plugin.toml declares them, read-only.
+  --- A secret = true setting reads as a Secret handle (nil when unset, and
+  --- always for a project folder's plugin); its value is in secrets.toml.
   --- @since 1.0
   settings: {[string]: any},
   --- Read small files and work with paths on the server.
   --- @since 1.0
   fs: {
-    --- Read a UTF-8 file of at most 1 MiB, or return nil on failure.
+    --- Read a UTF-8 file of at most 1 MiB, or return nil on failure (and
+    --- for the H7 home's secrets.toml).
     --- @since 1.0
     read: (path: string) -> string?,
     --- Parent directory, or nil if there is no nonempty parent.
@@ -1931,6 +2166,15 @@ declare h7: {
     --- @since 1.0
     status: () -> PresenceStatus,
   },
+  --- Operating-system services.
+  --- @since 1.0
+  os: {
+    --- Show an OS notification with the notify permission; never for a folder's plugins.
+    --- True once handed on, else false and h7/perm_pending (the first call asks the user
+    --- and shows nothing), h7/perm_denied, h7/too_many or h7/unavailable.
+    --- @since 1.0
+    notify: (note: OsNote) -> (boolean, H7Error?),
+  },
   --- Start background sessions with the agents permission.
   --- @since 1.0
   agents: {
@@ -1944,6 +2188,20 @@ declare h7: {
   --- Load a plugin or module by name and return its value.
   --- @since 1.0
   require: (name: string) -> any,
+  --- Publish an interface such as "git.status" at a version such as "1.3.0".
+  --- A schema-2 plugin declares the name and version in [exports] provides.
+  --- Exported functions answer at once and cannot wait on a future.
+  --- They run as the caller. H7 copies JSON data in the API, arguments
+  --- and results and makes the copies read-only.
+  --- @since 1.0
+  provide: (interface: string, version: string, api: {[string]: any}) -> (),
+  --- Get the highest matching version from plugins loaded in this runtime.
+  --- The first plugin name alphabetically wins ties. Pass a semver range
+  --- such as "^1" or omit it for any version. Call inside a handler to
+  --- include plugins loaded after yours. Returns nil and h7/export_missing
+  --- if nobody provides the interface, or h7/export_version if no version fits.
+  --- @since 1.0
+  use: (interface: string, range: string?) -> ({[string]: any}?, H7Error?),
   --- List all sessions the server holds, including dormant ones.
   --- @since 1.0
   sessions: () -> {SessionInfo},
@@ -1991,6 +2249,22 @@ declare h7: {
     --- @since 1.0
     flush: () -> Future<boolean>,
   },
+  --- HTTP requests, only to the hosts in the plugin's [permissions] network
+  --- (the user is asked once per host). H7 checks every host, redirects
+  --- included, before connecting; bare and wildcard hosts never reach a
+  --- private address. Failures are h7/net_* errors, h7/perm_denied when
+  --- the user said no, and h7/unavailable without a network.
+  http: {
+    --- Send a request; its future gets the response or an error.
+    --- @since 1.0
+    request: (req: HttpRequest) -> Future<HttpResponse>,
+    --- A GET request.
+    --- @since 1.0
+    get: (url: string, opts: HttpOptions?) -> Future<HttpResponse>,
+    --- A POST request; a table body is sent as JSON.
+    --- @since 1.0
+    post: (url: string, body: string | {[string]: any}, opts: HttpOptions?) -> Future<HttpResponse>,
+  },
   --- Publish "<plugin>.<name>". Built-in and home plugins reach every runtime.
   --- Folder plugins reach their own folder and global handlers that opt in.
   --- Handlers registered with h7.on("<plugin>.<name>", fn(payload, ctx)) run
@@ -2001,8 +2275,8 @@ declare h7: {
   --- (h7/bus_too_large, h7/bus_too_deep, h7/bus_rate).
   --- @since 1.0
   emit: (name: string, payload: any?) -> (boolean, H7Error?),
-  --- Read every Claude chat on this computer with the history permission
-  --- (asked once; never for folder plugins), a batch at a time.
+  --- Read and search Claude chats on this computer with the history permission
+  --- (asked once, never for folder plugins). One history call at a time per plugin.
   --- @since 1.0
   history: {
     --- Read the batch after cursor (nil: from the start), off the plugin thread.
@@ -2012,6 +2286,51 @@ declare h7: {
     --- once), since since_ms if given. Shares scan's one-at-a-time limit.
     --- @since 1.0
     usage: (opts: UsageOptions?, callback: (rows: {UsageRow}, ctx: Context) -> ()) -> (),
+    --- Update the shared full-text index in H7's home by one scan batch.
+    --- Call again from the callback until progress.done or progress.error.
+    --- @since 1.0
+    index: (callback: (progress: IndexProgress, ctx: Context) -> ()) -> (),
+    --- Search the current index, best matches first. Call index first to
+    --- include recent changes. All whitespace-separated terms must match,
+    --- the last as a prefix. An empty query returns no hits. The query
+    --- may be up to 512 bytes. The limit defaults to 50 (1 to 200).
+    --- @since 1.0
+    search: ((query: string, callback: SearchCallback) -> ()) & ((query: string, opts: SearchOptions?, callback: SearchCallback) -> ()),
+    --- Delete the shared index for all plugins. Claude's chat files stay intact.
+    --- @since 1.0
+    purge: (callback: (result: PurgeResult, ctx: Context) -> ()) -> (),
+  },
+  --- For plugin managers, with the manage permission (H7's own defaults
+  --- have it; others from a shell: h7-server plugin allow <name> manage;
+  --- never a project folder's plugin). Each call raises without it.
+  --- @since 1.1
+  plugins: {
+    --- Every plugin here and its state.
+    --- @since 1.1
+    list: () -> {PluginInfo},
+    --- Each plugin's costs, by name.
+    --- @since 1.1
+    stats: () -> {[string]: PluginCost},
+    --- A plugin's last n log lines (at most 200), oldest first.
+    --- @since 1.1
+    log: (name: string, n: number?) -> {string},
+    --- H7's catalog entry for an error code (h7/<code> or <code>), or nil.
+    --- @since 1.1
+    help: (code: string) -> ErrorHelp?,
+    --- H7's checks of a plugin and its own health(), later: done gets
+    --- {name, checks = {{level?, text, code?}}} (level nil when the check
+    --- passed), or {name, error}. At most 8 wait at once.
+    --- @since 1.1
+    health: (name: string, done: (report: HealthReport, ctx: Context) -> ()) -> (),
+    --- What the plugin registry has, later (the install handler reads it,
+    --- and may fetch it): done gets {plugins = {...}} or {error}. One read
+    --- at a time.
+    --- @since 1.1
+    registry: (done: (found: RegistryRead, ctx: Context) -> ()) -> (),
+    --- Turn a plugin on or off (plugins.disabled in config.toml); the
+    --- plugins reload with it.
+    --- @since 1.1
+    enable: (name: string, on: boolean) -> (),
   },
   --- Run a function as a task of its own, once the entry point under way
   --- returns. Its future gets what the function returns, or its error.
