@@ -30,7 +30,7 @@ h7.command("ls", "List", function(args, ctx)
 end)
 h7.command("cost", "Stats", function(args, ctx)
   local s = h7.plugins.stats()
-  ctx.notify("mgr loaded " .. tostring(s.mgr ~= nil and s.mgr.load_ms ~= nil) .. " entries " .. tostring(s.mgr and s.mgr.entries.command and s.mgr.entries.command.count))
+  ctx.notify("mgr loaded " .. tostring(s.mgr ~= nil and s.mgr.load_ms ~= nil) .. " entries " .. tostring(s.mgr and s.mgr.entries.call and s.mgr.entries.call.count))
 end)
 h7.command("log", "Log", function(args, ctx)
   ctx.notify("log " .. #h7.plugins.log(args, 5))
@@ -47,11 +47,21 @@ h7.command("on", "Enable", function(args, ctx)
   h7.plugins.enable(args, true)
   ctx.notify("on " .. args)
 end)
+h7.command("sloppy", "Enable without saying on", function(args, ctx)
+  local ok, err = pcall(h7.plugins.enable, args)
+  local ok2, err2 = pcall(h7.plugins.enable, args, "false")
+  local ok3, err3 = pcall(h7.plugins.enable, "../x", false)
+  ctx.notify(tostring(ok) .. " " .. tostring(ok2) .. " " .. tostring(ok3) .. " " .. tostring(err))
+end)
 "#;
 
 const SNEAK: &str = r#"
 h7.command("peek", "Peek", function(args, ctx)
   local ok, err = pcall(h7.plugins.list)
+  ctx.notify(tostring(ok) .. " " .. tostring(err))
+end)
+h7.command("poke", "Turn one off", function(args, ctx)
+  local ok, err = pcall(h7.plugins.enable, "sleepy", false)
   ctx.notify(tostring(ok) .. " " .. tostring(err))
 end)
 "#;
@@ -181,7 +191,9 @@ fn stats_log_and_help() {
     let mut scripts = world.scripts();
     run(&mut scripts, "ls", "");
     let cost = run(&mut scripts, "cost", "").join("\n");
+    // Its commands so far count as calls.
     assert!(cost.starts_with("mgr loaded true entries "), "{cost}");
+    assert!(!cost.ends_with("nil"), "{cost}");
     assert!(run(&mut scripts, "log", "mgr")[0].starts_with("log "));
     assert_eq!(run(&mut scripts, "log", "nobody"), ["log 0"]);
     let help = run(&mut scripts, "help", "h7/dep_missing").join("\n");
@@ -209,4 +221,50 @@ fn enable_writes_plugins_disabled_and_keeps_the_rest() {
     let table: toml::Table =
         toml::from_str(&fs::read_to_string(world.home.join("config.toml")).unwrap()).unwrap();
     assert!(table["plugins"]["disabled"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn enable_needs_a_boolean_and_a_plugin_name() {
+    let world = World::new();
+    let mut scripts = world.scripts();
+    let before = fs::read_to_string(world.home.join("config.toml")).unwrap();
+    let text = run(&mut scripts, "sloppy", "sleepy").join("\n");
+    assert!(text.starts_with("false false false "), "{text}");
+    assert!(text.contains("on must be true or false"), "{text}");
+    assert_eq!(
+        fs::read_to_string(world.home.join("config.toml")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_plugin_without_manage_changes_nothing() {
+    let world = World::new();
+    fs::remove_dir_all(world.home.join("scripts/plain")).unwrap();
+    let mut scripts = world.scripts();
+    let before = fs::read_to_string(world.home.join("config.toml")).unwrap();
+    let text = run(&mut scripts, "poke", "").join("\n");
+    assert!(text.starts_with("false "), "{text}");
+    assert_eq!(
+        fs::read_to_string(world.home.join("config.toml")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn enable_takes_out_a_name_written_with_luau() {
+    let world = World::new();
+    fs::write(
+        world.home.join("config.toml"),
+        "[plugins]\ndisabled = [\"sleepy.luau\", \"other\"]\n",
+    )
+    .unwrap();
+    let mut scripts = world.scripts();
+    run(&mut scripts, "on", "sleepy");
+    let table: toml::Table =
+        toml::from_str(&fs::read_to_string(world.home.join("config.toml")).unwrap()).unwrap();
+    let left: Vec<&str> = (table["plugins"]["disabled"].as_array().unwrap().iter())
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(left, ["other"]);
 }

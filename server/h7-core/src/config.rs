@@ -439,11 +439,15 @@ pub fn set_disabled(home: &Path, name: &str, off: bool) -> Result<Rev, ConfigErr
         let Some(list) = item.as_array_mut() else {
             return Err(ConfigError::NotATable("plugins.disabled".into()));
         };
-        let there = list.iter().any(|v| v.as_str() == Some(name));
+        // `name` or `name.luau`: H7 reads both.
+        let is = |v: &toml_edit::Value| {
+            (v.as_str()).is_some_and(|s| s.strip_suffix(".luau").unwrap_or(s) == name)
+        };
+        let there = list.iter().any(is);
         if off && !there {
             list.push(name);
         } else if !off && there {
-            list.retain(|v| v.as_str() != Some(name));
+            list.retain(|v| !is(v));
         }
         Ok(())
     })
