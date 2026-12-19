@@ -634,13 +634,20 @@ async fn a_dormant_thread_keeps_its_last_activity_across_a_restart() {
     }
 }
 
-/// The environments fake-claude logged in `dir`, oldest first.
+/// The environments fake-claude logged in `dir` for the chat's launches
+/// (not one-off calls, such as a plugin's titles), oldest first.
 fn launched_envs(dir: &Path) -> Vec<Value> {
-    fs::read_to_string(dir.join("fake-claude.log"))
+    let lines: Vec<Value> = fs::read_to_string(dir.join("fake-claude.log"))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter_map(|v| v.get("env").cloned())
+        .collect();
+    (lines.windows(2))
+        .filter(|w| {
+            w[0].as_array()
+                .is_some_and(|a| a.contains(&json!("--input-format")))
+        })
+        .filter_map(|w| w[1].get("env").cloned())
         .collect()
 }
 
