@@ -2624,7 +2624,8 @@ impl Host {
             for session_id in threads {
                 // What a script that is gone showed leaves every window.
                 hub.forget_scripts(&session_id, &loaded);
-                let status = hub.session(&session_id).map(|s| s.status());
+                let session = hub.session(&session_id);
+                let status = session.as_ref().map(|s| s.status());
                 let mut ui = ui.clone();
                 let chat = status.as_ref().is_some_and(|s| s.session_id.is_some());
                 ui.extend(status.map(|s| self.lasting(&s.cwd)).unwrap_or_default());
@@ -2643,11 +2644,27 @@ impl Host {
                 hub.deliver(
                     None,
                     Shown {
-                        session_id: Some(session_id),
+                        session_id: Some(session_id.clone()),
                         ui,
                         ..Shown::default()
                     },
                 );
+                // The new scripts have not seen this thread open: they hear
+                // it now, as when it opened, so a plugin just installed
+                // starts (and asks what it asks) without a restart (#290).
+                if let Some(session) = session {
+                    let cwd = session.status().cwd;
+                    let event = serde_json::json!({
+                        "kind": "opened", "cwd": cwd.to_string_lossy(),
+                        "session_id": session_id, "at_ms": now_ms(),
+                    });
+                    let _ = self.jobs.send(Job::About {
+                        runtime: key.clone(),
+                        cwd: Some(cwd),
+                        session: Some((session_id, session)),
+                        event,
+                    });
+                }
             }
         }
         drop(whole);
