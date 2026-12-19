@@ -90,8 +90,8 @@ Then push the three files to a branch of the fork and open the pull
 request "New version: hkfe.H7 version X.Y.Z" with winget-pkgs' template
 (or `wingetcreate submit manifests/h/hkfe/H7/X.Y.Z --token <a classic
 token with public_repo>`). winget-pkgs asks for its newest manifest
-schema; the 0.4.0 files were moved from 1.10.0 to 1.28.0 by hand before
-submitting.
+schema, 1.28.0: releases after 0.4.0 write it (#679); the 0.4.0 files
+were moved from 1.10.0 by hand.
 
 Users then run `winget install hkfe.H7`. Two things to know:
 
