@@ -66,9 +66,12 @@ def read_ar(data: bytes) -> dict:
     pos, members = 8, {}
     while pos < len(data):
         header = data[pos : pos + 60]
+        assert header[58:60] == b"`\n", header
         name = header[:16].decode().strip()
         size = int(header[48:58].decode().strip())
         members[name] = data[pos + 60 : pos + 60 + size]
+        if size % 2:
+            assert data[pos + 60 + size : pos + 61 + size] == b"\n"
         pos += 60 + size + (size % 2)
     return members
 
@@ -138,7 +141,8 @@ class PackagesTest(unittest.TestCase):
         self.assertIn("PortableCommandAlias: h7-server", installer)
         for text in files.values():
             self.assertIn(f"PackageVersion: {VERSION}\n", text)
-            self.assertIn("ManifestVersion: 1.6.0\n", text)
+            self.assertIn("ManifestVersion: 1.10.0\n", text)
+            self.assertTrue(text.startswith("# yaml-language-server: $schema=https://aka.ms/winget-manifest."), text)
             self.assertNotIn("\t", text)
 
     def test_deb(self):
@@ -153,6 +157,7 @@ class PackagesTest(unittest.TestCase):
         self.assertIn(f"Version: {VERSION}\n", control)
         self.assertIn("Architecture: arm64\n", control)
         self.assertIn("Package: h7\n", control)
+        self.assertIn("Depends: libc6 (>= 2.28)\n", control)
         self.assertTrue(control.endswith("\n"))
         with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as t:
             names = {m.name: m for m in t.getmembers()}
@@ -166,6 +171,7 @@ class PackagesTest(unittest.TestCase):
         self.assertNotIn("./usr/lib/h7/README.txt", names)
         self.assertTrue(all(m.uid == 0 and m.uname == "root" for m in names.values()))
         self.assertIn("ExecStart=/usr/bin/h7-server", unit)
+        self.assertIn("ExecStop=-/usr/bin/h7 stop", unit)
         self.assertIn("usr/lib/h7/h7up/__main__.py", md5sums)
         # Same input and time: the same bytes.
         self.assertEqual(body, packages.deb(self.found["aarch64-unknown-linux-gnu"], "hkfe/h7", mtime=1700000000)[1])
@@ -189,6 +195,16 @@ class PackagesTest(unittest.TestCase):
     def test_deb_version(self):
         self.assertEqual(packages.deb_version("0.4.0"), "0.4.0")
         self.assertEqual(packages.deb_version("0.4.0-rc.1"), "0.4.0~rc.1")
+        with self.assertRaises(SystemExit):
+            packages.deb_version("0.4.0-alpha-")
+
+    def test_a_prerelease_deb_keeps_its_name_plain(self):
+        make_archive(self.dir, "0.4.0-rc.1", "x86_64-unknown-linux-gnu")
+        found = packages.find_archives(self.dir, "0.4.0-rc.1")
+        name, body = packages.deb(found["x86_64-unknown-linux-gnu"], "hkfe/h7")
+        self.assertEqual(name, "h7_0.4.0-rc.1_amd64.deb")
+        with tarfile.open(fileobj=io.BytesIO(read_ar(body)["control.tar.gz"])) as t:
+            self.assertIn("Version: 0.4.0~rc.1\n", t.extractfile("./control").read().decode())
 
     def test_the_command_writes_everything(self):
         out = self.dir / "out"

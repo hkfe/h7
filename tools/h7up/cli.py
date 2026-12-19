@@ -91,7 +91,7 @@ Ask = Callable[[str], bool]
 #: Docker image).
 PACKAGED_BY = {
     "brew": "brew upgrade h7",
-    "scoop": "scoop update h7",
+    "scoop": "close H7, run h7 stop, then scoop update h7",
     "winget": "winget upgrade hkfe.H7",
     "deb": "download the new .deb from https://github.com/hkfe/h7/releases and run: sudo apt install ./h7_<version>_<arch>.deb",
     "docker": "pull the new ghcr.io/hkfe/h7-server image and recreate the container",
@@ -112,10 +112,16 @@ def packaged_by(system: System) -> Optional[str]:
     for folder in folders:
         if folder is None:
             continue
+        # winget's portable packages keep the zip as it is: no packaged-by.
+        if core.WINDOWS and "\\winget\\packages\\" in str(folder).lower() + "\\":
+            return "winget"
         try:
             text = (folder / "packaged-by").read_text(encoding="utf-8", errors="replace").strip()
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
+        except OSError:
+            # There, but unreadable: still not ours to update.
+            return "a package manager"
         if text:
             return text.split()[0]
     return None
@@ -297,6 +303,10 @@ def update(argv: list[str], system: System, say: Say) -> int:
     if manager is not None:
         how = PACKAGED_BY.get(manager, f"update it with {manager}")
         say(f"h7 update: this H7 was installed by {manager}, which keeps it up to date: {how}")
+        asked = [flag for flag, given in (("--rollback", args.rollback), ("--path", args.path)) if given]
+        if args.want or asked:
+            say(f"h7 update: {(asked or ['--channel, --pre and --pr'])[0]} cannot change an install {manager} manages")
+            return 2
         return 0
     home = Home(core.h7_home(system.env))
     state = home.load()

@@ -39,7 +39,7 @@ from pathlib import Path
 DESCRIPTION = "Terminal UI and server for Claude Code"
 LICENSE = "MIT"
 WINGET_ID = "hkfe.H7"
-WINGET_MANIFEST = "1.6.0"
+WINGET_MANIFEST = "1.10.0"
 
 #: target -> (Homebrew OS block, Homebrew CPU block)
 BREW = {
@@ -166,7 +166,7 @@ def scoop(archives: dict[str, Archive], version: str, repo: str) -> str:
         "description": DESCRIPTION,
         "homepage": f"https://github.com/{repo}",
         "license": LICENSE,
-        "notes": "h7 needs Claude Code (claude) on your PATH, and Python 3.9 or newer to install plugins. Update it with: scoop update h7",
+        "notes": "h7 needs Claude Code (claude) on your PATH, and Python 3.9 or newer to install plugins. To update: close H7, run h7 stop, then scoop update h7",
         "architecture": arch,
         "bin": ["h7.exe", "h7-server.exe"],
         "post_install": ["Set-Content -Path \"$dir\\packaged-by\" -Value 'scoop' -Encoding ascii"],
@@ -200,20 +200,23 @@ def winget(archives: dict[str, Archive], version: str, repo: str) -> dict[str, s
         )
     if not installers:
         return {}
-    head = (
-        "# Made by .github/scripts/packages.py for each release: do not edit by hand.\n"
-        f"PackageIdentifier: {WINGET_ID}\n"
-        f"PackageVersion: {version}\n"
-    )
+    def head(kind: str) -> str:
+        return (
+            f"# yaml-language-server: $schema=https://aka.ms/winget-manifest.{kind}.{WINGET_MANIFEST}.schema.json\n"
+            "# Made by .github/scripts/packages.py for each release: do not edit by hand.\n"
+            f"PackageIdentifier: {WINGET_ID}\n"
+            f"PackageVersion: {version}\n"
+        )
+
     tail = f"ManifestVersion: {WINGET_MANIFEST}\n"
     return {
-        f"{WINGET_ID}.yaml": head + "DefaultLocale: en-US\nManifestType: version\n" + tail,
-        f"{WINGET_ID}.installer.yaml": head
+        f"{WINGET_ID}.yaml": head("version") + "DefaultLocale: en-US\nManifestType: version\n" + tail,
+        f"{WINGET_ID}.installer.yaml": head("installer")
         + "InstallerType: zip\nNestedInstallerType: portable\nInstallers:\n"
         + "".join(installers)
         + "ManifestType: installer\n"
         + tail,
-        f"{WINGET_ID}.locale.en-US.yaml": head
+        f"{WINGET_ID}.locale.en-US.yaml": head("defaultLocale")
         + "PackageLocale: en-US\n"
         + f"Publisher: {repo.split('/')[0]}\n"
         + "PackageName: H7\n"
@@ -231,7 +234,10 @@ def winget(archives: dict[str, Archive], version: str, repo: str) -> dict[str, s
 
 
 def deb_version(version: str) -> str:
-    """0.4.0-rc.1 -> 0.4.0~rc.1, which dpkg sorts before 0.4.0."""
+    """0.4.0-rc.1 -> 0.4.0~rc.1, which dpkg sorts before 0.4.0. (Only in
+    the control file: GitHub renames a ~ in an asset's name.)"""
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.]*[0-9A-Za-z])?", version):
+        fail(f"{version!r} cannot be a Debian version")
     return version.replace("-", "~", 1)
 
 
@@ -246,6 +252,8 @@ Documentation=https://github.com/hkfe/h7
 [Service]
 Type=simple
 ExecStart=/usr/bin/h7-server
+# Stopped the way h7 stops it: plugins' pending writes are kept.
+ExecStop=-/usr/bin/h7 stop
 Restart=on-failure
 RestartSec=5
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
@@ -342,13 +350,17 @@ def deb(archive: Archive, repo: str, mtime: int | None = None) -> tuple[str, byt
         "./usr/share/doc/h7/copyright",
         f"H7 (https://github.com/{repo})\nLicense: {LICENSE}\n\n".encode() + license_text,
     )
-    size_kib = (sum(len(b) for b in data.values()) + 1023) // 1024
+    # Debian's way: each file rounded up to a KiB, one for each other entry.
+    size_kib = sum((len(b) + 1023) // 1024 for b in data.values()) + sum(1 for e in entries if not e.isfile())
     control = (
         "Package: h7\n"
         f"Version: {deb_version(archive.version)}\n"
         f"Architecture: {arch}\n"
         f"Maintainer: {repo.split('/')[0]} <{repo.split('/')[0]}@users.noreply.github.com>\n"
         f"Installed-Size: {size_kib}\n"
+        # h7-server is built against glibc 2.28 with its C++ runtime linked
+        # in; h7 (Bun) needs glibc only.
+        "Depends: libc6 (>= 2.28)\n"
         "Recommends: python3 (>= 3.9), git\n"
         "Section: devel\n"
         "Priority: optional\n"
@@ -378,7 +390,7 @@ def deb(archive: Archive, repo: str, mtime: int | None = None) -> tuple[str, byt
         ],
         stamp,
     )
-    return f"h7_{deb_version(archive.version)}_{arch}.deb", body
+    return f"h7_{archive.version}_{arch}.deb", body
 
 
 def main() -> None:

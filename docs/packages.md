@@ -19,9 +19,11 @@ sudo apt install ./h7_0.4.0_amd64.deb
 ```
 
 Each install made this way writes a `packaged-by` file next to `h7`
-(`brew`, `scoop`, `deb`; the Docker image writes `docker`). `h7 update`
-reads it and names the package manager's own update command instead of
-updating H7 itself.
+(`brew`, `scoop`, `deb`; the Docker image writes `docker`; a winget
+install is known by its folder). `h7 update` reads it and names the
+package manager's own update command instead of updating H7 itself (it
+needs Python for that, as for any `h7 update`). Scoop will not update
+while `h7-server.exe` runs: close H7 and run `h7 stop` first.
 
 The rest needs accounts and tokens only the owner has, so it is done by
 hand (or by a workflow once its secret exists). Pre-releases (`-rc.N`)
@@ -41,7 +43,8 @@ Each release:
 gh release download v0.4.0 -R hkfe/h7 -p h7.rb
 git -C homebrew-tap pull
 cp h7.rb homebrew-tap/Formula/h7.rb
-git -C homebrew-tap commit -am "h7 0.4.0" && git -C homebrew-tap push
+git -C homebrew-tap add Formula/h7.rb
+git -C homebrew-tap commit -m "h7 0.4.0" && git -C homebrew-tap push
 ```
 
 Check it with `brew install --build-from-source hkfe/tap/h7` and
@@ -82,7 +85,8 @@ wingetcreate submit manifests/h/hkfe/H7/0.4.0 --token <a classic token with publ
 Users then run `winget install hkfe.H7`. Two things to know:
 
 - The zip is installed as a *portable* package: winget links `h7` and
-  `h7-server` into its Links folder. `h7 plugin` looks for `h7pkg/` next
+  `h7-server` into its Links folder. `h7 update` sees the winget folder
+  and says `winget upgrade hkfe.H7` instead. `h7 plugin` looks for `h7pkg/` next
   to `h7`, so it needs `H7_PKG` set to the package's `h7pkg` folder until
   that is handled.
 - Without Authenticode signing, SmartScreen may warn on first run of a

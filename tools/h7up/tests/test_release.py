@@ -448,9 +448,20 @@ class ReleaseUpdateTest(ReleaseCase):
         self.assertIn("brew upgrade h7", self.text())
         self.assertFalse(self.home.exists())
         self.assertFalse([r for r in self.github.requests if r.startswith("/repos/")])
+        for argv in (["--rollback"], ["--channel", "nightly"], ["--pr", "4"], ["--path"]):
+            self.assertEqual(self.run_update(*argv), 2, argv)
         (self.unpacked / "packaged-by").write_text("pacman")
         self.assertEqual(self.run_update("--check"), 0, self.text())
         self.assertIn("installed by pacman", self.text())
+        self.assertFalse(self.home.exists())
+
+    @unittest.skipUnless(WINDOWS, "winget is Windows only")
+    def test_a_winget_install_is_known_by_its_folder(self):
+        folder = self.root / "Microsoft" / "WinGet" / "Packages" / "hkfe.H7_Microsoft.Winget.Source" / "h7-0.2.0"
+        folder.mkdir(parents=True)
+        self.system.env["H7_UPDATE_EXE"] = str(folder / "h7.exe")
+        self.assertEqual(self.run_update(), 0, self.text())
+        self.assertIn("winget upgrade hkfe.H7", self.text())
 
     def test_rate_limit_is_named(self):
         self.github.rate_limited = True
