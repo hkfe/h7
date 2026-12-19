@@ -199,6 +199,59 @@ async fn a_tapper_asking_for_claude_sees_its_stdin_and_stdout() {
 }
 
 #[tokio::test]
+async fn a_tapper_asking_for_plugin_sees_a_command_run_and_fail() {
+    let server = Server::start();
+    let dir = server.temp.path().to_path_buf();
+    let scripts = server.home.join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(
+        scripts.join("tapme.luau"),
+        r#"h7.command("tapme", "", function() end)
+h7.command("tapfail", "", function() error("nope") end)"#,
+    )
+    .unwrap();
+    let mut client = server.client().await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = client
+            .request(json!({"type":"commands.list","cwd":dir}))
+            .await
+            .unwrap();
+        if listed["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "tapme")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the script was not loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (mut tap, _) = tapper(&server, json!({"kinds":["plugin"]})).await;
+    client
+        .request(json!({"type":"command.run","cwd":dir,"name":"tapme","args":""}))
+        .await
+        .unwrap();
+    let (ran, before) = record(&mut tap, |r| r["body"]["plugin"] == "tapme").await;
+    assert_eq!(ran["kind"], "plugin");
+    assert_eq!(ran["body"]["type"], "plugin.call", "{ran}");
+    assert!(ran["body"]["ms"].as_f64().is_some(), "{ran}");
+    assert_eq!(ran["sensitive"], false);
+    // Only what the filter named.
+    assert!(before.iter().all(|r| r["kind"] == "plugin"), "{before:#?}");
+    let _ = client
+        .request(json!({"type":"command.run","cwd":dir,"name":"tapfail","args":""}))
+        .await;
+    let (failed, _) = record(&mut tap, |r| {
+        r["body"]["plugin"] == "tapme" && r["body"]["type"] == "plugin.error"
+    })
+    .await;
+    // The error's text is not in the tap.
+    assert!(!failed.to_string().contains("nope"), "{failed}");
+}
+
+#[tokio::test]
 async fn secrets_never_reach_the_tap() {
     let server = Server::start();
     let (mut tap, _) = tapper(&server, json!({"types":["hello*"]})).await;

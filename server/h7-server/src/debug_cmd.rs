@@ -39,7 +39,9 @@ filters (each but --grep may repeat, or take a comma-separated list):
   --client-kind K    tui, web, qa, debug, cli, ...
   --kind K           in, out, wire (both), life, log; claude (its
                      stdin, stdout and stderr: the chat itself; shown
-                     only when named), claude_in, claude_out, claude_err
+                     only when named), claude_in, claude_out, claude_err;
+                     plugin (each plugin event, key, call and timer, its
+                     time, errors and overruns; only when named)
   --type GLOB        message type: session.*, *error*
   --grep TEXT        records whose body contains TEXT (any case)
   --self             this command's own requests too
@@ -202,6 +204,7 @@ fn kinds(name: &str) -> Result<Vec<TapKind>, String> {
         "claude_in" => vec![TapKind::ClaudeIn],
         "claude_out" => vec![TapKind::ClaudeOut],
         "claude_err" => vec![TapKind::ClaudeErr],
+        "plugin" => vec![TapKind::Plugin],
         other => return Err(format!("not a record kind: {other}")),
     })
 }
@@ -388,6 +391,17 @@ fn redact(mut record: TapRecord) -> TapRecord {
     record
 }
 
+/// A plugin entry: `motion event 0.42 ms`, `git error`.
+fn plugin(body: &Value) -> String {
+    let name = body["plugin"].as_str().unwrap_or("?");
+    let kind = body["type"].as_str().unwrap_or("?");
+    let kind = kind.strip_prefix("plugin.").unwrap_or(kind);
+    match body["ms"].as_f64() {
+        Some(ms) => format!("{name} {kind} {ms} ms"),
+        None => format!("{name} {kind}"),
+    }
+}
+
 /// A line to or from `claude`: `claude 4242 stream_event {...}`.
 fn claude(body: &Value) -> String {
     let line = &body["line"];
@@ -434,6 +448,7 @@ fn pretty(record: &TapRecord, me: Option<u64>, width: Option<usize>, color: bool
         TapKind::ClaudeIn => (">>", claude(&record.body)),
         TapKind::ClaudeOut => ("<<", claude(&record.body)),
         TapKind::ClaudeErr => ("!>", claude(&record.body)),
+        TapKind::Plugin => ("fn", plugin(&record.body)),
         TapKind::Other => ("??", record.body.to_string()),
     };
     let mut line = format!("{time}  {who:<10} {session:<10} {mark}  {what}");
@@ -804,6 +819,20 @@ mod tests {
         );
         let shown = pretty(&kept, None, None, false);
         assert!(shown.ends_with("<<  claude 4242 result"), "{shown}");
+        let Action::Tap(plugins) = parse(&args("--kind plugin")).unwrap() else {
+            panic!("not a tap");
+        };
+        assert_eq!(plugins.filter.kinds, [TapKind::Plugin]);
+        let ran = record(
+            TapKind::Plugin,
+            json!({"type": "plugin.event", "plugin": "motion", "ms": 0.42}),
+        );
+        assert!(pretty(&ran, None, None, false).ends_with("fn  motion event 0.42 ms"));
+        let failed = record(
+            TapKind::Plugin,
+            json!({"type": "plugin.error", "plugin": "git"}),
+        );
+        assert!(pretty(&failed, None, None, false).ends_with("fn  git error"));
     }
 
     #[test]

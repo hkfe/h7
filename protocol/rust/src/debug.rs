@@ -59,6 +59,10 @@ pub enum TapKind {
     ClaudeOut,
     /// A line a `claude` process printed on stderr.
     ClaudeErr,
+    /// A plugin ran (`body.type` `plugin.event`, `plugin.key`,
+    /// `plugin.call`, `plugin.timer`, `plugin.approval`, with `ms`), or
+    /// failed (`plugin.error`) or overran its budget (`plugin.overrun`).
+    Plugin,
     /// A kind this build does not know.
     #[serde(other)]
     Other,
@@ -74,6 +78,12 @@ impl TapKind {
         )
     }
 
+    /// A kind a tapper gets only when its filter names it: Claude's lines
+    /// and plugin entries, which can come many times a second.
+    pub fn opt_in(self) -> bool {
+        self.is_claude() || self == TapKind::Plugin
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             TapKind::WireIn => "wire_in",
@@ -84,6 +94,7 @@ impl TapKind {
             TapKind::ClaudeIn => "claude_in",
             TapKind::ClaudeOut => "claude_out",
             TapKind::ClaudeErr => "claude_err",
+            TapKind::Plugin => "plugin",
             TapKind::Other => "other",
         }
     }
@@ -120,6 +131,11 @@ impl TapFilter {
         self.kinds.iter().any(|k| k.is_claude())
     }
 
+    /// Whether this filter names `kind`.
+    pub fn wants(&self, kind: TapKind) -> bool {
+        self.kinds.contains(&kind)
+    }
+
     /// Whether `record` passes, for the tapper on connection `me`. A
     /// `lost` record always passes: the tapper must know it missed some.
     pub fn matches(&self, record: &TapRecord, me: Option<u64>) -> bool {
@@ -129,8 +145,7 @@ impl TapFilter {
         if !self.include_self && me.is_some() && record.conn == me {
             return false;
         }
-        if (!self.kinds.is_empty() || record.kind.is_claude()) && !self.kinds.contains(&record.kind)
-        {
+        if (!self.kinds.is_empty() || record.kind.opt_in()) && !self.kinds.contains(&record.kind) {
             return false;
         }
         if !self.conns.is_empty() && !record.conn.is_some_and(|c| self.conns.contains(&c)) {
@@ -277,6 +292,9 @@ mod tests {
             ..TapFilter::default()
         };
         assert!(named.wants_claude());
+        let plugin = record(TapKind::Plugin, None, json!({"type":"plugin.event"}));
+        assert!(!TapFilter::default().matches(&plugin, None));
+        assert!(!named.wants(TapKind::Plugin));
         assert!(named.matches(&out, None));
         let wire = TapFilter {
             kinds: vec![TapKind::WireIn],
