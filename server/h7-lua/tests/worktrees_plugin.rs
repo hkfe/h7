@@ -312,6 +312,14 @@ fn list_matches_thread_folders_and_enter_opens_the_selected_thread() {
 }
 
 const REMOVE: &[&str] = &["worktree", "remove", "C:/code/repo.worktrees/feat-x"];
+const STATUS: &[&str] = &[
+    "-C",
+    "C:/code/repo.worktrees/feat-x",
+    "status",
+    "--porcelain",
+    "--untracked-files=all",
+    "--ignore-submodules=none",
+];
 const DELETE: &[&str] = &["branch", "-d", "feat/x"];
 
 #[test]
@@ -344,6 +352,7 @@ fn rm_ignores_dormant_threads_and_sibling_folders_before_deleting_safely() {
     ]);
     w.wt("rm feat/x");
     w.git(LIST, 0, TREES, "");
+    w.git(STATUS, 0, "", "");
     w.git(REMOVE, 0, "", "");
     w.git(DELETE, 0, "", "");
     assert!(w.notice(Level::Info).contains("feat/x"));
@@ -354,15 +363,43 @@ fn rm_stops_on_a_dirty_worktree_and_reports_an_unmerged_branch_as_kept() {
     let mut w = World::new(vec![]);
     w.wt("rm feat/x");
     w.git(LIST, 0, TREES, "");
+    w.git(STATUS, 0, "", "");
     w.git(REMOVE, 128, "", "fatal: contains modified files\n");
     assert!(w.notice(Level::Error).contains("contains modified files"));
 
     w.wt("rm feat/x");
     w.git(LIST, 0, TREES, "");
+    w.git(STATUS, 0, "", "");
     w.git(REMOVE, 0, "", "");
     w.git(DELETE, 1, "", "error: not fully merged\n");
     let text = w.notice(Level::Info);
     assert!(text.contains("kept") && text.contains("not fully merged"));
+}
+
+// `git worktree remove` would delete these: an untracked file hidden by
+// status.showUntrackedFiles=no, and a worktree nested in the folder.
+#[test]
+fn rm_keeps_a_worktree_with_untracked_files_or_a_nested_worktree() {
+    let mut w = World::new(vec![]);
+    w.wt("rm feat/x");
+    w.git(LIST, 0, TREES, "");
+    w.git(STATUS, 0, "?? src/new.rs\n", "");
+    assert_eq!(
+        w.notice(Level::Warn),
+        "feat/x has uncommitted or untracked files: commit, stash or delete them first"
+    );
+    assert!(w.run.started.lock().unwrap().is_empty());
+
+    let nested = "worktree C:/code/repo\0HEAD 1234567\0branch refs/heads/trunk\0\0\
+                  worktree C:/code/repo.worktrees/feat-x\0HEAD 2345678\0branch refs/heads/feat/x\0\0\
+                  worktree C:/code/repo.worktrees/feat-x/.trees/inner\0HEAD 3456789\0branch refs/heads/inner\0\0";
+    w.wt("rm feat/x");
+    w.git(LIST, 0, nested, "");
+    assert_eq!(
+        w.notice(Level::Warn),
+        "feat/x holds the worktree C:/code/repo.worktrees/feat-x/.trees/inner: remove that first"
+    );
+    assert!(w.run.started.lock().unwrap().is_empty());
 }
 
 #[test]
