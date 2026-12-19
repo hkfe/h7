@@ -419,7 +419,7 @@ a folder's Claude settings, trusted or not.
 
 ### The defaults
 
-H7's own look is eleven plugins. They live in
+H7's own look and its everyday tools are seventeen plugins. They live in
 [`plugin-registry/`](plugin-registry/) with every other plugin, marked
 `default = true`; they ship inside `h7-server`, which installs them on
 first run into `~/.h7/scripts/<name>/`, where you can edit or remove them:
@@ -438,6 +438,11 @@ first run into `~/.h7/scripts/<name>/`, where you can edit or remove them:
 | `saver` | the Game of Life screensaver after five idle minutes |
 | `autotitle` | names each chat from what it is about (Haiku), after the first exchange and when the topic moves; a name you give is kept |
 | `manager` | `/plugins`: every plugin with its state, version and load time, the registry's plugins and newer versions with their notes, what each costs (`tab`), what is wrong, a plugin's log (`enter`) and health (`h`); `d` turns one on or off, `s` opens its settings; `/plugins git` (or `/`) finds plugins by their words |
+| `approvals` | deny and ask lists in `[plugins.approvals]`; they can only make the approval gate stricter, never looser |
+| `fork` | `/fork [name]`: the thread as a new thread |
+| `groups` | `/group by repo\|folder\|tag\|none` and `/tag`: group headings in the threads list |
+| `notifications` | an OS notification when a thread needs you, finishes while you look elsewhere, or fails (private by default) |
+| `search` | `/search <words>` across every Claude chat on this machine; `enter` opens the chat |
 
 H7 never overwrites your edits: a new H7 updates only the defaults you
 have not changed. `h7 plugin remove saver` removes one for good;
@@ -509,15 +514,16 @@ own Discord app.
 ## Status
 
 Early. Work happens on `staging`, the default branch; releases are
-tagged on `master`. The latest is
-[v0.2.0](https://github.com/hkfe/h7/releases/tag/v0.2.0), with downloads
-for Windows, Linux and macOS. Expect changes, including to the plugin API.
+tagged on `master`, with downloads for Windows, Linux and macOS (x64 and
+arm64), a server image and package recipes; see
+[Releases](https://github.com/hkfe/h7/releases). A `nightly` pre-release
+follows staging. Expect changes, including to the plugin API.
 
 Works: chats through Claude Code with streaming, tools, diffs, approvals
 and questions; resuming any Claude Code chat; the server, with several
 windows on one chat; the threads list (every thread, their subagents,
 switching in, their approvals in the main chat) and the plan; the `/` menu with Claude's commands and
-skills; Luau plugins, the eleven defaults, and the registry with
+skills; Luau plugins, the seventeen defaults, `/plugins`, and the registry with
 `h7 plugin` and `/plugin`.
 
 Missing:
