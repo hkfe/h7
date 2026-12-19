@@ -643,6 +643,61 @@ class PiecesTest(unittest.TestCase):
         core.add_to_user_path(bin_dir, empty)
         self.assertEqual(empty.value, str(bin_dir))
 
+    @unittest.skipUnless(WINDOWS, "the user's Path in the registry")
+    def test_new_terminals_are_checked_against_the_registry(self):
+        # The PATH a new terminal gets is read from the registry, not from the
+        # PATH this runs with: a program started before the install (VS Code,
+        # an app launcher) keeps its old PATH, and its terminals have no h7.
+        with tempfile.TemporaryDirectory() as tmp:
+            home = core.Home(Path(tmp) / "h7 home")
+            home.bin.mkdir(parents=True)
+
+            class Machine(FakeRegistry):
+                def get_system_path(self):
+                    return "C:\\Windows\\System32"
+
+            def run(env, value=None):
+                reg = Machine(value)
+                out: list[str] = []
+                system = core.System(dict(env, PATHEXT=".COM;.EXE;.BAT;.CMD"))
+                system.registry = lambda: reg  # type: ignore[method-assign]
+                cli.put_on_path(home, system, out.append, lambda q: True, True, False)
+                return reg, "\n".join(out)
+
+            # bin with no launcher: said, not "added" and done.
+            reg, out = run({"PATH": "C:\\Windows"})
+            self.assertEqual(reg.value, str(home.bin))
+            self.assertIn("a new terminal would still not find h7", out)
+
+            (home.bin / "h7.cmd").write_text("")
+            # Run from VS Code, whose PATH predates the install.
+            reg, out = run({"PATH": "C:\\Windows", "TERM_PROGRAM": "vscode"})
+            self.assertIn(f"new terminals run h7 from {home.bin}", out)
+            self.assertIn("quit VS Code (every window) and start it again", out)
+            # The same when bin was on the user's Path already.
+            reg, out = run({"PATH": "C:\\Windows", "TERM_PROGRAM": "vscode"}, f"C:\\Tools;{home.bin}")
+            self.assertEqual(reg.writes, 0)
+            self.assertIn("is on your PATH", out)
+            self.assertIn("quit VS Code", out)
+            # Windows Terminal: a new tab rereads it.
+            _, out = run({"PATH": "C:\\Windows", "WT_SESSION": "x"})
+            self.assertIn("open a new Windows Terminal tab", out)
+            _, out = run({"PATH": "C:\\Windows"})
+            self.assertIn("open a new terminal window", out)
+            # A terminal that has it already: nothing to do.
+            _, out = run({"PATH": f"C:\\Windows;{home.bin}", "TERM_PROGRAM": "vscode"})
+            self.assertIn(f"new terminals run h7 from {home.bin}", out)
+            self.assertNotIn("VS Code", out)
+
+    def test_new_terminal_path_is_the_machines_then_the_users(self):
+        class Machine(FakeRegistry):
+            def get_system_path(self):
+                return "C:\\Windows"
+
+        self.assertEqual(core.new_terminal_path(Machine("C:\\Tools")), "C:\\Windows;C:\\Tools")
+        self.assertEqual(core.new_terminal_path(FakeRegistry("C:\\Tools")), "C:\\Tools")
+        self.assertEqual(core.new_terminal_path(FakeRegistry(None)), "")
+
     def test_the_first_h7_on_a_path_is_found(self):
         with tempfile.TemporaryDirectory() as tmp:
             old, new = Path(tmp) / "old", Path(tmp) / "new"

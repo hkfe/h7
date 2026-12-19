@@ -282,9 +282,19 @@ function Install-H7 {
     } finally {
         Remove-Item -Recurse -Force -Path $tmp -ErrorAction SilentlyContinue
     }
-    if ($addPath -and -not (@($env:Path.Split(';')) -contains $bin)) {
-        # This PowerShell too, not only new ones.
-        $env:Path = "$bin;$env:Path"
+    if ($addPath) {
+        # This PowerShell too, not only new terminals: first, so an older h7
+        # further on cannot shadow it here.
+        $rest = @($env:Path.Split(';') | Where-Object { $_ -and $_.TrimEnd('\') -ne $bin })
+        $env:Path = (@($bin) + $rest) -join ';'
+        $found = Get-Command h7 -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found -and (Split-Path $found.Source).TrimEnd('\') -eq $bin) {
+            Write-Host "h7 runs in this PowerShell now ($($found.Source))"
+        } elseif ($found) {
+            Write-Host "warning: in this PowerShell h7 runs $($found.Source), not the one in $bin"
+        } else {
+            Write-Host "warning: h7 does not resolve in this PowerShell; run $bin\h7.cmd"
+        }
     }
     Write-Host ''
     Write-Host 'Done. Run h7 to start (it needs Claude Code, signed in). Later: h7 update.'

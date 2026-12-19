@@ -47,7 +47,7 @@ python install.py
 
 On Linux, macOS or Git Bash, use `python3 install.py`.
 
-It builds into `~/.h7/versions/<version>-<commit>/`, points `~/.h7/bin` at it and records the install in `~/.h7/install.json`. On Windows it asks before adding `bin` to your user `PATH` (`--yes` adds it, `--no-path` leaves it alone); open a new terminal afterwards. Elsewhere it prints the line to add to your shell's startup file.
+It builds into `~/.h7/versions/<version>-<commit>/`, points `~/.h7/bin` at it and records the install in `~/.h7/install.json`. On Windows it asks before adding `bin` to your user `PATH` (`--yes` adds it, `--no-path` leaves it alone); open a new terminal afterwards. A program started before the install keeps the PATH it started with: VS Code's terminals find `h7` only once VS Code (every window) is restarted, and the same goes for app launchers. The installer checks the PATH a new terminal gets and says which `h7` it runs. Elsewhere it prints the line to add to your shell's startup file.
 
 - `--home PATH` installs into another home (or set `H7_HOME`).
 - `--clone PATH` builds another clone.
