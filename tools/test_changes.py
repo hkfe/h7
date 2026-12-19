@@ -64,7 +64,7 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "qa", "snap", "python"})
 
     def test_the_manifest_checker_runs_the_index_job(self):
-        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "qa", "snap", "index"})
+        self.assertEqual(runs(["server/h7-manifest/src/parse/v3.rs"]), {"rust", "e2e", "qa", "snap", "index"})
 
     def test_workflows_run_actionlint(self):
         self.assertEqual(runs([".github/workflows/site.yml"]), {"actionlint"})

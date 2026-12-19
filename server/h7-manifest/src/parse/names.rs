@@ -77,3 +77,8 @@ pub(super) fn command_name(name: &str) -> bool {
         && b.iter()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
 }
+
+/// A glob relative to a folder's root: not absolute, no `..`, no drive.
+pub(super) fn relative_glob(glob: &str) -> bool {
+    !(glob.is_empty() || glob.starts_with(['/', '\\']) || glob.contains("..") || glob.contains(':'))
+}

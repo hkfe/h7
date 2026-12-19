@@ -4,7 +4,7 @@
 use serde_json::{Map, Value as J, json};
 
 use crate::settings::{Kind, Setting};
-use crate::{Listed, Manifest};
+use crate::{Listed, Manifest, StoreType};
 
 fn toml_to_json(v: &toml::Value) -> J {
     match v {
@@ -88,7 +88,7 @@ fn kind_json(kind: &Kind, out: &mut Map<String, J>) {
     }
 }
 
-fn setting_json(s: &Setting) -> J {
+fn setting_json(s: &Setting, schema: u32) -> J {
     let mut out = Map::new();
     kind_json(&s.kind, &mut out);
     if let Some(d) = &s.default {
@@ -112,7 +112,30 @@ fn setting_json(s: &Setting) -> J {
     if !s.hosts.is_empty() {
         out.insert("hosts".into(), json!(s.hosts));
     }
+    if schema >= 3 {
+        out.insert("folder".into(), J::Bool(s.folder));
+    }
     J::Object(out)
+}
+
+fn store_type_json(t: &StoreType) -> J {
+    match t {
+        StoreType::Atom {
+            base,
+            list,
+            optional,
+        } => J::from(format!(
+            "{base}{}{}",
+            if *list { "[]" } else { "" },
+            if *optional { "?" } else { "" }
+        )),
+        StoreType::Table(fields) => J::Object(
+            fields
+                .iter()
+                .map(|(k, v)| (k.clone(), store_type_json(v)))
+                .collect(),
+        ),
+    }
 }
 
 fn listed(l: &Listed, items: &str) -> J {
@@ -160,11 +183,14 @@ pub fn to_json(m: &Manifest) -> J {
         .collect();
     let keys: Map<String, J> = (m.keys.iter())
         .map(|(k, d)| {
+            let v3 = m.schema >= 3;
             (
                 k.clone(),
                 object(vec![
                     ("description", Some(J::from(d.description.clone()))),
                     ("after_ms", d.after_ms.map(J::from)),
+                    ("keys", v3.then(|| json!(d.keys))),
+                    ("mode", d.mode.clone().map(J::from)),
                 ]),
             )
         })
@@ -172,7 +198,7 @@ pub fn to_json(m: &Manifest) -> J {
     let settings: Map<String, J> = m
         .settings
         .iter()
-        .map(|s| (s.key.clone(), setting_json(s)))
+        .map(|s| (s.key.clone(), setting_json(s, m.schema)))
         .collect();
     let errors: Map<String, J> = (m.errors.iter())
         .map(|(k, e)| {
@@ -193,6 +219,34 @@ pub fn to_json(m: &Manifest) -> J {
             )
         })
         .collect();
+    let v3 = m.schema >= 3;
+    let services: Map<String, J> = (m.services.iter())
+        .map(|(k, s)| {
+            let mut out = Map::new();
+            out.insert("version".into(), J::from(s.req.to_string()));
+            out.insert("scopes".into(), json!(s.scopes));
+            for (param, items) in &s.params {
+                out.insert(param.clone(), json!(items));
+            }
+            if let Some(why) = &s.why {
+                out.insert("why".into(), J::from(why.clone()));
+            }
+            (k.clone(), J::Object(out))
+        })
+        .collect();
+    let tools: Map<String, J> = (m.tools.iter())
+        .map(|(k, t)| {
+            (
+                k.clone(),
+                json!({"description": t.description, "read_only": t.read_only, "timeout_ms": t.timeout_ms}),
+            )
+        })
+        .collect();
+    let load = if v3 {
+        json!({"lazy": m.load.lazy, "on": m.load.on, "eager": m.load.eager, "memory": m.load.memory})
+    } else {
+        json!({"lazy": m.load.lazy, "events": m.load.events, "files": m.load.files})
+    };
     object(vec![
         ("schema", Some(J::from(m.schema))),
         ("name", Some(J::from(m.name.clone()))),
@@ -202,6 +256,7 @@ pub fn to_json(m: &Manifest) -> J {
         ("license", m.license.clone().map(J::from)),
         ("repository", m.repository.clone().map(J::from)),
         ("keywords", Some(json!(m.keywords))),
+        ("categories", v3.then(|| json!(m.categories))),
         ("changelog", m.changelog.clone().map(J::from)),
         ("default", Some(J::Bool(m.default))),
         (
@@ -213,13 +268,12 @@ pub fn to_json(m: &Manifest) -> J {
         ),
         ("dependencies", Some(J::Object(dependencies))),
         ("conflicts", Some(J::Object(conflicts))),
-        ("permissions", Some(J::Object(perms))),
-        (
-            "load",
-            Some(json!({"lazy": m.load.lazy, "events": m.load.events, "files": m.load.files})),
-        ),
+        ("permissions", (!v3).then_some(J::Object(perms))),
+        ("services", v3.then_some(J::Object(services))),
+        ("load", Some(load)),
         ("commands", Some(J::Object(commands))),
         ("keys", Some(J::Object(keys))),
+        ("tools", v3.then_some(J::Object(tools))),
         ("settings", Some(J::Object(settings))),
         (
             "settings_order",
@@ -241,16 +295,38 @@ pub fn to_json(m: &Manifest) -> J {
                     .iter()
                     .map(|(k, v)| (k.clone(), J::from(v.to_string())))
                     .collect();
-                json!({"provides": provides, "uses": uses})
+                if v3 {
+                    json!({"version": e.version.as_ref().map(ToString::to_string)})
+                } else {
+                    json!({"provides": provides, "uses": uses})
+                }
             }),
         ),
         (
             "storage",
-            m.storage
-                .as_ref()
-                .map(|s| json!({"quota": s.quota, "files": s.files, "log_quota": s.log_quota})),
+            m.storage.as_ref().map(|s| {
+                if v3 {
+                    let stores: Map<String, J> = (s.stores.iter())
+                        .map(|(k, st)| {
+                            (
+                                k.clone(),
+                                json!({
+                                    "scope": st.scope,
+                                    "version": st.version,
+                                    "schema": store_type_json(&st.schema),
+                                    "record": st.record,
+                                    "inherit": st.inherit,
+                                }),
+                            )
+                        })
+                        .collect();
+                    json!({"quota": s.quota, "stores": stores})
+                } else {
+                    json!({"quota": s.quota, "files": s.files, "log_quota": s.log_quota})
+                }
+            }),
         ),
-        ("events", Some(J::Object(events))),
+        ("events", (!v3).then_some(J::Object(events))),
     ])
 }
 

@@ -1,11 +1,11 @@
 //! Schema 2, read strictly.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use toml::{Table, Value};
 
 use super::ck::{Ck, path_of};
-use super::names::{command_name, event_name, program_name, setting_key};
+use super::names::{command_name, event_name, program_name, relative_glob, setting_key};
 use super::setting::parse_setting;
 use super::{blank, check_name};
 use crate::hosts::{normalize_host, parse_size};
@@ -15,8 +15,8 @@ use crate::{
     SIMPLE_PERMISSIONS, Storage, interface_name, valid_name,
 };
 
-const QUOTA_DEFAULT: u64 = 1 << 20;
-const QUOTA_MAX: u64 = 64 << 20;
+pub(super) const QUOTA_DEFAULT: u64 = 1 << 20;
+pub(super) const QUOTA_MAX: u64 = 64 << 20;
 const LOG_QUOTA_DEFAULT: u64 = 16 << 20;
 const LOG_QUOTA_MAX: u64 = 256 << 20;
 
@@ -51,27 +51,7 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
     let name = check_name(ck, false);
     let mut m = blank(name.clone().unwrap_or_default());
     m.schema = 2;
-    if !t.contains_key("version") {
-        ck.bad(path!["version"], "version is required");
-    }
-    m.version = ck.version(t, &[], "version").unwrap_or(m.version);
-    m.description = ck
-        .required_string(t, &[], "description")
-        .unwrap_or_default();
-    m.authors = ck.strings(t, &[], "authors", false).unwrap_or_default();
-    m.license = ck.string(t, &[], "license");
-    m.repository = ck.string(t, &[], "repository");
-    m.keywords = ck.strings(t, &[], "keywords", false).unwrap_or_default();
-    m.changelog = ck.string(t, &[], "changelog");
-    if let Some(c) = &m.changelog
-        && (c.is_empty() || c.contains("..") || c.starts_with(['/', '\\']) || c.contains(':'))
-    {
-        ck.bad(
-            path!["changelog"],
-            format!("changelog {c:?} must be a file inside the plugin's folder"),
-        );
-    }
-    m.default = ck.boolean(t, &[], "default").unwrap_or(false);
+    header(ck, t, &mut m);
 
     // [h7]
     match ck.table(t, &[], "h7") {
@@ -91,77 +71,7 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
     }
 
     // [dependencies], [conflicts]
-    if let Some(deps) = ck.table(t, &[], "dependencies") {
-        for (dep, v) in deps {
-            let p = path!["dependencies", dep];
-            if !valid_name(dep) {
-                ck.bad(p.clone(), format!("{dep:?} is not a plugin name"));
-            }
-            if name.as_deref() == Some(dep.as_str()) {
-                ck.bad(p.clone(), "a plugin cannot depend on itself");
-            }
-            let (req, optional) = match v {
-                Value::String(s) => (Some(s.clone()), false),
-                Value::Table(d) => {
-                    ck.only(d, &p, &["version", "optional"]);
-                    let req = ck.required_string(d, &p, "version");
-                    (req, ck.boolean(d, &p, "optional").unwrap_or(false))
-                }
-                _ => {
-                    ck.bad(p.clone(), "a dependency is a version range, or { version = \"...\", optional = true }");
-                    (None, false)
-                }
-            };
-            let req_path = if v.is_table() {
-                path_of(&p, "version")
-            } else {
-                p.clone()
-            };
-            if let Some(req) = req.and_then(|r| ck.req(&r, req_path)) {
-                m.dependencies.insert(dep.clone(), Dep { req, optional });
-            }
-        }
-    }
-    if let Some(conflicts) = ck.table(t, &[], "conflicts") {
-        for (other, v) in conflicts {
-            let p = path!["conflicts", other];
-            if !valid_name(other) {
-                ck.bad(p.clone(), format!("{other:?} is not a plugin name"));
-            }
-            if m.dependencies.contains_key(other) {
-                ck.bad(
-                    p.clone(),
-                    format!("{other} is both a dependency and a conflict"),
-                );
-            }
-            let (req, reason) = match v {
-                Value::String(s) => (Some(s.clone()), None),
-                Value::Table(c) => {
-                    ck.only(c, &p, &["version", "reason"]);
-                    let req = Some(
-                        ck.string(c, &p, "version")
-                            .unwrap_or_else(|| "*".to_string()),
-                    );
-                    (req, ck.string(c, &p, "reason"))
-                }
-                _ => {
-                    ck.bad(
-                        p.clone(),
-                        "a conflict is a version range, or { version = \"...\", reason = \"...\" }",
-                    );
-                    (None, None)
-                }
-            };
-            let req_path = if v.is_table() {
-                path_of(&p, "version")
-            } else {
-                p.clone()
-            };
-            if let Some(req) = req.and_then(|r| ck.req(&r, req_path)) {
-                m.conflicts.insert(other.clone(), Conflict { req, reason });
-            }
-        }
-    }
+    relations(ck, t, &mut m, name.as_deref());
 
     // [permissions]
     if let Some(perms) = ck.table(t, &[], "permissions") {
@@ -211,11 +121,7 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
             }
         }
         for (i, glob) in m.load.files.clone().iter().enumerate() {
-            if glob.is_empty()
-                || glob.starts_with(['/', '\\'])
-                || glob.contains("..")
-                || glob.contains(':')
-            {
+            if !relative_glob(glob) {
                 ck.bad(
                     path!["load", "files", i.to_string()],
                     format!("{glob:?} must be a pattern relative to the folder's root"),
@@ -235,28 +141,7 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
     }
 
     // [commands], [keys]
-    if let Some(commands) = ck.table(t, &[], "commands") {
-        for (cmd, v) in commands {
-            let p = path!["commands", cmd];
-            if !command_name(cmd) {
-                ck.bad(
-                    p.clone(),
-                    format!("/{cmd} is not a command name: lowercase letters, digits, - and _"),
-                );
-            }
-            match v.as_table() {
-                Some(c) => {
-                    ck.only(c, &p, &["description"]);
-                    let description = ck.required_string(c, &p, "description").unwrap_or_default();
-                    m.commands.insert(cmd.clone(), Decl { description });
-                }
-                None => ck.bad(
-                    p,
-                    "a command is a table: [commands.<name>] description = \"...\"",
-                ),
-            }
-        }
-    }
+    commands(ck, t, &mut m);
     if let Some(keys) = ck.table(t, &[], "keys") {
         for (key, v) in keys {
             let p = path!["keys", key];
@@ -279,6 +164,8 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
                         KeyDecl {
                             description,
                             after_ms,
+                            keys: Vec::new(),
+                            mode: None,
                         },
                     );
                 }
@@ -291,85 +178,16 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
     }
 
     // [settings]
-    if let Some(settings) = ck.table(t, &[], "settings") {
-        let mut keys: Vec<&String> = settings.keys().collect();
-        keys.sort_by_key(|k| ck.doc.offset(&["settings".to_string(), (*k).clone()]));
-        let network = m
-            .permissions
-            .network
-            .as_ref()
-            .map(|n| n.items.clone())
-            .unwrap_or_default();
-        for key in keys {
-            let p = path!["settings", key];
-            if !setting_key(key) {
-                ck.bad(p.clone(), format!("{key:?} is not a setting name: lowercase letters, digits and _, starting with a letter"));
-            }
-            match settings.get(key).and_then(Value::as_table) {
-                Some(s) => {
-                    if let Some(setting) = parse_setting(ck, key, s, &p, &network) {
-                        m.settings.push(setting);
-                    }
-                }
-                None => ck.bad(p, "a setting is a table: [settings.<key>] type = \"...\""),
-            }
-        }
-        let mut seen = BTreeSet::new();
-        for s in &m.settings {
-            seen.insert(s.key.clone());
-        }
-        for s in &m.settings {
-            if let Some(old) = &s.renamed_from
-                && seen.contains(old)
-            {
-                ck.bad(
-                    path!["settings", s.key.as_str(), "renamed_from"],
-                    format!("{old} is still a setting of its own"),
-                );
-            }
-        }
-    }
+    let network = m
+        .permissions
+        .network
+        .as_ref()
+        .map(|n| n.items.clone())
+        .unwrap_or_default();
+    settings(ck, t, &mut m, &network, false);
 
     // [errors]
-    if let Some(errors) = ck.table(t, &[], "errors") {
-        for (code, v) in errors {
-            let p = path!["errors", code];
-            if !valid_local_code(code) {
-                ck.bad(
-                    p.clone(),
-                    format!("{code:?} is not an error code: lowercase letters, digits and _"),
-                );
-                continue;
-            }
-            match v.as_table() {
-                Some(e) => {
-                    ck.only(e, &p, &["level", "message", "help"]);
-                    let level = match ck.string(e, &p, "level") {
-                        None => Level::Error,
-                        Some(l) => Level::parse(&l).unwrap_or_else(|| {
-                            ck.bad(
-                                path_of(&p, "level"),
-                                format!("level {l:?} must be info, warn or error"),
-                            );
-                            Level::Error
-                        }),
-                    };
-                    let message = ck.required_string(e, &p, "message").unwrap_or_default();
-                    let help = ck.string(e, &p, "help").unwrap_or_default();
-                    m.errors.insert(
-                        code.clone(),
-                        ErrorDoc {
-                            level,
-                            message,
-                            help,
-                        },
-                    );
-                }
-                None => ck.bad(p, "an error is a table: [errors.<code>] message = \"...\""),
-            }
-        }
-    }
-
+    errors(ck, t, &mut m);
     // [exports]
     if let Some(exports) = ck.table(t, &[], "exports") {
         let at = path!["exports"];
@@ -442,6 +260,7 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
             quota,
             files,
             log_quota,
+            stores: BTreeMap::new(),
         });
     }
 
@@ -506,4 +325,210 @@ pub(super) fn listed(
         }
     }
     Some(Listed { items: out, why })
+}
+
+/// The header: version, description, authors and the other plain keys.
+pub(super) fn header(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+    if !t.contains_key("version") {
+        ck.bad(path!["version"], "version is required");
+    }
+    m.version = ck
+        .version(t, &[], "version")
+        .unwrap_or_else(|| m.version.clone());
+    m.description = ck
+        .required_string(t, &[], "description")
+        .unwrap_or_default();
+    m.authors = ck.strings(t, &[], "authors", false).unwrap_or_default();
+    m.license = ck.string(t, &[], "license");
+    m.repository = ck.string(t, &[], "repository");
+    m.keywords = ck.strings(t, &[], "keywords", false).unwrap_or_default();
+    m.changelog = ck.string(t, &[], "changelog");
+    if let Some(c) = &m.changelog
+        && (c.is_empty() || c.contains("..") || c.starts_with(['/', '\\']) || c.contains(':'))
+    {
+        ck.bad(
+            path!["changelog"],
+            format!("changelog {c:?} must be a file inside the plugin's folder"),
+        );
+    }
+    m.default = ck.boolean(t, &[], "default").unwrap_or(false);
+}
+
+/// `[dependencies]` and `[conflicts]`.
+pub(super) fn relations(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, name: Option<&str>) {
+    if let Some(deps) = ck.table(t, &[], "dependencies") {
+        for (dep, v) in deps {
+            let p = path!["dependencies", dep];
+            if !valid_name(dep) {
+                ck.bad(p.clone(), format!("{dep:?} is not a plugin name"));
+            }
+            if name == Some(dep.as_str()) {
+                ck.bad(p.clone(), "a plugin cannot depend on itself");
+            }
+            let (req, optional) = match v {
+                Value::String(s) => (Some(s.clone()), false),
+                Value::Table(d) => {
+                    ck.only(d, &p, &["version", "optional"]);
+                    let req = ck.required_string(d, &p, "version");
+                    (req, ck.boolean(d, &p, "optional").unwrap_or(false))
+                }
+                _ => {
+                    ck.bad(p.clone(), "a dependency is a version range, or { version = \"...\", optional = true }");
+                    (None, false)
+                }
+            };
+            let req_path = if v.is_table() {
+                path_of(&p, "version")
+            } else {
+                p.clone()
+            };
+            if let Some(req) = req.and_then(|r| ck.req(&r, req_path)) {
+                m.dependencies.insert(dep.clone(), Dep { req, optional });
+            }
+        }
+    }
+    if let Some(conflicts) = ck.table(t, &[], "conflicts") {
+        for (other, v) in conflicts {
+            let p = path!["conflicts", other];
+            if !valid_name(other) {
+                ck.bad(p.clone(), format!("{other:?} is not a plugin name"));
+            }
+            if m.dependencies.contains_key(other) {
+                ck.bad(
+                    p.clone(),
+                    format!("{other} is both a dependency and a conflict"),
+                );
+            }
+            let (req, reason) = match v {
+                Value::String(s) => (Some(s.clone()), None),
+                Value::Table(c) => {
+                    ck.only(c, &p, &["version", "reason"]);
+                    let req = Some(
+                        ck.string(c, &p, "version")
+                            .unwrap_or_else(|| "*".to_string()),
+                    );
+                    (req, ck.string(c, &p, "reason"))
+                }
+                _ => {
+                    ck.bad(
+                        p.clone(),
+                        "a conflict is a version range, or { version = \"...\", reason = \"...\" }",
+                    );
+                    (None, None)
+                }
+            };
+            let req_path = if v.is_table() {
+                path_of(&p, "version")
+            } else {
+                p.clone()
+            };
+            if let Some(req) = req.and_then(|r| ck.req(&r, req_path)) {
+                m.conflicts.insert(other.clone(), Conflict { req, reason });
+            }
+        }
+    }
+}
+
+/// `[commands]`.
+pub(super) fn commands(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+    if let Some(commands) = ck.table(t, &[], "commands") {
+        for (cmd, v) in commands {
+            let p = path!["commands", cmd];
+            if !command_name(cmd) {
+                ck.bad(
+                    p.clone(),
+                    format!("/{cmd} is not a command name: lowercase letters, digits, - and _"),
+                );
+            }
+            match v.as_table() {
+                Some(c) => {
+                    ck.only(c, &p, &["description"]);
+                    let description = ck.required_string(c, &p, "description").unwrap_or_default();
+                    m.commands.insert(cmd.clone(), Decl { description });
+                }
+                None => ck.bad(
+                    p,
+                    "a command is a table: [commands.<name>] description = \"...\"",
+                ),
+            }
+        }
+    }
+}
+
+/// `[settings]`, in file order. `network`: the hosts a secret may go to.
+pub(super) fn settings(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, network: &[String], v3: bool) {
+    if let Some(settings) = ck.table(t, &[], "settings") {
+        let mut keys: Vec<&String> = settings.keys().collect();
+        keys.sort_by_key(|k| ck.doc.offset(&["settings".to_string(), (*k).clone()]));
+        for key in keys {
+            let p = path!["settings", key];
+            if !setting_key(key) {
+                ck.bad(p.clone(), format!("{key:?} is not a setting name: lowercase letters, digits and _, starting with a letter"));
+            }
+            match settings.get(key).and_then(Value::as_table) {
+                Some(s) => {
+                    if let Some(setting) = parse_setting(ck, key, s, &p, network, v3) {
+                        m.settings.push(setting);
+                    }
+                }
+                None => ck.bad(p, "a setting is a table: [settings.<key>] type = \"...\""),
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for s in &m.settings {
+            seen.insert(s.key.clone());
+        }
+        for s in &m.settings {
+            if let Some(old) = &s.renamed_from
+                && seen.contains(old)
+            {
+                ck.bad(
+                    path!["settings", s.key.as_str(), "renamed_from"],
+                    format!("{old} is still a setting of its own"),
+                );
+            }
+        }
+    }
+}
+
+/// `[errors]`.
+pub(super) fn errors(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+    if let Some(errors) = ck.table(t, &[], "errors") {
+        for (code, v) in errors {
+            let p = path!["errors", code];
+            if !valid_local_code(code) {
+                ck.bad(
+                    p.clone(),
+                    format!("{code:?} is not an error code: lowercase letters, digits and _"),
+                );
+                continue;
+            }
+            match v.as_table() {
+                Some(e) => {
+                    ck.only(e, &p, &["level", "message", "help"]);
+                    let level = match ck.string(e, &p, "level") {
+                        None => Level::Error,
+                        Some(l) => Level::parse(&l).unwrap_or_else(|| {
+                            ck.bad(
+                                path_of(&p, "level"),
+                                format!("level {l:?} must be info, warn or error"),
+                            );
+                            Level::Error
+                        }),
+                    };
+                    let message = ck.required_string(e, &p, "message").unwrap_or_default();
+                    let help = ck.string(e, &p, "help").unwrap_or_default();
+                    m.errors.insert(
+                        code.clone(),
+                        ErrorDoc {
+                            level,
+                            message,
+                            help,
+                        },
+                    );
+                }
+                None => ck.bad(p, "an error is a table: [errors.<code>] message = \"...\""),
+            }
+        }
+    }
 }

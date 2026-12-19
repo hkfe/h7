@@ -1,4 +1,4 @@
-//! Reading `plugin.toml`: schema 2 strictly, schema 1 leniently.
+//! Reading `plugin.toml`: schemas 3 and 2 strictly, schema 1 leniently.
 
 use std::collections::BTreeMap;
 
@@ -16,9 +16,11 @@ macro_rules! path {
 mod ck;
 mod dir;
 mod names;
+mod services;
 mod setting;
 mod v1;
 mod v2;
+mod v3;
 
 use ck::Ck;
 pub use dir::{lazy_lasting, parse_dir, parse_loose};
@@ -31,7 +33,7 @@ const MAX_MANIFEST: usize = 256 << 10;
 const MAX_PROBLEMS: usize = 100;
 
 /// Reads one `plugin.toml`. `file` names it in problems. Schema 1 (no
-/// `schema` key) is read leniently; schema 2 strictly.
+/// `schema` key) is read leniently; schemas 2 and 3 strictly.
 pub fn parse(text: &str, file: &str) -> Result<crate::Manifest, Vec<Problem>> {
     if text.len() > MAX_MANIFEST {
         return Err(vec![Problem::core(
@@ -74,19 +76,22 @@ pub fn parse(text: &str, file: &str) -> Result<crate::Manifest, Vec<Problem>> {
         None => 1,
         Some(Value::Integer(1)) => 1,
         Some(Value::Integer(2)) => 2,
+        Some(Value::Integer(3)) => 3,
         Some(other) => {
             ck.bad(
                 path!["schema"],
-                format!("schema {other} is not one this H7 reads (1 or 2); update H7"),
+                format!("schema {other} is not one this H7 reads (1, 2 or 3); update H7"),
             );
             return Err(ck.problems);
         }
     };
-    let manifest = if schema == 1 {
-        ck.lenient = true;
-        v1::v1(&mut ck)
-    } else {
-        v2::v2(&mut ck)
+    let manifest = match schema {
+        1 => {
+            ck.lenient = true;
+            v1::v1(&mut ck)
+        }
+        2 => v2::v2(&mut ck),
+        _ => v3::v3(&mut ck),
     };
     finish(manifest, ck.problems)
 }
@@ -130,6 +135,7 @@ fn blank(name: String) -> Manifest {
         license: None,
         repository: None,
         keywords: Vec::new(),
+        categories: Vec::new(),
         changelog: None,
         default: false,
         h7: H7Req {
@@ -139,9 +145,11 @@ fn blank(name: String) -> Manifest {
         dependencies: BTreeMap::new(),
         conflicts: BTreeMap::new(),
         permissions: Permissions::default(),
+        services: BTreeMap::new(),
         load: Load::default(),
         commands: BTreeMap::new(),
         keys: BTreeMap::new(),
+        tools: BTreeMap::new(),
         settings: Vec::new(),
         errors: BTreeMap::new(),
         exports: None,

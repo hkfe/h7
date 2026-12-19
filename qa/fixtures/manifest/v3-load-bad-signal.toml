@@ -3,4 +3,4 @@ name = "demo"
 version = "0.1.0"
 description = "A demo plugin"
 [load]
-on = ["event:Git.Changed"]
+on = ["event:Sessions.opened"]

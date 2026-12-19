@@ -1,0 +1,654 @@
+//! Schema 3, for plugin system v2: `[services]` instead of permissions,
+//! `[load] on` triggers, actions under `[keys]`, `[tools]`, named stores
+//! and an exports version. Read strictly.
+
+use std::collections::BTreeMap;
+
+use toml::{Table, Value};
+
+use super::ck::{Ck, path_of};
+use super::names::{command_name, program_name, relative_glob, setting_key};
+use super::services::{self, Param};
+use super::v2::{QUOTA_DEFAULT, QUOTA_MAX, commands, errors, header, relations, settings};
+use super::{blank, check_name};
+use crate::hosts::{normalize_host, parse_size};
+use crate::{Exports, KeyDecl, Manifest, Service, Storage, Store, StoreType, ToolDecl};
+
+const TOP: &[&str] = &[
+    "schema",
+    "name",
+    "version",
+    "description",
+    "authors",
+    "license",
+    "repository",
+    "keywords",
+    "categories",
+    "changelog",
+    "default",
+    "h7",
+    "dependencies",
+    "conflicts",
+    "services",
+    "load",
+    "commands",
+    "keys",
+    "tools",
+    "settings",
+    "errors",
+    "exports",
+    "storage",
+];
+
+/// Schema-2 tables that schema 3 replaced, and what replaced them.
+const REPLACED: &[(&str, &str)] = &[
+    (
+        "permissions",
+        "schema 3 declares [services] instead of [permissions]",
+    ),
+    (
+        "events",
+        "schema 3 has no [events]; share values and functions through [exports]",
+    ),
+];
+
+const MEMORY_DEFAULT: u64 = 64 << 20;
+const MEMORY_MAX: u64 = 256 << 20;
+const TOOL_TIMEOUT_DEFAULT: u64 = 30_000;
+const TOOL_TIMEOUT_MAX: u64 = 600_000;
+const MAX_TOOLS: usize = 32;
+/// The longest `why`, in characters.
+const WHY_MAX: usize = 200;
+const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
+const TRIGGERS: &[&str] = &["command", "key", "event", "file", "folder", "row", "tool"];
+const STORE_SCOPES: &[&str] = &["global", "folder", "thread"];
+const STORE_TYPES: &[&str] = &["string", "number", "boolean", "any"];
+/// Where Fs paths may point.
+const PATH_ROOTS: &[&str] = &["$workspace", "$data", "$home"];
+
+pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
+    let t = &ck.doc.table;
+    let mut known = TOP.to_vec();
+    known.extend(REPLACED.iter().map(|(k, _)| *k));
+    ck.only(t, &[], &known);
+    for (key, why) in REPLACED {
+        if t.contains_key(*key) {
+            ck.bad(path![*key], *why);
+        }
+    }
+    let name = check_name(ck, false);
+    let mut m = blank(name.clone().unwrap_or_default());
+    m.schema = 3;
+    m.h7.api = semver::VersionReq::parse("^2").unwrap_or(semver::VersionReq::STAR);
+    header(ck, t, &mut m);
+    m.categories = ck.strings(t, &[], "categories", false).unwrap_or_default();
+    if let Some(h7) = ck.table(t, &[], "h7") {
+        let at = path!["h7"];
+        ck.only(h7, &at, &["min"]);
+        m.h7.min = ck.version(h7, &at, "min");
+    }
+    relations(ck, t, &mut m, name.as_deref());
+    commands(ck, t, &mut m);
+    keys(ck, t, &mut m);
+    tools(ck, t, &mut m);
+    services_table(ck, t, &mut m);
+    load(ck, t, &mut m);
+    let network = (m.services.get("net"))
+        .and_then(|s| s.params.get("hosts"))
+        .cloned()
+        .unwrap_or_default();
+    settings(ck, t, &mut m, &network, true);
+    errors(ck, t, &mut m);
+    exports(ck, t, &mut m);
+    storage(ck, t, &mut m);
+    name.map(|_| m)
+}
+
+/// `[keys.<action>]`: an action with its default keys.
+fn keys(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+    let Some(keys) = ck.table(t, &[], "keys") else {
+        return;
+    };
+    for (action, v) in keys {
+        let p = path!["keys", action];
+        if !command_name(action) {
+            ck.bad(
+                p.clone(),
+                format!(
+                    "{action:?} is not an action name: lowercase letters, digits, - and _ (the keys go in keys = [...])"
+                ),
+            );
+        }
+        let Some(k) = v.as_table() else {
+            ck.bad(
+                p,
+                "an action is a table: [keys.<action>] keys = [\"ctrl+b\"], description = \"...\"",
+            );
+            continue;
+        };
+        ck.only(k, &p, &["description", "keys", "mode"]);
+        let description = ck.required_string(k, &p, "description").unwrap_or_default();
+        let bound = match ck.strings(k, &p, "keys", true) {
+            Some(list) => list,
+            None if !k.contains_key("keys") => {
+                ck.bad(
+                    path_of(&p, "keys"),
+                    "an action needs its default keys: keys = [\"ctrl+b\"], or [] for none",
+                );
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        if bound.iter().any(|b| b.trim().is_empty()) {
+            ck.bad(path_of(&p, "keys"), "a key cannot be empty");
+        }
+        let mode = ck.string(k, &p, "mode").unwrap_or_else(|| "global".into());
+        if !MODES.contains(&mode.as_str()) {
+            ck.bad(
+                path_of(&p, "mode"),
+                format!("mode {mode:?} must be {}", MODES.join(", ")),
+            );
+        }
+        m.keys.insert(
+            action.clone(),
+            KeyDecl {
+                description,
+                after_ms: None,
+                keys: bound,
+                mode: Some(mode),
+            },
+        );
+    }
+}
+
+/// `[tools.<name>]`: the tools the plugin gives the agent.
+fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+    let Some(tools) = ck.table(t, &[], "tools") else {
+        return;
+    };
+    if tools.len() > MAX_TOOLS {
+        ck.bad(
+            path!["tools"],
+            format!("a plugin gives at most {MAX_TOOLS} tools"),
+        );
+    }
+    for (tool, v) in tools {
+        let p = path!["tools", tool];
+        if !setting_key(tool) {
+            ck.bad(
+                p.clone(),
+                format!("{tool:?} is not a tool name: lowercase letters, digits and _, starting with a letter"),
+            );
+        }
+        let Some(d) = v.as_table() else {
+            ck.bad(p, "a tool is a table: [tools.<name>] description = \"...\"");
+            continue;
+        };
+        ck.only(d, &p, &["description", "read_only", "timeout_ms"]);
+        let description = ck.required_string(d, &p, "description").unwrap_or_default();
+        let read_only = ck.boolean(d, &p, "read_only").unwrap_or(false);
+        let timeout_ms = match ck.integer(d, &p, "timeout_ms") {
+            None => TOOL_TIMEOUT_DEFAULT,
+            Some(n) => match u64::try_from(n) {
+                Ok(n) if (1..=TOOL_TIMEOUT_MAX).contains(&n) => n,
+                _ => {
+                    ck.bad(
+                        path_of(&p, "timeout_ms"),
+                        format!("timeout_ms must be from 1 to {TOOL_TIMEOUT_MAX}"),
+                    );
+                    TOOL_TIMEOUT_DEFAULT
+                }
+            },
+        };
+        m.tools.insert(
+            tool.clone(),
+            ToolDecl {
+                description,
+                read_only,
+                timeout_ms,
+            },
+        );
+    }
+}
+
+/// `[services]`: each service with its range, scopes and parameters.
+/// Runs after `[tools]`, which fills the Tools parameter.
+fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+    let declared = ck.table(t, &[], "services");
+    if !declared.is_some_and(|s| s.contains_key("tools")) {
+        for tool in m.tools.keys() {
+            ck.bad(
+                path!["tools", tool],
+                "a tool needs the Tools service: add tools = \"^2.0\" under [services]",
+            );
+        }
+    }
+    let Some(declared) = declared else {
+        return;
+    };
+    let keys: Vec<&str> = services::SERVICES.iter().map(|s| s.key).collect();
+    for (key, v) in declared {
+        let p = path!["services", key];
+        let Some(def) = services::by_key(key) else {
+            let hint = crate::did_you_mean(key, &keys)
+                .map(|k| format!("; did you mean {k}?"))
+                .unwrap_or_default();
+            ck.bad(p, format!("{key:?} is not a service{hint}"));
+            continue;
+        };
+        let (range, range_path, table) = match v {
+            Value::String(s) => (Some(s.clone()), p.clone(), None),
+            Value::Table(d) => (
+                ck.required_string(d, &p, "version"),
+                path_of(&p, "version"),
+                Some(d),
+            ),
+            _ => {
+                ck.bad(
+                    p,
+                    "a service is a version range such as \"^2.0\", or { version = \"^2.0\", ... }",
+                );
+                continue;
+            }
+        };
+        let mut svc = Service {
+            req: range
+                .and_then(|r| ck.req(&r, range_path))
+                .unwrap_or(semver::VersionReq::STAR),
+            scopes: Vec::new(),
+            params: BTreeMap::new(),
+            why: None,
+        };
+        if let Some(d) = table {
+            let mut allowed = vec!["version", "scopes", "why"];
+            allowed.extend(def.params.iter().map(|(n, _, _)| *n));
+            ck.only(d, &p, &allowed);
+            if let Some(scopes) = ck.strings(d, &p, "scopes", false) {
+                match def.expand(&scopes) {
+                    Ok(s) => svc.scopes = s,
+                    Err(unknown) => {
+                        let names = def.scope_names();
+                        let message = if names.is_empty() {
+                            format!("{} has no scopes", def.name)
+                        } else {
+                            format!(
+                                "{unknown:?} is not a scope of {}: {}",
+                                def.name,
+                                names.join(", ")
+                            )
+                        };
+                        ck.bad(path_of(&p, "scopes"), message);
+                    }
+                }
+            }
+            svc.why = ck.string(d, &p, "why");
+            if let Some(why) = &svc.why {
+                if why.trim().is_empty() {
+                    ck.bad(path_of(&p, "why"), "why is empty: say why, or leave it out");
+                } else if why.chars().count() > WHY_MAX {
+                    ck.bad(
+                        path_of(&p, "why"),
+                        format!("why is at most {WHY_MAX} characters"),
+                    );
+                }
+            }
+            for (param, kind, _) in def.params {
+                if !d.contains_key(*param) {
+                    continue;
+                }
+                let pp = path_of(&p, param);
+                if *kind == Param::Tools {
+                    ck.bad(
+                        pp,
+                        "the tools come from the [tools.<name>] tables; leave tools out of [services]",
+                    );
+                    continue;
+                }
+                if let Some(items) = ck.strings(d, &p, param, false) {
+                    match check_param(*kind, &items) {
+                        Ok(items) => {
+                            svc.params.insert((*param).to_string(), items);
+                        }
+                        Err(e) => ck.bad(pp, e),
+                    }
+                }
+            }
+        }
+        for (param, kind, required) in def.params {
+            if *kind == Param::Tools {
+                if m.tools.is_empty() {
+                    ck.bad(
+                        p.clone(),
+                        "the Tools service needs at least one [tools.<name>] table",
+                    );
+                } else {
+                    svc.params
+                        .insert((*param).to_string(), m.tools.keys().cloned().collect());
+                }
+            } else if *required && !table.is_some_and(|d| d.contains_key(*param)) {
+                ck.bad(
+                    path_of(&p, param),
+                    format!(
+                        "{} needs {param} = [...]: write {key} = {{ version = \"^2.0\", {param} = [...] }}",
+                        def.name
+                    ),
+                );
+            }
+        }
+        m.services.insert(key.clone(), svc);
+    }
+}
+
+/// A parameter's items, checked and normalized (no duplicates).
+fn check_param(kind: Param, items: &[String]) -> Result<Vec<String>, String> {
+    if items.is_empty() {
+        return Err("lists nothing; leave it out instead".into());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let item = match kind {
+            Param::Programs if program_name(item) => item.clone(),
+            Param::Programs => {
+                return Err(format!("{item:?} must be a program name, such as \"git\""));
+            }
+            Param::Hosts => normalize_host(item)?,
+            Param::Paths => {
+                let root = PATH_ROOTS.iter().find(|r| {
+                    item.strip_prefix(**r)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                });
+                if root.is_none() || item.split(['/', '\\']).any(|part| part == "..") {
+                    return Err(format!(
+                        "{item:?} must start with {} and stay under it",
+                        PATH_ROOTS.join(", ")
+                    ));
+                }
+                item.trim_end_matches('/').to_string()
+            }
+            Param::OneOf(values) if values.contains(&item.as_str()) => item.clone(),
+            Param::OneOf(values) => {
+                return Err(format!("{item:?} must be one of {}", values.join(", ")));
+            }
+            Param::Tools => item.clone(),
+        };
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    Ok(out)
+}
+
+/// `[load]`: the triggers, eager and the heap limit. Runs after the
+/// tables its triggers name.
+fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+    m.load.memory = MEMORY_DEFAULT;
+    let at = path!["load"];
+    let mut eager_set = None;
+    if let Some(load) = ck.table(t, &[], "load") {
+        ck.only(load, &at, &["on", "eager", "memory"]);
+        for (i, trigger) in (ck.strings(load, &at, "on", false).unwrap_or_default())
+            .into_iter()
+            .enumerate()
+        {
+            match check_trigger(&trigger, m) {
+                Ok(()) => m.load.on.push(trigger),
+                Err(e) => ck.bad(path!["load", "on", i.to_string()], e),
+            }
+        }
+        eager_set = ck.boolean(load, &at, "eager");
+        if let Some(v) = load.get("memory") {
+            match parse_size(v) {
+                Ok(n) if (1..=MEMORY_MAX).contains(&n) => m.load.memory = n,
+                Ok(_) => ck.bad(
+                    path!["load", "memory"],
+                    format!("memory is at most {} MiB", MEMORY_MAX >> 20),
+                ),
+                Err(e) => ck.bad(path!["load", "memory"], format!("memory: {e}")),
+            }
+        }
+    }
+    let forced = m.services.iter().find_map(|(key, s)| {
+        let def = services::by_key(key)?;
+        def.eager(&s.scopes).map(|scope| format!("{key} {scope}"))
+    });
+    m.load.eager = eager_set.unwrap_or(false);
+    if let Some(why) = forced {
+        if eager_set == Some(false) {
+            ck.bad(
+                path!["load", "eager"],
+                format!("a plugin with {why} loads at start; remove eager = false"),
+            );
+        }
+        m.load.eager = true;
+    }
+    m.load.lazy = !m.load.eager;
+}
+
+/// Checks one `[load] on` trigger against the rest of the manifest.
+fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
+    let Some((kind, value)) = trigger.split_once(':') else {
+        return Err(format!(
+            "{trigger:?} is not a trigger such as \"command:wt\" ({})",
+            TRIGGERS.join(", ")
+        ));
+    };
+    if value.is_empty() {
+        return Err(format!("{trigger:?} names nothing after {kind}:"));
+    }
+    match kind {
+        "command" if m.commands.contains_key(value) => Ok(()),
+        "command" => Err(format!("/{value} is not declared in [commands]")),
+        "key" => match value.strip_prefix(&format!("{}.", m.name)) {
+            Some(action) if m.keys.contains_key(action) => Ok(()),
+            Some(action) => Err(format!("{action:?} is not declared in [keys]")),
+            None => Err(format!(
+                "{value:?}: name one of this plugin's actions, as {}.<action>",
+                m.name
+            )),
+        },
+        "event" => {
+            let (service, signal) = value.split_once('.').unwrap_or((value, ""));
+            // Core watches the signal, so the plugin need not declare
+            // the service to load on it.
+            if services::by_name(service).is_none() {
+                return Err(format!("{service:?} is not a service, such as Sessions"));
+            }
+            let b = signal.as_bytes();
+            if b.first().is_some_and(u8::is_ascii_uppercase)
+                && b.iter().all(u8::is_ascii_alphanumeric)
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{value:?} is not a signal such as Sessions.TurnEnded"
+                ))
+            }
+        }
+        "file" if relative_glob(value) => Ok(()),
+        "file" => Err(format!(
+            "{value:?} must be a pattern relative to the folder's root"
+        )),
+        "folder" | "row" => Ok(()),
+        "tool" if m.tools.contains_key(value) => Ok(()),
+        "tool" => Err(format!("{value:?} is not declared in [tools]")),
+        _ => Err(format!(
+            "{kind:?} is not a trigger kind: {}",
+            TRIGGERS.join(", ")
+        )),
+    }
+}
+
+/// `[exports] version`: the version of what it exports.
+fn exports(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+    let Some(exports) = ck.table(t, &[], "exports") else {
+        return;
+    };
+    let at = path!["exports"];
+    ck.only(exports, &at, &["version"]);
+    if !exports.contains_key("version") {
+        ck.bad(
+            path!["exports", "version"],
+            "[exports] needs version = \"1.0.0\"",
+        );
+    }
+    m.exports = Some(Exports {
+        version: ck.version(exports, &at, "version"),
+        ..Exports::default()
+    });
+}
+
+/// `[storage]`: one quota and the named stores.
+fn storage(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
+    let Some(storage) = ck.table(t, &[], "storage") else {
+        return;
+    };
+    let at = path!["storage"];
+    ck.only(storage, &at, &["quota", "stores"]);
+    let quota = match storage.get("quota") {
+        None => QUOTA_DEFAULT,
+        Some(v) => match parse_size(v) {
+            Ok(n) if n <= QUOTA_MAX => n,
+            Ok(_) => {
+                ck.bad(
+                    path!["storage", "quota"],
+                    format!("quota is at most {} MiB", QUOTA_MAX >> 20),
+                );
+                QUOTA_DEFAULT
+            }
+            Err(e) => {
+                ck.bad(path!["storage", "quota"], format!("quota: {e}"));
+                QUOTA_DEFAULT
+            }
+        },
+    };
+    let mut stores = BTreeMap::new();
+    if let Some(declared) = ck.table(storage, &at, "stores") {
+        for (name, v) in declared {
+            let p = path!["storage", "stores", name];
+            if !setting_key(name) {
+                ck.bad(
+                    p.clone(),
+                    format!("{name:?} is not a store name: lowercase letters, digits and _"),
+                );
+            }
+            let Some(s) = v.as_table() else {
+                ck.bad(
+                    p,
+                    "a store is a table: [storage.stores.<name>] scope = \"...\"",
+                );
+                continue;
+            };
+            if let Some(store) = store(ck, s, &p) {
+                stores.insert(name.clone(), store);
+            }
+        }
+    }
+    m.storage = Some(Storage {
+        quota,
+        files: false,
+        log_quota: 0,
+        stores,
+    });
+}
+
+fn store(ck: &mut Ck<'_>, s: &Table, p: &[String]) -> Option<Store> {
+    ck.only(s, p, &["scope", "version", "schema", "record", "inherit"]);
+    let scope = ck.required_string(s, p, "scope");
+    if let Some(scope) = &scope
+        && !STORE_SCOPES.contains(&scope.as_str())
+    {
+        ck.bad(
+            path_of(p, "scope"),
+            format!("scope {scope:?} must be {}", STORE_SCOPES.join(", ")),
+        );
+    }
+    let version = match ck.integer(s, p, "version") {
+        None => 1,
+        Some(n) => match u32::try_from(n) {
+            Ok(n) if n >= 1 => n,
+            _ => {
+                ck.bad(path_of(p, "version"), "version is a whole number from 1");
+                1
+            }
+        },
+    };
+    let schema = match s.get("schema") {
+        Some(v) => store_type(ck, v, path_of(p, "schema")),
+        None => {
+            ck.bad(
+                path_of(p, "schema"),
+                "a store needs schema: a type such as \"string\", or a table of them",
+            );
+            None
+        }
+    };
+    let record = ck.boolean(s, p, "record").unwrap_or(false);
+    let inherit = ck.boolean(s, p, "inherit").unwrap_or(false);
+    if inherit && scope.as_deref() != Some("thread") {
+        ck.bad(
+            path_of(p, "inherit"),
+            "inherit is only for a scope = \"thread\" store",
+        );
+    }
+    Some(Store {
+        scope: scope?,
+        version,
+        schema: schema?,
+        record,
+        inherit,
+    })
+}
+
+/// A store's value type: `"string[]"`, `"number?"`, or a table of types.
+fn store_type(ck: &mut Ck<'_>, v: &Value, p: Vec<String>) -> Option<StoreType> {
+    match v {
+        Value::String(text) => {
+            let (rest, optional) = match text.strip_suffix('?') {
+                Some(rest) => (rest, true),
+                None => (text.as_str(), false),
+            };
+            let (base, list) = match rest.strip_suffix("[]") {
+                Some(base) => (base, true),
+                None => (rest, false),
+            };
+            if STORE_TYPES.contains(&base) {
+                Some(StoreType::Atom {
+                    base: base.to_string(),
+                    list,
+                    optional,
+                })
+            } else {
+                ck.bad(
+                    p,
+                    format!(
+                        "{text:?} is not a type: {}, with [] for a list and ? for optional",
+                        STORE_TYPES.join(", ")
+                    ),
+                );
+                None
+            }
+        }
+        Value::Table(t) if !t.is_empty() => {
+            let mut fields = BTreeMap::new();
+            for (field, v) in t {
+                let fp = path_of(&p, field);
+                let b = field.as_bytes();
+                if !b
+                    .first()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+                    || !b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                {
+                    ck.bad(fp.clone(), format!("{field:?} is not a field name"));
+                }
+                if let Some(ty) = store_type(ck, v, fp) {
+                    fields.insert(field.clone(), ty);
+                }
+            }
+            Some(StoreType::Table(fields))
+        }
+        _ => {
+            ck.bad(p, "a type is text such as \"string\", or a table of types");
+            None
+        }
+    }
+}

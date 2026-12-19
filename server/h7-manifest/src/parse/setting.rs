@@ -43,8 +43,15 @@ pub(super) fn parse_setting(
     s: &Table,
     p: &[String],
     network: &[String],
+    v3: bool,
 ) -> Option<Setting> {
-    ck.only(s, p, SETTING_KEYS);
+    if v3 {
+        let mut keys = SETTING_KEYS.to_vec();
+        keys.push("folder");
+        ck.only(s, p, &keys);
+    } else {
+        ck.only(s, p, SETTING_KEYS);
+    }
     let kind = parse_kind(ck, s, p, true)?;
     let optional = ck.boolean(s, p, "optional").unwrap_or(false);
     let secret = ck.boolean(s, p, "secret").unwrap_or(false);
@@ -64,7 +71,14 @@ pub(super) fn parse_setting(
         deprecated: ck.string(s, p, "deprecated"),
         renamed_from: ck.string(s, p, "renamed_from"),
         hosts: Vec::new(),
+        folder: v3 && ck.boolean(s, p, "folder").unwrap_or(false),
     };
+    if setting.folder && (secret || s.contains_key("hosts")) {
+        ck.bad(
+            path_of(p, "folder"),
+            "a secret setting, or one with hosts, cannot be set by a folder",
+        );
+    }
     if let Some(old) = &setting.renamed_from
         && (!setting_key(old) || old == key)
     {
@@ -95,10 +109,14 @@ pub(super) fn parse_setting(
             for host in hosts {
                 match normalize_host(&host) {
                     Ok(h) if host_covered(&h, network) => setting.hosts.push(h),
-                    Ok(h) => ck.bad(
-                        hp.clone(),
-                        format!("{h} is not under [permissions] network"),
-                    ),
+                    Ok(h) => {
+                        let net = if v3 {
+                            "[services] net hosts"
+                        } else {
+                            "[permissions] network"
+                        };
+                        ck.bad(hp.clone(), format!("{h} is not under {net}"));
+                    }
                     Err(e) => ck.bad(hp.clone(), e),
                 }
             }

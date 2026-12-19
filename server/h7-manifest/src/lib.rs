@@ -6,7 +6,7 @@
 //! each, when it loads, its commands and keys, its typed settings and its
 //! error codes.
 //!
-//! - [`parse`] reads one `plugin.toml` (schema 2, or the old schema 1).
+//! - [`parse`] reads one `plugin.toml` (schema 3 or 2, or the old schema 1).
 //! - [`parse_dir`] reads a plugin folder: its `plugin.toml`, or a stub from
 //!   its `--!` header lines when it has none.
 //! - [`effective_settings`] gives a plugin's settings from `config.toml`.
@@ -37,7 +37,7 @@ pub use settings::{
 };
 
 /// The newest manifest schema.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
 /// Names no plugin may take: H7's own config tables and words.
 pub const RESERVED: &[&str] = &[
@@ -69,7 +69,8 @@ pub const HOOK_PERMISSIONS: &[&str] = &["guard", "context", "prompt", "alter", "
 /// A parsed manifest.
 #[derive(Debug, Clone)]
 pub struct Manifest {
-    /// 1 for an old manifest (or none), 2 for the current one.
+    /// 1 for an old manifest (or none), 2 for the v1 plugin API, 3 for
+    /// plugin system v2.
     pub schema: u32,
     pub name: String,
     pub version: semver::Version,
@@ -78,6 +79,8 @@ pub struct Manifest {
     pub license: Option<String>,
     pub repository: Option<String>,
     pub keywords: Vec<String>,
+    /// Schema 3: the library's categories.
+    pub categories: Vec<String>,
     pub changelog: Option<String>,
     /// H7 ships and seeds it.
     pub default: bool,
@@ -85,9 +88,14 @@ pub struct Manifest {
     pub dependencies: BTreeMap<String, Dep>,
     pub conflicts: BTreeMap<String, Conflict>,
     pub permissions: Permissions,
+    /// Schema 3: `[services]`, the services it uses. Declaring one is the
+    /// permission to use it.
+    pub services: BTreeMap<String, Service>,
     pub load: Load,
     pub commands: BTreeMap<String, Decl>,
     pub keys: BTreeMap<String, KeyDecl>,
+    /// Schema 3: `[tools.<name>]`, the tools it gives the agent.
+    pub tools: BTreeMap<String, ToolDecl>,
     /// In file order, which is the order of the settings form.
     pub settings: Vec<Setting>,
     pub errors: BTreeMap<String, ErrorDoc>,
@@ -127,10 +135,38 @@ pub struct Decl {
     pub description: String,
 }
 
+/// A key: in schema 2 a key such as `ctrl+b`, in schema 3 an action with
+/// its default keys.
 #[derive(Debug, Clone)]
 pub struct KeyDecl {
     pub description: String,
     pub after_ms: Option<u64>,
+    /// Schema 3: the default keys (`"ctrl+b"`, a chord `"<leader>g s"`).
+    pub keys: Vec<String>,
+    /// Schema 3: `global` (the default), `composer`, `transcript` or
+    /// `surface`.
+    pub mode: Option<String>,
+}
+
+/// A service a schema-3 manifest declares.
+#[derive(Debug, Clone)]
+pub struct Service {
+    pub req: semver::VersionReq,
+    /// The named scopes, with the ones they imply, sorted.
+    pub scopes: Vec<String>,
+    /// Parameters, such as Net `hosts` or Exec `programs`, normalized.
+    pub params: BTreeMap<String, Vec<String>>,
+    pub why: Option<String>,
+}
+
+/// A tool the agent can call (`[tools.<name>]`).
+#[derive(Debug, Clone)]
+pub struct ToolDecl {
+    pub description: String,
+    /// The install prompt offers to allow it without asking.
+    pub read_only: bool,
+    /// The call's time limit: 30 s unless it says more, at most 600 s.
+    pub timeout_ms: u64,
 }
 
 /// What a plugin may ask for, each with the reason shown when it asks.
@@ -191,6 +227,12 @@ pub struct Load {
     pub events: Vec<String>,
     /// Globs matched at a folder's root when a session opens there.
     pub files: Vec<String>,
+    /// Schema 3: the triggers that load it, such as `command:wt`.
+    pub on: Vec<String>,
+    /// Schema 3: load at start.
+    pub eager: bool,
+    /// Schema 3: the heap limit, in bytes.
+    pub memory: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -199,6 +241,8 @@ pub struct Exports {
     pub provides: BTreeMap<String, semver::Version>,
     /// Interface to the range used.
     pub uses: BTreeMap<String, semver::VersionReq>,
+    /// Schema 3: the version of what it exports.
+    pub version: Option<semver::Version>,
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +252,34 @@ pub struct Storage {
     pub files: bool,
     /// Bytes.
     pub log_quota: u64,
+    /// Schema 3: `[storage.stores.<name>]`.
+    pub stores: BTreeMap<String, Store>,
+}
+
+/// A named store (schema 3).
+#[derive(Debug, Clone)]
+pub struct Store {
+    /// `global`, `folder` or `thread`.
+    pub scope: String,
+    /// 1 or more; a bump needs a migration.
+    pub version: u32,
+    pub schema: StoreType,
+    /// One value per target.
+    pub record: bool,
+    /// A thread store a fork copies.
+    pub inherit: bool,
+}
+
+/// A store's value type: `"string"`, `"number"`, `"boolean"` or `"any"`,
+/// with `[]` for a list and `?` for optional, or a table of them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StoreType {
+    Atom {
+        base: String,
+        list: bool,
+        optional: bool,
+    },
+    Table(BTreeMap<String, StoreType>),
 }
 
 #[derive(Debug, Clone, Default)]
