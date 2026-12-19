@@ -304,9 +304,10 @@ of `ci`: if your change touches those paths, check that it is green.
 The `parity` job runs on every change. It checks the parity ledger
 (`qa/parity/`): the rows a pull request ticks with `Parity:` lines in its
 description must be done in the ledger, with a test and the pull
-request's number, and v1 plugin code may be deleted (or renamed away)
-only once its area's rows are done. Editing the description re-runs the
-job (`parity-body.yml`). `qa/parity/README.md` has the details.
+request's number, every row it marks done must be ticked, and v1 plugin
+code may be deleted (or renamed away) only once its area's rows are
+done. Editing the description starts a new CI run. `qa/parity/README.md`
+has the details.
 
 Reports:
 

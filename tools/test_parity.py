@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import subprocess
 import tempfile
 import textwrap
 import tomllib
@@ -21,6 +22,7 @@ spec.loader.exec_module(coverage)
 
 # Built in pieces so this file never counts as a test for a real row.
 MARK = "par" + "ity:"
+CRATE = '[package]\nname = "x"\n'
 
 LEDGER = """
 [areas.git]
@@ -95,12 +97,13 @@ class RepoCase(unittest.TestCase):
 class FindTestsTest(RepoCase):
     def test_finds_comment_markers_in_each_language(self):
         repo = self.repo(files={
-            "plugins/git/tests/branch.luau": f"-- {MARK} P-GIT-01\nreturn {{}}\n",
+            "plugins/git/branch.spec.luau": f"-- {MARK} P-GIT-01\nreturn {{}}\n",
+            "server/h7-api/Cargo.toml": CRATE,
             "server/h7-api/tests/git.rs": f"// {MARK} P-GIT-02, P-SAVER-01\nfn t() {{}}\n",
             "tools/test_x.py": f"# {MARK} P-NOTIFY-04\n",
         })
         tests = repo.tests()
-        self.assertEqual(tests["P-GIT-01"], ["plugins/git/tests/branch.luau"])
+        self.assertEqual(tests["P-GIT-01"], ["plugins/git/branch.spec.luau"])
         self.assertEqual(tests["P-GIT-02"], ["server/h7-api/tests/git.rs"])
         self.assertEqual(tests["P-SAVER-01"], ["server/h7-api/tests/git.rs"])
         self.assertEqual(tests["P-NOTIFY-04"], ["tools/test_x.py"])
@@ -115,13 +118,13 @@ class FindTestsTest(RepoCase):
         self.assertEqual(repo.tests(), {})
 
     def test_a_marker_needs_a_comment(self):
-        repo = self.repo(files={"tests/a.rs": f'let s = "{MARK} P-GIT-01";\n'})
+        repo = self.repo(files={"a.spec.luau": f'local s = "{MARK} P-GIT-01"\n'})
         self.assertEqual(repo.tests(), {})
 
     def test_a_marker_in_a_string_does_not_count(self):
         repo = self.repo(files={
-            "tests/a.rs": f'let s = "// {MARK} P-GIT-01";\n',
-            "tests/b.luau": f'local s = "-- {MARK} P-GIT-02" -- {MARK} P-SAVER-01\n',
+            "a.test.ts": f'let s = "// {MARK} P-GIT-01";\n',
+            "b.spec.luau": f'local s = "-- {MARK} P-GIT-02" -- {MARK} P-SAVER-01\n',
         })
         self.assertEqual(repo.tests(), {})
 
@@ -136,7 +139,7 @@ class FindTestsTest(RepoCase):
     def test_test_files_by_name_and_rust_test_modules(self):
         repo = self.repo(files={
             "clients/tui/src/git.test.ts": f"// {MARK} P-GIT-01\n",
-            "plugins/git/branch_spec.luau": f"  -- {MARK} P-GIT-02\n",
+            "plugins/git/branch.spec.luau": f"  -- {MARK} P-GIT-02\n",
             "qa/scenarios/git/branch.toml": f"# {MARK} P-SAVER-01\n",
             "server/h7-api/src/lib.rs": f"// {MARK} P-NOTIFY-01\n#[cfg(test)]\nfn helper() {{}}\n"
                                         f"#[cfg(test)]\nmod tests {{\n    fn t() {{\n        // {MARK} P-NOTIFY-02\n"
@@ -146,11 +149,99 @@ class FindTestsTest(RepoCase):
         })
         self.assertEqual(repo.tests(), {
             "P-GIT-01": ["clients/tui/src/git.test.ts"],
-            "P-GIT-02": ["plugins/git/branch_spec.luau"],
+            "P-GIT-02": ["plugins/git/branch.spec.luau"],
             "P-SAVER-01": ["qa/scenarios/git/branch.toml"],
             "P-NOTIFY-02": ["server/h7-api/src/lib.rs"],
             "P-NOTIFY-05": ["server/h7-api/src/net/tests.rs"],
         })
+
+    def test_only_files_a_runner_runs_count(self):
+        # The plugin runner runs *.spec.luau only; a crate's tests/ folder
+        # holds Rust tests, but src/plugin_test.rs is production code.
+        repo = self.repo(files={
+            "plugins/git/tests/branch.luau": f"-- {MARK} P-GIT-01\n",
+            "plugins/git/tests/branch.lua": f"-- {MARK} P-GIT-01\n",
+            "server/h7-server/Cargo.toml": CRATE,
+            "server/h7-server/src/plugin_test.rs": f"// {MARK} P-GIT-02\n",
+            "server/h7-server/src/tests/helpers.rs": f"// {MARK} P-GIT-02\n",
+            "docs/tests/x.py": f"# {MARK} P-SAVER-01\n",
+            "clients/tui/test/helpers.ts": f"// {MARK} P-SAVER-01\n",
+            "qa/fixtures/x.toml": f"# {MARK} P-SAVER-01\n",
+            "tests/a.rs": f"// {MARK} P-SAVER-01\n",
+        })
+        self.assertEqual(repo.tests(), {})
+        self.assertFalse(coverage.is_test_file("server/h7-server/src/plugin_test.rs", {"server/h7-server"}))
+        self.assertTrue(coverage.is_test_file("server/h7-server/tests/registry.rs", {"server/h7-server"}))
+        self.assertFalse(coverage.is_test_file("plugins/git/tests/branch.luau"))
+        self.assertTrue(coverage.is_test_file("plugins/git/tests/branch.spec.luau"))
+
+    def test_out_of_line_test_modules_by_their_declaration(self):
+        repo = self.repo(files={
+            "server/h7-core/src/lib.rs": "pub mod agents;\n#[cfg(test)]\nmod backend_tests;\nmod home;\n",
+            "server/h7-core/src/backend_tests.rs": f"// {MARK} P-GIT-01\nmod fixtures;\n",
+            "server/h7-core/src/backend_tests/fixtures.rs": f"// {MARK} P-GIT-02\n",
+            "server/h7-core/src/home.rs": f"// {MARK} P-SAVER-01\n",
+            "server/h7-core/src/agents/mod.rs": '#[cfg(test)]\n#[path = "agents_check.rs"]\nmod check;\n'
+                                                "#[cfg(test)]\nmod tests {\n    mod deep;\n}\n",
+            "server/h7-core/src/agents/agents_check.rs": f"// {MARK} P-NOTIFY-01\n",
+            "server/h7-core/src/agents/tests/deep.rs": f"// {MARK} P-NOTIFY-02\n",
+            # Only a declaration in code counts, not one in a comment.
+            "server/h7-core/src/x.rs": "// #[cfg(test)] mod y;\n",
+            "server/h7-core/src/x/y.rs": f"// {MARK} P-NOTIFY-03\n",
+        })
+        self.assertEqual(repo.tests(), {
+            "P-GIT-01": ["server/h7-core/src/backend_tests.rs"],
+            "P-GIT-02": ["server/h7-core/src/backend_tests/fixtures.rs"],
+            "P-NOTIFY-01": ["server/h7-core/src/agents/agents_check.rs"],
+            "P-NOTIFY-02": ["server/h7-core/src/agents/tests/deep.rs"],
+        })
+
+    def test_braces_in_strings_comments_and_chars_do_not_end_a_test_module(self):
+        lib = (
+            "#[cfg(test)]\nmod tests {\n"
+            '    fn a() { assert_eq!(f("a{}b"), "}{}abc}"); }\n'
+            '    fn b() { let r = r#"}}"#; let c = \'}\'; let d = \'\\\'\'; let e = b"}"; }\n'
+            "    // a } in a comment\n"
+            "    /* } /* nested } */ } */\n"
+            "    fn c<'a>(x: &'a str) -> &'a str { x }\n"
+            f"    // {MARK} P-GIT-01\n"
+            "}\n"
+            f"// {MARK} P-GIT-02\n"
+        )
+        repo = self.repo(files={"server/h7-api/src/lib.rs": lib})
+        self.assertEqual(repo.tests(), {"P-GIT-01": ["server/h7-api/src/lib.rs"]})
+
+    def test_rust_module_paths_follow_inline_modules_and_attributes(self):
+        repo = self.repo(files={
+            # A test module inside an inline production module.
+            "server/h7-api/src/lib.rs": "mod api;\nmod net {\n    #[cfg(test)]\n    mod api;\n}\n"
+                                        '#[path = "real.rs"]\n#[cfg(test)]\nmod cases;\n',
+            "server/h7-api/src/api.rs": f"// {MARK} P-GIT-01\n",
+            "server/h7-api/src/net/api.rs": f"// {MARK} P-GIT-02\n",
+            "server/h7-api/src/real.rs": f"// {MARK} P-SAVER-01\n",
+            "server/h7-api/src/cases.rs": f"// {MARK} P-NOTIFY-01\n",
+        })
+        self.assertEqual(repo.tests(), {
+            "P-GIT-02": ["server/h7-api/src/net/api.rs"],
+            "P-SAVER-01": ["server/h7-api/src/real.rs"],
+        })
+
+    def test_a_marker_inside_a_rust_string_does_not_count(self):
+        raw = 'r#"\n' + f"// {MARK} P-GIT-01\n" + '"#'
+        repo = self.repo(files={
+            "server/h7-api/src/lib.rs": "#[cfg(test)]\nmod tests;\n",
+            "server/h7-api/src/tests.rs": f"const S: &str = {raw};\n// {MARK} P-GIT-02\n",
+            "server/h7-api/src/x.rs": '#[cfg(test)]\nmod tests {\n    const C: &CStr = cr#"}"#;\n'
+                                      f'    const D: &CStr = c"}}";\n    // {MARK} P-SAVER-01\n}}\n',
+        })
+        self.assertEqual(repo.tests(), {
+            "P-GIT-02": ["server/h7-api/src/tests.rs"],
+            "P-SAVER-01": ["server/h7-api/src/x.rs"],
+        })
+
+    def test_a_byte_order_mark_does_not_hide_a_marker(self):
+        repo = self.repo(files={"a.spec.luau": f"\ufeff-- {MARK} P-GIT-01\n"})
+        self.assertEqual(repo.tests(), {"P-GIT-01": ["a.spec.luau"]})
 
 
 class CheckLedgerTest(RepoCase):
@@ -202,7 +293,7 @@ prs = []
         self.assertEqual(problems, ["P-GIT-01: done, but prs is empty",
                                     f"P-GIT-01: done, but no test names it (a `{MARK} P-GIT-01` comment)"])
         repo = self.repo(done.replace('status = "done"\nprs = []', 'status = "done"\nprs = [12]'),
-                         files={"tests/t.luau": f"-- {MARK} P-GIT-01\n"})
+                         files={"t.spec.luau": f"-- {MARK} P-GIT-01\n"})
         self.assertEqual(coverage.check_ledger(repo.ledger(), repo.tests()), [])
 
     def test_an_area_needs_v1_paths(self):
@@ -227,7 +318,7 @@ class ParityLinesTest(unittest.TestCase):
 # P-GIT-01 done in pull request 5, with a test.
 GIT_01_DONE = LEDGER.replace('status = "open"\nprs = []\n\n[[rows]]\nid = "P-GIT-02"',
                              'status = "done"\nprs = [5]\n\n[[rows]]\nid = "P-GIT-02"')
-GIT_01_TEST = {"tests/t.luau": f"-- {MARK} P-GIT-01\n"}
+GIT_01_TEST = {"plugins/git/t.spec.luau": f"-- {MARK} P-GIT-01\n"}
 
 
 class CheckPrTest(RepoCase):
@@ -264,9 +355,10 @@ class CheckPrTest(RepoCase):
 
     def test_deleting_v1_code_passes_when_its_rows_are_done(self):
         ledger = GIT_01_DONE.replace('status = "open"\nprs = []', 'status = "done"\nprs = [6]', 1)
-        repo = self.repo(ledger, files={"tests/t.rs": f"// {MARK} P-GIT-01, P-GIT-02\n"})
+        repo = self.repo(ledger, files={"t.spec.luau": f"-- {MARK} P-GIT-01, P-GIT-02\n"})
+        base = self.repo(GIT_01_DONE).ledger()
         problems, _ = coverage.check_pr(repo.ledger(), repo.tests(), "Parity: P-GIT-02",
-                                        ["plugin-registry/git/init.luau", "docs/old.md"], pr=6)
+                                        ["plugin-registry/git/init.luau", "docs/old.md"], base=base, pr=6)
         self.assertEqual(problems, [])
 
     def test_renaming_v1_code_away_counts_as_deleting_it(self):
@@ -298,7 +390,11 @@ class CheckPrTest(RepoCase):
         self.assertEqual([r["id"] for r in head.ledger()["rows"]], ["P-SAVER-01"])
         problems, _ = coverage.check_pr(head.ledger(), head.tests(), "",
                                         ["plugin-registry/git/init.luau"], base=base)
+        open_git = "area git has rows that are not done: P-GIT-01, P-GIT-02"
         self.assertEqual(problems, [
+            f"[areas.git]: drops v1 path plugin-registry/git/, but {open_git}",
+            f"P-GIT-01: removed from area git, but {open_git}",
+            f"P-GIT-02: removed from area git, but {open_git}",
             "plugin-registry/git/init.luau: deletes v1 code of area git, "
             "which has rows that are not done: P-GIT-01, P-GIT-02",
         ])
@@ -315,9 +411,97 @@ class CheckPrTest(RepoCase):
         problems, _ = coverage.check_pr(head.ledger(), head.tests(), "",
                                         ["plugin-registry/saver/init.luau"], base=base)
         self.assertEqual(problems, [
+            "[areas.saver]: removed, but area saver has rows that are not done: P-SAVER-01",
             "plugin-registry/saver/init.luau: deletes v1 code of area saver, "
             "which has rows that are not done: P-SAVER-01",
         ])
+
+    def test_a_row_marked_done_must_be_ticked_with_the_pr(self):
+        # The git rows done, no Parity line, and git's v1 code deleted.
+        both = GIT_01_DONE.replace('status = "open"\nprs = []', 'status = "done"\nprs = [1]', 1)
+        repo = self.repo(both, files={"t.spec.luau": f"-- {MARK} P-GIT-01, P-GIT-02\n"})
+        base = self.repo().ledger()
+        problems, _ = coverage.check_pr(repo.ledger(), repo.tests(), "",
+                                        ["plugin-registry/git/init.luau"], base=base, pr=695)
+        self.assertEqual(problems, [
+            "P-GIT-01: marked done, but no `Parity:` line in the description ticks it",
+            "P-GIT-02: marked done, but no `Parity:` line in the description ticks it",
+        ])
+        # Ticked, they must list the pull request.
+        problems, _ = coverage.check_pr(repo.ledger(), repo.tests(), "Parity: P-GIT-01, P-GIT-02",
+                                        [], base=base, pr=695)
+        self.assertEqual(problems, ["P-GIT-01: ticked, but its prs in the ledger do not list 695",
+                                    "P-GIT-02: ticked, but its prs in the ledger do not list 695"])
+        # Rows done in the base need no tick; with no base ledger every done
+        # row is new.
+        problems, _ = coverage.check_pr(repo.ledger(), repo.tests(), "Parity: P-GIT-02",
+                                        [], base=self.repo(GIT_01_DONE).ledger(), pr=1)
+        self.assertEqual(problems, [])
+        problems, _ = coverage.check_pr(repo.ledger(), repo.tests(), "Parity: P-GIT-02", [], pr=1)
+        self.assertEqual(problems, ["P-GIT-01: marked done, but no `Parity:` line in the description ticks it"])
+
+    def test_an_open_area_keeps_its_v1_paths_and_rows(self):
+        base = self.repo(LEDGER.replace('v1 = ["plugin-registry/git/"]',
+                                        'v1 = ["plugin-registry/git/", "plugin-registry/gitx/"]')).ledger()
+        open_git = "area git has rows that are not done: P-GIT-01, P-GIT-02"
+        # Dropping a v1 path, with no deletion yet.
+        head = self.repo()
+        problems, _ = coverage.check_pr(head.ledger(), head.tests(), "", [], base=base)
+        self.assertEqual(problems, [f"[areas.git]: drops v1 path plugin-registry/gitx/, but {open_git}"])
+        # Dropping a row.
+        head = self.repo(LEDGER.replace('v1 = ["plugin-registry/git/"]',
+                                        'v1 = ["plugin-registry/git/", "plugin-registry/gitx/"]')
+                         .replace('[[rows]]\nid = "P-GIT-02"\narea = "git"', '[[rows]]\nid = "P-SAVER-02"\narea = "saver"'))
+        problems, _ = coverage.check_pr(head.ledger(), head.tests(), "", [], base=base)
+        self.assertEqual(problems, [f"P-GIT-02: removed from area git, but {open_git}"])
+        # Adding a v1 path, or rewording a row, is fine.
+        head = self.repo(LEDGER.replace('v1 = ["plugin-registry/git/"]',
+                                        'v1 = ["plugin-registry/git/", "plugin-registry/gitx", "plugins/git/"]')
+                         .replace("the segment says main", "the status bar says main"))
+        problems, _ = coverage.check_pr(head.ledger(), head.tests(), "", [], base=base)
+        self.assertEqual(problems, [])
+
+    def test_a_finished_area_may_drop_its_v1_paths(self):
+        # M8.9 deletes sparkle/ once motion is done.
+        done = LEDGER.replace('id = "P-SAVER-01"\narea = "saver"\ngiven = "5 idle minutes"\nwhen = ""\n'
+                            'then = "the Game of Life screen"\nstatus = "open"\nprs = []',
+                            'id = "P-SAVER-01"\narea = "saver"\ngiven = "5 idle minutes"\nwhen = ""\n'
+                            'then = "the Game of Life screen"\nstatus = "done"\nprs = [5]')
+        files = {"t.spec.luau": f"-- {MARK} P-SAVER-01\n"}
+        base = self.repo(done, files).ledger()
+        head = self.repo(done.replace('v1 = ["plugin-registry/saver/"]', 'v1 = ["plugins/saver/"]'), files)
+        problems, _ = coverage.check_pr(head.ledger(), head.tests(), "", ["plugin-registry/saver/init.luau"],
+                                        base=base)
+        self.assertEqual(problems, [])
+
+    def test_a_rename_into_another_area_counts_as_deleting_it(self):
+        # fork is done; git is not.
+        ledger = LEDGER.replace('[areas.saver]', '[areas.fork]\nv1 = ["plugin-registry/fork/"]\n\n[areas.saver]')
+        repo = self.repo(ledger)
+        problems, _ = coverage.check_pr(repo.ledger(), repo.tests(), "", [],
+                                        [("plugin-registry/git/init.luau", "plugin-registry/fork/git.luau")])
+        self.assertEqual(problems, [
+            "plugin-registry/git/init.luau: deletes v1 code of area git, "
+            "which has rows that are not done: P-GIT-01, P-GIT-02",
+        ])
+
+    def test_windows_paths_and_byte_order_marks(self):
+        self.assertEqual(coverage.parity_ids("\ufeffParity: P-GIT-01"), (["P-GIT-01"], []))
+        repo = self.repo()
+        problems, _ = coverage.check_pr(repo.ledger(), repo.tests(), "", ["plugin-registry\\git\\init.luau"],
+                                        [(".\\plugin-registry\\saver\\a.luau", "attic\\a.luau")])
+        self.assertEqual(problems, [
+            "plugin-registry/git/init.luau: deletes v1 code of area git, "
+            "which has rows that are not done: P-GIT-01, P-GIT-02",
+            "plugin-registry/saver/a.luau: deletes v1 code of area saver, "
+            "which has rows that are not done: P-SAVER-01",
+        ])
+
+    def test_a_row_without_an_id_is_a_ledger_problem(self):
+        base = self.repo().ledger()
+        head = self.repo(LEDGER.replace('id = "P-GIT-02"\n', "", 1))
+        problems, _ = coverage.check_pr(head.ledger(), head.tests(), "", [], base=base)
+        self.assertIn("?: missing field id", problems)
 
     def test_deleting_other_code_passes(self):
         repo = self.repo()
@@ -335,7 +519,7 @@ class CheckPrTest(RepoCase):
 class ReportTest(RepoCase):
     def test_counts_done_rows_per_area(self):
         ledger = LEDGER.replace('status = "open"\nprs = []', 'status = "done"\nprs = [5]', 1)
-        repo = self.repo(ledger, files={"tests/t.luau": f"-- {MARK} P-GIT-01\n"})
+        repo = self.repo(ledger, files={"t.spec.luau": f"-- {MARK} P-GIT-01\n"})
         text = coverage.report(repo.ledger())
         self.assertIn("| git | 1 | 2 | 50% |", text)
         self.assertIn("| saver | 0 | 1 | 0% |", text)
@@ -395,6 +579,51 @@ class MainTest(RepoCase):
         code, out = self.run_main(*args, "--base-ledger", str(base.root / "qa" / "parity" / "ledger.toml"))
         self.assertEqual(code, 1)
         self.assertIn("plugin-registry/git/init.luau: deletes v1 code of area git", out)
+
+    def test_pr_reads_windows_files(self):
+        repo = self.repo(GIT_01_DONE, files=GIT_01_TEST)
+        (repo.root / "body").write_bytes("\ufeffParity: P-GIT-01\r\n".encode("utf-8"))
+        (repo.root / "removed").write_bytes("\ufeffplugin-registry\\saver\\init.luau\r\n".encode("utf-8"))
+        (repo.root / "renamed").write_bytes("\ufeff".encode("utf-8"))
+        code, out = self.run_main("pr", "--root", str(repo.root), "--body", str(repo.root / "body"),
+                                  "--removed", str(repo.root / "removed"),
+                                  "--renamed", str(repo.root / "renamed"), "--pr", "5")
+        self.assertEqual(code, 1)
+        self.assertIn("ticks P-GIT-01", out)
+        self.assertIn("plugin-registry/saver/init.luau: deletes v1 code of area saver", out)
+
+    def test_pr_reads_git_diff_output(self):
+        repo = self.repo()
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"]
+        for path in ["plugin-registry/git/a é.luau", "plugin-registry/git/c d.luau",
+                     "plugin-registry/saver/s.luau", "plugin-registry/saver/keep.luau"]:
+            repo.write(path, f"-- {path} " + "x" * 200 + "\n")
+        run = lambda *a: subprocess.run(git + list(a), cwd=repo.root, check=True, capture_output=True)
+        run("init", "-q")
+        run("add", "-A")
+        run("commit", "-qm", "base")
+        (repo.root / "plugin-registry/git/a é.luau").unlink()
+        (repo.root / "plugin-registry/saver").joinpath("s.luau").rename(repo.root / "attic.luau")
+        (repo.root / "plugin-registry/git/c d.luau").rename(repo.root / "plugin-registry/git/e f.luau")
+        run("add", "-A")
+        run("commit", "-qm", "head")
+        diff = run("diff", "--name-status", "-z", "-M", "--diff-filter=DR", "HEAD^1", "HEAD").stdout
+        (repo.root / "diff").write_bytes(diff)
+        repo.write("body", "")
+        removed, renamed = coverage.read_name_status(repo.root / "diff")
+        self.assertEqual(removed, ["plugin-registry/git/a é.luau"])
+        self.assertEqual(sorted(renamed), [("plugin-registry/git/c d.luau", "plugin-registry/git/e f.luau"),
+                                           ("plugin-registry/saver/s.luau", "attic.luau")])
+        code, out = self.run_main("pr", "--root", str(repo.root), "--body", str(repo.root / "body"),
+                                  "--diff", str(repo.root / "diff"))
+        self.assertEqual(code, 1)
+        self.assertIn("plugin-registry/git/a é.luau: deletes v1 code of area git", out)
+        self.assertIn("plugin-registry/saver/s.luau: deletes v1 code of area saver", out)
+        self.assertNotIn("c d.luau", out)
+        # A tab, which Windows paths cannot hold: -z leaves it unquoted.
+        repo.write("diff", "D\0plugin-registry/git/a\tb.luau\0R087\0x/y.luau\0z.luau\0")
+        self.assertEqual(coverage.read_name_status(repo.root / "diff"),
+                         (["plugin-registry/git/a\tb.luau"], [("x/y.luau", "z.luau")]))
 
     def test_report(self):
         repo = self.repo()

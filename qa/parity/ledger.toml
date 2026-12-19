@@ -4,13 +4,15 @@
 # P-GIT-02` lines in its body; each ticked row needs an automated test that
 # names it in a comment (`-- parity: P-GIT-01`). The PR also sets the row's
 # status to "done" and adds its number to `prs`: a ticked row that is not
-# done, or does not list the PR, fails.
+# done, or does not list the PR, fails, and so does a row marked done but
+# not ticked.
 #
 # `[areas.<name>] v1` lists the v1 code of an area: a pull request that
-# deletes a file there, or renames it out of every area's v1 paths, fails
+# deletes a file there, or renames it out of the area's v1 paths, fails
 # while the area has rows that are not done. The base branch's ledger counts
-# too: dropping a path or a row here does not let the deletion through. qa/parity/coverage.py checks all this
-# (README.md in this folder).
+# too, and while an area has rows that are not done a pull request may not
+# drop it, one of its v1 paths or one of its rows. qa/parity/coverage.py
+# checks all this (README.md in this folder).
 #
 # Row fields: id, area, given, when, then, status ("open" or "done"), prs
 # (pull request numbers), and `new = true` for v2 behaviour v1 does not have.

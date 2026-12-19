@@ -19,6 +19,9 @@ on:
   push:
     branches: [staging, master]
   pull_request:
+    # `edited`: the parity job reads the description, so a new description
+    # (or base branch) gets a new run, and `ci` waits for it.
+    types: [opened, synchronize, reopened, edited]
   merge_group:
   workflow_dispatch:
 
@@ -602,8 +605,8 @@ jobs:
   # area's v1 code only once the area's rows are done. The base branch's
   # ledger counts too, so dropping a v1 path or a row does not get past it.
   # It runs on every change: it takes seconds, and a deletion or a Parity
-  # line can come with any path. The body is read when the job starts;
-  # parity-body.yml re-runs this job when the body is edited.
+  # line can come with any path. Editing the description starts a new run
+  # (`edited` above), which cancels the old one.
   parity:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -612,6 +615,9 @@ jobs:
       pull-requests: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The merge commit and its parents: HEAD^1 is the base branch.
+          fetch-depth: 2
       - name: Ledger
         if: github.event_name != 'pull_request'
         run: python3 qa/parity/coverage.py check
@@ -621,24 +627,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP"
           gh api "repos/$REPO/pulls/$PR" --jq '.body // ""' > "$dir/body"
-          gh api --paginate "repos/$REPO/pulls/$PR/files" \
-            --jq '.[] | select(.status == "removed") | .filename' > "$dir/removed"
-          gh api --paginate "repos/$REPO/pulls/$PR/files" \
-            --jq '.[] | select(.status == "renamed") | "\(.previous_filename)\t\(.filename)"' > "$dir/renamed"
+          # Deletions and renames from git, not the files API (which stops
+          # at 3,000 files); -z keeps odd paths unquoted. Past git's rename
+          # limit a rename shows as a deletion, which fails closed.
+          git diff --name-status -z -M --diff-filter=DR HEAD^1 HEAD > "$dir/diff"
           # The base branch's ledger; empty while the base has none.
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          if git cat-file -e "$BASE_SHA:qa/parity/ledger.toml" 2>/dev/null; then
-            git show "$BASE_SHA:qa/parity/ledger.toml" > "$dir/base-ledger.toml"
+          if git cat-file -e "HEAD^1:qa/parity/ledger.toml" 2>/dev/null; then
+            git show "HEAD^1:qa/parity/ledger.toml" > "$dir/base-ledger.toml"
           else
             : > "$dir/base-ledger.toml"
           fi
-          python3 qa/parity/coverage.py pr --body "$dir/body" --removed "$dir/removed" \
-            --renamed "$dir/renamed" --base-ledger "$dir/base-ledger.toml" --pr "$PR"
+          python3 qa/parity/coverage.py pr --body "$dir/body" --diff "$dir/diff" \
+            --base-ledger "$dir/base-ledger.toml" --pr "$PR"
 
   # The plugin registry and the install handler: the index is up to date,
   # names are unique, dependencies resolve without cycles

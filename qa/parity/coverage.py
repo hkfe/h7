@@ -5,27 +5,35 @@ library only.
     coverage.py check [--root DIR]
         The ledger (qa/parity/ledger.toml) is well formed, and every row
         marked done has a pull request and a test that names it.
-    coverage.py pr --body FILE --removed FILE [--renamed FILE]
+    coverage.py pr --body FILE (--diff FILE | --removed FILE [--renamed FILE])
                    [--base-ledger FILE] [--pr N] [--root DIR]
         `check`, plus a pull request's own rules. FILE (--body) is its
-        description; its `Parity: P-GIT-01, P-GIT-02` lines tick rows, and
-        each ticked row must be done in the ledger (with N in its prs when
-        --pr is given). FILE (--removed) lists the paths it deletes, one
-        per line; FILE (--renamed) lists `old<TAB>new` renames, and a
-        rename out of every area's v1 paths counts as deleting `old`.
-        Deleting v1 code of an area fails while that area has rows that are
-        not done. FILE (--base-ledger) is the ledger of the base branch:
-        its areas and rows are kept too, so a pull request cannot drop
-        them to pass (an empty file means the base has no ledger).
+        description; its `Parity: P-GIT-01, P-GIT-02` lines tick rows. Each
+        ticked row must be done in the ledger (with N in its prs when --pr
+        is given), and each row the pull request marks done must be ticked.
+        FILE (--removed) lists the paths it deletes, one per line; FILE
+        (--renamed) lists `old<TAB>new` renames, and a rename out of an
+        area's v1 paths counts as deleting `old` from that area. FILE
+        (--diff) gives both as `git diff --name-status -z -M`. Deleting
+        v1 code of an area fails while that area has rows that are not
+        done. FILE (--base-ledger) is the ledger of the base branch (an
+        empty file means the base has none): its areas, v1 paths and rows
+        are kept too, and while an area has rows that are not done the pull
+        request may not drop the area, one of its v1 paths or one of its
+        rows.
     coverage.py report [--root DIR]
         Done rows per area, as a Markdown table.
 
 A test names a row in a comment line: `-- parity: P-GIT-01` (Luau),
 `// parity: ...` (Rust, TypeScript) or `# parity: ...` (Python, TOML).
-Only test files count: those under a tests/, test/, __tests__/ or spec/
-folder or qa/scenarios/, files named test_*, *_test.*, *.test.*,
-*_spec.*, *.spec.* or tests.rs, and the `#[cfg(test)] mod ... { }`
-blocks of other Rust files.
+Only files that a test runner runs count:
+- Luau: `*.spec.luau` (the plugin test runner);
+- TypeScript and JavaScript: `*.test.*`, `*_test.*`, `*.spec.*` and
+  `*_spec.*` (bun test);
+- Python: `test*.py` (unittest);
+- TOML: qa/scenarios/ (h7-qa);
+- Rust: a crate's tests/ folder, the `#[cfg(test)] mod name { }` blocks
+  of its other files, and the files of `#[cfg(test)] mod name;`.
 Problems are printed as GitHub `::error` lines and make the exit code 1.
 A Markdown summary goes to $GITHUB_STEP_SUMMARY when that is set.
 """
@@ -47,12 +55,18 @@ STATUSES = ("open", "done")
 
 # Where tests are looked for: source files, outside build output,
 # dependencies and this folder (the ledger names every row).
-TEST_SUFFIXES = {".luau", ".lua", ".rs", ".ts", ".tsx", ".js", ".mjs", ".py", ".toml"}
+TEST_SUFFIXES = {".luau", ".rs", ".ts", ".tsx", ".js", ".mjs", ".py", ".toml"}
 SKIP_DIRS = {".git", "target", "target-lanes", "node_modules", "dist", "__pycache__"}
 SKIP_PATHS = {"qa/parity"}
-TEST_DIRS = {"tests", "test", "__tests__", "spec"}
-TEST_TREES = ("qa/scenarios/",)
-RUST_TESTS = re.compile(r"#\[cfg\(test\)\]\s*mod\s+\w+\s*\{")
+BUN_TEST = re.compile(r"[._](?:test|spec)\.(?:ts|tsx|js|mjs)$")
+SCENARIOS = "qa/scenarios/"
+# Rust: a `mod name {` (an inline module) or `mod name;` (a module in a
+# file) item and the attributes before it (`#[cfg(test)]`, `#[path]`).
+RUST_MOD = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?\bmod\s+(\w+)\s*([{;])")
+CFG_TEST = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+RUST_PATH_ATTR = re.compile(r'#\[path\s*=\s*"([^"]*)"\s*\]')
+RUST_CHAR = re.compile(r"b?'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}|.))'")
+RUST_RAW_STRING = re.compile(r'[bc]?r(#*)"')
 # A comment line: only whitespace before the comment, so a marker inside
 # a string or after code does not count.
 MARKER = re.compile(r"^[ \t]*(?:--|//|#)[ \t]*parity:[ \t]*(P-[A-Z]+-\d+(?:[ \t]*,[ \t]*P-[A-Z]+-\d+)*)",
@@ -60,50 +74,191 @@ MARKER = re.compile(r"^[ \t]*(?:--|//|#)[ \t]*parity:[ \t]*(P-[A-Z]+-\d+(?:[ \t]
 PARITY_LINE = re.compile(r"^\s*Parity:(.*)$")
 
 
+def read_text(path):
+    """A text file, without a byte order mark."""
+    with open(path, encoding="utf-8-sig") as f:
+        return f.read()
+
+
 def load_ledger(root=ROOT):
-    with open(Path(root) / LEDGER, "rb") as f:
-        return tomllib.load(f)
+    return tomllib.loads(read_text(Path(root) / LEDGER))
 
 
-def is_test_file(rel):
-    """Whether a path (relative, `/` separators) is a test file."""
-    parts = rel.split("/")
-    if any(p in TEST_DIRS for p in parts[:-1]) or rel.startswith(TEST_TREES):
-        return True
-    name = parts[-1]
-    stem = name.split(".", 1)[0]
-    return (stem.startswith("test_") or stem.endswith(("_test", "_spec"))
-            or ".test." in name or ".spec." in name or name == "tests.rs")
+def norm_path(path):
+    """A repository path with `/` separators and no leading `./`."""
+    path = path.strip().lstrip("\ufeff").replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def is_test_file(rel, crates=()):
+    """Whether a runner runs a file as a test, by its path alone (relative,
+    `/` separators). `crates` are the folders of the Rust packages; the
+    files of `#[cfg(test)] mod name;` are found by rust_test_files."""
+    name = rel.rsplit("/", 1)[-1]
+    if name.endswith(".luau"):
+        return name.endswith(".spec.luau")
+    if name.endswith((".ts", ".tsx", ".js", ".mjs")):
+        return bool(BUN_TEST.search(name))
+    if name.endswith(".py"):
+        return name.startswith("test")
+    if name.endswith(".toml"):
+        return rel.startswith(SCENARIOS)
+    if name.endswith(".rs"):
+        return any(rel.startswith("tests/" if c == "." else f"{c}/tests/") for c in crates)
+    return False
+
+
+def rust_mask(text, comments=True):
+    """Rust source with its strings and char literals blanked, and its
+    comments too unless `comments` is false (same length, newlines kept),
+    so braces, `mod` and markers in them do not count."""
+    out = list(text)
+    n = len(text)
+
+    def blank(a, b):
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+
+    i = 0
+    while i < n:
+        c = text[i]
+        ident_before = i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+        comment = False
+        if text.startswith("//", i):
+            comment = True
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+        elif text.startswith("/*", i):
+            comment = True
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif text.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+        elif c in "bcr" and not ident_before and (m := RUST_RAW_STRING.match(text, i)):
+            end = text.find('"' + m.group(1), m.end())
+            j = n if end < 0 else end + 1 + len(m.group(1))
+        elif c == '"' or (c in "bc" and not ident_before and text.startswith('"', i + 1)):
+            j = i + (1 if c == '"' else 2)
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, n)
+        elif c in "'b" and (c == "'" or not ident_before) and (m := RUST_CHAR.match(text, i)):
+            j = m.end()
+        else:
+            i += 1
+            continue
+        if comments or not comment:
+            blank(i, j)
+        i = j
+    return "".join(out)
+
+
+def rust_mods(text, masked=None):
+    """The `mod` items of a Rust file: dicts of name, attrs (their text),
+    inline (whether `mod name { }`), body (start, end of the text between
+    the braces), path (the names of the inline modules around it) and test
+    (whether it is under `#[cfg(test)]`, its own or an outer module's)."""
+    masked = rust_mask(text) if masked is None else masked
+    mods = []
+    for match in RUST_MOD.finditer(masked):
+        item = {"name": match.group(2), "attrs": text[match.start(1):match.end(1)],
+                "inline": match.group(3) == "{", "start": match.start(2), "body": None}
+        item["test"] = bool(CFG_TEST.search(match.group(1)))
+        if item["inline"]:
+            depth, end = 1, match.end()
+            while end < len(masked) and depth:
+                depth += {"{": 1, "}": -1}.get(masked[end], 0)
+                end += 1
+            item["body"] = (match.end(), end - 1 if not depth else end)
+        mods.append(item)
+    for item in mods:
+        outer = [m for m in mods if m["body"] and m["body"][0] <= item["start"] < m["body"][1]]
+        outer.sort(key=lambda m: m["body"][0])
+        item["path"] = [m["name"] for m in outer]
+        item["test"] = item["test"] or any(m["test"] for m in outer)
+        item["outer_test"] = any(m["test"] for m in outer)
+    return mods
+
+
+def rust_test_blocks(text, masked=None):
+    """[(start, end)] of the outermost `#[cfg(test)] mod name { ... }`
+    blocks of a Rust file: the text between the braces."""
+    return [m["body"] for m in rust_mods(text, masked) if m["inline"] and m["test"] and not m["outer_test"]]
 
 
 def rust_test_modules(text):
-    """The `#[cfg(test)] mod name { ... }` blocks of a Rust file, joined
-    (braces counted plainly: good enough for test modules)."""
-    blocks = []
-    for match in RUST_TESTS.finditer(text):
-        depth, end = 1, match.end()
-        while end < len(text) and depth:
-            depth += {"{": 1, "}": -1}.get(text[end], 0)
-            end += 1
-        blocks.append(text[match.end():end])
-    return "\n".join(blocks)
+    """The `#[cfg(test)] mod name { ... }` blocks of a Rust file, joined,
+    with their strings blanked."""
+    code = rust_mask(text, comments=False)
+    return "\n".join(code[a:b] for a, b in rust_test_blocks(text))
 
 
-def test_text(rel, text):
+def rust_mod_dir(rel):
+    """The folder of the files of a Rust file's `mod name;` modules."""
+    folder, _, name = rel.rpartition("/")
+    stem = name[:-3]
+    if stem in ("lib", "main", "mod") or folder.endswith("/tests") or folder == "tests":
+        return folder
+    return f"{folder}/{stem}" if folder else stem
+
+
+def rust_mod_file(rel, item, files):
+    """The file of a `mod name;` item of `rel`, or None."""
+    inline = "/".join([rust_mod_dir(rel)] + item["path"]).strip("/")
+    path = RUST_PATH_ATTR.search(item["attrs"])
+    if path:
+        # Relative to the file's folder, or inside inline modules to theirs.
+        folder = inline if item["path"] else rel.rpartition("/")[0]
+        candidates = [norm_path(f"{folder}/{path.group(1)}" if folder else path.group(1))]
+    else:
+        prefix = f"{inline}/" if inline else ""
+        candidates = [f"{prefix}{item['name']}.rs", f"{prefix}{item['name']}/mod.rs"]
+    return next((c for c in candidates if c in files), None)
+
+
+def rust_test_files(sources):
+    """The Rust files that are test modules: those of `#[cfg(test)] mod
+    name;` (also inside a test module), and of every `mod name;` in such a
+    file. `sources` maps paths to text."""
+    found = set()
+    pending = []
+    for rel, text in sources.items():
+        if "cfg" in text and "test" in text:
+            pending += [(rel, m) for m in rust_mods(text) if not m["inline"] and m["test"]]
+    while pending:
+        rel, item = pending.pop()
+        path = rust_mod_file(rel, item, sources)
+        if path is None or path in found:
+            continue
+        found.add(path)
+        pending += [(path, m) for m in rust_mods(sources[path]) if not m["inline"]]
+    return found
+
+
+def test_text(rel, text, crates=(), rust_tests=()):
     """The part of a file whose markers count: all of a test file, the
-    test modules of another Rust file, else nothing."""
-    if is_test_file(rel):
-        return text
+    test modules of another Rust file, else nothing. Rust strings are
+    blanked, so a marker line inside one does not count."""
     if rel.endswith(".rs"):
+        if is_test_file(rel, crates) or rel in rust_tests:
+            return rust_mask(text, comments=False)
         return rust_test_modules(text)
-    return ""
+    return text if is_test_file(rel, crates) else ""
 
 
 def find_tests(root=ROOT):
     """{row id: [paths of files whose comments name it]}, paths relative
     to root with `/` separators."""
     root = Path(root)
-    found = {}
+    sources = {}
+    crates = set()
     for dirpath, dirnames, filenames in os.walk(root):
         rel_dir = Path(dirpath).relative_to(root).as_posix()
         dirnames[:] = sorted(
@@ -111,21 +266,31 @@ def find_tests(root=ROOT):
             if d not in SKIP_DIRS and (d if rel_dir == "." else f"{rel_dir}/{d}") not in SKIP_PATHS
         )
         for name in sorted(filenames):
-            if Path(name).suffix not in TEST_SUFFIXES:
-                continue
             path = Path(dirpath) / name
+            if name == "Cargo.toml":
+                try:
+                    if "[package]" in read_text(path):
+                        crates.add(rel_dir)
+                except (UnicodeDecodeError, OSError):
+                    pass
+            if path.suffix not in TEST_SUFFIXES:
+                continue
             try:
-                text = path.read_text(encoding="utf-8")
+                text = read_text(path)
             except (UnicodeDecodeError, OSError):
                 continue
-            if "parity:" not in text:
-                continue
-            rel = path.relative_to(root).as_posix()
-            for match in MARKER.finditer(test_text(rel, text)):
-                for rid in re.split(r"\s*,\s*", match.group(1)):
-                    paths = found.setdefault(rid, [])
-                    if rel not in paths:
-                        paths.append(rel)
+            if path.suffix == ".rs" or "parity:" in text:
+                sources[path.relative_to(root).as_posix()] = text
+    rust_tests = rust_test_files({rel: text for rel, text in sources.items() if rel.endswith(".rs")})
+    found = {}
+    for rel, text in sources.items():
+        if "parity:" not in text:
+            continue
+        for match in MARKER.finditer(test_text(rel, text, crates, rust_tests)):
+            for rid in re.split(r"\s*,\s*", match.group(1)):
+                paths = found.setdefault(rid, [])
+                if rel not in paths:
+                    paths.append(rel)
     return found
 
 
@@ -177,7 +342,7 @@ def parity_ids(body):
     """(row ids, other words) from a pull request body's `Parity:` lines."""
     ids, junk = [], []
     for line in (body or "").splitlines():
-        match = PARITY_LINE.match(line)
+        match = PARITY_LINE.match(line.lstrip("\ufeff"))
         if not match:
             continue
         for word in re.split(r"[,\s]+", match.group(1)):
@@ -191,28 +356,40 @@ def under(path, prefixes):
     return any(path.startswith(p) for p in prefixes)
 
 
+def v1_paths(area):
+    """An area table's v1 path prefixes, each ending in `/`."""
+    paths = []
+    for p in (area.get("v1") if isinstance(area, dict) else None) or []:
+        if isinstance(p, str) and p:
+            p = norm_path(p).rstrip("/") + "/"
+            if p not in paths:
+                paths.append(p)
+    return paths
+
+
 def v1_prefixes(*ledgers):
     """{area: [v1 path prefixes]} over all the ledgers given."""
     areas = {}
     for ledger in ledgers:
         for name, area in (ledger.get("areas") or {}).items():
             paths = areas.setdefault(name, [])
-            for p in (area.get("v1") if isinstance(area, dict) else None) or []:
-                p = p if p.endswith("/") else p + "/"
-                if p not in paths:
-                    paths.append(p)
+            paths.extend(p for p in v1_paths(area) if p not in paths)
     return areas
 
 
-def deleted_paths(removed, renamed, areas):
-    """Removed paths, plus the old path of each rename that leaves every
-    area's v1 paths. A move between v1 paths (plugin-registry/git/ to
-    plugins/git/ once both are listed) is not a deletion."""
-    every = [p for paths in areas.values() for p in paths]
-    out = list(removed)
+def deletions(removed, renamed, areas):
+    """[(path, area)]: each removed path under an area's v1 paths, and the
+    old path of each rename that leaves an area's v1 paths. A move within
+    one area's v1 paths (plugin-registry/git/ to plugins/git/ once both are
+    listed) is not a deletion; a move into another area's is."""
+    out = []
+    for path in removed:
+        path = norm_path(path)
+        out += [(path, name) for name, prefixes in areas.items() if under(path, prefixes)]
     for old, new in renamed:
-        if under(old, every) and not under(new, every):
-            out.append(old)
+        old, new = norm_path(old), norm_path(new)
+        out += [(old, name) for name, prefixes in areas.items()
+                if under(old, prefixes) and not under(new, prefixes)]
     return out
 
 
@@ -226,6 +403,7 @@ def check_pr(ledger, tests, body, removed, renamed=(), base=None, pr=None):
     for word in junk:
         problems.append(f'Parity line: "{word}" is not a row id (P-AREA-NN)')
     rows = {row.get("id"): row for row in ledger.get("rows") or []}
+    base_rows = {row.get("id"): row for row in base.get("rows") or []}
     for rid in ticked:
         row = rows.get(rid)
         if row is None:
@@ -234,22 +412,48 @@ def check_pr(ledger, tests, body, removed, renamed=(), base=None, pr=None):
             problems.append(f'{rid}: ticked, but its status in the ledger is not "done"')
         elif pr is not None and pr not in (row.get("prs") or []):
             problems.append(f"{rid}: ticked, but its prs in the ledger do not list {pr}")
-    # Rows of the base ledger count even when this pull request drops them.
+    # A row this pull request marks done must be ticked, so it lists the PR.
+    for rid, row in rows.items():
+        if row.get("status") == "done" and (base_rows.get(rid) or {}).get("status") != "done" \
+                and rid not in ticked:
+            problems.append(f"{rid}: marked done, but no `Parity:` line in the description ticks it")
+
+    # Rows of the base ledger count even when this pull request drops them;
+    # a dropped row keeps its base status.
     area_rows = {}
     for row in (base.get("rows") or []) + (ledger.get("rows") or []):
         ids = area_rows.setdefault(row.get("area"), [])
-        if row.get("id") not in ids:
+        if isinstance(row.get("id"), str) and row.get("id") not in ids:
             ids.append(row.get("id"))
-    areas = v1_prefixes(base, ledger)
-    for path in deleted_paths(removed, renamed, areas):
-        for name, prefixes in areas.items():
-            if not under(path, prefixes):
-                continue
-            left = [rid for rid in area_rows.get(name, [])
-                    if (rows.get(rid) or {}).get("status") != "done"]
-            if left:
-                problems.append(f"{path}: deletes v1 code of area {name}, "
-                                f"which has rows that are not done: {', '.join(left)}")
+
+    def left(name):
+        return [rid for rid in area_rows.get(name, [])
+                if (rows.get(rid) or base_rows.get(rid) or {}).get("status") != "done"]
+
+    # An area with rows left keeps its v1 paths and rows: dropping them
+    # here would let a later pull request delete its code.
+    head_areas = ledger.get("areas") or {}
+    for name, area in (base.get("areas") or {}).items():
+        rest = left(name)
+        if not rest:
+            continue
+        why = f"area {name} has rows that are not done: {', '.join(rest)}"
+        if name not in head_areas:
+            problems.append(f"[areas.{name}]: removed, but {why}")
+            continue
+        kept = v1_paths(head_areas[name])
+        for path in v1_paths(area):
+            if path not in kept:
+                problems.append(f"[areas.{name}]: drops v1 path {path}, but {why}")
+        for rid, row in base_rows.items():
+            if row.get("area") == name and (rows.get(rid) or {}).get("area") != name:
+                problems.append(f"{rid}: removed from area {name}, but {why}")
+
+    for path, name in deletions(removed, renamed, v1_prefixes(base, ledger)):
+        rest = left(name)
+        if rest:
+            problems.append(f"{path}: deletes v1 code of area {name}, "
+                            f"which has rows that are not done: {', '.join(rest)}")
     return problems, ticked
 
 
@@ -273,8 +477,8 @@ def report(ledger):
 
 
 def read_lines(path):
-    with open(path, encoding="utf-8") as f:
-        return [line.strip() for line in f if line.strip()]
+    """The non-empty lines of a file of paths, with `/` separators."""
+    return [norm_path(line) for line in read_text(path).splitlines() if line.strip()]
 
 
 def read_renames(path):
@@ -282,18 +486,37 @@ def read_renames(path):
     if not path:
         return []
     out = []
-    for line in read_lines(path):
+    for line in read_text(path).splitlines():
+        if not line.strip():
+            continue
         old, _, new = line.partition("\t")
-        out.append((old.strip(), new.strip()))
+        out.append((norm_path(old), norm_path(new)))
     return out
+
+
+def read_name_status(path):
+    """(removed, [(old, new)]) from `git diff --name-status -z -M` output."""
+    words = read_text(path).split("\0")
+    removed, renamed = [], []
+    i = 0
+    while i < len(words) and words[i]:
+        status = words[i]
+        if status[:1] in "RC":
+            if status[0] == "R":
+                renamed.append((norm_path(words[i + 1]), norm_path(words[i + 2])))
+            i += 3
+        else:
+            if status == "D":
+                removed.append(norm_path(words[i + 1]))
+            i += 2
+    return removed, renamed
 
 
 def read_base(path):
     """The base ledger, or {} when there is none (no file, or empty)."""
     if not path:
         return {}
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+    return tomllib.loads(read_text(path))
 
 
 def write_summary(text):
@@ -317,7 +540,8 @@ def main(argv=None):
         p.add_argument("--root", default=str(ROOT))
         if name == "pr":
             p.add_argument("--body", required=True)
-            p.add_argument("--removed", required=True)
+            p.add_argument("--removed")
+            p.add_argument("--diff")
             p.add_argument("--renamed")
             p.add_argument("--base-ledger")
             p.add_argument("--pr", type=int)
@@ -335,10 +559,15 @@ def main(argv=None):
             print(f"parity: the ledger is good ({len(ledger.get('rows') or [])} rows)")
         return finish(problems)
 
-    with open(args.body, encoding="utf-8") as f:
-        body = f.read()
-    problems, ticked = check_pr(ledger, tests, body, read_lines(args.removed),
-                                read_renames(args.renamed), read_base(args.base_ledger), args.pr)
+    if not args.removed and not args.diff:
+        parser.error("pr needs --removed or --diff")
+    removed = read_lines(args.removed) if args.removed else []
+    renamed = read_renames(args.renamed)
+    if args.diff:
+        more = read_name_status(args.diff)
+        removed, renamed = removed + more[0], renamed + more[1]
+    problems, ticked = check_pr(ledger, tests, read_text(args.body), removed, renamed,
+                                read_base(args.base_ledger), args.pr)
     if ticked:
         print(f"parity: this pull request ticks {', '.join(ticked)}")
     else:

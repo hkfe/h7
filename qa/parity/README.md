@@ -10,11 +10,17 @@ Rows marked `new = true` are v2 behaviour that v1 does not have.
 1. Write an automated test for the row and name it in a comment line:
    `-- parity: P-GIT-01` (Luau), `// parity: P-GIT-01` (Rust, TypeScript)
    or `# parity: P-GIT-01` (Python, TOML). One comment may list several
-   ids, separated by commas. Only comment lines in test files count:
-   files under a `tests/`, `test/`, `__tests__/` or `spec/` folder or
-   `qa/scenarios/`, files named `test_*`, `*_test.*`, `*.test.*`,
-   `*_spec.*`, `*.spec.*` or `tests.rs`, and the `#[cfg(test)] mod ... { }`
-   blocks of other Rust files.
+   ids, separated by commas. Only comment lines in files that a test
+   runner runs count:
+   - Luau: `*.spec.luau` (the plugin test runner);
+   - TypeScript and JavaScript: `*.test.*`, `*_test.*`, `*.spec.*` and
+     `*_spec.*` (bun test);
+   - Python: `test*.py` (unittest);
+   - TOML: `qa/scenarios/` (h7-qa);
+   - Rust: a crate's `tests/` folder, the `#[cfg(test)] mod name { }`
+     blocks of its other files, and the file of a
+     `#[cfg(test)] mod name;` (such as `backend_tests.rs`), with the
+     modules it declares.
 2. In `ledger.toml`, set the row's `status = "done"` and add the pull
    request's number to `prs`.
 3. Add a line to the pull request's description:
@@ -28,17 +34,22 @@ The `parity` job in `.github/workflows/ci.yml` runs
 - The ledger must be well formed, and every `done` row needs a pull
   request and a test.
 - Every row a pull request ticks must be `done` in its ledger, with the
-  pull request's number in `prs`.
+  pull request's number in `prs`, and every row it marks `done` must be
+  ticked.
 - A pull request that deletes a file under an area's `v1` paths, or
-  renames it out of every area's `v1` paths, fails while that area has
-  rows that are not `done`. A move between `v1` paths (once both are
-  listed) is not a deletion.
+  renames it out of that area's `v1` paths, fails while that area has
+  rows that are not `done`. A move between `v1` paths of the same area
+  (once both are listed) is not a deletion; a move into another area's
+  is.
 - The base branch's ledger counts too: its areas, `v1` paths and rows
-  stay protected even if the pull request drops them.
+  stay protected even if the pull request drops them. While an area has
+  rows that are not `done`, a pull request may not drop the area, one of
+  its `v1` paths or one of its rows.
+- Deletions and renames come from `git diff` against the base branch.
 
-The job reads the description when it starts. Editing the description
-re-runs it (`.github/workflows/parity-body.yml`), once the pull
-request's CI run is over.
+The job reads the description when it starts. CI runs on `edited`
+events too, so editing the description starts a new run, and the
+required `ci` check waits for it.
 
 Locally:
 
