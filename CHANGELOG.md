@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **discord 0.3.0** declares its settings in `plugin.toml` (schema 2):
+  they are checked, shown in `/plugin info discord`, and editable with
+  `/plugin settings discord`.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

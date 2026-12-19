@@ -1,4 +1,3 @@
---! permissions: presence
 -- discord: what you do in H7, on your Discord profile (Rich Presence).
 --
 -- One card for the whole machine, from every thread H7 holds: the one
@@ -14,8 +13,9 @@
 -- every 30 s when Discord is not running, and clears it when H7 exits.
 -- `/plugin info discord` says how the connection is.
 --
--- Privacy, under [plugins.discord] in config.toml (the old [discord]
--- still counts for a key the new table does not set):
+-- Privacy, under [plugins.discord] in config.toml (`/plugin settings
+-- discord` edits them; the old [discord] still counts for a key the new
+-- table does not set):
 --
 --   show_title = false     -- the chat's name, given by you or by autotitle
 --                          -- (names can be private); never its first
@@ -57,15 +57,10 @@ local HEARD = {
 
 local discord = {}
 
-local function setting(key: string, default)
-  local value = h7.config("plugins.discord." .. key)
-  if value == nil then
-    value = h7.config("discord." .. key)
-  end
-  if value == nil then
-    return default
-  end
-  return value
+-- A setting's value: plugin.toml declares each one with its default, and
+-- H7 reads [plugins.discord] (then the old [discord]).
+local function setting(key: string)
+  return h7.settings[key]
 end
 
 function discord.family(model: string?): string?
@@ -156,7 +151,7 @@ local function doing(action: string?): string
   if verb == nil then
     return "Working"
   end
-  if setting("show_action", false) ~= true or rest == "" then
+  if setting("show_action") ~= true or rest == "" then
     return "Running " .. verb
   end
   if verb == "Bash" then
@@ -204,10 +199,10 @@ function discord.activity(list)
   end
   local parts = {}
   -- The name only: `title` falls back to the chat's first message.
-  if setting("show_title", false) == true and focus.name ~= nil and focus.name ~= "" then
+  if setting("show_title") == true and focus.name ~= nil and focus.name ~= "" then
     table.insert(parts, focus.name)
   end
-  if setting("show_folder", false) == true then
+  if setting("show_folder") == true then
     table.insert(parts, folder_name(focus.cwd))
   end
   local details = "Coding with Claude"
@@ -223,11 +218,11 @@ function discord.activity(list)
   if focus.since_ms ~= nil then
     activity.start = math.floor(focus.since_ms / 1000)
   end
-  if setting("show_model", true) == true then
+  if setting("show_model") == true then
     local family = discord.family(focus.model)
     if family then
       activity.large_text = "h7.dev · " .. NAMES[family]
-      if has(setting("model_images", {}), family) then
+      if has(setting("model_images"), family) then
         activity.small_image = family
         activity.small_text = NAMES[family]
       end

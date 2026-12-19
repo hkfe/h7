@@ -39,7 +39,9 @@ model_images = []      # model art your app has: "opus", "sonnet", "haiku"
 # client_id = "..."    # your own Discord app; see below
 ```
 
-The old `[discord]` table still works for any key that `[plugins.discord]` does not set.
+Or type `/plugin settings discord` in the app to edit them in a form.
+
+The old `[discord]` table still works for any key that `[plugins.discord]` does not set, until H7 0.5; `/plugin info discord` names each key read from it.
 
 With the defaults, Discord shows `Coding with Claude` and the tool (`Running Bash`), never a title, a path or a command.
 

@@ -59,7 +59,7 @@ impl World {
         let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
         fs::write(
             home.join("config.toml"),
-            format!("claude = \"{fake}\"\n\n[discord]\n{discord}\n"),
+            format!("claude = \"{fake}\"\n\n[plugins.discord]\n{discord}\n"),
         )
         .unwrap();
         let chat = temp.path().join("secret-project");
@@ -191,15 +191,15 @@ fn the_privacy_settings_choose_what_shows() {
 }
 
 /// The settings live under [plugins.discord] now; the old [discord]
-/// still counts for a key the new table does not set.
+/// still counts for a key the new table does not set, with a note.
 #[test]
 fn the_settings_are_read_from_plugins_discord_first() {
-    let world = World::new("show_title = true\nshow_folder = true");
+    let world = World::new("show_title = false\nshow_model = false");
     let config = world.home.join("config.toml");
     let text = fs::read_to_string(&config).unwrap();
     fs::write(
         &config,
-        format!("{text}\n[plugins.discord]\nshow_title = false\nshow_model = false\n"),
+        format!("{text}\n[discord]\nshow_title = true\nshow_folder = true\n"),
     )
     .unwrap();
     let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
@@ -207,6 +207,12 @@ fn the_settings_are_read_from_plugins_discord_first() {
         .set_modified(later)
         .unwrap();
     let mut scripts = world.scripts();
+    let notes = format!("{:?}", errors(&mut scripts));
+    assert!(
+        notes.contains("h7/legacy_setting: show_folder is read from [discord]")
+            && !notes.contains("show_title is read"),
+        "{notes}"
+    );
     world.set_sessions(vec![world.info("s1", 1)]);
     world.event(&mut scripts, "attached");
     let a = world.card();
