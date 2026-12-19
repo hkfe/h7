@@ -15,9 +15,9 @@ use crate::error::{Code, H7Error};
 use crate::task::{DoneCall, FutureState, LuaFuture, Ready};
 use crate::{
     AGENT_MODES, Activity, AgentStart, AgentsAccess, BUILTIN, BYPASS_MODE, Button, HistoryAccess,
-    HistoryJob, ModelAccess, NotifyAccess, Origin, OsNote, Pick, PluginId, PresenceAccess,
-    Registry, Run, RunAccess, SESSION_MODES, ScanBatch, ScriptCommand, Setup, Size, Source,
-    UsageRow, View, plugin_of, require, to_lua, ui,
+    HistoryJob, IndexProgress, ModelAccess, NotifyAccess, Origin, OsNote, Pick, PluginId,
+    PresenceAccess, Registry, Run, RunAccess, SESSION_MODES, ScanBatch, ScriptCommand, SearchHit,
+    Setup, Size, Source, UsageRow, View, plugin_of, require, to_lua, ui,
 };
 use h7_core::Completion;
 use h7_protocol::PickOption;
@@ -2598,18 +2598,8 @@ fn refuse_run(lua: &Lua, registry: &Rc<RefCell<Registry>>, waiting: Pick, cmd: &
     call_back(lua, registry, waiting, answer)
 }
 
-/// `h7.agents`, for a plugin that declares `--! permissions: agents`:
-/// `start({cwd, prompt, name, model, mode}, fn(result, ctx))` starts a
-/// Claude session in the background in `cwd` with `prompt` as its first
-/// message; the agents dashboard lists it under `name`. `result` is
-/// `{session_id}` or `{error}`. The first time, the user is asked whether
-/// the plugin may.
-/// `h7.history`, for a home plugin that declares `--! permissions:
-/// history`: `scan(cursor, fn(batch, ctx))` reads what was added to
-/// Claude's stored chats since `cursor` (nil: from the start), at most
-/// [`crate::SCAN_BYTES`] of it, off the plugin thread. `batch` is
-/// `{cursor, done, restarted, reset, gone, items}` or `{error}`; call
-/// again with `batch.cursor` until `done`. The user is always asked first.
+/// `h7.history` for home plugins that declare `--! permissions: history`.
+/// All jobs share one consent decision and run off the plugin thread.
 fn history_table(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
@@ -2625,21 +2615,15 @@ fn history_table(
             scan_history(lua, &r, &owner, a.as_ref(), job, function)
         })?,
     )?;
-    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
+    let (r, owner, a) = (Rc::clone(registry), Rc::clone(id), access.clone());
     history.set(
         "usage",
         lua.create_function(move |lua, (first, second): (Value, Option<Function>)| {
-            // `usage(fn)` or `usage(opts, fn)`.
-            let (opts, function) = match (first, second) {
-                (Value::Function(function), None) => (None, function),
-                (Value::Nil, Some(function)) => (None, function),
-                (Value::Table(opts), Some(function)) => (Some(opts), function),
-                _ => {
-                    return Err(mlua::Error::runtime(
-                        "h7.history.usage takes ({since_ms}?, fn(rows, ctx))",
-                    ));
-                }
-            };
+            let (opts, function) = history_args(
+                first,
+                second,
+                "h7.history.usage takes ({since_ms}?, fn(rows, ctx))",
+            )?;
             let since = match &opts {
                 Some(opts) => opts.get::<Option<f64>>("since_ms")?,
                 None => None,
@@ -2654,13 +2638,77 @@ fn history_table(
                 )));
             }
             let job = HistoryJob::Usage(since.map(|ms| ms as u64));
-            scan_history(lua, &r, &owner, access.as_ref(), job, function)
+            scan_history(lua, &r, &owner, a.as_ref(), job, function)
         })?,
+    )?;
+    for (name, job) in [("index", HistoryJob::Index), ("purge", HistoryJob::Purge)] {
+        let (r, owner, a) = (Rc::clone(registry), Rc::clone(id), access.clone());
+        history.set(
+            name,
+            lua.create_function(move |lua, function: Function| {
+                scan_history(lua, &r, &owner, a.as_ref(), job.clone(), function)
+            })?,
+        )?;
+    }
+    let (r, owner) = (Rc::clone(registry), Rc::clone(id));
+    history.set(
+        "search",
+        lua.create_function(
+            move |lua, (query, first, second): (Value, Value, Option<Function>)| {
+                let (opts, function) = history_args(
+                    first,
+                    second,
+                    "h7.history.search takes (query, {limit}?, fn(hits, ctx))",
+                )?;
+                let job = search_job(query, opts)?;
+                scan_history(lua, &r, &owner, access.as_ref(), job, function)
+            },
+        )?,
     )?;
     Ok(history)
 }
 
-/// One scan at a time per plugin: the next starts from its batch's cursor.
+/// Both `usage` and `search` end in `fn` or `opts, fn`.
+fn history_args(
+    first: Value,
+    second: Option<Function>,
+    usage: &str,
+) -> Result<(Option<Table>, Function)> {
+    match (first, second) {
+        (Value::Function(f), None) | (Value::Nil, Some(f)) => Ok((None, f)),
+        (Value::Table(opts), Some(f)) => Ok((Some(opts), f)),
+        _ => Err(mlua::Error::runtime(usage)),
+    }
+}
+
+fn search_job(query: Value, opts: Option<Table>) -> Result<HistoryJob> {
+    // Check the Lua types before mlua can coerce numbers and strings.
+    let Some(query) = query.as_string().filter(|s| s.as_bytes().len() <= 512) else {
+        return Err(mlua::Error::runtime(
+            "h7.history.search: query must be a string of at most 512 bytes",
+        ));
+    };
+    let limit = match opts {
+        Some(opts) => opts.get::<Value>("limit")?,
+        None => Value::Nil,
+    };
+    let limit = match limit {
+        Value::Nil => 50,
+        Value::Integer(n) if (1..=200).contains(&n) => n as usize,
+        Value::Number(n) if (1.0..=200.0).contains(&n) && n.fract() == 0.0 => n as usize,
+        _ => {
+            return Err(mlua::Error::runtime(
+                "h7.history.search: limit must be an integer from 1 to 200",
+            ));
+        }
+    };
+    Ok(HistoryJob::Search {
+        query: query.to_str()?.to_string(),
+        limit,
+    })
+}
+
+/// One history job at a time per plugin, including while waiting for consent.
 const MAX_SCANS: usize = 1;
 
 fn scan_history(
@@ -2668,7 +2716,7 @@ fn scan_history(
     registry: &Rc<RefCell<Registry>>,
     id: &Rc<PluginId>,
     access: Option<&HistoryAccess>,
-    cursor: HistoryJob,
+    job: HistoryJob,
     function: Function,
 ) -> Result<()> {
     let (script, plugin, session) = {
@@ -2707,7 +2755,7 @@ fn scan_history(
         );
     }
     if (access.allowed)(id) {
-        start_scan(&mut r, &access, cursor, waiting);
+        start_scan(&mut r, &access, job, waiting);
         return Ok(());
     }
     if r.consent.denied(id, "history") {
@@ -2715,7 +2763,7 @@ fn scan_history(
         return refuse_scan(lua, registry, waiting, "not allowed to read your chats");
     }
     if let Some(queue) = r.history_asking.get_mut(&plugin) {
-        queue.push((cursor, waiting));
+        queue.push((job, waiting));
         ask_again(&mut r, id, "history");
         return Ok(());
     }
@@ -2736,7 +2784,7 @@ fn scan_history(
         },
     ];
     r.history_asking
-        .insert(plugin.clone(), vec![(cursor, waiting)]);
+        .insert(plugin.clone(), vec![(job, waiting)]);
     let ui_id = ask(
         &mut r,
         id,
@@ -2752,8 +2800,8 @@ fn scan_history(
         if index == Some(1) {
             (access.allow)(&owner);
             let mut r = reg.borrow_mut();
-            for (cursor, waiting) in queue {
-                start_scan(&mut r, &access, cursor, waiting);
+            for (job, waiting) in queue {
+                start_scan(&mut r, &access, job, waiting);
             }
             return Ok(());
         }
@@ -2792,6 +2840,30 @@ fn refuse_scan(
     let answer = lua.create_table()?;
     answer.set("error", why)?;
     call_back(lua, registry, waiting, answer)
+}
+
+pub(crate) fn progress_table(lua: &Lua, progress: IndexProgress) -> Result<Table> {
+    let t = lua.create_table()?;
+    t.set("items", progress.items)?;
+    t.set("chats", progress.chats)?;
+    t.set("done", progress.done)?;
+    Ok(t)
+}
+
+pub(crate) fn hits_table(lua: &Lua, hits: Vec<SearchHit>) -> Result<Table> {
+    let list = lua.create_table_with_capacity(hits.len(), 0)?;
+    for (i, hit) in hits.into_iter().enumerate() {
+        let row = lua.create_table()?;
+        row.set("chat_id", hit.chat_id)?;
+        row.set("cwd", hit.cwd)?;
+        row.set("entry_id", hit.entry_id)?;
+        row.set("at_ms", hit.at_ms)?;
+        row.set("role", hit.role)?;
+        row.set("snippet", hit.snippet)?;
+        row.set("score", hit.score)?;
+        list.set(i + 1, row)?;
+    }
+    Ok(list)
 }
 
 /// Usage rows as the list `h7.history.usage` hands back: `{day, model,
@@ -2836,6 +2908,12 @@ pub(crate) fn batch_table(lua: &Lua, batch: ScanBatch) -> Result<Table> {
     Ok(t)
 }
 
+/// `h7.agents`, for a plugin that declares `--! permissions: agents`:
+/// `start({cwd, prompt, name, model, mode}, fn(result, ctx))` starts a
+/// Claude session in the background in `cwd` with `prompt` as its first
+/// message; the agents dashboard lists it under `name`. `result` is
+/// `{session_id}` or `{error}`. The first time, the user is asked whether
+/// the plugin may.
 fn agents_table(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,

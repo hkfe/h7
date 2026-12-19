@@ -540,7 +540,7 @@ Since 1.0.
 h7.history: {...}
 ```
 
-Read every Claude chat on this computer with the history permission (asked once; never for folder plugins), a batch at a time.
+Read and search Claude chats on this computer with the history permission (asked once, never for folder plugins). One history call at a time per plugin.
 
 Since 1.0.
 
@@ -561,6 +561,36 @@ h7.history.usage: (opts: UsageOptions?, callback: (rows: {UsageRow}, ctx: Contex
 ```
 
 Tokens Claude used by UTC day and model, oldest first (each reply once), since since_ms if given. Shares scan's one-at-a-time limit.
+
+Since 1.0.
+
+### `h7.history.index`
+
+```luau
+h7.history.index: (callback: (progress: IndexProgress, ctx: Context) -> ()) -> ()
+```
+
+Update the shared full-text index in H7's home by one scan batch. Call again from the callback until progress.done or progress.error.
+
+Since 1.0.
+
+### `h7.history.search`
+
+```luau
+h7.history.search: ((query: string, callback: SearchCallback) -> ()) & ((query: string, opts: SearchOptions?, callback: SearchCallback) -> ())
+```
+
+Search the current index, best matches first. Call index first to include recent changes. All whitespace-separated terms must match, the last as a prefix. An empty query returns no hits. The query may be up to 512 bytes. The limit defaults to 50 (1 to 200).
+
+Since 1.0.
+
+### `h7.history.purge`
+
+```luau
+h7.history.purge: (callback: (result: PurgeResult, ctx: Context) -> ()) -> ()
+```
+
+Delete the shared index for all plugins. Claude's chat files stay intact.
 
 Since 1.0.
 
@@ -3132,7 +3162,7 @@ export type HistoryItem = {
   cwd: string?,
   entry_id: string?,
   at_ms: number?,
-  --- "user" or "assistant".
+  --- "user", "assistant" or "tool" for a tool name.
   role: string,
   text: string,
 }
@@ -3190,5 +3220,85 @@ export type HistoryBatch = {
 ```
 
 A batch of h7.history.scan: pass cursor to the next call. reset lists chats to read again from the start, gone the chats deleted.
+
+Since 1.0.
+
+### `IndexProgress`
+
+```luau
+export type IndexProgress = {
+  items: number,
+  chats: number,
+  --- True once the index has caught up with all complete chat lines.
+  done: boolean,
+  error: nil,
+} | { error: string, items: nil, chats: nil, done: nil }
+```
+
+Totals in the shared index after one batch, or an error.
+
+Since 1.0.
+
+### `SearchOptions`
+
+```luau
+export type SearchOptions = {
+  --- Maximum number of hits, an integer from 1 to 200 (default 50).
+  limit: number?,
+}
+```
+
+Options for h7.history.search.
+
+Since 1.0.
+
+### `SearchHit`
+
+```luau
+export type SearchHit = {
+  chat_id: string,
+  cwd: string?,
+  entry_id: string?,
+  --- Unix time in milliseconds, when known.
+  at_ms: number?,
+  role: "user" | "assistant" | "tool",
+  --- Matched text appears in square brackets.
+  snippet: string,
+  --- Lower BM25 scores rank first.
+  score: number,
+}
+```
+
+One matching message, text block or tool name.
+
+Since 1.0.
+
+### `SearchHits`
+
+```luau
+export type SearchHits = { [number]: SearchHit, error: nil } | { error: string }
+```
+
+The list of hits from h7.history.search, or an error.
+
+Since 1.0.
+
+### `SearchCallback`
+
+```luau
+export type SearchCallback = (hits: SearchHits, ctx: Context) -> ()
+```
+
+Receives the results of h7.history.search.
+
+Since 1.0.
+
+### `PurgeResult`
+
+```luau
+export type PurgeResult = { ok: true, error: nil } | { ok: nil, error: string }
+```
+
+Whether h7.history.purge removed the shared index.
 
 Since 1.0.
