@@ -8,8 +8,8 @@
 //! against an older rev (another window edited it meanwhile) is refused.
 
 use std::collections::VecDeque;
-use std::io;
 use std::sync::Arc;
+use std::{fmt, io};
 
 use h7_backend::Image;
 
@@ -24,6 +24,28 @@ pub struct Item {
     pub images: Vec<Image>,
 }
 
+/// Why a change to a queued message was refused, or why it did not go.
+#[derive(Debug)]
+pub enum QueueError {
+    /// It was sent or withdrawn already (or never was).
+    Gone(String),
+    /// Another window changed it since: the rev named is not its rev.
+    Changed(String),
+    /// "Send now" could not send it: it waits first in line again.
+    Unsent(io::Error),
+}
+
+impl fmt::Display for QueueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QueueError::Gone(why) | QueueError::Changed(why) => f.write_str(why),
+            QueueError::Unsent(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for QueueError {}
+
 /// The queued messages, first to go first. Items are shared: a snapshot
 /// of the queue copies no text or image.
 #[derive(Debug, Clone, Default)]
@@ -35,12 +57,14 @@ pub struct Queue {
 
 impl Queue {
     /// A queue holding `items` again, as they were kept: their ids and
-    /// revs stay, and new items get ids after theirs.
-    pub fn restore(items: Vec<Item>) -> Queue {
-        let next = (items.iter())
+    /// revs stay, and new items get ids from `next` on, and after theirs
+    /// (an id once given, even to an item sent since, is not given again).
+    pub fn restore(items: Vec<Item>, next: u64) -> Queue {
+        let after = (items.iter())
             .filter_map(|item| number(&item.id))
             .max()
             .map_or(1, |n| n + 1);
+        let next = next.max(after);
         Queue {
             items: items.into_iter().map(Arc::new).collect(),
             next,
@@ -88,8 +112,14 @@ impl Queue {
         self.items.clear();
     }
 
+    /// The number the next item's id gets: kept, so a restart does not
+    /// give an id again.
+    pub fn next(&self) -> u64 {
+        self.next.max(1)
+    }
+
     /// Changes item `id`'s text (its images stay): its rev goes up.
-    pub fn edit(&mut self, id: &str, rev: u64, text: &str) -> io::Result<Arc<Item>> {
+    pub fn edit(&mut self, id: &str, rev: u64, text: &str) -> Result<Arc<Item>, QueueError> {
         let at = self.find(id, rev)?;
         let mut item = Item::clone(&self.items[at]);
         item.text = text.into();
@@ -100,14 +130,14 @@ impl Queue {
     }
 
     /// Removes item `id`: it is not sent.
-    pub fn withdraw(&mut self, id: &str, rev: u64) -> io::Result<Arc<Item>> {
+    pub fn withdraw(&mut self, id: &str, rev: u64) -> Result<Arc<Item>, QueueError> {
         let at = self.find(id, rev)?;
         Ok(self.items.remove(at).unwrap_or_else(|| unreachable!()))
     }
 
     /// Moves item `id` to place `to` (0 goes first; past the end goes
     /// last).
-    pub fn move_to(&mut self, id: &str, rev: u64, to: usize) -> io::Result<()> {
+    pub fn move_to(&mut self, id: &str, rev: u64, to: usize) -> Result<(), QueueError> {
         let item = self.withdraw(id, rev)?;
         let to = to.min(self.items.len());
         self.items.insert(to, item);
@@ -115,21 +145,17 @@ impl Queue {
     }
 
     /// Where item `id` is, if `rev` is still its rev.
-    fn find(&self, id: &str, rev: u64) -> io::Result<usize> {
+    fn find(&self, id: &str, rev: u64) -> Result<usize, QueueError> {
         let at = (self.items.iter())
             .position(|item| item.id == id)
             .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("no queued message {id}: it was sent or withdrawn"),
-                )
+                QueueError::Gone(format!("no queued message {id}: it was sent or withdrawn"))
             })?;
         let now = self.items[at].rev;
         if now != rev {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("queued message {id} changed (rev {now}, not {rev}): look again"),
-            ));
+            return Err(QueueError::Changed(format!(
+                "queued message {id} changed (rev {now}, not {rev}): look again"
+            )));
         }
         Ok(at)
     }
@@ -182,15 +208,15 @@ mod tests {
         let item = queue.push("draft", &[]);
         queue.edit(&item.id, 1, "from window a").unwrap();
         let stale = queue.edit(&item.id, 1, "from window b").unwrap_err();
-        assert_eq!(stale.kind(), io::ErrorKind::InvalidInput);
-        assert_eq!(
-            queue.withdraw(&item.id, 1).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
-        );
-        assert_eq!(
-            queue.move_to(&item.id, 1, 0).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
-        );
+        assert!(matches!(stale, QueueError::Changed(_)), "{stale}");
+        assert!(matches!(
+            queue.withdraw(&item.id, 1),
+            Err(QueueError::Changed(_))
+        ));
+        assert!(matches!(
+            queue.move_to(&item.id, 1, 0),
+            Err(QueueError::Changed(_))
+        ));
         assert_eq!(texts(&queue), ["from window a"]);
     }
 
@@ -200,15 +226,12 @@ mod tests {
         let a = queue.push("a", &[]);
         let b = queue.push("b", &[]);
         assert_eq!(queue.withdraw(&a.id, 1).unwrap().text, "a");
-        assert_eq!(
-            queue.withdraw(&a.id, 1).unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
+        assert!(matches!(queue.withdraw(&a.id, 1), Err(QueueError::Gone(_))));
         queue.pop_front();
-        assert_eq!(
-            queue.edit(&b.id, 1, "x").unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
+        assert!(matches!(
+            queue.edit(&b.id, 1, "x"),
+            Err(QueueError::Gone(_))
+        ));
         assert!(queue.is_empty());
     }
 
@@ -242,17 +265,26 @@ mod tests {
                 images: Vec::new(),
             },
         ];
-        let mut queue = Queue::restore(kept.clone());
+        let mut queue = Queue::restore(kept.clone(), 0);
         let items: Vec<Item> = queue.items().iter().map(|i| Item::clone(i)).collect();
         assert_eq!(items, kept);
         assert_eq!(queue.push("c", &[]).id, "q5");
+        assert_eq!(queue.next(), 6);
+        // Ids given to items sent or withdrawn since are not given again.
+        let mut drained = Queue::restore(Vec::new(), 9);
+        assert_eq!(drained.push("d", &[]).id, "q9");
+        let mut later = Queue::restore(kept, 7);
+        assert_eq!(later.push("e", &[]).id, "q7");
         // Ids that are not H7's own do not stop it.
-        let mut odd = Queue::restore(vec![Item {
-            id: "x".into(),
-            rev: 1,
-            text: "x".into(),
-            images: Vec::new(),
-        }]);
+        let mut odd = Queue::restore(
+            vec![Item {
+                id: "x".into(),
+                rev: 1,
+                text: "x".into(),
+                images: Vec::new(),
+            }],
+            0,
+        );
         assert_eq!(odd.push("y", &[]).id, "q1");
     }
 }

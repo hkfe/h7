@@ -100,11 +100,17 @@ pub struct Queued {
     pub id: String,
     /// Goes up with each edit: a `session.queue` names the rev it saw.
     pub rev: u64,
+    /// Its text; only its start if `cut`.
     pub text: String,
     /// How many images go with it.
     #[serde(default, skip_serializing_if = "is_zero")]
     #[cfg_attr(test, ts(as = "Option<u32>", optional))]
     pub images: u32,
+    /// The text is too long for the record: `text` is its start, and an
+    /// `edit` of it is refused (`withdraw` and `send_now` still work).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub cut: bool,
 }
 
 fn is_zero(n: &u32) -> bool {

@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
 use crate::gate::{self, Eligible, Final, GateRequest, Offer, Policy, RuleScope, Verdicts};
-use crate::queue::{self, Queue};
+use crate::queue::{self, Queue, QueueError};
 use crate::rules::Rule;
 
 /// What a session's listeners hear: its events, and what they changed
@@ -100,6 +100,9 @@ pub struct Snapshot {
     pub rules: Vec<Rule>,
     /// The messages waiting to be sent, first to go first.
     pub queued: Vec<Arc<queue::Item>>,
+    /// The number the next queued message's id gets (see
+    /// [`Session::set_queue`]).
+    pub queue_next: u64,
 }
 
 impl Snapshot {
@@ -159,6 +162,9 @@ struct State {
     /// ([`Session::set_queue`]): it goes after the next turn, or at once
     /// with [`Session::send_queued_now`].
     queued: Queue,
+    /// The queue waits: no turn's end sends its next message (the server
+    /// is stopping, and keeps the queue as it is).
+    queue_held: bool,
     /// What "don't ask again" allowed for the rest of the session.
     rules: Vec<Rule>,
     /// Approvals held while plugin hooks decide on them: clients have not
@@ -269,6 +275,7 @@ impl Session {
             claude: None,
             pending: HashMap::new(),
             queued: Queue::default(),
+            queue_held: false,
             rules: Vec::new(),
             gating: HashMap::new(),
             regating: HashMap::new(),
@@ -452,16 +459,23 @@ impl Session {
 
     /// Its queued messages, as they were kept: for a session reopened
     /// after a restart. They wait: the first goes when the next turn
-    /// ends, or one goes at once with [`Session::send_queued_now`].
-    pub fn set_queue(&self, items: Vec<queue::Item>) {
+    /// ends, or one goes at once with [`Session::send_queued_now`]. New
+    /// ones get ids from `next` on (the kept [`Snapshot::queue_next`]).
+    pub fn set_queue(&self, items: Vec<queue::Item>, next: u64) {
         let mut state = self.state();
-        state.queued = Queue::restore(items);
+        state.queued = Queue::restore(items, next);
         state.version += 1;
+    }
+
+    /// Stops the queue for good: a turn that ends sends no queued
+    /// message, so the queue stays as the server keeps it when it stops.
+    pub fn hold_queue(&self) {
+        self.state().queue_held = true;
     }
 
     /// Changes the text of queued message `id`, if `rev` is still its
     /// rev (another window may have changed it).
-    pub fn edit_queued(&self, id: &str, rev: u64, text: &str) -> io::Result<()> {
+    pub fn edit_queued(&self, id: &str, rev: u64, text: &str) -> Result<(), QueueError> {
         let mut state = self.state();
         state.queued.edit(id, rev, text)?;
         state.version += 1;
@@ -469,7 +483,7 @@ impl Session {
     }
 
     /// Takes queued message `id` back: it is not sent.
-    pub fn withdraw_queued(&self, id: &str, rev: u64) -> io::Result<()> {
+    pub fn withdraw_queued(&self, id: &str, rev: u64) -> Result<(), QueueError> {
         let mut state = self.state();
         state.queued.withdraw(id, rev)?;
         state.version += 1;
@@ -477,7 +491,7 @@ impl Session {
     }
 
     /// Moves queued message `id` to place `to` (0 goes next).
-    pub fn move_queued(&self, id: &str, rev: u64, to: usize) -> io::Result<()> {
+    pub fn move_queued(&self, id: &str, rev: u64, to: usize) -> Result<(), QueueError> {
         let mut state = self.state();
         state.queued.move_to(id, rev, to)?;
         state.version += 1;
@@ -487,7 +501,10 @@ impl Session {
     /// Sends queued message `id` now: at once if no turn runs; else it
     /// goes next, when the running turn ends (writing it into a running
     /// turn needs the backend to take it, which is not proven yet).
-    pub fn send_queued_now(&self, id: &str, rev: u64) -> io::Result<()> {
+    pub fn send_queued_now(&self, id: &str, rev: u64) -> Result<(), QueueError> {
+        // Held from the check to the send: no other window's message
+        // starts a turn in between, and this one goes first.
+        let _transition = self.transition();
         let item = {
             let mut state = self.state();
             if state.status.busy && state.claude.is_some() {
@@ -503,16 +520,16 @@ impl Session {
             state.version += 1;
             item
         };
-        let sent = self.send_with(&item.text, &item.images);
-        if sent.is_err() {
+        let sent = self.send_held(&item.text, &item.images, Some(Arc::clone(&item)));
+        sent.map_err(|e| {
             // Not lost: it waits first in line again.
             let mut state = self.state();
             if state.life != Life::Closed {
                 state.queued.put_front(item);
                 state.version += 1;
             }
-        }
-        sent
+            QueueError::Unsent(e)
+        })
     }
 
     /// The stored transcript of the chat this session was opened from.
@@ -580,6 +597,7 @@ impl Session {
             version: state.version,
             rules: state.rules.clone(),
             queued: state.queued.items(),
+            queue_next: state.queued.next(),
         }
     }
 
@@ -624,6 +642,18 @@ impl Session {
     /// Sends a user message with images (see [`Session::send`]).
     pub fn send_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
         let _transition = self.transition();
+        self.send_held(text, images, None)
+    }
+
+    /// [`Session::send_with`], with [`Session::transition`] held by the
+    /// caller. `queued`: the queued item it is, which waits first in line
+    /// again (as it was) if a turn runs after all.
+    fn send_held(
+        &self,
+        text: &str,
+        images: &[Image],
+        queued: Option<Arc<queue::Item>>,
+    ) -> io::Result<()> {
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
         self.wake_held()?;
@@ -674,7 +704,12 @@ impl Session {
         // CLI would queue it and answer it as a turn of its own after this
         // one's result, which ends `busy` while Claude still works.
         if state.status.busy && state.claude.is_some() {
-            state.queued.push(text, images);
+            match queued {
+                Some(item) => state.queued.put_front(item),
+                None => {
+                    state.queued.push(text, images);
+                }
+            }
             state.broadcast(Event::Notice {
                 text: "Queued: this message is sent when the current turn ends.".into(),
             });
@@ -1553,6 +1588,9 @@ impl State {
 
     /// After a turn ends, starts the next queued message's turn.
     fn send_queued(&mut self) {
+        if self.queue_held {
+            return;
+        }
         let Some(item) = self.queued.pop_front() else {
             return;
         };

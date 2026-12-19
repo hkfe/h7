@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+use h7_core::queue::QueueError;
 use h7_core::{Approval, Core, Event, Open, Phase, Scope};
 use serde_json::{Value, json};
 
@@ -42,10 +43,15 @@ struct World {
 impl World {
     /// Temp H7 and Claude folders; config points at fake-claude.
     fn new() -> World {
+        World::running(&fake_claude())
+    }
+
+    /// [`World::new`], with config pointing at `claude`.
+    fn running(claude: &Path) -> World {
         let temp = tempfile::tempdir().unwrap();
         let h7 = temp.path().join("h7");
         fs::create_dir_all(&h7).unwrap();
-        let config = format!("claude = {}\n", toml_string(&fake_claude()));
+        let config = format!("claude = {}\n", toml_string(claude));
         fs::write(h7.join("config.toml"), config).unwrap();
         let core = Core::new(h7, temp.path().join("claude")).unwrap();
         World { temp, core }
@@ -990,7 +996,7 @@ fn queued_messages_can_be_edited_and_withdrawn_before_they_go() {
     );
     // Another window's edit, made against the old rev, is refused.
     let stale = session.edit_queued("q1", 1, "other").unwrap_err();
-    assert_eq!(stale.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(matches!(stale, QueueError::Changed(_)), "{stale}");
     session.withdraw_queued("q2", 1).unwrap();
     assert_eq!(queued(&session), [("q1".into(), 2, "first, edited".into())]);
 
@@ -1056,7 +1062,7 @@ fn a_kept_queue_comes_back_and_send_now_sends_it_while_idle() {
             images: Vec::new(),
         },
     ];
-    session.set_queue(kept);
+    session.set_queue(kept, 0);
     assert_eq!(
         queued(&session),
         [
@@ -1077,4 +1083,108 @@ fn a_kept_queue_comes_back_and_send_now_sends_it_while_idle() {
     allow_and_end(&session, &events, &asked);
     assert_eq!(sent_texts(&dir), ["kept two"]);
     session.close();
+}
+
+/// One kept queued message, with no images.
+fn kept_item(id: &str, text: &str) -> h7_core::QueuedItem {
+    h7_core::QueuedItem {
+        id: id.into(),
+        rev: 1,
+        text: text.into(),
+        images: Vec::new(),
+    }
+}
+
+// "Send now" of a message `claude` could not take was told "not found",
+// as if it were gone, while it waited in the queue again.
+#[test]
+fn send_now_that_cannot_start_claude_says_so_and_keeps_the_message() {
+    let world = World::running(&std::env::temp_dir().join("no-such-claude.exe"));
+    let dir = world.folder("queue_unsent", "approval_allow.jsonl");
+    let session = world.core.open(Open::New(dir)).unwrap();
+    session.set_queue(vec![kept_item("q3", "kept")], 0);
+    let failed = session.send_queued_now("q3", 1).unwrap_err();
+    assert!(matches!(failed, QueueError::Unsent(_)), "{failed}");
+    assert_eq!(queued(&session), [("q3".into(), 1, "kept".into())]);
+    session.close();
+}
+
+// "Send now" while idle let go of the queue before sending: a message
+// from another window could start its turn in between, and the queued
+// one went to the back with a new id.
+#[test]
+fn send_now_holds_the_session_from_the_check_to_the_send() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_hold", 1);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_queue(vec![kept_item("q1", "kept")], 0);
+    let events = session.subscribe();
+    std::thread::scope(|scope| {
+        let held = session.transition();
+        let sending = scope.spawn(|| session.send_queued_now("q1", 1));
+        std::thread::sleep(Duration::from_millis(200));
+        // Nothing is taken from the queue while another send holds it.
+        assert_eq!(queued(&session), [("q1".into(), 1, "kept".into())]);
+        drop(held);
+        sending.join().unwrap().unwrap();
+    });
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert!(session.snapshot().queued.is_empty());
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(sent_texts(&dir), ["kept"]);
+    session.close();
+}
+
+// The server kept the queue and then closed the session: a turn that
+// ended in between sent the first message, which the next server
+// queued and sent again.
+#[test]
+fn a_held_queue_sends_nothing_when_the_turn_ends() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_held", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    session.hold_queue();
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(queued(&session), [("q1".into(), 1, "next".into())]);
+    assert_eq!(sent_texts(&dir), ["start"]);
+    session.close();
+}
+
+// Ids are kept with the number the next one gets: a drained queue
+// starts after the ids it gave, not at q1 again.
+#[test]
+fn the_next_id_is_in_the_snapshot_and_restored() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_next", 2);
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    allow_and_end(&session, &events, &asked);
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    allow_and_end(&session, &events, &asked);
+    let snapshot = session.snapshot();
+    assert!(snapshot.queued.is_empty());
+    assert_eq!(snapshot.queue_next, 2);
+    session.close();
+
+    let again = world
+        .core
+        .open(Open::New(world.temp.path().join("queue_next")))
+        .unwrap();
+    again.set_queue(Vec::new(), snapshot.queue_next);
+    let events = again.subscribe();
+    again.send("start").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    again.send("after the restart").unwrap();
+    assert_eq!(
+        queued(&again),
+        [("q2".into(), 1, "after the restart".into())]
+    );
+    again.close();
 }

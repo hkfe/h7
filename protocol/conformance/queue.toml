@@ -1,32 +1,57 @@
 # Protocol 7: a message sent while a turn runs is queued in the server.
 # Every window sees it in the thread's record, and `session.queue` edits
 # it against its rev (server/h7-server/tests/kept.rs has the restart).
+# A protocol-6 client gets no queue.
 name = "queue"
 fake_claude = "approval_allow.jsonl"
+clients = ["a", "old"]
+
+[client.old]
+protocol = 6
 
 [[step]]
+client = "a"
 send = { type = "session.open", cwd = "$WORK" }
 expect = { type = "ok", result = { session = { session_id = "*" } } }
 save = { sid = "result.session.session_id" }
 
 [[step]]
+client = "a"
 send = { type = "session.send", session_id = "$sid", text = "write it" }
 
 [[step]]
+client = "a"
 expect = { type = "event", session_id = "$sid", event = { kind = "approval_needed" } }
 
+# Listed as soon as the send is answered.
 [[step]]
+client = "a"
 send = { type = "session.send", session_id = "$sid", text = "then the docs" }
-
-[[step]]
-send = { type = "session.queue", session_id = "$sid", item = "q1", rev = 1, op = { kind = "edit", text = "then the README" } }
 expect = { type = "ok" }
 
 [[step]]
-send = { type = "session.queue", session_id = "$sid", item = "q1", rev = 1, op = { kind = "withdraw" } }
+client = "a"
+send = { type = "sessions.list" }
+expect = { type = "ok", result = { sessions = [{ session_id = "$sid", queued = [{ rev = 1, text = "then the docs" }] }] } }
+save = { qid = "result.sessions.0.queued.0.id" }
+
+[[step]]
+client = "a"
+send = { type = "session.queue", session_id = "$sid", item = "$qid", rev = 1, op = { kind = "edit", text = "then the README" } }
+expect = { type = "ok" }
+
+[[step]]
+client = "a"
+send = { type = "session.queue", session_id = "$sid", item = "$qid", rev = 1, op = { kind = "withdraw" } }
 expect = { type = "error", code = "bad_request" }
 
 [[step]]
+client = "a"
 send = { type = "sessions.list" }
-expect = { type = "ok", result = { sessions = [{ session_id = "$sid", queued = [{ id = "q1", rev = 2, text = "then the README" }] }] } }
+expect = { type = "ok", result = { sessions = [{ session_id = "$sid", queued = [{ id = "$qid", rev = 2, text = "then the README" }] }] } }
 
+[[step]]
+client = "old"
+send = { type = "sessions.list" }
+expect = { type = "ok", result = { sessions = [{ session_id = "$sid" }] } }
+expect_absent = ["result.sessions.0.queued"]

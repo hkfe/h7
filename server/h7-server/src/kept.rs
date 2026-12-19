@@ -82,6 +82,10 @@ pub struct Kept {
     /// restart, with the same ids.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<Queued>,
+    /// The number the next queued message's id gets: ids are not given
+    /// again after a restart, even those of messages sent since.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub queue_next: u64,
 }
 
 /// A queued message, as kept.
@@ -92,6 +96,10 @@ pub struct Queued {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<Attachment>,
+}
+
+fn is_first(next: &u64) -> bool {
+    *next <= 1
 }
 
 fn is_zero(cost: &f64) -> bool {
@@ -562,6 +570,7 @@ mod tests {
                 text: "next".into(),
                 images: Vec::new(),
             }],
+            queue_next: 4,
         };
         write(temp.path(), 7, &[thread.clone(), thread]).unwrap();
         let text = fs::read_to_string(temp.path().join(FILE)).unwrap();
@@ -649,6 +658,7 @@ mod tests {
                         images: Vec::new(),
                     },
                 ],
+                queue_next: 6,
             },
             Kept {
                 id: None,
@@ -671,6 +681,7 @@ mod tests {
                 cost_usd: 0.0,
                 since_ms: None,
                 queued: Vec::new(),
+                queue_next: 0,
             },
         ];
         write(home.path(), 3, &threads).unwrap();
@@ -750,6 +761,7 @@ mod tests {
             cost_usd: 0.0,
             since_ms: None,
             queued: Vec::new(),
+            queue_next: 0,
         };
         write(home.path(), 5, &[kept("s5-1")]).unwrap();
         let whole = fs::read_to_string(home.path().join(FILE)).unwrap();
@@ -1003,6 +1015,7 @@ mod tests {
             cost_usd: 0.0,
             since_ms: None,
             queued: Vec::new(),
+            queue_next: 0,
         };
         std::thread::scope(|scope| {
             for n in 0..8 {

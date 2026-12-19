@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
+use h7_core::queue::QueueError;
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
 use h7_lua::{Check, Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
@@ -19,7 +20,7 @@ use serde_json::json;
 use crate::commands;
 use crate::conn::Conn;
 use crate::events;
-use crate::hub::{Failure, Hub, Target};
+use crate::hub::{Failure, Hub, QUEUED_PREVIEW, Target};
 use crate::log;
 use crate::pkg;
 use crate::plugins;
@@ -69,7 +70,12 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             attachments,
             ..
         } => match images(attachments.unwrap_or_default()) {
-            Ok(images) => with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+            // Settled: a `sessions.list` right after lists the message
+            // if it was queued.
+            Ok(images) => settled(
+                hub,
+                with_session(hub, &session_id, |s| s.send_with(&text, &images)),
+            ),
             Err(failure) => Err(failure),
         },
         ClientMessage::SessionApprove {
@@ -173,7 +179,9 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             };
         }
         ClientMessage::SessionsList { .. } => Ok(json!(SessionsListResult {
-            sessions: hub.infos()
+            sessions: (hub.infos().into_iter())
+                .map(|info| conn.record(info))
+                .collect()
         })),
         ClientMessage::CommandsList {
             session_id, cwd, ..
@@ -349,7 +357,8 @@ fn with_session(
 }
 
 /// Changes a queued message. A change made against an old rev is a
-/// `bad_request`: the window looks again and retries.
+/// `bad_request`: the window looks again and retries. One the window saw
+/// only the start of (`cut`) is not edited: the rest would be lost.
 fn queue_change(
     hub: &Hub,
     session_id: &str,
@@ -360,17 +369,29 @@ fn queue_change(
     let session = hub
         .session(session_id)
         .ok_or_else(|| no_session(session_id))?;
+    let cut = (session.snapshot().queued.iter())
+        .any(|queued| queued.id == item && queued.text.len() > QUEUED_PREVIEW);
     let done = match op {
+        QueueOp::Edit { .. } if cut => {
+            return Err((
+                ErrorCode::BadRequest,
+                format!(
+                    "queued message {item} is too long to edit here: withdraw it and \
+                     send it again"
+                ),
+            ));
+        }
         QueueOp::Edit { text } => session.edit_queued(item, rev, &text),
         QueueOp::Withdraw => session.withdraw_queued(item, rev),
         QueueOp::Move { to } => session.move_queued(item, rev, to as usize),
         QueueOp::SendNow => session.send_queued_now(item, rev),
     };
     done.map(|()| json!({})).map_err(|e| {
-        let code = match e.kind() {
-            io::ErrorKind::NotFound => ErrorCode::NotFound,
-            io::ErrorKind::InvalidInput => ErrorCode::BadRequest,
-            _ => {
+        let code = match &e {
+            QueueError::Gone(_) => ErrorCode::NotFound,
+            QueueError::Changed(_) => ErrorCode::BadRequest,
+            // It waits first in line again.
+            QueueError::Unsent(_) => {
                 log::write(format!("session {session_id}: {e}"));
                 ErrorCode::ClaudeFailed
             }

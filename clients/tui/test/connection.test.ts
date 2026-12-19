@@ -9,7 +9,7 @@ import { KEY_FILE, serverKey, serverProof } from "../src/connection/address"
 import { Client, type EventMessage, ServerError } from "../src/connection/client"
 import { CAPS, clip, terminal } from "../src/connection/declare"
 import { encode } from "../src/connection/lines"
-import { MIN_PROTOCOL, PROTOCOL } from "../src/protocol"
+import { MIN_PROTOCOL, PROTOCOL, type SessionInfo } from "../src/protocol"
 import { connectError, connectOrStart, START_TIMEOUT_MS, startDetached } from "../src/connection/start"
 import { stopServer } from "../src/connection/stop"
 import { demo, freshAddress, waitFor } from "./helpers"
@@ -634,4 +634,34 @@ describe("starting the server", () => {
     const other = Object.assign(new Error("boom"), { code: "EPIPE" })
     expect(connectError(other, "x")).toBe(other)
   })
+})
+
+// The mock dropped a queued message's images and listed an emptied queue
+// as `queued: []`, where the server lists the count and leaves an empty
+// queue out.
+test("the mock lists the queue as the server does: image counts, edits, and none once drained", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    const image = { kind: "image" as const, media_type: "image/png", data: "AAAA" }
+    await client.request({ type: "session.send", session_id: id, text: "see this", attachments: [image, image] })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    expect(record!.queued).toEqual([{ id: "q1", rev: 1, text: "see this", images: 2 }])
+    await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "edit", text: "see these" } })
+    await waitFor(() => record?.queued?.[0]?.rev === 2, "the edit")
+    expect(record!.queued).toEqual([{ id: "q1", rev: 2, text: "see these", images: 2 }])
+    await client.request({ type: "session.interrupt", session_id: id })
+    await waitFor(() => record !== undefined && !("queued" in record), "the queue to drain")
+  } finally {
+    client.close()
+    await server.close()
+  }
 })

@@ -577,7 +577,10 @@ impl Hub {
         let session = self.core.dormant(&thread.chat_id, thread.cwd.clone());
         session.set_rules(thread.rules.clone());
         session.set_cost(thread.cost_usd);
-        session.set_queue(thread.queued.iter().map(queued_of_kept).collect());
+        session.set_queue(
+            thread.queued.iter().map(queued_of_kept).collect(),
+            thread.queue_next,
+        );
         if let Some(model) = &thread.model {
             session.set_model(model)?;
         }
@@ -1066,7 +1069,7 @@ impl Hub {
         };
         state.conns.insert(conn.id, conn.clone());
         let sessions = (state.sessions.iter_mut())
-            .map(|(id, live)| update(id, live, None))
+            .map(|(id, live)| conn.record(update(id, live, None)))
             .collect();
         // Under the lock, so news sent later comes after it.
         conn.send(ServerMessage::SessionsChanged {
@@ -1125,10 +1128,16 @@ impl Hub {
             removed,
             full: false,
         };
-        // Encoded once for every client.
+        // Encoded once for every client, and once more without the
+        // queues for protocol-6 clients, if there are any.
         let line = conn::line(&message);
+        let legacy = legacy_line(&message);
         for conn in state.conns.values() {
-            conn.send_line(Arc::clone(&line));
+            let line = match &legacy {
+                Some(old) if conn.legacy() => old,
+                _ => &line,
+            };
+            conn.send_line(Arc::clone(line));
         }
     }
 
@@ -1678,6 +1687,16 @@ impl Hub {
     /// Ends every session (their `claude` processes stop). They stay kept:
     /// the next server holds them again.
     pub fn shutdown(&self) {
+        let open: Vec<Session> = (self.state().sessions.values())
+            .map(|live| live.session.clone())
+            .collect();
+        // A turn that ends from now on sends no queued message: the queue
+        // is kept as it is, and a message kept and sent too would go
+        // twice.
+        for session in &open {
+            session.hold_queue();
+        }
+        first_chats(&open);
         // The list as it is now: a change the news thread has not kept
         // yet, or a write that failed (a file held open by another
         // program), is kept now.
@@ -2090,7 +2109,80 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
             .iter()
             .map(|item| kept_queued(item))
             .collect(),
+        queue_next: snapshot.queue_next,
     })
+}
+
+/// How long a stopping server waits for a first turn's chat id when
+/// messages are queued behind it: a thread is kept only with its chat.
+const FIRST_CHAT: Duration = Duration::from_secs(3);
+
+/// Waits, up to [`FIRST_CHAT`], until no session has messages queued
+/// behind a first turn that has not said its chat id yet. `claude` says
+/// it as it starts the turn, so this is a moment at most.
+fn first_chats(sessions: &[Session]) {
+    let deadline = Instant::now() + FIRST_CHAT;
+    let waiting = |session: &Session| {
+        let snapshot = session.snapshot();
+        snapshot.status.session_id.is_none()
+            && snapshot.status.running
+            && !snapshot.queued.is_empty()
+    };
+    while sessions.iter().any(waiting) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The most of a queued message's text a session's record carries, in
+/// bytes: the record goes to every client, in one line with every other
+/// thread's.
+pub(crate) const QUEUED_PREVIEW: usize = 4096;
+
+/// A queued message as a session's record lists it: a long text by its
+/// start only.
+fn queued_record(item: &h7_core::QueuedItem) -> h7_protocol::Queued {
+    let mut end = item.text.len().min(QUEUED_PREVIEW);
+    while !item.text.is_char_boundary(end) {
+        end -= 1;
+    }
+    h7_protocol::Queued {
+        id: item.id.clone(),
+        rev: item.rev,
+        text: item.text[..end].into(),
+        images: item.images.len() as u32,
+        cut: end < item.text.len(),
+    }
+}
+
+/// `message` (session records) as a protocol-6 client reads it, as a
+/// line: none if it is the same as for the others (no record has a
+/// queue).
+fn legacy_line(message: &ServerMessage) -> Option<Arc<str>> {
+    let differs = |info: &SessionInfo| !info.queued.is_empty();
+    let old = match message {
+        ServerMessage::SessionsChanged {
+            sessions,
+            removed,
+            full,
+        } if sessions.iter().any(differs) => ServerMessage::SessionsChanged {
+            sessions: sessions.iter().cloned().map(conn::legacy_record).collect(),
+            removed: removed.clone(),
+            full: *full,
+        },
+        ServerMessage::Event {
+            session_id,
+            seq,
+            event: Event::SessionUpdated { session },
+        } if differs(session) => ServerMessage::Event {
+            session_id: session_id.clone(),
+            seq: *seq,
+            event: Event::SessionUpdated {
+                session: conn::legacy_record(session.clone()),
+            },
+        },
+        _ => return None,
+    };
+    Some(conn::line(&old))
 }
 
 /// A queued message as threads.json keeps it.
@@ -2177,12 +2269,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         background: live.background.clone(),
         dormant: live.snapshot.asleep(),
         queued: (live.snapshot.queued.iter())
-            .map(|item| h7_protocol::Queued {
-                id: item.id.clone(),
-                rev: item.rev,
-                text: item.text.clone(),
-                images: item.images.len() as u32,
-            })
+            .map(|item| queued_record(item))
             .collect(),
     };
     if now == live.sent {
@@ -2202,15 +2289,21 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         .map(|(_, conn)| conn)
         .collect();
     if !to.is_empty() {
-        let line = conn::line(&ServerMessage::Event {
+        let message = ServerMessage::Event {
             session_id: session_id.into(),
             seq: live.seq,
             event: Event::SessionUpdated {
                 session: live.sent.clone(),
             },
-        });
+        };
+        let line = conn::line(&message);
+        let legacy = legacy_line(&message);
         for conn in to {
-            conn.send_line(Arc::clone(&line));
+            let line = match &legacy {
+                Some(old) if conn.legacy() => old,
+                _ => &line,
+            };
+            conn.send_line(Arc::clone(line));
         }
     }
     live.sent.clone()

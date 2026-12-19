@@ -8,6 +8,9 @@ import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, 
 
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
+/** The most of a queued text a record carries, as the server's limit (bytes there; characters here). */
+const QUEUED_PREVIEW = 4096
+
 export interface Turn {
   /** A regular expression (ignoring case) the sent text must match; the turn without one is the default. */
   match?: string
@@ -194,6 +197,14 @@ export class MockServer {
     this.tell([session.info])
   }
 
+  /** Lists the queue in the record as the server does: a long text by its start, and none at all when it is empty. */
+  private listQueue(s: Session) {
+    s.info = { ...s.info }
+    delete s.info.queued
+    const queued = s.queued.map((q) => (q.text.length > QUEUED_PREVIEW ? { ...q, text: q.text.slice(0, QUEUED_PREVIEW), cut: true } : q))
+    this.update(s, queued.length > 0 ? { queued } : {})
+  }
+
   /** Tells every client of sessions changed or removed, as the server does. */
   private tell(sessions: SessionInfo[], removed: string[] = []) {
     for (const c of this.connections) if (c.helloDone) this.write(c, { type: "sessions_changed", sessions, removed })
@@ -301,8 +312,9 @@ export class MockServer {
         this.ok(c, m.id)
         // As the server does: a message sent during a turn waits for it to end.
         if (session!.info.busy) {
-          session!.queued.push({ id: `q${session!.nextQueued++}`, rev: 1, text: m.text })
-          this.update(session!, { queued: [...session!.queued] })
+          const images = (m.attachments ?? []).filter((a) => a.kind === "image").length
+          session!.queued.push({ id: `q${session!.nextQueued++}`, rev: 1, text: m.text, ...(images > 0 ? { images } : {}) })
+          this.listQueue(session!)
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
         }
@@ -316,6 +328,9 @@ export class MockServer {
         const item = s.queued[at]!
         if (item.rev !== m.rev) return this.error(c, m.id, "bad_request", `queued message ${m.item} changed (rev ${item.rev}, not ${m.rev}): look again`)
         const op = m.op
+        if (op.kind === "edit" && item.text.length > QUEUED_PREVIEW) {
+          return this.error(c, m.id, "bad_request", `queued message ${m.item} is too long to edit here: withdraw it and send it again`)
+        }
         if (op.kind === "edit") s.queued[at] = { ...item, rev: item.rev + 1, text: op.text }
         else s.queued.splice(at, 1)
         if (op.kind === "move") s.queued.splice(Math.min(op.to, s.queued.length), 0, item)
@@ -326,7 +341,7 @@ export class MockServer {
           }
         }
         this.ok(c, m.id)
-        this.update(s, { queued: [...s.queued] })
+        this.listQueue(s)
         if (op.kind === "send_now" && !s.info.busy) void this.runTurn(s, item.text)
         return
       }
@@ -605,7 +620,7 @@ export class MockServer {
     // The next queued message, as the server sends it once a turn ends.
     const next = s.queued.shift()
     if (next !== undefined) {
-      this.update(s, { queued: [...s.queued] })
+      this.listQueue(s)
       void this.runTurn(s, next.text)
     }
   }

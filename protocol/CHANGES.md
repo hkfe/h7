@@ -102,7 +102,9 @@ client declares (`protocol/rust/src/caps.rs`).
 - The queue is the server's: `SessionInfo.queued` lists the messages
   waiting for the running turn to end (`id`, `rev`, `text`, `images`
   count), first to go first, and the server keeps them across a
-  restart. `session.queue` (`session_id`, `item`, `rev`, `op`) edits one
+  restart. Ids are never given twice in a thread, restarts included. A
+  text over 4 KiB is listed by its start, with `cut`; such an item
+  cannot be edited. A protocol-6 client gets no `queued`. `session.queue` (`session_id`, `item`, `rev`, `op`) edits one
   (`edit` with `text`), takes it back (`withdraw`), moves it (`move`
   with `to`, 0 going next) or sends it (`send_now`: at once while idle,
   else it goes next). A change against an old `rev` is `bad_request`; an

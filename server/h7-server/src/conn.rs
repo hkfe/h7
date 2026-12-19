@@ -310,8 +310,24 @@ impl Conn {
 
     /// Replies with a session's record and transcript: the transcript is
     /// turned into lines by the connection's writer, not by the caller.
-    pub fn attach(&self, attach: Attach) {
+    pub fn attach(&self, mut attach: Attach) {
+        attach.session = self.record(attach.session);
         self.queue(Outgoing::Attach(Box::new(attach)));
+    }
+
+    /// Whether the client said hello in protocol 6.
+    pub fn legacy(&self) -> bool {
+        self.info().is_some_and(ClientInfo::legacy)
+    }
+
+    /// A session's record as this client reads it: a protocol-6 client
+    /// gets nothing protocol 7 added (see [`legacy_record`]).
+    pub fn record(&self, info: SessionInfo) -> SessionInfo {
+        if self.legacy() {
+            legacy_record(info)
+        } else {
+            info
+        }
     }
 
     /// Bytes queued for the client and not yet written.
@@ -1374,6 +1390,13 @@ fn stall_from(ms: Option<String>) -> Duration {
     (ms.and_then(|ms| ms.trim().parse().ok()))
         .map(|ms: u64| Duration::from_millis(ms).max(crate::hub::MIN_OVERRIDE))
         .unwrap_or(STALL)
+}
+
+/// A session's record as a protocol-6 client reads it: with no queue
+/// (`queued` is new in protocol 7).
+pub fn legacy_record(mut info: SessionInfo) -> SessionInfo {
+    info.queued = Vec::new();
+    info
 }
 
 /// `message` as a line, to send with [`Conn::send_line`]: encoded once
