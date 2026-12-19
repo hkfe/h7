@@ -23,6 +23,7 @@ mod kept;
 mod listener;
 mod lock;
 mod log;
+mod net;
 mod pkg;
 mod plugin_test;
 mod plugins;
@@ -236,9 +237,13 @@ async fn serve(home: &Path, core: Core, key: Arc<str>) -> ExitCode {
     log::write("stopping");
     let bound = listener.close();
     let _ = tokio::task::spawn_blocking(move || hub.shutdown()).await;
-    writer.drain();
+    let saved = writer.drain();
     bound.cleanup();
     crash::stopped(home);
+    // Some plugin data did not reach the disk.
+    if !saved {
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 

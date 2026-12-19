@@ -70,6 +70,18 @@ jobs:
     permissions:
       contents: write
 
+  # The server image on ghcr.io, from the archives just published. A job of
+  # its own: its failure leaves the release and the back-merge alone (retry
+  # with Actions > Docker).
+  docker:
+    needs: [tag, release]
+    uses: ./.github/workflows/docker.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+    permissions:
+      contents: read
+      packages: write
+
   back-merge:
     needs: [tag, release]
     runs-on: ubuntu-latest
@@ -99,13 +111,19 @@ jobs:
           branch="back-merge/$TAG"
           if [ -n "$(gh pr list --base staging --head "$branch" --state open --json number --jq '.[].number')" ]; then
             echo "The back-merge pull request for $TAG is already open."
-            exit 0
+          else
+            git push origin "$GITHUB_SHA:refs/heads/$branch"
+            gh pr create --base staging --head "$branch" \
+              --title "Back-merge $TAG into staging" \
+              --body "Brings the release commit of $TAG (version bump, CHANGELOG) back into staging. Merge with **Create a merge commit**, not squash or rebase, so master stays an ancestor of staging. It merges itself once \`ci\` is green, unless it conflicts. See RELEASING.md."
+            # The push above was made with GITHUB_TOKEN, so it started no
+            # workflows: start CI, whose `ci` check staging and master require
+            # (it builds the archives too), on this branch's head commit.
+            gh workflow run ci.yml --ref "$branch"
           fi
-          git push origin "$GITHUB_SHA:refs/heads/$branch"
-          gh pr create --base staging --head "$branch" \
-            --title "Back-merge $TAG into staging" \
-            --body "Brings the release commit of $TAG (version bump, CHANGELOG) back into staging. Merge with **Create a merge commit**, not squash or rebase, so master stays an ancestor of staging. See RELEASING.md."
-          # The push above was made with GITHUB_TOKEN, so it started no
-          # workflows: start CI, whose `ci` check staging and master require
-          # (it builds the archives too), on this branch's head commit.
-          gh workflow run ci.yml --ref "$branch"
+          # It merges itself (a merge commit) once `ci` is green, unless it
+          # conflicts: then a person resolves it on its branch. A re-run
+          # turns this on again for a pull request opened before.
+          if ! gh pr merge "$branch" --auto --merge; then
+            echo "::warning::Could not turn on auto-merge for the back-merge (is Allow auto-merge on in the repository settings?): merge it by hand."
+          fi
