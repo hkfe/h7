@@ -4,3 +4,8 @@ std = "h7"
 
 [lints]
 unused_variable = "deny"
+# No globals but h7: selene skips names that start with `_` by default.
+unscoped_variables = "deny"
+
+[config.unscoped_variables]
+ignore_pattern = "^$"

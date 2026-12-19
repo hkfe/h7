@@ -1,5 +1,6 @@
 //! The toolchain against a fake download server on 127.0.0.1 and local
-//! folders. Only the pinned selene test downloads (from GitHub).
+//! folders. Only the pinned selene test downloads (from GitHub), and only
+//! with `H7_NETWORK_TESTS=1`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -86,8 +87,33 @@ fn sha256(data: &[u8]) -> String {
 
 /// The archive of a tool named `fake-tool`, for this platform.
 fn fake_archive() -> Vec<u8> {
-    let name = format!("fake-tool{}", std::env::consts::EXE_SUFFIX);
+    archive_of("fake-tool")
+}
+
+/// The archive of `tool`, for this platform.
+fn archive_of(tool: &str) -> Vec<u8> {
+    let name = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
     zip_of(&[("README.md", b"not this"), (&name, BINARY)])
+}
+
+/// A toolchain of `tools`, each version 1.0 and built for this platform
+/// as `http://127.0.0.1:9/<tool>.zip`, with its [`archive_of`]'s hash.
+fn offline_chain(tools: &[&str]) -> Toolchain {
+    let mut text = String::new();
+    for tool in tools {
+        text.push_str(&format!(
+            "[{tool}]\nversion = \"1.0\"\n[{tool}.builds.{}]\nurl = \"http://127.0.0.1:9/{tool}.zip\"\nsha256 = \"{}\"\n",
+            platform(),
+            sha256(&archive_of(tool))
+        ));
+    }
+    Toolchain::parse(&text).unwrap()
+}
+
+/// Where `chain` installs `tool`.
+fn installed_at(home: &Path, chain: &Toolchain, tool: &str) -> PathBuf {
+    let spec = &chain.tools[tool];
+    binary_path(home, tool, spec, &spec.builds[&platform()])
 }
 
 /// A toolchain of one tool, `fake-tool` 1.0, built for this platform at
@@ -164,6 +190,58 @@ fn the_pinned_toolchain_pins_every_tool() {
 }
 
 #[test]
+fn builds_say_what_they_need_beyond_what_h7_needs() {
+    // Checked in the archives: these need glibc 2.34 (H7: 2.28) or the
+    // Visual C++ Redistributable (H7: none). StyLua's Linux builds are
+    // the static musl ones.
+    let pinned = pinned();
+    let needs = |tool: &str, platform: &str| pinned.tools[tool].builds[platform].needs.clone();
+    for (tool, platform, what) in [
+        ("luau-analyze", "linux-x86_64", "glibc 2.34"),
+        ("selene", "linux-x86_64", "glibc 2.34"),
+        ("luau-lsp", "linux-x86_64", "glibc 2.34"),
+        ("luau-lsp", "linux-aarch64", "glibc 2.34"),
+        ("luau-analyze", "windows-x86_64", "Visual C++"),
+        ("selene", "windows-x86_64", "Visual C++"),
+    ] {
+        let found = needs(tool, platform).unwrap_or_default();
+        assert!(found.contains(what), "{tool} on {platform}: {found:?}");
+    }
+    for platform in pinned.tools["stylua"].builds.keys() {
+        assert_eq!(needs("stylua", platform), None, "{platform}");
+        if platform.starts_with("linux") {
+            assert!(
+                pinned.tools["stylua"].builds[platform]
+                    .url
+                    .ends_with("-musl.zip")
+            );
+        }
+    }
+}
+
+#[test]
+fn help_names_each_archive_and_what_it_needs() {
+    let text = usage(&pinned());
+    assert!(text.starts_with("usage: h7-server plugin tools [--offline <dir>]\n"));
+    for (tool, spec) in &pinned().tools {
+        match spec.builds.get(&platform()) {
+            Some(build) => {
+                assert!(text.contains(&format!("\n    {}\n", build.url)), "{tool}");
+                if let Some(needs) = &build.needs {
+                    assert!(text.contains(&format!("    needs {needs}\n")), "{tool}");
+                }
+            }
+            None => assert!(text.contains(&format!("  {tool} {}: no build", spec.version))),
+        }
+    }
+    let help = [OsString::from("--help")];
+    assert_eq!(
+        format!("{:?}", command(&help)),
+        format!("{:?}", ExitCode::SUCCESS)
+    );
+}
+
+#[test]
 fn a_bad_hash_in_the_manifest_does_not_parse() {
     let text = "[t]\nversion = \"1\"\n[t.builds.linux-x86_64]\nurl = \"https://x/t.zip\"\nsha256 = \"abc\"\n";
     assert!(Toolchain::parse(text).unwrap_err().contains("sha256"));
@@ -180,7 +258,11 @@ fn first_use_downloads_checks_and_installs_the_binary() {
     let expected = home
         .path()
         .join("tools")
-        .join("fake-tool-1.0")
+        .join(format!(
+            "fake-tool-1.0-{}-{}",
+            platform(),
+            &sha256(&archive)[..12]
+        ))
         .join(format!("fake-tool{}", std::env::consts::EXE_SUFFIX));
     assert_eq!(path, expected);
     assert_eq!(fs::read(&path).unwrap(), BINARY);
@@ -208,8 +290,38 @@ fn a_hash_mismatch_is_refused_and_nothing_is_installed() {
 
     let error = chain.ensure(home.path(), "fake-tool").unwrap_err();
     assert!(error.contains("SHA-256"), "{error}");
-    let dir = home.path().join("tools").join("fake-tool-1.0");
-    assert!(!dir.exists() || fs::read_dir(&dir).unwrap().next().is_none());
+    let path = installed_at(home.path(), &chain, "fake-tool");
+    let dir = path.parent().unwrap();
+    assert!(!dir.exists() || fs::read_dir(dir).unwrap().next().is_none());
+}
+
+#[test]
+fn a_binary_from_another_platform_or_archive_is_not_reused() {
+    let archive = fake_archive();
+    let (url, count) = serve(archive.clone());
+    let chain = toolchain(&url, &sha256(&archive));
+    let home = tempfile::tempdir().unwrap();
+    // What a pre-platform H7, another platform sharing this home, or an
+    // older archive of the same version left behind.
+    let tools = home.path().join("tools");
+    let file = format!("fake-tool{}", std::env::consts::EXE_SUFFIX);
+    let other = if platform() == "linux-aarch64" {
+        "linux-x86_64"
+    } else {
+        "linux-aarch64"
+    };
+    for stale in [
+        "fake-tool-1.0".to_string(),
+        format!("fake-tool-1.0-{other}-{}", &sha256(&archive)[..12]),
+        format!("fake-tool-1.0-{}-000000000000", platform()),
+    ] {
+        fs::create_dir_all(tools.join(&stale)).unwrap();
+        fs::write(tools.join(&stale).join(&file), b"stale").unwrap();
+    }
+
+    let path = chain.ensure(home.path(), "fake-tool").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), BINARY);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -259,19 +371,152 @@ fn offline_installs_from_a_folder_without_the_network() {
 }
 
 #[test]
-fn offline_refuses_a_mismatch_and_names_a_missing_archive() {
+fn offline_refuses_a_mismatch() {
     let archive = fake_archive();
     let chain = toolchain(NOWHERE, &sha256(&archive));
     let home = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
 
-    let error = chain.install_offline(home.path(), dir.path()).unwrap_err();
-    assert!(error.contains("fake.zip"), "{error}");
-
     fs::write(dir.path().join("fake.zip"), b"tampered").unwrap();
     let error = chain.install_offline(home.path(), dir.path()).unwrap_err();
     assert!(error.contains("SHA-256"), "{error}");
-    assert!(!binary_path(home.path(), "fake-tool", "1.0").exists());
+    assert!(!installed_at(home.path(), &chain, "fake-tool").exists());
+}
+
+#[test]
+fn offline_installs_what_it_has_and_names_every_missing_archive() {
+    let chain = offline_chain(&["luau-analyze", "luau-lsp", "selene", "stylua"]);
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("stylua.zip"), archive_of("stylua")).unwrap();
+
+    // luau-analyze and selene are missing: they are named, with the
+    // editor-only luau-lsp, and stylua is installed all the same.
+    let error = chain.install_offline(home.path(), dir.path()).unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "{} lacks luau-analyze.zip, luau-lsp.zip, selene.zip",
+            dir.path().display()
+        )
+    );
+    assert!(installed_at(home.path(), &chain, "stylua").is_file());
+
+    // Without luau-lsp's archive only: it is not installed, the rest is.
+    for tool in ["luau-analyze", "selene"] {
+        fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
+    }
+    let installed = chain.install_offline(home.path(), dir.path()).unwrap();
+    let names: Vec<&str> = installed.iter().map(|(tool, _)| tool.as_str()).collect();
+    assert_eq!(names, ["luau-analyze", "selene", "stylua"]);
+
+    let lines = run(&chain, home.path(), Some(dir.path()), |_, _| Ok(())).unwrap();
+    assert_eq!(lines[1], "luau-lsp: not installed, no luau-lsp.zip");
+}
+
+#[test]
+fn a_platform_check_cannot_run_on_is_named_before_any_archive() {
+    // Only stylua is built here, and its archive is missing too.
+    let chain = offline_chain(&["stylua"]);
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let error = run(&chain, home.path(), Some(dir.path()), |_, _| Ok(())).unwrap_err();
+    assert_eq!(
+        error,
+        format!(
+            "`h7 plugin check` cannot run on {}: no build of luau-analyze, selene",
+            platform()
+        )
+    );
+    assert!(!home.path().join("tools").exists());
+}
+
+#[test]
+fn a_check_tool_that_cannot_start_fails_the_command() {
+    let chain = offline_chain(&["luau-analyze", "luau-lsp", "selene", "stylua"]);
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for tool in ["luau-analyze", "luau-lsp", "selene", "stylua"] {
+        fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
+    }
+    let probe = |tool: &str, _: &Path| match tool {
+        "selene" | "luau-lsp" => Err(format!("{tool} cannot run here")),
+        _ => Ok(()),
+    };
+    let error = run(&chain, home.path(), Some(dir.path()), probe).unwrap_err();
+    assert_eq!(error, "selene cannot run here");
+
+    // luau-lsp is for editors: it is reported, and check still works.
+    let probe = |tool: &str, _: &Path| match tool {
+        "luau-lsp" => Err("luau-lsp cannot run here".to_string()),
+        _ => Ok(()),
+    };
+    let lines = run(&chain, home.path(), Some(dir.path()), probe).unwrap();
+    assert_eq!(lines[1], "luau-lsp: luau-lsp cannot run here");
+    assert!(lines[2].starts_with("selene: "), "{lines:?}");
+}
+
+#[test]
+fn a_loader_refusal_is_told_from_a_tool_that_ran() {
+    // Windows: STATUS_DLL_NOT_FOUND, as an i32 exit code.
+    let missing_dll = 0xC000_0135_u32.cast_signed();
+    assert_eq!(
+        start_failure(Some(missing_dll), "").as_deref(),
+        Some("a DLL it needs is missing")
+    );
+    let glibc = "./selene: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.34' not found (required by ./selene)\n";
+    assert_eq!(start_failure(Some(1), glibc).as_deref(), Some(glibc.trim()));
+    assert!(
+        start_failure(
+            Some(127),
+            "luau-analyze: error while loading shared libraries: libstdc++.so.6"
+        )
+        .is_some()
+    );
+    // A tool that ran and failed, or did not like `--version`, started.
+    assert_eq!(
+        start_failure(Some(1), "error: unknown option --version"),
+        None
+    );
+    assert_eq!(start_failure(Some(0), ""), None);
+    assert_eq!(start_failure(None, ""), None);
+}
+
+#[test]
+fn a_tool_that_cannot_start_is_named_with_what_it_needs() {
+    let chain = Toolchain::parse(&format!(
+        "[t]\nversion = \"1\"\n[t.builds.{}]\nurl = \"https://x/t.zip\"\nsha256 = \"{}\"\nneeds = \"glibc 2.34 or later\"\n",
+        platform(),
+        "0".repeat(64)
+    ))
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let error = chain.runs("t", &dir.path().join("not-there")).unwrap_err();
+    assert!(error.starts_with("t cannot run here ("), "{error}");
+    assert!(
+        error.contains("this build needs glibc 2.34 or later"),
+        "{error}"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = |path: &Path, body: &str| {
+            fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let old = dir.path().join("old");
+        script(
+            &old,
+            "echo \"t: /lib/libc.so.6: version \\`GLIBC_2.34' not found (required by t)\" >&2; exit 1",
+        );
+        let error = chain.runs("t", &old).unwrap_err();
+        assert!(error.contains("GLIBC_2.34"), "{error}");
+        assert!(error.contains("this build needs glibc 2.34"), "{error}");
+        let fine = dir.path().join("fine");
+        script(&fine, "echo unknown option >&2; exit 2");
+        chain.runs("t", &fine).unwrap();
+    }
 }
 
 #[test]
@@ -288,7 +533,7 @@ fn offline_refuses_an_archive_over_the_limit() {
         error.contains("fake.zip") && error.contains("128 MiB"),
         "{error}"
     );
-    assert!(!binary_path(home.path(), "fake-tool", "1.0").exists());
+    assert!(!installed_at(home.path(), &chain, "fake-tool").exists());
 }
 
 /// The targets build.yml releases, as [`platform`] names them.
@@ -342,6 +587,8 @@ fn the_configs_are_written_next_to_the_tools() {
     assert!(stylua.contains("AutoPreferDouble"));
     let selene = fs::read_to_string(tools.join("selene.toml")).unwrap();
     assert!(selene.contains("std = \"h7\""));
+    assert!(selene.contains("unscoped_variables = \"deny\""));
+    assert!(selene.contains("ignore_pattern = \"^$\""));
     let std = fs::read_to_string(tools.join("h7.yml")).unwrap();
     assert!(std.contains("base: luau"));
     for gone in ["getfenv", "setfenv", "loadstring", "debug"] {
@@ -353,9 +600,14 @@ fn the_configs_are_written_next_to_the_tools() {
 }
 
 /// H7's selene config, run by the pinned selene: what the plugin sandbox
-/// lacks is refused, and plain H7 code passes.
+/// lacks is refused, and plain H7 code passes. It downloads selene from
+/// GitHub, so it runs only with `H7_NETWORK_TESTS=1`.
 #[test]
 fn the_pinned_selene_refuses_what_the_sandbox_lacks() {
+    if std::env::var_os("H7_NETWORK_TESTS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: set H7_NETWORK_TESTS=1 to download and run selene");
+        return;
+    }
     let chain = pinned();
     if !chain.tools["selene"].builds.contains_key(&platform()) {
         return;
@@ -390,6 +642,8 @@ fn the_pinned_selene_refuses_what_the_sandbox_lacks() {
         ("print(getfenv(1))\n", "getfenv"),
         ("setfenv(1, {})\n", "setfenv"),
         ("print(other)\n", "`other`"),
+        ("counter = 1\nprint(counter)\n", "`counter`"),
+        ("_counter = 1\nprint(_counter)\n", "`_counter`"),
         ("local unused = 1\n", "unused"),
     ] {
         let (ok, text) = lint(code);

@@ -3,7 +3,8 @@
 # H7 embeds this file. On first use it downloads a tool's archive for the
 # current platform into <home>/tools/, checks its SHA-256 against the one
 # here, refuses a mismatch, and keeps only the tool's binary:
-# <home>/tools/<tool>-<version>/<tool>[.exe]. `h7-server plugin tools
+# <home>/tools/<tool>-<version>-<platform>-<hash>/<tool>[.exe], where
+# <hash> starts the archive's SHA-256. `h7-server plugin tools
 # --offline <dir>` installs from archives already in <dir> (same names as
 # the URLs' last part), checked the same way. Nothing here is bundled.
 #
@@ -14,6 +15,11 @@
 # Platforms are <os>-<arch> as Rust names them. A platform without a build
 # here cannot run that tool; H7 says so, and `plugin tools` fails when
 # `h7 plugin check` cannot run (luau-analyze, StyLua or selene missing).
+#
+# `needs` names what a build needs that H7 itself does not (H7 runs on
+# glibc 2.28 and on Windows without the Visual C++ Redistributable).
+# `plugin tools` runs each tool once and, when the system lacks it, says
+# so with this text.
 
 [luau-analyze]
 version = "0.751"
@@ -21,10 +27,12 @@ version = "0.751"
 [luau-analyze.builds.windows-x86_64]
 url = "https://github.com/luau-lang/luau/releases/download/0.751/luau-windows.zip"
 sha256 = "07381c4c45006cbf4e26082729163ad89a7dea41430430c5dbb1322ab99e1752"
+needs = "the Microsoft Visual C++ Redistributable (x64)"
 
 [luau-analyze.builds.linux-x86_64]
 url = "https://github.com/luau-lang/luau/releases/download/0.751/luau-ubuntu.zip"
 sha256 = "5078ded062b0fbc9a9250974b4bcaa6cd10886c24ca4cefa75ef6ab6bd4af1e9"
+needs = "glibc 2.34 and libstdc++ from GCC 12 (GLIBCXX_3.4.30) or later"
 
 # arm64 only (no Intel build is published).
 [luau-analyze.builds.macos-aarch64]
@@ -42,13 +50,14 @@ sha256 = "137708771affeb81cafae6f16fdc34c8c180a9948f7fb1782379bc46edc43c50"
 url = "https://github.com/JohnnyMorganz/StyLua/releases/download/v2.7.0/stylua-windows-aarch64.zip"
 sha256 = "6fa69e78cbb7780d16f9f25da8aad5b9e72db821475c29f5dee24fe4e02e788f"
 
+# The static musl builds: the glibc ones need glibc 2.34.
 [stylua.builds.linux-x86_64]
-url = "https://github.com/JohnnyMorganz/StyLua/releases/download/v2.7.0/stylua-linux-x86_64.zip"
-sha256 = "0614b17b21f02f8ac6f39723c5a2f1920c3421ecefa4e5a79e0e7a871d821849"
+url = "https://github.com/JohnnyMorganz/StyLua/releases/download/v2.7.0/stylua-linux-x86_64-musl.zip"
+sha256 = "aabe53d02e8f13a8a105a4d440f0352cb6eb4f22989f337c79bc5ef659277856"
 
 [stylua.builds.linux-aarch64]
-url = "https://github.com/JohnnyMorganz/StyLua/releases/download/v2.7.0/stylua-linux-aarch64.zip"
-sha256 = "c5e4b625c4b2c64ba12b43e3ad762c379c8d61610e144500c29a35547eb83c32"
+url = "https://github.com/JohnnyMorganz/StyLua/releases/download/v2.7.0/stylua-linux-aarch64-musl.zip"
+sha256 = "04c0c2d6a92a1eed9cdde7062bf3c117001f763cd98385e06757b7efd3a86c5c"
 
 [stylua.builds.macos-x86_64]
 url = "https://github.com/JohnnyMorganz/StyLua/releases/download/v2.7.0/stylua-macos-x86_64.zip"
@@ -64,10 +73,12 @@ version = "0.33.0"
 [selene.builds.windows-x86_64]
 url = "https://github.com/Kampfkarren/selene/releases/download/0.33.0/selene-0.33.0-windows.zip"
 sha256 = "6f8f04a0958bc2a68ba7c2498db38395f31621c871d9a39a34d3d864e6b12795"
+needs = "the Microsoft Visual C++ Redistributable (x64)"
 
 [selene.builds.linux-x86_64]
 url = "https://github.com/Kampfkarren/selene/releases/download/0.33.0/selene-0.33.0-linux.zip"
 sha256 = "713a9c35758e51ca008a00f6fdc2bdfe36504a04212f06e63013fa5a6fe41168"
+needs = "glibc 2.34 or later"
 
 # arm64 only (no Intel build is published).
 [selene.builds.macos-aarch64]
@@ -85,10 +96,12 @@ sha256 = "161e790671463b39b2f5060df1846c2e7cb1caa62bb579d0e49c695045cf1693"
 [luau-lsp.builds.linux-x86_64]
 url = "https://github.com/JohnnyMorganz/luau-lsp/releases/download/1.71.0/luau-lsp-linux-x86_64.zip"
 sha256 = "8da6ed202c577bca5907ba40d43eb8f50c8807f427a866622c8831fdc11418c2"
+needs = "glibc 2.34 and libstdc++ from GCC 12 (GLIBCXX_3.4.30) or later"
 
 [luau-lsp.builds.linux-aarch64]
 url = "https://github.com/JohnnyMorganz/luau-lsp/releases/download/1.71.0/luau-lsp-linux-arm64.zip"
 sha256 = "840f1a91119fccf677bedebc695bc7ec74cb72be130cab890d7dcc733517036b"
+needs = "glibc 2.34 and libstdc++ from GCC 12 (GLIBCXX_3.4.30) or later"
 
 # One universal binary for both.
 [luau-lsp.builds.macos-x86_64]

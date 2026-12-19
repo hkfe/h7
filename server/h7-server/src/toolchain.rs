@@ -5,10 +5,13 @@
 //! pins each tool's version and, per platform, its release archive's URL
 //! and SHA-256. On first use [`Toolchain::ensure`] downloads the archive,
 //! refuses it unless the hash matches, and keeps only the tool's binary:
-//! `<home>/tools/<tool>-<version>/<tool>[.exe]`. A later use finds it
-//! there. [`Toolchain::install_offline`] (`h7-server plugin tools --offline
+//! `<home>/tools/<tool>-<version>-<platform>-<hash>/<tool>[.exe]`. A
+//! later use finds it there; another platform or archive gets its own
+//! folder. [`Toolchain::install_offline`] (`h7-server plugin tools --offline
 //! <dir>`) does the same from archives already on disk, for machines
-//! without network.
+//! without network. [`Toolchain::runs`] starts a tool once to tell a
+//! system that lacks what the build `needs` (a newer glibc, the Visual
+//! C++ Redistributable) from a tool that works.
 //!
 //! [`write_configs`] writes H7's StyLua and selene configs (and selene's
 //! `h7` standard library, `h7.yml`) into `<home>/tools/`; selene finds
@@ -19,8 +22,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use flate2::read::DeflateDecoder;
@@ -55,6 +59,9 @@ pub const CHECK_TOOLS: &[&str] = &["luau-analyze", "stylua", "selene"];
 /// How long one download may take, all of it.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// How long [`Toolchain::runs`] waits for a tool's `--version`.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Tools by name.
 #[derive(Debug)]
 pub struct Toolchain {
@@ -76,6 +83,9 @@ pub struct Build {
     pub url: String,
     /// Lowercase hex.
     pub sha256: String,
+    /// What the build needs from the system that H7 does not, in words.
+    #[serde(default)]
+    pub needs: Option<String>,
 }
 
 /// The toolchain this H7 pins.
@@ -144,7 +154,7 @@ impl Toolchain {
     /// it is not installed yet.
     pub fn ensure(&self, home: &Path, tool: &str) -> Result<PathBuf, String> {
         let (spec, build) = self.build(tool)?;
-        let path = binary_path(home, tool, &spec.version);
+        let path = binary_path(home, tool, spec, build);
         if path.is_file() {
             return Ok(path);
         }
@@ -153,29 +163,92 @@ impl Toolchain {
         Ok(path)
     }
 
-    /// Installs every tool built for this platform from the archives in
-    /// `dir` (named as their URLs end), and returns each tool's binary.
-    /// Tools already installed are kept.
+    /// Installs every tool built for this platform whose archive is in
+    /// `dir` (named as its URL ends), and returns each installed tool's
+    /// binary. Tools already installed are kept. Fails, naming every
+    /// archive missing, when a tool in [`CHECK_TOOLS`] is still not
+    /// installed, or when an archive is there but refused.
     pub fn install_offline(
         &self,
         home: &Path,
         dir: &Path,
     ) -> Result<Vec<(String, PathBuf)>, String> {
         let mut installed = Vec::new();
+        let mut missing: Vec<(&str, &str)> = Vec::new();
+        let mut errors = Vec::new();
         for (tool, spec) in &self.tools {
             let Some(build) = spec.builds.get(&platform()) else {
                 continue;
             };
-            let path = binary_path(home, tool, &spec.version);
+            let path = binary_path(home, tool, spec, build);
             if !path.is_file() {
                 let file = archive_name(&build.url).unwrap_or_default();
-                let archive = read_archive(&dir.join(file))
-                    .map_err(|e| format!("cannot read {file} in {}: {e}", dir.display()))?;
-                install(&path, tool, build, &archive)?;
+                let done = match read_archive(&dir.join(file)) {
+                    Ok(archive) => install(&path, tool, build, &archive),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        missing.push((tool.as_str(), file));
+                        continue;
+                    }
+                    Err(e) => Err(format!("cannot read {file} in {}: {e}", dir.display())),
+                };
+                if let Err(e) = done {
+                    errors.push(e);
+                    continue;
+                }
             }
             installed.push((tool.clone(), path));
         }
-        Ok(installed)
+        if missing.iter().any(|(tool, _)| CHECK_TOOLS.contains(tool)) {
+            let files: Vec<&str> = missing.iter().map(|(_, file)| *file).collect();
+            errors.insert(0, format!("{} lacks {}", dir.display(), files.join(", ")));
+        }
+        if errors.is_empty() {
+            Ok(installed)
+        } else {
+            Err(errors.join("\n"))
+        }
+    }
+
+    /// Starts `tool`'s binary at `path` once (`--version`): an error when
+    /// the system lacks what the build needs, so the tool cannot start.
+    /// A tool that starts passes, whatever it exits with.
+    pub fn runs(&self, tool: &str, path: &Path) -> Result<(), String> {
+        let needs = (self.tools.get(tool))
+            .and_then(|spec| spec.builds.get(&platform()))
+            .and_then(|build| build.needs.as_deref());
+        let cannot = |why: &str| match needs {
+            Some(needs) => format!(
+                "{tool} cannot run here ({why}); this build needs {needs}. It is at {}",
+                path.display()
+            ),
+            None => format!(
+                "{tool} cannot run here ({why}). It is at {}",
+                path.display()
+            ),
+        };
+        let mut command = Command::new(path);
+        (command.arg("--version"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        no_window(&mut command);
+        let child = command.spawn().map_err(|e| cannot(&e.to_string()))?;
+        let (send, receive) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(child.wait_with_output());
+        });
+        // Still running: it started.
+        let Ok(output) = receive.recv_timeout(PROBE_TIMEOUT) else {
+            return Ok(());
+        };
+        let output = output.map_err(|e| cannot(&e.to_string()))?;
+        match start_failure(
+            output.status.code(),
+            &String::from_utf8_lossy(&output.stderr),
+        ) {
+            Some(why) => Err(cannot(&why)),
+            None => Ok(()),
+        }
     }
 
     /// Whether `h7 plugin check` can run on `platform`: an error naming
@@ -205,13 +278,51 @@ impl Toolchain {
     }
 }
 
-/// `<home>/tools/<tool>-<version>/<tool>[.exe]`.
-fn binary_path(home: &Path, tool: &str, version: &str) -> PathBuf {
+/// `<home>/tools/<tool>-<version>-<platform>-<hash>/<tool>[.exe]`, where
+/// `<hash>` starts the archive's SHA-256: a home shared by two platforms,
+/// or a changed archive, never finds the wrong binary.
+fn binary_path(home: &Path, tool: &str, spec: &Tool, build: &Build) -> PathBuf {
     let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
+    let hash = build.sha256.get(..12).unwrap_or(&build.sha256);
     home.join("tools")
-        .join(format!("{tool}-{version}"))
+        .join(format!("{tool}-{}-{}-{hash}", spec.version, platform()))
         .join(file)
 }
+
+/// Why a tool that exited with `code` and printed `stderr` never really
+/// started: the system's loader refused it. None when it ran.
+fn start_failure(code: Option<i32>, stderr: &str) -> Option<String> {
+    // Windows' NTSTATUS codes for a DLL that is missing, lacks an entry
+    // point, is for another machine, or failed to start.
+    const WINDOWS: [(u32, &str); 4] = [
+        (0xC000_0135, "a DLL it needs is missing"),
+        (0xC000_0139, "a DLL it needs is too old"),
+        (0xC000_007B, "a DLL it loads is not for this machine"),
+        (0xC000_0142, "a DLL it needs failed to start"),
+    ];
+    let windows = code.and_then(|code| (WINDOWS.iter()).find(|(c, _)| *c == code.cast_unsigned()));
+    if let Some((_, why)) = windows {
+        return Some((*why).to_string());
+    }
+    // glibc's loader: "version `GLIBC_2.34' not found (required by ...)",
+    // "error while loading shared libraries: ...".
+    (stderr.lines())
+        .find(|line| {
+            line.contains("not found (required by")
+                || line.contains("error while loading shared libraries")
+        })
+        .map(|line| line.trim().to_string())
+}
+
+#[cfg(windows)]
+fn no_window(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn no_window(_: &mut Command) {}
 
 /// An archive on disk, refused over [`MAX_BYTES`] as a download is.
 fn read_archive(path: &Path) -> io::Result<Vec<u8>> {
@@ -290,13 +401,15 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     let tls = ureq::tls::TlsConfig::builder()
         .unversioned_rustls_crypto_provider(crate::net::crypto())
         .build();
-    let config = ureq::config::Config::builder()
+    let mut config = ureq::config::Config::builder()
         .timeout_global(Some(DOWNLOAD_TIMEOUT))
         .user_agent(concat!("h7/", env!("CARGO_PKG_VERSION")))
         .tls_config(tls);
-    // The tests' fake server is on 127.0.0.1: never send it to a proxy.
-    #[cfg(test)]
-    let config = config.proxy(None);
+    // This machine (the tests' fake server) is never behind a proxy;
+    // everything else keeps the system's.
+    if url.starts_with("http://127.0.0.1:") {
+        config = config.proxy(None);
+    }
     let config = config.build();
     let agent = ureq::Agent::new_with_config(config);
     let mut response = agent.get(url).call().map_err(|e| e.to_string())?;
@@ -375,16 +488,56 @@ pub fn extract(archive: &[u8], name: &str) -> Result<Vec<u8>, String> {
     Err(format!("the archive does not hold {name}"))
 }
 
-/// `h7-server plugin tools [--offline <dir>]`: installs every tool built
-/// for this platform (from `<dir>`'s archives with `--offline`) and H7's
-/// configs, and prints where each tool is. Fails when a tool `h7 plugin
-/// check` needs has no build for this platform.
+/// `h7-server plugin tools --help`: what the command does, and for this
+/// platform each archive `--offline` reads, where to get it, and what it
+/// needs.
+pub fn usage(chain: &Toolchain) -> String {
+    let platform = platform();
+    let mut text = format!(
+        "usage: h7-server plugin tools [--offline <dir>]
+
+Installs the Luau tools `h7 plugin check` runs (luau-analyze, StyLua,
+selene) and luau-lsp for editors into <home>/tools, checking each
+archive's SHA-256. With --offline, reads the archives from <dir>, named
+as their URLs end, instead of downloading them. On {platform}:
+"
+    );
+    for (tool, spec) in &chain.tools {
+        match spec.builds.get(&platform) {
+            None => text.push_str(&format!("\n  {tool} {}: no build\n", spec.version)),
+            Some(build) => {
+                let optional = if CHECK_TOOLS.contains(&tool.as_str()) {
+                    ""
+                } else {
+                    " (optional, for editors)"
+                };
+                text.push_str(&format!(
+                    "\n  {tool} {}{optional}\n    {}\n",
+                    spec.version, build.url
+                ));
+                if let Some(needs) = &build.needs {
+                    text.push_str(&format!("    needs {needs}\n"));
+                }
+            }
+        }
+    }
+    text
+}
+
+/// `h7-server plugin tools [--offline <dir>]`: see [`usage`]. Prints where
+/// each tool is. Fails when a tool `h7 plugin check` needs has no build
+/// for this platform, is not installed, or cannot run here.
 pub fn command(args: &[OsString]) -> ExitCode {
+    let chain = pinned();
     let offline = match args {
         [] => None,
+        [flag] if flag == "--help" || flag == "-h" => {
+            print!("{}", usage(&chain));
+            return ExitCode::SUCCESS;
+        }
         [flag, dir] if flag == "--offline" => Some(PathBuf::from(dir)),
         _ => {
-            eprintln!("usage: h7-server plugin tools [--offline <dir>]");
+            eprint!("{}", usage(&chain));
             return ExitCode::from(2);
         }
     };
@@ -396,35 +549,64 @@ pub fn command(args: &[OsString]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let chain = pinned();
-    let installed = match offline {
-        Some(dir) => chain.install_offline(&home, &dir),
-        None => (chain.tools.iter())
-            .filter(|(_, spec)| spec.builds.contains_key(&platform()))
-            .map(|(tool, _)| chain.ensure(&home, tool).map(|path| (tool.clone(), path)))
-            .collect(),
-    };
-    let installed =
-        match installed.and_then(|v| write_configs(&home).map(|()| v).map_err(|e| e.to_string())) {
-            Ok(installed) => installed,
-            Err(e) => {
-                eprintln!("h7-server: {e}");
-                return ExitCode::FAILURE;
+    match run(&chain, &home, offline.as_deref(), |tool, path| {
+        chain.runs(tool, path)
+    }) {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
             }
-        };
-    for (tool, path) in installed {
-        println!("{tool}: {}", path.display());
-    }
-    for (tool, spec) in &chain.tools {
-        if !spec.builds.contains_key(&platform()) {
-            println!("{tool}: no build for {}", platform());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("h7-server: {e}");
+            ExitCode::FAILURE
         }
     }
-    if let Err(e) = chain.check_ready(&platform()) {
-        eprintln!("h7-server: {e}");
-        return ExitCode::FAILURE;
+}
+
+/// [`command`] without the terminal: checks that `h7 plugin check` can
+/// run here, installs, writes the configs, starts each tool with `probe`,
+/// and returns a line per tool.
+fn run(
+    chain: &Toolchain,
+    home: &Path,
+    offline: Option<&Path>,
+    probe: impl Fn(&str, &Path) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let platform = platform();
+    chain.check_ready(&platform)?;
+    let installed: Vec<(String, PathBuf)> = match offline {
+        Some(dir) => chain.install_offline(home, dir)?,
+        None => (chain.tools.iter())
+            .filter(|(_, spec)| spec.builds.contains_key(&platform))
+            .map(|(tool, _)| chain.ensure(home, tool).map(|path| (tool.clone(), path)))
+            .collect::<Result<_, String>>()?,
+    };
+    write_configs(home).map_err(|e| format!("cannot write the configs: {e}"))?;
+    let mut lines = Vec::new();
+    let mut broken = Vec::new();
+    for (tool, spec) in &chain.tools {
+        let Some(build) = spec.builds.get(&platform) else {
+            lines.push(format!("{tool}: no build for {platform}"));
+            continue;
+        };
+        let Some((_, path)) = installed.iter().find(|(name, _)| name == tool) else {
+            let file = archive_name(&build.url).unwrap_or_default();
+            lines.push(format!("{tool}: not installed, no {file}"));
+            continue;
+        };
+        match probe(tool, path) {
+            Ok(()) => lines.push(format!("{tool}: {}", path.display())),
+            Err(e) if CHECK_TOOLS.contains(&tool.as_str()) => broken.push(e),
+            Err(e) => lines.push(format!("{tool}: {e}")),
+        }
     }
-    ExitCode::SUCCESS
+    if broken.is_empty() {
+        Ok(lines)
+    } else {
+        Err(broken.join("\n"))
+    }
 }
 
 #[cfg(test)]
