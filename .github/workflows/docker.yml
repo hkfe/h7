@@ -1,0 +1,138 @@
+name: Docker
+
+# The server image, ghcr.io/<owner>/h7-server, built from a GitHub
+# Release's Linux archives (nothing is compiled twice), for linux/amd64
+# and, when the release has that archive, linux/arm64.
+#
+# - release.yml calls it after it publishes vX.Y.Z: tags X.Y.Z and X.Y,
+#   and latest unless X.Y.Z is a pre-release.
+# - By hand (Actions > Docker > Run workflow) with a tag: the same, to
+#   retry or to publish an older release.
+# - On pull requests that change the image: it builds the image from the
+#   latest release, without Claude Code and without pushing, to check the
+#   Dockerfile.
+#
+# See docs/docker.md and packaging/docker/h7-server.Dockerfile.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release to build the image from, e.g. v0.4.0"
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release to build the image from, e.g. v0.4.0"
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - "packaging/docker/**"
+      - ".github/workflows/docker.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+      PUSH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: The release's Linux archives
+        id: release
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then
+            TAG="$(gh release view --json tagName --jq .tagName)"
+          fi
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::'$TAG' is not a release tag (vX.Y.Z)."; exit 1 ;;
+          esac
+          version="${TAG#v}"
+          mkdir -p download build
+          gh release download "$TAG" --dir download --pattern SHA256SUMS \
+            --pattern "h7-$version-x86_64-unknown-linux-gnu.tar.gz" \
+            --pattern "h7-$version-aarch64-unknown-linux-gnu.tar.gz"
+          (cd download && sha256sum --ignore-missing -c SHA256SUMS)
+          platforms=""
+          for pair in amd64:x86_64 arm64:aarch64; do
+            arch="${pair%%:*}"
+            name="h7-$version-${pair#*:}-unknown-linux-gnu"
+            if [ -f "download/$name.tar.gz" ]; then
+              tar -xzf "download/$name.tar.gz" -C build
+              mv "build/$name" "build/$arch"
+              platforms="$platforms,linux/$arch"
+            else
+              echo "::notice::$TAG has no $name archive: no linux/$arch image."
+            fi
+          done
+          if [ -z "$platforms" ]; then
+            echo "::error::$TAG has no Linux archive to build the image from."
+            exit 1
+          fi
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          image="ghcr.io/$owner/h7-server"
+          tags="$image:$version"
+          case "$version" in
+            *-*) ;;
+            *)
+              IFS=. read -r major minor _ <<< "$version"
+              tags="$tags,$image:$major.$minor,$image:latest"
+              ;;
+          esac
+          claude=stable
+          if [ "$PUSH" != true ]; then claude=none; fi
+          echo "Image $image from $TAG for ${platforms#,}: $tags (Claude Code: $claude)"
+          {
+            echo "version=$version"
+            echo "platforms=${platforms#,}"
+            echo "tags=$tags"
+            echo "claude=$claude"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v4
+        if: contains(steps.release.outputs.platforms, 'arm64')
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        if: env.PUSH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: build
+          file: packaging/docker/h7-server.Dockerfile
+          platforms: ${{ steps.release.outputs.platforms }}
+          push: ${{ env.PUSH == 'true' }}
+          tags: ${{ steps.release.outputs.tags }}
+          build-args: |
+            CLAUDE_VERSION=${{ steps.release.outputs.claude }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+            org.opencontainers.image.title=h7-server
+            org.opencontainers.image.description=The H7 server, with Claude Code
+            org.opencontainers.image.licenses=MIT
