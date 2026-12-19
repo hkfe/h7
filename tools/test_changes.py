@@ -52,6 +52,8 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["tools/h7up/core.py"]), {"python"})
         self.assertEqual(runs(["install.py"]), {"python"})
         self.assertEqual(runs(["tools/h7pkg/core.py"]), {"python", "index", "rust"})
+        self.assertEqual(runs(["tools/plugin-toolchain.toml"]), {"python", "rust"})
+        self.assertEqual(runs(["tools/plugin-toolchain/stylua.toml"]), {"python", "rust"})
         self.assertEqual(runs(["qa/fixtures/manifest/api-storage.toml"]), {"python", "rust"})
         # The API reference is checked against the definitions.
         self.assertEqual(runs(["docs/plugins/api.md"]), {"python"})

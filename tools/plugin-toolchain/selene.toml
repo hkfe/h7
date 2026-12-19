@@ -1,0 +1,6 @@
+# H7's selene config (spec §13.2). `std = "h7"` is h7.yml, next to this
+# file. A plugin's own `selene.toml` must match this file.
+std = "h7"
+
+[lints]
+unused_variable = "deny"

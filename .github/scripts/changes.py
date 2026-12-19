@@ -60,9 +60,16 @@ RUST_INPUTS = [
 
 GROUPS = {
     # Plugins are tested from Rust (h7-lua, h7-server's registry test), the
-    # server reads tools/h7pkg (pkg.rs), and h7-protocol checks the TUI's
-    # generated protocol.ts.
-    "rust": RUST_INPUTS + ["plugin-registry/*", "tools/h7pkg/*", "clients/tui/src/protocol.ts", "qa/fixtures/*"],
+    # server reads tools/h7pkg (pkg.rs) and embeds tools/plugin-toolchain*
+    # (toolchain.rs), and h7-protocol checks the TUI's generated protocol.ts.
+    "rust": RUST_INPUTS
+    + [
+        "plugin-registry/*",
+        "tools/h7pkg/*",
+        "tools/plugin-toolchain*",
+        "clients/tui/src/protocol.ts",
+        "qa/fixtures/*",
+    ],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
     "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*"],

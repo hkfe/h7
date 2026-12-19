@@ -14,6 +14,8 @@ h7-manifest = { path = "../h7-manifest" }
 h7-notify = { path = "../h7-notify" }
 h7-protocol = { path = "../../protocol/rust" }
 h7-search = { path = "../h7-search" }
+# The toolchain's zip archives (toolchain.rs); ureq's gzip has it already.
+flate2 = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
@@ -42,7 +44,6 @@ testkit = ["h7-core/testkit", "h7-lua/testkit"]
 toml.workspace = true
 
 [dev-dependencies]
-flate2 = "1"
 proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile.workspace = true
 
