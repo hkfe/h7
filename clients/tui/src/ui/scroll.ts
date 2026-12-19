@@ -4,6 +4,9 @@
 // under it. The mouse wheel eases: a notch moves part of the way at once and the rest over
 // the next frames.
 
+/** A saved scroll position: the first row shown (none while following) and the rows the chat had. */
+export type ScrollSpot = { top: number | undefined; total: number }
+
 export class Scroll {
   /** The first row shown, while not following. */
   private top: number | undefined
@@ -95,6 +98,22 @@ export class Scroll {
   /** Scrolls by a page, keeping two rows of context. */
   page(direction: -1 | 1) {
     this.by(direction * Math.max(1, this.height - 2))
+  }
+
+  /** Where the view is, to put back with `restore` (a chat shown again after another). */
+  save(): ScrollSpot {
+    return { top: this.top, total: this.total }
+  }
+
+  /**
+   * Back to where `save` was. Rows that came since show as new below,
+   * as if the user had stayed.
+   */
+  restore(spot: ScrollSpot) {
+    this.toBottom()
+    this.top = spot.top
+    this.total = spot.total
+    this.changes = undefined
   }
 
   toBottom() {

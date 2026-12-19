@@ -105,6 +105,15 @@ export class Composer {
     return { text: this._text, cursor: this.cursor, pastes: [...this.pastes] }
   }
 
+  /**
+   * What it holds, as a draft to keep for later: none when it is empty or
+   * shows a sent message recalled and not edited (that one is kept already).
+   */
+  draft(): Draft | undefined {
+    if (this.isEmpty() || this.recalling()) return undefined
+    return this.save()
+  }
+
   /** Puts back what `save` took. */
   restore(draft: Draft) {
     this._text = draft.text

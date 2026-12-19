@@ -8,7 +8,7 @@ import { Composer, type Draft } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
-import { Scroll } from "../ui/scroll"
+import { Scroll, type ScrollSpot } from "../ui/scroll"
 import { FALLBACK, type Palette, themeColors } from "../ui/theme"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../ui/motion"
 import { Blends } from "../ui/blend"
@@ -317,6 +317,10 @@ export class App {
   private drops = 0
   /** The shown thread went (closed elsewhere): a new chat is being opened. */
   private movingOn = false
+  /** Each thread's unsent input and scroll position while another thread is shown, by session id. */
+  private parked = new Map<string, { draft?: Draft; scroll: ScrollSpot }>()
+  /** Threads that went while shown, and the new chat the window moved on to from each. */
+  private movedTo = new Map<string, string>()
   private listeners: (() => void)[] = []
   readonly now: () => number
 
@@ -578,7 +582,9 @@ export class App {
     if (session?.session_id !== sessionId || this.reconnecting || this.movingOn) return
     this.movingOn = true
     try {
-      await this.open(undefined, session.cwd || this.cwd)
+      if (!this.uiLoaded) await this.loadUi()
+      await this.attach({ type: "session.open", cwd: session.cwd || this.cwd }, true)
+      if (this.session) this.moved(sessionId, this.session.session_id)
       this.notice("The thread this window showed was closed. This is a new chat in its folder; ctrl+r opens another.", "warn")
     } catch (error) {
       this.fail("could not start a new chat", error)
@@ -865,7 +871,7 @@ export class App {
    * dropping twice. Only the latest attach shows its thread: one a later
    * attach overtook is not shown, and neither are its events.
    */
-  private async attach(request: Extract<Request, { type: "session.open" }>) {
+  private async attach(request: Extract<Request, { type: "session.open" }>, carry = false) {
     const n = ++this.attaches
     await this.server.request(request, (reply) => {
       const id = reply.session.session_id
@@ -874,7 +880,7 @@ export class App {
       if (n !== this.attaches) return
       // The thread it is on already (opened again): nothing it shows changes.
       if (again && id === this.session?.session_id) return this.kept(reply.session)
-      this.show(reply.session, reply.transcript)
+      this.show(reply.session, reply.transcript, carry)
     })
   }
 
@@ -909,11 +915,15 @@ export class App {
           cwd,
           ...(before ? { session_id: before.session_id } : {}),
           ...(chat ? { chat_id: chat } : {}),
-        })
+        }, true)
       } catch (error) {
         if (drop !== this.drops) return
-        await this.attach({ type: "session.open", cwd })
+        await this.attach({ type: "session.open", cwd }, true)
         this.notice(`could not open the chat again (${(error as Error).message}): this is a new chat`, "warn")
+      }
+      // A message to the thread that fails to send now comes back here.
+      if (drop === this.drops && before && this.session && this.session.session_id !== before.session_id) {
+        this.moved(before.session_id, this.session.session_id)
       }
       // The scripts' views did not come back with it.
       if (drop === this.drops && this.session) this.dropViews(this.session.session_id)
@@ -946,8 +956,13 @@ export class App {
     }
   }
 
-  /** Shows an opened session: its transcript goes to history once. */
-  private show(session: SessionInfo, transcript: Event[]) {
+  /**
+   * Shows an opened session: its transcript goes to history once. The
+   * thread left keeps its draft and scroll position for when it is shown
+   * again; `carry`: the input stays as it is (a new chat in place of the
+   * thread, which could not be opened again).
+   */
+  private show(session: SessionInfo, transcript: Event[], carry = false) {
     // Popups belong to the chat they were opened on: a box left open would
     // act for that chat from this one. They close, and their scripts hear it.
     const before = this.session
@@ -966,13 +981,14 @@ export class App {
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
-    if (!rejoin) this.endEdit()
+    const parked = rejoin ? undefined : this.unpark(before?.session_id, session.session_id, carry)
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.corner.clear()
     this.panels.clear()
     this.expanded.clear()
     this.scroll.toBottom()
+    if (parked) this.scroll.restore(parked)
     this.cost = 0
     this.context = { used: 0, window: 0 }
     this.agents.clear()
@@ -1006,6 +1022,46 @@ export class App {
     this.refreshCommands()
     if (this.transcript.items.length === 0) void this.loadRecent()
     this.changed()
+  }
+
+  /**
+   * The window leaves thread `from` for `to`: `from` keeps what is typed in
+   * it (an approval's input being edited is not), and `to` gets back its
+   * own; the scroll position to put back, if `to` was shown before.
+   */
+  private unpark(from: string | undefined, to: string, carry: boolean): ScrollSpot | undefined {
+    this.endEdit()
+    const kept = this.parked.get(to)
+    this.parked.delete(to)
+    if (carry || from === undefined) {
+      if (kept?.draft && this.composer.isEmpty()) this.composer.restore(kept.draft)
+      return undefined
+    }
+    this.parked.set(from, { draft: this.composer.draft(), scroll: this.scroll.save() })
+    if (kept?.draft) this.composer.restore(kept.draft)
+    else this.composer.clear()
+    return kept?.scroll
+  }
+
+  /** The window's thread `from` is now `to`: what was sent to `from` and fails comes back to `to`. */
+  private moved(from: string, to: string) {
+    for (const [left, now] of this.movedTo) if (now === from) this.movedTo.set(left, to)
+    this.movedTo.set(from, to)
+  }
+
+  /**
+   * A message to thread `sessionId` was not sent: it goes back there, unless
+   * something was typed there since. Never into another thread's input.
+   */
+  private unsent(sessionId: string, draft: Draft) {
+    const id = this.movedTo.get(sessionId) ?? sessionId
+    if (id === this.session?.session_id) {
+      if (this.composer.isEmpty()) this.composer.restore(draft)
+      return
+    }
+    const parked = this.parked.get(id)
+    if (parked?.draft) return
+    this.parked.set(id, { draft, scroll: parked?.scroll ?? { top: undefined, total: 0 } })
   }
 
   /** This folder's latest chats, for the home screen. */
@@ -2107,13 +2163,11 @@ export class App {
         })
       } catch (error) {
         // Not sent (a thread that is gone, a dropped connection): the
-        // message, images too, waits in the input, unless something else
-        // was typed meanwhile.
+        // message, images too, goes back to its thread's input, unless
+        // something else was typed there meanwhile.
         await this.failed("could not send", error, session.session_id)
-        if (this.composer.isEmpty()) {
-          this.composer.restore(draft)
-          this.changed()
-        }
+        this.unsent(session.session_id, draft)
+        this.changed()
       }
     })()
   }
