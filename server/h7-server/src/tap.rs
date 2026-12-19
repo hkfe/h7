@@ -16,6 +16,7 @@ use h7_protocol::{ClientKind, ServerMessage};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::conn::{Conn, line};
@@ -169,9 +170,9 @@ pub fn bound(body: Value) -> Value {
     if size(&body) <= MAX_BODY {
         return body;
     }
-    let cut = shorten(body.clone());
-    if size(&cut) <= MAX_BODY {
-        return cut;
+    let shortened = shorten(body.clone());
+    if size(&shortened) <= MAX_BODY {
+        return shortened;
     }
     // Only short strings and numbers are kept: what is left always fits.
     let mut summary = Map::new();
@@ -250,6 +251,7 @@ fn cut(text: &str, max: usize) -> String {
 pub struct Tapping {
     task: JoinHandle<()>,
     open: Arc<Mutex<bool>>,
+    go: Option<oneshot::Sender<()>>,
 }
 
 impl Drop for Tapping {
@@ -283,30 +285,41 @@ impl Tapping {
     /// Starts forwarding to `conn`. A tapper that reads slowly loses
     /// records (and is told how many) but is never disconnected for it,
     /// and never slows anyone else.
+    ///
+    /// Subscribes at once, but forwards only after [`Tapping::go`]: what
+    /// happens in between waits, so the `ok` to `debug.tap` can go first.
     pub fn start(conn: Conn, filter: TapFilter) -> Tapping {
         let mut listener = Subscriber::new();
         let open = Arc::new(Mutex::new(true));
         let gate = Arc::clone(&open);
+        let (go, started) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
+            if started.await.is_err() {
+                return;
+            }
             let mut lost: u64 = 0;
+            // When the tapper hears of what it lost, if nothing else
+            // carries the news first: set at the first loss, kept across
+            // records the filter drops.
+            let mut tell_at: Option<tokio::time::Instant> = None;
             loop {
-                let next = if lost > 0 {
-                    match tokio::time::timeout(LOST_EVERY, listener.0.recv()).await {
-                        Ok(next) => Some(next),
-                        Err(_) => None,
-                    }
-                } else {
-                    Some(listener.0.recv().await)
+                let next = match tell_at {
+                    Some(at) => tokio::time::timeout_at(at, listener.0.recv()).await.ok(),
+                    None => Some(listener.0.recv().await),
                 };
                 let record = match next {
                     Some(Ok(record)) => Some(record),
                     Some(Err(RecvError::Lagged(n))) => {
                         lost += n;
+                        tell_at.get_or_insert_with(|| tokio::time::Instant::now() + LOST_EVERY);
                         continue;
                     }
                     Some(Err(RecvError::Closed)) => return,
                     // Quiet: say what was lost, if there is room now.
-                    None => None,
+                    None => {
+                        tell_at = None;
+                        None
+                    }
                 };
                 if let Some(record) = &record
                     && !filter.matches(record, Some(conn.id))
@@ -315,6 +328,7 @@ impl Tapping {
                 }
                 if conn.waiting() > TAP_BACKLOG {
                     lost += u64::from(record.is_some());
+                    tell_at.get_or_insert_with(|| tokio::time::Instant::now() + LOST_EVERY);
                     continue;
                 }
                 let open = gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -334,6 +348,7 @@ impl Tapping {
                     };
                     conn.send_line(line(&ServerMessage::Tap { record: note }));
                     lost = 0;
+                    tell_at = None;
                 }
                 if let Some(record) = record {
                     let message = ServerMessage::Tap {
@@ -343,7 +358,18 @@ impl Tapping {
                 }
             }
         });
-        Tapping { task, open }
+        Tapping {
+            task,
+            open,
+            go: Some(go),
+        }
+    }
+
+    /// Lets the records through, from the first since [`Tapping::start`].
+    pub fn go(&mut self) {
+        if let Some(go) = self.go.take() {
+            let _ = go.send(());
+        }
     }
 }
 

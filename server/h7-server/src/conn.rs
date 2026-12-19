@@ -784,11 +784,10 @@ async fn debug_request(
             // record of it comes after this reply. Records of the new
             // one come after it.
             *tapping = None;
+            let mut started = tap::Tapping::start(conn.clone(), filter.unwrap_or_default());
             conn.ok(id, json!({}));
-            *tapping = Some(tap::Tapping::start(
-                conn.clone(),
-                filter.unwrap_or_default(),
-            ));
+            started.go();
+            *tapping = Some(started);
             None
         }
         ClientMessage::DebugUntap { .. } => {
