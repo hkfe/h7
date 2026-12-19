@@ -2944,6 +2944,9 @@ export type Activity = {
   --- Up to two links.
   --- @since 1.0
   buttons: {PresenceButton}?,
+  --- The plugin's own Discord app id; absent or empty: H7's own.
+  --- @since 1.1
+  app_id: string?,
 }
 ```
 

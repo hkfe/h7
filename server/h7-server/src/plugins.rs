@@ -39,7 +39,7 @@ use crate::conn::Conn;
 use crate::hub::Hub;
 use crate::log;
 use crate::net::{self, Net};
-use crate::presence::Presence;
+use crate::presence::PresenceProvider;
 
 const BUILTIN: &str = include_str!("builtin.luau");
 
@@ -1058,7 +1058,7 @@ impl Plugins {
     pub fn start(
         hub: Weak<Hub>,
         core: Arc<Core>,
-        presence: Arc<Presence>,
+        presence: Arc<dyn PresenceProvider>,
         store: StoreBook,
     ) -> Plugins {
         let (jobs, queue) = mpsc::channel();
@@ -1399,7 +1399,7 @@ struct FolderRuntime {
 struct Host {
     hub: Weak<Hub>,
     core: Arc<Core>,
-    presence: Arc<Presence>,
+    presence: Arc<dyn PresenceProvider>,
     /// For answers that come back later (model calls).
     jobs: Sender<Job>,
     /// The built-in script and `<home>/scripts`, for every thread.
@@ -1448,7 +1448,7 @@ impl Host {
     fn new(
         hub: Weak<Hub>,
         core: Arc<Core>,
-        presence: Arc<Presence>,
+        presence: Arc<dyn PresenceProvider>,
         jobs: Sender<Job>,
         wanted: Arc<Wanted>,
         store: StoreBook,

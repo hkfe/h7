@@ -53,8 +53,8 @@ pub const COALESCE: Duration = Duration::from_millis(50);
 pub struct Hub {
     pub core: Arc<Core>,
     pub plugins: Plugins,
-    /// The Discord activity plugins with the `presence` permission show.
-    pub presence: Arc<crate::presence::Presence>,
+    /// Where plugins with the `presence` permission show what you do (Discord).
+    pub presence: Arc<dyn crate::presence::PresenceProvider>,
     state: Mutex<State>,
     /// Held while opening a stored chat, so two clients get one session,
     /// and while a session ends, so its chat never has two `claude`s: a
@@ -290,7 +290,7 @@ impl Hub {
             thread::spawn(move || sweep(sweeper, idle_timeout()));
             let teller = hub.clone();
             thread::spawn(move || tell(teller, woken));
-            let presence = crate::presence::start(&core);
+            let presence = crate::presence::start();
             Hub {
                 plugins: Plugins::start(
                     hub.clone(),

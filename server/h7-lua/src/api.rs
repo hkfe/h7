@@ -1996,7 +1996,8 @@ fn start(registry: &mut Registry, model: &ModelAccess, completion: Completion, w
 
 /// `h7.presence`, for a plugin that declares `--! permissions: presence`:
 /// `set{details, state, start, large_image, large_text, small_image,
-/// small_text, buttons}` shows an activity on the user's Discord profile,
+/// small_text, buttons, app_id}` shows an activity on the user's Discord
+/// profile (`app_id`: the plugin's own Discord app; empty: H7's),
 /// `clear()` takes it away, and `status()` is `{state, text}`. The first
 /// time, the user is asked whether the plugin may (H7's default plugins
 /// may); until then the latest activity waits.
@@ -2092,6 +2093,9 @@ fn activity(spec: &Table) -> Result<Activity> {
         small_image: text("small_image")?,
         small_text: text("small_text")?,
         buttons,
+        app_id: text("app_id")?
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty()),
     })
 }
 

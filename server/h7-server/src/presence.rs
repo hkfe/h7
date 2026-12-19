@@ -1,110 +1,181 @@
-//! The `presence` permission: one Discord Rich Presence connection for the
-//! server ([`h7_discord::Presence`]), shown through plugins that declare
+//! The `presence` permission: one [`PresenceProvider`] for the server
+//! (Discord today), shown through plugins that declare
 //! `--! permissions: presence` once the user lets them.
 //!
-//! The app id is `[plugins.discord] client_id` in config.toml (or the
-//! old `[discord] client_id`), else
-//! `h7_discord::DEFAULT_CLIENT_ID`; it is read again before each
-//! connection, so setting it needs no restart.
+//! Plugins and h7-lua see only the provider-neutral trait; h7-discord is
+//! wired here and nowhere else (check-deps R11). The app id is the
+//! plugin's (`app_id` in `h7.presence.set`), else the provider's own: core
+//! reads no plugin setting for it.
 //!
-//! Built without the `discord` feature, there is no connection: plugins
+//! Built without the `discord` feature, the provider is [`Off`]: plugins
 //! may still call `h7.presence`, and nothing is shown.
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-use h7_core::Core;
-#[cfg(feature = "discord")]
-use h7_discord::Options;
-#[cfg(feature = "discord")]
-pub use h7_discord::Presence;
-use h7_lua::{PluginId, PresenceAccess};
+use h7_lua::{Activity, PluginId, PresenceAccess};
 
 use crate::plugins::Grants;
 
-/// The Discord connection, in a server built without Discord: none.
-#[cfg(not(feature = "discord"))]
-pub struct Presence;
+/// Where what the user does in H7 shows: a chat app's profile.
+pub trait PresenceProvider: Send + Sync {
+    /// Shows `activity` (with its app id), now or as soon as the provider
+    /// lets.
+    fn set(&self, activity: Activity);
+    /// Clears what shows.
+    fn clear(&self);
+    /// The short word plugins see in `h7.presence.status()`.
+    fn word(&self) -> String;
+    /// One line for `/plugin info` and `h7.presence.status()`.
+    fn describe(&self) -> String;
+    /// Clears and lets go before H7 exits, waiting at most `wait`.
+    fn stop(&self, wait: Duration);
+}
 
-#[cfg(not(feature = "discord"))]
-impl Presence {
-    pub fn clear(&self) {}
+/// No provider: what plugins show goes nowhere.
+pub struct Off;
 
-    pub fn stop(&self, _wait: std::time::Duration) {}
+impl PresenceProvider for Off {
+    fn set(&self, _activity: Activity) {}
 
-    pub fn describe(&self) -> String {
+    fn clear(&self) {}
+
+    fn word(&self) -> String {
+        "off".into()
+    }
+
+    fn describe(&self) -> String {
         "this H7 is built without Discord".into()
     }
+
+    fn stop(&self, _wait: Duration) {}
 }
 
 /// Built without Discord: nothing to start.
 #[cfg(not(feature = "discord"))]
-pub fn start(_core: &Arc<Core>) -> Arc<Presence> {
-    Arc::new(Presence)
+pub fn start() -> Arc<dyn PresenceProvider> {
+    Arc::new(Off)
 }
 
-/// Built without Discord: plugins may ask, and what they show goes
-/// nowhere.
-#[cfg(not(feature = "discord"))]
-pub fn access(grants: &Grants, presence: &Arc<Presence>) -> PresenceAccess {
-    let (a, b) = (grants.clone(), grants.clone());
-    let p = Arc::clone(presence);
-    PresenceAccess {
-        allowed: Arc::new(move |id: &PluginId| a.allowed(id, "presence")),
-        allow: Arc::new(move |id: &PluginId| b.allow(id, "presence", "show a Discord activity")),
-        set: Arc::new(|_: Option<h7_lua::Activity>| {}),
-        status: Arc::new(move || ("off".to_string(), p.describe())),
-    }
-}
-
-/// Where to look for Discord instead of its own pipes or sockets: paths
-/// separated as in `PATH`. For tests, which must never reach a real
-/// Discord.
-#[cfg(feature = "discord")]
-pub const IPC_ENV: &str = "H7_DISCORD_IPC";
-
-/// The app id config.toml sets, else H7's.
-#[cfg(feature = "discord")]
-fn client_id(core: &Core) -> String {
-    let configured =
-        (core.setting("plugins.discord.client_id")).or_else(|| core.setting("discord.client_id"));
-    let text = configured.as_ref().and_then(|v| {
-        (v.as_str().map(String::from)).or_else(|| v.as_integer().map(|n| n.to_string()))
-    });
-    h7_discord::client_id(text.as_deref())
-}
-
-/// Starts the connection's thread; it connects once a plugin shows
+/// Starts the Discord provider's thread; it connects once a plugin shows
 /// something.
 #[cfg(feature = "discord")]
-pub fn start(core: &Arc<Core>) -> Arc<Presence> {
-    let c = Arc::clone(core);
-    let mut options = Options::new(Arc::new(move || client_id(&c)));
-    if let Some(paths) = std::env::var_os(IPC_ENV).filter(|v| !v.is_empty()) {
-        options.endpoints = std::env::split_paths(&paths).collect();
-    }
-    Arc::new(Presence::start(options))
+pub fn start() -> Arc<dyn PresenceProvider> {
+    let endpoints = std::env::var_os(discord::IPC_ENV)
+        .filter(|v| !v.is_empty())
+        .map(|paths| std::env::split_paths(&paths).collect());
+    Arc::new(discord::Discord::start(endpoints))
 }
 
 /// What plugins get: H7's default plugins may show an activity; others
 /// once the user said so.
-#[cfg(feature = "discord")]
-pub fn access(grants: &Grants, presence: &Arc<Presence>) -> PresenceAccess {
+pub fn access(grants: &Grants, provider: &Arc<dyn PresenceProvider>) -> PresenceAccess {
     let (a, b) = (grants.clone(), grants.clone());
     let allowed = move |id: &PluginId| a.allowed(id, "presence");
-    let allow = move |id: &PluginId| b.allow(id, "presence", "show a Discord activity");
-    let p = Arc::clone(presence);
-    let set = move |activity: Option<h7_discord::Activity>| match activity {
+    let allow = move |id: &PluginId| b.allow(id, "presence", "show what you do in H7");
+    let p = Arc::clone(provider);
+    let set = move |activity: Option<Activity>| match activity {
         Some(activity) => p.set(activity),
         None => p.clear(),
     };
-    let p = Arc::clone(presence);
-    let status = move || (p.status().word().to_string(), p.describe());
+    let p = Arc::clone(provider);
+    let status = move || (p.word(), p.describe());
     PresenceAccess {
         allowed: Arc::new(allowed),
         allow: Arc::new(allow),
         set: Arc::new(set),
         status: Arc::new(status),
+    }
+}
+
+/// Discord Rich Presence ([`h7_discord::Presence`]) as a
+/// [`PresenceProvider`].
+#[cfg(feature = "discord")]
+mod discord {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use h7_discord::{Options, Presence};
+    use h7_lua::Activity;
+
+    use super::PresenceProvider;
+
+    /// Where to look for Discord instead of its own pipes or sockets:
+    /// paths separated as in `PATH`. For tests, which must never reach a
+    /// real Discord.
+    pub const IPC_ENV: &str = "H7_DISCORD_IPC";
+
+    pub struct Discord {
+        presence: Presence,
+        /// The app id of the latest activity; empty: H7's own.
+        app_id: Arc<Mutex<String>>,
+    }
+
+    impl Discord {
+        /// `endpoints`: where to look for Discord; `None`: its own places.
+        pub fn start(endpoints: Option<Vec<PathBuf>>) -> Discord {
+            let app_id = Arc::new(Mutex::<String>::default());
+            let id = Arc::clone(&app_id);
+            let client_id = move || {
+                let id = id.lock().unwrap_or_else(|p| p.into_inner());
+                h7_discord::client_id(Some(&id))
+            };
+            let mut options = Options::new(Arc::new(client_id));
+            if let Some(endpoints) = endpoints {
+                options.endpoints = endpoints;
+            }
+            Discord {
+                presence: Presence::start(options),
+                app_id,
+            }
+        }
+
+        /// The app id the next connection uses.
+        pub fn app_id(&self) -> String {
+            let id = self.app_id.lock().unwrap_or_else(|p| p.into_inner());
+            h7_discord::client_id(Some(&id))
+        }
+    }
+
+    impl PresenceProvider for Discord {
+        fn set(&self, activity: Activity) {
+            // Set before the activity, so the connection it starts uses it.
+            *self.app_id.lock().unwrap_or_else(|p| p.into_inner()) =
+                activity.app_id.clone().unwrap_or_default();
+            self.presence.set(h7_discord::Activity {
+                details: activity.details,
+                state: activity.state,
+                start: activity.start,
+                large_image: activity.large_image,
+                large_text: activity.large_text,
+                small_image: activity.small_image,
+                small_text: activity.small_text,
+                buttons: (activity.buttons.into_iter())
+                    .map(|b| h7_discord::Button {
+                        label: b.label,
+                        url: b.url,
+                    })
+                    .collect(),
+            });
+        }
+
+        fn clear(&self) {
+            self.presence.clear();
+        }
+
+        fn word(&self) -> String {
+            self.presence.status().word().to_string()
+        }
+
+        fn describe(&self) -> String {
+            self.presence.describe()
+        }
+
+        fn stop(&self, wait: Duration) {
+            self.presence.stop(wait);
+        }
     }
 }
 
@@ -130,6 +201,7 @@ pub fn info_line(home: &Path, name: &str, describe: impl FnOnce() -> String) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use h7_core::Core;
 
     #[test]
     fn plugin_info_says_how_discord_is_for_a_plugin_that_declares_presence() {
@@ -170,28 +242,73 @@ mod tests {
         assert_eq!(info_line(home.path(), "discord", || unreachable!()), None);
     }
 
-    #[cfg(feature = "discord")]
+    /// A stand-in provider: what was shown, and whether it stopped.
+    #[derive(Default)]
+    struct Fake {
+        shown: std::sync::Mutex<Vec<Option<Activity>>>,
+    }
+
+    impl PresenceProvider for Fake {
+        fn set(&self, activity: Activity) {
+            self.shown.lock().unwrap().push(Some(activity));
+        }
+
+        fn clear(&self) {
+            self.shown.lock().unwrap().push(None);
+        }
+
+        fn word(&self) -> String {
+            "connected".into()
+        }
+
+        fn describe(&self) -> String {
+            "connected to Fake".into()
+        }
+
+        fn stop(&self, _wait: Duration) {}
+    }
+
     #[test]
-    fn the_app_id_is_read_from_config_toml_each_time() {
+    fn plugins_reach_any_provider_through_the_neutral_trait() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("h7");
         std::fs::create_dir_all(&home).unwrap();
-        let core = Core::new(home.clone(), dir.path().join("claude")).unwrap();
-        assert_eq!(client_id(&core), h7_discord::DEFAULT_CLIENT_ID);
-        std::fs::write(
-            home.join("config.toml"),
-            "[discord]\nclient_id = \"1234\"\n",
-        )
-        .unwrap();
-        assert_eq!(client_id(&core), "1234");
-        std::fs::write(home.join("config.toml"), "[discord]\nclient_id = 5678\n").unwrap();
-        assert_eq!(client_id(&core), "5678");
-        // [plugins.discord] wins over the old [discord].
-        std::fs::write(
-            home.join("config.toml"),
-            "[plugins.discord]\nclient_id = 42\n\n[discord]\nclient_id = \"5678\"\n",
-        )
-        .unwrap();
-        assert_eq!(client_id(&core), "42");
+        let core = Arc::new(Core::new(home, dir.path().join("claude")).unwrap());
+        let grants = Grants::new(&core, &crate::plugins::DefaultCache::default());
+        let fake = Arc::new(Fake::default());
+        let provider: Arc<dyn PresenceProvider> = fake.clone();
+        let access = access(&grants, &provider);
+        let card = Activity {
+            details: Some("Working".into()),
+            app_id: Some("42".into()),
+            ..Activity::default()
+        };
+        (access.set)(Some(card.clone()));
+        (access.set)(None);
+        assert_eq!(*fake.shown.lock().unwrap(), [Some(card), None]);
+        assert_eq!(
+            (access.status)(),
+            ("connected".to_string(), "connected to Fake".to_string())
+        );
+        let off: Arc<dyn PresenceProvider> = Arc::new(Off);
+        assert_eq!((super::access(&grants, &off).status)().0, "off");
+    }
+
+    #[cfg(feature = "discord")]
+    #[test]
+    fn discord_connects_with_the_plugins_app_id_and_reads_no_config() {
+        let nowhere = std::env::temp_dir().join("h7-test-no-discord-here");
+        let discord = discord::Discord::start(Some(vec![nowhere]));
+        assert_eq!(discord.app_id(), h7_discord::DEFAULT_CLIENT_ID);
+        discord.set(Activity {
+            details: Some("Working".into()),
+            app_id: Some("1234".into()),
+            ..Activity::default()
+        });
+        assert_eq!(discord.app_id(), "1234");
+        // A plugin that passes none gets H7's own again.
+        discord.set(Activity::default());
+        assert_eq!(discord.app_id(), h7_discord::DEFAULT_CLIENT_ID);
+        discord.stop(Duration::from_secs(1));
     }
 }

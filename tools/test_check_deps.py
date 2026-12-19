@@ -155,6 +155,17 @@ class RustTest(Base):
         crates["server/h7-backend"] = crate("h7-backend", 'h7-protocol = { path = "../../protocol/rust" }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R9")
 
+    def test_r11_a_presence_provider_is_wired_only_in_h7_server(self):
+        crates = dict(BASE)
+        crates["server/h7-discord"] = crate("h7-discord")
+        crates["server/h7-server"] = crate(
+            "h7-server", 'h7-core = { path = "../h7-core" }\nh7-discord = { path = "../h7-discord" }\n'
+        )
+        crates["server/h7-lua"] = crate("h7-lua", 'h7-core = { path = "../h7-core" }\n')
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+        crates["server/h7-lua"] = crate("h7-lua", 'h7-discord = { path = "../h7-discord", optional = true }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R11")
+
     def test_r7_h7_names_are_path_dependencies(self):
         crates = dict(BASE)
         crates["server/h7-core"] = crate("h7-core", 'h7-protocol = "0.2"\n')

@@ -274,7 +274,9 @@ fn without_an_app_id_it_never_connects_and_says_how_to_set_one() {
     presence.set(working("one"));
     wait_until("no app id", || presence.status() == Status::NoClientId);
     assert!(
-        presence.describe().contains("client_id under [discord]"),
+        presence
+            .describe()
+            .contains("client_id under [plugins.discord]"),
         "{}",
         presence.describe()
     );

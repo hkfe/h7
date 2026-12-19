@@ -190,6 +190,19 @@ fn the_privacy_settings_choose_what_shows() {
     assert_eq!(a.small_text.as_deref(), Some("Opus"));
 }
 
+/// The app id is the plugin's `client_id` setting: core reads no plugin
+/// setting for it. Empty: H7's own.
+#[test]
+fn the_client_id_setting_is_the_app_id_the_card_is_shown_with() {
+    for (config, app_id) in [("", None), ("client_id = \"1234\"", Some("1234"))] {
+        let world = World::new(config);
+        let mut scripts = world.scripts();
+        world.set_sessions(vec![world.info("s1", 1)]);
+        world.event(&mut scripts, "attached");
+        assert_eq!(world.card().app_id.as_deref(), app_id, "{config}");
+    }
+}
+
 /// The settings live under [plugins.discord] now; the old [discord]
 /// still counts for a key the new table does not set, with a note.
 #[test]

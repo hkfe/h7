@@ -498,8 +498,8 @@ end)
   the user allows it, as for `model`. H7 keeps one connection to the
   local Discord: it sends at most one update every 5 s (the latest),
   retries quietly every 30 s when Discord is not running, and clears the
-  activity when H7 exits. The app id is `[discord] client_id` in
-  `config.toml`, else H7's own.
+  activity when H7 exits. The app id is the plugin's (`app_id` in the
+  table), else H7's own.
 - `h7.run({cmd, args, cwd, timeout, input}, fn(result, ctx))` runs a
   program: `cmd` is a bare name (`gh`, `git`) found on `PATH` (on Windows
   only an `.exe`), started with `args` as they are, never through a

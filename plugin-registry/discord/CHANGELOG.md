@@ -1,5 +1,10 @@
 # discord
 
+## 0.3.1
+
+- The plugin passes `client_id` to H7 with each update (`app_id` in
+  `h7.presence.set`); the server no longer reads it from config.toml.
+
 ## 0.3.0
 
 - The plugin's settings are declared in `plugin.toml` (schema 2), so

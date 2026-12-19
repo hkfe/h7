@@ -81,8 +81,9 @@ fn fake_discord(test: &str) -> (PathBuf, Log) {
     (at, log)
 }
 
-/// Only the test's plugin, and the test's app id.
-const QUIET: &str = "[plugins]\ndisabled = [\"motion\", \"themes\", \"status\", \"agents\", \"thinking\", \"git\", \"chats\", \"models\", \"working\", \"saver\", \"autotitle\", \"approvals\", \"fork\", \"search\", \"groups\", \"notifications\"]\n\n[discord]\nclient_id = \"999\"\n";
+/// Only the test's plugin. The old `[discord] client_id` is not read: the
+/// app id is the plugin's.
+const QUIET: &str = "[plugins]\ndisabled = [\"motion\", \"themes\", \"status\", \"agents\", \"thinking\", \"git\", \"chats\", \"models\", \"working\", \"saver\", \"autotitle\", \"approvals\", \"fork\", \"search\", \"groups\", \"notifications\"]\n\n[discord]\nclient_id = \"111\"\n";
 
 async fn until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
@@ -117,7 +118,7 @@ async fn a_plugin_shows_an_activity_once_the_user_lets_it_and_it_clears_at_exit(
         scripts.join("shower.luau"),
         r#"--! permissions: presence
            h7.command("show", "Show", function(args, ctx)
-             h7.presence.set({ details = args, state = "Working", large_image = "h7" })
+             h7.presence.set({ details = args, state = "Working", large_image = "h7", app_id = "999" })
            end)"#,
     )
     .unwrap();

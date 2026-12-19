@@ -4,8 +4,8 @@
 //! [`Presence`] owns one connection to the local Discord, on its own
 //! thread. It connects only once a plugin sets an activity, to whichever
 //! Discord runs (Stable, PTB or Canary: the first of `discord-ipc-0` to
-//! `-9` that answers), shakes hands with the app id from `[discord]
-//! client_id` in config.toml, and sends `SET_ACTIVITY` with H7's pid.
+//! `-9` that answers), shakes hands with the app id the plugin passes
+//! (H7's own when it passes none), and sends `SET_ACTIVITY` with H7's pid.
 //!
 //! - Without Discord it tries again quietly every 30 s ([`RETRY`]); a
 //!   Discord that restarts is found again, and gets the latest activity.
@@ -31,8 +31,8 @@ use serde_json::{Value, json};
 
 pub use ipc::{CLOSE, FRAME, Failure, HANDSHAKE, PING, PONG, endpoints, read_frame, write_frame};
 
-/// H7's own Discord app (`h7.dev`), used when config.toml sets no
-/// `[discord] client_id`. The one place to change it.
+/// H7's own Discord app (`h7.dev`), used when the plugin passes no app
+/// id. The one place to change it.
 pub const DEFAULT_CLIENT_ID: &str = "1582945260609474593";
 
 /// How often to look for Discord again when it is not running.
@@ -83,11 +83,11 @@ impl Limiter {
 /// What to do when no app id is set (only if [`DEFAULT_CLIENT_ID`] is
 /// emptied), for `/plugin info` and the one-time notice.
 pub const SETUP_HELP: &str = "Discord shows nothing yet: H7 has no Discord app id. Create an app \
-     at https://discord.com/developers/applications, then add its Application ID to \
-     config.toml as client_id under [discord] (docs/discord.md has the steps).";
+     at https://discord.com/developers/applications, then set its Application ID as \
+     client_id under [plugins.discord] in config.toml, the discord plugin's setting \
+     (docs/discord.md has the steps).";
 
-/// The app id to use: config.toml's `[discord] client_id`, else
-/// [`DEFAULT_CLIENT_ID`].
+/// The app id to use: the plugin's, else [`DEFAULT_CLIENT_ID`].
 pub fn client_id(configured: Option<&str>) -> String {
     configured
         .map(str::trim)
@@ -190,7 +190,7 @@ impl Activity {
 pub enum Status {
     /// No plugin has set an activity yet: nothing connects.
     Unused,
-    /// No app id: neither config.toml nor [`DEFAULT_CLIENT_ID`] has one.
+    /// No app id: neither the plugin nor [`DEFAULT_CLIENT_ID`] has one.
     NoClientId,
     /// Discord is not running; it is tried again every [`RETRY`].
     Waiting,
@@ -219,8 +219,8 @@ impl Status {
 /// How [`Presence`] connects; [`Options::new`] is Discord's.
 #[derive(Clone)]
 pub struct Options {
-    /// The app id, asked again before each connection, so a change to
-    /// config.toml applies without a restart. Empty: none.
+    /// The app id, asked again before each connection, so a new one from
+    /// the plugin applies without a restart. Empty: none.
     pub client_id: Arc<dyn Fn() -> String + Send + Sync>,
     /// Tried in order; the first that answers is used.
     pub endpoints: Vec<PathBuf>,
@@ -328,7 +328,7 @@ impl Presence {
         }
     }
 
-    /// Whether an app id is set (config.toml or [`DEFAULT_CLIENT_ID`]).
+    /// Whether an app id is set (the plugin's or [`DEFAULT_CLIENT_ID`]).
     pub fn has_client_id(&self) -> bool {
         !(self.client_id)().is_empty()
     }
@@ -559,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn the_app_id_comes_from_config_else_the_default() {
+    fn the_app_id_is_the_plugins_else_the_default() {
         assert_eq!(client_id(Some(" 1234 ")), "1234");
         assert_eq!(client_id(Some("")), DEFAULT_CLIENT_ID);
         assert_eq!(client_id(None), "1582945260609474593");

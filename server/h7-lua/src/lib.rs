@@ -466,7 +466,8 @@ pub struct ModelAccess {
 /// Starts model call `id` for a script, in the session it runs in.
 pub type StartCompletion = Arc<dyn Fn(u64, Completion, Option<&Session>) + Send + Sync>;
 
-/// What lets plugins show the user's activity on Discord (`h7.presence`):
+/// What lets plugins show the user's activity on a chat app's profile
+/// (`h7.presence`):
 /// whether the user let a plugin, letting it, showing an activity (`None`
 /// clears it), and the connection's state.
 #[derive(Clone)]
@@ -511,26 +512,25 @@ pub struct OsNote {
     pub urgency: String,
 }
 
-#[cfg(feature = "discord")]
-pub use h7_discord::{Activity, Button};
-
-/// What a plugin shows on Discord (`h7.presence.set`); built without
-/// Discord, the same fields, shown nowhere.
-#[cfg(not(feature = "discord"))]
+/// What a plugin shows on the user's chat-app profile (`h7.presence.set`).
+/// Provider-neutral: the server hands it to its presence provider
+/// (Discord today), and h7-lua never names one (check-deps R11).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Activity {
     pub details: Option<String>,
     pub state: Option<String>,
+    /// Unix time in seconds the elapsed time counts from.
     pub start: Option<u64>,
     pub large_image: Option<String>,
     pub large_text: Option<String>,
     pub small_image: Option<String>,
     pub small_text: Option<String>,
     pub buttons: Vec<Button>,
+    /// The provider's app id the plugin shows it with; `None`: H7's own.
+    pub app_id: Option<String>,
 }
 
 /// A link under an [`Activity`].
-#[cfg(not(feature = "discord"))]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Button {
     pub label: String,

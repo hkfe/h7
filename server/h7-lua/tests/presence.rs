@@ -242,3 +242,30 @@ fn a_reload_that_keeps_the_plugin_keeps_its_card_and_a_new_runtime_takes_it_over
     without.adopt_presence(owner);
     assert_eq!(presence.shown(), [Some(activity("first")), None]);
 }
+
+#[test]
+fn the_plugin_passes_the_app_id_and_an_empty_one_means_h7s_own() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("discord.luau"),
+        r#"--! permissions: presence
+h7.command("show", "Show", function(args, ctx)
+  h7.presence.set({ details = "Working", app_id = args })
+end)"#,
+    )
+    .unwrap();
+    let presence = Arc::new(FakePresence::default());
+    presence.allowed.lock().unwrap().push("discord".into());
+    let mut scripts = load(dir.path(), &presence);
+    assert!(scripts.run_command("show", "1234", None));
+    assert!(scripts.run_command("show", "  ", None));
+    let card = |app_id: Option<&str>| Activity {
+        details: Some("Working".into()),
+        app_id: app_id.map(String::from),
+        ..Activity::default()
+    };
+    assert_eq!(
+        presence.shown(),
+        [Some(card(Some("1234"))), Some(card(None))]
+    );
+}

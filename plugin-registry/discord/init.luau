@@ -220,6 +220,11 @@ function discord.activity(list)
   if focus.since_ms ~= nil then
     activity.start = math.floor(focus.since_ms / 1000)
   end
+  -- Your own Discord app, if you set one; else H7's.
+  local app_id = setting("client_id")
+  if type(app_id) == "string" and app_id ~= "" then
+    activity.app_id = app_id
+  end
   if setting("show_model") == true then
     local family = discord.family(focus.model)
     if family then

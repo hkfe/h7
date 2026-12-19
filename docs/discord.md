@@ -62,7 +62,7 @@ H7 uses the `h7.dev` Discord app by default. To show your own name and art inste
 
    Or, from a shell: `h7-server config set plugins.discord.client_id '"123456789012345678"'`.
 
-H7 reads `client_id` again before each connection, so you don't need to restart it. If the setting is missing or empty, H7 uses the `h7.dev` app.
+The plugin passes `client_id` to H7 with each update (`app_id` in `h7.presence.set`), so you don't need to restart H7. If the setting is missing or empty, H7 uses the `h7.dev` app.
 
 New art assets can take a few minutes to show up in Discord.
 
