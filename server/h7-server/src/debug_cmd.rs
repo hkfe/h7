@@ -37,7 +37,9 @@ filters (each but --grep may repeat, or take a comma-separated list):
   --session ID       one thread
   --conn N           one connection (h7 debug clients lists them)
   --client-kind K    tui, web, qa, debug, cli, ...
-  --kind K           in, out, wire (both), life, log
+  --kind K           in, out, wire (both), life, log; claude (its
+                     stdin, stdout and stderr: the chat itself; live,
+                     only when asked), claude_in, claude_out, claude_err
   --type GLOB        message type: session.*, *error*
   --grep TEXT        records whose body contains TEXT (any case)
   --self             this command's own requests too
@@ -177,7 +179,18 @@ fn parse(args: &[String]) -> Result<Action, String> {
             return Err("stats takes filters and --json only".into());
         }
         "stats" => Action::Stats(file.ok_or("stats needs a file")?, Box::new(options)),
-        _ => Action::Tap(Box::new(options)),
+        _ => {
+            // Claude's own lines (every streamed token) only when asked.
+            if options.filter.kinds.is_empty() {
+                options.filter.kinds = vec![
+                    TapKind::WireIn,
+                    TapKind::WireOut,
+                    TapKind::Life,
+                    TapKind::Log,
+                ];
+            }
+            Action::Tap(Box::new(options))
+        }
     })
 }
 
@@ -196,6 +209,10 @@ fn kinds(name: &str) -> Result<Vec<TapKind>, String> {
         "life" => vec![TapKind::Life],
         "log" => vec![TapKind::Log],
         "lost" => vec![TapKind::Lost],
+        "claude" => vec![TapKind::ClaudeIn, TapKind::ClaudeOut, TapKind::ClaudeErr],
+        "claude_in" => vec![TapKind::ClaudeIn],
+        "claude_out" => vec![TapKind::ClaudeOut],
+        "claude_err" => vec![TapKind::ClaudeErr],
         other => return Err(format!("not a record kind: {other}")),
     })
 }
@@ -369,7 +386,7 @@ fn redact(mut record: TapRecord) -> TapRecord {
         return record;
     }
     let mut kept = Map::new();
-    for key in ["type", "id", "session_id", "code", "ui_id", "seq"] {
+    for key in ["type", "id", "session_id", "code", "ui_id", "seq", "pid"] {
         if let Some(value) = record.body.get(key) {
             kept.insert(key.into(), value.clone());
         }
@@ -380,6 +397,20 @@ fn redact(mut record: TapRecord) -> TapRecord {
     kept.insert("redacted".into(), json!(true));
     record.body = Value::Object(kept);
     record
+}
+
+/// A line to or from `claude`: `claude 4242 stream_event {...}`.
+fn claude(body: &Value) -> String {
+    let line = &body["line"];
+    let what = match line {
+        Value::String(text) => text.clone(),
+        Value::Object(map) => {
+            let kind = map.get("type").and_then(Value::as_str).unwrap_or("?");
+            format!("{kind} {line}")
+        }
+        other => other.to_string(),
+    };
+    format!("claude {} {what}", body["pid"])
 }
 
 /// One line: `10:02:03.123  17 tui   s3-1    ->  session.send #4  {"text":"hi"}`.
@@ -409,6 +440,9 @@ fn pretty(record: &TapRecord, me: Option<u64>, width: Option<usize>, color: bool
             "!!",
             format!("lost {} records (reading too slowly)", record.body["lost"]),
         ),
+        TapKind::ClaudeIn => (">>", claude(&record.body)),
+        TapKind::ClaudeOut => ("<<", claude(&record.body)),
+        TapKind::ClaudeErr => ("!>", claude(&record.body)),
         TapKind::Other => ("??", record.body.to_string()),
     };
     let mut line = format!("{time}  {who:<10} {session:<10} {mark}  {what}");
@@ -755,6 +789,38 @@ mod tests {
             "--out needs a value"
         );
         assert!(parse(&args("--count 0")).is_err());
+    }
+
+    #[test]
+    fn claude_lines_show_only_when_asked() {
+        let Action::Tap(plain) = parse(&args("")).unwrap() else {
+            panic!("not a tap");
+        };
+        assert!(!plain.filter.kinds.is_empty());
+        assert!(!plain.filter.kinds.contains(&TapKind::ClaudeOut));
+        let Action::Tap(asked) = parse(&args("--kind claude")).unwrap() else {
+            panic!("not a tap");
+        };
+        assert_eq!(
+            asked.filter.kinds,
+            [TapKind::ClaudeIn, TapKind::ClaudeOut, TapKind::ClaudeErr]
+        );
+        // A recording shows what it holds.
+        let Action::View(_, view) = parse(&args("view t.jsonl")).unwrap() else {
+            panic!("not a view");
+        };
+        assert!(view.filter.kinds.is_empty());
+        let line = record(
+            TapKind::ClaudeOut,
+            json!({"pid": 4242, "type": "result", "line": {"type": "result", "result": "hi"}}),
+        );
+        let shown = pretty(&line, None, None, false);
+        assert!(shown.contains("<<  claude 4242 result"), "{shown}");
+        let kept = redact(line);
+        assert_eq!(
+            kept.body,
+            json!({"type": "result", "pid": 4242, "redacted": true})
+        );
     }
 
     #[test]

@@ -53,6 +53,12 @@ pub enum TapKind {
     Log,
     /// Records this tapper missed (`body.lost`): it read too slowly.
     Lost,
+    /// A line H7 wrote to a `claude` process (`body.pid`, `body.line`).
+    ClaudeIn,
+    /// A line a `claude` process printed on stdout.
+    ClaudeOut,
+    /// A line a `claude` process printed on stderr.
+    ClaudeErr,
     /// A kind this build does not know.
     #[serde(other)]
     Other,
@@ -66,6 +72,9 @@ impl TapKind {
             TapKind::Life => "life",
             TapKind::Log => "log",
             TapKind::Lost => "lost",
+            TapKind::ClaudeIn => "claude_in",
+            TapKind::ClaudeOut => "claude_out",
+            TapKind::ClaudeErr => "claude_err",
             TapKind::Other => "other",
         }
     }

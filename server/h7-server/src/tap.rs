@@ -125,6 +125,38 @@ pub fn wire(
     Some(record)
 }
 
+/// A line to or from a `claude` process: always sensitive (it is the
+/// chat itself). A JSON line is nested under `line`, so Claude's own
+/// `session_id` is not taken for an H7 thread, with its `type` beside it
+/// for `--type` and for what redaction keeps. Any other line (stderr) is
+/// kept as text, cut to [`LONG`] characters.
+pub fn claude_line(seen: &h7_core::ClaudeLine<'_>) {
+    emit(|| claude_record(seen.direction, seen.pid, seen.line));
+}
+
+fn claude_record(direction: h7_core::ClaudeDirection, pid: u32, line: &str) -> TapRecord {
+    let kind = match direction {
+        h7_core::ClaudeDirection::In => TapKind::ClaudeIn,
+        h7_core::ClaudeDirection::Out => TapKind::ClaudeOut,
+        h7_core::ClaudeDirection::Err => TapKind::ClaudeErr,
+    };
+    let parsed = serde_json::from_str::<Value>(line).ok();
+    let line_type = parsed
+        .as_ref()
+        .and_then(|v| v.get("type"))
+        .and_then(Value::as_str)
+        .map(|t| cut(t, ID));
+    let line_value = parsed.unwrap_or_else(|| Value::String(cut(line, LONG)));
+    let mut body = json!({ "pid": pid, "line": line_value });
+    if let Some(line_type) = line_type {
+        body["type"] = json!(line_type);
+    }
+    let mut record = record(kind, None, None, body);
+    record.sensitive = true;
+    record.bytes = Some(line.len() as u64);
+    record
+}
+
 /// The thread a message is about, where it says.
 fn session_of(body: &Value) -> Option<String> {
     let found = body
@@ -438,6 +470,28 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_claude_line_is_sensitive_redacted_and_typed() {
+        use h7_core::ClaudeDirection;
+        let out = claude_record(
+            ClaudeDirection::Out,
+            7,
+            r#"{"type":"system","session_id":"c-1","api_key":"sk-x"}"#,
+        );
+        assert_eq!(out.kind, TapKind::ClaudeOut);
+        assert!(out.sensitive);
+        assert_eq!(out.body["type"], "system");
+        assert_eq!(out.body["pid"], 7);
+        assert_eq!(out.body["line"]["api_key"], "…");
+        // Claude's own session id is not an H7 thread.
+        assert_eq!(out.session, None);
+        let err = claude_record(ClaudeDirection::Err, 7, &"e".repeat(5000));
+        assert_eq!(err.kind, TapKind::ClaudeErr);
+        assert!(err.body.get("type").is_none());
+        assert!(err.body["line"].as_str().unwrap().chars().count() <= LONG + 1);
+        assert_eq!(err.bytes, Some(5000));
+    }
 
     #[test]
     fn emit_builds_nothing_when_nobody_listens() {

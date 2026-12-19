@@ -72,6 +72,12 @@ client declares (`protocol/rust/src/caps.rs`).
   tapper's own requests. `debug.untap` stops it; `debug.state` lists the
   server and every client. A client without `debug` is refused
   (`forbidden`).
+- The tap also shows each `claude` process's lines: what H7 wrote to its
+  stdin (`claude_in`) and what it printed on stdout (`claude_out`) and
+  stderr (`claude_err`). The body is `{pid, line, type}`: `line` parsed
+  when it is JSON (with its `type` beside it), stderr text cut to 1024
+  characters. These records are always `sensitive` and carry no
+  `session`. An empty `kinds` filter includes them.
 - A client of kind `debug` is read-only: anything but `debug.*`,
   `sessions.list`, `chats.list` and `backends.list` is `forbidden`.
 - Start-up warnings go only to a window (`tui`, `web`, `desktop`,

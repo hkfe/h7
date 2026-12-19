@@ -258,6 +258,7 @@ impl Claude {
             .spawn()
             .map_err(|e| start_error(&launch.program, e))?;
         let tree = Tree::of(&child);
+        let pid = child.id();
         let pipe = child
             .stdin
             .take()
@@ -286,10 +287,12 @@ impl Claude {
         };
         let (events, receiver) = mpsc::channel();
         let errors = Arc::new(Mutex::new(String::new()));
-        let stderr_thread = drain_stderr(stderr, Arc::clone(&errors));
+        let stderr_thread = drain_stderr(stderr, Arc::clone(&errors), pid);
         let lines = Arc::clone(&stdin);
-        thread::spawn(move || writer(pipe, &lines));
-        thread::spawn(move || read_stdout(stdout, parser, events, &stdin, stderr_thread, errors));
+        thread::spawn(move || writer(pipe, &lines, pid));
+        thread::spawn(move || {
+            read_stdout(stdout, parser, events, &stdin, stderr_thread, errors, pid)
+        });
         Ok((claude, receiver))
     }
 
@@ -468,9 +471,31 @@ pub(crate) fn start_error(program: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), why)
 }
 
+/// Which way a line went, for [`crate::set_line_tap`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// H7 wrote it to the CLI's stdin.
+    In,
+    /// The CLI printed it on stdout.
+    Out,
+    /// The CLI printed it on stderr.
+    Err,
+}
+
+/// One line to or from a `claude` process, as the line tap sees it.
+#[derive(Debug)]
+pub struct ClaudeLine<'a> {
+    pub direction: Direction,
+    /// The process.
+    pub pid: u32,
+    /// Without its line end.
+    pub line: &'a str,
+}
+
 /// Writes until both queues drain after close, or a pipe write fails.
-fn writer(mut stdin: impl Write, lines: &Stdin) {
+fn writer(mut stdin: impl Write, lines: &Stdin, pid: u32) {
     while let Some(mut line) = lines.next() {
+        crate::tap_line(Direction::In, pid, &line);
         line.push('\n');
         if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
             let mut queues = lines.lock();
@@ -494,6 +519,7 @@ fn read_stdout(
     stdin: &Stdin,
     stderr_thread: thread::JoinHandle<()>,
     errors: Arc<Mutex<String>>,
+    pid: u32,
 ) {
     let mut reader = BufReader::new(stdout);
     let mut bytes = Vec::new();
@@ -504,6 +530,7 @@ fn read_stdout(
             Ok(_) => {}
         }
         let line = String::from_utf8_lossy(&bytes);
+        crate::tap_line(Direction::Out, pid, line.trim_end_matches(['\r', '\n']));
         let line_events = parser.line(&line);
         for reply in parser.take_replies() {
             // After close the CLI can still finish its turn. Keep reading
@@ -542,10 +569,12 @@ fn read_stdout(
 fn drain_stderr(
     stderr: impl Read + Send + 'static,
     errors: Arc<Mutex<String>>,
+    pid: u32,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut tail: Vec<String> = Vec::new();
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            crate::tap_line(Direction::Err, pid, &line);
             tail.push(line);
             if tail.len() > 5 {
                 tail.remove(0);
@@ -604,8 +633,8 @@ mod tests {
     fn read_events(stdin: &Stdin, stdout: &[u8], stderr: &'static [u8]) -> Vec<Event> {
         let (events, received) = mpsc::channel();
         let errors = Arc::new(Mutex::new(String::new()));
-        let drain = drain_stderr(stderr, Arc::clone(&errors));
-        read_stdout(stdout, Parser::new(), events, stdin, drain, errors);
+        let drain = drain_stderr(stderr, Arc::clone(&errors), 0);
+        read_stdout(stdout, Parser::new(), events, stdin, drain, errors, 0);
         received.try_iter().collect()
     }
 
@@ -631,7 +660,7 @@ mod tests {
         ));
         stdin.close();
         let mut bytes = Vec::new();
-        writer(&mut bytes, &stdin);
+        writer(&mut bytes, &stdin, 0);
         let written = String::from_utf8(bytes).unwrap();
         let mut lines = written.lines();
         for id in ["r1", "r2"] {
@@ -670,7 +699,7 @@ mod tests {
         let stdin = Stdin::default();
         stdin.enqueue(Queue::Reply, "first".into()).unwrap();
         // A zero-length slice fails write_all.
-        writer(&mut [][..], &stdin);
+        writer(&mut [][..], &stdin, 0);
         assert_eq!(
             read_events(&stdin, LATE_REQUEST, b""),
             [Event::Ended {
