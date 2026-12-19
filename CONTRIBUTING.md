@@ -83,7 +83,7 @@ devtools/
   fake-claude/   a stand-in for `claude` in tests
   fuzz/          cargo-fuzz drivers and saved regressions
   h7-fuzz-targets/  fuzz targets, seed generation and regression tests
-plugin-registry/ every plugin, the defaults too: <name>/ and index.json
+plugin-registry/ every plugin, the defaults too: <name>/, index.json and index.v2.json
 tools/h7pkg/     the plugin install handler (Python)
 tools/h7up/      install.py and h7 update (Python)
 install.py       builds and installs H7 from a clone (tools/h7up)
@@ -272,7 +272,7 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | `tools/h7pkg/` | python, index, rust |
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `scripts/dev*` | python |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
-| `server/h7-manifest/` | rust, e2e, qa, snap, index (`registry.py` runs it) |
+| `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index |
 | `.github/workflows/` | actionlint |
 | `Cargo.lock`, `build.rs`, `scripts/build*`, `.cargo/`, `rust-toolchain.toml`, `clients/tui/package.json`, `clients/tui/package-lock.json`, `clients/tui/scripts/`, the build and release workflows and `release.py` | build (the 4 release targets), besides the jobs above |
 | label `build` | build |
@@ -591,9 +591,13 @@ Plugins reach the registry by pull request to this repo:
    version, `python scripts/registry.py bump` sets the defaults' `version`
    and `min_h7` to it and rebuilds the index.
 
-2. Run `python scripts/registry.py build` to update `plugin-registry/index.json`,
-   and commit it with the plugin.
-3. Check it: `python scripts/registry.py check` (the index is up to date,
+2. Add a `## <version>` section to the plugin's `CHANGELOG.md` when you
+   raise its version. Defaults can use H7's changelog.
+3. Run `python scripts/registry.py build` in a full checkout with release
+   tags. Commit both indexes with the plugin. `plugin-registry/index.json`
+   lists schema-1 plugins for older installers. `index.v2.json` includes
+   both schemas and the builds from each `v*` tag.
+4. Check it: `python scripts/registry.py check` (both indexes are up to date,
    names are unique, dependencies resolve without cycles) and
    `cargo test -p h7-server --test registry` (every Luau file loads next
    to the defaults, its commands run, and the server seeds exactly the

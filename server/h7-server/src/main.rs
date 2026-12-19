@@ -15,6 +15,7 @@ mod bug;
 mod commands;
 mod conn;
 mod crash;
+mod debug_cmd;
 mod events;
 mod hub;
 mod job;
@@ -23,6 +24,7 @@ mod listener;
 mod lock;
 mod log;
 mod net;
+mod notify;
 mod pkg;
 mod plugin_test;
 mod plugins;
@@ -60,6 +62,7 @@ fn main() -> ExitCode {
         Some("scrub") => return scrub_command(&args[1..]),
         Some("config") => return config_command(&args[1..]),
         Some("plugin") => return plugin_command(&args[1..]),
+        Some("debug") => return debug_cmd::command(&args[1..]),
         Some("--version" | "-V") => {
             // A testkit build says so: a release must never be one.
             let testkit = if h7_core::testkit::ON { "+testkit" } else { "" };
@@ -310,8 +313,8 @@ fn plugin_command(args: &[String]) -> ExitCode {
     }
     // What plugins ask for: a known permission, or `run:<program>`.
     const KNOWN: &[&str] = &[
-        "model", "presence", "agents", "bypass", "sessions", "manage", "guard", "context",
-        "prompt", "alter", "steer", "network",
+        "model", "presence", "agents", "bypass", "sessions", "notify", "history", "manage",
+        "guard", "context", "prompt", "alter", "steer", "network",
     ];
     let known =
         KNOWN.contains(&permission.as_str()) || permission.strip_prefix("run:").is_some_and(word);

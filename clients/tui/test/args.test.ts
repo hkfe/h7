@@ -15,6 +15,8 @@ test("the command line", () => {
   expect(parseArgs(["plugin"])).toEqual({ kind: "plugin", argv: [] })
   expect(parseArgs(["bug"])).toEqual({ kind: "bug", argv: [] })
   expect(parseArgs(["bug", "--crash", "x", "--with-log"])).toEqual({ kind: "bug", argv: ["--crash", "x", "--with-log"] })
+  expect(parseArgs(["debug"])).toEqual({ kind: "debug", argv: [] })
+  expect(parseArgs(["debug", "--session", "s1-2", "--out", "t.jsonl"])).toEqual({ kind: "debug", argv: ["--session", "s1-2", "--out", "t.jsonl"] })
   expect(parseArgs(["dev", "--name", "x"])).toEqual({ kind: "dev", argv: ["--name", "x"] })
   expect(parseArgs(["update"])).toEqual({ kind: "update", argv: [] })
   expect(parseArgs(["update", "--check"])).toEqual({ kind: "update", argv: ["--check"] })

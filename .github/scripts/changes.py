@@ -105,8 +105,11 @@ GROUPS = {
     # h7-qa's scenarios against the real server: any server code, h7-qa,
     # fake-claude, the scenarios, and the default plugins the server seeds.
     "qa": RUST_INPUTS + ["plugin-registry/*"],
-    # registry.py checks schema-2 manifests with the h7-manifest binary.
-    "index": ["plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*", "server/h7-manifest/*"],
+    # registry.py checks schema-2 manifests with h7-manifest and reads the plugin API version.
+    "index": [
+        "plugin-registry/*", "scripts/registry.py", "tools/h7pkg/*",
+        "server/h7-manifest/*", "server/h7-lua/src/api_version.rs",
+    ],
     "luau": ["plugin-registry/*"],
     "actionlint": [".github/workflows/*", ".github/actions/*"],
     # Release archives (build.yml): what changes how they are built.

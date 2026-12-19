@@ -102,7 +102,10 @@ pub struct Step {
     /// The client's connection closes (the server ends it).
     #[serde(default)]
     pub expect_closed: bool,
-    /// Tap assertions come with `h7 debug` (N17).
+    /// A JSON subset of a tap record (`kind`, `conn`, `client_kind`,
+    /// `session`, `body`): the next `tap` message of this client whose
+    /// record matches, as `expect = { type = "tap", record = ... }`
+    /// would. The client must have sent `debug.tap` first.
     #[serde(default)]
     pub expect_tap: Option<Value>,
     /// How long to wait, in milliseconds (default 5000).
@@ -189,8 +192,22 @@ impl Scenario {
         }
         for (i, step) in self.steps.iter().enumerate() {
             let n = i + 1;
-            if step.expect_tap.is_some() {
-                return Err(format!("step {n}: expect_tap needs h7 debug (N17)"));
+            if let Some(tap) = &step.expect_tap {
+                if !tap.is_object() {
+                    return Err(format!("step {n}: expect_tap is a table"));
+                }
+                let acts = step.send.is_some()
+                    || step.send_raw.is_some()
+                    || step.sleep_ms.is_some()
+                    || step.restart_server
+                    || step.disconnect
+                    || step.reconnect
+                    || step.expect_closed;
+                if step.expect.is_some() || acts {
+                    return Err(format!(
+                        "step {n}: expect_tap goes alone, with no expect and no action"
+                    ));
+                }
             }
             if let Some(name) = &step.client
                 && !self.clients.contains(name)
@@ -213,10 +230,13 @@ impl Scenario {
             if step.send.as_ref().is_some_and(|s| !s.is_object()) {
                 return Err(format!("step {n}: send is a table"));
             }
-            if !step.save.is_empty() && step.expect.is_none() && step.send.is_none() {
+            if !step.save.is_empty() && Scenario::expected(step).is_none() && step.send.is_none() {
                 return Err(format!("step {n}: save needs a send or an expect"));
             }
-            if !step.expect_absent.is_empty() && step.expect.is_none() && step.send.is_none() {
+            if !step.expect_absent.is_empty()
+                && Scenario::expected(step).is_none()
+                && step.send.is_none()
+            {
                 return Err(format!("step {n}: expect_absent needs a send or an expect"));
             }
         }
@@ -224,6 +244,15 @@ impl Scenario {
             return Err("a scenario needs a client".into());
         }
         Ok(())
+    }
+
+    /// What a step expects: its `expect`, or its `expect_tap` as the
+    /// `tap` message it stands for.
+    pub fn expected(step: &Step) -> Option<Value> {
+        step.expect.clone().or_else(|| {
+            (step.expect_tap.clone())
+                .map(|record| serde_json::json!({"type": "tap", "record": record}))
+        })
     }
 
     /// The client a step is for.
@@ -350,9 +379,20 @@ expect = { type = "ok" }
     }
 
     #[test]
-    fn expect_tap_and_unknown_fields_are_refused() {
-        let tap = "name = \"x\"\n[[step]]\nexpect_tap = { kinds = [\"life\"] }\n";
-        assert!(Scenario::parse(tap).unwrap_err().contains("N17"));
+    fn expect_tap_stands_for_a_tap_message_and_unknown_fields_are_refused() {
+        let tap = "name = \"x\"\n[[step]]\nexpect_tap = { kind = \"life\", body = { event = \"hello\" } }\n";
+        let scenario = Scenario::parse(tap).unwrap();
+        assert_eq!(
+            Scenario::expected(&scenario.steps[0]),
+            Some(
+                serde_json::json!({"type": "tap", "record": {"kind": "life", "body": {"event": "hello"}}})
+            )
+        );
+        let with_send =
+            "name = \"x\"\n[[step]]\nsend = { type = \"x\" }\nexpect_tap = { kind = \"life\" }\n";
+        assert!(Scenario::parse(with_send).unwrap_err().contains("alone"));
+        let not_table = "name = \"x\"\n[[step]]\nexpect_tap = 3\n";
+        assert!(Scenario::parse(not_table).unwrap_err().contains("table"));
         let unknown = "name = \"x\"\n[[step]]\nsned = { type = \"x\" }\n";
         assert!(Scenario::parse(unknown).is_err());
     }

@@ -1,0 +1,185 @@
+name: Preview
+
+# Pull request previews: a pull request labelled `preview` gets its builds
+# (build.yml, every target) published as the rolling pre-release
+# `preview-pr-<N>`, with SHA256SUMS and manifest.json, on every push.
+# `h7 update --pr N` installs it and follows it (tools/h7up/release.py);
+# `h7 update --channel stable` goes back. Closing the pull request (or
+# taking the label off) deletes the release and its tag.
+#
+# - Same-repository branches only: a fork's pull request never gets a
+#   release (nor a write token). The author of a same-repository branch
+#   can push to the repository anyway, so its scripts may run here.
+# - The release is replaced whole by .github/scripts/rolling-release.sh
+#   (a draft first), and only while the pull request is open and its head
+#   is still the commit that was built: a re-run of an older push, or one
+#   that finishes after the close, publishes nothing.
+# - Version: the next minor after the last stable tag, then the pull
+#   request and the UTC time: 0.4.0-pr.42.202612190341.
+# - Why a release and not CI's artifacts: artifacts need a signed-in API
+#   call to download, even on a public repository; release assets do not.
+#
+# Not part of the `ci` check.
+
+on:
+  pull_request:
+    types: [labeled, unlabeled, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+
+# A new push replaces the build in flight. Another label added or removed
+# is a run of its own (it does nothing), so it never cancels one.
+concurrency:
+  group: >-
+    preview-${{ github.event.pull_request.number }}${{
+    (contains(fromJSON('["labeled", "unlabeled"]'), github.event.action) && github.event.label.name != 'preview')
+    && format('-label-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+env:
+  NUMBER: ${{ github.event.pull_request.number }}
+
+jobs:
+  plan:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build, delete, or nothing
+        id: plan
+        env:
+          EVENT: ${{ github.event.action }}
+          LABEL: ${{ github.event.label.name }}
+          LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'preview') }}
+        run: |
+          set -euo pipefail
+          action=none
+          if [ "$EVENT" = closed ] || { [ "$EVENT" = unlabeled ] && [ "$LABEL" = preview ]; }; then
+            action=delete
+          elif [ "$LABELLED" = true ]; then
+            case "$EVENT" in
+              labeled) [ "$LABEL" != preview ] || action=build ;;
+              synchronize | reopened) action=build ;;
+            esac
+          fi
+          since="$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          if [ -n "$since" ]; then
+            IFS=. read -r major minor _ <<< "${since#v}"
+          else
+            IFS=. read -r major minor _ <<< "$(python3 .github/scripts/release.py current)"
+          fi
+          version="$major.$((minor + 1)).0-pr.$NUMBER.$(date -u +%Y%m%d%H%M)"
+          echo "Pull request #$NUMBER, $EVENT: $action ($version)"
+          {
+            echo "action=$action"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.action == 'build'
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      ref: ${{ github.event.pull_request.head.sha }}
+    permissions:
+      contents: read
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      COMMIT: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: h7-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums and manifest
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/release.py rolling-assets dist \
+            --version "$VERSION" --channel "pr:$NUMBER" --commit "$COMMIT"
+
+      - name: Replace the preview release
+        id: replace
+        env:
+          FALLBACK_TARGET: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          now="$(gh pr view "$NUMBER" --json state,headRefOid --jq '.state + " " + .headRefOid')"
+          if [ "$now" != "OPEN $COMMIT" ]; then
+            echo "::notice::Pull request #$NUMBER is now '$now', not open at $COMMIT: nothing to publish."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "A preview build of #$NUMBER at $COMMIT. Not a release: it goes away when the pull request closes."
+            echo
+            echo "Try it: \`h7 update --pr $NUMBER\`. Back to the releases: \`h7 update --channel stable\` (or \`h7 update --rollback\`)."
+          } > "$RUNNER_TEMP/notes.md"
+          bash .github/scripts/rolling-release.sh "preview-pr-$NUMBER" "h7 preview of #$NUMBER ($VERSION)" \
+            "$COMMIT" "$RUNNER_TEMP/notes.md" dist
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+      - name: Say how to try it, once
+        if: steps.replace.outputs.published == 'true'
+        run: |
+          set -euo pipefail
+          marker="<!-- h7-preview -->"
+          said=$(gh api "repos/$GH_REPO/issues/$NUMBER/comments" --paginate \
+            --jq ".[] | select(.body | contains(\"$marker\")) | .id" | wc -l)
+          if [ "$said" -eq 0 ]; then
+            gh pr comment "$NUMBER" --body "$(printf '%s\n' "$marker" \
+              "Preview builds of this pull request are published as the pre-release \`preview-pr-$NUMBER\` on every push." "" \
+              "Try it on an H7 installed from a release: \`h7 update --pr $NUMBER\`" \
+              "Back to the releases: \`h7 update --channel stable\`")"
+          fi
+
+  delete:
+    needs: plan
+    if: needs.plan.outputs.action == 'delete'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Delete the preview release and its tag
+        run: |
+          set -euo pipefail
+          tag="preview-pr-$NUMBER"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release delete "$tag" --cleanup-tag --yes
+            echo "Deleted $tag."
+          else
+            echo "No $tag to delete."
+          fi
+          # The tag too, even when no release holds it.
+          gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$tag" >/dev/null 2>&1 || true
