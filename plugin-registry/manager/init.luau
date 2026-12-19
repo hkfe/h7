@@ -10,6 +10,7 @@
 --
 --   tab    next view          enter  the plugin's log
 --   h      its health: H7's checks and the plugin's own health()
+--   o      (Profile) sort by load, total time, p95 or problems
 --   d      turn it on or off (the plugins reload; the list closes)
 --   s      its settings (/plugin settings)
 --   r      read again         esc    close
@@ -128,21 +129,38 @@ local function installed_rows(list, stats)
   return rows
 end
 
-local function profile_rows(list, stats)
+local SORTS = { "load", "total", "p95", "problems" }
+
+local function profile_rows(list, stats, sort)
   local rows, most = {}, 0
   for _, p in list do
     local cost = stats[p.name]
     if cost then
       local calls, worst, p95 = totals(cost)
       local load = cost.load_ms or 0
+      local total = load
+      for _, e in cost.entries do
+        total += e.total_ms
+      end
       most = math.max(most, load + (p95 or 0))
-      table.insert(rows, { p = p, cost = cost, calls = calls, worst = worst, p95 = p95, load = load })
+      table.insert(rows, {
+        p = p,
+        cost = cost,
+        calls = calls,
+        worst = worst,
+        p95 = p95,
+        load = load,
+        total = total,
+        problems = cost.errors + cost.overruns,
+      })
     end
   end
-  -- The costliest to load first.
+  -- The costliest first, by the chosen measure (load by default).
+  local by = sort or "load"
   table.sort(rows, function(a, b)
-    if a.load ~= b.load then
-      return a.load > b.load
+    local x, y = a[by] or 0, b[by] or 0
+    if x ~= y then
+      return x > y
     end
     return a.p.name < b.p.name
   end)
@@ -229,7 +247,9 @@ local function draw(ctx, view)
   }
   if view.view == "profile" then
     spec.columns = PROFILE
-    spec.rows = profile_rows(list, stats)
+    spec.rows = profile_rows(list, stats, view.sort)
+    spec.title ..= " · by " .. (view.sort or "load")
+    table.insert(spec.keys, 3, { "o", "sort" })
     spec.empty = "nothing has run yet"
   elseif view.view == "problems" then
     spec.columns = PROBLEMS
@@ -321,6 +341,10 @@ key_of = function(key, ctx)
     view.view = VIEWS[(at - 1 + step) % #VIEWS + 1]
     draw(ctx, view)
   elseif key == "r" then
+    draw(ctx, view)
+  elseif key == "o" and view.view == "profile" then
+    local at = table.find(SORTS, view.sort or "load") or 1
+    view.sort = SORTS[at % #SORTS + 1]
     draw(ctx, view)
   elseif key == "enter" and ctx.row then
     log_of(ctx, ctx.row)

@@ -131,7 +131,7 @@
         "init.luau",
         "plugin.toml"
       ],
-      "hash": "191cd585d4539fb3cc56d4732d7c6b38e0cda26fd5a6fcb25d5794eb0e12820e",
+      "hash": "260495d4b90432017a7a7c24f92ca4c583fcd10b75818dc65f393934f5f432d2",
       "min_h7": "0.3.0",
       "requires": [],
       "version": "0.3.0"

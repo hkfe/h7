@@ -138,6 +138,17 @@ fn tab_shows_the_costs_and_enter_a_plugins_log() {
     assert!(profile["title"].as_str().unwrap().contains("[Profile]"));
     assert!(ids(&profile).contains(&"manager".to_string()));
     assert_eq!(profile["selected"], "git");
+    assert!(profile["title"].as_str().unwrap().ends_with(" · by load"));
+    // o sorts by the next measure.
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "o", None, SIZE, None)
+    );
+    let by_total = list(&mut w.scripts, "plugins");
+    assert!(
+        by_total["title"].as_str().unwrap().ends_with(" · by total"),
+        "{by_total}"
+    );
     assert!(w.scripts.view_key_from(
         Some(1),
         "plugins",
