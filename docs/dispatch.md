@@ -26,7 +26,7 @@ scripts (any plugin installed, updated or removed, or any script edited)
 while an agent runs, that dispatch's "done" or "failed" toast does not
 come, `/dispatch status` no longer lists it, and the pull request's Debug
 section counts only the tools and commands run after the reload. The
-agent itself goes on and still opens its pull request: find it on
+agent itself goes on and its pull request still opens: find it on
 GitHub, from the `dispatch/<n>` branch.
 
 1. Picks the branch to fix (see "The base branch" below) and gathers
@@ -53,10 +53,16 @@ GitHub, from the `dispatch/<n>` branch.
    worktree `<h7-home>/dispatch/worktrees/<n>` on branch `dispatch/<n>`
    (`<n>` is the issue number). The agent reads the issue and the code,
    fixes the problem with a test, reviews its own diff (at most 3 rounds)
-   and runs the project's tests. It then pushes (to your fork when you
-   cannot push to `hkfe/h7`) and opens `[Dispatch #<n>] Fix: <title>`
-   (or Feature, Chore), whose body opens with the same marker and banner
-   and says `Fixes #<n>`. It watches CI (`gh pr checks --watch`, at most
+   and runs the project's tests. It writes the pull request's title,
+   `[Dispatch #<n>] Fix: <title>` (or Feature, Chore), and its body, which
+   opens with the same marker and banner and says `Fixes #<n>`, as the
+   message of its last commit, and pushes the branch. The dispatch bot
+   then opens the pull request as the H7 Dispatch App (see "The dispatch
+   bot" below), so that you, who filed it, can be asked to review and
+   approve it. The agent waits for it (`gh pr list --head dispatch/<n>`,
+   at most 3 minutes) and opens it itself with `gh pr create` only if it
+   has not come, or at once when it had to push to your fork because you
+   cannot push to `hkfe/h7`. It watches CI (`gh pr checks --watch`, at most
    an hour). When a check fails, it reads the failed logs, fixes and
    pushes again, at most 2 rounds, then leaves a `CI is failing:` note.
    It never merges: the pull request merges once someone with write
@@ -133,8 +139,9 @@ For each worktree `<h7-home>/dispatch/worktrees/<n>` (found with
 folder, and `<h7-home>/dispatch/<owner-repo>`; plugins cannot list a
 folder):
 
-- `gh pr list --repo <repo> --head dispatch/<n> --state all --json state`
-  finds its pull request. If one is open, or there is none, it stays.
+- `gh pr list --repo <repo> --head dispatch/<n> --state all` finds its
+  pull request: one from the repo's own `dispatch/<n>` branch (the App
+  opens those) or one you opened; others' forks are left out. If one is open, or there is none, it stays.
 - A worktree whose agent session is still running stays.
 - If the pull request is merged or closed, `git status --porcelain` in
   it is empty, and neither the worktree's HEAD nor the branch
@@ -163,12 +170,23 @@ events = "full"       # put the chat's recent prompts, commands, paths and
 
 ## The dispatch bot (maintainers)
 
-`.github/workflows/dispatch-bot.yml` runs on `pull_request` (opened,
-reopened, synchronize, edited) for pull requests from `dispatch/<n>`
-branches of `hkfe/h7` itself; forks are skipped. If issue `#<n>` was filed
-by /dispatch (its body starts with `<!-- h7-dispatch v2 -->`, or `v1` from
-older versions), then, as the **H7 Dispatch** GitHub App:
+`.github/workflows/dispatch-bot.yml` runs on `push` to `dispatch/**`
+branches and on `pull_request` (opened, reopened, synchronize, edited) for
+pull requests from `dispatch/<n>` branches of `hkfe/h7` itself; forks are
+skipped. If issue `#<n>` was filed by /dispatch (its body starts with
+`<!-- h7-dispatch v2 -->`, or `v1` from older versions), then, as the
+**H7 Dispatch** GitHub App:
 
+0. `dispatch-open`, on a push: unless the branch already has a pull
+   request (open, closed or merged), it opens one from `dispatch/<n>`,
+   titled with the first line of the pushed commit's message and with the
+   rest as its body (`[Dispatch #<n>]` is put in front of a title without
+   it). Its base is the branch the issue's `- Base:` line names, when that
+   branch exists (what the agent started from), else the repo's default
+   branch. The App is the pull request's author. A pull request opened
+   with an App's token starts `pull_request` workflows (only the
+   workflow's own `GITHUB_TOKEN` does not), so CI and the jobs below run
+   on it as on any other.
 1. `dispatch-link` adds the `dispatch` label and posts one status comment:
    the issue, the branch, the agent's run (the `- Agent:`, `- Time:`,
    `- Tests:` ... lines of the pull request's `## Debug` section) and
@@ -189,21 +207,21 @@ the repo owner is. The pull request's own author is never asked (GitHub
 refuses it): the owner is asked instead, or nobody when the owner opened
 it.
 
-Who opens dispatch pull requests: the person who filed the dispatch.
-The agent runs on their machine with their `gh`, so the issue and the
-pull request are both theirs, and GitHub never lets the author of a pull
-request approve it. The pull request does not come from the App: its key
-lives only in the repo's Actions secrets and must never reach anyone's
-machine, and opening it from a workflow instead (on the branch's push)
-would mean guessing the base branch and title, a race with the agent
-that watches its CI, no pull request at all for pushes to forks, and
-breaking `/dispatch status` and cleanup, which find "your" pull requests
-(`gh pr list --author @me`). So the filer approves with a comment
-instead:
+Who opens dispatch pull requests: the App (`dispatch-open`), from the
+branch the agent pushed with the filer's `gh`. GitHub never lets a pull
+request's author be asked to review it or approve it, so a pull request
+the filer's own `gh` opened could only be approved with `/approve`. With
+the App as the author, the filer is a real requested reviewer and their
+normal approval counts. The App's key stays in the repo's Actions
+secrets and never reaches anyone's machine. The agent still opens the
+pull request itself, as the filer, when the App has not opened it within
+3 minutes (secrets missing, Actions slow or down) or when it pushed to a
+fork; then the filer approves with `/approve`. Either counts:
 
 - **A review** that approves, from anyone with write access, or
 - **`/approve`** as the first line of a comment, from anyone with write
-  access, the pull request's author included.
+  access, the pull request's author included (the fallback when the
+  filer opened it).
 
 `dispatch-approve` runs on `pull_request_review` (submitted or
 dismissed) and on `issue_comment` (created, starting with `/approve`). It
@@ -254,11 +272,12 @@ pull request is open, from a `dispatch/<n>` branch of this repo, for an
 issue /dispatch filed, before it does anything. Reviews on forks get a
 read-only token and no secrets, and are skipped.
 
-It runs `.github/scripts/dispatch_bot.py` from the base commit and never
-checks out the pull request's code; pull request values reach it only
-through `env`. The workflow file is the exception: on `pull_request`
-GitHub runs `dispatch-bot.yml` as the pull request's branch has it, with
-the repo's secrets. A `dispatch/<n>` branch that edits that file could
+It runs `.github/scripts/dispatch_bot.py` from the base commit (for a
+push, the default branch) and never checks out the pull request's or the
+pushed branch's code; pull request and push values reach it only through
+`env`. The workflow file is the exception: on `pull_request` and `push`
+GitHub runs `dispatch-bot.yml` as the branch has it, with the repo's
+secrets. A `dispatch/<n>` branch that edits that file could
 read `DISPATCH_APP_PRIVATE_KEY`, a long-lived key. The dispatch agent is
 told never to change anything under `.github/`, and reviewers should
 treat a dispatch pull request that touches `.github/` as hostile. To keep
@@ -273,7 +292,7 @@ request's branch and gets the repo's secrets when that branch is in this
 repo, which is where /dispatch pushes; the CI wait is a job of the same
 workflow instead of a `workflow_run` follow-up.
 
-If the App's secrets are not set, `dispatch-link` fails with "the H7
+If the App's secrets are not set, `dispatch-open` and `dispatch-link` fail with "the H7
 Dispatch App's secrets are not set: DISPATCH_APP_ID ..." on every dispatch
 pull request; it never passes silently.
 
@@ -284,8 +303,9 @@ pull request; it never passes silently.
    - name `H7 Dispatch` (or any free name), homepage the repo's URL;
    - Webhook: **off** (uncheck Active);
    - Repository permissions: Contents **Read and write** (to merge),
-     Issues **Read and write**, Pull requests **Read and write**
-     (Metadata read is automatic); nothing else;
+     Issues **Read and write**, Pull requests **Read and write** (to open
+     pull requests, label them and ask for reviews; Metadata read is
+     automatic); nothing else;
    - no events; "Only on this account".
 2. On the App's page: note its **App ID**, then Generate a private key
    (a `.pem` file downloads).
@@ -320,9 +340,12 @@ merge".
   never shown). If one is missing, `dispatch-link` fails at "The App's
   secrets are set", naming it.
 - **End to end**: run a real `/dispatch` (or push a `dispatch/<n>` branch
-  for an issue /dispatch filed and open a draft pull request). Within a
-  minute, Actions → Dispatch bot shows a run, the pull request has the
-  `dispatch` label and a comment by `h7-dispatch[bot]` with "CI: running";
-  when CI ends, the comment says passed or failed. Approve it (or
-  comment `/approve`): a second comment says who approved, and it merges
-  when CI passes.
+  for an issue /dispatch filed, its last commit's message the title and
+  body). Within a minute, Actions → Dispatch bot shows a `dispatch-open`
+  run and a pull request by `h7-dispatch[bot]` appears; then it has the
+  `dispatch` label, the filer as assignee and requested reviewer, and a
+  comment by the App with "CI: running"; when CI ends, the comment says
+  passed or failed. Approve it (or comment `/approve`): a second comment
+  says who approved, and it merges when CI passes. If `dispatch-open`
+  fails with "Resource not accessible by integration", the App lacks
+  Pull requests **Read and write**.
