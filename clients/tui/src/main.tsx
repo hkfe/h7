@@ -102,12 +102,12 @@ async function run(args: Extract<Args, { kind: "run" }>) {
     app.input(fromTerminal(event))
   })
   renderer.keyInput.on("paste", (event: PasteEvent) => app.pasted(new TextDecoder().decode(event.bytes)))
-  let noted_chat = ""
+  let notedChat = ""
   app.onChange(() => {
     if (app.quit) void leave(0)
     const id = app.session?.chat_id
-    if (id && id !== noted_chat) {
-      noted_chat = id
+    if (id && id !== notedChat) {
+      notedChat = id
       rememberChat(h7Home(), cwd, id)
     }
   })
