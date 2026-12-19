@@ -235,16 +235,17 @@
     },
     "usage": {
       "author": "h7",
-      "description": "/usage [days]: tokens Claude used, by day and by model, with estimated cost",
+      "description": "/usage [days]: tokens and costs by day, model and thread, with per-turn costs",
       "files": [
         "init.luau",
         "plugin.toml",
-        "prices.luau"
+        "prices.luau",
+        "turns.luau"
       ],
-      "hash": "9f2d57fa47f956b014ab7f2488e5b778e085186eb6574dee73224619fc680353",
+      "hash": "b5b876d2d9b8f6bef18524088398bbfd96d53dd4761b363c9aff25193e32b174",
       "min_h7": "0.3.0",
       "requires": [],
-      "version": "0.1.1"
+      "version": "0.2.0"
     },
     "working": {
       "author": "h7",

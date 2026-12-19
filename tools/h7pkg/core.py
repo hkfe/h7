@@ -178,7 +178,14 @@ def directory_name(name: str) -> str:
         r"con|prn|aux|nul|(?:com|lpt)[1-9]", name
     ):
         return name
-    return "~" + name.encode("utf-8").hex()
+    data = name.encode("utf-8")
+    if len(data) <= 127:
+        return "~" + data.hex()
+    # FNV-1a, 128 bits, when the escape would exceed 255 bytes.
+    value = 0x6C62272E07BB014262B821756295C58D
+    for byte in data:
+        value = ((value ^ byte) * 0x0000000001000000000000000000013B) % (1 << 128)
+    return f"~h{value:032x}"
 
 
 def lock_path(home: Path) -> Path:
@@ -1117,7 +1124,8 @@ def _purge_data(home: Path, name: str, folder: Path) -> str:
     retired = None
     with (home / "server.lock").open("a+b") as handle:
         if _try_lock(handle):
-            retired = folder.with_name(f".purged-{folder.name}-{os.getpid()}")
+            # The original name may already fill a directory component.
+            retired = folder.with_name(f".purged-{uuid.uuid4().hex}")
             os.replace(folder, retired)
     if retired is not None:
         shutil.rmtree(retired, onerror=_remove_readonly)
