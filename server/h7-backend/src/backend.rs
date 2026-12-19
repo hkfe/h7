@@ -32,6 +32,9 @@ pub struct Launch {
     pub fork: bool,
     /// With `fork`: the message the fork ends at, when the CLI can.
     pub fork_at: Option<String>,
+    /// Register the CLI's hooks, for a backend that has them
+    /// (`[hooks] enabled` in config.toml). Off by default.
+    pub hooks: bool,
 }
 
 /// Whether a backend's CLI is there and usable. Finding out never opens

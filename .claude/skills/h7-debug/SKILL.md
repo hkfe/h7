@@ -44,6 +44,10 @@ not point `H7_SERVER` at one.
 - Narrow it: `--session ID`, `--conn N` (from `debug clients`),
   `--client-kind tui,qa`, `--kind in,out,wire,life,log`, `--type GLOB`,
   `--grep TEXT`. Lists may repeat or be comma-separated.
+- `--kind claude` shows each `claude` process's own lines instead: what H7
+  wrote to its stdin and what it printed (stream-json, every token). They
+  show only when `--kind` names them, live or in `view`. Use it when a turn's events look wrong
+  and you need to know whether Claude or H7 is at fault.
 - `--count N` stops after N records, so a background run ends by itself.
 - `--json` prints records as JSON lines, for tools.
 - `--out FILE` also records to FILE (JSON lines, flushed per record).
@@ -57,7 +61,9 @@ Each line is `time(UTC)  conn kind  thread  mark  message`:
 
 - `->` a line a client sent, `<-` a line the server queued for it;
 - `**` a client connected, said hello (its declaration) or left;
-- `..` a `server.log` line, `!!` records this tapper missed.
+- `..` a `server.log` line, `!!` records this tapper missed;
+- `>>` a line H7 wrote to `claude` (by pid), `<<` one it printed, `!>` its
+  stderr.
 
 To find a bug, follow one request by its `#id` from `->` to its `<-`
 reply, and the events after it on the same thread. Quote at most 15
@@ -69,5 +75,5 @@ wrong. Errors are red on a terminal.
 Bodies are cut at 32 KiB and secrets replaced by the server; a
 `session.open` reply is shown by its size (`transcript_events`), not its
 transcript. A slow reader gets `!!  lost N records` instead of being
-disconnected. Claude's own stdin and stdout and plugin calls are not
-tapped yet.
+disconnected. Claude's lines carry its pid, not the thread, so
+`--session` leaves them out. Plugin calls are not tapped yet.

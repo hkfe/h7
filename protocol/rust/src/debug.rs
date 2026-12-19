@@ -53,12 +53,27 @@ pub enum TapKind {
     Log,
     /// Records this tapper missed (`body.lost`): it read too slowly.
     Lost,
+    /// A line H7 wrote to a `claude` process (`body.pid`, `body.line`).
+    ClaudeIn,
+    /// A line a `claude` process printed on stdout.
+    ClaudeOut,
+    /// A line a `claude` process printed on stderr.
+    ClaudeErr,
     /// A kind this build does not know.
     #[serde(other)]
     Other,
 }
 
 impl TapKind {
+    /// A line to or from a `claude` process: a tapper gets these only
+    /// when its filter names them, as every streamed token is one.
+    pub fn is_claude(self) -> bool {
+        matches!(
+            self,
+            TapKind::ClaudeIn | TapKind::ClaudeOut | TapKind::ClaudeErr
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             TapKind::WireIn => "wire_in",
@@ -66,12 +81,16 @@ impl TapKind {
             TapKind::Life => "life",
             TapKind::Log => "log",
             TapKind::Lost => "lost",
+            TapKind::ClaudeIn => "claude_in",
+            TapKind::ClaudeOut => "claude_out",
+            TapKind::ClaudeErr => "claude_err",
             TapKind::Other => "other",
         }
     }
 }
 
-/// Which records a tapper gets. An empty list allows everything; each
+/// Which records a tapper gets. An empty list allows everything (but
+/// Claude's own lines, which come only when `kinds` names them); each
 /// list that is not empty must match.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -96,6 +115,11 @@ pub struct TapFilter {
 }
 
 impl TapFilter {
+    /// Whether this filter names any of Claude's own lines.
+    pub fn wants_claude(&self) -> bool {
+        self.kinds.iter().any(|k| k.is_claude())
+    }
+
     /// Whether `record` passes, for the tapper on connection `me`. A
     /// `lost` record always passes: the tapper must know it missed some.
     pub fn matches(&self, record: &TapRecord, me: Option<u64>) -> bool {
@@ -105,7 +129,8 @@ impl TapFilter {
         if !self.include_self && me.is_some() && record.conn == me {
             return false;
         }
-        if !self.kinds.is_empty() && !self.kinds.contains(&record.kind) {
+        if (!self.kinds.is_empty() || record.kind.is_claude()) && !self.kinds.contains(&record.kind)
+        {
             return false;
         }
         if !self.conns.is_empty() && !record.conn.is_some_and(|c| self.conns.contains(&c)) {
@@ -243,12 +268,30 @@ mod tests {
     }
 
     #[test]
+    fn claude_lines_pass_only_a_filter_that_names_them() {
+        let out = record(TapKind::ClaudeOut, None, json!({"type":"result"}));
+        assert!(!TapFilter::default().matches(&out, None));
+        assert!(!TapFilter::default().wants_claude());
+        let named = TapFilter {
+            kinds: vec![TapKind::ClaudeOut],
+            ..TapFilter::default()
+        };
+        assert!(named.wants_claude());
+        assert!(named.matches(&out, None));
+        let wire = TapFilter {
+            kinds: vec![TapKind::WireIn],
+            ..TapFilter::default()
+        };
+        assert!(!wire.matches(&out, None));
+    }
+
+    #[test]
     fn a_record_round_trips_and_an_unknown_kind_is_other() {
         let r = record(TapKind::Life, Some(1), json!({"event":"hello"}));
         let text = serde_json::to_string(&r).unwrap();
         assert_eq!(serde_json::from_str::<TapRecord>(&text).unwrap(), r);
         let newer: TapRecord =
-            serde_json::from_value(json!({"ts_us":5,"kind":"claude_out","body":{}})).unwrap();
+            serde_json::from_value(json!({"ts_us":5,"kind":"teleport","body":{}})).unwrap();
         assert_eq!(newer.kind, TapKind::Other);
         assert!(!newer.sensitive);
     }

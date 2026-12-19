@@ -1,7 +1,7 @@
 {
   "api": "1.0.0",
   "format": 2,
-  "generated_from": "c0f4c12f054fd620461977ae7e449246a30d3c40",
+  "generated_from": "e2c27131369f36253d3d45cb12685d1b1be3285a",
   "plugins": {
     "agents": {
       "authors": [
@@ -1249,6 +1249,50 @@
           "notes": "See H7's changelog.",
           "optional": {},
           "permissions": {},
+          "settings": 0,
+          "yanked": null
+        }
+      }
+    },
+    "search": {
+      "authors": [
+        "h7"
+      ],
+      "default": true,
+      "description": "/search <words>: find any Claude chat on this computer, in any folder",
+      "keywords": [],
+      "latest": "0.3.0",
+      "license": null,
+      "repository": null,
+      "versions": {
+        "0.3.0": {
+          "builds": [
+            {
+              "commit": null,
+              "files": [
+                "init.luau",
+                "plugin.toml"
+              ],
+              "hash": "f23bffa7ee2644ccdc295e8f5db7f509b813249e6f0da8c50b835599130c7709"
+            }
+          ],
+          "conflicts": {},
+          "dependencies": {},
+          "errors": 0,
+          "files": [
+            "init.luau",
+            "plugin.toml"
+          ],
+          "h7": {
+            "api": "^1",
+            "min": "0.3.0"
+          },
+          "lazy": null,
+          "notes": "See H7's changelog.",
+          "optional": {},
+          "permissions": {
+            "history": true
+          },
           "settings": 0,
           "yanked": null
         }

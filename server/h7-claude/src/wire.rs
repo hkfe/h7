@@ -25,19 +25,48 @@ pub enum HookEvent {
     Unknown,
 }
 
-/// Starts the control protocol. Each event takes a list of matchers.
-/// H7 registers none yet, and sends `null` for no hooks, as the SDK does.
+impl HookEvent {
+    /// Every hook H7 registers. Not `SessionEnd`: H7 closes `claude`'s
+    /// stdin to stop it, so it could not answer, and the CLI would wait.
+    pub const ALL: &[HookEvent] = &[
+        HookEvent::PreToolUse,
+        HookEvent::PostToolUse,
+        HookEvent::UserPromptSubmit,
+        HookEvent::Stop,
+        HookEvent::SubagentStop,
+        HookEvent::PreCompact,
+        HookEvent::SessionStart,
+        HookEvent::Notification,
+    ];
+}
+
+/// Starts the control protocol. Each event takes a list of matchers: H7
+/// registers one that matches every call (`matcher: null`) with one
+/// callback, `h7-<Event>`. It sends `null` for no hooks, as the SDK does.
 pub fn initialize(hooks: &[HookEvent]) -> String {
     let matchers: BTreeMap<_, _> = hooks
         .iter()
         .filter(|&&event| event != HookEvent::Unknown)
-        .map(|event| (event, json!([])))
+        .map(|event| {
+            // The variant's name is the CLI's.
+            let id = format!("h7-{event:?}");
+            (event, json!([{"matcher": null, "hookCallbackIds": [id]}]))
+        })
         .collect();
     let hooks = (!matchers.is_empty()).then_some(matchers);
     control_request(
         INITIALIZE_ID,
         json!({"subtype": "initialize", "hooks": hooks}),
     )
+}
+
+/// The answer to a `hook_callback`: success, with no change.
+pub fn hook_answer(request_id: &str) -> String {
+    json!({
+        "type": "control_response",
+        "response": {"subtype": "success", "request_id": request_id, "response": {}}
+    })
+    .to_string()
 }
 
 pub fn user_message(text: &str) -> String {
@@ -155,7 +184,21 @@ mod tests {
         );
         assert_eq!(
             parsed(initialize(&hooks))["request"]["hooks"],
-            json!({"PreToolUse": [], "SubagentStop": []})
+            json!({
+                "PreToolUse": [{"matcher": null, "hookCallbackIds": ["h7-PreToolUse"]}],
+                "SubagentStop": [{"matcher": null, "hookCallbackIds": ["h7-SubagentStop"]}]
+            })
+        );
+        let all = parsed(initialize(HookEvent::ALL));
+        assert_eq!(all["request"]["hooks"].as_object().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn a_hook_is_answered_with_no_change() {
+        assert_eq!(
+            parsed(hook_answer("r1")),
+            json!({"type": "control_response",
+                   "response": {"subtype": "success", "request_id": "r1", "response": {}}})
         );
     }
 
