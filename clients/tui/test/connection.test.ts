@@ -118,6 +118,26 @@ test("a protocol mismatch is refused", async () => {
   }
 })
 
+test("a server that accepts but never answers hello is given up on, and its connection closed", async () => {
+  const address = freshAddress()
+  let closed = false
+  const server = createServer((socket) => socket.on("close", () => (closed = true)))
+  await new Promise<void>((r) => server.listen(address, () => r()))
+  const before = Client.handshakeMs
+  Client.handshakeMs = 200
+  try {
+    const started = Date.now()
+    const error = await Client.connect(address).catch((e) => e)
+    expect((error as Error).message).toContain("did not answer hello")
+    expect((error as Error).message).toContain("h7 stop")
+    expect(Date.now() - started).toBeLessThan(5_000)
+    await waitFor(() => closed)
+  } finally {
+    Client.handshakeMs = before
+    server.close()
+  }
+})
+
 test("a long transcript comes in parts and is put together before the reply resolves", async () => {
   const address = freshAddress()
   const user = (text: string) => ({ kind: "user", text })
