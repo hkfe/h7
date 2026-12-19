@@ -25,50 +25,65 @@ package manager's own update command instead of updating H7 itself (it
 needs Python for that, as for any `h7 update`). Scoop will not update
 while `h7-server.exe` runs: close H7 and run `h7 stop` first.
 
-Where each one lives:
+Where each one lives (all in this repository, except winget's copy):
 
 | Package manager | Where | Install |
 |---|---|---|
-| Homebrew | [hkfe/homebrew-h7](https://github.com/hkfe/homebrew-h7), `Formula/h7.rb` | `brew install hkfe/h7/h7` |
-| Scoop | [hkfe/scoop-h7](https://github.com/hkfe/scoop-h7), `bucket/h7.json` | `scoop bucket add h7 https://github.com/hkfe/scoop-h7`, then `scoop install h7` |
-| winget | `manifests/h/hkfe/H7/<version>/` in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) (0.4.0: [PR #511578](https://github.com/microsoft/winget-pkgs/pull/511578)) | `winget install hkfe.H7` |
+| Homebrew | [`HomebrewFormula/h7.rb`](../HomebrewFormula/h7.rb): hkfe/h7 is its own tap | `brew tap hkfe/h7 https://github.com/hkfe/h7`, then `brew install hkfe/h7/h7` |
+| Scoop | [`packaging/scoop/h7.json`](../packaging/scoop/h7.json), installed by URL | `scoop install https://raw.githubusercontent.com/hkfe/h7/staging/packaging/scoop/h7.json` |
+| winget | [`packaging/winget/`](../packaging/winget/) here; published as `manifests/h/hkfe/H7/<version>/` in [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) (0.4.0: [PR #511578](https://github.com/microsoft/winget-pkgs/pull/511578)) | `winget install hkfe.H7` |
 | .deb | the release assets only | `sudo apt install ./h7_<version>_amd64.deb` |
 | Docker | `ghcr.io/hkfe/h7-server` (public), pushed by `docker.yml` | `docker pull ghcr.io/hkfe/h7-server` |
 
-Publishing to the tap, the bucket and winget is done by hand after each
-release (or by a workflow once its secret exists). Pre-releases (`-rc.N`)
-are not published to any of them.
+The files here are always the latest release's (never a staging build),
+copied from its assets. Brew and Scoop read them from `staging`, the
+default branch. Pre-releases (`-rc.N`) are not published anywhere.
 
-## Homebrew tap
+Each release does this itself: after the GitHub Release is published,
+the `packages` job of `tag-release.yml` downloads the release's `h7.rb`,
+`h7.json` and `hkfe.H7*.yaml`, and opens the pull request
+"Packages: X.Y.Z formula and manifests" into staging on the branch
+`packages/vX.Y.Z`. Like the back-merge, it starts CI itself and merges
+itself once `ci` is green. If the job fails, re-run it, or copy the three
+kinds of file by hand and open the same pull request.
 
-The public repository `hkfe/homebrew-h7` holds `Formula/h7.rb` and a
-README. Users run `brew install hkfe/h7/h7`.
+The separate repositories `hkfe/homebrew-h7` and `hkfe/scoop-h7` are
+archived: their READMEs point here.
 
-Each release:
+## Homebrew
+
+hkfe/h7 is the tap. Homebrew looks for formulae in `Formula/`, then
+`HomebrewFormula/`, then the repository's root, on its default branch;
+`HomebrewFormula/` says what it is and keeps the formula out of the
+source tree. It has to stay at the top level for brew to find it.
+
+Because the repository is not named `homebrew-h7`, the tap needs its
+URL once:
 
 ```sh
-gh release download vX.Y.Z -R hkfe/h7 -p h7.rb
-git -C homebrew-h7 pull
-cp h7.rb homebrew-h7/Formula/h7.rb
-git -C homebrew-h7 add Formula/h7.rb
-git -C homebrew-h7 commit -m "h7 X.Y.Z" && git -C homebrew-h7 push
+brew tap hkfe/h7 https://github.com/hkfe/h7
+brew install hkfe/h7/h7
 ```
 
-Check it with `brew install hkfe/h7/h7` and `brew test h7`. To automate
-it later: a fine-grained token with *Contents: read and write* on the
-tap only, saved as the secret `TAP_TOKEN`, and a step after *Create the
-GitHub Release* that pushes the file.
+`brew upgrade h7` then follows the formula on `staging`. Someone who
+tapped the old `hkfe/homebrew-h7` moves over with
+`brew untap --force hkfe/h7` and the two commands above (the installed
+h7 stays).
 
-## Scoop bucket
+Check a new formula with `brew install hkfe/h7/h7` and `brew test h7`.
 
-The public repository `hkfe/scoop-h7` holds `bucket/h7.json` and a
-README. Users run `scoop bucket add h7 https://github.com/hkfe/scoop-h7`
-and `scoop install h7`.
+## Scoop
 
-Each release: copy the release's `h7.json` to `bucket/h7.json`, commit
-and push, as for the tap. The manifest's `checkver` and `autoupdate` also
-let Scoop's own [Excavator](https://github.com/ScoopInstaller/GithubActions)
-action update it.
+No bucket: Scoop installs straight from the manifest's URL,
+
+```powershell
+scoop install https://raw.githubusercontent.com/hkfe/h7/staging/packaging/scoop/h7.json
+```
+
+and remembers that URL. `scoop update h7` and `scoop status` read the
+manifest from it again, so they see each new release once the file on
+`staging` changes. The manifest's `checkver` and
+`autoupdate` are kept for anyone who copies it into a bucket of their own.
 
 ## winget
 
@@ -77,12 +92,16 @@ request that Microsoft's bots validate. The fork is `hkfe/winget-pkgs`.
 The first submission, 0.4.0, is
 [microsoft/winget-pkgs#511578](https://github.com/microsoft/winget-pkgs/pull/511578);
 it waits on Microsoft's CLA, which the owner signs once by following the
-CLA bot's link on that pull request.
+CLA bot's link on that pull request. Microsoft only installs from
+winget-pkgs, so that copy has to stay there; `packaging/winget/` keeps
+the latest release's three files here (for 0.4.0, the ones submitted in
+#511578).
 
 Each release (one version per pull request, manifest files only):
 
 ```sh
-gh release download vX.Y.Z -R hkfe/h7 -p "hkfe.H7*.yaml" -D manifests/h/hkfe/H7/X.Y.Z
+mkdir -p manifests/h/hkfe/H7/X.Y.Z
+cp packaging/winget/hkfe.H7*.yaml manifests/h/hkfe/H7/X.Y.Z/
 winget validate --manifest manifests/h/hkfe/H7/X.Y.Z
 ```
 
@@ -103,8 +122,10 @@ Users then run `winget install hkfe.H7`. Two things to know:
 - Without Authenticode signing, SmartScreen may warn on first run of a
   browser download; winget installs are affected less.
 
-To automate it later: `vedantmgoyal9/winget-releaser` in `release.yml`,
-with a classic token (`public_repo`) saved as `WINGET_TOKEN`.
+The `winget` job of `tag-release.yml` does this submission with
+`wingetcreate submit` when the secret `WINGET_TOKEN` exists: a classic
+token with `public_repo` from the account that owns the fork. Without the
+secret it only leaves a notice, and the steps above are done by hand.
 
 ## apt or yum repositories
 

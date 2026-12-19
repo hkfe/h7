@@ -83,6 +83,14 @@ release's Linux archives (`docker.yml`, a job of its own: if it fails, the
 release and the back-merge are unaffected; retry with *Actions → Docker*
 and the tag). See [docs/docker.md](docs/docker.md).
 
+And it opens **Packages: X.Y.Z formula and manifests** (branch
+`packages/vX.Y.Z`), which copies the release's Homebrew formula, Scoop
+manifest and winget manifests into staging, where `brew` and `scoop` read
+them; it merges itself once `ci` is green, like the back-merge. With the
+secret `WINGET_TOKEN`, the `winget` job also submits the manifests to
+microsoft/winget-pkgs. Pre-releases skip both. See
+[docs/packages.md](docs/packages.md).
+
 Why the build runs inside *Tag release* rather than on a tag push: a tag
 pushed with the workflow's `GITHUB_TOKEN` does not start other workflows,
 so a `push: tags` trigger would never fire. *Tag release* therefore calls
@@ -303,7 +311,8 @@ These live in GitHub, not in files, so the workflows cannot set them.
      require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks
      and non-dispatch PRs.
    - no bypass for GitHub Actions: the workflows never push to `master` or
-     `staging`, only to `release/*` and `back-merge/*` branches and tags.
+     `staging`, only to `release/*`, `back-merge/*` and `packages/*`
+     branches and tags.
 5. **Tags** (optional): a tag ruleset on `v*` restricting deletion and
    update. Do not restrict creation, or *Tag release* cannot push tags.
 6. **Private vulnerability reporting** on (*Settings → Security*):
