@@ -388,9 +388,16 @@ impl Client {
 
     /// Events (whole messages) up to and including the first of `kind`.
     pub async fn events_until(&mut self, kind: &str) -> Vec<Value> {
+        self.events_until_within(kind, WAIT).await
+    }
+
+    /// [`Client::events_until`], each message waited for up to `limit`:
+    /// for a test whose server has slow work to do first (a debug build
+    /// parsing a line of many megabytes, on a slow runner).
+    pub async fn events_until_within(&mut self, kind: &str, limit: Duration) -> Vec<Value> {
         let mut seen = Vec::new();
         loop {
-            let message = self.next().await.expect("connection closed");
+            let message = self.next_within(limit).await.expect("connection closed");
             if message["type"] != "event" {
                 continue;
             }
