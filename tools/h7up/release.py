@@ -2,7 +2,8 @@
 
 The second origin of builds next to ``source``. ``latest(channel)`` asks
 the Releases API (no token: 60 requests an hour per address) which
-release is newest; ``stage(release, target, folder, say)`` downloads that
+release is newest (see ``CHANNELS``: tagged releases, the rolling
+``nightly`` release of staging, or a pull request's ``preview-pr-<N>``); ``stage(release, target, folder, say)`` downloads that
 release's archive for this platform and ``SHA256SUMS``, checks the
 archive's SHA-256, and unpacks it into ``folder``, returning the folder
 that holds h7, h7-server, h7pkg/ and h7up/. Everything after that (moving
@@ -51,12 +52,40 @@ TARGETS = {
     ("darwin", "arm64"): "aarch64-apple-darwin",
     ("darwin", "aarch64"): "aarch64-apple-darwin",
     ("darwin", "x86_64"): "x86_64-apple-darwin",
+    ("linux", "aarch64"): "aarch64-unknown-linux-gnu",
+    ("linux", "arm64"): "aarch64-unknown-linux-gnu",
+    ("windows", "arm64"): "aarch64-pc-windows-msvc",
+    ("windows", "aarch64"): "aarch64-pc-windows-msvc",
 }
 
-#: Which releases ``h7 update`` takes. ``stable``: releases only;
-#: ``pre``: pre-releases (``0.3.0-rc.1``) too (``--pre``). A later
-#: ``nightly`` channel (``--channel nightly``) goes here and in ``pick``.
-CHANNELS = ("stable", "pre")
+#: Which releases ``h7 update`` takes (``--channel``). ``stable``: releases
+#: only; ``pre``: pre-releases (``0.3.0-rc.1``) too (``--pre``);
+#: ``nightly``: the rolling release ``nightly``, built from staging every
+#: night (``nightly.yml``), or a newer stable release. One more,
+#: ``pr:<N>`` (``--pr N``), follows the preview builds of pull request N,
+#: the rolling release ``preview-pr-<N>`` (``preview.yml``).
+CHANNELS = ("stable", "pre", "nightly")
+NIGHTLY_TAG = "nightly"
+
+
+def preview_tag(number: int) -> str:
+    return f"preview-pr-{number}"
+
+
+def preview_number(channel: Optional[str]) -> Optional[int]:
+    """N for the channel ``pr:<N>``; None for any other."""
+    m = re.fullmatch(r"pr:([1-9][0-9]{0,8})", channel or "")
+    return int(m.group(1)) if m else None
+
+
+def known_channel(channel: Optional[str]) -> bool:
+    return channel in CHANNELS or preview_number(channel) is not None
+
+
+def channel_name(channel: str) -> str:
+    """How messages name a channel."""
+    number = preview_number(channel)
+    return f"preview builds of pull request #{number}" if number is not None else f"{channel} channel"
 
 
 def target_for(system: str, machine: str) -> Optional[str]:
@@ -125,19 +154,36 @@ class Release:
             },
         )
 
+    @classmethod
+    def rolling(cls, data: dict) -> Optional["Release"]:
+        """A rolling release (``nightly``, ``preview-pr-<N>``): its tag is no
+        version, and moves to each new build, so the version comes from its
+        archives' names. None when it holds no archive (yet)."""
+        tag = str(data.get("tag_name") or "")
+        names = [str(a.get("name") or "") for a in data.get("assets") or []]
+        versions = sorted({parts[0] for parts in map(archive_parts, names) if parts})
+        if not tag or len(versions) != 1:
+            # None, or a half-replaced release with two builds: wait for it.
+            return None
+        release = cls.from_json({**data, "tag_name": "v" + versions[0]})
+        if release is None:
+            return None
+        release.tag = tag
+        release.url = str(data.get("html_url") or f"{RELEASES_PAGE}/tag/{tag}")
+        return release
+
     def archive_name(self, target: str) -> str:
         ext = ".zip" if "windows" in target else ".tar.gz"
         return f"h7-{self.version}-{target}{ext}"
 
 
 def pick(releases: list[Release], channel: str) -> Optional[Release]:
-    """The newest release the channel takes."""
+    """The newest tagged release the channel takes (``nightly`` takes the
+    stable ones here; ``Releases.latest`` adds the nightly build)."""
     if channel not in CHANNELS:
         raise Failure(f"unknown channel {channel!r} (known: {', '.join(CHANNELS)})")
-    # A nightly channel would take a rolling pre-release here (its tag, say
-    # ``nightly``, is no version, so it needs a rule of its own).
     taken = [r for r in releases if not r.draft and (channel == "pre" or not r.prerelease)]
-    return max(taken, key=lambda r: version_key(r.tag), default=None)
+    return max(taken, key=lambda r: version_key(r.version), default=None)
 
 
 def parse_sums(text: str) -> dict[str, str]:
@@ -179,8 +225,21 @@ class Releases:
             )
         return Failure(f"{url} answered HTTP {e.code} {e.reason}")
 
-    def _json(self, url: str):
-        with self._open(url, "application/vnd.github+json") as response:
+    def _json(self, url: str, missing_ok: bool = False):
+        """``url``'s JSON; None when ``missing_ok`` and it answers 404."""
+        request = urllib.request.Request(
+            url, headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
+        )
+        try:
+            response = urllib.request.urlopen(request, timeout=TIMEOUT)
+        except urllib.error.HTTPError as e:
+            if missing_ok and e.code == 404:
+                return None
+            raise self._http_failure(url, e) from None
+        except (urllib.error.URLError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            raise Failure(f"cannot reach {url}: {reason}. Check your connection and try again.") from None
+        with response:
             body = response.read()
         try:
             return json.loads(body.decode("utf-8"))
@@ -188,13 +247,40 @@ class Releases:
             raise Failure(f"{url} did not answer JSON: {e}") from None
 
     def all(self) -> list[Release]:
-        data = self._json(f"{self.api}/releases?per_page=30")
+        # 100, GitHub's most: the rolling nightly and preview releases are
+        # in this list too (and skipped), and must not push the tagged ones
+        # off its first page.
+        data = self._json(f"{self.api}/releases?per_page=100")
         if not isinstance(data, list):
             raise Failure(f"{self.api}/releases did not answer a list of releases")
         return [r for r in (Release.from_json(d) for d in data if isinstance(d, dict)) if r]
 
+    def tagged(self, tag: str) -> Optional[Release]:
+        """The rolling release ``tag``; None when there is none, or it holds
+        no build yet."""
+        data = self._json(f"{self.api}/releases/tags/{tag}", missing_ok=True)
+        if data is None:
+            return None
+        if not isinstance(data, dict):
+            raise Failure(f"{self.api}/releases/tags/{tag} did not answer a release")
+        return Release.rolling(data)
+
     def latest(self, channel: str) -> Optional[Release]:
-        return pick(self.all(), channel)
+        number = preview_number(channel)
+        if number is not None:
+            found = self.tagged(preview_tag(number))
+            if found is None:
+                raise Failure(
+                    f"pull request #{number} has no preview build: previews are built for pull requests "
+                    f"labelled `preview`, and deleted when the pull request closes (see {RELEASES_PAGE}). "
+                    "To go back to the releases: h7 update --channel stable"
+                )
+            return found
+        if channel != NIGHTLY_TAG:
+            return pick(self.all(), channel)
+        # A stable release made since the last nightly is newer than it.
+        candidates = [r for r in (pick(self.all(), "stable"), self.tagged(NIGHTLY_TAG)) if r]
+        return max(candidates, key=lambda r: version_key(r.version), default=None)
 
     def download(self, url: str, to: Path) -> str:
         """Writes ``url`` to ``to``; returns its SHA-256."""
