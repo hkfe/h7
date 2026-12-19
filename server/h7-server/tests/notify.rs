@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use support::Server;
 
 /// Only the test's plugin.
-const QUIET: &str = "[plugins]\ndisabled = [\"motion\", \"themes\", \"status\", \"agents\", \"thinking\", \"git\", \"chats\", \"models\", \"working\", \"saver\", \"autotitle\", \"approvals\", \"fork\", \"discord\"]\n";
+const QUIET: &str = "[plugins]\ndisabled = [\"motion\", \"themes\", \"status\", \"agents\", \"thinking\", \"git\", \"chats\", \"models\", \"working\", \"saver\", \"autotitle\", \"approvals\", \"fork\", \"notifications\", \"discord\"]\n";
 
 const NOTER: &str = r#"--! permissions: notify
 h7.command("note", "Note", function(args, ctx)

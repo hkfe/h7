@@ -235,6 +235,7 @@ h7 --resume <id>   continue that chat
 h7 stop            stop the server
 h7 update          update H7 (see Install)
 h7 bug             write a bug report to a file (see below)
+h7 debug           watch what the server does, live (see below)
 ```
 
 The first `h7` starts `h7-server`; it keeps running after windows close
@@ -308,6 +309,32 @@ user name and home folder); if that fails, nothing is written. Nothing is
 sent anywhere: read it, then attach it to an issue if you like.
 `--issue` asks first, in a terminal only, and files that exact file with
 `gh issue create`; without `gh` it gives you the address to paste it.
+
+### Watching the server
+
+`h7 debug` shows what the running server does, one line each: every
+message each window sends and gets, windows coming and going, and
+`server.log` lines. It only watches; it never starts a server and cannot
+change a chat.
+
+```
+h7 debug                          everything, live (Ctrl+C stops)
+h7 debug --session <id>           one thread
+h7 debug --conn 3 --kind wire     one window's messages
+h7 debug --type "session.*"       messages of a type (a glob)
+h7 debug --grep approval          lines whose message holds a word
+h7 debug --out trace.jsonl        also record to a file, one JSON line each
+h7 debug --redact                 keep only the type and ids of what you typed
+h7 debug view trace.jsonl         read a recording, with the same filters
+h7 debug clients                  the windows and tools on the server
+h7 debug state                    the server and its clients, as JSON
+```
+
+The server cuts each message to 32 KiB and replaces secrets (keys,
+tokens, proofs) and image data before `h7 debug` sees them. What you
+typed and what Claude said are shown, and marked `sensitive` in a
+recording: read a recording, or record with `--redact`, before you share
+it.
 
 A plugin that asks a model (`autotitle`, `thinking` with
 `summary = "model"`) runs your own `claude` headless: no tools, at most

@@ -31,6 +31,7 @@ const DEFAULTS: &[&str] = &[
     "approvals",
     "fork",
     "groups",
+    "notifications",
     "search",
 ];
 
