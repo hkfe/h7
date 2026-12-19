@@ -29,15 +29,16 @@ use h7_core::gate::{GateRequest, Narrow, Policy, Verdicts};
 use h7_core::{Completion, Core, Session};
 use h7_lua::{
     AgentStart, AgentsAccess, Budgets, BypassAccess, Check, ClientView, Consent, FaultBook,
-    HistoryAccess, HistoryAnswer, HistoryJob, ModelAccess, Origin, PluginId, Run, RunAccess,
-    RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup, Size, StatsBook, StoreBook, Ui,
-    UiPiece, bus, next_ui_id,
+    HistoryAccess, HistoryAnswer, HistoryJob, HttpRequest, HttpResponse, ModelAccess, NetAccess,
+    Origin, PluginId, Run, RunAccess, RunOutput, ScriptCommand, Scripts, SessionsAccess, Setup,
+    Size, StatsBook, StoreBook, Ui, UiPiece, bus, next_ui_id,
 };
 use h7_protocol::{ClientKind, Event, Level};
 
 use crate::conn::Conn;
 use crate::hub::Hub;
 use crate::log;
+use crate::net::{self, Net};
 use crate::presence::Presence;
 
 const BUILTIN: &str = include_str!("builtin.luau");
@@ -588,6 +589,69 @@ fn run_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> RunAccess {
     }
 }
 
+/// How plugins of a runtime reach the network (`h7.http`): the hosts the
+/// user let the plugin reach (`network:<host>` under `[plugins.allowed]`;
+/// H7's defaults may), each request checked and sent by [`Net`] off the
+/// plugin thread; the result comes back to the plugin thread as a job.
+fn net_access(grants: &Grants, net: &Arc<Net>, at: &At) -> NetAccess {
+    let (a, b) = (grants.clone(), grants.clone());
+    let allowed = move |id: &PluginId, host: &str| a.allowed(id, &format!("network:{host}"));
+    let allow = move |id: &PluginId, hosts: &[String]| {
+        for host in hosts {
+            b.allow(id, &format!("network:{host}"), &format!("reach {host}"));
+        }
+    };
+    let start = {
+        let (net, at) = (Arc::clone(net), at.clone());
+        move |id: u64, plugin: &PluginId, hosts: Vec<String>, request: HttpRequest| {
+            let (jobs, runtime, here) = (at.jobs.clone(), at.key.clone(), at.now());
+            let name = plugin.name.clone();
+            let done = Box::new(
+                move |result: Result<net::Response, h7_lua::error::H7Error>| {
+                    if let Err(e) = &result {
+                        log::write(format!("{name}: a request failed: {}", e.code));
+                    }
+                    let result = result.map(|r| HttpResponse {
+                        status: r.status,
+                        headers: r.headers,
+                        body: r.body,
+                        url: r.url,
+                    });
+                    let _ = jobs.send(Job::Fetched {
+                        runtime,
+                        here,
+                        id,
+                        result,
+                    });
+                },
+            );
+            net.submit(&plugin.key(), &plugin.name, hosts, to_net(request), done)
+        }
+    };
+    NetAccess {
+        allowed: Arc::new(allowed),
+        allow: Arc::new(allow),
+        start: Arc::new(start),
+    }
+}
+
+fn to_net(request: HttpRequest) -> net::Request {
+    net::Request {
+        method: request.method,
+        url: request.url,
+        headers: (request.headers.into_iter())
+            .map(|h| net::Header {
+                name: h.name,
+                value: h.value,
+                secret: h.secret,
+            })
+            .collect(),
+        body: request.body,
+        timeout: request.timeout,
+        max_bytes: request.max_bytes,
+    }
+}
+
 /// How plugins of a runtime read every Claude chat (`h7.history.scan`):
 /// once the user let the plugin (`history` under `[plugins.allowed]`;
 /// H7's defaults are asked too). Each scan reads on a thread of its own.
@@ -801,6 +865,14 @@ enum Job {
         session_id: Option<String>,
         id: u64,
         result: Result<RunOutput, String>,
+    },
+    /// An HTTP request a script made has its response.
+    Fetched {
+        runtime: RuntimeKey,
+        /// The folder of the job that made it.
+        here: Option<PathBuf>,
+        id: u64,
+        result: Result<HttpResponse, h7_lua::error::H7Error>,
     },
     /// A scan of Claude's chats a script started has its batch.
     Scanned {
@@ -1175,6 +1247,8 @@ struct Host {
     consent: Consent,
     /// Each plugin's store, also kept across reloads and runtimes.
     store: StoreBook,
+    /// The workers of every plugin's HTTP requests.
+    net: Arc<Net>,
     defaults: DefaultCache,
     /// The folder of the job that runs.
     here: Here,
@@ -1213,6 +1287,7 @@ impl Host {
             stats: StatsBook::new(),
             consent: Consent::new(),
             store,
+            net: Arc::new(Net::start()),
             defaults: DefaultCache::default(),
             here: Here::default(),
             wanted,
@@ -1327,6 +1402,22 @@ impl Host {
                 scripts.ran(id, result);
                 let ui = scripts.take_output();
                 self.deliver(&runtime, session_id, ui);
+            }
+            Job::Fetched {
+                runtime,
+                here,
+                id,
+                result,
+            } => {
+                self.at(here.as_deref());
+                let Some(scripts) = self.runtime(&runtime) else {
+                    log::write(format!(
+                        "plugins: a request ended for a runtime that is gone ({runtime:?})"
+                    ));
+                    return true;
+                };
+                scripts.fetched(id, result);
+                self.flush(&runtime);
             }
             Job::Scanned {
                 runtime,
@@ -1965,9 +2056,11 @@ impl Host {
             })),
             model: Some(model_access(&grants, core, &hub, &at)),
             presence: Some(crate::presence::access(&grants, &self.presence)),
+            notify: Some(crate::notify::access(&grants)),
             run: Some(run_access(&grants, &hub, &at)),
             agents: Some(agents_access(&grants, &hub, &at)),
             history: Some(history_access(&grants, core, &hub, &at)),
+            net: Some(net_access(&grants, &self.net, &at)),
             bypass: Some(bypass_access(&grants)),
             about: Some(h7_lua::About {
                 version: env!("CARGO_PKG_VERSION").into(),
