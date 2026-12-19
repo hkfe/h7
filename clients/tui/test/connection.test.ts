@@ -423,7 +423,7 @@ describe("protocol 7", () => {
       const declared = hello.declaration
       expect(declared.kind).toBe("tui")
       expect(declared.name).toBe("h7-tui")
-      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2"])
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form"])
       expect(declared.instance).toMatch(/^[0-9a-f]{16}$/)
       expect(declared.pid).toBe(process.pid)
       expect((declared.platform as { os: string }).os).not.toBe("")
