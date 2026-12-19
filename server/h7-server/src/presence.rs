@@ -7,7 +7,7 @@
 //! plugin's (`app_id` in `h7.presence.set`), else the provider's own: core
 //! reads no plugin setting for it.
 //!
-//! Built without the `discord` feature, the provider is [`Off`]: plugins
+//! Built without the `discord` feature, the provider is `Off`: plugins
 //! may still call `h7.presence`, and nothing is shown.
 
 use std::path::Path;
@@ -34,8 +34,10 @@ pub trait PresenceProvider: Send + Sync {
 }
 
 /// No provider: what plugins show goes nowhere.
+#[cfg(any(test, not(feature = "discord")))]
 pub struct Off;
 
+#[cfg(any(test, not(feature = "discord")))]
 impl PresenceProvider for Off {
     fn set(&self, _activity: Activity) {}
 
@@ -133,6 +135,7 @@ mod discord {
         }
 
         /// The app id the next connection uses.
+        #[cfg(test)]
         pub fn app_id(&self) -> String {
             let id = self.app_id.lock().unwrap_or_else(|p| p.into_inner());
             h7_discord::client_id(Some(&id))

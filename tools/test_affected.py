@@ -64,9 +64,8 @@ class AffectedTest(unittest.TestCase):
             self.check(["server/h7-history/src/lib.rs"]),
             ["h7-core", "h7-fuzz-targets", "h7-history", "h7-lua", "h7-search", "h7-server"],
         )
-        self.assertEqual(
-            self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-fuzz-targets", "h7-lua", "h7-server"]
-        )
+        # Only h7-server wires the presence provider (check-deps R11).
+        self.assertEqual(self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-server"])
         self.assertEqual(self.check(["server/h7-lua/tests/scripts.rs"]), ["h7-fuzz-targets", "h7-lua", "h7-server"])
 
     def test_fixtures_belong_to_their_crate(self):
