@@ -5,6 +5,8 @@
 --              load time and what it does
 --   Profile    what each costs since H7 started: load time, calls, the
 --              slowest and the 95th percentile, errors and overruns
+--   Problems   only what is wrong: plugins that did not load, are off or
+--              blocked, and those with errors or overruns since H7 started
 --
 --   tab    next view          enter  the plugin's log
 --   h      its health: H7's checks and the plugin's own health()
@@ -22,8 +24,8 @@ local KEY = "plugins"
 local LOG_KEY = "plugins.log"
 local HEALTH_KEY = "plugins.health"
 local LEVELS = { error = { "✗", "err" }, warn = { "!", "warn" }, info = { "·", "t2" } }
-local VIEWS = { "installed", "profile" }
-local TITLES = { installed = "Installed", profile = "Profile" }
+local VIEWS = { "installed", "profile", "problems" }
+local TITLES = { installed = "Installed", profile = "Profile", problems = "Problems" }
 
 -- Each state: its order in the list, its glyph and colour.
 local STATES = {
@@ -52,6 +54,12 @@ local PROFILE = {
   { key = "max", min = 6, align = "right", drop = 1 },
   { key = "bar", min = 6, flex = true, drop = 3 },
   { key = "problems", min = 8, align = "right" },
+}
+
+local PROBLEMS = {
+  { key = "name", min = 10, max = 18 },
+  { key = "state", min = 7, max = 10 },
+  { key = "problem", min = 10, flex = true },
 }
 
 -- What each window shows: {view, selected}.
@@ -159,6 +167,32 @@ local function profile_rows(list, stats)
   return out
 end
 
+local function problem_rows(list, stats)
+  local rows = {}
+  for _, p in list do
+    local s = state_of(p)
+    local cost = stats[p.name]
+    local text
+    if s[1] <= 4 then
+      text = p.why or ("it is " .. p.state)
+    elseif cost and (cost.errors > 0 or cost.overruns > 0) then
+      text = cost.errors .. " errors, " .. cost.overruns .. " overruns since H7 started"
+    end
+    if text then
+      table.insert(rows, {
+        id = p.name,
+        glyph = { text = s[2], fg = s[3] },
+        cells = {
+          name = p.name,
+          state = { { text = p.state, fg = s[3] } },
+          problem = { { text = text, fg = if s[1] <= 3 then "err" else "warn" } },
+        },
+      })
+    end
+  end
+  return rows
+end
+
 local key_of
 
 local function draw(ctx, view)
@@ -197,6 +231,10 @@ local function draw(ctx, view)
     spec.columns = PROFILE
     spec.rows = profile_rows(list, stats)
     spec.empty = "nothing has run yet"
+  elseif view.view == "problems" then
+    spec.columns = PROBLEMS
+    spec.rows = problem_rows(list, stats)
+    spec.empty = "no problems: every plugin loaded and none has failed since H7 started"
   else
     spec.columns = INSTALLED
     spec.rows = installed_rows(list, stats)
@@ -277,8 +315,10 @@ key_of = function(key, ctx)
   if ctx.row then
     view.selected = ctx.row
   end
-  if key == "tab" then
-    view.view = if view.view == "installed" then "profile" else "installed"
+  if key == "tab" or key == "shift+tab" then
+    local at = table.find(VIEWS, view.view) or 1
+    local step = if key == "tab" then 1 else #VIEWS - 1
+    view.view = VIEWS[(at - 1 + step) % #VIEWS + 1]
     draw(ctx, view)
   elseif key == "r" then
     draw(ctx, view)
@@ -323,11 +363,12 @@ key_of = function(key, ctx)
   end
 end
 
-h7.command("plugins", "The plugin manager: every plugin, its state and costs", function(args, ctx)
+h7.command("plugins", "The plugin manager: /plugins [installed|profile|problems]", function(args, ctx)
   local window = ctx.window or 0
   local view = { view = "installed" }
-  if string.match(args or "", "^%s*profile%s*$") then
-    view.view = "profile"
+  local asked = string.match(args or "", "^%s*(%a+)%s*$")
+  if asked and TITLES[asked] then
+    view.view = asked
   end
   -- Without the manage permission (an edited copy is no longer H7's
   -- own), say how to get it rather than fail.

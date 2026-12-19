@@ -109,7 +109,7 @@ fn plugins_lists_every_plugin_problems_first() {
     let list = list(&mut w.scripts, "plugins");
     let title = list["title"].as_str().unwrap();
     assert!(
-        title.starts_with("plugins · [Installed]  Profile · 4 installed · 1 problem"),
+        title.starts_with("plugins · [Installed]  Profile  Problems · 4 installed · 1 problem"),
         "{title}"
     );
     assert_eq!(ids(&list), ["broken", "git", "manager", "sleepy"]);
@@ -255,4 +255,46 @@ fn h_shows_a_plugins_health_in_its_window() {
     assert!(!rows.is_empty(), "{health}");
     // A failed plugin: its problem comes first.
     assert_eq!(rows[0]["glyph"]["style"]["fg"], "err", "{health}");
+}
+
+#[test]
+fn problems_lists_only_what_is_wrong() {
+    let mut w = world("");
+    assert!(
+        w.scripts
+            .run_command_from(Some(1), "plugins", "problems", None)
+    );
+    let problems = list(&mut w.scripts, "plugins");
+    assert!(
+        problems["title"].as_str().unwrap().contains("[Problems]"),
+        "{problems}"
+    );
+    // broken failed to load; sleepy is turned off by the user, not a problem.
+    assert_eq!(ids(&problems), ["broken"]);
+    // shift+tab goes back to Profile, tab round to Installed.
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "shift+tab", None, SIZE, None)
+    );
+    assert!(
+        list(&mut w.scripts, "plugins")["title"]
+            .as_str()
+            .unwrap()
+            .contains("[Profile]")
+    );
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "tab", None, SIZE, None)
+    );
+    shown(&mut w.scripts);
+    assert!(
+        w.scripts
+            .view_key_from(Some(1), "plugins", "tab", None, SIZE, None)
+    );
+    assert!(
+        list(&mut w.scripts, "plugins")["title"]
+            .as_str()
+            .unwrap()
+            .contains("[Installed]")
+    );
 }
