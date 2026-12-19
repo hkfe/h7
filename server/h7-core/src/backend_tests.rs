@@ -218,3 +218,91 @@ fn dont_ask_again_from_a_window_without_scopes_allows_once_where_session_is_not_
     assert!(session.rules().is_empty());
     assert!(!home.path().join("h7").join("rules.json").exists());
 }
+
+/// A driver that started a chat and is working on a turn it never ends.
+fn stuck(fake: &FakeBackend, timeout: Duration) -> (Session, Receiver<Event>) {
+    let session = on(fake, None);
+    session.set_stop_timeout(timeout);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    fake.handles()[0].emit(Event::Started {
+        session_id: "c1".into(),
+        model: "fake".into(),
+        cwd: ".".into(),
+        permission_mode: "default".into(),
+        tools: Vec::new(),
+        mcp_servers: Vec::new(),
+        slash_commands: Vec::new(),
+    });
+    until(&events, |e| matches!(e, Event::Started { .. }));
+    (session, events)
+}
+
+#[test]
+fn a_turn_that_ignores_an_interrupt_is_stopped_and_the_next_message_resumes() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    session.interrupt().unwrap();
+    let ended = until(&events, |e| matches!(e, Event::Ended { .. }));
+    let Event::Ended { reason } = ended else {
+        unreachable!()
+    };
+    assert!(reason.contains("interrupt"), "{reason}");
+    assert_eq!(fake.handles()[0].calls().last(), Some(&Call::Stop));
+    let status = session.status();
+    assert!(!status.busy && !status.running, "{status:?}");
+    session.send("again").unwrap();
+    let handles = fake.handles();
+    assert_eq!(handles.len(), 2);
+    assert_eq!(handles[1].launch.resume.as_deref(), Some("c1"));
+}
+
+#[test]
+fn a_turn_that_ends_after_an_interrupt_keeps_its_process() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    session.interrupt().unwrap();
+    fake.handles()[0].emit(Event::TurnEnded {
+        usage: json!({}),
+        cost_usd: 0.0,
+        duration_ms: 0,
+        context_tokens: 0,
+        context_window: 0,
+        is_error: true,
+    });
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!fake.handles()[0].calls().contains(&Call::Stop));
+    assert!(session.status().running);
+    // A later turn that ignores nothing is not stopped either.
+    session.send("next").unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!fake.handles()[0].calls().contains(&Call::Stop));
+}
+
+#[test]
+fn an_open_ask_defers_the_stop_until_it_is_answered() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ApprovalNeeded {
+        request_id: "r1".into(),
+        tool: "Bash".into(),
+        input: json!({"command": "ls"}),
+        tool_use_id: None,
+    });
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.interrupt().unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        !handle.calls().contains(&Call::Stop),
+        "the user is still asked"
+    );
+    assert!(session.waiting());
+    session.approve("r1", Approval::Allow).unwrap();
+    handle.emit(Event::ApprovalCancelled {
+        request_id: "r1".into(),
+    });
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert_eq!(handle.calls().last(), Some(&Call::Stop));
+}

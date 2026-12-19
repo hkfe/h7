@@ -37,6 +37,13 @@ const PLAN_TOOL: &str = "ExitPlanMode";
 /// chat before it is stopped: the next one resumes that chat.
 const RELAUNCH_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a turn gets to end after an interrupt before its `claude` is
+/// stopped: the next message starts it again, resuming the chat.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often a stop deferred for an open ask looks again.
+const ASK_POLL: Duration = Duration::from_millis(50);
+
 /// What a status line shows about a session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
@@ -184,6 +191,11 @@ struct State {
     /// The chat's cost before the running `claude` started: the CLI
     /// counts each process's cost from 0.
     cost_base: f64,
+    /// How long a turn gets to end after an interrupt: [`STOP_TIMEOUT`].
+    stop_timeout: Duration,
+    /// The process (its generation) whose turn was interrupted and has not
+    /// ended yet: a watchdog stops it after [`State::stop_timeout`].
+    stopping: Option<u64>,
     /// The effort, or a mode the CLI takes only at launch, changed while
     /// `claude` ran: the next message restarts it with `--resume` and them.
     relaunch: bool,
@@ -272,6 +284,8 @@ impl Session {
             policy: None,
             attempts: 0,
             deadline: gate::GATE_DEADLINE,
+            stop_timeout: STOP_TIMEOUT,
+            stopping: None,
             subscribers: Vec::new(),
             listeners: Vec::new(),
             agents,
@@ -770,13 +784,33 @@ impl Session {
         state.claude_mut()?.answer(request_id, &input, &answers)
     }
 
-    /// Stops the running turn.
+    /// Stops the running turn. If it has not ended [`STOP_TIMEOUT`] later,
+    /// `claude` is stopped (listeners hear `Ended`); the next message
+    /// starts it again, resuming the chat. The clock waits while an
+    /// approval or question is open: stopping would drop it.
     pub fn interrupt(&self) -> io::Result<()> {
         let mut state = self.state();
-        match state.claude.as_mut() {
-            Some(claude) => claude.interrupt(),
-            None => Ok(()),
+        let Some(claude) = state.claude.as_mut() else {
+            return Ok(());
+        };
+        claude.interrupt()?;
+        let generation = state.generation;
+        if state.status.busy && state.stopping != Some(generation) {
+            state.stopping = Some(generation);
+            let timeout = state.stop_timeout;
+            let inner = Arc::downgrade(&self.inner);
+            // With no thread for it, the interrupt still went.
+            let _ = thread::Builder::new()
+                .name("h7-stop".into())
+                .spawn(move || watch_stop(&inner, generation, timeout));
         }
+        Ok(())
+    }
+
+    /// How long a turn gets to end after [`Session::interrupt`] before
+    /// `claude` is stopped ([`STOP_TIMEOUT`] unless set).
+    pub fn set_stop_timeout(&self, timeout: Duration) {
+        self.state().stop_timeout = timeout;
     }
 
     /// Switches the model now, or for the launch if `claude` is not running.
@@ -944,6 +978,50 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
         state.send_queued();
     }
     true
+}
+
+/// Stops process `generation` if its interrupted turn has not ended
+/// `timeout` from now. While an approval or question is open it waits, and
+/// gives the turn `timeout` again once the last one is answered.
+fn watch_stop(inner: &Weak<Inner>, generation: u64, timeout: Duration) {
+    let mut due = Instant::now() + timeout;
+    let mut asked = false;
+    loop {
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+        let Some(inner) = inner.upgrade() else { return };
+        // Held while the old process goes, as for a relaunch: the next
+        // message never starts a second `claude` on the chat meanwhile.
+        let _launch = inner.launch.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.generation != generation || state.stopping != Some(generation) {
+            return;
+        }
+        if !state.pending.is_empty() || !state.gating.is_empty() {
+            asked = true;
+            due = Instant::now() + ASK_POLL.min(timeout);
+            continue;
+        }
+        if asked {
+            asked = false;
+            due = Instant::now() + timeout;
+            continue;
+        }
+        let claude = state.claude.take();
+        // Its own exit is not passed on: this `Ended` says why.
+        state.generation += 1;
+        let ended = Event::Ended {
+            reason: "stopped: the turn did not end after the interrupt".into(),
+        };
+        state.fold(&ended);
+        let changes = state.agents.fold(&ended, now_ms());
+        state.broadcast(ended);
+        state.tell(changes);
+        drop(state);
+        if let Some(claude) = claude {
+            claude.stop();
+        }
+        return;
+    }
 }
 
 /// Asks the hooks about one request: `done` gets their answers, or `None`
@@ -1443,6 +1521,7 @@ impl State {
                 ..
             } => {
                 status.busy = false;
+                self.stopping = None;
                 status.context_tokens = *context_tokens;
                 // The model's, which a model change can make smaller.
                 if *context_window > 0 {
@@ -1466,6 +1545,7 @@ impl State {
             Event::Ended { .. } => {
                 status.busy = false;
                 status.running = false;
+                self.stopping = None;
                 self.pending.clear();
                 self.forget_gating();
                 self.claude = None;

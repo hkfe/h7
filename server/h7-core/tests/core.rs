@@ -925,3 +925,38 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     assert_eq!(users(&dir), 2);
     session.close();
 }
+
+// A `claude` that ignores an interrupt: it reads nothing more after its
+// first answer line (fake-claude's pause), so the turn never ends.
+#[test]
+fn a_claude_that_ignores_an_interrupt_is_stopped_and_the_next_message_resumes() {
+    let world = World::new();
+    let dir = world.folder("ignores-interrupt", "text.jsonl");
+    fs::write(
+        dir.join("fake-claude.chaos.json"),
+        r#"{"pause_after_lines":2}"#,
+    )
+    .unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_stop_timeout(Duration::from_millis(300));
+    let events = session.subscribe();
+    session.send("one").unwrap();
+    until(&events, |e| matches!(e, Event::Text { .. }));
+    // The next launch answers normally.
+    fs::remove_file(dir.join("fake-claude.chaos.json")).unwrap();
+    session.interrupt().unwrap();
+    let seen = until(&events, |e| matches!(e, Event::Ended { .. }));
+    let Some(Event::Ended { reason }) = seen.last() else {
+        unreachable!()
+    };
+    assert!(reason.contains("interrupt"), "{reason}");
+    assert!(seen.iter().all(|e| !matches!(e, Event::TurnEnded { .. })));
+    let status = session.status();
+    assert!(!status.busy && !status.running, "{status:?}");
+    session.send("two").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    let args = log_args(&dir);
+    assert_eq!(args.len(), 2);
+    assert!(args[1].contains(&"4dc73d39-8383-4de2-9a29-ae27cf1d62c5".to_string()));
+    session.close();
+}
