@@ -109,19 +109,6 @@
       "requires": [],
       "version": "0.3.0"
     },
-    "git": {
-      "author": "h7",
-      "default": true,
-      "description": "The folder's git branch at the top right",
-      "files": [
-        "init.luau",
-        "plugin.toml"
-      ],
-      "hash": "ed3a16b6d8bb7dd17f532619adba7330fae55099da595a33bdf556c8917c1480",
-      "min_h7": "0.3.0",
-      "requires": [],
-      "version": "0.3.0"
-    },
     "models": {
       "author": "h7",
       "default": true,
@@ -148,21 +135,6 @@
       "requires": [],
       "version": "0.3.0"
     },
-    "saver": {
-      "author": "h7",
-      "default": true,
-      "description": "The Game of Life screensaver",
-      "files": [
-        "init.luau",
-        "plugin.toml"
-      ],
-      "hash": "38b365ba6368ad94e3d434f6ffda631d04a53cec14b5ab22aed9ea760488b0d2",
-      "min_h7": "0.3.0",
-      "requires": [
-        "motion"
-      ],
-      "version": "0.3.0"
-    },
     "sparkle": {
       "author": "h7",
       "description": "Text that glints: spans for other plugins, built on motion",
@@ -177,34 +149,6 @@
         "motion"
       ],
       "version": "0.1.0"
-    },
-    "status": {
-      "author": "h7",
-      "default": true,
-      "description": "The status line: model, context, cost, tasks and agents",
-      "files": [
-        "init.luau",
-        "plugin.toml"
-      ],
-      "hash": "91b3c67c43a113b4bcd4a9c47e118af878bfab25abb95e2c10a40cece44a04dd",
-      "min_h7": "0.3.0",
-      "requires": [
-        "motion"
-      ],
-      "version": "0.3.0"
-    },
-    "themes": {
-      "author": "h7",
-      "default": true,
-      "description": "The ember palette",
-      "files": [
-        "init.luau",
-        "plugin.toml"
-      ],
-      "hash": "bfd87949314927ca53ae8a995dc52077043d132bd6d63a61b185f1be10b6197c",
-      "min_h7": "0.3.0",
-      "requires": [],
-      "version": "0.3.0"
     },
     "thinking": {
       "author": "h7",
@@ -245,21 +189,6 @@
       "min_h7": "0.3.0",
       "requires": [],
       "version": "0.1.1"
-    },
-    "working": {
-      "author": "h7",
-      "default": true,
-      "description": "Playful words on the working line while Claude thinks",
-      "files": [
-        "init.luau",
-        "plugin.toml"
-      ],
-      "hash": "91252781a51f61a51df164249c035c60e0c0a68a149ef9544277d3ac09621638",
-      "min_h7": "0.3.0",
-      "requires": [
-        "motion"
-      ],
-      "version": "0.3.0"
     }
   }
 }

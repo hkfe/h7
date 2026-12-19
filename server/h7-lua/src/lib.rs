@@ -1444,11 +1444,26 @@ impl Scripts {
             let h7 = semver::Version::parse(env!("CARGO_PKG_VERSION"))
                 .unwrap_or(semver::Version::new(0, 0, 0));
             let check = h7_manifest::check_set(&pairs, &api, &h7);
+            // A dependency that is installed but turned off is not
+            // missing: the plugin then fails to load saying so, as an old
+            // plugin's `h7.require` does.
+            let missing = h7_manifest::Code::core("dep_missing");
+            let off = |p: &h7_manifest::Problem| {
+                p.code == missing
+                    && (p.key.get(1)).is_some_and(|dep| {
+                        matches!(sources.get(dep), Some(Source::Disabled | Source::Off))
+                    })
+            };
             for (name, problems) in &check.blocked {
                 let Some((_, _, file)) = members.iter().find(|(m, _, _)| m.name == *name) else {
                     continue;
                 };
-                for p in problems {
+                let problems: Vec<&h7_manifest::Problem> =
+                    problems.iter().filter(|p| !off(p)).collect();
+                if problems.is_empty() {
+                    continue;
+                }
+                for p in &problems {
                     notices.push(format!("script {file}: {p} (not loaded)"));
                 }
                 if let Some(p) = problems.first() {

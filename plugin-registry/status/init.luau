@@ -56,9 +56,10 @@ local function append(into, list)
 end
 
 -- How long "✓ 15 done" stays after a batch of subagents finishes, in
--- seconds (`status.done_seconds` in config.toml); it fades out before.
+-- seconds (`[plugins.status] done_seconds` in config.toml); it fades out
+-- before.
 local function done_seconds(): number
-  local n = tonumber(h7.config("status.done_seconds"))
+  local n = tonumber(h7.settings.done_seconds)
   return if n then n else 4
 end
 
