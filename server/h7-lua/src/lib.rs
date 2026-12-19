@@ -1601,6 +1601,25 @@ impl Scripts {
         self.registry.borrow_mut().problems = problems;
     }
 
+    /// Closes what `old`'s plugins had open (a runtime built again in its
+    /// place, as for a changed config), each in the window that has it:
+    /// the new plugins do not have those views.
+    pub fn adopt_views(&mut self, old: &Scripts) {
+        let views = std::mem::take(&mut old.registry.borrow_mut().views);
+        let mut r = self.registry.borrow_mut();
+        for ((window, key), view) in views {
+            let ui_id = next_ui_id();
+            if let Some(window) = window {
+                r.windows.insert(ui_id.clone(), window);
+            }
+            r.output.push(Ui {
+                ui_id,
+                piece: UiPiece::Close { key },
+                script: view.script,
+            });
+        }
+    }
+
     /// Plugin `name`'s health: H7's checks, then its own `health()`'s.
     /// `None` when there is no plugin of that name here.
     pub fn health(&mut self, name: &str) -> Option<Vec<Check>> {
@@ -2899,6 +2918,10 @@ impl Scripts {
     pub fn answer_health(&mut self) {
         let asks = std::mem::take(&mut self.registry.borrow_mut().health_asks);
         for (name, waiting) in asks {
+            // A manager that failed to load after asking gets no answer.
+            if self.registry.borrow().failed.contains(&waiting.script) {
+                continue;
+            }
             let checks = self.health(&name);
             let answer = (|| {
                 let t = self.lua.create_table()?;
