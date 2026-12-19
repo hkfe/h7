@@ -428,6 +428,27 @@ pub fn reset(
     })
 }
 
+/// Puts plugin `name` in `plugins.disabled` (`off`), or takes it out; the
+/// rest of the file stays as it is.
+pub fn set_disabled(home: &Path, name: &str, off: bool) -> Result<Rev, ConfigError> {
+    edit(home, None, |doc| {
+        let plugins = table_at(doc, &["plugins"])?;
+        let item = plugins
+            .entry("disabled")
+            .or_insert(Item::Value(toml_edit::Array::new().into()));
+        let Some(list) = item.as_array_mut() else {
+            return Err(ConfigError::NotATable("plugins.disabled".into()));
+        };
+        let there = list.iter().any(|v| v.as_str() == Some(name));
+        if off && !there {
+            list.push(name);
+        } else if !off && there {
+            list.retain(|v| v.as_str() != Some(name));
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

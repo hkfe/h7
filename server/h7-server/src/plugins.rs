@@ -471,6 +471,15 @@ fn folder_brings(core: &Core, cwd: &Path, plugin: &str) -> bool {
             || folder.join(plugin).join("init.luau").is_file())
 }
 
+/// Which plugins may use `h7.plugins` (the `manage` permission): H7's
+/// default plugins may; others once allowed from a shell. Never asked.
+fn manage_access(grants: &Grants) -> h7_lua::ManageAccess {
+    let grants = grants.clone();
+    h7_lua::ManageAccess {
+        allowed: Arc::new(move |id: &PluginId| grants.allowed(id, "manage")),
+    }
+}
+
 /// How plugins turn Claude's approvals off (`bypassPermissions`): H7's
 /// default plugins may; others once the user said so.
 fn bypass_access(grants: &Grants) -> BypassAccess {
@@ -1969,6 +1978,7 @@ impl Host {
             agents: Some(agents_access(&grants, &hub, &at)),
             history: Some(history_access(&grants, core, &hub, &at)),
             bypass: Some(bypass_access(&grants)),
+            manage: Some(manage_access(&grants)),
             about: Some(h7_lua::About {
                 version: env!("CARGO_PKG_VERSION").into(),
                 git_ref: crate::pkg::REGISTRY_REF.into(),

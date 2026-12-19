@@ -1851,6 +1851,55 @@ export type HistoryBatch = {
   error: string?,
 }
 
+--- A plugin as h7.plugins.list gives it.
+--- @since 1.1
+export type PluginInfo = {
+  name: string,
+  version: string?,
+  description: string?,
+  --- The plugin.toml schema, 1 or 2; nil without one.
+  schema: number?,
+  --- "loaded", "lazy" (loads on first use), "waiting", "failed",
+  --- "blocked" (its manifest or dependencies refused it), "disabled"
+  --- (plugins.disabled), "off" (after repeated errors) or "unreadable".
+  state: string,
+  --- Why it is not loaded, when H7 knows.
+  why: string?,
+  --- "builtin", "home" or "folder".
+  origin: string,
+  --- H7 ships it.
+  default: boolean,
+  lazy: boolean,
+}
+
+--- What one kind of entry point of a plugin cost (h7.plugins.stats).
+--- @since 1.1
+export type EntryCost = {
+  count: number,
+  total_ms: number,
+  max_ms: number,
+  p95_ms: number?,
+}
+
+--- A plugin's costs since H7 started (h7.plugins.stats).
+--- @since 1.1
+export type PluginCost = {
+  load_ms: number?,
+  overruns: number,
+  errors: number,
+  --- By kind: "handler", "command", "key", "timer", ...
+  entries: {[string]: EntryCost},
+}
+
+--- An entry of H7's error catalog (h7.plugins.help).
+--- @since 1.1
+export type ErrorHelp = {
+  --- "error", "warn" or "info".
+  level: string,
+  message: string,
+  help: string,
+}
+
 declare h7: {
   --- Plugin API version and feature checks.
   --- This table is read-only.
@@ -2026,6 +2075,28 @@ declare h7: {
     --- once), since since_ms if given. Shares scan's one-at-a-time limit.
     --- @since 1.0
     usage: (opts: UsageOptions?, callback: (rows: {UsageRow}, ctx: Context) -> ()) -> (),
+  },
+  --- For plugin managers, with the manage permission (H7's own defaults
+  --- have it; others from a shell: h7-server plugin allow <name> manage;
+  --- never a project folder's plugin). Each call raises without it.
+  --- @since 1.1
+  plugins: {
+    --- Every plugin here and its state.
+    --- @since 1.1
+    list: () -> {PluginInfo},
+    --- Each plugin's costs, by name.
+    --- @since 1.1
+    stats: () -> {[string]: PluginCost},
+    --- A plugin's last n log lines (at most 200), oldest first.
+    --- @since 1.1
+    log: (name: string, n: number?) -> {string},
+    --- H7's catalog entry for an error code (h7/<code> or <code>), or nil.
+    --- @since 1.1
+    help: (code: string) -> ErrorHelp?,
+    --- Turn a plugin on or off (plugins.disabled in config.toml); the
+    --- plugins reload with it.
+    --- @since 1.1
+    enable: (name: string, on: boolean) -> (),
   },
   --- Run a function as a task of its own, once the entry point under way
   --- returns. Its future gets what the function returns, or its error.

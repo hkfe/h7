@@ -32,11 +32,12 @@ use h7_protocol::PickOption;
 pub fn plugin_h7(
     lua: &Lua,
     registry: &Rc<RefCell<Registry>>,
-    setup: &Setup,
+    setup: &Rc<Setup>,
     id: Rc<PluginId>,
 ) -> Result<Table> {
     let core = setup.core.clone();
     let h7 = lua.create_table()?;
+    h7.set("plugins", crate::manage::table(lua, registry, setup, &id)?)?;
     for (name, repeat) in [("after", false), ("every", true)] {
         let (r, owner) = (Rc::clone(registry), Rc::clone(&id));
         h7.set(

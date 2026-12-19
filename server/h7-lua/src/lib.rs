@@ -56,6 +56,7 @@ mod exports;
 pub mod health;
 pub mod json;
 mod lazy;
+mod manage;
 mod problems;
 pub mod scrub;
 mod settings;
@@ -238,6 +239,8 @@ pub struct Setup {
     /// Lets scripts that declare the `bypass` permission turn Claude's
     /// approvals off (`bypassPermissions`).
     pub bypass: Option<BypassAccess>,
+    /// Lets scripts that declare `manage` use `h7.plugins`.
+    pub manage: Option<ManageAccess>,
     /// What `h7.about()` says about this H7.
     pub about: Option<About>,
     /// How long each entry point may run.
@@ -387,6 +390,14 @@ pub const BYPASS_MODE: &str = "bypassPermissions";
 /// The key a window sends a screen or popup it closed itself (Ctrl+C), so
 /// its script can forget it.
 pub const CLOSED_KEY: &str = "close";
+
+/// What lets plugins use `h7.plugins` (the `manage` permission).
+#[derive(Clone)]
+pub struct ManageAccess {
+    /// Whether plugin `id` may manage plugins (H7's own defaults may;
+    /// others once allowed from a shell).
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+}
 
 /// What lets plugins turn Claude's approvals off ([`BYPASS_MODE`], from
 /// `session:set_mode` or `h7.agents.start`): whether the user let a
@@ -1422,6 +1433,8 @@ impl Scripts {
                 settings::Read::Old(m) => {
                     book.read
                         .insert(name.clone(), (m.schema, m.version.to_string()));
+                    book.about
+                        .insert(name.clone(), (m.description.clone(), m.default));
                     set.push((Rc::new(*m), set_origin, file.clone()))
                 }
                 settings::Read::Invalid { schema_2, problems } => {
@@ -1443,6 +1456,8 @@ impl Scripts {
                 settings::Read::Valid(m) => {
                     book.read
                         .insert(name.clone(), (m.schema, m.version.to_string()));
+                    book.about
+                        .insert(name.clone(), (m.description.clone(), m.default));
                     let (values, problems) = settings::effective(&m, core.as_deref());
                     notices.extend(problems.iter().map(|p| format!("script {file}: {p}")));
                     book.problems.insert(name.clone(), problems);
