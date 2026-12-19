@@ -1353,8 +1353,11 @@ export class App {
   }
 
   async openChatPicker() {
+    const sessionId = this.session?.session_id
     try {
       const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "all" })
+      // A reply after a switch is ranked for the folder left.
+      if (this.session?.session_id !== sessionId) return
       // An open pick-list is not dropped unanswered: it waits, first, until the chat picker closes.
       if (this.picker?.kind === "pick") this.picks.unshift(this.picker)
       this.picker = { kind: "chats", picker: chatPicker(chats) }

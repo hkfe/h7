@@ -800,6 +800,9 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
                 None if start.cwd.is_absolute() => start.cwd.clone(),
                 None => return Err("h7.agents.start: no folder; pass cwd".into()),
             };
+            // One spelling per folder (`repo/.` or `repo/` is `repo`): chats
+            // are listed by it.
+            let folder: PathBuf = folder.components().collect();
             if !folder.is_dir() {
                 return Err(format!("no folder {}", folder.display()));
             }

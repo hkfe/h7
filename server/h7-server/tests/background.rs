@@ -39,7 +39,8 @@ async fn a_plugin_starts_a_background_session_the_lists_show() {
     fs::create_dir_all(&home).unwrap();
     let mut client = server.client().await;
 
-    let run = json!({"type":"command.run","cwd":home,"name":"bg","args":work});
+    // `work/.`: the session's folder is spelled `work`.
+    let run = json!({"type":"command.run","cwd":home,"name":"bg","args":work.join(".")});
     assert_eq!(
         client.request(run).await.unwrap()["handled"],
         Value::Bool(true)

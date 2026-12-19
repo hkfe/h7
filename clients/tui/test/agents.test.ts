@@ -185,6 +185,8 @@ test("/clear in a thread from another folder starts the new chat in the thread's
     w.server.ui({ kind: "action", name: "open_session", arg: id })
     await waitFor(() => w!.app.session?.session_id === id, "the switch")
     const opens = w.server.received.filter((m) => m.type === "session.open").length
+    // The switch itself lists the folder's chats: only the ones after `/clear` count.
+    const listed = w.server.received.length
     // `/clear` reaches the window as this action.
     w.server.ui({ kind: "action", name: "clear_screen" })
     await waitFor(() => w!.app.session !== undefined && w!.app.session.session_id !== id, "the new chat")
@@ -194,15 +196,15 @@ test("/clear in a thread from another folder starts the new chat in the thread's
     expect(open[0]).toMatchObject({ cwd: "/work/elsewhere" })
     expect(open[0]).not.toHaveProperty("chat_id")
     // The home screen lists the shown folder's chats, not the window's.
-    await waitFor(
-      () => w!.server.received.some((m) => m.type === "chats.list" && m.scope === "here" && m.cwd === "/work/elsewhere"),
-      "the recent chats",
-    )
-    // Ctrl+R ranks chats against the same folder.
+    const later = () => w!.server.received.slice(listed).filter((m) => m.type === "chats.list")
+    await waitFor(() => later().length > 0, "the recent chats")
+    expect(later()).toEqual([expect.objectContaining({ scope: "here", cwd: "/work/elsewhere" })])
+    // Ctrl+R ranks chats against the same folder, and labels its chats `here`.
     await w.app.openChatPicker()
-    const lists = w.server.received.filter((m) => m.type === "chats.list" && m.scope === "all")
-    expect(lists.at(-1)).toMatchObject({ cwd: "/work/elsewhere" })
+    expect(later().at(-1)).toMatchObject({ scope: "all", cwd: "/work/elsewhere" })
     expect(w.app.here()).toBe("/work/elsewhere")
+    const rows = shown(w, 100, 30)
+    expect(rows.some((r) => /\bhere\s+\S+( ago)?\s*│$/.test(r))).toBe(true)
   } finally {
     background.close()
   }

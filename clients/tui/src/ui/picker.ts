@@ -24,6 +24,12 @@ export const PICKER_ROWS = 8
 const DIM: Style = { fg: "dim" }
 const ACCENT: Style = { fg: "accent" }
 
+/** One folder however it is spelled: `C:/repo/` is `C:\repo`. */
+export function sameFolder(a: string, b: string): boolean {
+  const spell = (folder: string) => folder.replace(/[\\/]+/g, "/").replace(/\/$/, "").toLowerCase()
+  return spell(a) === spell(b)
+}
+
 /** The picker box, `columns` wide, showing at most `rows` entries. */
 export function pickerBox(state: PickerState, cwd: string, columns: number, now = Date.now(), rows = PICKER_ROWS): Line[] {
   const picker = state.picker
@@ -44,7 +50,7 @@ export function pickerBox(state: PickerState, cwd: string, columns: number, now 
     for (let i = first; i < Math.min(visible.length, first + listRows); i++) {
       const on = i === picker.selected
       const chat = visible[i]!
-      const here = chat.cwd.toLowerCase() === cwd.toLowerCase()
+      const here = sameFolder(chat.cwd, cwd)
       const folder = here ? "here" : [...(chat.cwd.split(/[\\/]/).filter(Boolean).pop() ?? "")].slice(0, 12).join("")
       const raw = ago(chat.updated_at, now)
       const when = raw === "now" || raw === "yesterday" ? raw : `${raw} ago`

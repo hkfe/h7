@@ -108,6 +108,15 @@ test("a consent question too wide for the border is shown in full at 80 columns"
   expect(body.indexOf(title)).toBeLessThan(body.indexOf("1. Allow"))
 })
 
+test("a chat in the shown folder is `here`, however its folder is spelled", () => {
+  const at = (cwd: string): Chat => ({ id: cwd, title: cwd, cwd, updated_at: 0, pinned: false })
+  const chats = [at("C:\\code\\repo.worktrees\\feat-x"), at("C:\\code\\repo.worktrees\\feat-x\\"), at("C:\\code\\feat-y")]
+  const state = { kind: "chats" as const, picker: chatPicker(chats) }
+  const rows = pickerBox(state, "C:/code/repo.worktrees/feat-x", 80, 0).map((row) => plain(row))
+  const folders = rows.slice(1, 4).map((row) => row.slice(2, -2).trimEnd().split(/\s{2,}/).at(-2))
+  expect(folders).toEqual(["here", "here", "feat-y"])
+})
+
 test("a box title wider than the border is cut, not dropped", () => {
   const top = plain(box([], 30, { title: [span("Let the evil plugin turn approvals off?")] })[0]!)
   expect(width(top)).toBe(30)
