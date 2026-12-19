@@ -141,7 +141,7 @@ class PackagesTest(unittest.TestCase):
         self.assertIn("PortableCommandAlias: h7-server", installer)
         for text in files.values():
             self.assertIn(f"PackageVersion: {VERSION}\n", text)
-            self.assertIn("ManifestVersion: 1.10.0\n", text)
+            self.assertIn("ManifestVersion: 1.28.0\n", text)
             self.assertTrue(text.startswith("# yaml-language-server: $schema=https://aka.ms/winget-manifest."), text)
             self.assertNotIn("\t", text)
 
