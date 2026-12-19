@@ -174,7 +174,7 @@ pub fn build(
 /// (the default, or unset), or why it cannot be saved.
 fn change_for(s: &Setting, value: &J) -> Result<Option<toml::Value>, String> {
     if s.secret {
-        return Err("a secret is not set here".into());
+        return Err("a secret is not set here: put it in secrets.toml".into());
     }
     let Some(value) = from_json(value)? else {
         if !s.optional {

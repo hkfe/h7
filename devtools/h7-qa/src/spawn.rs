@@ -74,6 +74,7 @@ const OWN_ENV: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "H7_LOCK_DIR",
     "H7_DISCORD_IPC",
+    "H7_NOTIFY_SINK",
     "H7_TRACE_DIR",
 ];
 
@@ -123,6 +124,8 @@ pub fn setup(
             "H7_DISCORD_IPC".to_string(),
             path(claude_dir.join("no-discord-ipc")),
         ),
+        // Never a real notification: notes go to a file.
+        ("H7_NOTIFY_SINK".to_string(), path(root.join("notes.jsonl"))),
     ]);
     Ok(Setup {
         home,
@@ -372,6 +375,7 @@ mod tests {
             "CLAUDE_CONFIG_DIR",
             "H7_LOCK_DIR",
             "H7_DISCORD_IPC",
+            "H7_NOTIFY_SINK",
         ] {
             assert!(
                 Path::new(&env[key]).starts_with(root),

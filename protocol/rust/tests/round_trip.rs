@@ -243,6 +243,37 @@ fn client_messages() {
         json!({"type":"backends.list","id":31}),
     );
     check(
+        C::DebugTap {
+            id: 32,
+            filter: Some(debug::TapFilter {
+                kinds: vec![debug::TapKind::WireIn],
+                conns: vec![3],
+                client_kinds: vec![ClientKind::Tui],
+                sessions: vec!["s1-2".into()],
+                types: vec!["session.*".into()],
+                include_self: true,
+            }),
+        },
+        json!({"type":"debug.tap","id":32,"filter":{"kinds":["wire_in"],"conns":[3],
+               "client_kinds":["tui"],"sessions":["s1-2"],"types":["session.*"],
+               "include_self":true}}),
+    );
+    check(
+        C::DebugTap {
+            id: 33,
+            filter: None,
+        },
+        json!({"type":"debug.tap","id":33}),
+    );
+    check(
+        C::DebugUntap { id: 34 },
+        json!({"type":"debug.untap","id":34}),
+    );
+    check(
+        C::DebugState { id: 35 },
+        json!({"type":"debug.state","id":35}),
+    );
+    check(
         C::CommandsList {
             id: 13,
             session_id: None,
@@ -487,6 +518,22 @@ fn server_messages() {
         },
         json!({"type":"transcript","id":4,"session_id":"s1",
                "events":[{"kind":"user","text":"hi"}],"last":true}),
+    );
+    check(
+        S::Tap {
+            record: debug::TapRecord {
+                ts_us: 7,
+                kind: debug::TapKind::WireOut,
+                conn: Some(2),
+                client_kind: Some(ClientKind::Qa),
+                session: None,
+                bytes: Some(40),
+                sensitive: true,
+                body: json!({"type":"ok","id":1,"result":{}}),
+            },
+        },
+        json!({"type":"tap","record":{"ts_us":7,"kind":"wire_out","conn":2,"client_kind":"qa",
+               "bytes":40,"sensitive":true,"body":{"type":"ok","id":1,"result":{}}}}),
     );
 }
 

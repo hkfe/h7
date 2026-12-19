@@ -138,10 +138,29 @@ field), refuses a save when `config.toml` changed since the form opened
 (`h7/stale_form`; the form shows the file as it is now), and removes a
 value equal to the default, with its `renamed_from` key and the old
 table's key. `r` resets a field. A window that cannot draw forms says to
-edit `config.toml` instead.
+edit `config.toml` instead. A secret shows masked: its value goes in
+`secrets.toml` (below), never through the form.
 
-`secret = true` masks a value in the UI and logs. It is not a secret
-store: a secret's value is never read from `config.toml`.
+`secret = true` masks a value in the UI and logs, and its value is never
+read from `config.toml`: it lives in `<home>/secrets.toml`, under the same
+`[plugins.<name>]` table:
+
+```toml
+[plugins.weather]
+api_key = "..."
+```
+
+The plugin never sees the value. `h7.settings.api_key` is a `Secret`
+handle (nil while unset, and always for a project folder's plugin):
+`tostring` gives `<secret api_key>`, it cannot be stored, encoded or
+emitted, and only `h7.http` accepts it, as a header value, for the hosts
+the setting lists in `hosts = [...]`. `secret:format("Bearer {}")` wraps
+the value. A secret setting without `hosts` is never sent anywhere.
+`h7.fs.read` does not read `secrets.toml`. Like `config.toml`, the file is
+yours: H7 reads it, it does not encrypt it. The value is a string (a
+`renamed_from` key is read too); H7 reads the file each time, so read
+`h7.settings.<key>` when you need it rather than once at load. A secret's
+`pattern` and length checks are not applied to it.
 
 ### Errors
 

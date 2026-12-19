@@ -64,6 +64,9 @@ export interface Results {
   "ui.key": UiKeyResult
   "server.stop": Record<string, never>
   "backends.list": BackendsListResult
+  "debug.tap": Record<string, never>
+  "debug.untap": { tapping: boolean }
+  "debug.state": Record<string, unknown>
 }
 
 /** An `error` reply. */

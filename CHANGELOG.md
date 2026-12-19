@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Plugin registry.** `index.v2.json` lists each plugin's versions, builds,
+  release notes and reasons for yanking a version.
 - **Settings forms.** `/plugin settings <name>` opens a schema-2 plugin's
   settings as a form: typed fields, errors next to each one, `ctrl+s`
   saves to `[plugins.<name>]` in `config.toml`, and a save from a second

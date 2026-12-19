@@ -43,6 +43,10 @@ fn rotate(path: &Path, max: u64) {
 
 /// Writes one line, prefixed with the Unix time in seconds.
 pub fn write(text: impl Display) {
+    crate::tap::emit(|| {
+        let body = serde_json::json!({ "msg": text.to_string() });
+        crate::tap::record(h7_protocol::debug::TapKind::Log, None, None, body)
+    });
     let Some(log) = LOG.get() else { return };
     if h7_core::testkit::fault("log.write").is_err() {
         return;
