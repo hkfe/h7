@@ -17,7 +17,7 @@
 //! events go only to its own runtime and global handlers that opt in.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -800,9 +800,9 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
                 None if start.cwd.is_absolute() => start.cwd.clone(),
                 None => return Err("h7.agents.start: no folder; pass cwd".into()),
             };
-            // One spelling per folder (`repo/.` or `repo/` is `repo`): chats
-            // are listed by it.
-            let folder: PathBuf = folder.components().collect();
+            // One spelling per folder (`repo/.`, `repo/` or `x/../repo` is
+            // `repo`): chats are listed by it.
+            let folder = tidy(&folder);
             if !folder.is_dir() {
                 return Err(format!("no folder {}", folder.display()));
             }
@@ -856,6 +856,26 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
 
 /// The folder a background session was started from: its thread's, else
 /// the window's, else its own.
+/// `path` without `.` and with each `..` taken off the part before it,
+/// as the folder a process started in reports itself.
+fn tidy(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
+            part => out.push(part),
+        }
+    }
+    out
+}
+
 fn base_or(folder: &Path, session: Option<&Session>, here: &Here) -> PathBuf {
     base(session, here).unwrap_or_else(|| folder.to_path_buf())
 }

@@ -104,6 +104,34 @@ async fn a_plugin_starts_a_background_session_the_lists_show() {
     assert!(text.starts_with("no: no folder"), "{text}");
 }
 
+// `../work` from the window's folder was kept as `here/../work`, so the
+// chat's folder did not match the one Claude reports and the lists missed it.
+#[tokio::test]
+async fn a_folder_with_dot_dot_is_spelled_as_the_folder_itself() {
+    let server = Server::start();
+    let work = server.folder("work", "tool.jsonl");
+    let (mut client, here) = with_starter(&server, STARTER).await;
+    let run = json!({"type":"command.run","cwd":here,"name":"bg","args":"../work"});
+    client.request(run).await.unwrap();
+    let id = notice(&mut client).await;
+    assert!(id.starts_with('s'), "{id}");
+    let list = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    let info = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session_id"] == id.as_str())
+        .cloned()
+        .expect("the background session is listed");
+    assert_eq!(
+        dunce(&info["cwd"]),
+        dunce(&Value::String(work.to_string_lossy().into_owned()))
+    );
+}
+
 /// A path without a trailing separator, for comparing.
 fn dunce(value: &Value) -> String {
     value

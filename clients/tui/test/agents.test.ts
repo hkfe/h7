@@ -185,14 +185,15 @@ test("/clear in a thread from another folder starts the new chat in the thread's
     w.server.ui({ kind: "action", name: "open_session", arg: id })
     await waitFor(() => w!.app.session?.session_id === id, "the switch")
     const opens = w.server.received.filter((m) => m.type === "session.open").length
-    // The switch itself lists the folder's chats: only the ones after `/clear` count.
-    const listed = w.server.received.length
     // `/clear` reaches the window as this action.
     w.server.ui({ kind: "action", name: "clear_screen" })
     await waitFor(() => w!.app.session !== undefined && w!.app.session.session_id !== id, "the new chat")
     expect(w.app.session!.cwd).toBe("/work/elsewhere")
     const open = w.server.received.filter((m) => m.type === "session.open").slice(opens)
     expect(open).toHaveLength(1)
+    // The switch itself lists the folder's chats: only the ones after `/clear`'s
+    // open count (one socket, so the switch's list reaches the server first).
+    const listed = w.server.received.indexOf(open[0]!) + 1
     expect(open[0]).toMatchObject({ cwd: "/work/elsewhere" })
     expect(open[0]).not.toHaveProperty("chat_id")
     // The home screen lists the shown folder's chats, not the window's.
@@ -205,6 +206,23 @@ test("/clear in a thread from another folder starts the new chat in the thread's
     expect(w.app.here()).toBe("/work/elsewhere")
     const rows = shown(w, 100, 30)
     expect(rows.some((r) => /\bhere\s+\S+( ago)?\s*│$/.test(r))).toBe(true)
+  } finally {
+    background.close()
+  }
+})
+
+test("an open chat picker closes when the shown chat switches under it", async () => {
+  w = await world()
+  const { Client } = await import("../src/connection/client")
+  const background = await Client.connect(w.address)
+  try {
+    const other = await background.request({ type: "session.open", cwd: "/work/elsewhere" })
+    const id = other.session.session_id
+    await w.app.openChatPicker()
+    expect(w.app.picker?.kind).toBe("chats")
+    w.server.ui({ kind: "action", name: "open_session", arg: id })
+    await waitFor(() => w!.app.session?.session_id === id, "the switch")
+    expect(w.app.picker).toBeUndefined()
   } finally {
     background.close()
   }

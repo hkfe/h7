@@ -964,6 +964,9 @@ export class App {
         this.dropView(key)
         this.sendKey("close", key, before.session_id)
       }
+      // The chat picker was ranked and labelled for the chat left; a
+      // plugin's pick waiting behind it still opens.
+      if (this.picker?.kind === "chats") this.closePicker()
     }
     // The same thread again (back after a drop): its cards still waiting
     // keep what the user did on them (an answer half given, an input
