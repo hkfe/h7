@@ -1629,6 +1629,23 @@ export type PresenceStatus = {
   text: string,
 }
 
+--- An OS notification for h7.os.notify.
+--- @since 1.0
+export type OsNote = {
+  --- First line, at most 120 characters are shown.
+  --- @since 1.0
+  title: string,
+  --- Text under the title, at most 400 characters are shown.
+  --- @since 1.0
+  body: string?,
+  --- Notes with the same tag are about the same thing, such as a thread. At most 64 bytes.
+  --- @since 1.0
+  tag: string?,
+  --- How much the note asks for attention. Defaults to "normal".
+  --- @since 1.0
+  urgency: ("low" | "normal" | "critical")?,
+}
+
 --- A background session to start.
 --- @since 1.0
 export type AgentStart = {
@@ -1930,6 +1947,15 @@ declare h7: {
     --- Read the connection state and a description.
     --- @since 1.0
     status: () -> PresenceStatus,
+  },
+  --- Operating-system services.
+  --- @since 1.0
+  os: {
+    --- Show an OS notification with the notify permission; never for a folder's plugins.
+    --- True once handed on, else false and h7/perm_pending (the first call asks the user
+    --- and shows nothing), h7/perm_denied, h7/too_many or h7/unavailable.
+    --- @since 1.0
+    notify: (note: OsNote) -> (boolean, H7Error?),
   },
   --- Start background sessions with the agents permission.
   --- @since 1.0

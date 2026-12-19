@@ -229,6 +229,8 @@ pub struct Setup {
     pub model: Option<ModelAccess>,
     /// Gives scripts that declare the `presence` permission `h7.presence`.
     pub presence: Option<PresenceAccess>,
+    /// Gives scripts that declare the `notify` permission `h7.os.notify`.
+    pub notify: Option<NotifyAccess>,
     /// Gives scripts that declare the `run` permission `h7.run`.
     pub run: Option<RunAccess>,
     /// Gives scripts that declare the `agents` permission `h7.agents`.
@@ -439,6 +441,39 @@ pub struct PresenceAccess {
     pub set: Arc<dyn Fn(Option<Activity>) + Send + Sync>,
     /// A word (`connected`, `waiting`, `no_client_id`, ...) and a line.
     pub status: Arc<dyn Fn() -> (String, String) + Send + Sync>,
+}
+
+/// What lets plugins show OS notifications (`h7.os.notify`): whether the
+/// user let a plugin, letting it, and handing a note on to be shown. `show`
+/// must not block: the server queues the note for a worker.
+#[derive(Clone)]
+pub struct NotifyAccess {
+    pub allowed: Arc<dyn Fn(&PluginId) -> bool + Send + Sync>,
+    pub allow: Arc<dyn Fn(&PluginId) + Send + Sync>,
+    pub show: ShowNote,
+}
+
+/// Hands plugin `id`'s note on, or says why it will not be shown.
+pub type ShowNote = Arc<dyn Fn(&PluginId, OsNote) -> Result<(), NoteRefused> + Send + Sync>;
+
+/// Why a note is not shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteRefused {
+    /// The plugin sent too many lately.
+    TooMany(String),
+    /// Nothing can show it now.
+    Unavailable(String),
+}
+
+/// A notification a plugin asked for (`h7.os.notify`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OsNote {
+    pub title: String,
+    pub body: String,
+    /// Notes with the same tag are about the same thing (a thread).
+    pub tag: Option<String>,
+    /// `low`, `normal` or `critical`.
+    pub urgency: String,
 }
 
 #[cfg(feature = "discord")]
