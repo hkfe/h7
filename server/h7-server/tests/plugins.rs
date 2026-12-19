@@ -1127,6 +1127,57 @@ async fn a_removed_script_takes_its_segment_theme_and_screen_with_it() {
     );
 }
 
+#[tokio::test]
+async fn a_home_plugin_indexes_and_searches_chats_in_other_projects() {
+    let server = Server::start();
+    without_bundled(&server);
+    let config = server.home.join("config.toml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{text}[plugins.allowed]\nfinder = [\"history\"]\n"),
+    )
+    .unwrap();
+    let project = server.claude_dir().join("projects").join("other");
+    fs::create_dir_all(&project).unwrap();
+    let line = json!({"type":"user","message":{"content":"spot the kingfisher"}});
+    fs::write(project.join("river.jsonl"), format!("{line}\n")).unwrap();
+    script(
+        &server,
+        "finder.luau",
+        r#"--! permissions: history
+           h7.command("findchat", "Find a chat", function(query)
+             local function updated(progress, ctx)
+               if progress.error then
+                 ctx.notify(progress.error)
+               elseif not progress.done then
+                 h7.history.index(updated)
+               else
+                 h7.history.search(query, {limit = 1}, function(hits, ctx)
+                   ctx.notify(hits.error or (hits[1] and hits[1].chat_id) or "no match")
+                 end)
+               end
+             end
+             h7.history.index(updated)
+           end)
+           h7.command("purgechats", "Purge the index", function()
+             h7.history.purge(function(result, ctx)
+               ctx.notify(result.ok and "purged" or result.error)
+             end)
+           end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    assert!(run(&mut client, &Value::Null, &dir, "findchat kingfisher").await);
+    assert_eq!(next_ui(&mut client).await["piece"]["text"], "river");
+    let index = server.home.join("index").join("chats.sqlite");
+    assert!(index.is_file());
+
+    assert!(run(&mut client, &Value::Null, &dir, "purgechats").await);
+    assert_eq!(next_ui(&mut client).await["piece"]["text"], "purged");
+    assert!(!index.exists());
+}
+
 // h7.complete through the server: a plugin's model call runs the user's
 // claude (here fake-claude) headless once the user lets it, and the
 // answer is remembered in config.toml.
