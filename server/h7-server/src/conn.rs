@@ -18,13 +18,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use h7_protocol::caps::{self, CapSet};
+use h7_protocol::debug::TapKind;
 use h7_protocol::framing::{MAX_LINE, encode};
 use h7_protocol::{
-    Agent, ClientDeclaration, ClientMessage, ErrorCode, Event, Limits, MIN_PROTOCOL, PROTOCOL,
-    ServerMessage, SessionInfo, UiPiece, transport,
+    Agent, ClientDeclaration, ClientKind, ClientMessage, ErrorCode, Event, Limits, MIN_PROTOCOL,
+    PROTOCOL, ServerMessage, SessionInfo, UiPiece, transport,
 };
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -33,6 +34,7 @@ use crate::crash;
 use crate::hub::Hub;
 use crate::log;
 use crate::requests::{self, Flow};
+use crate::tap;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -307,13 +309,56 @@ impl Conn {
         self.queue(Outgoing::Attach(Box::new(attach)));
     }
 
+    /// Bytes queued for the client and not yet written.
+    pub fn waiting(&self) -> usize {
+        self.backlog.waiting.load(Ordering::Relaxed)
+    }
+
+    /// The kind the client declared, once it said hello.
+    pub fn kind(&self) -> Option<ClientKind> {
+        self.info().map(|info| info.declaration.kind)
+    }
+
+    /// Whether the client was granted `cap` (none before hello, nor for
+    /// a protocol-6 client).
+    pub fn has(&self, cap: &str) -> bool {
+        self.info().is_some_and(|info| info.caps.has(cap))
+    }
+
     /// Queues without waiting (see [`Backlog`]).
     fn queue(&self, outgoing: Outgoing) {
+        if tap::listening() {
+            self.tap_out(&outgoing);
+        }
         let bytes = outgoing.cost();
         // Counted before the writer can take it.
         self.backlog.queued(bytes);
         if self.outbox.send(outgoing).is_err() {
             self.backlog.written(bytes);
+        }
+    }
+
+    /// What the tap shows of a message queued for this client. A
+    /// `session.open` reply is shown by its size: the transcript is made
+    /// into lines later, by the writer.
+    fn tap_out(&self, outgoing: &Outgoing) {
+        match outgoing {
+            Outgoing::Line(text) => {
+                if let Some(record) = tap::wire(TapKind::WireOut, self.id, self.kind(), text) {
+                    tap::emit(|| record);
+                }
+            }
+            Outgoing::Attach(attach) => tap::emit(|| {
+                let body = json!({
+                    "type": "ok",
+                    "id": attach.id,
+                    "session_id": attach.session_id,
+                    "transcript_events": attach.transcript.len(),
+                    "seq": attach.seq,
+                });
+                tap::record(TapKind::WireOut, Some(self.id), self.kind(), body)
+            }),
+            Outgoing::Flush(_) => {}
         }
     }
 
@@ -383,6 +428,7 @@ where
     };
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     log::write(format!("client {} connected", conn.id));
+    life(conn.id, None, json!({"event": "connected"}));
     // A stalled outbox can drop the reader while a blocking server.stop
     // is already running, or while the lanes drain after one. Keep what
     // is known of it until we can notify the server.
@@ -443,6 +489,11 @@ where
         let _ = writer.await;
     }
     log::write(format!("client {id} disconnected"));
+    life(
+        id,
+        None,
+        json!({"event": "disconnected", "stopping": stopping}),
+    );
     if stopping {
         stop.notify_one();
     }
@@ -485,6 +536,8 @@ async fn read_requests(
 ) -> bool {
     let mut reader = BufReader::new(read);
     let mut greeted = false;
+    // This client's `debug.tap`, while it runs.
+    let mut tapping: Option<tap::Tapping> = None;
     loop {
         let line = match read_line(&mut reader).await {
             Ok(Some(Line::Text(line))) => line,
@@ -517,6 +570,11 @@ async fn read_requests(
             // they are gone. The window waits for a server instead.
             log::write(format!("client {}: the server is stopping", conn.id));
             return false;
+        }
+        if tap::listening()
+            && let Some(record) = tap::wire(TapKind::WireIn, conn.id, conn.kind(), &line)
+        {
+            tap::emit(|| record);
         }
         let message = match parse(&line) {
             Ok(message) => message,
@@ -608,6 +666,17 @@ async fn read_requests(
             };
             let before = hub.note_instance(&info);
             log::write(hello_line(&info, before));
+            life(
+                conn.id,
+                Some(info.declaration.kind),
+                json!({
+                    "event": "hello",
+                    "protocol": info.protocol,
+                    "declaration": info.declaration,
+                    "caps": info.caps.names(),
+                    "was": before,
+                }),
+            );
             let _ = conn.info.set(info);
             greeted = true;
             let v7 = spoken >= 7;
@@ -642,6 +711,9 @@ async fn read_requests(
             );
             continue;
         }
+        let Some(message) = debug_request(conn, hub, &mut tapping, message).await else {
+            continue;
+        };
         if let Some(lanes) = lanes.as_mut() {
             if let Some(wait) = lanes.dispatch(conn, message, line.len() as u64) {
                 // Don't let EOF or another request race the stop notification.
@@ -669,6 +741,107 @@ async fn read_requests(
             Err(e) => failed(conn, request_id, &e.to_string()),
         }
     }
+}
+
+/// A `life` record for the tap.
+fn life(conn: u64, kind: Option<ClientKind>, body: Value) {
+    tap::emit(|| tap::record(TapKind::Life, Some(conn), kind, body));
+}
+
+/// Answers `debug.*` (for a client granted `debug`), and refuses what a
+/// `debug` client may not send: it only watches. The message back when
+/// it is an ordinary request.
+async fn debug_request(
+    conn: &Conn,
+    hub: &Arc<Hub>,
+    tapping: &mut Option<tap::Tapping>,
+    message: ClientMessage,
+) -> Option<ClientMessage> {
+    let id = message.id();
+    let is_debug = matches!(
+        message,
+        ClientMessage::DebugTap { .. }
+            | ClientMessage::DebugUntap { .. }
+            | ClientMessage::DebugState { .. }
+    );
+    if is_debug && !conn.has(caps::DEBUG) {
+        conn.error(
+            Some(id),
+            ErrorCode::Forbidden,
+            "debug requests need the debug capability (protocol 7)",
+        );
+        return None;
+    }
+    match message {
+        ClientMessage::DebugTap { filter, .. } => {
+            // The old tap stops first: one stream per client.
+            *tapping = None;
+            *tapping = Some(tap::Tapping::start(
+                conn.clone(),
+                filter.unwrap_or_default(),
+            ));
+            conn.ok(id, json!({}));
+            None
+        }
+        ClientMessage::DebugUntap { .. } => {
+            let was = tapping.take().is_some();
+            conn.ok(id, json!({ "tapping": was }));
+            None
+        }
+        ClientMessage::DebugState { .. } => {
+            let (hub, request_conn) = (Arc::clone(hub), conn.clone());
+            let state = tokio::task::spawn_blocking(move || debug_state(&hub)).await;
+            match state {
+                Ok(state) => request_conn.ok(id, state),
+                Err(e) => failed(&request_conn, id, &e.to_string()),
+            }
+            None
+        }
+        listed @ (ClientMessage::SessionsList { .. }
+        | ClientMessage::ChatsList { .. }
+        | ClientMessage::BackendsList { .. }) => Some(listed),
+        other if conn.kind() == Some(ClientKind::Debug) => {
+            conn.error(
+                Some(other.id()),
+                ErrorCode::Forbidden,
+                "a debug client is read-only",
+            );
+            None
+        }
+        other => Some(other),
+    }
+}
+
+/// `debug.state`: this server, and every client that said hello.
+fn debug_state(hub: &Hub) -> Value {
+    let clients: Vec<Value> = (hub.clients().into_iter())
+        .map(|c| {
+            json!({
+                "conn": c.conn,
+                "kind": c.kind,
+                "name": c.name,
+                "version": c.version,
+                "label": c.label,
+                "platform": c.platform,
+                "caps": c.caps,
+                "instance": c.instance,
+                "protocol": c.protocol,
+                "session": c.session,
+                "since": c.since,
+            })
+        })
+        .collect();
+    json!({
+        "server": {
+            "version": env!("CARGO_PKG_VERSION"),
+            "protocol": [MIN_PROTOCOL, PROTOCOL],
+            "pid": std::process::id(),
+            "epoch": hub.epoch(),
+            "home": hub.core.h7_home().display().to_string(),
+            "tappers": tap::tappers(),
+        },
+        "clients": clients,
+    })
 }
 
 /// Runs on the blocking pool, whichever way the request got there.
@@ -735,7 +908,10 @@ fn lane(message: &ClientMessage) -> Lane {
         | SessionsList { .. }
         | CommandsList { .. }
         | SessionAgent { .. }
-        | BackendsList { .. } => Lane::Read,
+        | BackendsList { .. }
+        | DebugTap { .. }
+        | DebugUntap { .. }
+        | DebugState { .. } => Lane::Read,
     }
 }
 

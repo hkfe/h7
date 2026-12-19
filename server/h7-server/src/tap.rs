@@ -1,0 +1,372 @@
+//! The debug tap: a bus every connection, the log and the hub can put
+//! records on, and each `debug.tap` client reads (see
+//! `h7_protocol::debug`). Nothing is built while nobody listens: callers
+//! pass [`emit`] a closure.
+//!
+//! Records are bounded and redacted here, always: a body is at most
+//! [`MAX_BODY`] bytes of JSON, secrets (`nonce`, `proof`, `token`, ...)
+//! become `"…"`, and image data becomes its size and hash.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use h7_protocol::debug::{TapFilter, TapKind, TapRecord};
+use h7_protocol::{ClientKind, ServerMessage};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::task::JoinHandle;
+
+use crate::conn::{Conn, line};
+
+/// Records waiting for the slowest tapper. Past this it gets `lost`.
+const CAPACITY: usize = 2048;
+
+/// The most a record's body takes as JSON.
+pub const MAX_BODY: usize = 32 * 1024;
+
+/// A string longer than this is cut first, when a body is too big.
+const LONG: usize = 1024;
+
+/// Tap records wait while this much waits for the tapper already: they
+/// never push a debug client toward the outbox's limits (see `conn`).
+const TAP_BACKLOG: usize = 1024 * 1024;
+
+/// Keys whose values never reach a tapper.
+const SECRETS: &[&str] = &[
+    "nonce",
+    "proof",
+    "token",
+    "key",
+    "secret",
+    "password",
+    "authorization",
+    "api_key",
+];
+
+static BUS: OnceLock<broadcast::Sender<Arc<TapRecord>>> = OnceLock::new();
+static TAPPERS: AtomicUsize = AtomicUsize::new(0);
+
+fn bus() -> &'static broadcast::Sender<Arc<TapRecord>> {
+    BUS.get_or_init(|| broadcast::channel(CAPACITY).0)
+}
+
+/// Whether anyone is tapping: when not, [`emit`] builds nothing.
+pub fn listening() -> bool {
+    TAPPERS.load(Ordering::Relaxed) > 0
+}
+
+/// How many clients are tapping.
+pub fn tappers() -> usize {
+    TAPPERS.load(Ordering::Relaxed)
+}
+
+/// Puts the record `make` builds on the bus, if anyone listens.
+pub fn emit(make: impl FnOnce() -> TapRecord) {
+    if !listening() {
+        return;
+    }
+    let _ = bus().send(Arc::new(make()));
+}
+
+/// Unix time in microseconds.
+pub fn now_us() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0)
+}
+
+/// A record about connection `conn` (of `kind`, once known).
+pub fn record(
+    kind: TapKind,
+    conn: Option<u64>,
+    client_kind: Option<ClientKind>,
+    body: Value,
+) -> TapRecord {
+    let session = session_of(&body);
+    let sensitive = kind != TapKind::Life && sensitive(&body);
+    TapRecord {
+        ts_us: now_us(),
+        kind,
+        conn,
+        client_kind,
+        session,
+        bytes: None,
+        sensitive,
+        body: bound(body),
+    }
+}
+
+/// A line on the wire, in or out. `None` for a line the tap must not see
+/// (its own `tap` messages).
+pub fn wire(
+    kind: TapKind,
+    conn: u64,
+    client_kind: Option<ClientKind>,
+    text: &str,
+) -> Option<TapRecord> {
+    if text.starts_with(r#"{"type":"tap""#) {
+        return None;
+    }
+    let body = serde_json::from_str(text.trim_end())
+        .unwrap_or_else(|_| json!({"unparsed": cut(text.trim_end(), LONG)}));
+    let mut record = record(kind, Some(conn), client_kind, body);
+    record.bytes = Some(text.len() as u64);
+    Some(record)
+}
+
+/// The thread a message is about, where it says.
+fn session_of(body: &Value) -> Option<String> {
+    let found = body
+        .get("session_id")
+        .or_else(|| body.pointer("/session/session_id"))
+        .or_else(|| body.pointer("/result/session/session_id"));
+    found.and_then(Value::as_str).map(String::from)
+}
+
+/// Whether a body can hold what a person typed or a model said.
+fn sensitive(body: &Value) -> bool {
+    let kind = body.get("type").and_then(Value::as_str).unwrap_or("");
+    matches!(
+        kind,
+        "session.send"
+            | "session.approve"
+            | "session.answer"
+            | "command.run"
+            | "ui.key"
+            | "ok"
+            | "event"
+            | "transcript"
+            | "ui"
+            | "chats_changed"
+            | "sessions_changed"
+    ) || body.get("msg").is_some()
+}
+
+/// `body` with secrets and image data replaced and, if it is still over
+/// [`MAX_BODY`], long strings cut; if even that is too big, a summary.
+pub fn bound(body: Value) -> Value {
+    let body = redact(body);
+    if size(&body) <= MAX_BODY {
+        return body;
+    }
+    let cut = shorten(body.clone());
+    if size(&cut) <= MAX_BODY {
+        return cut;
+    }
+    let mut summary = Map::new();
+    for key in ["type", "id", "kind", "session_id", "code"] {
+        if let Some(value) = body.get(key) {
+            summary.insert(key.into(), shorten(value.clone()));
+        }
+    }
+    summary.insert("cut".into(), json!(size(&body)));
+    Value::Object(summary)
+}
+
+fn size(value: &Value) -> usize {
+    serde_json::to_string(value).map_or(0, |text| text.len())
+}
+
+fn redact(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let image = map.contains_key("media_type") && map.contains_key("data");
+            let out = map.into_iter().map(|(key, value)| {
+                let lower = key.to_ascii_lowercase();
+                let value = if SECRETS.contains(&lower.as_str()) && !value.is_null() {
+                    json!("…")
+                } else if image && key == "data" {
+                    let data = value.as_str().unwrap_or_default();
+                    let hash = Sha256::digest(data.as_bytes());
+                    let hex: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+                    json!({"bytes": data.len(), "sha256": hex})
+                } else {
+                    redact(value)
+                };
+                (key, value)
+            });
+            Value::Object(out.collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(redact).collect()),
+        other => other,
+    }
+}
+
+fn shorten(value: Value) -> Value {
+    match value {
+        Value::String(text) if text.len() > LONG => Value::String(cut(&text, LONG)),
+        Value::Object(map) => {
+            Value::Object(map.into_iter().map(|(k, v)| (k, shorten(v))).collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(shorten).collect()),
+        other => other,
+    }
+}
+
+/// The first `max` bytes of `text` (at a character boundary), and how
+/// many more there were.
+fn cut(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…(+{} bytes)", &text[..end], text.len() - end)
+}
+
+/// One `debug.tap`: records that pass `filter` go to the tapper's
+/// connection until this is dropped (`debug.untap`, another `debug.tap`,
+/// or the client leaving).
+pub struct Tapping(JoinHandle<()>);
+
+impl Drop for Tapping {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Counts a tapper while it lives.
+struct Subscriber(broadcast::Receiver<Arc<TapRecord>>);
+
+impl Subscriber {
+    fn new() -> Subscriber {
+        TAPPERS.fetch_add(1, Ordering::Relaxed);
+        Subscriber(bus().subscribe())
+    }
+}
+
+impl Drop for Subscriber {
+    fn drop(&mut self) {
+        TAPPERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Tapping {
+    /// Starts forwarding to `conn`. A tapper that reads slowly loses
+    /// records (and is told how many) but is never disconnected for it,
+    /// and never slows anyone else.
+    pub fn start(conn: Conn, filter: TapFilter) -> Tapping {
+        let mut listener = Subscriber::new();
+        Tapping(tokio::spawn(async move {
+            let mut lost: u64 = 0;
+            loop {
+                let record = match listener.0.recv().await {
+                    Ok(record) => record,
+                    Err(RecvError::Lagged(n)) => {
+                        lost += n;
+                        continue;
+                    }
+                    Err(RecvError::Closed) => return,
+                };
+                if !filter.matches(&record, Some(conn.id)) {
+                    continue;
+                }
+                if conn.waiting() > TAP_BACKLOG {
+                    lost += 1;
+                    continue;
+                }
+                if lost > 0 {
+                    let note = TapRecord {
+                        ts_us: now_us(),
+                        kind: TapKind::Lost,
+                        conn: None,
+                        client_kind: None,
+                        session: None,
+                        bytes: None,
+                        sensitive: false,
+                        body: json!({ "lost": lost }),
+                    };
+                    conn.send_line(line(&ServerMessage::Tap { record: note }));
+                    lost = 0;
+                }
+                let message = ServerMessage::Tap {
+                    record: (*record).clone(),
+                };
+                conn.send_line(line(&message));
+            }
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn emit_builds_nothing_when_nobody_listens() {
+        // Other tests in this binary may tap; this one only runs the
+        // check when nobody does.
+        if listening() {
+            return;
+        }
+        let mut built = 0;
+        emit(|| {
+            built += 1;
+            record(TapKind::Log, None, None, json!({}))
+        });
+        assert_eq!(built, 0);
+    }
+
+    #[test]
+    fn secrets_and_images_are_replaced() {
+        let body = json!({"type":"hello","nonce":"abc","declaration":{"name":"x"},
+            "nested":{"Token":"t","list":[{"password":"p"}]},
+            "attachments":[{"kind":"image","media_type":"image/png","data":"aGVsbG8="}]});
+        let out = bound(body);
+        assert_eq!(out["nonce"], "…");
+        assert_eq!(out["nested"]["Token"], "…");
+        assert_eq!(out["nested"]["list"][0]["password"], "…");
+        assert_eq!(out["declaration"]["name"], "x");
+        assert_eq!(out["attachments"][0]["data"]["bytes"], 8);
+        assert_eq!(
+            out["attachments"][0]["data"]["sha256"]
+                .as_str()
+                .unwrap()
+                .len(),
+            16
+        );
+        assert_eq!(out["attachments"][0]["media_type"], "image/png");
+    }
+
+    #[test]
+    fn a_big_body_is_cut_to_fit() {
+        let text = "é".repeat(40_000);
+        let out = bound(json!({"type":"session.send","text":text}));
+        assert!(size(&out) <= MAX_BODY);
+        let shown = out["text"].as_str().unwrap();
+        assert!(shown.ends_with("bytes)"), "{shown}");
+        assert_eq!(out["type"], "session.send");
+
+        let many: Vec<String> = (0..100).map(|_| "x".repeat(900)).collect();
+        let out = bound(json!({"type":"ok","id":4,"result":many}));
+        assert!(size(&out) <= MAX_BODY);
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["id"], 4);
+        assert!(out["cut"].as_u64().unwrap() > MAX_BODY as u64);
+    }
+
+    #[test]
+    fn a_tap_line_is_never_tapped_and_a_wire_record_knows_its_thread() {
+        let tap = r#"{"type":"tap","record":{}}"#;
+        assert!(wire(TapKind::WireOut, 1, None, tap).is_none());
+        let send = r#"{"type":"session.send","id":3,"session_id":"s1-2","text":"hi"}"#;
+        let record = wire(TapKind::WireIn, 1, Some(ClientKind::Tui), send).unwrap();
+        assert_eq!(record.session.as_deref(), Some("s1-2"));
+        assert_eq!(record.bytes, Some(send.len() as u64));
+        assert!(record.sensitive);
+        let list = wire(
+            TapKind::WireIn,
+            1,
+            None,
+            r#"{"type":"sessions.list","id":1}"#,
+        );
+        assert!(!list.unwrap().sensitive);
+    }
+}

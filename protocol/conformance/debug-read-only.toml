@@ -1,0 +1,34 @@
+# A debug client only watches: it may list, tap and read the state, and
+# anything that would change a thread or run a plugin is refused.
+name = "debug-read-only"
+
+[client.a]
+no_hello = true
+
+[[step]]
+send = { type = "hello", protocol = 7, min_protocol = 6, client = "h7-debug", version = "0.3.0", declaration = { kind = "debug", name = "h7-debug", version = "0.3.0", caps = ["errors.v2", "debug"], instance = "0123456789abcdef" } }
+expect = { type = "hello_ok", protocol = 7, caps = { "$all" = ["errors.v2", "debug"] } }
+
+[[step]]
+send = { type = "session.open", cwd = "" }
+expect = { type = "error", code = "forbidden" }
+
+[[step]]
+send = { type = "commands.list", cwd = "" }
+expect = { type = "error", code = "forbidden" }
+
+[[step]]
+send = { type = "sessions.list" }
+expect = { type = "ok", result = { sessions = [] } }
+
+[[step]]
+send = { type = "debug.state" }
+expect = { type = "ok", result = { server = { protocol = [6, 7] } } }
+
+[[step]]
+send = { type = "debug.tap", filter = { kinds = ["life"] } }
+expect = { type = "ok" }
+
+[[step]]
+send = { type = "debug.untap" }
+expect = { type = "ok", result = { tapping = true } }
