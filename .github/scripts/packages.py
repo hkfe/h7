@@ -19,8 +19,10 @@ build.yml packs them). Into OUT (default DIST) it writes:
 Each recipe covers the targets DIST has archives for, and points at the
 release's download URLs. Every install it makes holds a `packaged-by`
 file next to h7 (brew, scoop, deb), so `h7 update` says which package
-manager updates it instead of updating it itself. Publishing the recipes
-to a tap, a bucket or winget-pkgs is done by hand: docs/packages.md.
+manager updates it instead of updating it itself. tag-release.yml copies
+the formula and the manifests into this repository (HomebrewFormula/,
+packaging/scoop/, packaging/winget/), which serves the tap and the Scoop
+install: docs/packages.md.
 """
 
 from __future__ import annotations
