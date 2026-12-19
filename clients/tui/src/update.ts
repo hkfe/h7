@@ -1,4 +1,4 @@
-// `h7 update [--check | --rollback] [--pre] [--path]`: runs the Python
+// `h7 update [--check | --rollback] [--channel NAME | --pr N] [--path]`: runs the Python
 // updater (`tools/h7up`), found and started the way `h7 plugin` runs h7pkg.
 // An H7 that `python install.py` installed is rebuilt from its clone; one
 // unpacked from a release archive gets the latest GitHub release (checked

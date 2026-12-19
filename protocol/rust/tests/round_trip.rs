@@ -352,10 +352,22 @@ fn server_messages() {
                 max_line: 16,
                 backlog: 4,
                 max_backlog: 64,
+                in_flight: None,
+                in_flight_bytes: None,
             }),
         },
         json!({"type":"hello_ok","id":1,"protocol":7,"server_version":"0.3.0","epoch":7,"conn":17,
                "caps":["ui.list"],"limits":{"max_line":16,"backlog":4,"max_backlog":64}}),
+    );
+    check(
+        Limits {
+            max_line: 16,
+            backlog: 4,
+            max_backlog: 64,
+            in_flight: Some(64),
+            in_flight_bytes: Some(32),
+        },
+        json!({"max_line":16,"backlog":4,"max_backlog":64,"in_flight":64,"in_flight_bytes":32}),
     );
     check(S::ServerStopping {}, json!({"type":"server_stopping"}));
     check(
