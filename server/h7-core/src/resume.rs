@@ -33,6 +33,10 @@ pub const GRACE_MS: u64 = 30_000;
 /// The wait after the first failed run; it doubles with each further one.
 pub const BACKOFF_MS: u64 = 60_000;
 
+/// How long a limit with no known reset is taken to last: the plan's
+/// session window.
+pub const LIMIT_WINDOW_MS: u64 = 5 * 60 * 60 * 1000;
+
 /// What it sends to resume.
 pub const CONTINUE: &str = "continue";
 
@@ -86,10 +90,10 @@ pub struct Resume {
     cut: bool,
     /// Failed resumed runs in a row.
     failures: u32,
-    /// The plan's last limit: `Some(reset)` while limited, with the reset
-    /// (Unix ms) if known. A limit equal to the last one is not told
-    /// again, so it is kept here.
-    limit: Option<Option<u64>>,
+    /// The plan's last limit: `Some((reset, seen))` while limited, with
+    /// the reset (Unix ms) if known and when it was told (Unix ms). A
+    /// limit equal to the last one is not told again, so it is kept here.
+    limit: Option<(Option<u64>, u64)>,
     /// The wait started while its turn still ran.
     from_turn: bool,
     /// It gave up or Esc stopped it: no new wait until a new turn
@@ -178,7 +182,7 @@ impl Resume {
                 Vec::new()
             }
             Event::Limits(limits) => {
-                self.limit = limits.limited.then_some(limits.resets_at_ms);
+                self.limit = limits.limited.then_some((limits.resets_at_ms, now));
                 if limits.limited {
                     self.limited(limits.resets_at_ms, now)
                 } else {
@@ -289,9 +293,12 @@ impl Resume {
     }
 
     /// `Some(reset)` if the plan is still limited at `now`, with the reset
-    /// (Unix ms) if known.
+    /// (Unix ms) if known. A limit with no known reset lasts at most
+    /// [`LIMIT_WINDOW_MS`] from when it was told.
     fn still_limited(&self, now: u64) -> Option<Option<u64>> {
-        self.limit.filter(|reset| reset.is_none_or(|ms| ms > now))
+        let (reset, seen) = self.limit?;
+        let ends = reset.unwrap_or(seen.saturating_add(LIMIT_WINDOW_MS));
+        (ends > now).then_some(reset)
     }
 
     /// The reset (Unix ms) of a limit still in force at `now`, if known.
@@ -926,6 +933,33 @@ mod tests {
         assert_eq!(after, [Action::GaveUp]);
         assert_eq!(first, T0 + BACKOFF_MS);
         assert_eq!(last, T0 + 4 * BACKOFF_MS + 2);
+    }
+
+    #[test]
+    fn a_limit_with_no_known_reset_ends_after_the_window() {
+        let mut resume = Resume::default();
+        resume.event(&user("fix it"), T0);
+        resume.event(&limited(None), T0);
+        resume.event(&ended(true), T0);
+        for _ in 0..MAX_FAILURES {
+            resume_run(&mut resume, false);
+        }
+        // Hours later a new turn fails for another reason (network, 5xx):
+        // the limit is long over, so nothing waits.
+        let later = T0 + LIMIT_WINDOW_MS;
+        resume.event(&user("again"), later);
+        assert!(resume.event(&ended(true), later).is_empty());
+        assert!(!resume.waiting());
+        // Within the window it still counts as limited.
+        let mut resume = Resume::default();
+        resume.event(&limited(None), T0);
+        resume.event(&user("fix it"), T0 + MIN);
+        assert_eq!(
+            resume.event(&ended(true), T0 + MIN),
+            [Action::Waiting {
+                at_ms: T0 + MIN + BACKOFF_MS
+            }]
+        );
     }
 
     #[test]

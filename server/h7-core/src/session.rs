@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
 use crate::gate::{self, Eligible, Final, GateRequest, Offer, Policy, RuleScope, Verdicts};
+use crate::resume::{self, Action, Resume};
 use crate::rules::Rule;
 
 /// What a session's listeners hear: its events, and what they changed
@@ -207,6 +208,14 @@ struct State {
     /// at. Until Claude gives it its own id, each launch forks again: a
     /// plain resume would continue the chat it forks.
     fork: Option<(String, Option<String>)>,
+    /// "Resume at" (spec §18 R7): it follows every event the session
+    /// passes on.
+    resume: Resume,
+    /// What it asked for and the session has not done yet: see
+    /// [`resume_now`].
+    resumed: Vec<Action>,
+    /// When the timer that calls [`Resume::tick`] fires, if one runs.
+    resume_timer: Option<u64>,
 }
 
 impl Session {
@@ -286,6 +295,9 @@ impl Session {
             store: None,
             trust: None,
             fork: None,
+            resume: Resume::default(),
+            resumed: Vec::new(),
+            resume_timer: None,
         };
         Session {
             inner: Arc::new(Inner {
@@ -532,6 +544,9 @@ impl Session {
                 state.broadcast(ended);
                 state.tell(changes);
             }
+            state.resume.close();
+            state.resumed.clear();
+            state.resume_timer = None;
             claude
         };
         if let Some(claude) = claude {
@@ -617,6 +632,7 @@ impl Session {
         state.claude_mut()?.send(text, images)?;
         state.broadcast(Event::UserMessage { text: text.into() });
         state.status.busy = true;
+        resume_now(&self.inner, &mut state);
         Ok(())
     }
 
@@ -770,13 +786,29 @@ impl Session {
         state.claude_mut()?.answer(request_id, &input, &answers)
     }
 
-    /// Stops the running turn.
+    /// Stops the running turn. Esc: it also cancels a wait to resume after
+    /// a usage limit; with no turn running, that is all it does.
     pub fn interrupt(&self) -> io::Result<()> {
         let mut state = self.state();
+        let waited = state.resume.waiting();
+        let cancelled = state.resume.cancel();
+        state.resumed.extend(cancelled);
+        resume_now(&self.inner, &mut state);
+        if waited && !state.status.busy {
+            return Ok(());
+        }
         match state.claude.as_mut() {
             Some(claude) => claude.interrupt(),
             None => Ok(()),
         }
+    }
+
+    /// Turns "resume at" on or off (on by default, decision D5); off ends a
+    /// wait quietly.
+    pub fn set_auto_resume(&self, on: bool) {
+        let mut state = self.state();
+        state.resume.set_enabled(on);
+        resume_now(&self.inner, &mut state);
     }
 
     /// Switches the model now, or for the launch if `claude` is not running.
@@ -943,7 +975,61 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     if turn_ended {
         state.send_queued();
     }
+    resume_now(inner, &mut state);
     true
+}
+
+/// Does what "resume at" asked for: tells the thread, sends
+/// [`resume::CONTINUE`] (off the lock, as a message from the user would
+/// be), and keeps one timer for [`Resume::due`].
+fn resume_now(inner: &Arc<Inner>, state: &mut State) {
+    for action in std::mem::take(&mut state.resumed) {
+        state.broadcast(Event::Notice {
+            text: action.notice(clock),
+        });
+        if action == Action::Send {
+            let session = Session {
+                inner: Arc::clone(inner),
+            };
+            thread::spawn(move || {
+                if session.send(resume::CONTINUE).is_err() {
+                    let mut state = session.state();
+                    let failed = state.resume.send_failed(now_ms());
+                    state.resumed.extend(failed);
+                    resume_now(&session.inner, &mut state);
+                }
+            });
+        }
+    }
+    let due = state.resume.due();
+    if due != state.resume_timer {
+        state.resume_timer = due;
+        if let Some(at) = due {
+            let inner = Arc::downgrade(inner);
+            thread::spawn(move || resume_timer(inner, at));
+        }
+    }
+}
+
+/// Waits until `at` (Unix ms), then calls [`Resume::tick`], unless the
+/// session has since moved the wait or ended.
+fn resume_timer(inner: Weak<Inner>, at: u64) {
+    thread::sleep(Duration::from_millis(at.saturating_sub(now_ms())));
+    let Some(inner) = inner.upgrade() else { return };
+    let mut state = inner.state.lock().unwrap_or_else(|p| p.into_inner());
+    if state.resume_timer != Some(at) {
+        return;
+    }
+    state.resume_timer = None;
+    let actions = state.resume.tick(now_ms().max(at));
+    state.resumed.extend(actions);
+    resume_now(&inner, &mut state);
+}
+
+/// `HH:MM UTC` of Unix time `ms`, for the notices.
+fn clock(ms: u64) -> String {
+    let minutes = ms / 60_000 % (24 * 60);
+    format!("{:02}:{:02} UTC", minutes / 60, minutes % 60)
 }
 
 /// Asks the hooks about one request: `done` gets their answers, or `None`
@@ -1507,6 +1593,8 @@ impl State {
     }
 
     fn broadcast(&mut self, event: Event) {
+        let resumed = self.resume.event(&event, now_ms());
+        self.resumed.extend(resumed);
         self.version += 1;
         self.subscribers.retain(|s| s.send(event.clone()).is_ok());
         let update = Update::Event(event);
