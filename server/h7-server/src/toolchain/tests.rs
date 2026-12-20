@@ -399,7 +399,10 @@ fn offline_installs_from_a_folder_without_the_network() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("fake.zip"), &archive).unwrap();
 
-    let installed = chain.install_offline(home.path(), dir.path()).unwrap();
+    let installed = chain
+        .install_offline(home.path(), dir.path())
+        .unwrap()
+        .installed;
     assert_eq!(installed.len(), 1);
     assert_eq!(installed[0].0, "fake-tool");
     assert_eq!(fs::read(&installed[0].1).unwrap(), BINARY);
@@ -417,10 +420,45 @@ fn offline_refuses_a_mismatch() {
     let home = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
 
+    // fake-tool is not one `h7 plugin check` runs: refused, but no error.
     fs::write(dir.path().join("fake.zip"), b"tampered").unwrap();
-    let error = chain.install_offline(home.path(), dir.path()).unwrap_err();
-    assert!(error.contains("SHA-256"), "{error}");
+    let done = chain.install_offline(home.path(), dir.path()).unwrap();
+    assert!(done.installed.is_empty());
+    assert_eq!(done.failed[0].0, "fake-tool");
+    assert!(done.failed[0].1.contains("SHA-256"), "{done:?}");
     assert!(!installed_at(home.path(), &chain, "fake-tool").exists());
+
+    // A check tool's refused archive fails the install.
+    let chain = offline_chain(&["selene"]);
+    fs::write(dir.path().join("selene.zip"), b"tampered").unwrap();
+    let error = chain.install_offline(home.path(), dir.path()).unwrap_err();
+    assert!(
+        error.contains("refused selene") && error.contains("SHA-256"),
+        "{error}"
+    );
+    assert!(!installed_at(home.path(), &chain, "selene").exists());
+}
+
+#[test]
+fn a_tampered_luau_lsp_archive_offline_is_a_line_and_the_configs_are_written() {
+    let chain = offline_chain(&["luau-analyze", "luau-lsp", "selene", "stylua"]);
+    let home = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for tool in ["luau-analyze", "selene", "stylua"] {
+        fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
+    }
+    fs::write(dir.path().join("luau-lsp.zip"), b"tampered").unwrap();
+
+    let lines = run(&chain, home.path(), Some(dir.path()), |_, _| Ok(())).unwrap();
+    assert!(
+        lines[1].starts_with("luau-lsp: refused luau-lsp: ") && lines[1].contains("SHA-256"),
+        "{lines:?}"
+    );
+    assert!(!installed_at(home.path(), &chain, "luau-lsp").exists());
+    for tool in ["luau-analyze", "selene", "stylua"] {
+        assert!(installed_at(home.path(), &chain, tool).is_file());
+    }
+    assert!(home.path().join("tools").join("h7.yml").is_file());
 }
 
 #[test]
@@ -446,7 +484,10 @@ fn offline_installs_what_it_has_and_names_every_missing_archive() {
     for tool in ["luau-analyze", "selene"] {
         fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
     }
-    let installed = chain.install_offline(home.path(), dir.path()).unwrap();
+    let installed = chain
+        .install_offline(home.path(), dir.path())
+        .unwrap()
+        .installed;
     let names: Vec<&str> = installed.iter().map(|(tool, _)| tool.as_str()).collect();
     assert_eq!(names, ["luau-analyze", "selene", "stylua"]);
 
@@ -455,20 +496,42 @@ fn offline_installs_what_it_has_and_names_every_missing_archive() {
 }
 
 #[test]
-fn a_platform_check_cannot_run_on_is_named_before_any_archive() {
-    // Only stylua is built here, and its archive is missing too.
-    let chain = offline_chain(&["stylua"]);
+fn a_platform_check_cannot_run_on_still_gets_what_is_built() {
+    // Only stylua and luau-lsp are built here.
+    let chain = offline_chain(&["luau-lsp", "stylua"]);
     let home = tempfile::tempdir().unwrap();
     let dir = tempfile::tempdir().unwrap();
+    let cannot = format!(
+        "`h7 plugin check` cannot run on {}: no build of luau-analyze, selene",
+        platform()
+    );
+
+    // Their archives are missing: both are named.
     let error = run(&chain, home.path(), Some(dir.path()), |_, _| Ok(())).unwrap_err();
     assert_eq!(
         error,
         format!(
-            "`h7 plugin check` cannot run on {}: no build of luau-analyze, selene",
-            platform()
+            "{cannot}\n{} lacks luau-lsp.zip, stylua.zip",
+            dir.path().display()
         )
     );
-    assert!(!home.path().join("tools").exists());
+
+    // They are there: installed, and the command still fails.
+    for tool in ["luau-lsp", "stylua"] {
+        fs::write(dir.path().join(format!("{tool}.zip")), archive_of(tool)).unwrap();
+    }
+    let error = run(&chain, home.path(), Some(dir.path()), |_, _| Ok(())).unwrap_err();
+    let lsp = installed_at(home.path(), &chain, "luau-lsp");
+    let stylua = installed_at(home.path(), &chain, "stylua");
+    assert_eq!(
+        error,
+        format!(
+            "{cannot}\nluau-lsp: {}\nstylua: {}",
+            lsp.display(),
+            stylua.display()
+        )
+    );
+    assert!(lsp.is_file() && stylua.is_file());
 }
 
 #[test]
@@ -579,7 +642,16 @@ fn a_loader_refusal_is_told_from_a_tool_that_ran() {
         None
     );
     assert_eq!(start_failure(Some(0), ""), None);
-    assert_eq!(start_failure(None, ""), None);
+    assert_eq!(start_failure(Some(-1), ""), None);
+    // A tool that crashed did not run: a signal (SIGILL, SIGSEGV) on
+    // Unix, a crash code on Windows.
+    assert!(start_failure(None, "").is_some_and(|why| why.contains("crashed")));
+    for code in [0xC000_0005_u32, 0xC000_001D] {
+        assert!(
+            start_failure(Some(code.cast_signed()), "").is_some_and(|why| why.contains("crashed")),
+            "{code:#x}"
+        );
+    }
 }
 
 #[test]
@@ -628,7 +700,8 @@ fn offline_refuses_an_archive_over_the_limit() {
     file.set_len(MAX_BYTES + 1).unwrap();
     drop(file);
 
-    let error = chain.install_offline(home.path(), dir.path()).unwrap_err();
+    let done = chain.install_offline(home.path(), dir.path()).unwrap();
+    let error = &done.failed[0].1;
     assert!(
         error.contains("fake.zip") && error.contains("128 MiB"),
         "{error}"

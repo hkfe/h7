@@ -62,6 +62,15 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long [`Toolchain::runs`] waits for a tool's `--version`.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// What an install did.
+#[derive(Debug, Default)]
+pub struct Installs {
+    /// Each installed tool's binary.
+    pub installed: Vec<(String, PathBuf)>,
+    /// Tools outside [`CHECK_TOOLS`] that could not be installed, with why.
+    pub failed: Vec<(String, String)>,
+}
+
 /// Tools by name.
 #[derive(Debug)]
 pub struct Toolchain {
@@ -164,16 +173,12 @@ impl Toolchain {
     }
 
     /// Installs every tool built for this platform whose archive is in
-    /// `dir` (named as its URL ends), and returns each installed tool's
-    /// binary. Tools already installed are kept. Fails, naming every
-    /// archive missing, when a tool in [`CHECK_TOOLS`] is still not
-    /// installed, or when an archive is there but refused.
-    pub fn install_offline(
-        &self,
-        home: &Path,
-        dir: &Path,
-    ) -> Result<Vec<(String, PathBuf)>, String> {
-        let mut installed = Vec::new();
+    /// `dir` (named as its URL ends). Tools already installed are kept.
+    /// Fails, naming every archive missing, when a tool in [`CHECK_TOOLS`]
+    /// is still not installed, or when its archive is there but refused; a
+    /// refused archive of another tool is only in [`Installs::failed`].
+    pub fn install_offline(&self, home: &Path, dir: &Path) -> Result<Installs, String> {
+        let mut done = Installs::default();
         let mut missing: Vec<(&str, &str)> = Vec::new();
         let mut errors = Vec::new();
         for (tool, spec) in &self.tools {
@@ -183,7 +188,7 @@ impl Toolchain {
             let path = binary_path(home, tool, spec, build);
             if !path.is_file() {
                 let file = archive_name(&build.url).unwrap_or_default();
-                let done = match read_archive(&dir.join(file)) {
+                let result = match read_archive(&dir.join(file)) {
                     Ok(archive) => install(&path, tool, build, &archive),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {
                         missing.push((tool.as_str(), file));
@@ -191,19 +196,26 @@ impl Toolchain {
                     }
                     Err(e) => Err(format!("cannot read {file} in {}: {e}", dir.display())),
                 };
-                if let Err(e) = done {
-                    errors.push(e);
-                    continue;
+                match result {
+                    Ok(()) => {}
+                    Err(e) if CHECK_TOOLS.contains(&tool.as_str()) => {
+                        errors.push(e);
+                        continue;
+                    }
+                    Err(e) => {
+                        done.failed.push((tool.clone(), e));
+                        continue;
+                    }
                 }
             }
-            installed.push((tool.clone(), path));
+            done.installed.push((tool.clone(), path));
         }
         if missing.iter().any(|(tool, _)| CHECK_TOOLS.contains(tool)) {
             let files: Vec<&str> = missing.iter().map(|(_, file)| *file).collect();
             errors.insert(0, format!("{} lacks {}", dir.display(), files.join(", ")));
         }
         if errors.is_empty() {
-            Ok(installed)
+            Ok(done)
         } else {
             Err(errors.join("\n"))
         }
@@ -211,8 +223,8 @@ impl Toolchain {
 
     /// Starts `tool`'s binary at `path` once (`--version`): an error when
     /// the system lacks what the build needs, so the tool cannot start, or
-    /// when it does not finish within [`PROBE_TIMEOUT`]. A tool that starts
-    /// and finishes passes, whatever it exits with.
+    /// when it crashes or does not finish within [`PROBE_TIMEOUT`]. A tool
+    /// that starts and exits passes, whatever code it exits with.
     pub fn runs(&self, tool: &str, path: &Path) -> Result<(), String> {
         let needs = (self.tools.get(tool))
             .and_then(|spec| spec.builds.get(&platform()))
@@ -271,7 +283,7 @@ fn binary_path(home: &Path, tool: &str, spec: &Tool, build: &Build) -> PathBuf {
 }
 
 /// Starts `command` and waits up to `timeout` for it: why it never really
-/// started, or did not finish in time (it is then killed).
+/// started, crashed, or did not finish in time (it is then killed).
 fn start_once(mut command: Command, timeout: Duration) -> Result<(), String> {
     (command.stdin(Stdio::null()))
         .stdout(Stdio::null())
@@ -320,18 +332,29 @@ fn start_once(mut command: Command, timeout: Duration) -> Result<(), String> {
     }
 }
 
-/// Why a tool that exited with `code` and printed `stderr` never really
-/// started: the system's loader refused it. None when it ran.
+/// Why a tool that exited with `code` (None: a signal killed it) and
+/// printed `stderr` did not really run: the system's loader refused it, or
+/// it crashed. None when it ran, whatever code it exited with.
 fn start_failure(code: Option<i32>, stderr: &str) -> Option<String> {
+    let Some(code) = code else {
+        return Some("it crashed: a signal killed it".to_string());
+    };
     // Windows' NTSTATUS codes for a DLL that is missing, lacks an entry
-    // point, is for another machine, or failed to start.
-    const WINDOWS: [(u32, &str); 4] = [
+    // point, is for another machine, or failed to start, and for a crash.
+    const WINDOWS: [(u32, &str); 11] = [
         (0xC000_0135, "a DLL it needs is missing"),
         (0xC000_0139, "a DLL it needs is too old"),
         (0xC000_007B, "a DLL it loads is not for this machine"),
         (0xC000_0142, "a DLL it needs failed to start"),
+        (0xC000_0005, "it crashed: access violation"),
+        (0xC000_0006, "it crashed: in-page error"),
+        (0xC000_001D, "it crashed: illegal instruction"),
+        (0xC000_0096, "it crashed: privileged instruction"),
+        (0xC000_00FD, "it crashed: stack overflow"),
+        (0xC000_0374, "it crashed: heap corruption"),
+        (0xC000_0409, "it crashed: stack buffer overrun"),
     ];
-    let windows = code.and_then(|code| (WINDOWS.iter()).find(|(c, _)| *c == code.cast_unsigned()));
+    let windows = (WINDOWS.iter()).find(|(c, _)| *c == code.cast_unsigned());
     if let Some((_, why)) = windows {
         return Some((*why).to_string());
     }
@@ -422,14 +445,28 @@ fn install(path: &Path, tool: &str, build: &Build, archive: &[u8]) -> Result<(),
         let _ = fs::remove_file(&part);
         return Err(fail(e));
     }
-    if let Err(e) = fs::rename(&part, path) {
-        let _ = fs::remove_file(&part);
-        // Another install of the same version won the race.
-        if !path.is_file() {
-            return Err(fail(e));
+    // On Windows an antivirus that has the new binary open for a moment
+    // makes the rename fail: it is tried again a few times.
+    let mut tries = 0;
+    loop {
+        match fs::rename(&part, path) {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
+            {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(20 * tries));
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&part);
+                // Another install of the same version won the race.
+                if path.is_file() {
+                    return Ok(());
+                }
+                return Err(fail(e));
+            }
         }
     }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -574,7 +611,8 @@ as their URLs end, instead of downloading them. On {platform}:
 
 /// `h7-server plugin tools [--offline <dir>]`: see [`usage`]. Prints where
 /// each tool is. Fails when a tool `h7 plugin check` needs has no build
-/// for this platform, is not installed, or cannot run here.
+/// for this platform (after installing the tools that do have one), is not
+/// installed, or cannot run here.
 pub fn command(args: &[OsString]) -> ExitCode {
     let chain = pinned();
     let offline = match args {
@@ -613,38 +651,51 @@ pub fn command(args: &[OsString]) -> ExitCode {
     }
 }
 
-/// [`command`] without the terminal: checks that `h7 plugin check` can
-/// run here, installs, writes the configs, starts each tool with `probe`,
-/// and returns a line per tool.
+/// [`command`] without the terminal: installs, writes the configs, starts
+/// each tool with `probe`, and returns a line per tool. When `h7 plugin
+/// check` cannot run here, it still installs the tools built here, then
+/// fails naming the missing ones, followed by the lines.
 fn run(
     chain: &Toolchain,
     home: &Path,
     offline: Option<&Path>,
     probe: impl Fn(&str, &Path) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
+    let ready = chain.check_ready(&platform());
+    match (ready, install_and_probe(chain, home, offline, probe)) {
+        (Ok(()), result) => result,
+        (Err(e), Ok(lines)) => Err([e].into_iter().chain(lines).collect::<Vec<_>>().join("\n")),
+        (Err(e), Err(more)) => Err(format!("{e}\n{more}")),
+    }
+}
+
+/// [`run`] after its check that `h7 plugin check` can run here.
+fn install_and_probe(
+    chain: &Toolchain,
+    home: &Path,
+    offline: Option<&Path>,
+    probe: impl Fn(&str, &Path) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
     let platform = platform();
-    chain.check_ready(&platform)?;
-    // Optional tools that failed to download or install, with why.
-    let mut failed: Vec<(String, String)> = Vec::new();
-    let installed: Vec<(String, PathBuf)> = match offline {
+    let Installs { installed, failed } = match offline {
         Some(dir) => chain.install_offline(home, dir)?,
         None => {
-            let mut installed = Vec::new();
+            let mut done = Installs::default();
             let mut errors = Vec::new();
             for (tool, spec) in &chain.tools {
                 if !spec.builds.contains_key(&platform) {
                     continue;
                 }
                 match chain.ensure(home, tool) {
-                    Ok(path) => installed.push((tool.clone(), path)),
+                    Ok(path) => done.installed.push((tool.clone(), path)),
                     Err(e) if CHECK_TOOLS.contains(&tool.as_str()) => errors.push(e),
-                    Err(e) => failed.push((tool.clone(), e)),
+                    Err(e) => done.failed.push((tool.clone(), e)),
                 }
             }
             if !errors.is_empty() {
                 return Err(errors.join("\n"));
             }
-            installed
+            done
         }
     };
     write_configs(home).map_err(|e| format!("cannot write the configs: {e}"))?;
