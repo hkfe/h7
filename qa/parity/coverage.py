@@ -246,6 +246,103 @@ def js_scan(code, e2e=False):
     return bool(JS_CASE.search("".join(out))), dead
 
 
+# A Luau token in code with its strings and comments blanked.
+LUAU_TOKEN = re.compile(r"[A-Za-z_]\w*|\d[\w.]*|\.\.\.|\.\.=?|[-+*/%^=~<>]=|//=?|\S")
+# The tokens after which an `if` starts an expression (`x = if c then
+# a else b`), not a statement.
+LUAU_EXPR_BEFORE = {"=", "(", ",", "{", "[", "return", "and", "or", "not", "if", "elseif", "while", "until",
+                    "+", "-", "*", "/", "//", "%", "^", "..", "#", "==", "~=", "<", ">", "<=", ">=",
+                    "+=", "-=", "*=", "/=", "//=", "%=", "^=", "..="}
+# An if expression's else value goes on past a line break after these
+# (they need another operand) or before these (they need one before).
+LUAU_BINARY = {"and", "or", "+", "-", "*", "/", "//", "%", "^", "..", "==", "~=", "<", ">", "<=", ">="}
+LUAU_GO_ON_AFTER = LUAU_BINARY | {"not", "#", "else", "(", "[", "{", ",", "."}
+LUAU_GO_ON_BEFORE = LUAU_BINARY | {".", ":", "(", "[", "{"}
+# The tokens that end an if expression's else value at its own level.
+LUAU_EXPR_END = {")", "]", "}", ",", ";", "end", "until", "then", "else", "elseif", "do",
+                 "local", "return", "for", "while", "repeat", "break", "continue"}
+
+
+def _luau_if_dead(code):
+    """[(start, end)] of the branches of `if` statements and expressions
+    that may not run when the spec loads, as _js_if_dead: only a literal
+    condition is known. `if true then` runs its branch, `if false then`
+    its `else`; an `elseif` is never known. An `end` closes the innermost
+    function, do, then (of a statement) or repeat (until) block."""
+    tokens = list(LUAU_TOKEN.finditer(code))
+    dead, stack, kinds = [], [], {}
+
+    def close(item, end):
+        if item["kind"] in ("bracket", "block"):
+            return
+        cond, follow = item.get("cond", ""), item.get("follow")
+        if cond != "true":
+            dead.append((item["start"], follow[1] if follow else end))
+        if follow and (cond != "false" or follow[0] == "elseif"):
+            dead.append((follow[1], end))
+
+    def finished(item):
+        # An if expression whose else value has a token.
+        return item["kind"] == "ifexpr" and item.get("has_else") and item["after_else"]
+
+    for i, m in enumerate(tokens):
+        t, prev = m.group(), tokens[i - 1] if i else None
+        top = stack[-1] if stack else None
+        if top and finished(top):
+            newline = "\n" in code[prev.end():m.start()]
+            if t in LUAU_EXPR_END or (newline and prev.group() not in LUAU_GO_ON_AFTER
+                                      and t not in LUAU_GO_ON_BEFORE):
+                # The else value ends here; pop every if expression it
+                # ends (`if a then b else if c then d else e`).
+                while stack and finished(stack[-1]):
+                    close(stack.pop(), prev.end())
+                top = stack[-1] if stack else None
+        if t in ("(", "[", "{"):
+            stack.append({"kind": "bracket"})
+        elif t in (")", "]", "}"):
+            while stack and stack[-1]["kind"] != "bracket":
+                close(stack.pop(), m.start())
+            if stack:
+                stack.pop()
+        elif t in ("function", "do", "repeat"):
+            stack.append({"kind": "block"})
+        elif t == "if":
+            p = prev.group() if prev else ""
+            expr = p in LUAU_EXPR_BEFORE or (p in ("then", "else") and kinds.get(i - 1) == "ifexpr")
+            stack.append({"kind": "ifexpr" if expr else "if", "start": m.start(), "if_end": m.end(),
+                          "after_else": False})
+        elif t in ("then", "else", "elseif"):
+            if top and top["kind"] in ("if", "ifexpr"):
+                kinds[i] = top["kind"]
+                if t == "then" and "cond" not in top:
+                    top["cond"] = code[top["if_end"]:m.start()].strip()
+                elif t != "then":
+                    top.setdefault("follow", (t, m.start()))
+                    top["has_else"] = t == "else"
+                    top["else_at"] = i
+        elif t in ("end", "until"):
+            if top and top["kind"] in ("if", "block"):
+                item = stack.pop()
+                close(item, m.end())
+        if stack and stack[-1]["kind"] == "ifexpr" and stack[-1].get("has_else") and stack[-1]["else_at"] != i:
+            stack[-1]["after_else"] = True
+    while stack:
+        close(stack.pop(), len(code))
+    return dead
+
+
+def luau_scan(code):
+    """(whether there is an `it(` call outside the `if` branches that may
+    not run, [(start, end)] of those branches)."""
+    out = list(code)
+    dead = _luau_if_dead(code)
+    for a, b in dead:
+        for k in range(a, b):
+            if out[k] != "\n":
+                out[k] = " "
+    return bool(LUAU_CASE.search("".join(out))), dead
+
+
 
 # A cfg predicate's words: a name, a string, or one other character.
 CFG_TOKEN = re.compile(r'\s*(?:(\w+)|"((?:[^"\\]|\\.)*)"|(\S))')
@@ -710,7 +807,7 @@ def scan(rel, code, text, features=frozenset(), runs=None):
     if suffix in JS_SUFFIXES:
         return js_scan(code, E2E_FILTER in rel)
     if suffix == ".luau":
-        return bool(LUAU_CASE.search(code)), []
+        return luau_scan(code)
     return scenario_has_steps(text), []
 
 

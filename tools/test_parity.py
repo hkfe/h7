@@ -421,6 +421,31 @@ class FindTestsTest(RepoCase):
                           "server/h7-api/tests/a.rs",
                           "tools/test_a.py"])
 
+    def test_a_luau_case_under_an_if_counts_only_on_a_literal(self):
+        # The luau job loads each spec without H7_SLOW: an `if` branch
+        # runs only when its condition is a literal that runs it.
+        spec = "plugin-registry/x/tests/a.spec.luau"
+        files = {spec: "kit.it(\"runs\", function() end)\n\n"
+                       f"if os.getenv(\"H7_SLOW\") then\n  -- {MARK} P-GIT-02\n  kit.it(\"x\", function() end)\nend\n"
+                       f"if false then\n  -- {MARK} P-GIT-03\n  kit.it(\"y\", function() end)\n"
+                       f"else\n  -- {MARK} P-GIT-01\n  kit.it(\"w\", function() end)\nend\n"
+                       f"if false then\nelseif SLOW then\n  -- {MARK} P-SAVER-01\n  kit.it(\"z\", function() end)\n"
+                       f"else\n  -- {MARK} P-SAVER-02\n  kit.it(\"r\", function() end)\nend\n"
+                       f"if true then\n  -- {MARK} P-NOTIFY-01\n  kit.it(\"v\", function() end)\n"
+                       f"else\n  -- {MARK} P-NOTIFY-02\n  kit.it(\"u\", function() end)\nend\n"
+                       f"local slow = if SLOW then\n  -- {MARK} P-NOTIFY-03\n  kit.it(\"t\", function() end)\n"
+                       f"  else nil\n-- {MARK} P-NOTIFY-05\nkit.it(\"s\", function()\n"
+                       "  if SLOW then return end\nend)\n"}
+        self.assertEqual(self.repo(files=files, cases=False).tests(),
+                         {"P-GIT-01": [spec], "P-NOTIFY-01": [spec], "P-NOTIFY-05": [spec]})
+        # A spec whose only case is under an `if` has no case.
+        for body in ["if os.getenv(\"H7_SLOW\") then\n  kit.it(\"x\", function() end)\nend\n",
+                     "if false then\n  kit.it(\"x\", function() end)\nend\n",
+                     "local _ = if SLOW then kit.it(\"x\", function() end) else nil\n"]:
+            with self.subTest(body=body):
+                files = {spec: f"-- {MARK} P-GIT-01\n{body}"}
+                self.assertEqual(self.repo(files=files, cases=False).tests(), {})
+
     def test_a_marker_on_a_skipped_test_does_not_count(self):
         # A marker inside a skipped case, or in the comments right above
         # it, names that case, even when the file has another that runs.
