@@ -4,18 +4,20 @@
 // node landed, so a click or Enter can be sent back as a `view.event`
 // naming the node by its path of child indices.
 //
-// This draws the layout components and Text. A component it does not
-// draw, or one the client did not declare, is drawn as its `fallback`
-// text, its own `text`, or its children's text. Props arrive from a
+// This draws components wave A: the layout ones, Text, Badge, KeyHint,
+// Time, Spinner and Progress (their props are in `./components`). A
+// component it does not draw, or one the client did not declare, is
+// drawn as its `fallback` text, its own `text`, or its children's text. Props arrive from a
 // plugin, so every one is checked: a wrong type is ignored, never thrown
 // on. Colours are theme tokens (palette names); a `#rrggbb` is ignored.
 
 import type { Anim, AnimKind, ClientMessage, ViewColor, ViewEventKind, ViewNode } from "../protocol"
+import { COMPONENT_NAMES } from "./components"
 import { type Align, type Claim, type Grid, align, blit, distribute, fromLines, grid, toLines, under } from "./layout"
-import { type Line, type Style, clip, cutTo, oneRow, span, width, wrap } from "./text"
+import { type Line, type Style, clip, cutTo, oneRow, plain, span, width, wrap } from "./text"
 
-/** What this renderer draws. */
-export const COMPONENTS: readonly string[] = ["Text", "Row", "Column", "Stack", "Box", "Spacer"]
+/** What this renderer draws: every component of the schemas. */
+export const COMPONENTS: readonly string[] = COMPONENT_NAMES
 
 /**
  * The most rows a view draws, unless the rows given are more. It is a
@@ -44,6 +46,10 @@ export interface RenderOptions {
   components?: readonly string[]
   /** `none` draws colour tokens as bold or dim. Default `truecolor`. */
   color?: ViewColor
+  /** Now, in Unix ms, for `Time`. Default `Date.now()`. */
+  now?: number
+  /** The motion presets, for a `Spinner`'s still frame (the client spins it by its `anim`). */
+  presets?: Record<string, Anim>
 }
 
 /** Where a node landed: its path of child indices from the root, and its cells. */
@@ -63,6 +69,8 @@ export interface Rendered {
   hits: Hit[]
   /** The path of the node that drew each cell, by row then column; `undefined` where none did. */
   owners: (number[] | undefined)[][]
+  /** When a `Time` in it next reads differently (Unix ms); `undefined`: never. Animations are the motion clock's. */
+  next?: number
 }
 
 interface Ctx {
@@ -72,6 +80,10 @@ interface Ctx {
   memo?: WeakMap<object, Map<string, Drawn>>
   /** The cells this render may still draw (`MAX_VIEW_CELLS` to start). */
   cells?: number
+  now: number
+  presets?: Record<string, Anim>
+  /** The soonest a drawn `Time` changes. */
+  next?: number
 }
 
 interface Drawn {
@@ -81,7 +93,7 @@ interface Drawn {
 
 /** `tree` drawn `columns` wide. */
 export function renderView(tree: ViewNode, columns: number, options: RenderOptions = {}): Rendered {
-  const ctx: Ctx = { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none", memo: new WeakMap(), cells: MAX_VIEW_CELLS }
+  const ctx: Ctx = { ...baseCtx(options), memo: new WeakMap(), cells: MAX_VIEW_CELLS }
   columns = Math.max(0, Math.floor(columns))
   const rows = options.rows === undefined ? undefined : Math.max(0, Math.floor(options.rows))
   if (!visible(tree)) {
@@ -106,9 +118,18 @@ export function renderView(tree: ViewNode, columns: number, options: RenderOptio
     const exact = grid(columns, rows)
     blit(exact, g, 0, 0)
     const cut = hits.filter((hit) => hit.y < rows).map((hit) => ({ ...hit, h: Math.min(hit.h, rows - hit.y) }))
-    return { lines: toLines(exact), columns, hits: cut, owners: ownersOf(exact) }
+    return withNext({ lines: toLines(exact), columns, hits: cut, owners: ownersOf(exact) }, ctx)
   }
-  return { lines: toLines(g), columns, hits, owners: ownersOf(g) }
+  return withNext({ lines: toLines(g), columns, hits, owners: ownersOf(g) }, ctx)
+}
+
+function baseCtx(options: RenderOptions): Ctx {
+  const now = num(options.now) ?? Date.now()
+  return { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none", now, presets: options.presets }
+}
+
+function withNext(view: Rendered, ctx: Ctx): Rendered {
+  return ctx.next === undefined ? view : { ...view, next: ctx.next }
 }
 
 function ownersOf(g: Grid): (number[] | undefined)[][] {
@@ -255,6 +276,129 @@ function animOf(v: unknown): Anim | undefined {
   return Object.keys(out).length > 0 ? out : undefined
 }
 
+// Badge, KeyHint, Time, Spinner, Progress
+
+/** A one-row component, `w` wide at most. */
+function leafLine(node: ViewNode, w: number, ctx: Ctx): Line {
+  const p = props(node)
+  switch (component(node)) {
+    case "Badge":
+      return badgeLine(p, w, ctx)
+    case "KeyHint":
+      return keyHintLine(p, w, ctx)
+    default:
+      return progressLine(p, w, ctx)
+  }
+}
+
+/** One row drawn in the rows given (`h`, else one), within `max`. */
+function drawLine(line: Line, w: number, h: number | undefined, max: number): Drawn {
+  const rows = h ?? capRows(1, undefined, max)
+  const g = fromLines(rows > 0 && w > 0 ? [line] : [], w)
+  while (g.rows.length < rows) g.rows.push(new Array(g.w).fill(undefined))
+  g.rows.length = rows
+  return { g, hits: [] }
+}
+
+/** ` dev ` in the badge colours; without colour, `[dev]`. Too narrow, the text is cut inside them. */
+function badgeLine(p: Props, w: number, ctx: Ctx): Line {
+  const text = oneRow(str(p.text) ?? "")
+  const style: Style = ctx.mono ? { bold: true } : { fg: token(p.color) ?? "badge_fg", bg: token(p.bg) ?? "badge_bg", bold: true }
+  const [open, close] = ctx.mono ? ["[", "]"] : [" ", " "]
+  if (width(text) + 2 <= w) return [span(open + text + close, style)]
+  if (w >= 3) return [span(open + cutTo(text, w - 2) + close, style)]
+  return w > 0 ? [span(cutTo(text, w), style)] : []
+}
+
+/** The `[key, label]` pairs of a KeyHint; an entry that is not one or two strings is skipped. */
+function hintPairs(v: unknown): [string, string | undefined][] {
+  if (!Array.isArray(v)) return []
+  const out: [string, string | undefined][] = []
+  for (const pair of v) {
+    if (!Array.isArray(pair) || pair.length < 1 || pair.length > 2 || !pair.every((x) => typeof x === "string")) continue
+    out.push([oneRow(pair[0] as string), pair[1] === undefined ? undefined : oneRow(pair[1] as string)])
+  }
+  return out
+}
+
+/** `enter open · esc back`: each key bold, then what it does. The hints that do not fit drop, the last first. */
+function keyHintLine(p: Props, w: number, ctx: Ctx): Line {
+  const pairs = hintPairs(p.keys)
+  const key: Style = ctx.mono ? { bold: true } : { fg: "t1", bold: true }
+  const quiet = textStyle({ color: "t3" }, ctx.mono ? "none" : undefined)
+  const line = (n: number): Line =>
+    pairs.slice(0, n).flatMap(([k, label], i) => [
+      ...(i > 0 ? [span(" · ", quiet)] : []),
+      span(k, key),
+      ...(label ? [span(` ${label}`, quiet)] : []),
+    ])
+  for (let n = pairs.length; n > 0; n--) {
+    const out = line(n)
+    if (width(plain(out)) <= w) return out
+  }
+  // Not even the first fits: it is cut.
+  return pairs.length > 0 && w > 0 ? [span(cutTo(plain(line(1)), w), key)] : []
+}
+
+/** A Time's text at `now`, and when it next changes (Unix ms). */
+function timeText(p: Props, now: number): { text: string; next?: number } {
+  const at = num(p.at_ms)
+  if (at === undefined || at <= 0) return { text: "" }
+  const two = (n: number) => String(n).padStart(2, "0")
+  if (p.format === "clock") {
+    const d = new Date(at)
+    return { text: `${two(d.getHours())}:${two(d.getMinutes())}` }
+  }
+  const gone = Math.max(0, now - at)
+  const s = Math.floor(gone / 1000)
+  // Before it, it reads 0 until it comes.
+  const after = (unit: number) => (now < at ? at : now + unit - (gone % unit))
+  if (p.format === "elapsed") {
+    const h = Math.floor(s / 3600)
+    const m = Math.floor((s % 3600) / 60)
+    return { text: h > 0 ? `${h}:${two(m)}:${two(s % 60)}` : `${m}:${two(s % 60)}`, next: after(1000) }
+  }
+  // `ago`: 41s, 9m, 2h, 1d, as the list's `ago` cells.
+  if (s < 60) return { text: `${s}s`, next: after(1000) }
+  if (s < 3600) return { text: `${Math.floor(s / 60)}m`, next: after(60_000) }
+  if (s < 86_400) return { text: `${Math.floor(s / 3600)}h`, next: after(3_600_000) }
+  return { text: `${Math.floor(s / 86_400)}d`, next: after(86_400_000) }
+}
+
+/** A Spinner's preset: its own, if a name, else `spinner`. */
+function spinPreset(p: Props): string {
+  return token(p.preset) ?? "spinner"
+}
+
+/** A Spinner's still frame: its preset's first. The client spins it by its `anim`. */
+function stillFrame(p: Props, ctx: Ctx): string {
+  const preset = ctx.presets && Object.hasOwn(ctx.presets, spinPreset(p)) ? ctx.presets[spinPreset(p)] : undefined
+  const first = Array.isArray(preset?.frames) && typeof preset.frames[0] === "string" ? oneRow(preset.frames[0]) : ""
+  return first !== "" ? first : "⠋"
+}
+
+/** The cells a Progress wants for its bar, besides its label. */
+export const PROGRESS_WIDTH = 10
+
+/** A bar filled to its share in half cells (`█`, `▌`), the rest its track (`─`), then the label. */
+function progressLine(p: Props, w: number, ctx: Ctx): Line {
+  const mono = ctx.mono ? "none" : undefined
+  const label = oneRow(str(p.label) ?? "")
+  const labelStyle = textStyle({ color: "t2" }, mono)
+  // In a measure, the bar wants its ten cells.
+  const bar = w >= MAX_LENGTH ? PROGRESS_WIDTH : label ? w - width(label) - 1 : w
+  if (bar < 1) return label && w > 0 ? [span(cutTo(label, w), labelStyle)] : []
+  const share = Math.min(1, Math.max(0, num(p.progress) ?? 0))
+  const halves = Math.round(share * 2 * bar)
+  const fill = "█".repeat(Math.floor(halves / 2)) + (halves % 2 ? "▌" : "")
+  const rest = bar - Math.ceil(halves / 2)
+  return [
+    ...(fill ? [span(fill, textStyle({ color: token(p.color) ?? "meter_on" }, mono))] : []),
+    ...(rest > 0 ? [span("─".repeat(rest), textStyle({ color: token(p.track) ?? "meter_off" }, mono))] : []),
+    ...(label ? [span(` ${label}`, labelStyle)] : []),
+  ]
+}
+
 // Fallbacks
 
 /** What a client draws for a node it cannot: its `fallback`, its own `text`, or its children's text. */
@@ -280,7 +424,7 @@ function kind(node: ViewNode, ctx: Ctx): string {
 /** The columns `node` wants: its natural width (in `options.rows` rows, when given). */
 export function measure(node: ViewNode, options: RenderOptions = {}): number {
   const rows = options.rows === undefined ? MAX_VIEW_ROWS : Math.max(0, Math.floor(options.rows))
-  return natural(node, { known: new Set(options.components ?? COMPONENTS), mono: options.color === "none" }, rows)
+  return natural(node, baseCtx(options), rows)
 }
 
 /** The columns `node` wants when it has at most `rows` rows: a Box under two rows has no border (`drawBox`). */
@@ -297,6 +441,14 @@ function natural(node: ViewNode, ctx: Ctx, rows: number): number {
       return textWidth(str(p.text) ?? "")
     case "Spacer":
       return 0
+    case "Badge":
+    case "KeyHint":
+    case "Progress":
+      return width(plain(leafLine(node, MAX_LENGTH, ctx)))
+    case "Time":
+      return textWidth(timeText(p, ctx.now).text)
+    case "Spinner":
+      return width(stillFrame(p, ctx))
     case "Row": {
       const widths = kids.map((c) => natural(c, ctx, rows))
       return widths.reduce((a, b) => a + b, 0) + cells(p.gap) * Math.max(0, kids.length - 1)
@@ -367,6 +519,20 @@ function drawNode(node: ViewNode, path: number[], w: number, h: number | undefin
       break
     case "Spacer":
       out = { g: grid(w, h ?? 0), hits: [] }
+      break
+    case "Badge":
+    case "KeyHint":
+    case "Progress":
+      out = drawLine(leafLine(node, w, ctx), w, h, max)
+      break
+    case "Time": {
+      const time = timeText(p, ctx.now)
+      if (time.next !== undefined) ctx.next = Math.min(ctx.next ?? time.next, time.next)
+      out = drawText(time.text, p, w, h, ctx, max)
+      break
+    }
+    case "Spinner":
+      out = drawText(stillFrame(p, ctx), { color: p.color, anim: p.spinning === false ? undefined : spinPreset(p) }, w, h, ctx, max)
       break
     case "Row":
       out = drawRow(node, path, w, h, ctx, max)

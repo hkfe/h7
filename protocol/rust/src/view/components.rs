@@ -1,0 +1,370 @@
+//! The props each view component takes, as data (`components.json`), and
+//! the server's check of a plugin's tree against them before it is sent.
+//!
+//! The wire node is generic ([`Node`]), so a component's props are not
+//! types here: they are a schema. `components.json` is the apigen output
+//! for `apis/ui/View.d.luau` (design §12.2); the TUI holds the same data
+//! in `clients/tui/src/view/components.ts`.
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::Node;
+
+/// The component schemas, as JSON.
+pub const COMPONENTS_JSON: &str = include_str!("components.json");
+
+/// The most problems [`check`] reports for one tree; it still fixes the
+/// rest.
+pub const MAX_PROBLEMS: usize = 64;
+
+/// What a prop holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    String,
+    Number,
+    Boolean,
+    /// A theme token: a palette name, never a colour value.
+    Token,
+    /// Cells, `fill` or `fit`.
+    Length,
+    /// A preset's name, or an anim object (the client checks its fields).
+    Anim,
+    /// Key hints: a list of `[key, label]` pairs.
+    Keys,
+    /// One of the prop's `values`.
+    Enum,
+}
+
+/// One prop of a component.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Prop {
+    #[serde(rename = "type")]
+    pub kind: Kind,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub values: Vec<String>,
+}
+
+/// One component: its own props (the common ones are in [`Schema`]) and
+/// whether it takes children.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Component {
+    pub children: bool,
+    pub props: BTreeMap<String, Prop>,
+}
+
+/// `components.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Schema {
+    pub version: u32,
+    /// The props every component takes.
+    pub common: BTreeMap<String, Prop>,
+    pub components: BTreeMap<String, Component>,
+}
+
+/// The schemas, read once. `components.json` is checked in and tested to
+/// read; were it not to, no component would pass the check.
+pub fn schema() -> &'static Schema {
+    static SCHEMA: OnceLock<Schema> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        serde_json::from_str(COMPONENTS_JSON).unwrap_or_else(|_| Schema {
+            version: 0,
+            common: BTreeMap::new(),
+            components: BTreeMap::new(),
+        })
+    })
+}
+
+/// What is wrong with one node of a tree: its path of child indices from
+/// the root, as in an op, and a plain message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub path: Vec<u32>,
+    pub message: String,
+}
+
+/// Checks `tree` against the schemas and fixes it in place, so the client
+/// gets only props it can read:
+///
+/// - a prop that is not its component's, or of the wrong type, is removed;
+/// - a `null` prop is removed, without a problem (it is no prop);
+/// - the children of a component that takes none are removed;
+/// - a missing required prop, and a component that is not in the schemas,
+///   are reported but left: the client draws such a node's fallback (a
+///   required prop of the wrong type is reported as wrong, once).
+///
+/// Returns at most [`MAX_PROBLEMS`] problems, for the plugin.
+pub fn check(tree: &mut Node) -> Vec<Problem> {
+    let mut out = Vec::new();
+    let mut path = Vec::new();
+    walk(tree, &mut path, schema(), &mut out);
+    out
+}
+
+fn walk(node: &mut Node, path: &mut Vec<u32>, schema: &Schema, out: &mut Vec<Problem>) {
+    let mut report = |path: &[u32], message: String| {
+        if out.len() < MAX_PROBLEMS {
+            out.push(Problem {
+                path: path.to_vec(),
+                message,
+            });
+        }
+    };
+    match schema.components.get(&node.t) {
+        None => report(path, format!("`{}`: no such component", short(&node.t))),
+        Some(component) => {
+            let name = &node.t;
+            // A required prop of the wrong type is reported once, as wrong.
+            let missing: Vec<&String> = component
+                .props
+                .iter()
+                .filter(|(prop, spec)| {
+                    spec.required && node.p.get(*prop).is_none_or(Value::is_null)
+                })
+                .map(|(prop, _)| prop)
+                .collect();
+            node.p.retain(|prop, value| {
+                if value.is_null() {
+                    return false;
+                }
+                let Some(spec) = component
+                    .props
+                    .get(prop)
+                    .or_else(|| schema.common.get(prop))
+                else {
+                    report(path, format!("`{name}.{}`: no such prop", short(prop)));
+                    return false;
+                };
+                if fits(spec, value) {
+                    return true;
+                }
+                report(path, format!("`{name}.{prop}`: wants {}", wants(spec)));
+                false
+            });
+            for prop in missing {
+                report(path, format!("`{name}.{prop}`: required"));
+            }
+            if !component.children && !node.c.is_empty() {
+                report(path, format!("`{name}`: takes no children"));
+                node.c.clear();
+            }
+        }
+    }
+    for (i, child) in node.c.iter_mut().enumerate() {
+        path.push(i as u32);
+        walk(child, path, schema, out);
+        path.pop();
+    }
+}
+
+/// A name from a plugin, cut for a message.
+fn short(name: &str) -> String {
+    const MOST: usize = 32;
+    match name.char_indices().nth(MOST) {
+        Some((at, _)) => format!("{}…", &name[..at]),
+        None => name.to_string(),
+    }
+}
+
+/// Whether `value` is what `spec` holds.
+pub fn fits(spec: &Prop, value: &Value) -> bool {
+    match spec.kind {
+        Kind::String => value.is_string(),
+        Kind::Number => value.is_number(),
+        Kind::Boolean => value.is_boolean(),
+        Kind::Token => value.as_str().is_some_and(is_token),
+        Kind::Length => {
+            value.as_f64().is_some_and(|n| n >= 0.0)
+                || matches!(value.as_str(), Some("fill" | "fit"))
+        }
+        Kind::Anim => value.as_str().is_some_and(is_token) || value.is_object(),
+        Kind::Keys => value.as_array().is_some_and(|keys| {
+            keys.iter().all(|pair| {
+                pair.as_array()
+                    .is_some_and(|p| (1..=2).contains(&p.len()) && p.iter().all(Value::is_string))
+            })
+        }),
+        Kind::Enum => value
+            .as_str()
+            .is_some_and(|s| spec.values.iter().any(|v| v == s)),
+    }
+}
+
+fn wants(spec: &Prop) -> String {
+    match spec.kind {
+        Kind::String => "a string".into(),
+        Kind::Number => "a number".into(),
+        Kind::Boolean => "true or false".into(),
+        Kind::Token => "a theme token (a palette name such as `accent`)".into(),
+        Kind::Length => "cells, `fill` or `fit`".into(),
+        Kind::Anim => "a preset name or an anim".into(),
+        Kind::Keys => "a list of `[key, label]` pairs".into(),
+        Kind::Enum => {
+            let values: Vec<String> = spec.values.iter().map(|v| format!("`{v}`")).collect();
+            format!("one of {}", values.join(", "))
+        }
+    }
+}
+
+/// A theme token: a lower-case palette name of 1 to 32 characters.
+pub fn is_token(s: &str) -> bool {
+    let mut chars = s.chars();
+    s.len() <= 32
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn node(v: Value) -> Node {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn messages(problems: &[Problem]) -> Vec<&str> {
+        problems.iter().map(|p| p.message.as_str()).collect()
+    }
+
+    #[test]
+    fn the_schemas_have_wave_a() {
+        let names: Vec<&str> = schema().components.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            [
+                "Badge", "Box", "Column", "KeyHint", "Progress", "Row", "Spacer", "Spinner",
+                "Stack", "Text", "Time"
+            ]
+        );
+        assert_eq!(schema().version, 1);
+        for c in schema().components.values() {
+            for p in c.props.values() {
+                assert_eq!(p.kind == Kind::Enum, !p.values.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_good_tree_is_left_as_it_is() {
+        let good = json!({"t": "Row", "p": {"gap": 1, "width": "fill"}, "c": [
+            {"t": "Text", "p": {"text": "main", "color": "accent", "overflow": "clip", "anim": "pulse"}},
+            {"t": "Badge", "p": {"text": "dev", "bg": "badge_bg"}},
+            {"t": "KeyHint", "p": {"keys": [["enter", "open"], ["esc"]]}},
+            {"t": "Time", "p": {"at_ms": 1_700_000_000_000_i64, "format": "ago"}},
+            {"t": "Spinner", "p": {"preset": "spinner_dots", "spinning": false}},
+            {"t": "Progress", "p": {"progress": 0.5, "label": "50%", "track": "meter_off"}},
+            {"t": "Spacer", "p": {"grow": 2}},
+        ]});
+        let mut tree = node(good.clone());
+        assert_eq!(check(&mut tree), []);
+        assert_eq!(tree, node(good));
+    }
+
+    #[test]
+    fn wrong_props_are_removed_and_reported() {
+        let mut tree = node(json!({"t": "Text", "p": {
+            "text": "x", "color": "#ff0000", "bold": "yes", "overflow": "scroll", "width": -1, "colour": "accent", "dim": null
+        }}));
+        let problems = check(&mut tree);
+        assert_eq!(
+            messages(&problems),
+            [
+                "`Text.bold`: wants true or false",
+                "`Text.color`: wants a theme token (a palette name such as `accent`)",
+                "`Text.colour`: no such prop",
+                "`Text.overflow`: wants one of `wrap`, `clip`, `ellipsis`",
+                "`Text.width`: wants cells, `fill` or `fit`",
+            ]
+        );
+        assert_eq!(tree, node(json!({"t": "Text", "p": {"text": "x"}})));
+    }
+
+    #[test]
+    fn a_missing_required_prop_is_reported_and_the_node_kept() {
+        let mut tree = node(
+            json!({"t": "Column", "c": [{"t": "Text"}, {"t": "Progress", "p": {"label": "x"}}]}),
+        );
+        let problems = check(&mut tree);
+        assert_eq!(
+            messages(&problems),
+            ["`Text.text`: required", "`Progress.progress`: required"]
+        );
+        assert_eq!(problems[0].path, [0]);
+        assert_eq!(problems[1].path, [1]);
+        assert_eq!(tree.c.len(), 2);
+    }
+
+    #[test]
+    fn a_leaf_loses_its_children() {
+        let mut tree = node(
+            json!({"t": "Badge", "p": {"text": "a"}, "c": [{"t": "Text", "p": {"text": "b"}}]}),
+        );
+        assert_eq!(messages(&check(&mut tree)), ["`Badge`: takes no children"]);
+        assert!(tree.c.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_component_is_reported_and_kept_for_its_fallback() {
+        let mut tree = node(json!({"t": "Row", "c": [
+            {"t": "Gauge", "p": {"fallback": "70%", "anything": 1}, "c": [{"t": "Text", "p": {"text": 3}}]}
+        ]}));
+        let problems = check(&mut tree);
+        assert_eq!(
+            messages(&problems),
+            ["`Gauge`: no such component", "`Text.text`: wants a string"]
+        );
+        assert_eq!(problems[1].path, [0, 0]);
+        assert_eq!(tree.c[0].p.len(), 2);
+    }
+
+    #[test]
+    fn key_hints_are_pairs_of_strings() {
+        let keys = &schema().components["KeyHint"].props["keys"];
+        assert!(fits(keys, &json!([])));
+        assert!(fits(keys, &json!([["q", "quit"], ["?"]])));
+        assert!(!fits(keys, &json!([["q", "quit", "now"]])));
+        assert!(!fits(keys, &json!([[]])));
+        assert!(!fits(keys, &json!([["q", 1]])));
+        assert!(!fits(keys, &json!("q quit")));
+    }
+
+    #[test]
+    fn tokens_are_palette_names() {
+        assert!(is_token("accent"));
+        assert!(is_token("t3"));
+        assert!(is_token("badge_bg"));
+        assert!(!is_token(""));
+        assert!(!is_token("#ff0000"));
+        assert!(!is_token("Accent"));
+        assert!(!is_token("3t"));
+        assert!(!is_token(&"a".repeat(33)));
+    }
+
+    #[test]
+    fn problems_are_capped_but_every_node_is_fixed() {
+        let kids: Vec<Value> = (0..100)
+            .map(|_| json!({"t": "Text", "p": {"text": "x", "bold": 1}}))
+            .collect();
+        let mut tree = node(json!({"t": "Column", "c": kids}));
+        assert_eq!(check(&mut tree).len(), MAX_PROBLEMS);
+        assert!(tree.c.iter().all(|c| !c.p.contains_key("bold")));
+    }
+
+    #[test]
+    fn a_long_name_is_cut_in_the_message() {
+        let mut tree = node(json!({"t": "x".repeat(100)}));
+        let problems = check(&mut tree);
+        assert_eq!(
+            problems[0].message,
+            format!("`{}…`: no such component", "x".repeat(32))
+        );
+    }
+}

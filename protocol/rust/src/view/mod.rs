@@ -9,6 +9,7 @@
 //! component it lacks it draws as the node's `Fallback` text, or its
 //! children's text.
 
+pub mod components;
 mod ops;
 
 use std::collections::BTreeMap;

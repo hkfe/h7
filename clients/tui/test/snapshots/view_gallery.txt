@@ -1,0 +1,83 @@
+# Components gallery (wave A), 40 columns
+
+## Text
+main ●3
+a long branch name …
+
+## Row
+left                               right
+
+## Column
+first
+
+second
+
+## Stack
+········ top ········
+
+## Box
+╭─ git ──────────── 3 files ─╮
+│ M src/main.rs              │
+│ A src/view.rs              │
+╰────────────────── q close ─╯
+
+## Spacer
+[                                      ]
+
+## Badge
+ dev   ok
+
+## KeyHint
+enter open · esc back · ? help
+
+## Time
+3m  1:12  1:02:03
+
+## Spinner
+⠋ working
+
+## Progress
+██████████████████──────────────────────
+███████████████████████████───────── 3/4
+
+# Without colour
+
+## Text
+main ●3
+a long branch name …
+
+## Row
+left                               right
+
+## Column
+first
+
+second
+
+## Stack
+········ top ········
+
+## Box
+╭─ git ──────────── 3 files ─╮
+│ M src/main.rs              │
+│ A src/view.rs              │
+╰────────────────── q close ─╯
+
+## Spacer
+[                                      ]
+
+## Badge
+[dev] [ok]
+
+## KeyHint
+enter open · esc back · ? help
+
+## Time
+3m  1:12  1:02:03
+
+## Spinner
+⠋ working
+
+## Progress
+██████████████████──────────────────────
+███████████████████████████───────── 3/4

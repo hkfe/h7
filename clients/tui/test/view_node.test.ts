@@ -16,8 +16,8 @@ const draw = (tree: ViewNode, columns: number, rows?: number) => renderView(tree
 /** The style of the span that holds `text`. */
 const styleOf = (lines: Line[], text: string) => lines.flat().find((s) => s.text.includes(text))?.style
 
-test("the renderer draws the layout components and Text", () => {
-  expect([...COMPONENTS].sort()).toEqual(["Box", "Column", "Row", "Spacer", "Stack", "Text"])
+test("the renderer draws the layout components, Text and the rest of wave A", () => {
+  expect([...COMPONENTS].sort()).toEqual(["Badge", "Box", "Column", "KeyHint", "Progress", "Row", "Spacer", "Spinner", "Stack", "Text", "Time"])
 })
 
 // Text
