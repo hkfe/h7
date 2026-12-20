@@ -230,7 +230,7 @@ fn check_schema(tool: &ToolDecl) -> Result<(), DeclareError> {
     }
     // One bad schema in `tools/list` could break every H7 tool: they all
     // share the one `h7` server.
-    if !envelope_ok(&tool.input_schema) || !schema_ok(&tool.input_schema, &tool.input_schema, 0) {
+    if !envelope_ok(&tool.input_schema) || !schema_ok(&tool.input_schema) {
         return Err(DeclareError::SchemaMalformed(tool.name.clone()));
     }
     Ok(())
@@ -274,106 +274,125 @@ impl std::io::Write for SizeLimit {
 }
 
 /// Whether `schema` uses the 2020-12 keywords correctly, at every depth.
-/// Keywords not in 2020-12 or older drafts are left alone. A `$ref` or
-/// `$dynamicRef` must point inside `root`: see [`ref_ok`].
-fn schema_ok(schema: &Value, root: &Value, depth: usize) -> bool {
-    if depth > MAX_DEPTH {
-        return false;
-    }
-    if schema.is_boolean() {
-        return true;
-    }
-    let Some(object) = schema.as_object() else {
-        return false;
-    };
-    let sub = |v: &Value| schema_ok(v, root, depth + 1);
-    let map_of_schemas = |v: &Value| v.as_object().is_some_and(|m| m.values().all(sub));
-    let list_of_schemas = |v: &Value| {
-        v.as_array()
-            .is_some_and(|a| !a.is_empty() && a.iter().all(sub))
-    };
-    object.iter().all(|(key, value)| match key.as_str() {
-        "type" => type_ok(value),
-        "properties" | "patternProperties" | "$defs" | "definitions" | "dependentSchemas" => {
-            map_of_schemas(value)
-        }
-        // 2020-12, MCP's default dialect, has no tuple form of `items`.
-        "items"
-        | "additionalProperties"
-        | "not"
-        | "contains"
-        | "propertyNames"
-        | "additionalItems"
-        | "if"
-        | "then"
-        | "else"
-        | "unevaluatedProperties"
-        | "unevaluatedItems"
-        | "contentSchema" => sub(value),
-        "prefixItems" | "anyOf" | "oneOf" | "allOf" => list_of_schemas(value),
-        "required" => distinct_strings(value),
-        "dependentRequired" => value
-            .as_object()
-            .is_some_and(|m| m.values().all(distinct_strings)),
-        // Older drafts: each value is a schema or a list of names.
-        "dependencies" => value
-            .as_object()
-            .is_some_and(|m| m.values().all(|v| distinct_strings(v) || sub(v))),
-        "enum" => value.is_array(),
-        "$ref" | "$dynamicRef" => value.as_str().is_some_and(|r| ref_ok(root, r)),
-        "title" | "description" | "pattern" | "format" | "$schema" | "$id" | "$anchor"
-        | "$dynamicAnchor" | "$comment" | "contentEncoding" | "contentMediaType" => {
-            value.is_string()
-        }
-        "readOnly" | "writeOnly" | "deprecated" => value.is_boolean(),
-        "examples" => value.is_array(),
-        "$vocabulary" => value
-            .as_object()
-            .is_some_and(|m| m.values().all(Value::is_boolean)),
-        "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => value.is_number(),
-        "multipleOf" => value.as_f64().is_some_and(|n| n > 0.0),
-        "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties" | "maxProperties"
-        | "minContains" | "maxContains" => count_ok(value),
-        "uniqueItems" => value.is_boolean(),
-        _ => true,
-    })
+/// Keywords not in 2020-12 or older drafts are left alone. Each `$ref` and
+/// `$dynamicRef` must point at a part of the schema that was checked as a
+/// schema: see [`Walk::ref_ok`].
+fn schema_ok(schema: &Value) -> bool {
+    let mut walk = Walk::default();
+    walk.schema(schema, "", 0) && walk.refs.iter().all(|r| walk.ref_ok(r))
 }
 
-/// Whether `reference` points at a schema inside `root`: `#`, a JSON
-/// pointer such as `#/$defs/path`, or `#name` for an `$anchor` or
-/// `$dynamicAnchor` in it. Nothing outside the schema can be fetched, and
-/// a ref that points nowhere breaks the schema for every H7 tool.
-fn ref_ok(root: &Value, reference: &str) -> bool {
-    let Some(fragment) = reference.strip_prefix('#') else {
-        return false;
-    };
-    if fragment.is_empty() {
-        return true;
-    }
-    if fragment.starts_with('/') {
-        return percent_decoded(fragment)
-            .and_then(|pointer| root.pointer(&pointer))
-            .is_some_and(|target| target.is_object() || target.is_boolean());
-    }
-    // Without recursion: the schema's depth is checked only where it is a
-    // schema.
-    let mut stack = vec![root];
-    while let Some(value) = stack.pop() {
-        match value {
-            Value::Object(map) => {
-                if ["$anchor", "$dynamicAnchor"]
-                    .iter()
-                    .any(|key| map.get(*key).and_then(Value::as_str) == Some(fragment))
-                {
-                    return true;
-                }
-                stack.extend(map.values());
-            }
-            Value::Array(items) => stack.extend(items),
-            _ => {}
+/// What checking a schema found: the JSON pointer of every value checked
+/// as a schema, the anchors those declare, and the refs to resolve once
+/// the walk is done (a `#` ref checked on the spot would recurse).
+#[derive(Default)]
+struct Walk {
+    schemas: HashSet<String>,
+    anchors: HashSet<String>,
+    refs: Vec<String>,
+}
+
+impl Walk {
+    /// Checks `schema`, found at the JSON pointer `at`.
+    fn schema(&mut self, schema: &Value, at: &str, depth: usize) -> bool {
+        if depth > MAX_DEPTH {
+            return false;
         }
+        if !schema.is_boolean() && !schema.is_object() {
+            return false;
+        }
+        self.schemas.insert(at.to_owned());
+        let Some(object) = schema.as_object() else {
+            return true;
+        };
+        object.iter().all(|(key, value)| {
+            let at = format!("{at}/{}", pointer_token(key));
+            match key.as_str() {
+                "type" => type_ok(value),
+                "properties" | "patternProperties" | "$defs" | "definitions"
+                | "dependentSchemas" => value.as_object().is_some_and(|m| {
+                    m.iter().all(|(k, v)| {
+                        self.schema(v, &format!("{at}/{}", pointer_token(k)), depth + 1)
+                    })
+                }),
+                // 2020-12, MCP's default dialect, has no tuple form of `items`.
+                "items"
+                | "additionalProperties"
+                | "not"
+                | "contains"
+                | "propertyNames"
+                | "additionalItems"
+                | "if"
+                | "then"
+                | "else"
+                | "unevaluatedProperties"
+                | "unevaluatedItems"
+                | "contentSchema" => self.schema(value, &at, depth + 1),
+                "prefixItems" | "anyOf" | "oneOf" | "allOf" => value.as_array().is_some_and(|a| {
+                    !a.is_empty()
+                        && a.iter()
+                            .enumerate()
+                            .all(|(i, v)| self.schema(v, &format!("{at}/{i}"), depth + 1))
+                }),
+                "required" => distinct_strings(value),
+                "dependentRequired" => value
+                    .as_object()
+                    .is_some_and(|m| m.values().all(distinct_strings)),
+                // Older drafts: each value is a schema or a list of names.
+                "dependencies" => value.as_object().is_some_and(|m| {
+                    m.iter().all(|(k, v)| {
+                        distinct_strings(v)
+                            || self.schema(v, &format!("{at}/{}", pointer_token(k)), depth + 1)
+                    })
+                }),
+                "enum" => value.is_array(),
+                "$ref" | "$dynamicRef" => value.as_str().is_some_and(|r| {
+                    self.refs.push(r.to_owned());
+                    true
+                }),
+                "$anchor" | "$dynamicAnchor" => value.as_str().is_some_and(|a| {
+                    self.anchors.insert(a.to_owned());
+                    true
+                }),
+                // A nested `$id` would move where its refs resolve.
+                "$id" => depth == 0 && value.is_string(),
+                "title" | "description" | "pattern" | "format" | "$schema" | "$comment"
+                | "contentEncoding" | "contentMediaType" => value.is_string(),
+                "readOnly" | "writeOnly" | "deprecated" => value.is_boolean(),
+                "examples" => value.is_array(),
+                "$vocabulary" => value
+                    .as_object()
+                    .is_some_and(|m| m.values().all(Value::is_boolean)),
+                "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => {
+                    value.is_number()
+                }
+                "multipleOf" => value.as_f64().is_some_and(|n| n > 0.0),
+                "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties"
+                | "maxProperties" | "minContains" | "maxContains" => count_ok(value),
+                "uniqueItems" => value.is_boolean(),
+                _ => true,
+            }
+        })
     }
-    false
+
+    /// Whether `reference` points at a checked schema: `#`, a JSON pointer
+    /// such as `#/$defs/path`, or `#name` for an `$anchor` or
+    /// `$dynamicAnchor` in one. Nothing outside the schema can be fetched,
+    /// and a ref that points nowhere breaks the schema for every H7 tool.
+    fn ref_ok(&self, reference: &str) -> bool {
+        let Some(fragment) = reference.strip_prefix('#') else {
+            return false;
+        };
+        if fragment.is_empty() || fragment.starts_with('/') {
+            return percent_decoded(fragment).is_some_and(|p| self.schemas.contains(&p));
+        }
+        self.anchors.contains(fragment)
+    }
+}
+
+/// `key` as one JSON pointer token: `~` and `/` escaped.
+fn pointer_token(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
 }
 
 /// A URI fragment with its `%XX` escapes decoded; `None` if one is bad.
@@ -610,6 +629,9 @@ mod tests {
             json!({"type": "object", "properties": {"path": {"$ref": "other.json#/$defs/p"}}}),
             json!({"type": "object", "properties": {"path": {"$ref": "#/%zz"}}}),
             json!({"type": "object", "properties": {"path": {"$dynamicRef": "#/$defs/nowhere"}}}),
+            json!({"type": "object", "x": {"type": 42}, "properties": {"path": {"$ref": "#/x"}}}),
+            json!({"type": "object", "properties": {"path": {"default": {"$anchor": "a"}, "$ref": "#a"}}}),
+            json!({"type": "object", "properties": {"path": {"$id": "p.json", "type": "string"}}}),
         ] {
             let mut bad = tool("read");
             bad.input_schema = schema.clone();

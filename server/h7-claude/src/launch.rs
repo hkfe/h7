@@ -45,11 +45,16 @@ pub fn takes_mcp_config(program: &Path) -> bool {
         return known;
     }
     // Not under the lock: `--help` can take seconds.
-    let answer = crate::process::help_answer(program, "--mcp-config");
-    if let (Some(takes), Ok(mut asked)) = (answer, ASKED.lock()) {
-        // A concurrent probe's answer is as good as this one.
-        asked.entry(program.to_path_buf()).or_insert(takes);
-    }
+    let probed = crate::process::help_answer(program, "--mcp-config");
+    // A concurrent probe may have answered while this one ran: the first
+    // answer kept is the one every launch uses, even if this probe got none.
+    let answer = match ASKED.lock() {
+        Ok(mut asked) => match probed {
+            Some(takes) => Some(*asked.entry(program.to_path_buf()).or_insert(takes)),
+            None => asked.get(program).copied(),
+        },
+        Err(_) => probed,
+    };
     let takes = answer.unwrap_or(false);
     // Said once per program, not on every launch.
     if !takes

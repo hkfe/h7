@@ -303,6 +303,49 @@ fn h7s_server_goes_only_to_a_claude_that_takes_mcp_config() {
     assert!(!none.args().contains(&"--mcp-config".to_owned()));
 }
 
+#[test]
+fn a_claude_whose_help_lacks_mcp_config_gets_neither_flag_nor_env() {
+    let dir = chat_dir("text.jsonl");
+    let old = dir
+        .path()
+        .join(format!("old-claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(fake_claude(), &old).unwrap();
+    std::fs::write(old.with_extension("no-mcp"), "").unwrap();
+    // Wait until the copy runs (see `takes_mcp_config_soon`), so the probe
+    // gets an answer: `--help` works but does not list the flag.
+    let help = (0..20).find_map(|_| {
+        let out = std::process::Command::new(&old).arg("--help").output();
+        match out {
+            Ok(out) if out.status.success() => {
+                Some(String::from_utf8_lossy(&out.stdout).into_owned())
+            }
+            _ => {
+                std::thread::sleep(Duration::from_millis(100));
+                None
+            }
+        }
+    });
+    let help = help.expect("old-claude runs");
+    assert!(help.contains("--resume") && !help.contains("--mcp-config"));
+    let launch = h7_backend::Launch {
+        cwd: dir.path().to_path_buf(),
+        mcp: Some(h7_server(&dir.path().join("t1.json"))),
+        ..Default::default()
+    };
+    let launch = h7_claude::ClaudeBackend::new(old).launch(&launch);
+    assert!(launch.mcp.is_none());
+    assert!(!launch.args().contains(&"--mcp-config".to_owned()));
+    // The CLI it starts sees neither.
+    let (mut claude, events) = Claude::spawn(&launch).expect("spawn");
+    claude.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    claude.stop();
+    assert!(!logged_args(dir.path()).contains(&"--mcp-config".to_owned()));
+    if std::env::var_os("ENABLE_TOOL_SEARCH").is_none() {
+        assert!(!dir.path().join("fake-claude.tool-search").exists());
+    }
+}
+
 /// `takes_mcp_config`, asked a few times: a copy of fake-claude run right
 /// after it was written can fail to start (`ETXTBSY` on Linux, while other
 /// tests fork), and that gives no answer, so it is asked again.

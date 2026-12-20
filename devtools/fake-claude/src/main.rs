@@ -37,7 +37,9 @@
 //!
 //! `--help` prints the flags it takes; with a `<its name>.help-exit` file
 //! next to its executable (such as `later-claude.help-exit`) it then exits
-//! with the code in that file, like a `claude` whose `--help` fails.
+//! with the code in that file, like a `claude` whose `--help` fails. With
+//! a `<its name>.no-mcp` file there it leaves `--mcp-config` out, like an
+//! older `claude`.
 //!
 //! With `fake-claude.stall` present it never reads stdin (like a hung
 //! `claude`), and exits after 30 seconds.
@@ -344,14 +346,18 @@ fn main() {
     // Asked what it can do: it answers, and writes nothing.
     if args == ["--help"] {
         let at = std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1");
-        println!(
-            "Usage: claude [options]\n  --resume <id>\n  --fork-session\n  --mcp-config <configs...>"
-        );
+        let exe = std::env::current_exe().ok();
+        let no_mcp = exe
+            .as_ref()
+            .is_some_and(|exe| exe.with_extension("no-mcp").exists());
+        println!("Usage: claude [options]\n  --resume <id>\n  --fork-session");
+        if !no_mcp {
+            println!("  --mcp-config <configs...>");
+        }
         if at {
             println!("  --resume-session-at <message id>");
         }
-        let code = std::env::current_exe()
-            .ok()
+        let code = exe
             .and_then(|exe| std::fs::read_to_string(exe.with_extension("help-exit")).ok())
             .and_then(|code| code.trim().parse().ok());
         if let Some(code) = code {
