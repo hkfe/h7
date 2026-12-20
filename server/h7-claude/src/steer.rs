@@ -16,7 +16,9 @@ use crate::Parser;
 
 /// The first Claude Code version a reviewed `steer.jsonl` fixture proves
 /// takes a user line in the middle of a turn. `None`: not proven yet, so
-/// no `claude` is steered.
+/// no `claude` is steered. It opens every later version too, so once it
+/// is set, `devtools/drift` reads it and reports a `steer_mid_turn`
+/// recording that does not prove steering as breaking drift.
 pub const STEER_SINCE: Option<&str> = None;
 
 /// The word the scenario's steered line asks for. It is not in the first

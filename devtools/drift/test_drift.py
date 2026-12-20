@@ -439,6 +439,30 @@ for _ in range(RESULTS):
         _, report = self.steer_record(2)
         self.assertIn("steer: steer_mid_turn: not proven", report)
 
+    def test_not_proven_is_drift_once_h7_steers(self):
+        with mock.patch.object(drift, "steer_since", return_value="2.1.353"):
+            status, report = self.steer_record(2)
+            self.assertEqual(status, 1)
+            self.assertIn("breaking: steer: steer_mid_turn: not proven", report)
+            status, report = self.steer_record(1)
+            self.assertIn("steer: steer_mid_turn: proven", report)
+        with mock.patch.object(drift, "steer_since", return_value=None):
+            status, report = self.steer_record(2)
+            self.assertNotIn("breaking: steer", report)
+
+    def test_steer_since_reads_steer_rs(self):
+        text = drift.STEER_RS.read_text(encoding="utf-8")
+        self.assertIn("pub const STEER_SINCE", text)
+        if "STEER_SINCE: Option<&str> = None;" in text:
+            self.assertIsNone(drift.steer_since())
+        else:
+            self.assertIsNotNone(drift.steer_since())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "steer.rs"
+            path.write_text('pub const STEER_SINCE: Option<&str> = Some("2.1.353");\n', encoding="utf-8")
+            with mock.patch.object(drift, "STEER_RS", path):
+                self.assertEqual(drift.steer_since(), "2.1.353")
+
     def test_a_steer_scenario_needs_the_marker_word(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "scenarios.toml"

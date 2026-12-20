@@ -24,6 +24,8 @@ ROOT = HERE.parents[1]
 READS = HERE / "reads.toml"
 SCENARIOS = HERE / "scenarios.toml"
 FIXTURES = ROOT / "server/h7-claude/tests/fixtures"
+STEER_RS = ROOT / "server/h7-claude/src/steer.rs"
+STEER_SINCE = re.compile(r'pub const STEER_SINCE: Option<&str> = Some\("([^"]+)"\);')
 OUT = HERE / "out"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VERSION_TIMEOUT = 15
@@ -540,6 +542,12 @@ def capture(claude, scenario, scratch, raw, problems):
     return lines
 
 
+def steer_since():
+    # The version H7 steers from (steer.rs STEER_SINCE), or None while off.
+    found = STEER_SINCE.search(STEER_RS.read_text(encoding="utf-8"))
+    return found.group(1) if found else None
+
+
 def steer_proven(lines):
     # One turn that answered the steered line; see steer.rs `proven`.
     results = [line for line in lines if line.get("type") == "result"]
@@ -649,8 +657,14 @@ def record(args):
         files.append(target)
         issues.extend(("inconclusive", f"{name}: {problem}") for problem in problems)
         if scenario.get("steer") is not None:
-            verdict = "proven" if steer_proven(lines) else "not proven"
-            issues.append(("steer", f"{name}: {verdict} (one result that answers the steered line)"))
+            if steer_proven(lines):
+                issues.append(("steer", f"{name}: proven (one result that answers the steered line)"))
+            elif steer_since() is None:
+                issues.append(("steer", f"{name}: not proven (one result that answers the steered line)"))
+            else:
+                # H7 steers this version and later: not proven is drift.
+                issues.append(("breaking", f"steer: {name}: not proven, but H7 steers this CLI; "
+                               "set STEER_SINCE to None or record a new fixture"))
 
     denied = any("deny" in s["tools"].values() for s in scenarios.values())
     changes = recording_changes(old, list(read_lines(files)), denied)

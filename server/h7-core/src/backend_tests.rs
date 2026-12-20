@@ -678,16 +678,30 @@ fn steering() -> FakeBackend {
     })
 }
 
+/// The running turn waits on approval `id`: the moment the steer
+/// fixture proves a line goes into the same turn.
+fn waiting_on_approval(handle: &h7_backend::fake::Handle, events: &Receiver<Event>, id: &str) {
+    handle.emit(Event::ApprovalNeeded {
+        request_id: id.into(),
+        tool: "Bash".into(),
+        input: json!({"command": "echo one"}),
+        tool_use_id: None,
+    });
+    until(events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+}
+
 // ctrl+enter (D10): where the backend takes a message mid-turn, it goes
-// into the running turn at once, and the turn's end sends nothing more.
+// into the running turn at once while the turn waits on an approval,
+// and the turn's end sends nothing more.
 #[test]
 fn a_steered_message_goes_into_the_running_turn() {
     let fake = steering();
     let session = on(&fake, None);
     let events = session.subscribe();
     session.send("go").unwrap();
-    session.steer_with("also the docs", &[]).unwrap();
     let handle = fake.handles()[0].clone();
+    waiting_on_approval(&handle, &events, "r1");
+    session.steer_with("also the docs", &[]).unwrap();
     assert_eq!(sends(&handle), ["go", "also the docs"]);
     until(
         &events,
@@ -761,11 +775,64 @@ fn send_now_steers_a_queued_message_into_the_running_turn() {
     session.send("go").unwrap();
     session.send("a").unwrap();
     session.send("b").unwrap();
-    session.send_queued_now("q2", 1).unwrap();
     let handle = fake.handles()[0].clone();
+    waiting_on_approval(&handle, &events, "r1");
+    session.send_queued_now("q2", 1).unwrap();
     assert_eq!(sends(&handle), ["go", "b"]);
     assert_eq!(queued_texts(&session), ["a"]);
     handle.emit(turn_ended_with(false));
     ended(&events, &session);
     assert_eq!(sends(&handle), ["go", "b", "a"]);
+}
+
+// Steered while Claude writes its reply (no approval open), the line
+// could end a turn of its own: it goes first in the queue instead. Two
+// turns' ends then send it once, at the first, and the second leaves
+// the session idle with the rest of the queue still waiting its turn.
+#[test]
+fn a_steer_outside_an_approval_waits_for_the_turns_end() {
+    let fake = steering();
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.send("later").unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::Text {
+        text: "All done".into(),
+    });
+    until(&events, |e| matches!(e, Event::Text { .. }));
+    session.steer_with("now", &[]).unwrap();
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.contains("only while it waits on an approval")),
+    );
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["now", "later"]);
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "now"]);
+    assert_eq!(queued_texts(&session), ["later"]);
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "now", "later"]);
+}
+
+// An approval answered, the turn no longer waits: "send now" puts the
+// message next instead of steering it.
+#[test]
+fn send_now_after_the_approval_is_answered_goes_next() {
+    let fake = steering();
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.send("a").unwrap();
+    let handle = fake.handles()[0].clone();
+    waiting_on_approval(&handle, &events, "r1");
+    session.approve("r1", Approval::Allow).unwrap();
+    session.send_queued_now("q1", 1).unwrap();
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["a"]);
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "a"]);
 }

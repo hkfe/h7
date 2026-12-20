@@ -564,8 +564,9 @@ impl Session {
     }
 
     /// Sends queued message `id` now: at once if no turn runs; into the
-    /// running turn where the backend takes that ([`Caps::steer`]); else
-    /// it goes next, when the running turn ends. A paused queue goes on:
+    /// running turn where the backend takes that ([`Caps::steer`]) and
+    /// the turn waits on an approval; else it goes next, when the
+    /// running turn ends. A paused queue goes on:
     /// the others follow, one per turn.
     ///
     /// [`Caps::steer`]: h7_backend::Caps::steer
@@ -593,11 +594,17 @@ impl Session {
             if state.turn_runs() {
                 state.queued.move_to(id, rev, 0)?;
                 state.queued.resume();
-                state.broadcast(Event::Notice {
-                    text: "It goes next: this CLI cannot take a message in the middle \
-                           of a turn, so it is sent when this turn ends."
-                        .into(),
-                });
+                let text = match steers {
+                    true => {
+                        "It goes next: a message goes into a turn only while it waits \
+                             on an approval, so it is sent when this turn ends."
+                    }
+                    false => {
+                        "It goes next: this CLI cannot take a message in the middle \
+                              of a turn, so it is sent when this turn ends."
+                    }
+                };
+                state.broadcast(Event::Notice { text: text.into() });
                 return Ok(());
             }
             let item = state.queued.withdraw(id, rev)?;
@@ -755,7 +762,8 @@ impl Session {
     }
 
     /// Steers (`ctrl+enter`, D10): writes the message into the running
-    /// turn where the backend takes that ([`Caps::steer`]); elsewhere,
+    /// turn where the backend takes that ([`Caps::steer`]) and the turn
+    /// waits on an approval; elsewhere, at any other moment of the turn,
     /// or while a stopped turn ends, it goes first in the queue, sent
     /// when the turn ends, and the user is told. With no turn running it
     /// is sent as any message.
@@ -772,7 +780,10 @@ impl Session {
             }
         }
         let why = match steers {
-            true => "Queued first: it is sent when this turn ends.",
+            true => {
+                "Queued first: a message goes into a turn only while it waits on \
+                 an approval, so it is sent when this turn ends."
+            }
             false => {
                 "Queued first: this CLI cannot take a message in the middle of a \
                  turn here, so it is sent when this turn ends."
@@ -1660,11 +1671,16 @@ impl State {
         (self.status.busy && self.claude.is_some()) || self.sending_taken
     }
 
-    /// A running turn can take a message now: not one the user stopped,
-    /// nor while a queued message a turn's end took waits to go.
+    /// A running turn can take a message now: it waits on an approval
+    /// (shown, or held for the hooks), the one moment the steer fixture
+    /// proves; not a turn the user stopped, nor while a queued message a
+    /// turn's end took waits to go. Steered as Claude writes its reply,
+    /// the line could end a turn of its own, and the first turn's end
+    /// would send the next queued message too early.
     fn steerable(&self) -> bool {
         self.status.busy
             && self.claude.is_some()
+            && (!self.pending.is_empty() || !self.gating.is_empty())
             && !self.sending_taken
             && !self.interrupted
             && !self.queue_held

@@ -44,8 +44,11 @@ waits on its first tool request, before H7 answers it. The line must ask
 for the word `pineapple`. The report adds `steer: <name>: proven` when
 the run has one result whose text has the word (the CLI took the line
 into the running turn), and `not proven` otherwise (for example two
-results: it answered the line as a turn of its own). This does not
-change the exit code.
+results: it answered the line as a turn of its own). While
+`STEER_SINCE` is `None` this does not change the exit code. Once it is
+set, H7 steers that version and every later one, so `not proven` is
+reported as `breaking` (exit 1): turn steering off (`STEER_SINCE = None`)
+until a newer recording proves it again.
 
 H7 steers Claude Code only after this is proven. To turn it on, promote
 a reviewed `steer_mid_turn.jsonl` to
