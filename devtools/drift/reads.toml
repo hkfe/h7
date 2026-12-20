@@ -48,7 +48,10 @@
     "message.content[].content", "message.content[].content[]", "message.content[].content[].text"
 ]
 
-# The plan's usage limits; status "rejected" has not been recorded yet.
+# The plan's usage limits; status "rejected" has not been recorded yet
+# (h7-claude/tests/fixtures/limit_rejected.jsonl is hand-built). Resume
+# (h7-core/src/resume.rs) needs the result after a rejected event to have
+# is_error true: check it when a real capture exists.
 # The parser reads status and resetsAt of every window, so a `*` part
 # stands for any window name.
 "rate_limit_event" = [
@@ -90,6 +93,7 @@
 ]
 
 # complete.rs also reads type, subtype, is_error and result on success.
+# is_error true after a rejected rate_limit_event keeps a resume wait.
 # usage is passed through whole. modelUsage is keyed by model name.
 "result" = [
     "type", "subtype", "is_error", "result", "errors", "errors[]",

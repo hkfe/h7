@@ -467,6 +467,34 @@ mod tests {
         assert_eq!(resume.due(), None);
     }
 
+    /// The CLI's lines for a turn the limit refuses, through the parser:
+    /// the turn ends with `is_error: true`, so the wait stays and sends.
+    /// The fixture is hand-built until a real capture exists.
+    #[test]
+    fn a_turn_the_cli_refuses_for_the_limit_waits_and_sends() {
+        const LINES: &str = include_str!("../../h7-claude/tests/fixtures/limit_rejected.jsonl");
+        let reset = 1_796_593_800_000;
+        let now = reset - 5 * MIN;
+        let mut parser = h7_claude::Parser::new();
+        let mut resume = Resume::default();
+        assert!(resume.event(&user("fix it"), now).is_empty());
+        let mut actions = Vec::new();
+        let mut ended = None;
+        for line in LINES.lines() {
+            for event in parser.line(line) {
+                if let Event::TurnEnded { is_error, .. } = event {
+                    ended = Some(is_error);
+                }
+                actions.extend(resume.event(&event, now));
+            }
+        }
+        assert_eq!(ended, Some(true));
+        let at = reset + GRACE_MS;
+        assert_eq!(actions, [Action::Waiting { at_ms: at }]);
+        assert!(resume.waiting());
+        assert_eq!(resume.tick(at), [Action::Send]);
+    }
+
     #[test]
     fn the_limit_hit_while_idle_resumes_nothing() {
         let mut resume = Resume::default();
