@@ -22,20 +22,53 @@ pub const TOO_LARGE: &str = "This question is too large to show.";
 
 const KEEP: usize = 64 * 1024;
 
-/// The longest open line [`WholeLines`] keeps, as a client keeps a
-/// running tool's line: past it, the line is taken as ended.
-const LINE_MAX: usize = 64 * 1024;
+/// The longest open line [`WholeLines`] sends again whole, and how many
+/// times: past either, what goes on with it is sent as it comes, so a
+/// line that never ends costs no more than its own bytes from then on.
+const RESEND_MAX: usize = 4 * 1024;
+const RESENDS: u32 = 32;
 
 /// `tool_output` events as a client without `output.delta` takes them:
 /// each whole lines. A delta that goes on with a line still open is sent
 /// with that line again, whole, so the client shows the line as it is now
 /// on a line of its own, as servers did before; one that only ends it is
-/// not sent again.
+/// not sent again. A long line, or one sent again many times, is not sent
+/// again: the rest of it comes as it is.
 #[derive(Debug, Default)]
 pub struct WholeLines {
     /// Each running tool's open line, by agent id (empty for the main
     /// agent) and tool id.
-    open: HashMap<(String, String), String>,
+    open: HashMap<(String, String), Open>,
+    /// How many events such a client was not sent: its `seq` is the
+    /// session's less these, so it still goes up one at a time.
+    skipped: u64,
+}
+
+/// A tool's line that has not ended yet.
+#[derive(Debug)]
+enum Open {
+    /// Sent whole `resends` times so far.
+    Line { text: String, resends: u32 },
+    /// Too long, or sent again too often: the rest comes as it is.
+    Given,
+}
+
+impl Open {
+    /// What is open after `tail`, the start of a new line.
+    fn start(tail: &str) -> Option<Open> {
+        // The server's cut note is a line of its own, never gone on with.
+        let cut = tail.starts_with('[') && tail.ends_with(" more bytes cut]");
+        if tail.is_empty() || cut {
+            None
+        } else if tail.len() > RESEND_MAX {
+            Some(Open::Given)
+        } else {
+            Some(Open::Line {
+                text: tail.to_owned(),
+                resends: 0,
+            })
+        }
+    }
 }
 
 /// What a client without `output.delta` gets for an event.
@@ -52,45 +85,92 @@ pub enum Whole {
 impl WholeLines {
     /// What such a client gets for `event`.
     pub fn event(&mut self, event: &Event) -> Whole {
-        self.nested("", event)
+        let whole = self.nested("", event);
+        if whole == Whole::Skip {
+            self.skipped += 1;
+        }
+        whole
+    }
+
+    /// The `seq` such a client has for the session's `seq`.
+    pub fn seq(&self, seq: u64) -> u64 {
+        seq.saturating_sub(self.skipped)
     }
 
     fn nested(&mut self, agent: &str, event: &Event) -> Whole {
         match event {
             Event::ToolOutput { id, text } => {
                 let key = (agent.to_owned(), id.clone());
-                let before = self.open.remove(&key).unwrap_or_default();
-                let tail = match text.rsplit_once('\n') {
-                    Some((_, tail)) => tail.to_owned(),
-                    None => format!("{before}{text}"),
+                let before = self.open.remove(&key);
+                let first = text.split('\n').next().unwrap_or_default();
+                let (whole, open) = match before {
+                    None | Some(Open::Given) => {
+                        let open = match text.rsplit_once('\n') {
+                            Some((_, tail)) => Open::start(tail),
+                            None => before.map(|_| Open::Given).or_else(|| Open::start(text)),
+                        };
+                        (Whole::Same, open)
+                    }
+                    // The open line was sent whole: what ends it adds nothing.
+                    Some(Open::Line { .. })
+                        if text.starts_with('\n') || text.starts_with("\r\n") =>
+                    {
+                        let rest = &text[text.find('\n').map_or(0, |at| at + 1)..];
+                        let open = text
+                            .rsplit_once('\n')
+                            .and_then(|(_, tail)| Open::start(tail));
+                        let whole = if rest.is_empty() {
+                            Whole::Skip
+                        } else {
+                            Whole::As(Box::new(Event::ToolOutput {
+                                id: id.clone(),
+                                text: rest.to_owned(),
+                            }))
+                        };
+                        (whole, open)
+                    }
+                    Some(Open::Line {
+                        text: before,
+                        resends,
+                    }) if resends < RESENDS && before.len() + first.len() <= RESEND_MAX => {
+                        let open = match text.rsplit_once('\n') {
+                            Some((_, tail)) => Open::start(tail),
+                            None => Some(Open::Line {
+                                text: format!("{before}{text}"),
+                                resends: resends + 1,
+                            }),
+                        };
+                        let whole = Whole::As(Box::new(Event::ToolOutput {
+                            id: id.clone(),
+                            text: format!("{before}{text}"),
+                        }));
+                        (whole, open)
+                    }
+                    // Sent again often enough: the rest of the line comes as it is.
+                    Some(Open::Line { .. }) => {
+                        let open = match text.rsplit_once('\n') {
+                            Some((_, tail)) => Open::start(tail),
+                            None => Some(Open::Given),
+                        };
+                        (Whole::Same, open)
+                    }
                 };
-                // The server's cut note is a line of its own, never gone on with.
-                let cut = tail.starts_with('[') && tail.ends_with(" more bytes cut]");
-                if !tail.is_empty() && !cut && tail.len() <= LINE_MAX {
-                    self.open.insert(key, tail);
+                if let Some(open) = open {
+                    self.open.insert(key, open);
                 }
-                if before.is_empty() {
-                    return Whole::Same;
-                }
-                // The open line was sent whole: what ends it adds nothing.
-                let text = match text
-                    .strip_prefix("\r\n")
-                    .or_else(|| text.strip_prefix('\n'))
-                {
-                    Some(rest) => rest.to_owned(),
-                    None => format!("{before}{text}"),
-                };
-                if text.is_empty() {
-                    Whole::Skip
-                } else {
-                    Whole::As(Box::new(Event::ToolOutput {
-                        id: id.clone(),
-                        text,
-                    }))
-                }
+                whole
             }
             Event::ToolResult { id, .. } => {
                 self.open.remove(&(agent.to_owned(), id.clone()));
+                Whole::Same
+            }
+            // A turn that ends, or the agent, ends what its tools left open.
+            Event::TurnEnded { .. } | Event::Ended { .. } => {
+                if agent.is_empty() {
+                    self.open.clear();
+                } else {
+                    self.open.retain(|(of, _), _| of != agent);
+                }
                 Whole::Same
             }
             Event::AgentEvent {
@@ -139,6 +219,15 @@ impl WholeLines {
 /// [`Status`]).
 pub fn convert(event: &Core) -> Option<Event> {
     convert_whole(event).map(fit)
+}
+
+/// [`convert`], but an approval is not cut: the hub cuts it to send, and
+/// keeps its whole input for the tool call it revises.
+pub fn convert_keep_ask(event: &Core) -> Option<Event> {
+    convert_whole(event).map(|event| match event {
+        Event::ApprovalNeeded { .. } => event,
+        event => fit(event),
+    })
 }
 
 /// The size of `event` as JSON.
@@ -611,6 +700,99 @@ mod tests {
         assert!(Arc::ptr_eq(&whole[0], &log[0]));
         let owned = WholeLines::owned(vec![output("t", "a"), output("t", "b\n")]);
         assert_eq!(owned, [output("t", "a"), output("t", "ab\n")]);
+    }
+
+    // A line that never ends is not sent again and again: 10,000 one-byte
+    // deltas cost about their own bytes, not the square of them.
+    #[test]
+    fn a_line_that_grows_byte_by_byte_is_not_sent_again_without_end() {
+        let mut whole = WholeLines::default();
+        let mut sent = 0;
+        for _ in 0..10_000 {
+            sent += match whole.event(&output("t", "x")) {
+                Whole::Same => 1,
+                Whole::As(event) => match *event {
+                    Event::ToolOutput { text, .. } => text.len(),
+                    _ => 0,
+                },
+                Whole::Skip => 0,
+            };
+        }
+        assert!(sent < 2 * 10_000, "{sent} bytes for 10,000");
+        // A new line is sent whole again.
+        assert_eq!(whole.event(&output("t", "\nab")), Whole::Same);
+        assert_eq!(
+            whole.event(&output("t", "c")),
+            Whole::As(Box::new(output("t", "abc")))
+        );
+        // One past the most that is sent again comes as it is.
+        let long = "y".repeat(RESEND_MAX);
+        assert_eq!(whole.event(&output("u", &long)), Whole::Same);
+        assert_eq!(whole.event(&output("u", "z")), Whole::Same);
+    }
+
+    // A tool cut off by the end of its turn leaves no open line behind: an
+    // id used again does not start with it.
+    #[test]
+    fn the_end_of_a_turn_ends_the_open_lines() {
+        let nested = |event: Event| Event::AgentEvent {
+            agent_id: "a1".into(),
+            index: 0,
+            event: Box::new(event),
+        };
+        let turn_ended = Event::TurnEnded {
+            usage: serde_json::Value::Null,
+            cost_usd: 0.0,
+            duration_ms: 0,
+            context_used: 0,
+            context_window: 0,
+            is_error: false,
+        };
+        let mut whole = WholeLines::default();
+        whole.event(&output("t", "half"));
+        whole.event(&nested(output("s", "half")));
+        // The subagent's end ends only its own.
+        whole.event(&nested(Event::Ended {
+            reason: "done".into(),
+        }));
+        assert_eq!(whole.event(&nested(output("s", "new"))), Whole::Same);
+        assert_ne!(whole.event(&output("t", "!")), Whole::Same);
+        whole.event(&turn_ended);
+        assert_eq!(whole.event(&output("t", "new")), Whole::Same);
+        assert_eq!(whole.open.len(), 1);
+        whole.event(&Event::Ended {
+            reason: "closed".into(),
+        });
+        assert!(whole.open.is_empty());
+    }
+
+    // A client without output.delta is not sent what only ends a line: its
+    // seq still goes up one at a time, live and after it attaches mid-line.
+    #[test]
+    fn a_client_without_output_delta_sees_no_gap_in_seq() {
+        let events = ["working", " 50%", "\n", "next", "\n", "done\n"].map(|t| output("t", t));
+        let mut whole = WholeLines::default();
+        let mut seqs = Vec::new();
+        for (n, event) in events.iter().enumerate() {
+            let seq = n as u64 + 1;
+            if whole.event(event) != Whole::Skip {
+                seqs.push(whole.seq(seq));
+            }
+        }
+        assert_eq!(seqs, [1, 2, 3, 4]);
+        // One that attaches after the third event: its reply's seq, then the rest.
+        let mut whole = WholeLines::default();
+        for event in &events[..3] {
+            whole.event(event);
+        }
+        let attached = whole.seq(3);
+        let mut next = Vec::new();
+        for (n, event) in events.iter().enumerate().skip(3) {
+            if whole.event(event) != Whole::Skip {
+                next.push(whole.seq(n as u64 + 1));
+            }
+        }
+        assert_eq!(next, [attached + 1, attached + 2]);
     }
 
     use super::*;

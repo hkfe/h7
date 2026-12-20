@@ -132,8 +132,9 @@ enum Outgoing {
     /// A message, already a line (so what waits is what it costs); shared
     /// by every client it goes to.
     Line(Arc<str>),
-    /// A `session.open` reply, cut into lines that fit.
-    Attach(Box<Attach>),
+    /// A `session.open` reply, cut into lines that fit; with `true`, its
+    /// tool output as whole lines (see [`crate::events::WholeLines`]).
+    Attach(Box<Attach>, bool),
     /// Answered once everything queued before it is written.
     Flush(oneshot::Sender<()>),
 }
@@ -145,7 +146,7 @@ impl Outgoing {
     fn cost(&self) -> usize {
         match self {
             Outgoing::Line(line) => line.len() + OVERHEAD,
-            Outgoing::Attach(_) | Outgoing::Flush(_) => OVERHEAD,
+            Outgoing::Attach(..) | Outgoing::Flush(_) => OVERHEAD,
         }
     }
 }
@@ -310,12 +311,11 @@ impl Conn {
 
     /// Replies with a session's record and transcript: the transcript is
     /// turned into lines by the connection's writer, not by the caller.
-    /// Without `output.delta`, its tool output comes as whole lines.
-    pub fn attach(&self, mut attach: Attach) {
-        if !self.has(caps::OUTPUT_DELTA) {
-            attach.transcript = crate::events::WholeLines::shared(&attach.transcript);
-        }
-        self.queue(Outgoing::Attach(Box::new(attach)));
+    /// Without `output.delta`, its tool output comes as whole lines, made
+    /// by the writer too: not under the hub's lock.
+    pub fn attach(&self, attach: Attach) {
+        let whole = !self.has(caps::OUTPUT_DELTA);
+        self.queue(Outgoing::Attach(Box::new(attach), whole));
     }
 
     /// Bytes queued for the client and not yet written.
@@ -357,7 +357,7 @@ impl Conn {
     fn tap_out(&self, outgoing: &Outgoing) -> Option<TapRecord> {
         match outgoing {
             Outgoing::Line(text) => tap::wire(TapKind::WireOut, self.id, self.kind(), text),
-            Outgoing::Attach(attach) => {
+            Outgoing::Attach(attach, _) => {
                 let body = json!({
                     "type": "ok",
                     "id": attach.id,
@@ -1311,9 +1311,9 @@ async fn write_all(
                     return;
                 }
             }
-            Outgoing::Attach(attach) => {
+            Outgoing::Attach(attach, whole) => {
                 // Turning a long transcript into JSON takes a while.
-                let lines = tokio::task::spawn_blocking(move || attach_lines(*attach))
+                let lines = tokio::task::spawn_blocking(move || attach_lines(*attach, whole))
                     .await
                     .unwrap_or_default();
                 backlog.queued_reply(lines.iter().map(String::len).sum());
@@ -1413,14 +1413,18 @@ fn fitting(message: &ServerMessage) -> String {
 /// The lines of a session reply: the reply with the transcript's latest
 /// events, at most [`PART`] of them, then, if there were more, the earlier
 /// ones in `transcript` messages of at most [`PART`] each, oldest first.
-fn attach_lines(attach: Attach) -> Vec<String> {
+/// With `whole`, its tool output as whole lines.
+fn attach_lines(attach: Attach, whole: bool) -> Vec<String> {
     let Attach {
         id,
         session_id,
         session,
-        transcript,
+        mut transcript,
         seq,
     } = attach;
+    if whole {
+        transcript = crate::events::WholeLines::shared(&transcript);
+    }
     let session = serde_json::to_string(&session).unwrap_or_else(|_| "{}".into());
     paged_lines(
         id,
@@ -1514,13 +1518,16 @@ mod tests {
     #[test]
     fn a_long_transcript_comes_in_parts_that_fit_and_add_up() {
         let transcript: Vec<Event> = (0..40).map(|_| text(PART / 8)).collect();
-        let lines = attach_lines(Attach {
-            id: 7,
-            session_id: "s1".into(),
-            session: SessionInfo::default(),
-            transcript: transcript.iter().cloned().map(Arc::new).collect(),
-            seq: 0,
-        });
+        let lines = attach_lines(
+            Attach {
+                id: 7,
+                session_id: "s1".into(),
+                session: SessionInfo::default(),
+                transcript: transcript.iter().cloned().map(Arc::new).collect(),
+                seq: 0,
+            },
+            false,
+        );
         assert!(lines.len() > 2, "{}", lines.len());
         let mut parts: Vec<ServerMessage> = lines
             .iter()
@@ -1618,13 +1625,16 @@ mod tests {
 
     #[test]
     fn a_short_transcript_is_one_reply() {
-        let lines = attach_lines(Attach {
-            id: 1,
-            session_id: "s1".into(),
-            session: SessionInfo::default(),
-            transcript: vec![Arc::new(text(10))],
-            seq: 0,
-        });
+        let lines = attach_lines(
+            Attach {
+                id: 1,
+                session_id: "s1".into(),
+                session: SessionInfo::default(),
+                transcript: vec![Arc::new(text(10))],
+                seq: 0,
+            },
+            false,
+        );
         assert_eq!(lines.len(), 1);
         let message: ServerMessage = serde_json::from_str(&lines[0]).unwrap();
         let ServerMessage::Ok { result, .. } = message else {
@@ -1632,13 +1642,16 @@ mod tests {
         };
         assert_eq!(result["more"], false);
         assert_eq!(result["transcript"][0]["text"], "x".repeat(10));
-        let empty = attach_lines(Attach {
-            id: 2,
-            session_id: "s1".into(),
-            session: SessionInfo::default(),
-            transcript: Vec::new(),
-            seq: 0,
-        });
+        let empty = attach_lines(
+            Attach {
+                id: 2,
+                session_id: "s1".into(),
+                session: SessionInfo::default(),
+                transcript: Vec::new(),
+                seq: 0,
+            },
+            false,
+        );
         assert_eq!(empty.len(), 1);
     }
 
@@ -1651,13 +1664,16 @@ mod tests {
             text: "z".repeat(20 * 1024 * 1024),
             duration_ms: None,
         };
-        let lines = attach_lines(Attach {
-            id: 3,
-            session_id: "s1".into(),
-            session: SessionInfo::default(),
-            transcript: vec![Arc::new(text(10)), Arc::new(thinking)],
-            seq: 0,
-        });
+        let lines = attach_lines(
+            Attach {
+                id: 3,
+                session_id: "s1".into(),
+                session: SessionInfo::default(),
+                transcript: vec![Arc::new(text(10)), Arc::new(thinking)],
+                seq: 0,
+            },
+            false,
+        );
         assert!(lines.iter().all(|l| l.len() < MAX_LINE));
         let whole = lines.concat();
         assert!(whole.contains("more bytes cut]"));

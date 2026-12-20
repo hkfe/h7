@@ -36,10 +36,10 @@ async function linked(options: { windowMs?: number } = {}) {
     gone: () => gone,
     server: () => server,
     advance: (ms: number) => (now += ms),
-    /** A new server on the same address, with nothing of the old one's sessions. */
-    restart: async () => {
+    /** A new server on the same address, with nothing of the old one's sessions; `caps`: what it grants. */
+    restart: async (options: { caps?: string[] } = {}) => {
       await server.close()
-      server = new MockServer(demo)
+      server = new MockServer(demo, options)
       const next = freshAddress()
       await server.listen(next)
       address = next
@@ -342,6 +342,35 @@ test("a message the dropped connection did not send waits in the input, images t
     await waitFor(() => !w.app.composer.isEmpty(), "the message back")
     expect(w.app.composer.text()).toBe("[Image #1] look")
     expect(w.app.composer.images()).toHaveLength(1)
+  } finally {
+    await w.close()
+  }
+})
+
+test("tool output is joined mid-line through the link only while the server grants output.delta", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    expect(w.link.caps).toContain("output.delta")
+    const id = w.app.session!.session_id
+    const live = (tool: string) => {
+      const item = w.app.transcript.items.find((i) => i.kind === "tool" && i.tool.id === tool)
+      return item?.kind === "tool" ? item.tool.live : undefined
+    }
+    w.server().play(id, { kind: "tool_call", id: "t1", name: "Bash", input: { command: "make" } })
+    for (const text of ["working", " 50%"]) w.server().play(id, { kind: "tool_output", id: "t1", text })
+    await waitFor(() => live("t1")?.length === 1 && live("t1")![0] === "working 50%", "the joined line")
+
+    // An older server after a reconnect grants none: each event is whole lines.
+    await w.restart({ caps: [] })
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.link.caps).toEqual([])
+    const again = w.app.session!.session_id
+    w.server().play(again, { kind: "tool_call", id: "t2", name: "Bash", input: { command: "make" } })
+    for (const text of ["working", "working 50%"]) w.server().play(again, { kind: "tool_output", id: "t2", text })
+    await waitFor(() => live("t2")?.length === 2, "the whole lines")
+    expect(live("t2")).toEqual(["working", "working 50%"])
   } finally {
     await w.close()
   }

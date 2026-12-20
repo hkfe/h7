@@ -28,7 +28,7 @@ import type { Agent, ApproveScope } from "../protocol"
 import type { Card } from "../state/app"
 import type { Questions } from "../state/questions"
 import { type Line, type Style, append, clip, fill, hasUnseen, plain, span, width, wrap, wrapHanging, wrapKeep } from "../view/text"
-import { absolute, diffRows, occurrences, relative, startLine, toolVerb } from "../view/tools"
+import { absolute, diffGutter, diffRows, occurrences, relative, startLine, toolVerb } from "../view/tools"
 
 type Approval = Extract<Card, { kind: "approval" }>
 type Input = Record<string, unknown>
@@ -288,9 +288,10 @@ export function approvalBox(
       const diffColumns = Math.max(8, columns - 7)
       let longest = 0
       for (const l of [old.split("\n"), fresh.split("\n")].flat()) longest = Math.max(longest, width(l.replace(/\t/g, "    ")))
-      // A row is the line number, the sign and two spaces (seven columns), then the line.
-      if (7 + longest > diffColumns) hidden = true
-      append(diff, diffRows(old, fresh, startLine(absolute(str(input, "file_path"), cwd), old), diffColumns))
+      // A row is the line number, the sign and two spaces, then the line.
+      const start = startLine(absolute(str(input, "file_path"), cwd), old)
+      if (diffGutter(old, fresh, start) + longest > diffColumns) hidden = true
+      append(diff, diffRows(old, fresh, start, diffColumns))
     }
     if (times) {
       added *= times
@@ -394,10 +395,42 @@ export function approvalBox(
 }
 
 /** Text as a diff's rows draw it: tabs as spaces, no carriage returns, trailing spaces or final newline. */
-const drawn = (text: string) => text.replace(/\t/g, "    ").replace(/\r/g, "").replace(/ +$/gm, "").replace(/\n+$/, "")
+function drawn(text: string): string {
+  const t = endSpaces(text.replace(/\t/g, "    ").replace(/\r/g, "")).text
+  let end = t.length
+  while (end > 0 && t[end - 1] === "\n") end--
+  return t.slice(0, end)
+}
 
 /** How many tabs, carriage returns and spaces at a line's end `text` has: what a diff's rows do not show. */
-const hiddenOf = (text: string) => [/\t/g, /\r/g, / (?= *\r?$)/gm].map((r) => text.match(r)?.length ?? 0).join(" ")
+const hiddenOf = (text: string) => [text.split("\t").length - 1, text.split("\r").length - 1, endSpaces(text).count].join(" ")
+
+/**
+ * `text` without the spaces that end its lines (before a line break of
+ * any kind, or the end), and how many there were. One pass: a regex for
+ * them looks through the rest of a long run of spaces for each space.
+ */
+function endSpaces(text: string): { text: string; count: number } {
+  let out = ""
+  let from = 0
+  let count = 0
+  // Where the run of spaces before `i` starts, if there is one.
+  let run = -1
+  for (let i = 0; i <= text.length; i++) {
+    const c = text[i]
+    if (c === " ") {
+      if (run < 0) run = i
+      continue
+    }
+    if (run >= 0 && (c === undefined || c === "\n" || c === "\r" || c === "\u2028" || c === "\u2029")) {
+      out += text.slice(from, run)
+      count += i - run
+      from = i
+    }
+    run = -1
+  }
+  return { text: out + text.slice(from), count }
+}
 
 /** Every string in `value`, however deep. */
 function strings(value: unknown, out: string[] = []): string[] {
@@ -421,8 +454,9 @@ function compact(cutNote: Line[], asked: Line[], choice: number, keep: number, i
     const type = clip([span("Type ", T1), span("allow", ACCB), span(" and press enter to answer:", T1)], inner)
     const prompt = asked.at(-1)!
     if (keep >= 3) return [type, clip(answer, inner), prompt]
-    // Two rows: what to type and the answer share one.
-    const both = clip([span("Type ", T1), span("allow", ACCB), span(" to answer:", T1), ...answer.slice(1).map((s) => span(` ${s.text}`, s.style))], inner)
+    // Two rows: what to type and the answer share one, said short when it is narrow: clipped, the scope still shows.
+    const long = [span("Type ", T1), span("allow", ACCB), span(" to answer: ", T1), ...answer.slice(1)]
+    const both = width(plain(long)) <= inner ? long : clip([span("allow", ACCB), span(": ", T1), ...answer.slice(1)], inner)
     return keep === 2 ? [both, prompt] : [prompt]
   }
   const [question, ...options] = asked

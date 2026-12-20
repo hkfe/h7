@@ -3,7 +3,7 @@
 // output, a diff. Every line is numbered and wrapped, never cut at the
 // edge, and a long line's every screen row can be scrolled to. `/`
 // searches, `n` and `N` go to the next and previous hit, `c` copies it
-// all, `q` or esc closes it. Opened on a tool with alt+o, left and right
+// all, `q` or esc closes it. Opened on a tool with ctrl+o, left and right
 // go to the tools before and after it.
 //
 // Where text was cut before it came here, the row says by whom: `[h7 cut]`
@@ -20,7 +20,7 @@
 import type { Key } from "../input/key"
 import type { Card } from "../state/app"
 import { type Line, type Style, UNSEEN, append, cutTo, fill, graphemes, span, width, wrapKeep } from "../view/text"
-import { CUT_NOTE, type Mark, type Tool, absolute, markOf, running, serverCut, startLine, stripAnsi, toolVerb } from "../view/tools"
+import { CUT_NOTE, type Mark, type Tool, absolute, knownStart, markOf, running, serverCut, startLine, stripAnsi, toolVerb } from "../view/tools"
 
 export { type Mark, markOf, serverCut }
 
@@ -68,7 +68,20 @@ const ESCAPE: Style = { fg: "t3" }
  * as something else, and each space that ends a row (`<U+0020>`), which
  * would look like no space at all.
  */
-const REVEALED = new RegExp(`${UNSEEN.source}| (?= *$)`, "gu")
+function revealed(text: string): Escaped[] {
+  const out: Escaped[] = [...text.matchAll(UNSEEN)]
+  // The spaces that end it, found from the end: a regex looks through the rest of a long run of spaces for each space.
+  let end = text.length
+  while (end > 0 && text[end - 1] === " ") end--
+  for (let at = end; at < text.length; at++) out.push({ index: at, 0: " " })
+  return out
+}
+
+/** A character `revealed` found, and where. */
+interface Escaped {
+  index: number
+  0: string
+}
 
 
 /** `text` without the server's note when it cut it: what is left of the text itself. */
@@ -145,7 +158,7 @@ function fold(text: string): { lower: string; start: number[]; end: number[] } {
  */
 function findShown(text: string, q: string, reveal: boolean): [number, number][] {
   // What draws other than itself, as `piece` finds it.
-  const unseen = [...text.matchAll(reveal ? REVEALED : /\t/g)]
+  const unseen: Escaped[] = reveal ? revealed(text) : [...text.matchAll(/\t/g)]
   if (unseen.length === 0) return find(text, q)
   // The drawn text, and for each of its code units the part of `text` it draws.
   let drawn = ""
@@ -431,7 +444,7 @@ export class Pager {
     const style = row.mark ? (row.mark === "h7" ? ACC : T2) : (row.style ?? T2)
     const out: Line = []
     // The escapes are found in the whole row: a joiner or selector next to a hit is still an emoji's.
-    const unseen = this.reveal ? [...row.text.matchAll(REVEALED)] : []
+    const unseen = this.reveal ? revealed(row.text) : []
     // The pieces go left to right: the next escape is looked for from where the last one was.
     const next = { i: 0 }
     let from = 0
@@ -452,7 +465,7 @@ export class Pager {
    * all of `text`, in order; `next` is the first not yet passed), is drawn
    * as an escape (in `escape`); on any other a tab is four spaces.
    */
-  private piece(out: Line, text: string, from: number, to: number, unseen: RegExpExecArray[], next: { i: number }, style: Style, escape: Style = ESCAPE) {
+  private piece(out: Line, text: string, from: number, to: number, unseen: Escaped[], next: { i: number }, style: Style, escape: Style = ESCAPE) {
     if (!this.reveal) return void out.push(span(text.slice(from, to).replace(/\t/g, "    "), style))
     let at = from
     while (next.i < unseen.length && unseen[next.i]!.index < from) next.i++
@@ -645,7 +658,7 @@ function textNotes(whole: string, what = "", final: "absent" | "present" | false
  * where a finished edit's parts start; "file" before it runs, when it
  * starts where its old text is in the file.
  */
-function diff(edits: unknown[], path: string, starts: number[] | "file", each: boolean, marks: Marks): PageRow[] {
+function diff(edits: unknown[], path: string, starts: (number | undefined)[] | "file", each: boolean, marks: Marks): PageRow[] {
   const out: PageRow[] = []
   const signed = (text: string, sign: string, style: Style) => rowsOf(text, style, marks.notes).map((r) => ({ ...r, text: `${sign} ${r.text}` }))
   edits.forEach((edit, i) => {
@@ -680,7 +693,7 @@ function others(input: Input, drawn: string[], before: PageRow[], marks: Marks):
  * rest of its input as JSON. The input is the agent's: no row is marked
  * but what `marks` allows.
  */
-function inputRows(tool: string, input: unknown, cwd: string, starts: number[] | "file", marks: Marks): PageRow[] {
+function inputRows(tool: string, input: unknown, cwd: string, starts: (number | undefined)[] | "file", marks: Marks): PageRow[] {
   if (typeof input === "string") return rowsOf(input, T1, marks.notes)
   if (!isObject(input)) return jsonRows(input ?? {}, T1, marks)
   // The server's stub for an input too large to send even cut: only its note.
@@ -749,7 +762,7 @@ export function approvalPage(card: Approval, cwd: string): Pager {
   const input = inputRows(card.tool, card.input, cwd, "file", card.cut ? { notes: true, stub: true } : NO_MARKS)
   // What draws as nothing, or as something else, is drawn as an escape: a row first says how many.
   let unseen = 0
-  for (const row of input) unseen += row.text.match(REVEALED)?.length ?? 0
+  for (const row of input) unseen += revealed(row.text).length
   const what =
     unseen === 1
       ? "1 character that does not show (a tab, a space at a line's end, control, bidi, zero-width or other invisible character) is"
@@ -776,7 +789,7 @@ export function toolPage(tool: Tool, cwd: string, steps = false): Pager {
   const input = tool.input as Input | null
   const edits = tool.name === "Edit" ? [input] : tool.name === "MultiEdit" ? input?.edits : undefined
   // A failed edit changed nothing: where it would have started is not known.
-  const starts = tool.result && !tool.result.isError && Array.isArray(edits) ? (tool.starts ?? edits.map((e) => startLine("", str(e, "new_string"), output))) : []
+  const starts = tool.result && !tool.result.isError && Array.isArray(edits) ? (tool.starts ?? edits.map((e) => knownStart("", str(e, "new_string"), output))) : []
   const dropped: PageRow[] = !tool.result && tool.liveCut
     ? [{ text: `${tool.liveCut} earlier lines are not kept while it runs${running(tool) ? ": all of it shows here when it ends" : ", and it ended without its output"}`, mark: "h7" }]
     : []

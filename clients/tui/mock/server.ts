@@ -106,7 +106,8 @@ export class MockServer {
 
   constructor(
     private script: Script,
-    private options: { stepDelay?: number } = {},
+    /** `caps`: what it grants, as an older server would; all of `CAPS` by default. */
+    private options: { stepDelay?: number; caps?: string[] } = {},
   ) {}
 
   listen(address: string): Promise<void> {
@@ -220,7 +221,7 @@ export class MockServer {
       if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", "a protocol-7 hello needs a declaration")
       c.helloDone = true
       c.protocol = spoken
-      const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap)) : []
+      const caps = spoken >= 7 ? (this.options.caps ?? CAPS).filter((cap) => (m.declaration?.caps ?? []).includes(cap)) : []
       c.caps = caps
       const limits = {
         max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20,

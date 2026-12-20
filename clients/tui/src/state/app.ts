@@ -15,7 +15,7 @@ import { Blends } from "../ui/blend"
 import { type Line, type Style, graphemes, pluginStyle, span } from "../view/text"
 import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
-import { running, toolVerb } from "../view/tools"
+import { type Tool, running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
 import { GROUPS, filter, origin, parseCommand, query, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
@@ -36,8 +36,8 @@ const HELP: [string, string][] = [
   ["ctrl+r", "open another chat"],
   ["/", "commands"],
   ["pgup, pgdn, ctrl+up, ctrl+down, wheel", "scroll the chat (ctrl+end: back to the bottom)"],
-  ["ctrl+o, click", "unfold tools and thoughts"],
-  ["alt+o", "the newest tool's whole input and output; left, right: the tools before and after"],
+  ["ctrl+o", "the newest tool's whole input and output (an approval's, when one waits); left, right: the tools before and after"],
+  ["alt+o, click", "unfold tools and thoughts"],
   ["drag", "select chat text and copy it (shift+drag: the terminal's own selection)"],
   ["up, down (empty chat)", "pick a recent chat; enter opens it"],
   ["? (empty input)", "show the shortcuts"],
@@ -183,7 +183,7 @@ export interface PluginPopup {
 }
 
 /** Keys H7 itself uses, which scripts cannot take. */
-const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+v", "alt+v", "alt+o", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
+const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+j", "ctrl+o", "ctrl+v", "alt+v", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
 
 /**
  * Keys the cards, the lists and the composer answer to, and any plain
@@ -194,6 +194,9 @@ const TUI_KEYS = new Set([
   "enter", "shift+enter", "alt+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right",
   "home", "end", "pageup", "pagedown", "backspace", "delete",
 ])
+
+/** What of a tool its page shows that may change while it is open: the page is made again when one does. */
+const pagedOf = (tool: Tool) => ({ input: tool.input, result: tool.result, live: tool.live, ended: tool.ended, draft: tool.draft })
 
 /** True for a key H7 uses itself, which goes to no script's binding. */
 export const keyReserved = (name: string) => CORE_KEYS.has(name) || TUI_KEYS.has(name) || [...name].length === 1
@@ -266,7 +269,7 @@ export class App {
    */
   private pagerTool: { id: string; nth: number; agent: string | undefined } | undefined
   /** What the tool's page was made from: when its output grows or its result comes, the page is made again. */
-  private pagerFrom: { input: unknown; result: unknown; live: unknown; ended: boolean } | undefined
+  private pagerFrom: ReturnType<typeof pagedOf> | undefined
   /** Until when a second Ctrl+C quits. */
   private quitArmed: number | undefined
   /** This folder's latest chats, for the home screen, newest first. */
@@ -377,6 +380,16 @@ export class App {
     server.onUi((message) => this.ui(message))
     server.onChats?.((message) => this.chatChanged(message.chat))
     server.onSessions?.((message) => this.sessionsChanged(message))
+  }
+
+  /**
+   * The window's size as the screen lays it out. What is in front may
+   * change with it (a subagent's view needs room): a card it shows again
+   * waits out its guard.
+   */
+  laidOut(columns: number, rows: number) {
+    this.size = { columns, rows }
+    this.noteFront()
   }
 
   /** Called after every change. */
@@ -493,7 +506,7 @@ export class App {
     this.changed()
   }
 
-  /** Ctrl+O: unfolds every tool and thought, or folds them all if all are open. */
+  /** Alt+O: unfolds every tool and thought, or folds them all if all are open. */
   toggleAll() {
     // In a subagent's view: its transcript, not the main chat hidden under it.
     const agent = this.agentShown()
@@ -1873,8 +1886,8 @@ export class App {
     else if (key.ctrl && key.name === "down") scroll.by(3)
     else if (key.ctrl && key.name === "home") scroll.by(-Number.MAX_SAFE_INTEGER)
     else if (key.ctrl && key.name === "end") scroll.toBottom()
-    else if (key.ctrl && key.name === "char" && key.char === "o") this.toggleAll()
-    else if (key.alt && !key.ctrl && key.name === "char" && key.char === "o") this.openTool()
+    else if (key.ctrl && key.name === "char" && key.char === "o") this.openTool()
+    else if (key.alt && !key.ctrl && key.name === "char" && key.char === "o") this.toggleAll()
     else return false
     return true
   }
@@ -2180,7 +2193,7 @@ export class App {
     const id = item.tool.id
     this.pager = toolPage(item.tool, transcript.cwd, true)
     this.pagerTool = { id, nth: transcript.items.slice(0, at).filter((i) => i.kind === "tool" && i.tool.id === id).length, agent }
-    this.pagerFrom = { input: item.tool.input, result: item.tool.result, live: item.tool.live, ended: item.tool.ended }
+    this.pagerFrom = pagedOf(item.tool)
     this.changed()
   }
 
@@ -2197,12 +2210,13 @@ export class App {
     const item = transcript.items[this.pagerToolAt(transcript.items)]
     const from = this.pagerFrom
     const tool = item?.kind === "tool" ? item.tool : undefined
-    // Its input too: Codex revises a patch when it asks.
-    if (!tool || (tool.input === from?.input && tool.result === from?.result && tool.live === from?.live && tool.ended === from?.ended)) return
-    const page = toolPage(tool, transcript.cwd, true)
+    // Its input too: Codex revises a patch when it asks; and an ask too large to send whole marks it a draft.
+    const now = tool && pagedOf(tool)
+    if (!now || (from && (Object.keys(now) as (keyof typeof now)[]).every((k) => now[k] === from[k]))) return
+    const page = toolPage(tool!, transcript.cwd, true)
     page.follow(this.pager)
     this.pager = page
-    this.pagerFrom = { input: tool.input, result: tool.result, live: tool.live, ended: tool.ended }
+    this.pagerFrom = now
   }
 
   /** Where in `items` the tool the pager shows is: the same one of those with its id, else the last; -1 if none. */

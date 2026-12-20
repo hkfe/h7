@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test"
 import type { RGBA } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 
-import { ctrl, key } from "../src/input/key"
+import { char, ctrl, key } from "../src/input/key"
 import { duration } from "../src/state/picker"
 import { Reveal } from "../src/ui/reveal"
 import { frame, frameText, screen } from "../src/ui/screen"
@@ -217,7 +217,7 @@ test("an empty chat is the home screen: the h7.dev wordmark, a meta line, recent
   expect(rows[mark + 12]).toBe(` ${" ".repeat(18)}${"─".repeat(46)}${" ".repeat(10)}${"─".repeat(26)}`)
   expect(rows[mark + 13]).toMatch(/^ {19}1 {3}Earlier question ·+ {2}(\d+[mhdw]|now|yesterday) {11}enter {2}type a message$/)
   expect(rows[mark + 14]).toMatch(/ctrl\+r {2}recent chats$/)
-  expect(rows[mark + 20]).toMatch(/^ +tip {3}ctrl\+o opens a folded tool batch$/)
+  expect(rows[mark + 20]).toMatch(/^ +tip {3}ctrl\+o shows the last tool whole$/)
   // The gradient, top to bottom.
   const at = (n: number) => frame(screen(w.app, 120, 40, 3000))[mark + n]!.find((s) => s.text.includes("█"))?.style?.fg
   expect([0, 1, 2, 3].map(at)).toEqual(["forge_1", "forge_2", "forge_3", "forge_4"])
@@ -266,7 +266,7 @@ test("? shows the shortcuts in a box over the input", async () => {
   const box = titled(rows, "shortcuts")
   expect(box.length).toBeGreaterThan(3)
   expect(box.join("\n")).toMatch(/\/ +commands/)
-  expect(box.join("\n")).toMatch(/ctrl\+o +expand tools/)
+  expect(box.join("\n")).toMatch(/alt\+o +expand tools/)
   expect(box[box.length - 1]).toContain("? or esc close")
   expect(rows.indexOf(box[box.length - 1]!) + 1).toBe(rows.indexOf(inputBox(rows)[0]!))
   expect(rows[23]).toBe("  default")
@@ -372,18 +372,18 @@ test("streamed text comes out at an even pace and catches up within ~150 ms", ()
   expect(emoji.shown(item, "😀😀😀😀", 3).length % 2).toBe(0)
 })
 
-test("ctrl+o unfolds every tool, and again folds them", async () => {
+test("alt+o unfolds every tool, and again folds them", async () => {
   w = await world()
   w.app.transcript.apply({ kind: "tool_call", id: "1", name: "Bash", input: { command: "seq 5" } })
   w.app.transcript.apply({ kind: "tool_result", id: "1", output: "1\n2\n3\n4\n5\n", is_error: false })
   let rows = shown(w, 60, 20)
   expect(rows[2]).toMatch(/^ ● Run seq 5 …+ 5 {2}▸$/)
   expect(rows.join("\n")).not.toContain("│ 1")
-  press(w.app, ctrl("o"))
+  press(w.app, char("o", { alt: true }))
   rows = shown(w, 60, 20)
   expect(rows[2]).toEndWith("5  −")
   expect(rows.slice(3, 8)).toEqual(["   │ 1", "   │ 2", "   │ 3", "   │ 4", "   │ 5"])
-  press(w.app, ctrl("o"))
+  press(w.app, char("o", { alt: true }))
   expect(shown(w, 60, 20).join("\n")).not.toContain("│ 5")
 })
 

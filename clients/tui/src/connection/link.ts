@@ -72,6 +72,11 @@ export class Link {
     return this.client?.serverEpoch ?? 0
   }
 
+  /** The capabilities the server connected to granted: those of the new one after a reconnect; none while down. */
+  get caps(): string[] {
+    return this.client?.caps ?? []
+  }
+
   request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]> {
     if (!this.client) return Promise.reject(new Error("reconnecting to h7-server"))
     return this.client.request(request, attached)

@@ -174,6 +174,12 @@ describe("transcript", () => {
     expect(live([whole.slice(0, 64 * 1024), whole.slice(64 * 1024)])).toEqual(one)
     expect(live([whole.slice(0, 10), whole.slice(10)])).toEqual(one)
     expect(live([`${whole}\nnext`])).toEqual([...one!, "next"])
+    // A character of two UTF-16 units at the break stays whole, on the next line.
+    const emoji = `${"y".repeat(64 * 1024 - 1)}😀z`
+    const broken = live([emoji])
+    expect(broken).toEqual(["y".repeat(64 * 1024 - 1), "😀z"])
+    expect(live([emoji.slice(0, 64 * 1024 - 1), emoji.slice(64 * 1024 - 1)])).toEqual(broken)
+    expect(live([emoji.slice(0, 10), emoji.slice(10)])).toEqual(broken)
   })
 
   test("from a server without output.delta, each tool_output is whole lines", () => {

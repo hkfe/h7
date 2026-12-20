@@ -856,7 +856,7 @@ impl Hub {
         for conn in live.clients.values() {
             conn.send(ServerMessage::Event {
                 session_id: session_id.into(),
-                seq: live.seq,
+                seq: seq_for(&live, conn),
                 event: Event::Ended {
                     reason: "the thread was closed".into(),
                 },
@@ -949,7 +949,7 @@ impl Hub {
                 session_id: session_id.clone(),
                 session: update(&session_id, live, Some(conn.id)),
                 transcript: Vec::new(),
-                seq: live.seq,
+                seq: seq_for(live, conn),
             });
             return Ok(());
         }
@@ -961,7 +961,7 @@ impl Hub {
             session_id: session_id.clone(),
             session: update(&session_id, live, Some(conn.id)),
             transcript: live.log.events().clone(),
-            seq: live.seq,
+            seq: seq_for(live, conn),
         });
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
@@ -1509,20 +1509,31 @@ impl Hub {
             }
             // Encoded once, under the lock, for every client on it; tool
             // output once more, as whole lines, for a client without
-            // `output.delta`.
+            // `output.delta`, numbered as it has events (see
+            // [`events::WholeLines::seq`]).
+            let whole_seq = live.whole.seq(live.seq);
+            let shared = whole == events::Whole::Same && whole_seq == live.seq;
+            let legacy = live.clients.values().any(|c| !c.has(caps::OUTPUT_DELTA));
+            let other = match whole {
+                _ if !legacy => None,
+                events::Whole::As(event) => Some(*event),
+                events::Whole::Same if !shared => Some(event.clone()),
+                _ => None,
+            };
             let line = conn::line(&ServerMessage::Event {
                 session_id: session_id.into(),
                 seq: live.seq,
                 event,
             });
-            let whole = match whole {
-                events::Whole::Same => Some(Arc::clone(&line)),
-                events::Whole::As(event) => Some(conn::line(&ServerMessage::Event {
-                    session_id: session_id.into(),
-                    seq: live.seq,
-                    event: *event,
-                })),
-                events::Whole::Skip => None,
+            let whole = match shared {
+                true => Some(Arc::clone(&line)),
+                false => other.map(|event| {
+                    conn::line(&ServerMessage::Event {
+                        session_id: session_id.into(),
+                        seq: whole_seq,
+                        event,
+                    })
+                }),
             };
             for conn in live.clients.values() {
                 let line = if conn.has(caps::OUTPUT_DELTA) {
@@ -1886,8 +1897,10 @@ impl Hub {
                     }
                     continue;
                 }
+                // An approval whole: publish cuts it, and keeps its whole
+                // input for the tool call it revises.
                 Update::Event(event) => [
-                    events::convert(&event),
+                    events::convert_keep_ask(&event),
                     blocks.follow(&event),
                     events::after(&event),
                     status.follow(&event),
@@ -1992,6 +2005,11 @@ impl Hub {
                 .collect();
             if let Some(session) = session {
                 for event in out {
+                    // Scripts get an approval cut as clients do.
+                    let event = match event {
+                        Event::ApprovalNeeded { .. } => events::fit(event),
+                        event => event,
+                    };
                     let more = facts.follow(session_id, &event);
                     self.plugins
                         .event_with(session_id, session.clone(), event, more);
@@ -2190,21 +2208,21 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
     live.news.wake();
     // It takes no seq of its own: the transcript's events stay numbered
     // one after another, and `rev` orders records.
-    let to: Vec<&Conn> = (live.clients.iter())
-        .filter(|(id, _)| Some(**id) != except)
-        .map(|(_, conn)| conn)
-        .collect();
-    if !to.is_empty() {
-        let line = conn::line(&ServerMessage::Event {
-            session_id: session_id.into(),
-            seq: live.seq,
-            event: Event::SessionUpdated {
-                session: live.sent.clone(),
-            },
+    // Numbered as each client has events (see [`seq_for`]).
+    let mut lines: [Option<Arc<str>>; 2] = [None, None];
+    let to = (live.clients.iter()).filter(|(id, _)| Some(**id) != except);
+    for (_, conn) in to {
+        let seq = seq_for(live, conn);
+        let line = lines[usize::from(seq != live.seq)].get_or_insert_with(|| {
+            conn::line(&ServerMessage::Event {
+                session_id: session_id.into(),
+                seq,
+                event: Event::SessionUpdated {
+                    session: live.sent.clone(),
+                },
+            })
         });
-        for conn in to {
-            conn.send_line(Arc::clone(&line));
-        }
+        conn.send_line(Arc::clone(line));
     }
     live.sent.clone()
 }
@@ -2318,6 +2336,16 @@ fn streams(event: &Event) -> bool {
             | Event::Usage { .. }
             | Event::ToolResult { .. }
     )
+}
+
+/// The `seq` of the session's newest event as `conn` has it: a client
+/// without `output.delta` is not sent every event (see
+/// [`events::WholeLines::seq`]).
+fn seq_for(live: &Live, conn: &Conn) -> u64 {
+    match conn.has(caps::OUTPUT_DELTA) {
+        true => live.seq,
+        false => live.whole.seq(live.seq),
+    }
 }
 
 /// Adds an ask to the session's list. Sent again with its id, it replaces

@@ -185,7 +185,13 @@ export class Transcript {
           // is bounded, however the output came in parts: what comes after
           // goes on a new line, and the newline that ends it adds none.
           for (const part of parts) {
-            for (let at = 0; at < part.length; at += LINE_MAX) live.push(part.slice(at, at + LINE_MAX))
+            for (let at = 0; at < part.length; ) {
+              // Not between the two halves of a character.
+              let to = Math.min(at + LINE_MAX, part.length)
+              if (to < part.length && /[\uD800-\uDBFF]/.test(part[to - 1]!)) to--
+              live.push(part.slice(at, to))
+              at = to
+            }
             if (part === "") live.push("")
           }
           // The server cut this delta: its last line is the server's note, a line of its own.

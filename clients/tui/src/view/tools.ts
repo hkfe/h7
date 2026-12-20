@@ -93,7 +93,7 @@ export interface Tool {
   /** An ask about it came cut, so its revised input is not known here: `input` may be an earlier draft. */
   draft?: boolean
   /** An Edit's or MultiEdit's first line, per edit: found once, when its result came. */
-  starts?: number[]
+  starts?: (number | undefined)[]
 }
 
 type Input = Record<string, unknown>
@@ -435,6 +435,12 @@ function railed(row: Line, columns: number): Line[] {
  *    4 -  print('hello')
  *    4 +  print(f'hello, {name}')
  */
+/** The columns of a diff row before its line: the line number (three wide, or as wide as the last one), the sign and spaces. */
+export function diffGutter(oldText: unknown, newText: unknown, start: number): number {
+  const last = start + Math.max(lines(oldText).length, lines(newText).length, 1) - 1
+  return Math.max(3, String(last).length) + 4
+}
+
 export function diffRows(oldText: unknown, newText: unknown, start: number, columns: number): Line[] {
   const removed = lines(oldText)
   const added = lines(newText)
@@ -457,7 +463,7 @@ export function diffRows(oldText: unknown, newText: unknown, start: number, colu
   return [...removed.map((l, i) => row(start + i, "-", l, "del_bg")), ...added.map((l, i) => row(start + i, "+", l, "add_bg"))]
 }
 
-const starts = new Map<string, number>()
+const starts = new Map<string, number | undefined>()
 const counts = new Map<string, number>()
 
 /** How many times `text` is in the file at `path`, or undefined when it cannot be read. */
@@ -484,13 +490,13 @@ export function occurrences(path: string, text: string): number | undefined {
  * edit was just made, so the file as it is now may be looked in; a stored
  * chat's file has changed since, so only the output's numbers are used.
  */
-export function editStarts(tool: Tool, cwd: string, live: boolean): number[] | undefined {
+export function editStarts(tool: Tool, cwd: string, live: boolean): (number | undefined)[] | undefined {
   if (tool.name !== "Edit" && tool.name !== "MultiEdit") return undefined
   const input = (tool.input ?? {}) as Input
   const edits = tool.name === "Edit" ? [input] : Array.isArray(input.edits) ? (input.edits as Input[]) : []
   const output = stripAnsi(tool.result?.output ?? "").replace(/\r/g, "")
   const path = live ? absolute(field(input, "file_path"), cwd) : ""
-  return edits.map((edit) => startLine(path, field(edit, "new_string"), output))
+  return edits.map((edit) => knownStart(path, field(edit, "new_string"), output))
 }
 
 /**
@@ -498,6 +504,11 @@ export function editStarts(tool: Tool, cwd: string, live: boolean): number[] | u
  * after an edit, else where the new text is in the file now, else 1.
  */
 export function startLine(path: string, newText: string, output = ""): number {
+  return knownStart(path, newText, output) ?? 1
+}
+
+/** `startLine`, but undefined where it is not known, for a page that says so. */
+export function knownStart(path: string, newText: string, output = ""): number | undefined {
   const first = newText.replace(/\r/g, "").split("\n")[0] ?? ""
   if (first.trim()) {
     for (const row of output.split("\n")) {
@@ -505,17 +516,16 @@ export function startLine(path: string, newText: string, output = ""): number {
       if (m && m[2] === first) return Number(m[1])
     }
   }
-  if (!path || !newText) return 1
+  if (!path || !newText) return undefined
   const key = `${path}\0${newText}`
-  const known = starts.get(key)
-  if (known !== undefined) return known
-  let n = 1
+  if (starts.has(key)) return starts.get(key)
+  let n: number | undefined
   try {
     const content = readFileSync(path, "utf8").replace(/\r/g, "")
     const at = content.indexOf(newText.replace(/\r/g, ""))
     if (at >= 0) n = content.slice(0, at).split("\n").length
   } catch {
-    // No file to look in: start at 1.
+    // No file to look in: not known.
   }
   if (starts.size > 200) starts.clear()
   starts.set(key, n)

@@ -82,6 +82,50 @@ async fn a_cut_approval_cannot_be_edited_and_allowing_sends_the_whole_input() {
     assert_eq!(sent.as_str().map(str::len), Some(content.len()));
 }
 
+// The CLI asks about an input other than the call's (Codex revises a
+// patch when it asks), too large to send whole: the logged call takes the
+// whole input, cut as any call is, so a window that attaches later sees
+// what was asked, not the first draft.
+#[tokio::test]
+async fn a_window_that_attaches_later_sees_the_call_as_a_cut_ask_asked_it() {
+    let server = Server::start();
+    let dir = server.folder("cut", "approval_allow.jsonl");
+    asking_to_write(&dir, &format!("asked{}", "w".repeat(9 * 1024 * 1024)));
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"write it"}))
+        .await
+        .unwrap();
+    let approval = client.events_until("approval_needed").await.last().unwrap()["event"].clone();
+    assert_eq!(approval["cut"], true);
+    client
+        .request(json!({"type":"session.approve","session_id":id,
+                        "request_id":approval["request_id"],"decision":"allow"}))
+        .await
+        .unwrap();
+    client.events_until("turn_ended").await;
+
+    let mut later = server.client().await;
+    let reply = later
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
+    let call = (reply["transcript"].as_array().unwrap().iter())
+        .find(|e| e["kind"] == "tool_call")
+        .unwrap();
+    let content = call["input"]["content"].as_str().unwrap();
+    assert!(
+        content.starts_with("asked") && content.ends_with("more bytes cut]"),
+        "{}",
+        &content[..content.len().min(40)]
+    );
+}
+
 // The CLI asks again with the same id, now with an input small enough to
 // send whole: it can be edited like any other.
 #[tokio::test]
