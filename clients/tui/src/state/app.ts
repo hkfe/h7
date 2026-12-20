@@ -210,8 +210,12 @@ export class App {
    * there would go to the wrong thread).
    */
   private transit = 0
+  /** When `transit` last went up from 0. */
+  private transitFrom = 0
   /** Attaches waiting for the one on its way (see `attach`). */
   private queued = 0
+  /** `open_agent` moves waiting for the attaches before them (see `openAgentIn`). */
+  private agentsQueued = 0
   /** The end of the latest attach sent. */
   private lastSent: Promise<unknown> = Promise.resolve()
   /** The thread the server has this connection on, from its last attach reply. */
@@ -478,10 +482,11 @@ export class App {
   private async moveOn(sessionId: string) {
     if (this.session?.session_id !== sessionId || this.reconnecting || this.movingOn || this.leaving) return
     // A move on its way decides first: the window leaves only if it is still on the closed thread after it.
-    if (this.heading || this.queued > 0) {
+    if (this.heading || this.queued > 0 || this.agentsQueued > 0) {
       this.leaving = true
       try {
-        await this.settle()
+        // An open_agent move waiting too: it sends in the step it wakes in, so `heading` covers it from then on.
+        while (this.heading || this.queued > 0 || this.agentsQueued > 0) await (this.heading?.done ?? this.lastSent).catch(() => undefined)
       } finally {
         this.leaving = false
       }
@@ -623,12 +628,17 @@ export class App {
     const same = () => this.visits === visit && this.session?.session_id === sessionId
     // A thread shown on the way here takes no keys until this move is done.
     const waits = this.heading !== undefined || this.queued > 0
-    if (waits) this.transit++
+    if (waits) this.intransit()
     try {
       try {
         if (waits) {
-          // Its failure is its sender's to report.
-          await this.settle()
+          // Its failure is its sender's to report. A thread closed meanwhile waits for it (see `moveOn`).
+          this.agentsQueued++
+          try {
+            await this.settle()
+          } finally {
+            this.agentsQueued--
+          }
           if (this.navs !== nav || this.asks !== asked) return
         }
         // A thread closed meanwhile: opening it would start a new chat.
@@ -663,9 +673,22 @@ export class App {
     while (this.heading || this.queued > 0) await (this.heading?.done ?? this.lastSent).catch(() => undefined)
   }
 
-  /** A move that waited is done: the shown thread takes keys again once none is left. */
+  /** A move waits behind another: the shown thread takes no keys until it is done. */
+  private intransit() {
+    if (this.transit++ === 0) this.transitFrom = this.now()
+  }
+
+  /**
+   * A move that waited is done: the shown thread takes keys again once
+   * none is left. Characters typed meanwhile that paste detection still
+   * holds are dropped too, like the keys handled in it.
+   */
   private untransit() {
     this.transit--
+    if (this.transit === 0 && (this.burst.heldAt() ?? -1) >= this.transitFrom) {
+      this.burst.flush()
+      this.typed()
+    }
     this.changed()
   }
 
@@ -867,13 +890,16 @@ export class App {
     const other = heading?.sessionId !== undefined && request.session_id !== undefined && heading.sessionId !== request.session_id
     if (!heading || (this.queued === 0 && (fresh || other))) return this.send(request)
     this.queued++
-    this.transit++
+    this.intransit()
     let waiting = true
     try {
       while (this.heading) await this.heading.done.catch(() => undefined)
       waiting = false
       this.queued--
       if (this.asks !== ask) return
+      // A thread closed meanwhile: the server would open a new chat for its id.
+      const id = request.session_id
+      if (id !== undefined && request.chat_id === undefined && this.gone.has(id)) throw new Error("that thread was closed")
       await this.send(request)
     } finally {
       if (waiting) this.queued--
@@ -1276,7 +1302,8 @@ export class App {
         // its way, an agent not known yet is looked up.
         const shown = this.session?.session_id
         const target = sessionId ?? shown
-        const move = sessionId !== undefined ? this.heading !== undefined || sessionId !== shown : this.contested()
+        // A move waiting its turn may go elsewhere: this one goes after it, and it gives way.
+        const move = sessionId !== undefined ? this.heading !== undefined || this.queued > 0 || sessionId !== shown : this.contested()
         if (target !== undefined && (move || (!this.heading && !this.agents.has(arg)))) {
           void this.openAgentIn(target, arg, back)
           return
@@ -1382,8 +1409,8 @@ export class App {
     const form = top === undefined ? undefined : this.screens.get(top)?.form
     if (form && formPaste(form, text)) return this.changed()
     if (top !== undefined || this.viewing !== undefined) return
-    // A thread shown on the way to another takes no paste either (see `key`).
-    if (this.transit > 0) return
+    // A thread shown on the way to another takes no paste either (see `key`); it holds a guard like typing.
+    if (this.transit > 0) return this.typed()
     // Fast typing comes as a paste: a pick-list in its guard takes none of it.
     if (this.picker?.kind === "pick" && this.guardLeft() > 0) return this.typed()
     if (this.picker) {
@@ -1502,14 +1529,17 @@ export class App {
       return
     }
     // A thread shown on the way to another takes no keys: what they do would land on the wrong thread.
-    // Ctrl+C and Ctrl+D still stop and quit, so a slow move never traps the user.
+    // Ctrl+C and Ctrl+D still quit, so a slow move never traps the user. A key dropped here is still
+    // typing: a card that stays when the thread shows waits out its guard after it.
     if (this.transit > 0) {
-      if (ctrlC) return this.cancel()
+      if (ctrlC) return this.transitCancel()
       if (key.ctrl && key.name === "char" && key.char === "d") {
-        if (this.composer.isEmpty()) this.quit = true
+        if (this.composer.isEmpty() && this.cards.length === 0 && !this.picker) this.quit = true
         return
       }
-      if (!this.scrollKey(key) && key.name === "enter") this.showToast("Opening another thread: send once it shows")
+      if (this.scrollKey(key)) return
+      this.typed()
+      if (key.name === "enter") this.showToast("Opening another thread: send once it shows")
       return
     }
     // A key a script bound, which H7 does not use.
@@ -1986,13 +2016,33 @@ export class App {
     // not quit with the card unanswered.
     else if (this.cards.length > 0) this.showToast("Answer the card first, or Esc to dismiss it")
     else if (!this.composer.isEmpty()) this.composer.clear()
-    else if (this.quitArmed !== undefined && now <= this.quitArmed) this.quit = true
-    else {
-      this.quitArmed = now + QUIT_MS
-      this.showToast("Press Ctrl+C again to quit", QUIT_MS)
+    else return this.armQuit(now)
+    this.quitArmed = undefined
+  }
+
+  /**
+   * Ctrl+C on a thread shown on the way to another: it closes a picker,
+   * and otherwise quits on a second press. The card, the draft and the
+   * turn belong to a thread that is only on the way: a card there cannot
+   * be answered, so it must not keep the user from quitting.
+   */
+  private transitCancel() {
+    if (!this.picker) return this.armQuit(this.now())
+    const state = this.picker
+    this.closePicker()
+    if (state.kind === "pick") this.reply(state.uiId, null)
+    this.quitArmed = undefined
+  }
+
+  /** The first press says how to quit; a second within `QUIT_MS` quits. */
+  private armQuit(now: number) {
+    if (this.quitArmed !== undefined && now <= this.quitArmed) {
+      this.quit = true
+      this.quitArmed = undefined
       return
     }
-    this.quitArmed = undefined
+    this.quitArmed = now + QUIT_MS
+    this.showToast("Press Ctrl+C again to quit", QUIT_MS)
   }
 
   private interrupt() {

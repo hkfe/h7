@@ -51,6 +51,11 @@ export class Burst {
     return out
   }
 
+  /** When the last held character came, if any is held. */
+  heldAt(): number | undefined {
+    return this.held.length === 0 ? undefined : this.last
+  }
+
   /** When held characters are due, if any. */
   deadline(): number | undefined {
     if (this.held.length === 0 || this.last === undefined) return undefined

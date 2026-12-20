@@ -877,25 +877,26 @@ test("a switch that comes with the reply of the move on its way overtakes an old
   const d = await keptThread(w)
   const server = w.app.server
   const request = server.request.bind(server)
-  let first = true
+  let release: (() => void) | undefined
   let sent = 0
   server.request = ((r: { type: string }, attached?: (reply: unknown) => void) => {
     if (r.type !== "session.open") return request(r as never, attached as never)
     sent++
-    if (!first) return request(r as never, attached as never)
-    first = false
+    if (sent > 1) return request(r as never, attached as never)
     return new Promise((resolve, reject) => {
-      setTimeout(() => {
+      release = () =>
         request(r as never, ((reply: unknown) => {
           attached?.(reply)
           void w!.app.openSession(d)
         }) as never).then(resolve, reject)
-      }, 30)
     })
   }) as typeof server.request
   const opening = w.app.open()
-  await Bun.sleep(5)
+  await waitFor(() => release !== undefined, "the new chat")
   w.server.ui({ kind: "action", name: "open_session", arg: c })
+  // Released only once the switch to c waits behind it.
+  await waitFor(() => (w!.app as unknown as { queued: number }).queued === 1, "the switch to c")
+  release!()
   await opening
   await waitFor(() => w!.app.session?.session_id === d, "the thread of d")
   await Bun.sleep(40)
@@ -931,7 +932,7 @@ test("closing the thread a window is leaving does not undo the move on its way",
 
 // The gate on a thread shown on the way took every key: with a move that
 // never came back, the user could not stop or quit.
-test("a thread shown on the way still takes ctrl+c and ctrl+d, and no paste", async () => {
+test("a thread shown on the way still quits on ctrl+c twice or ctrl+d, and takes no paste", async () => {
   w = await agents()
   const b = await keptThread(w)
   const c = await keptThread(w)
@@ -947,10 +948,203 @@ test("a thread shown on the way still takes ctrl+c and ctrl+d, and no paste", as
   w.app.pasted("more")
   w.app.paste("/tmp/x.txt")
   expect(w.app.composer.text()).toBe("draft")
+  // Ctrl+C keeps the draft (it is the thread on the way's) and arms the quit.
   press(w.app, { name: "char", char: "c", ctrl: true })
-  expect(w.app.composer.text()).toBe("")
+  expect(w.app.composer.text()).toBe("draft")
+  expect(w.app.toastText()).toBe("Press Ctrl+C again to quit")
+  press(w.app, { name: "char", char: "d", ctrl: true })
+  expect(w.app.quit).toBeFalsy()
+  w.app.composer.set("")
   press(w.app, { name: "char", char: "d", ctrl: true })
   expect(w.app.quit).toBe(true)
+})
+
+/** Puts the window, on the thread with agent 2's card, on its way back to that same thread: the card stays shown. */
+async function reopening(w: World) {
+  const a = w.app.session!.session_id
+  const chat = w.app.session!.chat_id!
+  const moves = holdMoves(w)
+  const opening = w.app.open(chat)
+  await waitFor(() => moves.waiting() === 1, "the chat")
+  const again = w.app.openSession(a)
+  await Bun.sleep(10)
+  expect(w.app.cards.length).toBe(1)
+  return {
+    moves,
+    done: async () => {
+      moves.release()
+      await opening
+      await waitFor(() => moves.waiting() === 1, "the second move")
+      moves.release()
+      await again
+      await Bun.sleep(20)
+      expect(w.app.cards.length).toBe(1)
+    },
+  }
+}
+
+const ctrl = (char: string) => ({ name: "char" as const, char, ctrl: true })
+const approved = (w: World) => w.server.received.some((m) => m.type === "session.approve")
+
+// A card on a thread shown on the way could not be answered (it takes no
+// keys) and kept ctrl+c from quitting, and ctrl+d needed an empty draft:
+// nothing quit. Ctrl+D also quit with a card shown.
+test("a thread shown on the way with a card and a draft still quits on ctrl+c twice; ctrl+d does not quit over the card", async () => {
+  w = await agents()
+  w.app.composer.set("draft")
+  const way = await reopening(w)
+  w.app.composer.set("")
+  press(w.app, ctrl("d"))
+  expect(w.app.quit).toBeFalsy()
+  w.app.composer.set("draft")
+  press(w.app, ctrl("c"))
+  expect(w.app.quit).toBeFalsy()
+  press(w.app, ctrl("c"))
+  expect(w.app.quit).toBe(true)
+  await way.done()
+})
+
+// Keys dropped on the way did not count as typing: the card, still shown
+// when the move ended, was past its guard, and a reflex Enter approved it.
+test("keys and pastes dropped on the way hold the guard of a card still shown after it", async () => {
+  for (const how of ["key", "paste"] as const) {
+    w = await agents()
+    const way = await reopening(w)
+    w.advance(GUARD_MS)
+    if (how === "key") press(w.app, { name: "char", char: "x" })
+    else w.app.pasted("x")
+    await way.done()
+    press(w.app, "enter")
+    await Bun.sleep(20)
+    expect({ how, approved: approved(w) }).toEqual({ how, approved: false })
+    w.advance(GUARD_MS)
+    press(w.app, "enter")
+    await waitFor(() => approved(w!), "the approval")
+    await w.close()
+    w = undefined
+  }
+})
+
+// Paste detection held a typed character for a moment: one typed at the
+// end of the move came out after it, and answered the card.
+test("a character typed on the way and still held by paste detection is dropped when the move ends", async () => {
+  w = await agents()
+  const way = await reopening(w)
+  w.advance(GUARD_MS)
+  w.app.input({ name: "char", char: "1" })
+  await way.done()
+  w.advance(GUARD_MS)
+  w.app.tick()
+  await Bun.sleep(20)
+  expect(approved(w)).toBe(false)
+  expect(w.app.cards.length).toBe(1)
+})
+
+// The shown thread was closed in the reply of the move on its way, while
+// an open_agent waited behind it: the window moved on to a new chat, and
+// the open_agent gave way to it without a word.
+test("a thread closed in the reply of a move, with an open_agent waiting, ends on the agent", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  const known = w.app.agentList()[0]!.id
+  const b = await keptThread(w)
+  const server = w.app.server
+  const request = server.request.bind(server)
+  const held: (() => void)[] = []
+  let sent = 0
+  server.request = ((r: { type: string; session_id?: string }, attached?: (reply: unknown) => void) => {
+    if (r.type !== "session.open") return request(r as never, attached as never)
+    sent++
+    if (r.session_id !== b) return request(r as never, attached as never)
+    return new Promise((resolve, reject) =>
+      held.push(() =>
+        request(r as never, ((reply: unknown) => {
+          attached?.(reply)
+          // The server says b is gone, read with its reply.
+          ;(w!.app as unknown as { sessionsChanged(m: unknown): void }).sessionsChanged({ type: "sessions.changed", sessions: [], removed: [b] })
+        }) as never).then(resolve, reject),
+      ),
+    )
+  }) as typeof server.request
+  const opening = w.app.openSession(b)
+  await waitFor(() => held.length === 1, "the move to b")
+  w.server.ui({ kind: "action", name: "open_agent", arg: known, session_id: a })
+  await Bun.sleep(20)
+  held.shift()!()
+  await opening
+  await waitFor(() => w!.app.viewing === known, "the agent")
+  await Bun.sleep(40)
+  expect(w.app.session!.session_id).toBe(a)
+  expect(w.app.viewing).toBe(known)
+  expect(sent).toBe(2)
+})
+
+// open_agent for the thread a chat opened by id just showed came while a
+// switch waited behind that chat: it opened the agent at once, and the
+// older switch then went and took the window away.
+test("an open_agent read with the reply of a move overtakes an older switch waiting", async () => {
+  w = await agents()
+  const a = w.app.session!.session_id
+  const chat = w.app.session!.chat_id!
+  const known = w.app.agentList()[0]!.id
+  const c = await keptThread(w)
+  await w.app.openSession(c)
+  const server = w.app.server
+  const request = server.request.bind(server)
+  const held: (() => void)[] = []
+  let sent = 0
+  server.request = ((r: { type: string; chat_id?: string }, attached?: (reply: unknown) => void) => {
+    if (r.type !== "session.open") return request(r as never, attached as never)
+    sent++
+    if (r.chat_id !== chat) return request(r as never, attached as never)
+    return new Promise((resolve, reject) =>
+      held.push(() =>
+        request(r as never, ((reply: unknown) => {
+          attached?.(reply)
+          ;(w!.app as unknown as { action(n: string, arg: string, s: string): void }).action("open_agent", known, a)
+        }) as never).then(resolve, reject),
+      ),
+    )
+  }) as typeof server.request
+  const opening = w.app.open(chat)
+  await waitFor(() => held.length === 1, "the chat")
+  const switching = w.app.openSession(c)
+  await Bun.sleep(10)
+  held.shift()!()
+  await opening
+  await switching
+  await waitFor(() => w!.app.viewing === known, "the agent")
+  await Bun.sleep(40)
+  expect(w.app.session!.session_id).toBe(a)
+  expect(w.app.viewing).toBe(known)
+  expect(sent).toBe(1)
+})
+
+// A switch waiting behind a new chat, to a thread closed meanwhile, still
+// went: the server made a new chat for the unknown id.
+test("a switch waiting its turn to a thread closed meanwhile is not sent and says so", async () => {
+  w = await agents()
+  const b = await keptThread(w)
+  const { Client } = await import("../src/connection/client")
+  const other = await Client.connect(w.address)
+  try {
+    const moves = holdMoves(w)
+    const opening = w.app.open()
+    await waitFor(() => moves.waiting() === 1, "the new chat")
+    const switching = w.app.openSession(b).then(
+      () => undefined,
+      (error: Error) => error.message,
+    )
+    await other.request({ type: "session.close", session_id: b })
+    await waitFor(() => !w!.app.threads.has(b), "the close")
+    moves.release()
+    await opening
+    expect(await switching).toBe("that thread was closed")
+    await Bun.sleep(20)
+    expect(moves.sent()).toBe(1)
+  } finally {
+    other.close()
+  }
 })
 
 // open_session to the thread open_agent was moving to sent a second attach,
