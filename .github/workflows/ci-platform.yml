@@ -130,13 +130,6 @@ jobs:
           # each binary will run.
           cargo nextest list --locked --profile ci "${args[@]}" \
             --message-format json > tests/binaries.json
-          # Linux keeps DWARF in the binaries (2 GB of archive, a minute of
-          # download and extraction per shard): compressed, with the line
-          # tables backtraces read. Windows and macOS keep it beside them.
-          if [ "$RUNNER_OS" = Linux ]; then
-            python3 -c 'import json, sys; [print(s["binary-path"]) for s in json.load(open(sys.argv[1]))["rust-suites"].values()]' \
-              tests/binaries.json | xargs -r -P 4 -n 1 objcopy --compress-debug-sections=zlib
-          fi
           cargo nextest archive --locked --profile ci "${args[@]}" --archive-file tests/tests.tar.zst
           ls -l tests
       - name: Shards
