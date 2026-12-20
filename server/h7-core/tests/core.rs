@@ -919,6 +919,9 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
         Sent::Now
     );
     assert_eq!(session.snapshot().send.as_deref(), Some("t1"));
+    // On its way, and then written to claude's input.
+    assert!(session.wait_written("t1", Duration::from_secs(10)));
+    assert!(session.snapshot().written);
     let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
     let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
         unreachable!()
@@ -954,8 +957,12 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
         unreachable!()
     };
     assert!(session.status().busy, "the queued message's turn runs");
-    // Its tag is told: a crash now cuts short its turn, not the first.
-    assert_eq!(session.take_fates(), [Fate::Started("t2".into())]);
+    // Its tag is told: a crash now cuts short its turn, not the first,
+    // which was answered.
+    assert_eq!(
+        session.take_fates(),
+        [Fate::Answered("t1".into()), Fate::Started("t2".into())]
+    );
     assert_eq!(session.snapshot().send.as_deref(), Some("t2"));
     session.approve(request_id, Approval::Allow).unwrap();
     until(&events, |e| matches!(e, Event::TurnEnded { .. }));

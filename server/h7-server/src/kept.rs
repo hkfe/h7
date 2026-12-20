@@ -98,6 +98,11 @@ pub struct Kept {
     /// next server does them, in order (see [`steps`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settle: Vec<Settle>,
+    /// A restart left a warning about its messages (some may not have
+    /// reached the agent) that no window has seen yet, and no message
+    /// went since: the next server shows it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 impl Kept {
@@ -146,6 +151,11 @@ pub struct Settle {
     /// Claude never wrote is held again as a fork not started yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+    /// Done, but Claude has not written the chat it went to yet: kept, so
+    /// a crash before Claude does can take it back (see
+    /// [`unsettle_unwritten`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
 }
 
 /// Each step of `settle`, oldest first, with the chat id it goes to: the
@@ -164,14 +174,16 @@ pub fn steps<'a>(settle: &'a [Settle], chat_id: &'a str) -> Vec<(&'a Settle, &'a
 /// one, but before Claude saved it. The chat goes back to the id it had
 /// (its transcript is there), or a fork to one not started yet, and the
 /// steps to the ids taken back are dropped: done, they would move the
-/// chat's name and meta to a chat that is not there. True if any was.
-pub fn unsettle_unwritten(thread: &mut Kept, has: impl Fn(&str) -> bool) -> bool {
-    let mut any = false;
+/// chat's name and meta to a chat that is not there. The steps taken
+/// back, latest first, each with the id it went to: one done already is
+/// undone by the caller.
+pub fn unsettle_unwritten(thread: &mut Kept, has: impl Fn(&str) -> bool) -> Vec<(Settle, String)> {
+    let mut back = Vec::new();
     while !thread.chat_id.is_empty() && !has(&thread.chat_id) {
         let Some(step) = thread.settle.pop() else {
             break;
         };
-        any = true;
+        back.push((step.clone(), thread.chat_id.clone()));
         if step.fork {
             thread.chat_id.clear();
             thread.fork = Some(KeptFork {
@@ -184,7 +196,7 @@ pub fn unsettle_unwritten(thread: &mut Kept, has: impl Fn(&str) -> bool) -> bool
         thread.aliases.retain(|a| *a != step.from);
         thread.chat_id = step.from;
     }
-    any
+    back
 }
 
 /// What became of one message sent with a `send_id`.
@@ -198,10 +210,17 @@ pub struct Receipt {
 pub const RECEIPTS: usize = 32;
 
 /// A thread's receipts as they are written: the message whose turn runs
-/// (`turn`) reached the agent, even if the queue sent it and the hub has
-/// not heard yet; while that turn runs (`running`), it is written as
-/// `interrupted`, which it is if the server stops now.
-pub fn to_keep(sends: &[Receipt], turn: Option<&str>, running: bool) -> Vec<Receipt> {
+/// (`turn`) reached the agent once it is `written` to its input, even if
+/// the queue sent it and the hub has not heard yet; while that turn runs
+/// (`running`), it is written as `interrupted`, which it is if the server
+/// stops now. Not written yet, it is written as `sending`: the next
+/// server does not know it reached the agent (see [`after_restart`]).
+pub fn to_keep(
+    sends: &[Receipt],
+    turn: Option<&str>,
+    running: bool,
+    written: bool,
+) -> Vec<Receipt> {
     let mut sends = sends.to_vec();
     let had = (sends.iter_mut()).find(|r| Some(r.id.as_str()) == turn);
     if let Some(had) = had
@@ -210,12 +229,24 @@ pub fn to_keep(sends: &[Receipt], turn: Option<&str>, running: bool) -> Vec<Rece
             SendState::Sending | SendState::Queued | SendState::Accepted
         )
     {
-        had.state = match running {
-            true => SendState::Interrupted,
-            false => SendState::Accepted,
+        had.state = match (running, written) {
+            (true, true) => SendState::Interrupted,
+            (true, false) => SendState::Sending,
+            (false, _) => SendState::Accepted,
         };
     }
     sends
+}
+
+/// The message whose turn runs (`turn`) is `written` to the agent's input:
+/// its receipt, `sending` until then, is `accepted`.
+pub fn written(sends: &mut [Receipt], turn: Option<&str>, written: bool) {
+    if let Some(had) = (sends.iter_mut()).find(|r| Some(r.id.as_str()) == turn)
+        && written
+        && had.state == SendState::Sending
+    {
+        had.state = SendState::Accepted;
+    }
 }
 
 /// A thread's receipts as the next server holds them: what was being sent
@@ -248,13 +279,15 @@ pub fn chatless(sends: &[Receipt]) -> Vec<Receipt> {
 }
 
 /// Takes in what became of messages after they were queued or written: one
-/// the queue sent was `accepted`; one it dropped was not sent, so its id
-/// may be sent again; one whose turn the agent cut short (it stopped) is
-/// `unknown`.
+/// the queue sent is `sending` until it is written (see [`written`]); one
+/// whose turn ended was `accepted`; one the queue dropped, or that was
+/// never written, was not sent, so its id may be sent again; one whose
+/// turn the agent cut short (it stopped) is `unknown`.
 pub fn told(sends: &mut Vec<Receipt>, fates: Vec<Fate>) {
     for fate in fates {
         let (id, state) = match fate {
-            Fate::Started(id) => (id, Some(SendState::Accepted)),
+            Fate::Started(id) => (id, Some(SendState::Sending)),
+            Fate::Answered(id) => (id, Some(SendState::Accepted)),
             Fate::Dropped(id) => (id, None),
             Fate::Cut(id) => (id, Some(SendState::Unknown)),
         };
@@ -746,6 +779,7 @@ mod tests {
             fork: None,
             sends: Vec::new(),
             settle: Vec::new(),
+            warning: None,
         };
         let receipts = Kept {
             sends: vec![Receipt {
@@ -757,6 +791,7 @@ mod tests {
                 fork: false,
                 name: None,
                 at: None,
+                done: false,
             }],
             ..thread.clone()
         };
@@ -805,7 +840,7 @@ mod tests {
             receipt("c", Queued),
             receipt("d", Sending),
         ];
-        let cut = after_restart(&to_keep(&sends, Some("b"), true));
+        let cut = after_restart(&to_keep(&sends, Some("b"), true, true));
         assert_eq!(
             cut,
             vec![
@@ -815,10 +850,10 @@ mod tests {
                 receipt("d", Unknown),
             ]
         );
-        let ended = after_restart(&to_keep(&sends[..2], Some("b"), false));
+        let ended = after_restart(&to_keep(&sends[..2], Some("b"), false, true));
         assert_eq!(ended, sends[..2].to_vec());
         // Read back after one more restart, nothing changes.
-        assert_eq!(after_restart(&to_keep(&cut, None, false)), cut);
+        assert_eq!(after_restart(&to_keep(&cut, None, false, true)), cut);
     }
 
     // w1 ran and ended, w2 was queued and then sent, and the server died:
@@ -827,19 +862,32 @@ mod tests {
     fn a_crash_after_the_queue_sent_a_message_cuts_short_that_message() {
         use SendState::*;
         let sends = vec![receipt("w1", Accepted), receipt("w2", Queued)];
-        let cut = after_restart(&to_keep(&sends, Some("w2"), true));
+        let cut = after_restart(&to_keep(&sends, Some("w2"), true, true));
         assert_eq!(
             cut,
             vec![receipt("w1", Accepted), receipt("w2", Interrupted)]
         );
         // Its turn ended before the crash: the agent had it.
-        let ended = after_restart(&to_keep(&sends, Some("w2"), false));
+        let ended = after_restart(&to_keep(&sends, Some("w2"), false, true));
         assert_eq!(
             ended,
             vec![receipt("w1", Accepted), receipt("w2", Accepted)]
         );
         // A message without an id ran last: nothing is cut short.
-        assert_eq!(to_keep(&sends, None, true), sends);
+        assert_eq!(to_keep(&sends, None, true, true), sends);
+        // Still waiting for the writer when the server died: the agent
+        // never had it, so it is not interrupted.
+        let unwritten = after_restart(&to_keep(&sends, Some("w2"), true, false));
+        assert_eq!(
+            unwritten,
+            vec![receipt("w1", Accepted), receipt("w2", Unknown)]
+        );
+        // Written since: accepted.
+        let mut going = vec![receipt("w2", Sending)];
+        written(&mut going, Some("w2"), false);
+        assert_eq!(going, vec![receipt("w2", Sending)]);
+        written(&mut going, Some("w2"), true);
+        assert_eq!(going, vec![receipt("w2", Accepted)]);
     }
 
     #[test]
@@ -858,6 +906,12 @@ mod tests {
         told(&mut sends, fates);
         // c was not sent: the same id may be sent again.
         assert_eq!(sends, vec![receipt("a", Unknown), receipt("b", Accepted)]);
+        // The queue gave it to the agent: on its way, until its turn ends.
+        let mut sends = vec![receipt("q", Queued)];
+        told(&mut sends, vec![Fate::Started("q".into())]);
+        assert_eq!(sends, vec![receipt("q", Sending)]);
+        told(&mut sends, vec![Fate::Answered("q".into())]);
+        assert_eq!(sends, vec![receipt("q", Accepted)]);
     }
 
     // A thread held again with no chat dropped its receipts, so a retry
@@ -889,6 +943,7 @@ mod tests {
             fork,
             name: fork.then(|| "fork: x".into()),
             at: fork.then(|| "m1".into()),
+            done: false,
         }
     }
 
@@ -923,18 +978,19 @@ mod tests {
             fork: None,
             sends: Vec::new(),
             settle,
+            warning: None,
         };
         let has = |chat: &str| chat == "a" || chat == "b";
         // C was never written: back to B, whose step is still to do.
         let mut moved = thread("c", &["a", "b"], vec![step("a", false), step("b", false)]);
-        assert!(unsettle_unwritten(&mut moved, has));
+        assert_eq!(unsettle_unwritten(&mut moved, has).len(), 1);
         assert_eq!(moved, thread("b", &["a"], vec![step("a", false)]));
         // Nothing to take back.
-        assert!(!unsettle_unwritten(&mut moved, has));
+        assert!(unsettle_unwritten(&mut moved, has).is_empty());
         // A fork whose first id was never written: a fork not started yet,
         // with its parent, fork point and name.
         let mut fork = thread("f", &[], vec![step("a", true)]);
-        assert!(unsettle_unwritten(&mut fork, has));
+        assert_eq!(unsettle_unwritten(&mut fork, has).len(), 1);
         let back = KeptFork {
             of: "a".into(),
             at: Some("m1".into()),
@@ -945,7 +1001,7 @@ mod tests {
         assert!(fork.chat_id.is_empty() && fork.settle.is_empty());
         // A chat gone with no step: left as it is (it is not held again).
         let mut gone = thread("z", &[], Vec::new());
-        assert!(!unsettle_unwritten(&mut gone, has));
+        assert!(unsettle_unwritten(&mut gone, has).is_empty());
         assert_eq!(gone.chat_id, "z");
     }
 
@@ -1000,6 +1056,7 @@ mod tests {
             }),
             sends: Vec::new(),
             settle: Vec::new(),
+            warning: None,
         };
         assert_eq!(fork.chat(), "parent");
         let home = tempfile::tempdir().unwrap();
@@ -1076,14 +1133,17 @@ mod tests {
                         fork: true,
                         name: Some("fork: x".into()),
                         at: Some("m3".into()),
+                        done: false,
                     },
                     Settle {
                         from: "c1-before".into(),
                         fork: false,
                         name: None,
                         at: None,
+                        done: true,
                     },
                 ],
+                warning: Some("check the transcript".into()),
             },
             Kept {
                 id: None,
@@ -1108,6 +1168,7 @@ mod tests {
                 fork: None,
                 sends: Vec::new(),
                 settle: Vec::new(),
+                warning: None,
             },
         ];
         write(home.path(), 3, &threads).unwrap();
@@ -1189,6 +1250,7 @@ mod tests {
             fork: None,
             sends: Vec::new(),
             settle: Vec::new(),
+            warning: None,
         };
         write(home.path(), 5, &[kept("s5-1")]).unwrap();
         let whole = fs::read_to_string(home.path().join(FILE)).unwrap();
@@ -1444,6 +1506,7 @@ mod tests {
             fork: None,
             sends: Vec::new(),
             settle: Vec::new(),
+            warning: None,
         };
         std::thread::scope(|scope| {
             for n in 0..8 {

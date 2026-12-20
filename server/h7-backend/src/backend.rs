@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -108,4 +109,25 @@ pub trait Driver: Send {
     /// Closes its input and waits up to `grace` for it to exit, then stops
     /// it. True if it had to be killed.
     fn stop_within(self: Box<Self>, grace: Duration) -> bool;
+    /// The user message sent last, as its write to the CLI's input goes
+    /// (see [`Written`]). None if the driver writes it as it sends it.
+    fn last_sent(&self) -> Option<Arc<dyn Written>> {
+        None
+    }
+}
+
+/// Whether a user message a driver took (see [`Driver::send`]) is written
+/// to its CLI's input yet: a driver queues writes, and a message still in
+/// the queue never reached the CLI.
+pub trait Written: Send + Sync {
+    /// It is written.
+    fn done(&self) -> bool;
+    /// Its write began, so the CLI may have read it (all of it, or some):
+    /// until then it surely never had it.
+    fn begun(&self) -> bool {
+        self.done()
+    }
+    /// Waits up to `timeout` for it to be written: true if it is, false
+    /// if the time ran out or the input stopped first.
+    fn wait(&self, timeout: Duration) -> bool;
 }

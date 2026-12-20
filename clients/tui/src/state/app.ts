@@ -177,8 +177,11 @@ export function keyName(key: Key): string {
   return `${mods}${key.shift ? "shift+" : ""}${name}`
 }
 
-/** A message that could not be sent: its thread, text, images' data and `send_id`. */
-type Unsent = { session: string; text: string; images: string[]; sendId: string }
+/** A message that did not go: its thread, what was in the input, and the `send_id` it went with (none: it goes with a new one). */
+type Unsent = { session: string; draft: Draft; sendId?: string }
+
+/** A message that did not go, back in the input (see `App.restore`): its text and images' data as given back. */
+type Restored = Unsent & { text: string; images: string[] }
 
 export class App {
   readonly cwd: string
@@ -277,10 +280,10 @@ export class App {
   /** A clipboard image is being read; messages taken from the input so far. */
   private readingClipboard = false
   private sends = 0
-  /** Messages that could not be sent, each with its `send_id`: one sent again as it was keeps its id, so the server never sends it twice. */
-  private unsent: Unsent[] = []
-  /** Drafts of messages that could not be sent while something else was in the input, each with its thread: one comes back to that thread's input once it is empty there (a send, or the thread opened). */
-  private waiting: { session: string; draft: Draft }[] = []
+  /** Messages that could not be sent while something else was in the input, each with its thread and `send_id`: one comes back to that thread's input once it is empty there (a send, or the thread opened). */
+  private waiting: Unsent[] = []
+  /** The message that did not go, back in the input, until the next send: sent then as it was given back, in its thread, it keeps its `send_id`, so the server never sends it twice. */
+  private restored: Restored | undefined
   /** The interrupted thread a message went to: a second Enter before its turn shows sends no "continue". */
   private continuing: string | undefined
   /** The session's subagents, by id. */
@@ -974,8 +977,13 @@ export class App {
     const rejoin = before?.session_id === session.session_id
     const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
     this.session = session
-    // A message of this thread that could not be sent, if the input is empty.
-    if (!rejoin) this.bringBack(session.session_id)
+    // A message of this thread that could not be sent, if the input is
+    // empty; one of another thread, left as it came back, waits for it
+    // (unless a reconnect lost that thread: it goes with the window).
+    if (!rejoin) {
+      if (!this.reconnecting) this.setAside(session.session_id)
+      this.bringBack(session.session_id)
+    }
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
@@ -2077,6 +2085,9 @@ export class App {
     }
     const draft = this.composer.save()
     const taken = this.composer.takeMessage()
+    // A message given back, sent again as it was: it keeps its id.
+    const restored = this.restored
+    this.restored = undefined
     this.sends++
     const text = taken.text.trimEnd()
     const images = taken.images
@@ -2096,18 +2107,26 @@ export class App {
       return
     }
     if (!session) return
-    // A message that could not be sent earlier comes back now the input is empty.
-    this.bringBack(session.session_id)
     const parsed = parseCommand(text)
     // Picked in the menu over a plugin's command of the same name: straight to Claude.
     const command = parsed?.name === this.pickedForClaude ? undefined : parsed
     this.pickedForClaude = undefined
-    // Any message goes on with the cut turn, typed or not: an Enter on the
-    // input it left empty sends no "continue" too.
-    if (cut && !command) this.continuing = session.session_id
+    // A message that could not be sent earlier comes back now the input is
+    // empty; after a command, once it ran, if the window is still on its
+    // thread (`/clear` opens another).
+    if (!command) this.bringBack(session.session_id)
+    // Any message goes on with the cut turn, typed or not, and so does a
+    // command while it runs: an Enter on the input it left empty sends no
+    // "continue" too.
+    if (cut) this.continuing = session.session_id
     // The working line shows at once, before the server says the turn started.
     if (!command && !session.busy) this.sentAt = this.now()
-    let unsent: Unsent | undefined
+    const data = images.map((image) => image.data)
+    const same = (r: Restored) =>
+      r.session === session.session_id && r.text === text && r.images.length === data.length && r.images.every((d, i) => d === data[i])
+    const sendId = (restored && same(restored) ? restored.sendId : undefined) ?? crypto.randomUUID()
+    const unsent = { session: session.session_id, draft }
+    let sending = false
     void (async () => {
       try {
         if (command) {
@@ -2118,17 +2137,18 @@ export class App {
             name: command.name,
             args: command.args,
           })
-          if (handled) return
+          if (handled) {
+            // No turn started: Enter on an empty input goes on again.
+            this.stopContinuing(session.session_id)
+            if (this.session?.session_id === session.session_id) this.bringBack(session.session_id)
+            this.changed()
+            return
+          }
           if (!session.busy) this.sentAt ??= this.now()
           this.changed()
         }
         const attachments = images.map((image) => ({ kind: "image" as const, ...image }))
-        const data = images.map((image) => image.data)
-        const same = (u: Unsent) =>
-          u.session === session.session_id && u.text === text && u.images.length === data.length && u.images.every((d, i) => d === data[i])
-        const at = this.unsent.findIndex(same)
-        const sendId = at >= 0 ? this.unsent.splice(at, 1)[0]!.sendId : crypto.randomUUID()
-        unsent = { session: session.session_id, text, images: data, sendId }
+        sending = true
         const result = await this.server.request({
           type: "session.send",
           session_id: session.session_id,
@@ -2136,46 +2156,55 @@ export class App {
           ...(attachments.length > 0 ? { attachments } : {}),
           send_id: sendId,
         })
-        unsent = undefined
         if ("duplicate" in result && result.duplicate) {
-          // Nothing was sent now: no turn starts for it.
+          // Nothing was sent now: no turn starts for it, and Enter on an
+          // empty input goes on with a cut turn again.
           this.sentAt = undefined
+          this.stopContinuing(session.session_id)
+          const later = (now: boolean) => (now ? "" : " (it comes back once you send what is in the input)")
           if (result.state === "unknown") {
             // It may never have reached Claude: back in the input, it goes
             // with a new id if sent again. The warning stays the toast.
-            const now = this.giveBack(draft, session.session_id, true)
-            const later = now ? "" : " (it comes back once you send what is in the input)"
-            this.showToast(`Sent already, but it may not have reached Claude: check the transcript before sending it again${later}`)
+            const now = this.giveBack(unsent, true)
+            this.showToast(`Sent already, but it may not have reached Claude: check the transcript before sending it again${later(now)}`)
+          } else if (result.state === "sending") {
+            // Still on its way: if that send fails, the server forgets the
+            // id. Back in the input with it: sent again, the server says
+            // whether it went, and sends it if it did not.
+            const now = this.giveBack({ ...unsent, sendId }, true)
+            this.showToast(`Still being sent: send it again to see whether it went${later(now)}`)
           } else this.showToast(`Sent already: it is ${result.state}`)
         }
       } catch (error) {
-        // Sent again as it was, it keeps its id.
-        if (unsent) {
-          this.unsent.push(unsent)
-          if (this.unsent.length > 32) this.unsent.shift()
-        }
-        if (this.continuing === session.session_id) this.continuing = undefined
+        this.stopContinuing(session.session_id)
         // Not sent (a thread that is gone, a dropped connection): the
         // message, images too, waits in the input; if something else is
         // there now, once it is empty.
         const movedOn = await this.failed("could not send", error, session.session_id)
         // Its thread is gone: it goes with the window to the new one.
         const owner = movedOn ? (this.session?.session_id ?? session.session_id) : session.session_id
-        this.giveBack(draft, owner)
+        // Sent again as it was, in its thread, it keeps its id.
+        const keep = sending && owner === session.session_id
+        this.giveBack({ session: owner, draft, ...(keep ? { sendId } : {}) })
       }
     })()
   }
 
+  /** A message to thread `session` started no turn: Enter on an empty input may go on with a cut turn again. */
+  private stopContinuing(session: string) {
+    if (this.continuing === session) this.continuing = undefined
+  }
+
   /**
-   * Puts a message of thread `session` that did not go back in the input,
-   * if that thread is open and the input empty; else keeps it for when
-   * it is (see `bringBack`). True if it is back now; `quiet`: no toast.
+   * Puts a message that did not go back in the input, if its thread is
+   * open and the input empty; else keeps it for when it is (see
+   * `bringBack`). True if it is back now; `quiet`: no toast.
    */
-  private giveBack(draft: Draft, session: string, quiet = false): boolean {
-    const now = this.session?.session_id === session && this.composer.isEmpty()
-    if (now) this.composer.restore(draft)
+  private giveBack(unsent: Unsent, quiet = false): boolean {
+    const now = this.session?.session_id === unsent.session && this.composer.isEmpty()
+    if (now) this.restore(unsent)
     else {
-      this.waiting.push({ session, draft })
+      this.waiting.push(unsent)
       if (!quiet) this.showToast("A message that was not sent comes back once you send what is in the input, or open its thread again")
     }
     this.changed()
@@ -2187,7 +2216,28 @@ export class App {
     if (!this.composer.isEmpty()) return
     const at = this.waiting.findIndex((w) => w.session === session)
     if (at < 0) return
-    this.composer.restore(this.waiting.splice(at, 1)[0]!.draft)
+    this.restore(this.waiting.splice(at, 1)[0]!)
+  }
+
+  /** Puts a message that did not go in the input, noting it as given back (see `restored`). */
+  private restore(unsent: Unsent) {
+    this.composer.restore(unsent.draft)
+    const { text, images } = this.composer.message()
+    this.restored = { ...unsent, text: text.trimEnd(), images: images.map((image) => image.data) }
+  }
+
+  /** A message of another thread than `session`, in the input as it came back: it waits for its own thread again. */
+  private setAside(session: string) {
+    const restored = this.restored
+    if (!restored || restored.session === session) return
+    const { text, images } = this.composer.message()
+    const data = images.map((image) => image.data)
+    const unchanged = text.trimEnd() === restored.text && data.length === restored.images.length && data.every((d, i) => d === restored.images[i])
+    this.restored = undefined
+    if (!unchanged) return
+    const { session: owner, draft, sendId } = restored
+    this.waiting.unshift({ session: owner, draft, ...(sendId !== undefined ? { sendId } : {}) })
+    this.composer.clear()
   }
 
   /** What is typed and not sent, for when the window goes without sending it. */

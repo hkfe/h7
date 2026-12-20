@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_backend::{Approval, Backend, Driver, Event, Image, Launch};
+use h7_backend::{Approval, Backend, Driver, Event, Image, Launch, Written};
 use serde_json::Value;
 
 use crate::agents::{Agent, Agents, Change, Todo};
@@ -100,8 +100,11 @@ pub enum Sent {
 /// after it was queued or written: see [`Session::take_fates`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fate {
-    /// The queue wrote it to the agent: its turn runs.
+    /// The queue gave it to the agent's input: its turn runs once it is
+    /// written (see [`Snapshot::written`]).
     Started(String),
+    /// Its turn ended: the agent had it.
+    Answered(String),
     /// The queue dropped it (the agent stopped first): it was not sent.
     Dropped(String),
     /// The agent stopped during its turn: whether it read it is not known.
@@ -118,6 +121,9 @@ pub struct Snapshot {
     pub version: u64,
     /// The tag of the message whose turn runs, until it ends.
     pub send: Option<String>,
+    /// The message whose turn runs is written to the agent's input (true
+    /// if no message's turn runs): until then the agent never had it.
+    pub written: bool,
     /// Its "don't ask again" rules.
     pub rules: Vec<Rule>,
 }
@@ -179,6 +185,8 @@ struct State {
     queued: VecDeque<(String, Vec<Image>, Option<String>)>,
     /// The tag of the message whose turn runs, until it ends.
     turn_send: Option<String>,
+    /// The write of the message whose turn runs, until the turn ends.
+    turn_written: Option<Arc<dyn Written>>,
     /// What became of tagged messages since the last
     /// [`Session::take_fates`].
     fates: Vec<Fate>,
@@ -293,6 +301,7 @@ impl Session {
             pending: HashMap::new(),
             queued: VecDeque::new(),
             turn_send: None,
+            turn_written: None,
             fates: Vec::new(),
             rules: Vec::new(),
             gating: HashMap::new(),
@@ -553,6 +562,7 @@ impl Session {
             phase: state.phase(),
             version: state.version,
             send: state.turn_send.clone(),
+            written: (state.turn_written.as_ref()).is_none_or(|w| w.done()),
             rules: state.rules.clone(),
         }
     }
@@ -667,11 +677,29 @@ impl Session {
         }
         // Shown as sent only once it is on its way: a message `claude`
         // could not take is not in the chat (the window gives it back).
-        state.claude_mut()?.send(text, images)?;
+        let claude = state.claude_mut()?;
+        claude.send(text, images)?;
+        let written = claude.last_sent();
+        state.turn_written = written;
         state.turn_send = tag.map(str::to_string);
         state.broadcast(Event::UserMessage { text: text.into() });
         state.status.busy = true;
         Ok(Sent::Now)
+    }
+
+    /// Waits up to `timeout` for the message sent with `tag` to be written
+    /// to the agent's input, if its turn runs: true once it is (or its turn
+    /// ended), false if the time ran out or the agent stopped first.
+    pub fn wait_written(&self, tag: &str, timeout: Duration) -> bool {
+        let written = {
+            let state = self.state();
+            if state.turn_send.as_deref() != Some(tag) {
+                // Its turn ended (the agent had it), or it is queued.
+                return !(state.queued.iter()).any(|(_, _, t)| t.as_deref() == Some(tag));
+            }
+            state.turn_written.clone()
+        };
+        written.is_none_or(|w| w.wait(timeout))
     }
 
     /// Answers an approval. An error if it is not open (answered already,
@@ -1497,8 +1525,12 @@ impl State {
                 ..
             } => {
                 status.busy = false;
+                // The agent had the message whose turn this was.
+                if let Some(tag) = self.turn_send.take() {
+                    self.fates.push(Fate::Answered(tag));
+                }
                 // A turn Claude starts on its own is no message's.
-                self.turn_send = None;
+                self.turn_written = None;
                 status.context_tokens = *context_tokens;
                 // The model's, which a model change can make smaller.
                 if *context_window > 0 {
@@ -1520,11 +1552,16 @@ impl State {
                 }
             }
             Event::Ended { .. } => {
-                // A turn cut short: the agent may or may not have read it.
+                // A turn cut short: the agent may or may not have read its
+                // message, once its write began; else it never had it.
                 if status.busy
                     && let Some(tag) = self.turn_send.clone()
                 {
-                    self.fates.push(Fate::Cut(tag));
+                    let begun = (self.turn_written.as_ref()).is_none_or(|w| w.begun());
+                    self.fates.push(match begun {
+                        true => Fate::Cut(tag),
+                        false => Fate::Dropped(tag),
+                    });
                 }
                 status.busy = false;
                 status.running = false;
@@ -1548,18 +1585,19 @@ impl State {
             return;
         };
         let sent = match self.claude.as_mut() {
-            Some(claude) => claude.send(&text, &images),
+            Some(claude) => claude.send(&text, &images).map(|()| claude.last_sent()),
             None => Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "claude is not running",
             )),
         };
         match sent {
-            Ok(()) => {
+            Ok(written) => {
                 if let Some(tag) = &tag {
                     self.fates.push(Fate::Started(tag.clone()));
                 }
                 self.turn_send = tag;
+                self.turn_written = written;
                 self.broadcast(Event::UserMessage { text: text.clone() });
                 self.status.busy = true;
             }

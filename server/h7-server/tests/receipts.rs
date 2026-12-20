@@ -423,11 +423,14 @@ async fn a_change_a_crash_cut_short_is_finished_at_start() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_fork_on_a_drive_not_mounted_is_held_again() {
-    let mut server = Server::start();
-    let letter = ('E'..='Z')
+    // Every letter has a drive: nothing to test here.
+    let Some(letter) = ('E'..='Z')
         .rev()
         .find(|l| fs::metadata(format!("{l}:\\")).is_err())
-        .expect("a drive letter no drive has");
+    else {
+        return;
+    };
+    let mut server = Server::start();
     let dir = std::path::PathBuf::from(format!("{letter}:\\h7-offline\\work"));
     stored_chat(&server, &dir, CHAT);
     Client::connect(&server.endpoint).await.hello().await;
@@ -573,4 +576,256 @@ async fn an_interrupted_thread_says_so_after_it_sleeps() {
     .await;
     let attached = b.request(open).await.unwrap();
     assert!(says(&attached), "{attached}");
+}
+
+/// The texts of the notices in a transcript `session.open` returned.
+fn notices(attached: &Value) -> Vec<String> {
+    (attached["transcript"].as_array().unwrap().iter())
+        .filter(|e| e["kind"] == "notice")
+        .filter_map(|e| e["text"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn open(id: &str) -> Value {
+    json!({"type":"session.open","session_id":id,"cwd":""})
+}
+
+// `accepted` was the reply once the message was queued for the writer,
+// before it reached Claude's input: a crash then said "interrupted" for a
+// message Claude never had.
+#[tokio::test]
+async fn a_message_not_written_yet_is_sending_and_unknown_after_a_crash() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    // Claude never reads its input: a message larger than a pipe holds
+    // waits in the writer.
+    fs::write(dir.join("fake-claude.stall"), "").unwrap();
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    let big = "x".repeat(1024 * 1024);
+    let went = send(&mut a, &id, &big, "big1").await;
+    assert_eq!(went, json!({"send_id":"big1","state":"sending"}));
+    let kept = threads(&server);
+    assert!(kept.contains("big1"), "{kept}");
+    assert!(!kept.contains("\"interrupted\""), "{kept}");
+    server.kill();
+    server.restart();
+    let mut b = server.client().await;
+    let again = send(&mut b, &id, &big, "big1").await;
+    assert_eq!(
+        again,
+        json!({"send_id":"big1","state":"unknown","duplicate":true})
+    );
+}
+
+// A step to a chat's new id was cleared once chats.json followed, before
+// Claude wrote that chat: a crash then left the thread on a chat that is
+// not there, and its name and pin with it.
+#[tokio::test]
+async fn a_move_done_before_claude_wrote_the_chat_is_taken_back_after_a_crash() {
+    const OLD: &str = "11111111-1111-1111-1111-111111111111";
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, OLD);
+    Client::connect(&server.endpoint).await.hello().await;
+    server.kill();
+    fs::write(
+        server.home.join("chats.json"),
+        json!({OLD: {"name": "my work", "pinned": true}}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"epoch": 1, "threads": [{"id": "s1-1", "chat_id": OLD, "cwd": dir}]}).to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut b = server.client().await;
+    listed(&mut b, OLD).await;
+    // Claude resumes it as CHAT, and has not written CHAT yet: the name
+    // follows it, and the step stays, done, until Claude does.
+    let went = send(&mut b, &json!("s1-1"), "go on", "m1").await;
+    assert_eq!(went["state"], "accepted", "{went}");
+    until("the move is done and kept", || {
+        let kept = threads(&server);
+        kept.contains(CHAT) && kept.contains("\"done\": true")
+    })
+    .await;
+    assert_eq!(chats(&server)[CHAT]["name"], "my work");
+    server.kill();
+    server.restart();
+    let mut b = server.client().await;
+    let back = listed(&mut b, OLD).await;
+    assert_eq!(back["session_id"], "s1-1", "{back}");
+    assert_eq!(back["name"], "my work", "{back}");
+    assert_eq!(back["pinned"], true, "{back}");
+    let extras = chats(&server);
+    assert!(extras.get(CHAT).is_none(), "{extras}");
+    // Once Claude writes the chat, the step is cleared.
+    let went = send(&mut b, &json!("s1-1"), "go on", "m2").await;
+    assert_eq!(went["state"], "accepted", "{went}");
+    until("the move is done again", || {
+        threads(&server).contains("\"done\": true")
+    })
+    .await;
+    stored_chat(&server, &dir, CHAT);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while threads(&server).contains("settle") {
+        assert!(Instant::now() < deadline, "{}", threads(&server));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(chats(&server)[CHAT]["name"], "my work");
+}
+
+// Closing a thread dropped the steps of chats.json it still had to do: one
+// that had failed (a file another program held) was never done.
+#[tokio::test]
+async fn a_closed_thread_still_finishes_its_steps() {
+    const OLD: &str = "11111111-1111-1111-1111-111111111111";
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    Client::connect(&server.endpoint).await.hello().await;
+    server.kill();
+    // chats.json cannot be read: the step fails.
+    let file = server.home.join("chats.json");
+    let _ = fs::remove_file(&file);
+    fs::create_dir(&file).unwrap();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"epoch": 1, "threads": [
+            {"id": "s1-1", "chat_id": CHAT, "cwd": dir, "aliases": [OLD],
+             "settle": [{"from": OLD}]},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut b = server.client().await;
+    listed(&mut b, CHAT).await;
+    b.request(json!({"type":"session.close","session_id":"s1-1"}))
+        .await
+        .unwrap();
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, json!({OLD: {"name": "my work"}}).to_string()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while chats(&server)
+        .get(CHAT)
+        .is_none_or(|c| c["name"] != "my work")
+    {
+        assert!(Instant::now() < deadline, "{}", chats(&server));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(chats(&server).get(OLD).is_none(), "{}", chats(&server));
+}
+
+// Only threads with receipts were kept as a turn started: a message sent
+// without a send_id (a plugin's, say) waited for the next write, and a
+// crash in between lost that its turn was cut short.
+#[tokio::test]
+async fn a_turn_without_a_send_id_is_kept_as_it_starts() {
+    let server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    let plain = |text: &str| json!({"type":"session.send","session_id":id,"text":text});
+    a.request(plain("one")).await.unwrap();
+    a.events_until("turn_ended").await;
+    a.request(plain("two")).await.unwrap();
+    a.events_until("user").await;
+    // No wait: kept before the window heard the turn start.
+    let kept = threads(&server);
+    assert!(kept.contains("\"interrupted\": true"), "{kept}");
+}
+
+// A restart's warning (messages that may not have reached Claude) was a
+// published event: the next restart, which found those receipts settled,
+// said nothing, though no window had seen it. A thread with no chat said
+// "send it again" after every restart, though it was seen.
+#[tokio::test]
+async fn a_restart_warning_stays_until_a_window_sees_it() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    Client::connect(&server.endpoint).await.hello().await;
+    server.kill();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"epoch": 1, "threads": [
+            {"id": "s1-1", "chat_id": CHAT, "cwd": dir, "interrupted": true,
+             "sends": [{"id": "w1", "state": "interrupted"},
+                       {"id": "w2", "state": "queued"}]},
+            {"id": "s1-2", "cwd": dir, "sends": [{"id": "n1", "state": "sending"}]},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut b = server.client().await;
+    listed(&mut b, CHAT).await;
+    // No window opened either thread: both warnings are kept.
+    until("the warnings are kept", || {
+        threads(&server).matches("\"warning\"").count() == 2
+    })
+    .await;
+    server.kill();
+    server.restart();
+    let mut b = server.client().await;
+    listed(&mut b, CHAT).await;
+    let seen = notices(&b.request(open("s1-1")).await.unwrap());
+    let unsure = |t: &String| t.contains("may not have reached Claude");
+    let cut = |t: &String| t.contains("interrupted");
+    assert_eq!(seen.iter().filter(|t| unsure(*t)).count(), 1, "{seen:?}");
+    assert!(seen.iter().any(cut), "{seen:?}");
+    let lost = notices(&b.request(open("s1-2")).await.unwrap());
+    let again = |t: &String| t.contains("first message");
+    assert_eq!(lost.iter().filter(|t| again(*t)).count(), 1, "{lost:?}");
+    // Seen: the next server does not say it again. Still interrupted.
+    until("the warnings are dropped", || {
+        !threads(&server).contains("\"warning\"")
+    })
+    .await;
+    server.kill();
+    server.restart();
+    let mut b = server.client().await;
+    listed(&mut b, CHAT).await;
+    let seen = notices(&b.request(open("s1-1")).await.unwrap());
+    assert!(!seen.iter().any(unsure), "{seen:?}");
+    assert!(seen.iter().any(cut), "{seen:?}");
+    let lost = notices(&b.request(open("s1-2")).await.unwrap());
+    assert!(!lost.iter().any(again), "{lost:?}");
+}
+
+// A thread a restart left with no chat, whose receipts were all settled,
+// was never closed as idle: it stayed, and said "send it again" after
+// every restart.
+#[tokio::test]
+async fn a_thread_with_no_chat_and_nothing_on_its_way_is_swept() {
+    let mut server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "300")]);
+    let dir = server.folder("chat", "text.jsonl");
+    Client::connect(&server.endpoint).await.hello().await;
+    server.kill();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"epoch": 1, "threads": [
+            {"id": "s1-2", "cwd": dir, "sends": [{"id": "n1", "state": "unknown"}]},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let _b = server.client().await;
+    let log = || fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
+    until("the thread is swept", || {
+        log().contains("session s1-2: idle and empty, closed")
+    })
+    .await;
 }

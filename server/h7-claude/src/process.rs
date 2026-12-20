@@ -141,6 +141,8 @@ enum Queue {
 struct Stdin {
     queues: Mutex<Queues>,
     ready: Condvar,
+    /// Wakes those waiting for a line of input to be written.
+    wrote: Condvar,
     /// Either sender can stop a stalled process. Taken once for reaping.
     child: Mutex<Option<(Child, Tree)>>,
 }
@@ -151,6 +153,12 @@ struct Queues {
     replies: VecDeque<String>,
     /// When the writer began its current line, for STALL.
     writing: Option<Instant>,
+    /// Lines of input queued so far, taken by the writer so far, and
+    /// written so far: input is written in order, so line `n` is written
+    /// once `written >= n`.
+    queued: u64,
+    taken: u64,
+    written: u64,
     stall_override: Option<Duration>,
     stopped: Option<Stopped>,
 }
@@ -194,6 +202,7 @@ impl Stdin {
         let warn = match queue {
             Queue::Input => {
                 queues.input.push_back(line);
+                queues.queued += 1;
                 false
             }
             Queue::Reply => {
@@ -211,15 +220,19 @@ impl Stdin {
         Ok(())
     }
 
-    /// A close stops new sends, but both queues still drain.
-    fn next(&self) -> Option<String> {
+    /// A close stops new sends, but both queues still drain. The next line,
+    /// and whether it is input.
+    fn next(&self) -> Option<(String, bool)> {
         let mut queues = self.lock();
         loop {
-            if let Some(line) = queues
-                .replies
-                .pop_front()
-                .or_else(|| queues.input.pop_front())
-            {
+            let line = match queues.replies.pop_front() {
+                Some(reply) => Some((reply, false)),
+                None => queues.input.pop_front().map(|line| (line, true)),
+            };
+            if let Some((_, true)) = line {
+                queues.taken += 1;
+            }
+            if let Some(line) = line {
                 queues.writing = Some(Instant::now());
                 return Some(line);
             }
@@ -233,6 +246,50 @@ impl Stdin {
     fn close(&self) {
         self.lock().stopped = Some(Stopped::Closed);
         self.ready.notify_one();
+    }
+
+    /// Waits up to `timeout` for input line `n` to be written: false if the
+    /// time runs out, or stdin stops without writing it.
+    fn wait_written(&self, n: u64, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        let mut queues = self.lock();
+        loop {
+            if queues.written >= n {
+                return true;
+            }
+            // Closed, the queues still drain; else the line is gone.
+            if matches!(queues.stopped, Some(Stopped::Failed | Stopped::Stalled)) {
+                return false;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            queues = (self.wrote.wait_timeout(queues, left))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+/// A line of input, and whether it is written yet (see
+/// [`Claude::last_sent`]).
+struct InputLine {
+    stdin: Arc<Stdin>,
+    n: u64,
+}
+
+impl h7_backend::Written for InputLine {
+    fn done(&self) -> bool {
+        self.stdin.lock().written >= self.n
+    }
+
+    fn begun(&self) -> bool {
+        self.stdin.lock().taken >= self.n
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+        self.stdin.wait_written(self.n, timeout)
     }
 }
 
@@ -318,6 +375,16 @@ impl Claude {
     /// Sends a user message with images, as content blocks.
     pub fn send_with(&mut self, text: &str, images: &[h7_backend::Image]) -> io::Result<()> {
         self.write(wire::user_message_with(text, images))
+    }
+
+    /// The line of input queued last (a message [`Claude::send`] took, say),
+    /// as its write goes: until it is written, `claude` never had it.
+    pub fn last_sent(&self) -> Arc<dyn h7_backend::Written> {
+        let n = self.stdin.lock().queued;
+        Arc::new(InputLine {
+            stdin: Arc::clone(&self.stdin),
+            n,
+        })
     }
 
     /// Answers approval `request_id`; `input` is the input Claude asked about.
@@ -504,7 +571,7 @@ pub struct ClaudeLine<'a> {
 
 /// Writes until both queues drain after close, or a pipe write fails.
 fn writer(mut stdin: impl Write, lines: &Stdin, pid: u32) {
-    while let Some(mut line) = lines.next() {
+    while let Some((mut line, input)) = lines.next() {
         line.push('\n');
         if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
             let mut queues = lines.lock();
@@ -512,10 +579,18 @@ fn writer(mut stdin: impl Write, lines: &Stdin, pid: u32) {
             queues.writing = None;
             queues.input.clear();
             queues.replies.clear();
+            drop(queues);
+            lines.wrote.notify_all();
             return;
         }
         crate::tap_line(Direction::In, pid, line.trim_end_matches('\n'));
-        lines.lock().writing = None;
+        let mut queues = lines.lock();
+        queues.writing = None;
+        if input {
+            queues.written += 1;
+        }
+        drop(queues);
+        lines.wrote.notify_all();
     }
 }
 

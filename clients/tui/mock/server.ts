@@ -150,9 +150,11 @@ export class MockServer {
     if (s) this.update(s, change)
   }
 
-  /** Sets what became of a message sent with `sendId`, as a restart of the server leaves it. */
-  receipt(sessionId: string, sendId: string, state: SendState) {
-    this.sessions.get(sessionId)?.sends.set(sendId, state)
+  /** Sets what became of a message sent with `sendId`, as a restart of the server leaves it; none: the server forgot it (it did not go). */
+  receipt(sessionId: string, sendId: string, state: SendState | undefined) {
+    const sends = this.sessions.get(sessionId)?.sends
+    if (state === undefined) sends?.delete(sendId)
+    else sends?.set(sendId, state)
   }
 
   /** Tells every client a chat changed, open or not. */

@@ -111,8 +111,12 @@ client declares (`protocol/rust/src/caps.rs`).
   restarts, and an id it has is never sent again (`duplicate: true`). An
   empty `send_id`, or one over 128 bytes, is `bad_request`.
   `accepted` means written to the agent's input: if the agent stops
-  during that turn, the id becomes `unknown`. One the queue dropped
-  (the agent stopped first) was not sent, and may be sent again.
+  during that turn, the id becomes `unknown`. A reply is `sending` when
+  the message is not written yet a moment after (an agent that does not
+  read its input): it is `accepted` once it is, and `unknown` if the
+  server stops first. One the queue dropped, or that the agent stopped
+  before it was written, was not sent, and may be sent again (the reply
+  is then an error).
 - `SessionInfo.interrupted`: the thread was held again after the server
   stopped mid-turn, and no turn ran since. Sending `continue` goes on.
   Every client gets it, protocol 6 included.

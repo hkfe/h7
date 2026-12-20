@@ -297,6 +297,111 @@ test("Enter on an empty input goes on with a turn a server crash cut short", asy
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "continue" })
 })
 
+type Send = Extract<ClientMessage, { type: "session.send" }>
+
+// R5 round 4: a reply that the message was still on its way dropped the
+// draft and its id: if that send then failed, the message was lost.
+test("a message still on its way when sent again comes back, and keeps its send_id", async () => {
+  w = await world()
+  w.server.refuseSends = 1
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "Reply with exactly: pong", "the message back in the input")
+  const first = sent(w, "session.send")[0] as Send
+  w.server.receipt(w.app.session!.session_id, first.send_id!, "sending")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "Reply with exactly: pong", "the message back again")
+  expect(w.app.toastText()).toContain("Still being sent")
+  // That send failed after all: the server forgot the id.
+  w.server.receipt(w.app.session!.session_id, first.send_id!, undefined)
+  press(w.app, "enter")
+  await waitFor(() => hasReply(w.app, "pong") && idle(w)(), "the reply")
+  const ids = sent(w, "session.send").map((m) => (m as Send).send_id)
+  expect(ids).toEqual([first.send_id, first.send_id, first.send_id])
+})
+
+// R5 round 4: the id was found by the message's text, so a later message
+// with the same text took the id of one that failed, and was taken for it.
+test("a send_id goes with the message given back, not with its text", async () => {
+  w = await world()
+  w.server.refuseSends = 1
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "Reply with exactly: pong", "the message back in the input")
+  press(w.app, ctrl("c"))
+  type(w.app, "something else")
+  press(w.app, "enter")
+  await waitFor(() => idle(w)(), "the other turn")
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => hasReply(w.app, "pong") && idle(w, 2)(), "the reply")
+  const ids = sent(w, "session.send").map((m) => (m as Send).send_id)
+  expect(new Set(ids).size).toBe(3)
+})
+
+// R5 round 4: a reply that the message was sent already started no turn,
+// but Enter on the empty input no longer sent "continue".
+test("Enter on an empty input still goes on after a message that was sent already", async () => {
+  w = await world()
+  const id = w.app.session!.session_id
+  w.server.record(id, { interrupted: true })
+  await waitFor(() => w.app.session?.interrupted === true, "the interrupted record")
+  w.server.refuseSends = 1
+  type(w.app, "go on please")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "go on please", "the message back in the input")
+  const first = sent(w, "session.send")[0] as Send
+  // The server had it before it restarted.
+  w.server.receipt(id, first.send_id!, "interrupted")
+  press(w.app, "enter")
+  await waitFor(() => w.app.toastText()?.includes("Sent already") === true, "the reply")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 3, "the continue")
+  expect(sent(w, "session.send")[2]).toMatchObject({ text: "continue" })
+})
+
+// R5 round 4: a command left the input empty at once, so a second Enter
+// while it ran sent "continue".
+test("a second Enter while a command runs on an interrupted thread sends no continue", async () => {
+  w = await world()
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  w.server.record(w.app.session!.session_id, { interrupted: true })
+  await waitFor(() => w.app.session?.interrupted === true, "the interrupted record")
+  type(w.app, "/hello")
+  press(w.app, "enter")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "command.run").length === 1, "the command")
+  await waitFor(() => w.app.transcript.items.some((i) => i.kind === "notice" || i.kind === "info"), "its notice")
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  expect(sent(w, "session.send")).toHaveLength(0)
+})
+
+// R5 round 4: a message waiting for its thread came back before a command
+// ran, so after /clear it was in the new thread's input, and went there.
+test("a message waiting for its thread does not cross to the thread /clear opens", async () => {
+  w = await world()
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  const first = w.app.session!.session_id
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => idle(w)(), "the first turn")
+  w.server.refuseSends = 2
+  type(w.app, "one")
+  press(w.app, "enter")
+  type(w.app, "two")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "one", "the first message back in the input")
+  await waitFor(() => w.app.toastText()?.includes("comes back") === true, "the second one waits")
+  press(w.app, ctrl("c"))
+  type(w.app, "/clear")
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.session_id !== first, "the new thread")
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  expect(w.app.composer.isEmpty()).toBe(true)
+  await w.app.openSession(first)
+  await waitFor(() => w.app.composer.text() === "two", "the second message back in its thread")
+})
+
 test("an empty message is not sent", async () => {
   w = await world()
   type(w.app, "   ")
