@@ -477,9 +477,11 @@ export function itemLines(
     case "notice": {
       const error = item.level === "error" || item.text.startsWith("error") || item.text.startsWith("could not")
       const warn = item.level === "warn"
-      if (!error && !warn) return wrap([span(item.text, T3)], columns)
+      // Each of its lines on rows of its own (a draft it shows has several).
+      const lines = item.text.split(/\r\n?|\n/)
+      if (!error && !warn) return lines.flatMap((text) => (text ? wrap([span(text, T3)], columns) : [[]]))
       const mark = error ? span("× ", { fg: "err" }) : span("! ", { fg: "accent" })
-      return wrapHanging([mark, span(item.text, T1)], columns)
+      return lines.flatMap((text, i) => (i === 0 ? wrapHanging([mark, span(text, T1)], columns) : wrapHanging([span("  "), span(text, T1)], columns)))
     }
     case "info":
       return item.lines.flatMap((line) => wrapHanging(line, columns))

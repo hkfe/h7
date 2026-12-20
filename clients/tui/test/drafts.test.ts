@@ -4,6 +4,9 @@
 // into the one shown now.
 
 import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import type { Attached } from "../src/connection/client"
 import type { SessionsChangedMessage } from "../src/connection/client"
@@ -20,7 +23,9 @@ const user = (text: string): Event => ({ kind: "user", text })
  * `ui.load` while `holdUi` is, `commands.list` while `holdCommands` is); a
  * `session.send` waits for the test; `command.run` is handled unless
  * `unhandled` is set. Approvals are kept in `approvals`. As h7-server does, a new chat nobody
- * wrote in ends when the window leaves it.
+ * wrote in ends when the window leaves it; with `redirect`, a thread named
+ * that ended opens a new chat in its place, as h7-server does. `cwds`: a
+ * thread's folder, in place of `/w/<id>`; `busy`: threads in a turn.
  */
 function fake() {
   const runs: Record<string, unknown>[] = []
@@ -28,7 +33,9 @@ function fake() {
   const sends: { request: Record<string, unknown>; settle: (error?: Error) => void }[] = []
   const transcripts: Record<string, Event[]> = {}
   const held: { news: (() => void)[]; opens: (() => void)[]; ui: (() => void)[]; commands: (() => void)[] } = { news: [], opens: [], ui: [], commands: [] }
-  const hold = { holdNew: false, holdOpen: false, holdUi: false, holdCommands: false, unhandled: false }
+  const hold = { holdNew: false, holdOpen: false, holdUi: false, holdCommands: false, unhandled: false, redirect: false }
+  const cwds: Record<string, string> = {}
+  const busy = new Set<string>()
   let fresh = 0
   let on: string | undefined
   const used = new Set<string>()
@@ -46,7 +53,7 @@ function fake() {
     ended.add(id)
     if (tell) sessions?.({ type: "sessions_changed", sessions: [], removed: [id] })
   }
-  const info = (id: string): SessionInfo => ({ session_id: id, rev: 1, title: "", pinned: false, cwd: `/w/${id}`, mode: "default", busy: false, waiting: false, attached_clients: 1, chat_id: `c-${id}` })
+  const info = (id: string): SessionInfo => ({ session_id: id, rev: 1, title: "", pinned: false, cwd: cwds[id] ?? `/w/${id}`, mode: "default", busy: busy.has(id), waiting: false, attached_clients: 1, chat_id: `c-${id}` })
   const commands: Command[] = [
     { name: "status", description: "A plugin's", source: "script", runs: true },
     { name: "status", description: "Claude's", source: "claude", runs: false },
@@ -57,12 +64,13 @@ function fake() {
     request: ((r: Record<string, unknown> & { type: string }, attached?: Attached) => {
       if (r.type === "session.open") {
         const asked = r.session_id as string | undefined
-        if (asked && ended.has(asked)) {
+        const redirected = asked !== undefined && ended.has(asked) && hold.redirect
+        if (asked && ended.has(asked) && !redirected) {
           const error = Object.assign(new Error("no such session"), { code: "not_found" })
           if (hold.holdOpen) return new Promise((_, reject) => held.opens.push(() => reject(error)))
           return Promise.reject(error)
         }
-        const id = asked ?? `new${++fresh}`
+        const id = asked && !redirected ? asked : `new${++fresh}`
         const open = () => {
           const result: SessionResult = { session: info(id), transcript: transcripts[id] ?? [], more: false, seq: 0 }
           const left = on
@@ -108,7 +116,7 @@ function fake() {
   /** What the clipboard read gives: settable by a test. */
   const clip = { read: async (): Promise<Uint8Array | undefined> => undefined }
   const app = new App(server, { cwd: "/w", version: "0.1.0", now: () => clock, clipboard: () => clip.read() })
-  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, commandsFor, clip }
+  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, commandsFor, clip, cwds, busy }
 }
 
 /** The texts of the notices shown. */
@@ -1817,4 +1825,173 @@ test("the / menu's highlight moved off a command picked for Claude stays where i
   press(app, "enter")
   await waitFor(() => runs.length === 1, "the plugin's command")
   expect(sends.length).toBe(1)
+})
+
+test("a clipboard image read while another thread is asked for attaches to neither", async () => {
+  const { app, clip, hold, held } = fake()
+  let give: (bytes: Uint8Array) => void = () => {}
+  clip.read = () => new Promise((resolve) => (give = resolve))
+  await app.openSession("s2")
+  await app.openSession("s1")
+  press(app, ctrl("v"))
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  give(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]))
+  await Bun.sleep(5)
+  held.opens.shift()!()
+  await opening
+  expect(app.composer.images()).toEqual([])
+  hold.holdOpen = false
+  await app.openSession("s1")
+  expect(app.composer.images()).toEqual([])
+})
+
+test("editing a recalled message while another thread opens keeps it with the thread it was recalled in", async () => {
+  const { app, sends, hold, held, advance } = fake()
+  await app.openSession("s2")
+  type(app, "s2 draft")
+  await app.openSession("s1")
+  type(app, "hello")
+  app.composer.attach(png("HI"))
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  sends[0]!.settle()
+  advance(GUARD_MS)
+  press(app, "up")
+  expect(app.composer.text()).toBe("hello[Image #1]")
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  type(app, "x")
+  held.opens.shift()!()
+  await opening
+  expect(app.composer.text()).toBe("s2 draft")
+  expect(notices(app).some((n) => n.includes("holds another"))).toBe(false)
+  hold.holdOpen = false
+  await app.openSession("s1")
+  expect(app.composer.text()).toBe("hello[Image #1]x")
+})
+
+test("what is typed for a thread that does not open is not sent to the one shown", async () => {
+  const { app, sends, hold, held, end, advance } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  end("s2", false)
+  hold.holdOpen = true
+  const opening = app.openSession("s2").catch(() => {})
+  type(app, "for s2")
+  held.opens.shift()!()
+  await opening
+  expect(app.session?.session_id).toBe("s1")
+  expect(app.composer.text()).toBe("")
+  expect(notices(app).some((n) => n.includes("did not open") && n.includes("for s2"))).toBe(true)
+  advance(GUARD_MS)
+  press(app, "enter")
+  await Bun.sleep(5)
+  expect(sends).toEqual([])
+  press(app, "up")
+  expect(app.composer.text()).toBe("for s2")
+})
+
+test("what is typed for a thread that is gone does not go to the new chat opened in its place", async () => {
+  const { app, hold, held, end } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  end("s2", false)
+  hold.redirect = true
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  type(app, "for s2")
+  held.opens.shift()!()
+  await opening
+  expect(app.session?.session_id).toBe("new1")
+  expect(app.composer.text()).toBe("")
+  expect(notices(app).some((n) => n.includes("in place of the one asked for") && n.includes("for s2"))).toBe(true)
+  hold.holdOpen = false
+  await app.openSession("s1")
+  expect(app.composer.text()).toBe("")
+  expect(app.draft()).toBe("[s2]\nfor s2")
+})
+
+test("the / menu does not complete to the thread left's commands while another opens", async () => {
+  const { app, hold, held, commandsFor } = fake()
+  commandsFor.s1 = [{ name: "deploy-prod", description: "", source: "user", runs: false }]
+  await app.openSession("s2")
+  await app.openSession("s1")
+  await waitFor(() => app.commands.some((c) => c.name === "deploy-prod"), "the commands")
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  type(app, "/deploy")
+  press(app, "enter")
+  press(app, "tab")
+  held.opens.shift()!()
+  await opening
+  expect(app.composer.text()).toBe("/deploy")
+})
+
+test("a file dropped while another thread opens keeps its whole path", async () => {
+  const { app, hold, held, cwds } = fake()
+  const dir = mkdtempSync(join(tmpdir(), "h7-drop-"))
+  writeFileSync(join(dir, "a.txt"), "a")
+  cwds.s1 = dir
+  await app.openSession("s2")
+  await app.openSession("s1")
+  hold.holdOpen = true
+  const opening = app.openSession("s2")
+  app.pasted(join(dir, "a.txt"))
+  held.opens.shift()!()
+  await opening
+  expect(app.composer.text()).not.toBe("@a.txt ")
+  expect(app.composer.text()).toContain("a.txt")
+  expect(app.composer.text().length).toBeGreaterThan("@a.txt ".length)
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test("the rest of a paste into a thread shown again keeps its put back draft's guard", async () => {
+  const { app, sends, advance } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  for (const c of "abc") {
+    app.input(char(c))
+    advance(1)
+  }
+  await app.openSession("s2")
+  await app.openSession("s1")
+  advance(10)
+  for (const c of "def") {
+    app.input(char(c))
+    advance(1)
+  }
+  advance(200)
+  app.tick()
+  expect(app.composer.text()).toBe("abcdef")
+  press(app, "enter")
+  await Bun.sleep(5)
+  expect(sends).toEqual([])
+})
+
+test("a closed thread's kept draft recalled and edited back is printed once after a switch", async () => {
+  const { app } = fake()
+  await app.openSession("s2")
+  await app.open()
+  type(app, "kept")
+  await app.openSession("s2")
+  await waitFor(() => notices(app).some((n) => n.includes("closed thread")), "the notice")
+  press(app, "up")
+  expect(app.composer.text()).toBe("kept")
+  press(app, "backspace")
+  type(app, "t")
+  await app.openSession("s1")
+  expect(app.draft()).toBe("[/w/s2]\nkept")
+})
+
+test("a thread shown again keeps what the replay showed of an answer when it goes on live", async () => {
+  const { app, transcripts, emit, busy } = fake()
+  busy.add("s1")
+  transcripts.s1 = [user("hi"), { kind: "text_delta", text: "x".repeat(400) }]
+  await app.openSession("s1")
+  emit("s1", { kind: "text_delta", text: "y" })
+  const last = app.transcript.items[app.transcript.items.length - 1]!
+  expect(last.kind).toBe("assistant")
+  const shown = app.shownText(last as Extract<typeof last, { kind: "assistant" }>)
+  expect((shown ?? "x".repeat(401)).length).toBeGreaterThanOrEqual(400)
 })

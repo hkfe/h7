@@ -342,9 +342,9 @@ export class App {
    * The user's latest attach (`n`), the thread shown when it was asked,
    * and whether its input was empty then, nothing held by paste detection:
    * what is typed until the reply comes is for the thread asked for.
-   * `puts`: `this.puts` then.
+   * `puts`: `this.puts` then; `want`: the thread it names, if one.
    */
-  private asked: { n: number; from: string | undefined; empty: boolean; puts: number } | undefined
+  private asked: { n: number; from: string | undefined; empty: boolean; puts: number; want?: string } | undefined
   /**
    * Goes up each time the input gets what the user did not type into it
    * just now: a draft put back, a paste's rest. Neither is for a thread
@@ -374,6 +374,12 @@ export class App {
   private movedTo = new Map<string, string>()
   /** Attaches waiting for their reply (see `attach`). */
   private attaching = new Set<Promise<void>>()
+  /**
+   * The latest attach, until its thread is shown or it fails: meanwhile
+   * the shown thread's commands and folder are not the ones the input is
+   * for.
+   */
+  private opening: number | undefined
   private listeners: (() => void)[] = []
   readonly now: () => number
 
@@ -959,15 +965,26 @@ export class App {
   private async attach(request: Extract<Request, { type: "session.open" }>, carry?: string, shown?: (session: SessionInfo) => void) {
     const n = ++this.attaches
     if (carry === undefined) {
-      const empty = this.editing === undefined && this.composer.draft() === undefined && this.burst.deadline() === undefined
-      this.asked = { n, from: this.session?.session_id, empty, puts: this.puts }
+      // A sent message recalled and not edited is not empty: one key makes it a draft of the thread shown.
+      const empty = this.editing === undefined && this.composer.isEmpty() && this.burst.deadline() === undefined
+      this.asked = { n, from: this.session?.session_id, empty, puts: this.puts, ...(request.session_id ? { want: request.session_id } : {}) }
     }
+    this.opening = n
     const done = this.attachReply(request, n, carry, shown)
     this.attaching.add(done)
     try {
       await done
+    } catch (error) {
+      // Not opened: what was typed for it must not stay where Enter sends it to the thread shown.
+      if (n === this.attaches && this.typedSince(this.session)) {
+        const aside = this.takeAside()
+        if (aside) this.setAside(aside, "The thread did not open")
+        this.changed()
+      }
+      throw error
     } finally {
       this.attaching.delete(done)
+      if (this.opening === n) this.opening = undefined
     }
   }
 
@@ -977,6 +994,7 @@ export class App {
       const again = id === this.on
       this.on = id
       if (n !== this.attaches) return
+      this.opening = undefined
       // The thread it is on already (opened again): nothing it shows changes.
       if (again && id === this.session?.session_id) this.kept(reply.session)
       else this.show(reply.session, reply.transcript, carry)
@@ -1079,19 +1097,13 @@ export class App {
     // the rest of a paste still coming. The same thread again, or a new
     // chat that keeps the input as it is: a paste still coming goes on.
     const left = this.session
-    // The input was empty when the user asked for this thread: what was
-    // typed since, and keys still held, are for it, not the thread left.
-    // Not a draft put back or a paste's rest come since: those are the
-    // thread left's.
-    const asked = this.asked
-    const since =
-      left !== undefined &&
-      asked?.n === this.attaches &&
-      asked.from === left.session_id &&
-      asked.empty &&
-      asked.puts === this.puts &&
-      this.editing === undefined &&
-      (this.composer.draft() !== undefined || this.burst.deadline() !== undefined)
+    // What was typed since the user asked for this thread is for it (see `typedSince`).
+    // Another thread in place of the one asked for (it was gone, and the
+    // server opened a new chat in the folder asked from): that is for
+    // neither of them.
+    const want = this.asked?.want
+    const aside = want !== undefined && want !== session.session_id && this.typedSince(left) ? this.takeAside() : undefined
+    const since = this.typedSince(left)
     // A new chat in place of the thread keeps the input, but not a paste
     // into an approval's input, a card or a list: its rest is dropped.
     const keeps = carry === left?.session_id && this.front() === "input"
@@ -1189,7 +1201,46 @@ export class App {
     if (this.transcript.items.length === 0) void this.loadRecent()
     // The thread left was closed already: its draft has nowhere to wait.
     if (switched?.stray) this.putBack(switched.stray.draft, switched.stray.label, switched.stray.closed, switched.stray.picked, before?.session_id)
+    if (aside) this.setAside(aside, "Another thread opened in place of the one asked for")
     this.changed()
+  }
+
+  /**
+   * The input was empty when the user last asked for a thread, from
+   * `left`, and holds what was typed since (keys paste detection holds
+   * too): that is for the thread asked for. Not a draft put back or a
+   * paste's rest come since: those are `left`'s.
+   */
+  private typedSince(left: SessionInfo | undefined): boolean {
+    const asked = this.asked
+    return (
+      left !== undefined &&
+      asked?.n === this.attaches &&
+      asked.from === left.session_id &&
+      asked.empty &&
+      asked.puts === this.puts &&
+      this.editing === undefined &&
+      (this.composer.draft() !== undefined || this.burst.deadline() !== undefined)
+    )
+  }
+
+  /**
+   * What was typed for a thread asked for that is not shown after all
+   * leaves the input: Enter there would send it to the thread shown.
+   */
+  private takeAside(): { draft: Draft; picked?: string } | undefined {
+    this.give(this.burst.cut(this.now()))
+    const draft = this.composer.draft()
+    if (!draft) return undefined
+    const picked = this.pickedForClaude
+    this.composer.clear()
+    this.pickedForClaude = undefined
+    return { draft, picked }
+  }
+
+  /** What `takeAside` took is kept as a draft with nowhere to go (see `putBack`); `why` the thread is not shown. */
+  private setAside(aside: { draft: Draft; picked?: string }, why: string) {
+    this.putBack(aside.draft, this.asked?.want ?? "a new chat", false, aside.picked, undefined, `${why}: what was typed for it was not sent.`)
   }
 
   /**
@@ -1225,6 +1276,9 @@ export class App {
       marks: this.transcript.marks(),
       label: label(from),
     }
+    // A kept draft recalled into the input waits under the thread now, not also with nowhere to go.
+    const recalled = left.draft ? this.composer.recalledKept() : undefined
+    if (recalled) this.stray = this.stray.filter((s) => s.draft !== recalled)
     if (!this.gone.has(from.session_id)) this.parked.set(from.session_id, left)
     if (since) return kept?.draft ? { parked: kept, stray: { draft: kept.draft, label: kept.label, closed: false, picked: kept.picked } } : { parked: kept }
     if (kept?.draft) this.restoreInput(kept.draft, kept.picked)
@@ -1283,10 +1337,10 @@ export class App {
    * menu pick, which Up brings back with it; `id`: the closed thread's,
    * whose paste still coming goes with it (see `pasteRest`).
    */
-  private putBack(draft: Draft, where: string, closed: boolean, picked?: string, id?: string) {
+  private putBack(draft: Draft, where: string, closed: boolean, picked?: string, id?: string, why?: string) {
     this.stray.push({ label: where, draft, ...(closed && id !== undefined ? { id } : {}) })
     this.composer.keep(draft, picked)
-    const what = closed ? `A message for a closed thread (${where}) was not sent.` : `A message to ${where} was not sent: its input holds another.`
+    const what = why ?? (closed ? `A message for a closed thread (${where}) was not sent.` : `A message to ${where} was not sent: its input holds another.`)
     this.notice(`${what} Up in an empty input brings it back:\n${draftText(draft)}`, "warn")
   }
 
@@ -1460,11 +1514,13 @@ export class App {
       default:
         break
     }
+    const before = this.transcript.items[this.transcript.items.length - 1]
+    const had = before?.kind === "assistant" ? before.text.length : 0
     this.transcript.apply(event, live ? this.now() : undefined)
-    // A live answer comes out at an even pace.
+    // A live answer comes out at an even pace; what the replay showed of it stays shown.
     if (live && (event.kind === "text_delta" || event.kind === "text")) {
       const last = this.transcript.items[this.transcript.items.length - 1]
-      if (last?.kind === "assistant") this.reveal.start(last, this.now())
+      if (last?.kind === "assistant") this.reveal.start(last, this.now(), last === before ? had : 0)
     }
   }
 
@@ -1719,6 +1775,8 @@ export class App {
   /** The `/` menu entries for what is typed, if the menu is open. */
   menu(): Command[] | undefined {
     if (this.editing !== undefined || this.cards.length > 0) return undefined
+    // While a thread opens, the list is the thread shown's: Enter or Tab would complete to its commands.
+    if (this.opening !== undefined) return undefined
     // A recalled `/command` opens no menu: Up and Down keep going through history.
     if (this.composer.recalling()) return undefined
     const q = query(this.composer.text())
@@ -1761,11 +1819,17 @@ export class App {
   private pasteRest(text: string) {
     const to = this.pasteFor
     if (to === undefined || to.id === this.session?.session_id) this.puts++
-    if (to === undefined) return this.paste(text)
+    // Not a key of the user's: a draft put back keeps its guard.
+    const here = () => {
+      const restored = this.restoredFrom
+      this.paste(text)
+      this.restoredFrom = restored
+    }
+    if (to === undefined) return here()
     // It went to an approval's input, a card or a list: so does its rest,
     // which is dropped, also once the window is back on its thread.
     if (to.drop) return
-    if (to.id === this.session?.session_id) return this.paste(text)
+    if (to.id === this.session?.session_id) return here()
     const parked = this.parked.get(to.id)
     // Its thread closed since: the draft kept for it gets the rest, as one.
     const stray = parked ? undefined : this.stray.findLast((s) => s.id === to.id)
@@ -1817,7 +1881,8 @@ export class App {
       else this.composer.attach(image)
       return
     }
-    if (file) this.composer.insert(`${mention(file.path, this.session?.cwd || this.cwd)} `)
+    // While a thread opens, its folder is not known yet: the path stays whole.
+    if (file) this.composer.insert(`${mention(file.path, this.opening !== undefined ? undefined : this.session?.cwd || this.cwd)} `)
     else this.composer.paste(text)
     this.dropStalePick()
     this.highlightPick()
@@ -1828,14 +1893,17 @@ export class App {
     // One read at a time: each would attach its own copy.
     if (this.readingClipboard) return this.showToast("Reading the clipboard…")
     this.readingClipboard = true
-    // The image goes into the input it was asked for, not one sent or switched since.
+    // The image goes into the input it was asked for, not one sent or
+    // switched since, nor one whose thread was asked to switch since: what
+    // the input holds then may go with the thread asked for.
     const sessionId = this.session?.session_id
     const editing = this.editing
     const sends = this.sends
+    const attaches = this.attaches
     void this.clipboard()
       .then((bytes) => {
         this.readingClipboard = false
-        if (this.session?.session_id !== sessionId || this.editing !== editing || this.sends !== sends) {
+        if (this.session?.session_id !== sessionId || this.editing !== editing || this.sends !== sends || this.attaches !== attaches) {
           this.showToast("The input changed before the clipboard's image came: paste it again")
           return this.changed()
         }
@@ -1854,6 +1922,8 @@ export class App {
   /** The files `@` completes to, while the cursor ends an `@query`. */
   mentions(): string[] | undefined {
     if (this.picker || this.editing !== undefined || this.cards.length > 0 || this.composer.recalling()) return undefined
+    // While a thread opens, its folder is not known yet.
+    if (this.opening !== undefined) return undefined
     const before = this.composer.beforeCursor()
     const q = mentionAt(before)
     if (q === undefined || this.mentionClosed === before) return undefined

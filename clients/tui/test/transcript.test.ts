@@ -351,6 +351,13 @@ describe("transcript", () => {
     expect(lines[lines.length - 1]![1]!.style?.fg).toBe("err")
   })
 
+  test("a notice of several lines shows each on rows of its own", () => {
+    const t = new Transcript()
+    t.apply({ kind: "notice", text: "kept:\nfirst\nsecond", level: "warn" })
+    t.apply({ kind: "notice", text: "one\ntwo", level: "info" })
+    expect(strings(t.rows(80).lines).filter(Boolean)).toEqual([" ! kept:", "   first", "   second", " one", " two"])
+  })
+
   test("tools read with their verbs", () => {
     const title = (name: string, input: unknown) => {
       const t = toolVerb(name, input, "/w")
