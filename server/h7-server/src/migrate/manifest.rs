@@ -34,6 +34,8 @@ const HANDLED: &[&str] = &[
     "keys",
     "events",
     "exports",
+    // v2 keeps it in CHANGELOG.md (§13.1).
+    "changelog",
 ];
 
 /// The top-level keys schema 3 knows (h7-manifest's parse/v3.rs).
@@ -307,8 +309,26 @@ fn load(out: &mut String, table: &Table, found: &Found) {
         on.extend(trigger.map(|t| format!("file:{t}")));
         todos.extend(todo);
     }
+    // Schema 2 [keys."ctrl+b"] loaded the plugin on that key. A key the
+    // code maps (h7.key) has its trigger; one bound with a computed
+    // h7.key does not.
+    if let Some(Value::Table(declared)) = table.get("keys") {
+        for combo in declared.keys() {
+            if !found.keys.values().any(|(k, _)| k == combo) {
+                todos.push(format!(
+                    "the v1 key \"{combo}\" loaded the plugin: add \"key:{name}.<action>\" for the action it maps"
+                ));
+            }
+        }
+    }
     let mut seen = BTreeSet::new();
     on.retain(|t| seen.insert(t.clone()));
+    if on.is_empty() && todos.is_empty() {
+        todos.push(
+            "no v1 trigger carried over, so nothing loads the plugin: add triggers to on, or set eager = true"
+                .into(),
+        );
+    }
     out.push_str("\n[load]\n");
     for todo in todos {
         let _ = writeln!(out, "# {TODO} {todo}");
@@ -348,6 +368,15 @@ fn file_trigger(file: &str) -> (Option<String>, Option<String>) {
         );
         (None, Some(todo))
     }
+}
+
+/// Whether the v1 manifest provides interfaces (`[exports.provides]`).
+pub fn provides(table: &Table) -> bool {
+    table
+        .get("exports")
+        .and_then(|e| e.get("provides"))
+        .and_then(Value::as_table)
+        .is_some_and(|p| !p.is_empty())
 }
 
 /// `[exports]`: schema 2's provided interfaces become one version; what
@@ -495,15 +524,16 @@ fn services(out: &mut String, table: &Table, found: &Found, writes_data: bool) {
     if schema < 2 {
         // Only what the --! lines do not list too is lost.
         let missing = |key: &str, have: &[String]| -> Vec<String> {
-            (table
-                .get(key)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten())
-            .filter_map(Value::as_str)
-            .filter(|p| !have.iter().any(|h| h == p))
-            .map(|p| format!("\"{p}\""))
-            .collect()
+            let listed: Vec<&str> = match table.get(key) {
+                Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+                // A schema 2 style table: v1 read none of it.
+                Some(Value::Table(t)) => t.keys().map(String::as_str).collect(),
+                _ => Vec::new(),
+            };
+            (listed.into_iter())
+                .filter(|p| !have.iter().any(|h| h == p))
+                .map(|p| format!("\"{p}\""))
+                .collect()
         };
         let mut parts = Vec::new();
         for (key, have) in [
@@ -550,8 +580,14 @@ fn services(out: &mut String, table: &Table, found: &Found, writes_data: bool) {
         }
         let entry = entries.entry(service).or_default();
         entry.scopes.extend(scope);
+        // Two permissions can share a service (bypass, sessions): keep
+        // both reasons.
         if let Some(reason) = &declared.why {
-            entry.why = Some(reason.clone());
+            entry.why = Some(match entry.why.take() {
+                Some(w) if w != *reason => format!("{w}; {reason}"),
+                Some(w) => w,
+                None => reason.clone(),
+            });
         }
     }
     for (service, scope) in [
@@ -836,6 +872,35 @@ mod tests {
             rewrite(&eager, &Found::default())
                 .unwrap()
                 .contains("eager = true")
+        );
+    }
+
+    #[test]
+    fn a_lazy_plugin_keeps_its_declared_key_triggers() {
+        // The key is mapped with a computed h7.key: found has no action.
+        let src = "schema = 2\nname = \"d\"\nversion = \"0.1.0\"\nchangelog = \"NEWS.md\"\n\
+                   [load]\nlazy = true\n[keys.\"ctrl+b\"]\ndescription = \"B\"\n";
+        let out = rewrite(&src.parse().unwrap(), &Found::default()).unwrap();
+        assert!(
+            out.contains(
+                "# TODO(migrate): the v1 key \"ctrl+b\" loaded the plugin: add \"key:d.<action>\""
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("changelog"), "{out}");
+        // No trigger at all: said so.
+        let src = "schema = 2\nname = \"d\"\n[load]\nlazy = true\n";
+        let out = rewrite(&src.parse().unwrap(), &Found::default()).unwrap();
+        assert!(out.contains("nothing loads the plugin"), "{out}");
+    }
+
+    #[test]
+    fn reasons_for_one_service_are_joined() {
+        let src = "schema = 2\nname = \"d\"\n[permissions]\nbypass = \"skips prompts\"\nsessions = \"drives threads\"\n";
+        let out = rewrite(&src.parse().unwrap(), &Found::default()).unwrap();
+        assert!(
+            out.contains("why = \"skips prompts; drives threads\""),
+            "{out}"
         );
     }
 

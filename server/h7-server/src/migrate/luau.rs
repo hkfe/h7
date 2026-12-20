@@ -40,6 +40,9 @@ pub struct Plugin {
     /// The file being rewritten is `init.luau`: what it returns is what
     /// v1 handed to other plugins' `h7.require`.
     pub init: bool,
+    /// The manifest provides interfaces (`[exports.provides]`):
+    /// `init.luau` must call `Plugins:Export`.
+    pub provides: bool,
 }
 
 /// What the rewrite found that the manifest must declare.
@@ -625,6 +628,10 @@ impl Rewrite<'_> {
             && let Some(at) = scan.returns
         {
             self.exported(at);
+        } else if self.plugin.init && self.plugin.provides {
+            // [exports] is written from the manifest: Plugins:Export needs
+            // the service.
+            self.use_service("Plugins");
         }
         // Handlers first: they open the scopes the `ctx` rules need. An
         // `h7` the file binds itself is not the API.
@@ -1386,7 +1393,7 @@ impl Rewrite<'_> {
         let (ArgKind::Str(k), ArgKind::Str(d)) = (&keys.kind, &desc.kind) else {
             self.todo(
                 chain.start,
-                "h7.key with computed keys: rewrite as Input:Map and declare [keys.<action>]",
+                format!("h7.key with computed keys: rewrite as Input:Map, declare [keys.<action>] and, if the plugin loads lazily, add \"key:{}.<action>\" to [load] on", self.plugin.name),
             );
             return;
         };
@@ -1439,7 +1446,15 @@ impl Rewrite<'_> {
                 );
                 Some(format!("{o} and {o}.after_ms or 0"))
             }
-            Some(opts) => Some(format!("({}).after_ms", self.text(opts.start, opts.end))),
+            // Computed: it may be nil too, and runs once.
+            Some(opts) => {
+                let o = self.text(opts.start, opts.end).to_string();
+                self.todo(
+                    chain.start,
+                    format!("AfterMs comes from ({}).after_ms (0 when it is nil, where the v1 idle key never fired): check it", self.short(opts.start, opts.end)),
+                );
+                Some(format!("(({o}) or {{}}).after_ms or 0"))
+            }
             None => None,
         };
         let after = after.unwrap_or_else(|| {
@@ -2307,6 +2322,7 @@ mod tests {
             taken: BTreeSet::new(),
             segments: 0,
             init: false,
+            provides: false,
         }
     }
 
@@ -2697,6 +2713,22 @@ mod tests {
             out.contains("ctx.status placement (where) dropped"),
             "{out}"
         );
+
+        // A bracketed literal key is the same key.
+        let (out, _) = run(
+            "h7.on(\"turn_ended\", function(e, ctx)\n  ctx.status(\"x\", nil, { [\"slot\"] = \"top\" })\nend)\n",
+        );
+        assert!(out.contains("Bar = \"top\""), "{out}");
+        assert!(!out.contains("computed slot"), "{out}");
+    }
+
+    #[test]
+    fn a_const_h7_is_not_the_api() {
+        let src = "const h7 = make()\nlocal t = h7.now_ms()\n";
+        let (out, found) = run(src);
+        assert!(found.services.is_empty(), "{out}");
+        assert!(out.contains("h7 is a local name here"), "{out}");
+        assert!(!out.contains("Tasks"), "{out}");
     }
 
     #[test]
@@ -2808,7 +2840,17 @@ mod tests {
         assert!(out.contains("had no after_ms, so it never fired"), "{out}");
         assert!(!out.contains("(nil)"), "{out}");
         let (out, _) = run("h7.key(\"idle\", \"x\", f, get())\n");
-        assert!(out.contains("AfterMs = (get()).after_ms"), "{out}");
+        assert!(
+            out.contains("AfterMs = ((get()) or {}).after_ms or 0"),
+            "{out}"
+        );
+        assert!(out.contains("AfterMs comes from (get()).after_ms"), "{out}");
+        let (out, _) = run("h7.key(\"idle\", \"x\", f, { [\"after_ms\"] = 5000 })\n");
+        assert!(
+            out.contains("Input:Idle({ AfterMs = 5000, Run = f })"),
+            "{out}"
+        );
+        assert!(!out.contains("never fired"), "{out}");
     }
 
     #[test]
@@ -3265,6 +3307,20 @@ mod tests {
         );
         let (_, found) = run("local m = {}\nreturn m\n");
         assert!(!found.exports, "another module returns its table");
+
+        // [exports.provides] with no return: Plugins:Export still needs
+        // the service.
+        let plugin = Plugin {
+            init: true,
+            provides: true,
+            ..plugin()
+        };
+        let (out, found) = rewrite("local m = {}\n", &plugin).unwrap();
+        assert!(found.services.contains("plugins"));
+        assert!(
+            out.contains("local Plugins = h7:GetService(\"Plugins\")"),
+            "{out}"
+        );
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! a function, `local` or `for` binds. Byte offsets into the source, so
 //! the rewrite edits text and keeps comments and layout as they were.
 
+use full_moon::ast::luau::{ConstAssignment, ConstFunction};
 use full_moon::ast::{
     Ast, Block, Call, Expression, Field, FunctionArgs, FunctionBody, FunctionCall,
     FunctionDeclaration, GenericFor, Index, LastStmt, LocalAssignment, LocalFunction, NumericFor,
@@ -320,11 +321,25 @@ fn table_kind(table: &TableConstructor) -> ArgKind {
                     computed: false,
                     value: arg(value),
                 }),
-                Field::ExpressionKey { value, .. } => Some(TableField {
-                    key: None,
-                    computed: true,
-                    value: arg(value),
-                }),
+                // `["slot"] = ...` is the key `slot`: its range is the
+                // brackets, so a rename writes a plain name over them.
+                Field::ExpressionKey {
+                    brackets,
+                    key,
+                    value,
+                    ..
+                } => {
+                    let literal = match &**key {
+                        Expression::String(token) => string(token),
+                        _ => None,
+                    };
+                    let (open, close) = brackets.tokens();
+                    Some(TableField {
+                        computed: literal.is_none(),
+                        key: literal.map(|k| (k, start(open), end(close))),
+                        value: arg(value),
+                    })
+                }
                 Field::NoKey(value) => Some(TableField {
                     key: None,
                     computed: false,
@@ -529,6 +544,19 @@ impl Visitor for Scan {
         for name in node.names() {
             self.bind(name, from, to, false);
         }
+    }
+
+    /// `const x = ...`: bound as a `local` is.
+    fn visit_const_assignment(&mut self, node: &ConstAssignment) {
+        let (from, to) = (end(node), self.block_end());
+        for name in node.names() {
+            self.bind(name, from, to, false);
+        }
+    }
+
+    fn visit_const_function(&mut self, node: &ConstFunction) {
+        let to = self.block_end();
+        self.bind(node.name(), start(node), to, false);
     }
 
     fn visit_local_function(&mut self, node: &LocalFunction) {

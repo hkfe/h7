@@ -50,10 +50,9 @@ pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
     let dir = dir.unwrap_or_else(|| ".".into());
     // The folder as typed names a manifestless plugin, as v1 loaded it
     // (a link's own name, on every OS); the resolved one is where it is.
-    let typed = lexical(
-        PathBuf::new(),
-        &std::path::absolute(&dir).unwrap_or_else(|_| dir.clone()),
-    );
+    let pwd = std::env::var_os("PWD").map(PathBuf::from);
+    let here = std::env::current_dir().ok();
+    let typed = typed_path(&dir, pwd.as_deref(), here.as_deref());
     let dir = resolve(&dir);
     let out = out.as_deref().map(resolve);
     let done = std::thread::Builder::new()
@@ -79,6 +78,23 @@ pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `dir` as typed, made absolute without resolving links. A relative
+/// one starts from the shell's `$PWD` (`pwd`) when that is the current
+/// folder (`here`): the OS gives the physical path, so `migrate .`
+/// inside a linked folder would take the link target's name.
+fn typed_path(dir: &Path, pwd: Option<&Path>, here: Option<&Path>) -> PathBuf {
+    let base = pwd.filter(|p| p.is_absolute() && here.is_some_and(|h| same_folder(p, h)));
+    let full = match base {
+        Some(base) if dir.is_relative() => base.join(dir),
+        _ => std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()),
+    };
+    lexical(PathBuf::new(), &full)
+}
+
+fn same_folder(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 fn usage() -> ExitCode {
@@ -129,12 +145,22 @@ fn migrate_named(dir: &Path, typed: &Path, out: Option<&Path>) -> Result<Report,
         }
         Err(e) => return Err(format!("cannot read {}: {e}", manifest_path.display())),
     };
-    let schema = table.get("schema").and_then(Value::as_integer).unwrap_or(1);
-    if schema >= 3 {
-        return Err(format!(
-            "{} is already a v2 plugin (schema {schema})",
-            dir.display()
-        ));
+    // As h7-manifest reads it: no schema is 1; only the integers 1 and 2
+    // are v1.
+    match table.get("schema") {
+        None | Some(Value::Integer(1 | 2)) => {}
+        Some(Value::Integer(n)) if *n >= 3 => {
+            return Err(format!(
+                "{} is already a v2 plugin (schema {n})",
+                dir.display()
+            ));
+        }
+        Some(other) => {
+            return Err(format!(
+                "{}: schema {other} is not a v1 schema (1 or 2): fix it and migrate again",
+                manifest_path.display()
+            ));
+        }
     }
     let name = table
         .get("name")
@@ -158,11 +184,18 @@ fn migrate_named(dir: &Path, typed: &Path, out: Option<&Path>) -> Result<Report,
             } else {
                 stem
             };
-            if sources.contains_key(stem) {
-                return Err(format!(
-                    "{} has two {stem} modules: keep one",
-                    dir.display()
-                ));
+            // Whatever the case: on a disk that ignores it (the target,
+            // with --out), Foo.luau and foo.luau would be one file.
+            if let Some(other) = sources
+                .keys()
+                .find(|k| k.to_lowercase() == stem.to_lowercase())
+            {
+                let what = if other == stem {
+                    format!("two {stem} modules")
+                } else {
+                    format!("modules {other} and {stem}, which differ only in case")
+                };
+                return Err(format!("{} has {what}: keep one", dir.display()));
             }
             sources.insert(stem.to_string(), (path, src));
         }
@@ -177,6 +210,7 @@ fn migrate_named(dir: &Path, typed: &Path, out: Option<&Path>) -> Result<Report,
         taken: Default::default(),
         segments: 0,
         init: false,
+        provides: manifest::provides(&table),
     };
 
     let mut found = luau::Found::default();
@@ -197,27 +231,9 @@ fn migrate_named(dir: &Path, typed: &Path, out: Option<&Path>) -> Result<Report,
         .and_then(|t| t.get("version").and_then(Value::as_str).map(String::from))
         .unwrap_or_default();
     files.insert("plugin.toml".into(), manifest);
-    // The changelog must not land on a file the migration writes or
-    // moves (`changelog = "src/init.luau"`, "plugin.toml", "init.luau"),
-    // whatever the case.
-    let clash = |file: &str| {
-        let file = file.to_lowercase();
-        (files.keys().map(|f| f.to_lowercase()))
-            .chain(
-                sources
-                    .values()
-                    .filter_map(|(p, _)| Some(p.file_name()?.to_string_lossy().to_lowercase())),
-            )
-            .chain(["readme.md".to_string()])
-            .any(|f| f == file)
-            || is_luau(Path::new(&file))
-    };
-    let declared = changelog_path(&table);
-    if clash(&declared) {
-        return Err(format!(
-            "plugin.toml: changelog = \"{declared}\" names a file the migration writes or moves: point it at a Markdown file (CHANGELOG.md) and migrate again"
-        ));
-    }
+    // v2 keeps the changelog in CHANGELOG.md (§13.1): a v1 one declared
+    // elsewhere only seeds it, and is never written.
+    let v1_log = v1_changelog(&table).filter(|f| dir.join(f).is_file());
 
     let target = out.map_or_else(|| dir.to_path_buf(), Path::to_path_buf);
     let mut notes = Vec::new();
@@ -266,30 +282,38 @@ fn migrate_named(dir: &Path, typed: &Path, out: Option<&Path>) -> Result<Report,
         claim(&target)?;
         undo.dirs.push(target.join("src"));
     }
-    // A doc is found whatever its case (readme.md); one that is there but
-    // cannot be read (not UTF-8) is left alone.
+    // A doc at the root is found whatever its case (readme.md); one that
+    // is there but cannot be read (not UTF-8), or a root that cannot be
+    // listed, is left alone.
     let existing = |file: &str| -> (String, std::io::Result<Option<String>>) {
-        let (sub, base) = file.rsplit_once('/').unwrap_or(("", file));
-        let folder = target.join(sub);
-        let found = (fs::read_dir(&folder).into_iter().flatten().flatten())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.eq_ignore_ascii_case(base))
+        let names = match list(&target) {
+            Ok(names) => names,
+            Err(e) => return (file.to_string(), Err(e)),
+        };
+        let found = (names.into_iter())
+            .filter_map(|n| n.into_string().ok())
+            .filter(|n| n.eq_ignore_ascii_case(file))
             .min();
         match found {
             Some(real) => {
-                let text = fs::read_to_string(folder.join(&real)).map(Some);
-                let file = if sub.is_empty() {
-                    real
-                } else {
-                    format!("{sub}/{real}")
-                };
-                (file, text)
+                let text = fs::read_to_string(target.join(&real)).map(Some);
+                (real, text)
             }
             None => (file.to_string(), Ok(None)),
         }
     };
-    match existing(&declared) {
-        (file, Ok(text)) => {
+    match existing("CHANGELOG.md") {
+        (file, Ok(mut text)) => {
+            if let Some(old) = &v1_log {
+                if text.is_none() {
+                    text = fs::read_to_string(dir.join(old)).ok();
+                }
+                notes.push(Todo {
+                    file: old.clone(),
+                    line: 1,
+                    text: format!("the v1 changelog: v2 keeps it in {file} (h7 plugin check refuses other files): move what {file} lacks and delete this one"),
+                });
+            }
             files.insert(file, changelog(text.as_deref(), &name, &version));
         }
         (file, Err(e)) => notes.push(Todo {
@@ -301,11 +325,15 @@ fn migrate_named(dir: &Path, typed: &Path, out: Option<&Path>) -> Result<Report,
     if let (file, Ok(None)) = existing("README.md") {
         files.insert(file, readme(&name, &table, &found));
     }
-    if !has_spec(&target.join("tests")) {
-        files.insert(
-            format!("tests/{}", stub_name(&target.join("tests"))),
-            SPEC_STUB.into(),
-        );
+    match spec_stub(&target.join("tests")) {
+        Ok(Some(stub)) => {
+            files.insert(format!("tests/{stub}"), SPEC_STUB.into());
+        }
+        Ok(None) => {}
+        Err(e) => {
+            let _ = undo.roll_back();
+            return Err(e);
+        }
     }
     if dir.join(".h7-types").is_dir() {
         notes.push(Todo {
@@ -384,26 +412,32 @@ fn claim(target: &Path) -> Result<(), String> {
     }
 }
 
-/// Whether `tests` holds a `.spec.luau` file directly (§13.1: a spec in
-/// a subfolder does not count), named as `h7 plugin test` finds it: the
-/// exact bytes, whatever the file system's case rules.
-fn has_spec(tests: &Path) -> bool {
-    fs::read_dir(tests)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| {
-            let path = e.path();
-            path.is_file() && path.as_os_str().as_encoded_bytes().ends_with(b".spec.luau")
-        })
+/// The names in `dir`: none when it is not there; an error when it is
+/// but cannot be listed.
+fn list(dir: &Path) -> std::io::Result<Vec<OsString>> {
+    match fs::read_dir(dir) {
+        Ok(entries) => entries.map(|e| e.map(|e| e.file_name())).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
 }
 
-/// A name for the spec stub that no file in `tests` has, whatever the
-/// case: on a file system that ignores case, `basic.spec.luau` would be
-/// a `basic.SPEC.LUAU` that is there.
-fn stub_name(tests: &Path) -> String {
-    let taken: Vec<String> = (fs::read_dir(tests).into_iter().flatten().flatten())
-        .map(|e| e.file_name().to_string_lossy().to_lowercase())
+/// The name for a spec stub in `tests`, or None when it holds a
+/// `.spec.luau` file directly (§13.1: a spec in a subfolder does not
+/// count), named as `h7 plugin test` finds it: the exact bytes, whatever
+/// the file system's case rules. The stub's name is one no file there
+/// has, whatever the case: on a file system that ignores case,
+/// `basic.spec.luau` would be a `basic.SPEC.LUAU` that is there.
+fn spec_stub(tests: &Path) -> Result<Option<String>, String> {
+    let names = list(tests).map_err(|e| format!("cannot list {}: {e}", tests.display()))?;
+    let spec = names
+        .iter()
+        .any(|n| n.as_encoded_bytes().ends_with(b".spec.luau") && tests.join(n).is_file());
+    if spec {
+        return Ok(None);
+    }
+    let taken: Vec<String> = (names.iter())
+        .map(|n| n.to_string_lossy().to_lowercase())
         .collect();
     let mut name = "basic.spec.luau".to_string();
     let mut n = 2;
@@ -411,7 +445,7 @@ fn stub_name(tests: &Path) -> String {
         name = format!("basic{n}.spec.luau");
         n += 1;
     }
-    name
+    Ok(Some(name))
 }
 
 /// The folder's name as the folder itself spells it: on a case-blind
@@ -435,22 +469,23 @@ fn real_name(dir: &Path) -> Option<String> {
     }
 }
 
-/// Where the manifest says the changelog is (`changelog = "./NEWS.md"`),
-/// relative with `/`; `CHANGELOG.md` when it does not say, or names a
-/// place outside the plugin.
-fn changelog_path(table: &Table) -> String {
-    table
-        .get("changelog")
-        .and_then(Value::as_str)
-        .map(|p| p.replace('\\', "/"))
-        .map(|p| p.trim_start_matches("./").to_string())
-        .filter(|p| {
-            !p.is_empty()
-                && Path::new(p)
-                    .components()
-                    .all(|c| matches!(c, std::path::Component::Normal(_)))
-        })
-        .unwrap_or_else(|| "CHANGELOG.md".into())
+/// A v1 changelog the manifest declares under another name than
+/// `CHANGELOG.md` (`changelog = "./NEWS.md"`), relative with `/`: only
+/// a Markdown file inside the plugin, and not the README. It is only
+/// read, so a name Windows would change (`init.luau.`) never matters.
+fn v1_changelog(table: &Table) -> Option<String> {
+    let p = table.get("changelog")?.as_str()?.replace('\\', "/");
+    let p = p.trim_start_matches("./").to_string();
+    let lower = p.to_lowercase();
+    let inside = Path::new(&p)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)));
+    (inside
+        && !p.contains(':')
+        && lower.ends_with(".md")
+        && lower != "changelog.md"
+        && lower != "readme.md")
+        .then_some(p)
 }
 
 /// The first link to a folder (or a junction, or a broken link) under
@@ -708,15 +743,15 @@ fn settings(table: &Table) -> BTreeMap<String, luau::Setting> {
 
 /// With `--out`: what is not code or the manifest goes along unchanged.
 /// Only the root's `.luau` files and `plugin.toml` are rewritten; nested
-/// ones (tests, assets) are copied. Dot folders (editor types, `.git`)
-/// are not.
+/// ones (tests, assets) are copied, and so are tool folders (`.vscode`,
+/// `.github`). The v1 editor types and `.git` are not.
 fn copy_other_files(dir: &Path, target: &Path, root: bool) -> Result<(), String> {
     fs::create_dir_all(target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         let name = path.file_name().unwrap_or_default();
         if (root && path.is_file() && (is_luau(&path) || name == "plugin.toml"))
-            || dot_folder(&path)
+            || (root && (name == ".git" || name == ".h7-types"))
         {
             continue;
         }
@@ -1067,7 +1102,7 @@ mod tests {
     }
 
     #[test]
-    fn a_declared_changelog_gets_the_entry() {
+    fn a_declared_changelog_seeds_changelog_md() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = v1(tmp.path(), "demo", false);
         fs::write(
@@ -1075,60 +1110,145 @@ mod tests {
             "schema = 2\nname = \"demo\"\nversion = \"0.1.0\"\nauthors = [\"me\"]\nchangelog = \"./NEWS.md\"\n",
         )
         .unwrap();
-        fs::write(dir.join("NEWS.md"), "# demo\n\n## 0.1.0\n\n- First.\n").unwrap();
-        migrate(&dir, None).unwrap();
-        let news = fs::read_to_string(dir.join("NEWS.md")).unwrap();
+        let old = "# demo\n\n## 0.1.0\n\n- First.\n";
+        fs::write(dir.join("NEWS.md"), old).unwrap();
+        let report = migrate(&dir, None).unwrap();
+        // §13.1: the changelog is CHANGELOG.md; the v1 one is not written.
+        let log = fs::read_to_string(dir.join("CHANGELOG.md")).unwrap();
         assert!(
-            news.contains("## 0.2.0") && news.contains("## 0.1.0"),
-            "{news}"
+            log.contains("## 0.2.0") && log.contains("## 0.1.0"),
+            "{log}"
         );
-        assert!(!dir.join("CHANGELOG.md").exists());
+        assert_eq!(fs::read_to_string(dir.join("NEWS.md")).unwrap(), old);
+        assert!(
+            (report.todos.iter())
+                .any(|t| t.file == "NEWS.md" && t.text.starts_with("the v1 changelog"))
+        );
+        let manifest = fs::read_to_string(dir.join("plugin.toml")).unwrap();
+        assert!(!manifest.contains("changelog"), "{manifest}");
         assert_eq!(
-            changelog_path(&"changelog = \"../x.md\"".parse().unwrap()),
-            "CHANGELOG.md"
+            v1_changelog(&"changelog = \"../x.md\"".parse().unwrap()),
+            None
         );
     }
 
     #[test]
-    fn a_changelog_on_a_written_file_is_refused() {
+    fn a_changelog_on_a_written_file_is_left_alone() {
+        // Windows drops a trailing dot or space: `init.luau.` is init.luau.
         for declared in [
             "src/init.luau",
             "plugin.toml",
             "PLUGIN.TOML",
             "Init.luau",
             "README.md",
+            "init.luau.",
+            "init.luau ",
+            "plugin.toml.",
+            "src/init.luau:x",
         ] {
-            let tmp = tempfile::tempdir().unwrap();
-            let dir = v1(tmp.path(), "demo", false);
-            let manifest = format!(
-                "schema = 2\nname = \"demo\"\nversion = \"0.1.0\"\nchangelog = \"{declared}\"\n"
-            );
-            fs::write(dir.join("plugin.toml"), &manifest).unwrap();
-            for out in [None, Some(tmp.path().join("out"))] {
-                let e = migrate(&dir, out.as_deref()).unwrap_err();
-                assert!(
-                    e.contains("names a file the migration writes"),
-                    "{declared}: {e}"
+            for out in [false, true] {
+                let tmp = tempfile::tempdir().unwrap();
+                let dir = v1(tmp.path(), "demo", false);
+                let manifest = format!(
+                    "schema = 2\nname = \"demo\"\nversion = \"0.1.0\"\nchangelog = \"{declared}\"\n"
                 );
-                assert_eq!(
-                    fs::read_to_string(dir.join("plugin.toml")).unwrap(),
-                    manifest
-                );
-                assert!(dir.join("init.luau").is_file());
-                assert!(!dir.join("src").exists());
-                assert!(out.is_none_or(|o| !o.exists()), "{declared}");
+                fs::write(dir.join("plugin.toml"), &manifest).unwrap();
+                let out = out.then(|| tmp.path().join("out"));
+                migrate(&dir, out.as_deref()).unwrap();
+                let target = out.unwrap_or(dir);
+                let code = fs::read_to_string(target.join("src/init.luau")).unwrap();
+                assert!(code.starts_with("--!strict\n"), "{declared}: {code}");
+                let toml = fs::read_to_string(target.join("plugin.toml")).unwrap();
+                assert!(toml.starts_with("schema = 3\n"), "{declared}: {toml}");
+                let log = fs::read_to_string(target.join("CHANGELOG.md")).unwrap();
+                assert!(log.contains("## 0.2.0"), "{declared}: {log}");
             }
         }
     }
 
     #[test]
-    fn dot_folders_are_not_v1_files_and_not_copied() {
+    fn an_invalid_schema_is_refused() {
+        for bad in ["\"2\"", "0", "-1", "\"3\"", "2.0"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = v1(tmp.path(), "demo", false);
+            let manifest = format!("schema = {bad}\nname = \"demo\"\n[permissions]\nrun = \"x\"\n");
+            fs::write(dir.join("plugin.toml"), &manifest).unwrap();
+            let e = migrate(&dir, None).unwrap_err();
+            assert!(e.contains("is not a v1 schema"), "{bad}: {e}");
+            assert_eq!(
+                fs::read_to_string(dir.join("plugin.toml")).unwrap(),
+                manifest
+            );
+            assert!(!dir.join("src").exists());
+        }
+    }
+
+    #[test]
+    fn modules_that_differ_only_in_case_are_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        fs::write(dir.join("Foo.luau"), "return 1\n").unwrap();
+        if dir.join("foo.luau").exists() {
+            return; // a case-blind disk: there is one file
+        }
+        fs::write(dir.join("foo.luau"), "return 2\n").unwrap();
+        let out = tmp.path().join("out");
+        let e = migrate(&dir, Some(&out)).unwrap_err();
+        assert!(e.contains("differ only in case"), "{e}");
+        assert!(!out.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tests_folder_that_cannot_be_listed_keeps_its_spec() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        let tests = dir.join("tests");
+        fs::create_dir_all(&tests).unwrap();
+        fs::write(tests.join("basic.spec.luau"), "-- mine\n").unwrap();
+        fs::set_permissions(&tests, fs::Permissions::from_mode(0o300)).unwrap();
+        if fs::read_dir(&tests).is_ok() {
+            fs::set_permissions(&tests, fs::Permissions::from_mode(0o755)).unwrap();
+            return; // root reads it anyway
+        }
+        let e = migrate(&dir, None);
+        fs::set_permissions(&tests, fs::Permissions::from_mode(0o755)).unwrap();
+        let e = e.unwrap_err();
+        assert!(e.contains("cannot list"), "{e}");
+        assert_eq!(
+            fs::read_to_string(tests.join("basic.spec.luau")).unwrap(),
+            "-- mine\n"
+        );
+        assert!(dir.join("init.luau").is_file());
+        assert!(!dir.join("src").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dot_inside_a_linked_folder_takes_the_link_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = v1(tmp.path(), "real", false);
+        let link = tmp.path().join("demo");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let typed = typed_path(Path::new("."), Some(&link), Some(&real));
+        assert_eq!(typed, link);
+        assert_eq!(real_name(&typed).unwrap(), "demo");
+        // A $PWD that is another folder is not used.
+        let other = typed_path(Path::new("."), Some(tmp.path()), Some(&real));
+        assert_ne!(other, tmp.path());
+    }
+
+    #[test]
+    fn dot_folders_are_not_v1_files_and_tool_ones_are_copied() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = v1(tmp.path(), "demo", true);
         fs::create_dir_all(dir.join(".h7-types")).unwrap();
         fs::write(dir.join(".h7-types/h7.d.luau"), "declare h7: any\n").unwrap();
         fs::create_dir_all(dir.join(".git")).unwrap();
         fs::write(dir.join(".git/x.luau"), "x\n").unwrap();
+        fs::create_dir_all(dir.join(".vscode")).unwrap();
+        fs::write(dir.join(".vscode/settings.json"), "{}\n").unwrap();
         let out = tmp.path().join("out");
         let report = migrate(&dir, Some(&out)).unwrap();
         let notes: Vec<(&str, &str)> = (report.todos.iter())
@@ -1144,6 +1264,8 @@ mod tests {
         );
         assert!(!out.join(".h7-types").exists());
         assert!(!out.join(".git").exists());
+        // Tool folders (§13.1 allows .vscode) go along.
+        assert!(out.join(".vscode/settings.json").is_file());
     }
 
     #[cfg(unix)]
