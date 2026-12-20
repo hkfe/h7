@@ -276,56 +276,61 @@ async fn a_background_thread_that_could_not_start_leaves_no_row() {
     assert_eq!(list["sessions"], json!([]), "{list}");
 }
 
+/// Runs only in a build with the chaos hooks (`ci-testkit` picks tests
+/// by this module's name).
 #[cfg(feature = "testkit")]
-const PINGER: &str = r#"--! permissions: agents
-h7.command("bg", "Start", function(args, ctx)
-  h7.agents.start({ cwd = args, prompt = "fix it", name = "dispatch #10" },
-    function(result, ctx)
-      ctx.notify("started " .. (result.session_id or result.error))
-    end)
-end)
-h7.command("ping", "Ping", function(args, ctx) ctx.notify("pong") end)"#;
+mod testkit {
+    use super::*;
 
-// A background session's launch looked for claude on the plugins' thread:
-// a PATH folder on a drive that does not answer held every plugin.
-#[cfg(feature = "testkit")]
-#[tokio::test]
-async fn a_slow_background_launch_never_holds_the_other_plugins() {
-    let server = Server::start_with(&[("H7_CHAOS", "launch.lookup=pause:1")]);
-    let (mut client, here) = with_starter(&server, PINGER).await;
-    let work = server.folder("work", "tool.jsonl");
-    let run = json!({"type":"command.run","cwd":here,"name":"bg","args":work});
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while client.request(run.clone()).await.unwrap()["handled"] != true {
-        assert!(Instant::now() < deadline, "the script was not loaded");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let reached = server.home.join("chaos.launch.lookup.reached");
-    while !reached.exists() {
-        assert!(Instant::now() < deadline, "the launch never looked");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    // While the lookup waits, the plugin hears it started, and another
-    // command runs.
-    let started = tokio::time::timeout(Duration::from_secs(5), notice(&mut client))
-        .await
-        .expect("answered while the lookup waits");
-    assert!(started.starts_with("started s"), "{started}");
-    let ping = json!({"type":"command.run","cwd":here,"name":"ping","args":""});
-    client.request(ping).await.unwrap();
-    let pong = tokio::time::timeout(Duration::from_secs(5), notice(&mut client))
-        .await
-        .expect("another command runs while the lookup waits");
-    assert_eq!(pong, "pong");
-    fs::write(server.home.join("chaos.launch.lookup.go"), "").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let log = fs::read_to_string(work.join("fake-claude.log")).unwrap_or_default();
-        if log.contains("fix it") {
-            break;
+    const PINGER: &str = r#"--! permissions: agents
+    h7.command("bg", "Start", function(args, ctx)
+      h7.agents.start({ cwd = args, prompt = "fix it", name = "dispatch #10" },
+        function(result, ctx)
+          ctx.notify("started " .. (result.session_id or result.error))
+        end)
+    end)
+    h7.command("ping", "Ping", function(args, ctx) ctx.notify("pong") end)"#;
+
+    // A background session's launch looked for claude on the plugins' thread:
+    // a PATH folder on a drive that does not answer held every plugin.
+    #[tokio::test]
+    async fn a_slow_background_launch_never_holds_the_other_plugins() {
+        let server = Server::start_with(&[("H7_CHAOS", "launch.lookup=pause:1")]);
+        let (mut client, here) = with_starter(&server, PINGER).await;
+        let work = server.folder("work", "tool.jsonl");
+        let run = json!({"type":"command.run","cwd":here,"name":"bg","args":work});
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while client.request(run.clone()).await.unwrap()["handled"] != true {
+            assert!(Instant::now() < deadline, "the script was not loaded");
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(Instant::now() < deadline, "{log}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let reached = server.home.join("chaos.launch.lookup.reached");
+        while !reached.exists() {
+            assert!(Instant::now() < deadline, "the launch never looked");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // While the lookup waits, the plugin hears it started, and another
+        // command runs.
+        let started = tokio::time::timeout(Duration::from_secs(5), notice(&mut client))
+            .await
+            .expect("answered while the lookup waits");
+        assert!(started.starts_with("started s"), "{started}");
+        let ping = json!({"type":"command.run","cwd":here,"name":"ping","args":""});
+        client.request(ping).await.unwrap();
+        let pong = tokio::time::timeout(Duration::from_secs(5), notice(&mut client))
+            .await
+            .expect("another command runs while the lookup waits");
+        assert_eq!(pong, "pong");
+        fs::write(server.home.join("chaos.launch.lookup.go"), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = fs::read_to_string(work.join("fake-claude.log")).unwrap_or_default();
+            if log.contains("fix it") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{log}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 }
 
