@@ -78,3 +78,32 @@ fn registry_keys_are_unique() {
         assert!(seen.insert(s.key), "{} twice", s.key);
     }
 }
+
+// Schema 1 (`--!` headers and `permissions = [...]`) took any name without
+// a word, and dropped `network` without one.
+#[test]
+fn schema_1_warns_for_names_outside_the_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("probe.luau");
+    std::fs::write(&file, "--! permissions: model, index, network\nreturn {}\n").unwrap();
+    let m = h7_manifest::parse_loose(&file).unwrap_or_else(|p| panic!("{p:?}"));
+    let warned: Vec<&str> = m.warnings.iter().map(|p| p.message.as_str()).collect();
+    assert_eq!(warned.len(), 2, "{warned:?}");
+    assert!(
+        warned
+            .iter()
+            .any(|w| w.starts_with("index is not a permission"))
+    );
+    assert!(warned.iter().any(|w| w.contains("schema-2 plugin.toml")));
+    assert!(m.permissions.names().contains(&"model".to_string()));
+
+    let v1 = "name = \"probe\"\nversion = \"0.1.0\"\npermissions = [\"model\", \"index\"]\n";
+    let m = parse(v1, "plugin.toml").unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(
+        m.warnings
+            .iter()
+            .any(|p| p.message.starts_with("index is not a permission")),
+        "{:?}",
+        m.warnings
+    );
+}

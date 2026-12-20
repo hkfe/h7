@@ -1,8 +1,10 @@
 //! The services a plugin may declare: the one list.
 //!
-//! A plugin declares each under `[permissions]` in its `plugin.toml` (or in
-//! a `--! permissions:` line), and the user allows each with
-//! `h7-server plugin allow <name> <key>`. The manifest parser, the plugin
+//! A plugin declares each under `[permissions]` in its `plugin.toml`. A
+//! schema-1 plugin can name all but `network` in a `--! permissions:` line:
+//! `network` needs the `hosts` list only a schema-2 `plugin.toml` has. The
+//! user allows each with `h7-server plugin allow <name> <key>`
+//! (`run:<program>`, `network:<host>`). The manifest parser, the plugin
 //! runtime and the server all read this table, so they cannot disagree.
 //!
 //! It is written by hand for now. The 0.5.0 `apis/` generator replaces it

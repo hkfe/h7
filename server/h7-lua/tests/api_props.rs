@@ -152,9 +152,14 @@ struct Probe {
 
 impl Probe {
     fn new() -> Self {
-        // Every service, as the registry lists them; notify and history have
-        // no separate access hook in Setup.
-        let keys: Vec<&str> = services::keys().collect();
+        // Every service a `--!` header can declare, as the registry lists
+        // them; notify and history have no separate access hook in Setup.
+        // `network` needs a schema-2 `hosts` list, so h7.http is tested
+        // with a plugin.toml elsewhere.
+        let keys: Vec<&str> = (services::SERVICES.iter())
+            .filter(|s| s.form != services::Form::Hosts)
+            .map(|s| s.key)
+            .collect();
         let grants: Vec<&str> = (keys.iter())
             .map(|&p| if p == "run" { "run:fake-claude" } else { p })
             .collect();

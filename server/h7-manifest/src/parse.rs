@@ -82,7 +82,7 @@ fn event_name(name: &str) -> bool {
 }
 
 /// A bare program name, as `h7.run` takes it: `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`.
-fn program_name(name: &str) -> bool {
+pub fn program_name(name: &str) -> bool {
     let b = name.as_bytes();
     !b.is_empty()
         && b.len() <= 64
@@ -520,7 +520,9 @@ fn v1(ck: &mut Ck<'_>) -> Option<Manifest> {
         );
     }
     for perm in ck.strings(t, &[], "permissions", false).unwrap_or_default() {
-        add_v1_permission(&mut m.permissions, &perm, &[]);
+        if let Some(message) = add_v1_permission(&mut m.permissions, &perm, &[]) {
+            ck.bad(path!["permissions"], message);
+        }
     }
     if let Some(programs) = ck.strings(t, &[], "run", false)
         && let Some(run) = &mut m.permissions.run
@@ -530,7 +532,9 @@ fn v1(ck: &mut Ck<'_>) -> Option<Manifest> {
     Some(m)
 }
 
-fn add_v1_permission(perms: &mut Permissions, name: &str, programs: &[String]) {
+/// Adds schema-1 permission `name`; returns a warning when the registry
+/// ([`services`]) does not back it.
+fn add_v1_permission(perms: &mut Permissions, name: &str, programs: &[String]) -> Option<String> {
     match name {
         "run" => {
             let run = perms.run.get_or_insert(Listed {
@@ -543,11 +547,29 @@ fn add_v1_permission(perms: &mut Permissions, name: &str, programs: &[String]) {
                 }
             }
         }
-        "network" => {}
+        "network" => {
+            return Some(
+                "network needs a schema-2 plugin.toml: `network = { hosts = [...] }` under [permissions]"
+                    .to_string(),
+            );
+        }
         other => {
             perms.simple.insert(other.to_string(), None);
+            if services::get(other).is_none() {
+                let known: Vec<&str> = services::keys().collect();
+                return Some(format!(
+                    "{other} is not a permission (they are {})",
+                    known.join(", ")
+                ));
+            }
         }
     }
+    None
+}
+
+/// A schema-1 permission warning for plugin `name`.
+fn v1_warning(name: &str, message: String) -> Problem {
+    Problem::core(name, "manifest_invalid", message).with_level(Level::Warn)
 }
 
 const TOP: &[&str] = &[
@@ -1428,7 +1450,9 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
         let runs: Vec<String> = runs.into_iter().collect();
         m.permissions = Permissions::default();
         for perm in &perms {
-            add_v1_permission(&mut m.permissions, perm, &runs);
+            if let Some(message) = add_v1_permission(&mut m.permissions, perm, &runs) {
+                m.warnings.push(v1_warning(&m.name, message));
+            }
         }
     }
     Ok(m)
@@ -1468,7 +1492,9 @@ pub fn parse_loose(file: &Path) -> Result<Manifest, Vec<Problem>> {
     let (perms, runs) = headers(&code);
     let runs: Vec<String> = runs.into_iter().collect();
     for perm in &perms {
-        add_v1_permission(&mut m.permissions, perm, &runs);
+        if let Some(message) = add_v1_permission(&mut m.permissions, perm, &runs) {
+            m.warnings.push(v1_warning(&name, message));
+        }
     }
     Ok(m)
 }
