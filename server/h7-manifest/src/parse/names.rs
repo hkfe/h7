@@ -92,7 +92,11 @@ pub(super) fn command_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
 }
 
-/// A glob relative to a folder's root: not absolute, no `..`, no drive.
+/// A glob relative to a folder's root: not absolute, no `..` part, no
+/// drive. A name with dots in it (`build..json`) is fine.
 pub(super) fn relative_glob(glob: &str) -> bool {
-    !(glob.is_empty() || glob.starts_with(['/', '\\']) || glob.contains("..") || glob.contains(':'))
+    !(glob.is_empty()
+        || glob.starts_with(['/', '\\'])
+        || glob.split(['/', '\\']).any(|part| part == "..")
+        || glob.contains(':'))
 }

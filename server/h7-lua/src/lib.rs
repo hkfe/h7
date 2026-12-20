@@ -1646,12 +1646,51 @@ impl Scripts {
                 refused.push(name.clone());
             }
             members.retain(|(m, _, _)| !against_old.iter().any(|(n, _)| *n == m.name));
-            let pairs: Vec<(&h7_manifest::Manifest, &h7_manifest::Origin)> =
-                members.iter().map(|(m, o, _)| (&**m, o)).collect();
             let api = semver::Version::parse(API_VERSION).unwrap_or(semver::Version::new(1, 0, 0));
             let h7 = semver::Version::parse(env!("CARGO_PKG_VERSION"))
                 .unwrap_or(semver::Version::new(0, 0, 0));
-            let check = h7_manifest::check_set(&pairs, &api, &h7);
+            // A plugin this runtime's API cannot run is refused before the
+            // set is checked: it never loads, so its version must not
+            // block a plugin that only may use it.
+            let mut no_api: BTreeSet<String> = BTreeSet::new();
+            for (m, _, file) in members.iter().filter(|(m, _, _)| v2(m)) {
+                if m.h7.api.matches(&api) {
+                    continue;
+                }
+                let name = &m.name;
+                let p = h7_manifest::Problem::core(
+                    name,
+                    "api_mismatch",
+                    format!("{name} needs plugin API {}; this H7 has {api}", m.h7.api),
+                )
+                .with_key(vec!["h7".into(), "api".into()]);
+                notices.push(format!("script {file}: {p} (not loaded)"));
+                book.why_not.insert(name.clone(), p.to_string());
+                refused.push(name.clone());
+                no_api.insert(name.clone());
+            }
+            members.retain(|(m, _, _)| !no_api.contains(&m.name));
+            let pairs: Vec<(&h7_manifest::Manifest, &h7_manifest::Origin)> =
+                members.iter().map(|(m, o, _)| (&**m, o)).collect();
+            let mut check = h7_manifest::check_set(&pairs, &api, &h7);
+            // Needing one of those is needing a plugin that cannot load,
+            // not one that is missing.
+            let missing_code = h7_manifest::Code::core("dep_missing");
+            for (name, problems) in &mut check.blocked {
+                for p in problems {
+                    let Some(dep) = p.key.get(1).filter(|d| no_api.contains(*d)).cloned() else {
+                        continue;
+                    };
+                    if p.code == missing_code {
+                        *p = h7_manifest::Problem::core(
+                            name,
+                            "dep_blocked",
+                            format!("{name} needs {dep}, which cannot load"),
+                        )
+                        .with_key(vec!["dependencies".into(), dep]);
+                    }
+                }
+            }
             // A dependency that is installed but turned off is not
             // missing: the plugin is still not loaded, saying so as an old
             // plugin's `h7.require` does.

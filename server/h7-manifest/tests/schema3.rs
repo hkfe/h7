@@ -91,6 +91,20 @@ fn signals_and_row_kinds_are_listed() {
 }
 
 #[test]
+fn a_row_trigger_takes_a_tool_kind_only_on_tool_rows() {
+    let on = &["load", "on", "0"];
+    assert!(said("[load]\non = [\"row:tool:agnet\"]\n", on).contains("edit"));
+    assert!(said("[load]\non = [\"row:user:agent\"]\n", on).contains("only a tool row"));
+    assert!(read("[load]\non = [\"row:tool:mcp\"]\n").is_ok());
+}
+
+#[test]
+fn x_keys_under_services_grant_nothing() {
+    let m = read("[services]\nx-note = \"mine\"\nx-fs = { version = \"^2.0\" }\n").unwrap();
+    assert!(m.services.is_empty(), "{:?}", m.services);
+}
+
+#[test]
 fn windows_device_names_are_refused() {
     for name in ["con", "nul", "com1", "lpt9", "aux"] {
         let text = HEAD.replace("\"demo\"", &format!("\"{name}\""));

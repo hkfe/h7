@@ -269,27 +269,56 @@ fn an_optional_dependency_that_is_refused_does_not_block_its_dependent() {
     plugin(
         dir.path(),
         "older",
-        "[dependencies]\nnewer = { version = \"*\", optional = true }",
+        "[dependencies]\nnewer = { version = \"^1\", optional = true }",
     );
-    // A schema-3 plugin: this runtime refuses it on the API.
-    let newer = dir.path().join("newer");
-    fs::create_dir_all(&newer).unwrap();
-    fs::write(
-        newer.join("plugin.toml"),
-        "schema = 3\nname = \"newer\"\nversion = \"1.0.0\"\ndescription = \"x\"\n",
-    )
-    .unwrap();
-    fs::write(
-        newer.join("init.luau"),
-        "h7.command(\"newer\", \"x\", function() end)",
-    )
-    .unwrap();
+    // A schema-3 plugin outside the range: this runtime refuses it on the
+    // API, so its version does not matter.
+    schema_3(dir.path(), "newer", "2.0.0");
     let (scripts, said) = load(dir.path());
     assert!(
         said.iter()
             .any(|t| t.contains("newer") && t.contains("h7/api_mismatch")),
         "{said:?}"
     );
+    assert!(
+        !said.iter().any(|t| t.contains("h7/dep_version")),
+        "{said:?}"
+    );
     assert!(!said.iter().any(|t| t.contains("did not load")), "{said:?}");
     assert_eq!(commands(&scripts), ["older"]);
+}
+
+#[test]
+fn a_required_dependency_refused_on_the_api_blocks_its_dependent() {
+    let dir = tempfile::tempdir().unwrap();
+    plugin(dir.path(), "older", "[dependencies]\nnewer = \"^2\"");
+    schema_3(dir.path(), "newer", "2.0.0");
+    let (scripts, said) = load(dir.path());
+    assert!(
+        said.iter()
+            .any(|t| t.contains("older") && t.contains("h7/dep_blocked")),
+        "{said:?}"
+    );
+    assert!(
+        !said.iter().any(|t| t.contains("h7/dep_missing")),
+        "{said:?}"
+    );
+    assert!(commands(&scripts).is_empty(), "{:?}", commands(&scripts));
+}
+
+/// A schema-3 plugin `name` at `version`, whose code registers command
+/// `name` at load.
+fn schema_3(dir: &Path, name: &str, version: &str) {
+    let plugin = dir.join(name);
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        format!("schema = 3\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"x\"\n"),
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("init.luau"),
+        format!("h7.command(\"{name}\", \"x\", function() end)"),
+    )
+    .unwrap();
 }

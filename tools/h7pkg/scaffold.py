@@ -16,6 +16,17 @@ RESERVED = {
 }
 
 
+def device_name(name: str) -> bool:
+    """Whether Windows keeps `name` for a device (con, nul, com1 and so on).
+
+    Keep in step with device_name in server/h7-manifest/src/parse/names.rs.
+    """
+    stem = name.lower().split(".")[0]
+    return stem in {"con", "prn", "aux", "nul"} or (
+        len(stem) == 4 and stem[:3] in {"com", "lpt"} and stem[3].isdigit()
+    )
+
+
 def new(name: str, directory: str, template: str, editor: str | None) -> Path:
     if not core.NAME.fullmatch(name):
         raise core.Failure(
@@ -24,6 +35,8 @@ def new(name: str, directory: str, template: str, editor: str | None) -> Path:
         )
     if name in RESERVED:
         raise core.Failure(f"plugin name {name!r} is reserved by H7")
+    if device_name(name):
+        raise core.Failure(f"plugin name {name!r} is a Windows device name; pick another")
     parent = Path(directory)
     target = parent / name
     if target.is_symlink() or (target.exists() and target.resolve().parent != parent.resolve()):

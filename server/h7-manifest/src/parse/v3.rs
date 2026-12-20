@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use toml::{Table, Value};
 
 use super::ck::{Ck, path_of};
-use super::names::{command_name, program_name, relative_glob, setting_key};
+use super::names::{command_name, device_name, program_name, relative_glob, setting_key};
 use super::services::{self, Param};
 use super::v2::{QUOTA_DEFAULT, QUOTA_MAX, commands, errors, header, relations, settings};
 use super::{blank, check_name};
@@ -104,6 +104,11 @@ const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
 const TRIGGERS: &[&str] = &["command", "key", "event", "file", "folder", "row", "tool"];
 /// The kinds of transcript row (`RowKind` in `UI.d.luau`).
 const ROW_KINDS: &[&str] = &["user", "assistant", "thinking", "tool", "notice", "custom"];
+/// The kinds of tool (`ToolKind` in `Sessions.d.luau`): a `row:tool:`
+/// trigger may name one.
+const TOOL_KINDS: &[&str] = &[
+    "run", "look", "edit", "create", "web", "agent", "plan", "mcp", "other",
+];
 const STORE_SCOPES: &[&str] = &["global", "folder", "thread"];
 const STORE_TYPES: &[&str] = &["string", "number", "boolean", "any"];
 /// Where Fs paths may point.
@@ -295,6 +300,10 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     };
     let keys: Vec<&str> = services::SERVICES.iter().map(|s| s.key).collect();
     for (key, v) in declared {
+        // `x-` keys are free and grant nothing.
+        if key.starts_with("x-") {
+            continue;
+        }
         let p = path!["services", key];
         let Some(def) = services::by_key(key) else {
             let hint = crate::did_you_mean(key, &keys)
@@ -431,7 +440,7 @@ fn check_param(
             Param::Paths if portable_path(item) => item.trim_end_matches('/').to_string(),
             Param::Paths => {
                 return Err(format!(
-                    "{item:?} must be {} or a path under one, such as \"$data/cache\": parts joined by /, with no \\, : or ..",
+                    "{item:?} must be {} or a path under one, such as \"$data/cache\": parts joined by /, each a name Windows allows too (no \\ : < > \" | ? *, no . or .., no device name such as NUL, no trailing dot or space)",
                     PATH_ROOTS.join(", ")
                 ));
             }
@@ -449,8 +458,7 @@ fn check_param(
 }
 
 /// An Fs path that means the same on every system: a root, then parts
-/// joined by `/`, none of them empty, `.` or `..`, and no `\` or `:`
-/// (a drive) anywhere.
+/// joined by single `/`s, each one [`portable_part`].
 fn portable_path(item: &str) -> bool {
     let Some(rest) = PATH_ROOTS.iter().find_map(|r| item.strip_prefix(*r)) else {
         return false;
@@ -461,12 +469,23 @@ fn portable_path(item: &str) -> bool {
     let Some(rest) = rest.strip_prefix('/') else {
         return false;
     };
-    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    // One trailing `/` is allowed (`$data/`); `$data//` is not.
     if rest.is_empty() {
         return true;
     }
-    rest.split('/')
-        .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', ':']))
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    rest.split('/').all(portable_part)
+}
+
+/// A path part every system can make: not empty, `.` or `..`, no `\`, `:`
+/// or other character Windows refuses, not a Windows device name, and not
+/// ending in a dot or a space (Windows drops them).
+fn portable_part(part: &str) -> bool {
+    !matches!(part, "" | "." | "..")
+        && !part.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+        && !part.chars().any(char::is_control)
+        && !part.ends_with(['.', ' '])
+        && !device_name(part)
 }
 
 /// `[load]`: the triggers, eager and the heap limit. Runs after the
@@ -562,24 +581,47 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
                 ))
             }
         }
-        "file" if relative_glob(value) && !value.contains(['/', '\\']) && !value.contains("**") => {
+        "file"
+            if relative_glob(value)
+                && value != "."
+                && !value.contains(['/', '\\'])
+                && !value.contains("**") =>
+        {
             Ok(())
         }
         "file" => Err(format!(
             "{value:?} must be a name or pattern at the folder's root, such as \"Cargo.toml\" or \"*.csproj\" (no / and no **)"
         )),
-        "folder" => Ok(()),
+        "folder"
+            if relative_glob(value)
+                && !value.contains('\\')
+                && value.split('/').any(|part| !matches!(part, "" | ".")) =>
+        {
+            Ok(())
+        }
+        "folder" => Err(format!(
+            "{value:?} must be a path glob joined by /, such as \"**/h7*\" (no \\, : or ..)"
+        )),
         "row" => {
-            let (row, sub) = value.split_once(':').unwrap_or((value, "x"));
-            if !ROW_KINDS.contains(&row) {
-                Err(format!(
+            let (row, kind) = match value.split_once(':') {
+                Some((row, kind)) => (row, Some(kind)),
+                None => (value, None),
+            };
+            match kind {
+                _ if !ROW_KINDS.contains(&row) => Err(format!(
                     "{row:?} is not a row kind: {}",
                     ROW_KINDS.join(", ")
-                ))
-            } else if sub.is_empty() {
-                Err(format!("{trigger:?} names nothing after {row}:"))
-            } else {
-                Ok(())
+                )),
+                None => Ok(()),
+                Some("") => Err(format!("{trigger:?} names nothing after {row}:")),
+                Some(_) if row != "tool" => Err(format!(
+                    "{trigger:?}: only a tool row takes a kind, as row:tool:edit"
+                )),
+                Some(kind) if TOOL_KINDS.contains(&kind) => Ok(()),
+                Some(kind) => Err(format!(
+                    "{kind:?} is not a tool kind: {}",
+                    TOOL_KINDS.join(", ")
+                )),
             }
         }
         "tool" if m.tools.contains_key(value) => Ok(()),

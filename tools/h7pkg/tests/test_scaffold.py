@@ -107,6 +107,9 @@ class ScaffoldTest(unittest.TestCase):
                      "settings", "lock", "builtin", "channel", "manager-core", "claude"):
             with self.subTest(name=name):
                 self.assertIn("reserved", self.fails("new", name))
+        for name in ("con", "prn", "aux", "nul", "com1", "lpt9"):
+            with self.subTest(name=name):
+                self.assertIn("Windows device name", self.fails("new", name))
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_bad_arguments(self):
