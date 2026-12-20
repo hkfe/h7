@@ -110,7 +110,7 @@ export function menuRows(app: App, entries: Command[], columns: number, rows = M
     const name = `/${entry.name}`
     const row: Line = [span(" "), span(on ? "▌" : " ", { fg: "accent" }), span("   "), ...nameSpans(name, typed, on ? { fg: "accent", bold: true } : T1, on)]
     const pad = Math.max(2, 18 - width(name))
-    const right = tag(entry, app.commands)
+    const right = tag(entry, app.commands, app.claudePicks())
     const room = Math.max(0, columns - 5 - width(name) - pad - width(right) - 4)
     row.push(span(" ".repeat(pad)), span(cutTo(entry.description, room), on ? T0 : T3))
     out.push(rightAt(row, [span(right, on ? { fg: sourceColor(entry.source) } : T4)], columns - 2))

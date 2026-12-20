@@ -17,7 +17,7 @@ import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
 import { running, toolVerb } from "../view/tools"
 import { folds, type Item, Transcript } from "../view/transcript"
-import { GROUPS, filter, origin, parseCommand, query } from "./menu"
+import { GROUPS, filter, origin, parseCommand, query, toClaude } from "./menu"
 import { Picker, chatPicker } from "./picker"
 import { type ApprovalAnswer, approvalOptions } from "../ui/cards"
 import { exactAt, grouped } from "../ui/menu"
@@ -67,6 +67,11 @@ export interface Selection {
 }
 
 /** What the app needs of the server connection. */
+/** The same row of the command list, in another list. */
+function sameCommand(a: Command, b: Command): boolean {
+  return a.name === b.name && a.source === b.source && a.detail === b.detail
+}
+
 export interface Server {
   /** `attached` takes a session reply as soon as it is read, before what follows it on the wire. */
   request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]>
@@ -76,6 +81,8 @@ export interface Server {
   onChats?(handler: (message: ChatsChangedMessage) => void): void
   /** Every session the server holds, as they come, change and go. */
   onSessions?(handler: (message: SessionsChangedMessage) => void): void
+  /** The capabilities the server granted; older or fake servers may not say. */
+  readonly caps?: string[]
 }
 
 /** `at` is when the card came. */
@@ -200,6 +207,8 @@ export class App {
   picks: Extract<PickerState, { kind: "pick" }>[] = []
   /** The highlighted `/` menu entry. */
   menuSelected = 0
+  /** From an older server: a Claude command picked in the `/` menu over a plugin's of the same name, sent to Claude as typed. */
+  private pickedForClaude: string | undefined
   /** The text before the cursor when Esc closed the `@` list: it stays closed until that changes. */
   private mentionClosed: string | undefined
   private readonly clipboard: () => Promise<Uint8Array | undefined>
@@ -1031,9 +1040,16 @@ export class App {
       })
       // A reply after a switch lists the chat left's commands.
       if (this.session?.session_id !== sessionId) return
+      // The highlighted row stays highlighted where the new list moves it;
+      // the `@` list's highlight is not the menu's to move.
+      const before = this.menu()
+      const held = before?.[Math.min(this.menuSelected, before.length - 1)]
       this.commands = commands
-      // A new list moves rows: the highlight goes back to what is typed.
-      this.menuSelected = this.menuStart()
+      const after = this.menu()
+      if (after) {
+        const at = held ? after.findIndex((c) => sameCommand(c, held)) : -1
+        this.menuSelected = at >= 0 ? at : this.menuStart()
+      } else if (before) this.menuSelected = 0
       this.changed()
     } catch (error) {
       // Lost with the connection: the list comes again once it is back.
@@ -1368,7 +1384,8 @@ export class App {
       for (const entry of entries) {
         let note = entry.description
         if (entry.detail && origin(entry) !== entry.source) note = `${note} (${entry.detail})`
-        if (entry.sends !== undefined) note = `${note} (sends /${entry.sends})`.trimStart()
+        if (toClaude(entry, this.commands, this.claudePicks())) note = `${note} (pick it in the / menu to run it)`.trimStart()
+        else if (entry.sends !== undefined) note = `${note} (sends /${entry.sends})`.trimStart()
         else if (!entry.runs) note = `${note} (shadowed)`.trimStart()
         lines.push([span("  "), span(`${`/${entry.name}`.padEnd(pad)}  `), span(note, { dim: true })])
       }
@@ -1439,6 +1456,7 @@ export class App {
       return
     }
     this.typed()
+    if (this.composer.isEmpty()) this.pickedForClaude = undefined
     // A card hides the composer: a paste goes into an `Other` answer being
     // typed, as one line, and is dropped otherwise.
     const card = this.cards[0]
@@ -1575,8 +1593,11 @@ export class App {
     // Just back after a card or a popup: Enter waits here too, so the `/`
     // or `@` list or a recent chat does not take a second press.
     if (this.held && key.name === "enter" && !key.shift && !key.alt) return
+    if (this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
+    // Typing the command's name again undoes a pick.
+    if (entries) this.pickedForClaude = undefined
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
     if ((key.ctrl || key.alt) && key.name === "char" && key.char === "v") return this.pasteImage()
@@ -1818,6 +1839,15 @@ export class App {
     else if (key.name === "end") this.composer.end()
   }
 
+  /**
+   * True when the server gives no `claude:` names (one older than
+   * `commands.claude`): a Claude command a plugin's shadows is then
+   * reached by picking its row, which is sent to Claude as typed.
+   */
+  claudePicks(): boolean {
+    return !(this.server.caps ?? []).includes("commands.claude")
+  }
+
   /** Where the `/` menu's highlight starts for what is typed: a command typed in full, else the first. */
   private menuStart(): number {
     return exactAt(this.menu(), query(this.composer.text()))
@@ -1829,15 +1859,29 @@ export class App {
     const entry = entries[selected]!
     if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
     else if (key.name === "down") this.menuSelected = Math.min(entries.length - 1, selected + 1)
+    else if (key.name !== "tab" && (key.name !== "enter" || key.shift || key.alt)) {
+      if (key.name === "escape") this.composer.clear()
+      else return false
+    }
+    // An older server's Claude row under a plugin's: picked, it goes to Claude as typed.
+    else if (toClaude(entry, this.commands, this.claudePicks())) {
+      this.pickedForClaude = entry.name
+      if (key.name === "tab") this.composer.set(`/${entry.name} `)
+      else {
+        this.composer.set(`/${entry.name}`)
+        this.submit()
+      }
+    }
     // A shadowed row would run the command that shadows it: it is not picked.
-    else if ((key.name === "tab" || (key.name === "enter" && !key.shift && !key.alt)) && !entry.runs)
-      this.showToast(`This /${entry.name} is shadowed: another command of that name runs`)
-    else if (key.name === "tab") this.composer.set(`/${entry.name} `)
-    else if (key.name === "enter" && !key.shift && !key.alt) {
+    else if (!entry.runs) this.showToast(`This /${entry.name} is shadowed: another command of that name runs`)
+    else if (key.name === "tab") {
+      this.pickedForClaude = undefined
+      this.composer.set(`/${entry.name} `)
+    } else {
+      this.pickedForClaude = undefined
       this.composer.set(`/${entry.name}`)
       this.submit()
-    } else if (key.name === "escape") this.composer.clear()
-    else return false
+    }
     return true
   }
 
@@ -2076,8 +2120,15 @@ export class App {
       return
     }
     if (!session) return
-    // `/claude:name` too: the server sends Claude `/name` when no script has the name.
-    const command = parseCommand(text)
+    const parsed = parseCommand(text)
+    // Straight to Claude, in the order sent: a row the server gave a
+    // `claude:` name (it sends Claude `/name`), or an older server's
+    // Claude row picked over a plugin's. Another `/claude:name` asks
+    // `command.run` first, which leaves it to the server's send.
+    const toSend =
+      parsed?.name === this.pickedForClaude || this.commands.some((c) => c.name === parsed?.name && c.sends !== undefined)
+    const command = toSend ? undefined : parsed
+    this.pickedForClaude = undefined
     // The working line shows at once, before the server says the turn started.
     if (!command && !session.busy) this.sentAt = this.now()
     void (async () => {

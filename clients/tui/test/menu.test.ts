@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { BUILTINS } from "../mock/server"
-import { filter, parseCommand, query, tag } from "../src/state/menu"
+import { filter, parseCommand, query, tag, toClaude } from "../src/state/menu"
 import { exactAt, grouped } from "../src/ui/menu"
 import type { Command } from "../src/protocol"
 
@@ -70,6 +70,19 @@ test("a row the server gave a claude: name says what it sends; a real claude: sk
     "skill · user",
     "plugin",
   ])
+})
+
+// An older server gives no claude: names: Claude's row under a plugin's is picked instead.
+test("from an older server, a Claude command a plugin's takes is reached by picking it; one H7's takes is not", () => {
+  const all = [
+    command("clear", "h7"),
+    command("usage", "script", { detail: "usage" }),
+    command("clear", "claude", { runs: false }),
+    command("usage", "claude", { runs: false }),
+  ]
+  expect(all.map((c) => toClaude(c, all, true))).toEqual([false, false, false, true])
+  expect(all.map((c) => toClaude(c, all, false))).toEqual([false, false, false, false])
+  expect(all.map((c) => tag(c, all, true))).toEqual(["h7 · runs", "script · usage · runs", "claude · shadowed", "claude · pick to run"])
 })
 
 test("the menu shows only while typing the first word", () => {

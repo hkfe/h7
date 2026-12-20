@@ -51,14 +51,15 @@ const H7_SIDE: [Source; 2] = [Source::H7, Source::Script];
 ///   built-in stands in for Claude's own command on purpose, and the CLI's
 ///   list does not say whether a name is Claude's own or a skill's, so a
 ///   `claude:` name could run Claude's;
-/// - to a Claude plugin's command, which has a `plugin:` name already;
 /// - when the name is taken.
 ///
-/// A plugin's command (an installed default one too, such as `/clear`) is
-/// the user's choice, not a stand-in: Claude's command under it gets a
-/// name, but only one the CLI reported or one on disk, so Claude's
-/// interactive-only commands, which do not work in a chat H7 drives, never
-/// get one.
+/// A Claude plugin's command (`tools:lint`) gets one too when a script
+/// takes its exact name. A plugin's command (an installed default one too,
+/// such as `/clear`) is the user's choice, not a stand-in: Claude's
+/// command under it gets a row only when the CLI reported it or it is on
+/// disk, so the list never offers Claude's interactive-only commands. The
+/// list is what is offered, not what is allowed: [`to_claude`] sends a
+/// typed `/claude:clear` on all the same.
 fn with_claude_names(all: &mut [Command], best: &HashMap<String, u8>) {
     let taken: HashSet<String> = all.iter().map(|c| c.name.clone()).collect();
     // What Claude would run for each name: its first by rank.
@@ -77,7 +78,6 @@ fn with_claude_names(all: &mut [Command], best: &HashMap<String, u8>) {
         let qualified = format!("{CLAUDE_PREFIX}{}", command.name);
         let reached = first == 1
             && claude_best.get(&command.name) == Some(&rank(command))
-            && command.source != Source::Plugin
             && !taken.contains(&qualified);
         if reached {
             // Once: two of Claude's of one rank (folders) get one name.
@@ -92,9 +92,13 @@ fn with_claude_names(all: &mut [Command], best: &HashMap<String, u8>) {
 /// when `text` is not one, or `claude:name` is a real command (a skill of
 /// that name, a script's, a Claude plugin's), which gets it as typed.
 /// Resolved when sent, not from the list a client holds, so it works
-/// before the CLI has reported its commands and after scripts reload (a
-/// Claude plugin named `claude` is not known before then). An error when
-/// `name` is an H7 built-in's, which stands in for Claude's on purpose.
+/// before the CLI has reported its commands and after scripts reload. Any
+/// name but a built-in's is sent, whether the list gave it a row or not
+/// (`/claude:clear` under a script's `/clear` sends `/clear`). A Claude
+/// plugin named `claude` is known only from the CLI's list: before the CLI
+/// reports it, its `/claude:lint` is sent as `/lint`, and as typed after.
+/// An error when `name` is an H7 built-in's, which stands in for Claude's
+/// on purpose.
 pub fn to_claude(
     text: &str,
     h7: &[Command],
@@ -309,6 +313,39 @@ mod tests {
         );
     }
 
+    // A script may take a Claude plugin's exact name: that one is reached
+    // by its claude: name too.
+    #[test]
+    fn a_claude_plugin_command_under_a_script_gets_a_claude_name() {
+        let all = list(
+            vec![h7("tools:lint", Source::Script)],
+            &[],
+            &["tools:lint".into()],
+            true,
+        );
+        assert_eq!(
+            summary(&all),
+            [
+                ("tools:lint", Source::Script, true, None),
+                (
+                    "claude:tools:lint",
+                    Source::Plugin,
+                    true,
+                    Some("tools:lint")
+                ),
+            ]
+        );
+        assert_eq!(
+            to_claude(
+                "/claude:tools:lint x",
+                &[h7("tools:lint", Source::Script)],
+                &[],
+                &[]
+            ),
+            Ok(Some("/tools:lint x".into()))
+        );
+    }
+
     #[test]
     fn a_claude_name_already_taken_is_not_given_twice() {
         let all = list(
@@ -329,7 +366,11 @@ mod tests {
 
     #[test]
     fn a_claude_name_sends_the_plain_name_to_claude() {
-        let h7 = [h7("usage", Source::Script), h7("help", Source::H7)];
+        let h7 = [
+            h7("usage", Source::Script),
+            h7("help", Source::H7),
+            h7("clear", Source::Script),
+        ];
         let send = |text: &str, found: &[SlashCommand], cli: &[&str]| {
             let cli: Vec<String> = cli.iter().map(|s| s.to_string()).collect();
             to_claude(text, &h7, found, &cli)
@@ -356,5 +397,12 @@ mod tests {
         let help = [slash("help", From::User, Kind::Skill)];
         assert!(send("/claude:help", &help, &[]).is_err());
         assert!(send("/claude:help", &[], &["help"]).is_err());
+        // A name the list gives no row is sent all the same: Claude's
+        // /clear under a script's, reported by nothing.
+        assert_eq!(send("/claude:clear", &[], &[]), Ok(Some("/clear".into())));
+        // A Claude plugin named `claude`: unknown before the CLI reports
+        // it, so the first send is `/lint`; the CLI's list makes it real.
+        assert_eq!(send("/claude:lint", &[], &[]), Ok(Some("/lint".into())));
+        assert_eq!(send("/claude:lint", &[], &["claude:lint"]), Ok(None));
     }
 }

@@ -405,8 +405,7 @@ test("a typed claude: name is sent as typed, before the command list comes and o
   // Typed in full, the plain name runs the plugin's.
   type(w.app, "/status")
   press(w.app, "enter")
-  await waitFor(() => sent(w, "command.run").length === 2, "the command")
-  expect(sent(w, "command.run")[1]).toMatchObject({ name: "status" })
+  await waitFor(() => sent(w, "command.run").some((m) => "name" in m && m.name === "status"), "the command")
   // Recalled from history, the claude: name goes the same way.
   press(w.app, "up")
   press(w.app, "up")
@@ -414,6 +413,76 @@ test("a typed claude: name is sent as typed, before the command list comes and o
   press(w.app, "enter")
   await waitFor(() => sent(w, "session.send").length === 2, "the second send")
   expect(sent(w, "session.send")[1]).toMatchObject({ text: "/claude:status x" })
+})
+
+test("a new command list keeps the highlighted row, though the typed name runs another", async () => {
+  w = await world(shadowedStatus)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/status")
+  press(w.app, "down")
+  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:status")
+  // The list comes again (a thread started, a script's keys changed).
+  await w.app.refreshCommands()
+  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:status")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status" })
+  expect(sent(w, "command.run")).toEqual([])
+})
+
+test("a picked claude: row goes straight to Claude: a message after it does not overtake it", async () => {
+  w = await world({ ...shadowedStatus, runDelay: 100 })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/status")
+  press(w.app, "down")
+  press(w.app, "enter")
+  type(w.app, "and then this")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "both sends")
+  expect(sent(w, "session.send").map((m) => ("text" in m ? m.text : undefined))).toEqual(["/claude:status", "and then this"])
+  expect(sent(w, "command.run")).toEqual([])
+})
+
+// A server older than commands.claude (protocol 6, or 7 before it) lists
+// Claude's /status under the plugin's as not running, with no claude: row.
+const olderServer = {
+  ...demo,
+  without: ["commands.claude"],
+  commands: [{ name: "status", description: "Claude's status", source: "claude" as const, runs: false }],
+}
+
+test("from an older server, Claude's row picked under a plugin's goes to Claude as typed", async () => {
+  w = await world(olderServer)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  expect(w.app.claudePicks()).toBe(true)
+  type(w.app, "/status")
+  press(w.app, "down")
+  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("claude")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status" })
+  expect(sent(w, "command.run")).toEqual([])
+})
+
+test("from an older server, a pick with Tab keeps its arguments, and typing the name again undoes it", async () => {
+  w = await world(olderServer)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/status")
+  press(w.app, "down")
+  press(w.app, "tab")
+  type(w.app, "now")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status now" })
+  type(w.app, "/status")
+  press(w.app, "down")
+  press(w.app, "tab")
+  press(w.app, "backspace")
+  press(w.app, "backspace")
+  type(w.app, "s")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "command.run").length === 1, "the command")
+  expect(sent(w, "command.run")[0]).toMatchObject({ name: "status" })
 })
 
 test("a command the server does not handle goes to Claude as typed", async () => {

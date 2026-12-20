@@ -187,6 +187,20 @@ async fn a_claude_command_a_script_shadows_is_listed_and_sent_under_a_claude_nam
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
     assert!(log.contains("/deploy now"), "{log}");
     assert!(!log.contains("claude:deploy"), "{log}");
+
+    // A client without commands.claude: its text goes as typed.
+    let other = server.folder("other", "text.jsonl");
+    let opened = old
+        .request(json!({"type":"session.open","cwd":other}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    old.request(json!({"type":"session.send","session_id":id,"text":"/claude:deploy now"}))
+        .await
+        .unwrap();
+    old.events_until("turn_ended").await;
+    let log = fs::read_to_string(other.join("fake-claude.log")).unwrap();
+    assert!(log.contains("/claude:deploy now"), "{log}");
 }
 
 #[tokio::test]

@@ -1129,11 +1129,12 @@ impl Plugins {
         })
     }
 
-    /// The built-ins and script commands for a folder.
-    pub fn commands(&self, cwd: PathBuf) -> Vec<ScriptCommand> {
+    /// The built-ins and script commands for a folder. `None` when the
+    /// plugin thread did not answer in time (or is gone).
+    pub fn commands(&self, cwd: PathBuf) -> Option<Vec<ScriptCommand>> {
         let (reply, answer) = mpsc::channel();
         let _ = self.jobs.send(Job::Commands { cwd, reply });
-        wait(&answer, "commands").unwrap_or_default()
+        wait(&answer, "commands")
     }
 
     /// The health of plugin `name` in the user's plugin folder:

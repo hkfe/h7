@@ -155,3 +155,34 @@ async fn a_command_that_finishes_late_shows_nothing_anywhere() {
         assert_eq!(late, 0, "{:?}", client.queued());
     }
 }
+
+// Without the plugins' commands, /claude:help cannot be told from a name
+// to send on: it is busy, not sent to Claude as /help.
+#[tokio::test]
+async fn a_claude_name_is_busy_while_the_plugins_do_not_answer() {
+    let server = server();
+    let dir = server.folder("chat", "text.jsonl");
+    let mut a = server.client().await;
+    let mut b = Client::connect(&server.endpoint).await;
+    let declaration = json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
+        "platform":{"os":"linux","arch":"x86_64","runtime":"bun"},
+        "caps":["commands.claude"],"instance":"0123456789abcdef"});
+    b.hello_v7(declaration).await.unwrap();
+    loaded(&mut a, &dir).await;
+    let opened = b
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    // `slow` holds the plugin thread past the wait.
+    let (slow, sent) = tokio::join!(command(&mut a, &dir, "slow"), async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let send = json!({"type":"session.send","session_id":id,"text":"/claude:help"});
+        b.request(send).await
+    });
+    assert_eq!(slow.unwrap_err()["code"], "busy");
+    let error = sent.unwrap_err();
+    assert_eq!(error["code"], "busy", "{error}");
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+    assert!(!log.contains("/help"), "{log}");
+}

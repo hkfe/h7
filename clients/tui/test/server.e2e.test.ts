@@ -41,7 +41,7 @@ test.skipIf(!SERVER)(
     const home = canonicalHome(join(temp, "h7"))
     const claudeDir = join(temp, "claude")
     mkdirSync(claudeDir)
-    writeFileSync(join(home, "config.toml"), `claude = '${fake}'\n`)
+    writeFileSync(join(home, "config.toml"), `claude = ${JSON.stringify(fake)}\n`)
     // fake-claude replays this folder's script: an approved Write, then "pong".
     const cwd = join(temp, "chat")
     mkdirSync(cwd)
@@ -194,7 +194,7 @@ test.skipIf(!SERVER)(
     const home = canonicalHome(join(temp, "h7"))
     const claudeDir = join(temp, "claude")
     mkdirSync(claudeDir)
-    writeFileSync(join(home, "config.toml"), `claude = '${fake}'\n`)
+    writeFileSync(join(home, "config.toml"), `claude = ${JSON.stringify(fake)}\n`)
     const cwd = join(temp, "chat")
     mkdirSync(join(cwd, ".claude", "commands"), { recursive: true })
     // The project's /rename, under the chats plugin's.
@@ -205,23 +205,25 @@ test.skipIf(!SERVER)(
     const log = () => readFileSync(join(cwd, "fake-claude.log"), { encoding: "utf8", flag: "a+" })
 
     let child: ReturnType<typeof Bun.spawn> | undefined
-    const client = await connectOrStart({
-      address: serverAddress(home),
-      server,
-      timeoutMs: 10_000,
-      start: (path) => {
-        child = Bun.spawn([path], {
-          env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, H7_LOCK_DIR: join(temp, "locks"), H7_NOTIFY_SINK: join(temp, "notes.jsonl") },
-          stdio: ["ignore", "ignore", "ignore"],
-          windowsHide: true,
-        })
-      },
-    })
-    let ended = 0
-    client.onEvent((m) => {
-      if (m.event.kind === "turn_ended") ended++
-    })
+    let client: Client | undefined
+    // Started inside the try: a start that fails still stops the server and removes the folder.
     try {
+      client = await connectOrStart({
+        address: serverAddress(home),
+        server,
+        timeoutMs: 10_000,
+        start: (path) => {
+          child = Bun.spawn([path], {
+            env: { ...process.env, H7_HOME: home, CLAUDE_CONFIG_DIR: claudeDir, H7_LOCK_DIR: join(temp, "locks"), H7_NOTIFY_SINK: join(temp, "notes.jsonl") },
+            stdio: ["ignore", "ignore", "ignore"],
+            windowsHide: true,
+          })
+        },
+      })
+      let ended = 0
+      client.onEvent((m) => {
+        if (m.event.kind === "turn_ended") ended++
+      })
       const app = new App(client, { cwd, version: "0.1.0" })
       await app.open()
       await until(() => app.commands.length > 0, "the command list")
@@ -255,7 +257,7 @@ test.skipIf(!SERVER)(
       expect(log().split('"/rename it"').length - 1).toBe(2)
       expect(log()).not.toContain("/claude:")
     } finally {
-      client.close()
+      client?.close()
       const stopper = await Client.connect(serverAddress(home)).catch(() => undefined)
       await stopper?.request({ type: "server.stop" }).catch(() => {})
       stopper?.close()
@@ -275,7 +277,7 @@ test.skipIf(!SERVER)(
     const temp = mkdtempSync(join(tmpdir(), "h7-e2e-"))
     const home = canonicalHome(join(temp, "h7"))
     const claudeDir = join(temp, "claude")
-    writeFileSync(join(home, "config.toml"), `claude = '${fake}'\n`)
+    writeFileSync(join(home, "config.toml"), `claude = ${JSON.stringify(fake)}\n`)
     const cwd = join(temp, "chat")
     mkdirSync(cwd)
     copyFileSync(join(FIXTURES, "resume.jsonl"), join(cwd, "fake-claude.jsonl"))
@@ -372,7 +374,7 @@ test.skipIf(!SERVER)(
     const home = canonicalHome(join(temp, "h7"))
     const claudeDir = join(temp, "claude")
     mkdirSync(claudeDir)
-    writeFileSync(join(home, "config.toml"), `claude = '${fake}'\n`)
+    writeFileSync(join(home, "config.toml"), `claude = ${JSON.stringify(fake)}\n`)
     const cwd = join(temp, "chat")
     mkdirSync(cwd)
     copyFileSync(join(FIXTURES, "approval_allow.jsonl"), join(cwd, "fake-claude.jsonl"))

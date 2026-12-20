@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use h7_core::{Approval, Image, Scope as CoreScope, Session};
-use h7_lua::{Check, Level, Ui, UiPiece, next_ui_id};
+use h7_lua::{Check, Level, ScriptCommand, Ui, UiPiece, next_ui_id};
 use h7_protocol::caps;
 use h7_protocol::{
     ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
@@ -361,14 +361,18 @@ fn command_list(
         None => (Vec::new(), PathBuf::from(cwd)),
     };
     let found = hub.core.commands(&cwd);
-    let h7 = h7_commands(hub, cwd);
+    // Without the plugins' answer the list has H7's `/plugin` alone; it
+    // comes again once they answer.
+    let h7 = h7_commands(hub.plugins.commands(cwd).unwrap_or_default());
     let claude_names = conn.has(caps::COMMANDS_CLAUDE);
     let commands = commands::list(h7, &found, &cli, claude_names);
     Ok(json!(CommandsListResult { commands }))
 }
 
 /// A message `/claude:name ...` as Claude gets it, `/name ...`, for a
-/// client with `commands.claude`; any other as it is.
+/// client with `commands.claude`; any other as it is. `busy` when the
+/// plugins do not say their commands in time: without them a built-in's
+/// name (`/claude:help`) would be sent on.
 fn claude_text(hub: &Hub, conn: &Conn, session_id: &str, text: String) -> Result<String, Failure> {
     if !conn.has(caps::COMMANDS_CLAUDE) || !text.starts_with("/claude:") {
         return Ok(text);
@@ -378,18 +382,22 @@ fn claude_text(hub: &Hub, conn: &Conn, session_id: &str, text: String) -> Result
         .ok_or_else(|| no_session(session_id))?;
     let cwd = session.status().cwd;
     let found = hub.core.commands(&cwd);
-    let h7 = h7_commands(hub, cwd);
+    let scripts = hub.plugins.commands(cwd).ok_or_else(|| {
+        (
+            ErrorCode::Busy,
+            "the plugins did not list their commands in time; send it again".to_string(),
+        )
+    })?;
+    let h7 = h7_commands(scripts);
     match commands::to_claude(&text, &h7, &found, &session.slash_commands()) {
         Ok(sent) => Ok(sent.unwrap_or(text)),
         Err(message) => Err((ErrorCode::BadRequest, message)),
     }
 }
 
-/// H7's built-ins, `/plugin` among them, then scripts' commands, for `cwd`.
-fn h7_commands(hub: &Hub, cwd: PathBuf) -> Vec<Command> {
-    let mut h7: Vec<Command> = hub
-        .plugins
-        .commands(cwd)
+/// H7's built-ins, `/plugin` among them, then scripts' commands.
+fn h7_commands(scripts: Vec<ScriptCommand>) -> Vec<Command> {
+    let mut h7: Vec<Command> = scripts
         .into_iter()
         .map(|c| Command {
             name: c.name,

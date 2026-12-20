@@ -26,6 +26,10 @@ export interface Script {
   keys?: Record<string, UiPiece[]>
   /** Commands whose plugin does not answer in time: `command.run` is `busy`. */
   busy?: string[]
+  /** How long `command.run` takes to answer, in ms. */
+  runDelay?: number
+  /** Capabilities left out, as a server older than them. */
+  without?: string[]
   turns: Turn[]
 }
 
@@ -62,7 +66,7 @@ interface Session {
 }
 
 /** The capabilities the mock grants, as h7-server's `caps::ALL`. */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "lanes", "commands.claude"]
 
 interface Connection {
   socket: Socket
@@ -220,7 +224,7 @@ export class MockServer {
       if (spoken >= 7 && !m.declaration) return this.error(c, m.id, "bad_request", "a protocol-7 hello needs a declaration")
       c.helloDone = true
       c.protocol = spoken
-      const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap)) : []
+      const caps = spoken >= 7 ? CAPS.filter((cap) => (m.declaration?.caps ?? []).includes(cap) && !this.script.without?.includes(cap)) : []
       c.caps = caps
       const limits = {
         max_line: 16 << 20, backlog: 4 << 20, max_backlog: 64 << 20,
@@ -341,6 +345,7 @@ export class MockServer {
       case "commands.list":
         return this.ok(c, m.id, { commands: [...BUILTINS, ...(this.script.commands ?? [])] })
       case "command.run":
+        if (this.script.runDelay) await sleep(this.script.runDelay)
         if (this.script.busy?.includes(m.name)) return this.error(c, m.id, "busy", `/${m.name} got no answer from the plugins in time; try again`)
         return this.ok(c, m.id, { handled: await this.command(c, m.name, m.args, session) })
       case "ui.reply": {
