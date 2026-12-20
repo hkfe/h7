@@ -425,7 +425,7 @@ fn plugin(body: &Value) -> String {
     }
 }
 
-/// A lock hold: `hub.state hub.rs:429 wait 1.2 ms hold 0.04 ms`.
+/// A lock hold: `hub.state hub.rs:429 wait 1.2 ms hold 0.035 ms`.
 fn lock(body: &Value) -> String {
     let name = body["lock"].as_str().unwrap_or("?");
     let site = body["site"].as_str().unwrap_or("?");
@@ -438,9 +438,9 @@ fn lock(body: &Value) -> String {
     )
 }
 
-/// To two decimals.
+/// To three decimals: a hold of a few microseconds is not 0.
 fn round(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
+    (v * 1000.0).round() / 1000.0
 }
 
 /// A line to or from `claude`: `claude 4242 stream_event {...}`.
@@ -899,7 +899,17 @@ mod tests {
         );
         let shown = pretty(&held, None, None, false);
         assert!(
-            shown.ends_with("lk  hub.state hub.rs:429 wait 1.2 ms hold 0.04 ms"),
+            shown.ends_with("lk  hub.state hub.rs:429 wait 1.2 ms hold 0.035 ms"),
+            "{shown}"
+        );
+        let short = record(
+            TapKind::Lock,
+            json!({"type": "lock.held", "lock": "hub.state",
+                   "site": "server/h7-server/src/hub.rs:429", "wait_us": 2, "hold_us": 4}),
+        );
+        let shown = pretty(&short, None, None, false);
+        assert!(
+            shown.ends_with("lk  hub.state hub.rs:429 wait 0.002 ms hold 0.004 ms"),
             "{shown}"
         );
     }

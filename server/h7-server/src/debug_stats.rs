@@ -291,13 +291,7 @@ impl Stats {
                 "request", "count", "answered", "p50 ms", "p95 ms", "max ms"
             ));
             for (name, row) in report["requests"].as_object().into_iter().flatten() {
-                // Microseconds, shown as ms to three decimals.
-                let num = |key: &str| {
-                    row[key].as_u64().map_or_else(
-                        || "-".to_string(),
-                        |us| format!("{:.3}", us as f64 / 1000.0),
-                    )
-                };
+                let num = |key: &str| ms_cell(&row[key]);
                 let errors: Vec<String> = row["errors"]
                     .as_object()
                     .into_iter()
@@ -333,13 +327,7 @@ impl Stats {
                 total(b.1).total_cmp(&total(a.1)).then_with(|| a.0.cmp(b.0))
             });
             for (name, row) in rows {
-                // Microseconds, shown as ms to three decimals.
-                let num = |key: &str| {
-                    row[key].as_u64().map_or_else(
-                        || "-".to_string(),
-                        |us| format!("{:.3}", us as f64 / 1000.0),
-                    )
-                };
+                let num = |key: &str| ms_cell(&row[key]);
                 out.push_str(&format!(
                     "{:<22} {:>7} {:>9} {:>9} {:>9} {:>10} {:>6} {:>8}\n",
                     name,
@@ -425,6 +413,13 @@ fn percentile(sorted: &[u64], p: usize) -> Option<u64> {
     }
     let rank = (p * sorted.len()).div_ceil(100).max(1);
     sorted.get(rank - 1).copied()
+}
+
+/// A cell of milliseconds (already rounded by [`ms`]), or `-`.
+fn ms_cell(value: &Value) -> String {
+    value
+        .as_f64()
+        .map_or_else(|| "-".to_string(), |v| format!("{v:.1}"))
 }
 
 fn ms(us: u64) -> f64 {
@@ -514,6 +509,18 @@ mod tests {
         let git = text.find("\ngit ").unwrap();
         let motion = text.find("\nmotion ").unwrap();
         assert!(git < motion, "{text}");
+        // The times are shown in ms: p50 0.5, p95 and max 1.5, total 2.0.
+        let row: Vec<&str> = text[motion + 1..]
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        assert_eq!(
+            row,
+            ["motion", "2", "0.5", "1.5", "1.5", "2.0", "0", "0"],
+            "{text}"
+        );
     }
 
     #[test]
@@ -769,6 +776,17 @@ mod tests {
         assert!(text.contains("sessions.list"), "{text}");
         assert!(text.contains("busy 1"), "{text}");
         assert!(text.contains("conn 1 id 3 command.run"), "{text}");
+        // Its times in ms: p50 2.0, p95 and max 10.0, no errors.
+        let row: Vec<&str> = (text.lines())
+            .find(|l| l.starts_with("sessions.list "))
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        assert_eq!(
+            row,
+            ["sessions.list", "2", "2", "2.0", "10.0", "10.0", "-"],
+            "{text}"
+        );
     }
 
     #[test]
