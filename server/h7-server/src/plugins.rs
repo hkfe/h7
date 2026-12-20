@@ -267,7 +267,24 @@ type Here = Arc<Mutex<Option<PathBuf>>>;
 
 /// Each folder's last command list, by the `cwd` it was asked for. The
 /// plugin thread writes it and keeps it current as runtimes change.
-type Listed = Arc<Mutex<HashMap<PathBuf, Vec<ScriptCommand>>>>;
+type Listed = Arc<Mutex<HashMap<PathBuf, Last>>>;
+
+/// A folder's last command list.
+struct Last {
+    /// The `cwd`'s runtime folder, worked out once: it reads the file system.
+    folder: PathBuf,
+    commands: Vec<ScriptCommand>,
+}
+
+/// Which last command lists [`Host::relist`] brings up to date.
+#[derive(Clone, Copy)]
+enum Which<'a> {
+    All,
+    /// Those runtime `key`'s commands reach (all of them for the global one).
+    Of(&'a RuntimeKey),
+    /// Those of folders with no runtime.
+    Unloaded,
+}
 
 /// The folder plugin code runs for: its thread's, else the job's.
 fn base(session: Option<&Session>, here: &Here) -> Option<PathBuf> {
@@ -1088,6 +1105,8 @@ impl Plugins {
             host.note_guards(&guarded);
             let mut checked = Instant::now();
             loop {
+                // Whether plugin code ran, and may have changed commands.
+                let mut ran = false;
                 // Wake for the next timer, if it is due before the check.
                 let wait = (host.next_timer())
                     .map(|due| due.saturating_duration_since(Instant::now()))
@@ -1099,14 +1118,16 @@ impl Plugins {
                         }
                         host.fan_out();
                         host.forget_dropped();
+                        ran = true;
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
-                host.run_timers();
-                host.note_lazy();
-                host.answer_health();
-                if checked.elapsed() >= RELOAD_CHECK {
+                ran |= host.run_timers();
+                ran |= host.note_lazy();
+                ran |= host.answer_health();
+                let swept = checked.elapsed() >= RELOAD_CHECK;
+                if swept {
                     checked = Instant::now();
                     host.reload_changed();
                     host.drop_idle();
@@ -1115,7 +1136,7 @@ impl Plugins {
                     host.bare.clear();
                 }
                 host.note_guards(&guarded);
-                host.note_listed();
+                host.note_listed(ran, swept);
             }
         });
         Plugins {
@@ -1162,7 +1183,7 @@ impl Plugins {
 
     fn last_commands(&self, cwd: &Path) -> Option<Vec<ScriptCommand>> {
         let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-        listed.get(cwd).cloned()
+        listed.get(cwd).map(|last| last.commands.clone())
     }
 
     /// The folder's last command list, or a new one if the plugin thread
@@ -1585,8 +1606,12 @@ impl Host {
             Job::Commands { cwd, reply } => {
                 self.at(Some(&cwd));
                 let commands = self.commands(&cwd);
+                let last = Last {
+                    folder: folder_of(&cwd),
+                    commands: commands.clone(),
+                };
                 let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-                listed.insert(cwd, commands.clone());
+                listed.insert(cwd, last);
                 drop(listed);
                 let _ = reply.send(commands);
             }
@@ -2052,7 +2077,7 @@ impl Host {
     /// other events, and no longer the ones that loaded it.
     /// Answers plugin managers' `h7.plugins.health` calls, between
     /// entry points.
-    fn answer_health(&mut self) {
+    fn answer_health(&mut self) -> bool {
         let mut ran = false;
         for key in self.keys() {
             if !self.runtime(&key).is_some_and(|s| s.health_asked()) {
@@ -2065,9 +2090,11 @@ impl Host {
             self.fan_out();
             self.forget_dropped();
         }
+        ran
     }
 
-    fn note_lazy(&mut self) {
+    /// Whether a lazy plugin loaded.
+    fn note_lazy(&mut self) -> bool {
         let mut any = self.global.take_activated();
         for runtime in self.folders.values_mut() {
             any |= runtime.scripts.take_activated();
@@ -2075,6 +2102,7 @@ impl Host {
         if any {
             self.listen();
         }
+        any
     }
 
     /// Notes which event kinds some runtime listens for.
@@ -2093,29 +2121,39 @@ impl Host {
     }
 
     /// Keeps the last command lists current as plugins reload, load
-    /// lazily or go: a `/claude:` send reads them without asking. A folder
-    /// with no runtime is looked at again after each reload check, as a
-    /// `commands.list` would (it may have been trusted or got scripts).
-    fn note_listed(&mut self) {
-        self.relist(None, true);
+    /// lazily or go: a `/claude:` send reads them without asking. They are
+    /// built again once plugin code `ran` (it may add or drop commands);
+    /// a reload or a runtime that goes brings its own up to date. A folder
+    /// with no runtime is looked at again after each reload check
+    /// (`swept`), as a `commands.list` would (it may have been trusted or
+    /// got scripts).
+    fn note_listed(&mut self, ran: bool, swept: bool) {
+        if ran {
+            self.relist(Which::All, swept);
+        } else if swept {
+            self.relist(Which::Unloaded, true);
+        }
     }
 
-    /// Rebuilds the last command lists: all of them, or with `only` those
-    /// of the folders that runtime's commands reach. With `load`, a folder
+    /// Rebuilds the last command lists `which` says. With `load`, a folder
     /// not yet looked at gets its runtime if it should have one; without,
     /// its list waits. The lock is not held while lists are built: a
     /// runtime may load, and a `/claude:` send must not wait for it.
-    fn relist(&mut self, only: Option<&RuntimeKey>, load: bool) {
-        let cwds: Vec<PathBuf> = {
+    fn relist(&mut self, which: Which, load: bool) {
+        let cwds: Vec<(PathBuf, PathBuf)> = {
             let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-            listed.keys().cloned().collect()
+            (listed.iter())
+                .map(|(cwd, last)| (cwd.clone(), last.folder.clone()))
+                .collect()
         };
         let mut lists = Vec::new();
-        for cwd in cwds {
-            let folder = folder_of(&cwd);
-            if let Some(RuntimeKey::Folder(only)) = only
-                && *only != folder
-            {
+        for (cwd, folder) in cwds {
+            let skip = match which {
+                Which::All | Which::Of(RuntimeKey::Global) => false,
+                Which::Of(RuntimeKey::Folder(only)) => *only != folder,
+                Which::Unloaded => self.folders.contains_key(&folder),
+            };
+            if skip {
                 continue;
             }
             let runtime = if self.folders.contains_key(&folder) {
@@ -2134,7 +2172,7 @@ impl Host {
         for (cwd, commands) in lists {
             // One dropped meanwhile stays dropped.
             if let Some(last) = listed.get_mut(&cwd) {
-                *last = commands;
+                last.commands = commands;
             }
         }
     }
@@ -2528,7 +2566,8 @@ impl Host {
     /// Runs every runtime's due timers. What they show about no thread
     /// goes to the runtime's threads (every window, for the global one);
     /// what they show inside `h7.with`, to that thread.
-    fn run_timers(&mut self) {
+    /// Whether any ran.
+    fn run_timers(&mut self) -> bool {
         let mut ran = false;
         for key in self.keys() {
             let Some(scripts) = self.runtime(&key) else {
@@ -2547,6 +2586,7 @@ impl Host {
             self.fan_out();
             self.forget_dropped();
         }
+        ran
     }
 
     /// Sends what runtime `key`'s scripts showed about no thread to its
@@ -2715,7 +2755,7 @@ impl Host {
             self.defaults.clear();
             log::write(format!("scripts reloaded ({key:?})"));
             // A `/claude:` send after the notice reads the new commands.
-            self.relist(Some(&key), false);
+            self.relist(Which::Of(&key), false);
             let threads = Host::threads_of(&hub, &key);
             if threads.is_empty() {
                 // Nobody to show it to: what the scripts showed (a question
@@ -2791,12 +2831,14 @@ impl Host {
             return;
         };
         let idle = folder_idle();
+        // Worked out once a sweep: it reads the file system.
+        let busy = hub.session_folders();
         // Never one with an approvals hook, or a lost one: a new runtime
         // whose guard then failed to load would not know it had one.
         let gone: Vec<PathBuf> = (self.folders.iter())
             .filter(|(folder, runtime)| {
                 runtime.used.elapsed() >= idle
-                    && hub.sessions_in_folder(folder).is_empty()
+                    && !busy.contains(*folder)
                     && runtime.scripts.guard_owners().is_empty()
             })
             .map(|(folder, _)| folder.clone())
@@ -2804,22 +2846,11 @@ impl Host {
         // A list goes with its runtime; one with no runtime when no thread
         // is in its folder (a bare or untrusted one, or one a window only
         // looked at). A later `commands.list` notes it again.
-        let cwds: Vec<PathBuf> = {
-            let listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-            listed.keys().cloned().collect()
-        };
-        let stale: Vec<PathBuf> = (cwds.into_iter())
-            .filter(|cwd| {
-                let folder = folder_of(cwd);
-                gone.contains(&folder)
-                    || (!self.folders.contains_key(&folder)
-                        && hub.sessions_in_folder(&folder).is_empty())
-            })
-            .collect();
         let mut listed = self.listed.lock().unwrap_or_else(|e| e.into_inner());
-        for cwd in &stale {
-            listed.remove(cwd);
-        }
+        listed.retain(|_, last| {
+            let folder = &last.folder;
+            !gone.contains(folder) && (self.folders.contains_key(folder) || busy.contains(folder))
+        });
         drop(listed);
         if gone.is_empty() {
             return;

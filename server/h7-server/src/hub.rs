@@ -13,7 +13,7 @@
 //! The sessions that have a chat are kept in the H7 home (see [`kept`]):
 //! the next server holds them again.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
@@ -1510,6 +1510,17 @@ impl Hub {
     /// Every session's id.
     pub fn all_session_ids(&self) -> Vec<String> {
         self.state().sessions.keys().cloned().collect()
+    }
+
+    /// The folders (as `h7_core::folder_key` writes them) with a session.
+    pub fn session_folders(&self) -> HashSet<PathBuf> {
+        let cwds: Vec<PathBuf> = (self.state().sessions.values())
+            .map(|live| live.snapshot.status.cwd.clone())
+            .collect();
+        // Worked out outside the lock: it reads the file system.
+        (cwds.iter())
+            .map(|cwd| PathBuf::from(h7_core::folder_key(cwd)))
+            .collect()
     }
 
     /// The sessions in `folder` (as `h7_core::folder_key` writes it).

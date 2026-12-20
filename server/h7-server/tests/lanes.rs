@@ -207,12 +207,15 @@ async fn a_claude_name_and_an_interrupt_do_not_wait_for_a_slow_script() {
 // date: a `/claude:` send in another folder does not wait for it.
 #[tokio::test]
 async fn a_claude_name_does_not_wait_for_a_folder_runtime_to_load() {
-    let server = Server::start_with(&[("H7_PLUGIN_BUDGET_MS", "30000")]);
+    let server = Server::start_with(&[
+        ("H7_PLUGIN_BUDGET_MS", "30000"),
+        ("H7_PLUGIN_CALL_WAIT_MS", "500"),
+    ]);
     let mut client = connect(&server, &["lanes", "commands.claude"]).await;
     let other = server.folder("other", "text.jsonl");
     let own = other.join(".h7").join("scripts");
     fs::create_dir_all(&own).unwrap();
-    fs::write(own.join("quick.luau"), "").unwrap();
+    fs::write(own.join("quick.luau"), QUICK).unwrap();
     let loaded = client
         .request(json!({"type":"ui.load","cwd":other}))
         .await
@@ -237,14 +240,35 @@ async fn a_claude_name_does_not_wait_for_a_folder_runtime_to_load() {
             .unwrap();
         sessions.push(session);
     }
+    assert!(has_command(&mut client, &other, "quick").await);
     // The folder's runtime goes with its scripts; a slow one comes back,
     // loaded once the lists are brought up to date.
     fs::remove_dir_all(&own).unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while has_command(&mut client, &other, "quick").await {
+        assert!(Instant::now() < deadline, "the runtime never went");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     fs::create_dir_all(&own).unwrap();
-    let slow = "local t = os.clock()\nwhile os.clock() - t < 8 do end\n";
+    let release = other.join("release");
+    let slow = format!(
+        "h7.command(\"late\", \"Loaded late\", function() end)\n\
+         while not h7.fs.exists([[{}]]) do end\n",
+        release.display()
+    );
     fs::write(own.join("slow.luau"), slow).unwrap();
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // The plugin thread is loading it once a folder it has no list for
+    // gets no answer in time.
+    let fresh = server.folder("fresh", "text.jsonl");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let list = json!({"type":"commands.list","cwd":fresh});
+        if client.request(list).await.is_err() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the slow runtime never started");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     let started = Instant::now();
     client
@@ -253,10 +277,27 @@ async fn a_claude_name_does_not_wait_for_a_folder_runtime_to_load() {
         .await
         .unwrap();
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < Duration::from_secs(2),
         "{:?}",
         started.elapsed()
     );
+    fs::write(&release, "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !has_command(&mut client, &other, "late").await {
+        assert!(Instant::now() < deadline, "the slow runtime never loaded");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+const QUICK: &str = "h7.command(\"quick\", \"Loaded quickly\", function() end)\n";
+
+/// Whether `cwd`'s command list has `name`; false when it is busy.
+async fn has_command(client: &mut Client, cwd: &Path, name: &str) -> bool {
+    let list = json!({"type":"commands.list","cwd":cwd});
+    let Ok(list) = client.request(list).await else {
+        return false;
+    };
+    (list["commands"].as_array().unwrap().iter()).any(|c| c["name"] == name)
 }
 
 /// With the UI lane full, a read is refused at once. The UI requests

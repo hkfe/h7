@@ -66,9 +66,13 @@ export function fitTag(full: string, room: number): string {
   return cutTo(at < 0 ? full : full.slice(at + 3), room)
 }
 
-/** The command named exactly what is typed, or -1: none is highlighted. */
+/**
+ * The command named exactly what is typed, in the same case, or -1: none
+ * is highlighted. The server matches names in the same case, so Enter on
+ * another case's row would run what the typed text does not.
+ */
 export function exactOnly(entries: Command[], typed: string | undefined): number {
-  return typed === undefined ? -1 : named(entries, typed)
+  return typed === undefined ? -1 : entries.findIndex((c) => c.name === typed)
 }
 
 /** `name` with the typed part underlined in the accent. */

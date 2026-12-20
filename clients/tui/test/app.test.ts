@@ -1367,9 +1367,7 @@ test("a new list without the highlighted row keeps what is typed: Enter does not
   // The list comes again (a script's keys, a thread started): still none.
   await w.app.refreshCommands()
   expect(w.app.menuSelected).toBe(-1)
-  // No row highlighted: Tab completes nothing, Enter sends what is typed.
-  press(w.app, "tab")
-  expect(w.app.composer.text()).toBe("/claude:review")
+  // No row highlighted: Enter sends what is typed (Tab would complete the first row).
   press(w.app, "enter")
   await waitFor(() => sent(w, "session.send").length === 1, "the send")
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
@@ -1560,6 +1558,73 @@ test("a name typed in the same case as a row is highlighted over one in another 
   await waitFor(() => sent(w, "session.send").length === 1, "the send")
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
   expect(sent(w, "command.run")).toEqual([])
+})
+
+// The server sends `/claude:review` to Claude, not to a script whose name
+// differs only in case: with only that script listed, none is highlighted.
+test("a claude: name typed in another case than the only row highlights none", async () => {
+  w = await world({
+    ...demo,
+    commands: [{ name: "claude:Review", description: "Mine", source: "script", detail: "mine.luau", runs: true }] as Command[],
+  })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:review")
+  expect(w.app.menuSelected).toBe(-1)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "command.run").length === 1, "the command")
+  expect(sent(w, "command.run")[0]).toMatchObject({ name: "claude:review" })
+})
+
+test("Tab completes a partial claude: name to the first row", async () => {
+  w = await world({
+    ...demo,
+    commands: [
+      { name: "claude:review", description: "Review", source: "project", runs: true, sends: "review" },
+      { name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" },
+    ] as Command[],
+  })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:rev")
+  expect(w.app.menuSelected).toBe(-1)
+  press(w.app, "tab")
+  expect(w.app.composer.text()).toBe("/claude:review ")
+})
+
+// /claude:review highlighted, then an approval card hides the menu while
+// a new list drops the row: back, the highlight is not on /claude:review-all.
+test("a new list while a card shows does not move the highlight to another row", async () => {
+  const script = {
+    ...demo,
+    commands: [
+      { name: "claude:review", description: "Review", source: "project", runs: true, sends: "review" },
+      { name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" },
+    ] as Command[],
+  }
+  w = await world(script)
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  await approval(w)
+  w.app.composer.set("/claude:review")
+  w.app.menuSelected = 0
+  script.commands = script.commands.filter((c) => c.name !== "claude:review")
+  await w.app.refreshCommands()
+  press(w.app, { name: "char", char: "y" })
+  expect(w.app.cards).toEqual([])
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:review-all"])
+  expect(w.app.menuSelected).toBe(-1)
+})
+
+// An unlisted /claude:x asks command.run first; a listed claude: row
+// typed after it waits for it rather than overtaking it.
+test("a listed claude: row sent after an unlisted claude: name goes after it", async () => {
+  w = await world({ ...shadowedStatus, runDelay: 100 })
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  type(w.app, "/claude:other")
+  press(w.app, "enter")
+  type(w.app, "/claude:status")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "both sends")
+  expect(sent(w, "session.send").map((m) => ("text" in m ? m.text : undefined))).toEqual(["/claude:other", "/claude:status"])
+  expect(sent(w, "command.run")).toMatchObject([{ name: "claude:other" }])
 })
 
 // Picked as Claude's on an older server, "/status now" is reconnected to

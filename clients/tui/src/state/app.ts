@@ -1076,14 +1076,15 @@ export class App {
       // A Claude row picked on an older server stays Claude's on a newer one.
       if (named && !this.namedList) this.renamePick(commands)
       // The highlighted row stays highlighted where the new list moves it;
-      // the `@` list's highlight is not the menu's to move.
-      const before = this.menu()
+      // the `@` list's highlight is not the menu's to move. A card in the
+      // way hides the menu, not the highlight it comes back with.
+      const before = this.menuEntries()
       // None highlighted stays so: a row would put its name in place of what is typed.
       const none = before !== undefined && this.menuSelected < 0
       const held = none ? undefined : before?.[Math.min(this.menuSelected, before.length - 1)]
       this.commands = commands
       this.namedList = named
-      const after = this.menu()
+      const after = this.menuEntries()
       if (after) {
         const at = held ? after.findIndex((c) => sameCommand(c, held)) : -1
         // The row gone, another is highlighted only if it is named exactly
@@ -1940,14 +1941,15 @@ export class App {
   /** Keys of the open `/` menu. False when the key is not the menu's. */
   private menuKey(key: Key, entries: Command[]): boolean {
     const selected = Math.min(this.menuSelected, entries.length - 1)
-    const entry = entries[selected]
+    // No row highlighted (see `refreshCommands`): Tab completes the first.
+    const entry = entries[selected] ?? (key.name === "tab" ? entries[0] : undefined)
     if (key.name === "up") this.menuSelected = Math.max(0, selected - 1)
     else if (key.name === "down") this.menuSelected = Math.min(entries.length - 1, selected + 1)
     else if (key.name !== "tab" && (key.name !== "enter" || key.shift || key.alt)) {
       if (key.name === "escape") this.composer.clear()
       else return false
     }
-    // No row highlighted (see `refreshCommands`): Enter sends what is typed.
+    // No row highlighted: Enter sends what is typed.
     else if (!entry) return key.name === "tab"
     // An older server's Claude row under a plugin's: picked, it goes to Claude as typed.
     else if (toClaude(entry, this.commands, this.claudePicks())) {
@@ -2185,6 +2187,9 @@ export class App {
       .catch((error) => this.failed("could not interrupt", error, session.session_id))
   }
 
+  /** The last send on its way to the server, if any: the next waits for it. */
+  private dispatching: Promise<void> | undefined
+
   private submit() {
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
@@ -2230,8 +2235,15 @@ export class App {
     this.pickedForClaude = undefined
     // The working line shows at once, before the server says the turn started.
     if (!command && !session.busy) this.sentAt = this.now()
+    // Sends go out in the order typed: one waits until the one before it
+    // has gone to the server or been handled, past its `command.run`.
+    const before = this.dispatching
+    let done!: () => void
+    const mine = new Promise<void>((resolve) => (done = resolve))
+    this.dispatching = mine
     void (async () => {
       try {
+        if (before) await before
         if (command) {
           const { handled } = await this.server.request({
             type: "command.run",
@@ -2245,12 +2257,14 @@ export class App {
           this.changed()
         }
         const attachments = images.map((image) => ({ kind: "image" as const, ...image }))
-        await this.server.request({
+        const sent = this.server.request({
           type: "session.send",
           session_id: session.session_id,
           text,
           ...(attachments.length > 0 ? { attachments } : {}),
         })
+        done()
+        await sent
       } catch (error) {
         // Not sent (a thread that is gone, a dropped connection): the
         // message, images too, waits in the input, unless something else
@@ -2265,6 +2279,9 @@ export class App {
           this.menuSelected = this.menuStart(true)
           this.changed()
         }
+      } finally {
+        done()
+        if (this.dispatching === mine) this.dispatching = undefined
       }
     })()
   }

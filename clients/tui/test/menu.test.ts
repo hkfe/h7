@@ -120,7 +120,10 @@ test("a name typed in full is highlighted first, even after a longer one or in a
   const both = [command("claude:Review", "plugin"), command("claude:review", "skill")]
   expect(exactAt(both, "claude:review")).toBe(1)
   expect(exactOnly(both, "claude:review")).toBe(1)
-  expect(exactOnly(both, "claude:REVIEW")).toBe(0)
+  // Only the same case is picked with none highlighted: the server sends
+  // `/claude:review` to Claude, not to a script named `claude:Review`.
+  expect(exactOnly(both, "claude:REVIEW")).toBe(-1)
+  expect(exactOnly([command("claude:Review", "script")], "claude:review")).toBe(-1)
 })
 
 test("a tag too wide for the row gives way to the name", () => {
