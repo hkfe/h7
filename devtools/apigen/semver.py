@@ -150,7 +150,11 @@ def _classes(old: Service, new: Service) -> list[Change]:
             out.append(Change("major", f"removed class {cname}", old=oc.doc))
             continue
         if oc is None:
-            out.append(Change("minor", f"added class {cname}"))
+            # The class's own @since is checked when it has one; each
+            # member says @since or takes the class's.
+            out.append(Change("minor", f"added class {cname}", nc.doc if nc.doc.since else None))
+            for m in nc.members:
+                out.append(Change("minor", f"added {cname}.{m.name}", _released(m.doc, nc.doc)))
             continue
         groups: dict[str, tuple[list, list]] = {}
         for m in oc.members:
@@ -171,20 +175,21 @@ def _classes(old: Service, new: Service) -> list[Change]:
                     out.append(Change("patch", f"scopes of {where}"))
             else:
                 # Overloads by shape, so a reorder is not a change.
-                released = _released(om[0].doc, oc.doc)
-                before = {shape(m): (m.doc.scopes, m.doc.signal) for m in om}
-                after = {shape(m): (m.doc.scopes, m.doc.signal) for m in nm}
+                # Each overload has its own doc, so its own @since.
+                before = {shape(m): m.doc for m in om}
+                after = {shape(m): m.doc for m in nm}
                 scopes = False
-                for s, (scope, signal) in before.items():
+                for s, doc in before.items():
+                    released = _released(doc, oc.doc)
                     if s not in after:
                         out.append(Change("major", f"removed {where} {s[2]}", old=released))
-                    elif signal != after[s][1]:
+                    elif doc.signal != after[s].signal:
                         out.append(Change("major", f"changed {where} {s[2]}", old=released))
-                    elif scope != after[s][0]:
+                    elif doc.scopes != after[s].scopes:
                         scopes = True
-                for s in after:
+                for s, doc in after.items():
                     if s not in before:
-                        out.append(Change("minor", f"added {where} {s[2]}"))
+                        out.append(Change("minor", f"added {where} {s[2]}", doc))
                 if scopes:
                     out.append(Change("patch", f"scopes of {where}"))
     return out

@@ -139,6 +139,10 @@ def _service(apis: Path, name: str, set_name: str) -> Service:
         raise ApiError(f"{main}: missing")
     rest = sorted(p.name for p in (apis / key).iterdir() if p.name.endswith(SUFFIX) and p.name != f"{name}{SUFFIX}")
     modules = [_module(apis, main), *(_module(apis, f"{key}/{n}") for n in rest)]
+    for mod in modules:
+        for g in mod.globals:
+            # Spec 4.1: h7 is the only global; shared and test files declare it.
+            raise ApiError(f"{mod.path}:{g.line}: declare {g.name}: a service file cannot declare a global")
     changelog_path = apis / key / "CHANGELOG.md"
     changelog = changelog_entries(_read(apis, f"{key}/CHANGELOG.md")) if changelog_path.is_file() else None
     return Service(

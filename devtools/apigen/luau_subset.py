@@ -239,9 +239,9 @@ class _Parser:
             i += 1
         if level > 0 or open_ended:
             raise self.fail(start + 1, f"unclosed type {name}")
-        # The definition: everything after the first `=`.
-        first = self.lines[start]
-        body_lines = [first[first.index("=", first.index(name)) + 1:], *lines[1:]]
+        # The definition: everything after the `=` that follows the
+        # generics (a generic default has its own `=`).
+        body_lines = [self.lines[start].lstrip()[m.start(3):], *lines[1:]]
         definition = normalize("\n".join(body_lines))
         fields = self.record(body_lines, start + 1, definition)
         self.module.types.append(TypeDecl(name, m.group(2) or "", definition, fields, doc, start + 1, "\n".join(lines)))

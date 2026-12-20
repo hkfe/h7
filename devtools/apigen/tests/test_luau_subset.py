@@ -87,6 +87,12 @@ class TypeTest(unittest.TestCase):
         self.assertEqual([(f.name, f.access) for f in signal.fields], [("Connect", "read"), ("Wait", "read")])
         self.assertEqual(signal.fields[1].type, "(self: any) -> T...")
 
+    def test_generic_default(self):
+        foo = parse("export type Foo<T = string> = { A: T }\n", "x.d.luau").types[0]
+        self.assertEqual(foo.generics, "<T = string>")
+        self.assertEqual(foo.definition, "{A: T}")
+        self.assertEqual([(f.name, f.type) for f in foo.fields], [("A", "T")])
+
     def test_union_on_following_lines(self):
         mode = fixture("_shared/Core.d.luau").types[1]
         self.assertEqual(mode.name, "Mode")

@@ -87,6 +87,8 @@ class DiffTest(Gate):
     def test_class_added_and_removed(self):
         self.edit("beta/Item.d.luau", "--!strict\n", "--!strict\ndeclare extern type Box with\nend\n")
         self.assertEqual(self.changes("Beta"), [("minor", "added class Box")])
+        self.edit("beta/Item.d.luau", "with\nend", "with\n\t--- @since 2.1\n\tfunction Open(self): ()\nend")
+        self.assertEqual(self.changes("Beta"), [("minor", "added class Box"), ("minor", "added Box.Open")])
 
     def test_scope_changes_need_a_bump(self):
         self.edit("beta/Beta.d.luau", "\t--- @scope read\n", "\t--- @scope write\n")
@@ -222,6 +224,36 @@ class CheckTest(Gate):
         self.edit("beta/service.toml", 'type = "hosts"', 'type = "paths"')
         self.assertEqual(semver.check(base, gen.load(self.apis)),
                          ["Beta: changed type of parameter hosts needs a major bump; unreleased 2.1.0 is a minor one"])
+
+    def test_added_class_members_say_since(self):
+        self.edit("beta/Item.d.luau", "--!strict\n",
+                  "--!strict\ndeclare extern type Box with\n\t--- @since 2.1\n\tfunction Open(self): ()\nend\n")
+        self.bump("beta", "2.1.0", "2.2.0")
+        self.assertEqual(self.problems(), ["Beta: added Box.Open says @since 2.1; it is new in 2.2"])
+        # A class-level @since covers members without their own.
+        self.edit("beta/Item.d.luau", "with\n\t--- @since 2.1\n", "with\n")
+        self.edit("beta/Item.d.luau", "declare extern type Box", "--- @since 2.2\ndeclare extern type Box")
+        self.assertEqual(self.problems(), [])
+
+    def test_added_overload_says_since(self):
+        self.edit("alpha/Alpha.d.luau", '\tfunction Pick(self, name: "b"): string\n',
+                  '\tfunction Pick(self, name: "b"): string\n\t--- @since 2.0\n\tfunction Pick(self, name: "c"): boolean\n')
+        self.bump("alpha", "2.0.0", "2.1.0")
+        self.assertEqual(self.problems(),
+                         ['Alpha: added Alpha.Pick (self, name: "c"): boolean says @since 2.0; it is new in 2.1'])
+
+    def test_unreleased_minor_can_remove_its_own_overload(self):
+        self.edit("alpha/Alpha.d.luau", '\tfunction Pick(self, name: "b"): string\n',
+                  '\tfunction Pick(self, name: "b"): string\n\t--- @since 2.1\n\tfunction Pick(self, name: "c"): boolean\n')
+        self.bump("alpha", "2.0.0", "2.1.0", released=False)
+        base = gen.load(self.apis)
+        self.edit("alpha/Alpha.d.luau", '\t--- @since 2.1\n\tfunction Pick(self, name: "c"): boolean\n', "")
+        self.assertEqual(semver.check(base, gen.load(self.apis)), [])
+        # A released overload still cannot go.
+        self.edit("alpha/Alpha.d.luau", '\tfunction Pick(self, name: "b"): string\n', "")
+        self.assertEqual(semver.check(base, gen.load(self.apis)),
+                         ['Alpha: removed Alpha.Pick (self, name: "b"): string needs a major bump; '
+                          'unreleased 2.1.0 is a minor one'])
 
     def test_new_service_starts_at_the_epoch(self):
         base = gen.load(self.apis)

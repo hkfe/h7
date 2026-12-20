@@ -118,6 +118,10 @@ class RefuseTest(Temp):
         self.edit("alpha/Alpha.d.luau", "end\n", "")
         self.assertRefused("alpha/Alpha.d.luau:12: unclosed")
 
+    def test_service_file_cannot_declare_a_global(self):
+        self.edit("alpha/Alpha.d.luau", "declare extern type Alpha", "declare later: number\n\ndeclare extern type Alpha")
+        self.assertRefused("alpha/Alpha.d.luau:12: declare later: a service file cannot declare a global")
+
 
 class CheckTest(Temp):
     def run_main(self, *args, emitters=None):
