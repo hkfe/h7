@@ -465,3 +465,40 @@ fn a_failed_parent_leaves_its_launched_background_child_running() {
     assert_eq!(states, [AgentState::Failed, AgentState::Running]);
     assert!(agents.active());
 }
+
+// A child that fails with its parent can no longer answer what it asked.
+#[test]
+fn a_failed_child_withdraws_its_open_requests() {
+    let mut agents = Agents::default();
+    agents.fold(
+        &call("t1", "Task", serde_json::json!({"description": "survey"})),
+        1,
+    );
+    let inner = serde_json::json!({"description": "audit"});
+    agents.fold(&nested("t1", call("t2", "Task", inner)), 2);
+    let ls = serde_json::json!({"command": "ls"});
+    agents.fold(&nested("t2", call("b1", "Bash", ls.clone())), 3);
+    agents.fold(
+        &Event::ApprovalNeeded {
+            request_id: "r1".into(),
+            tool: "Bash".into(),
+            input: ls,
+            tool_use_id: Some("b1".into()),
+        },
+        4,
+    );
+    assert_eq!(agents.for_request("r1").as_deref(), Some("t2"));
+    let changes = agents.fold(
+        &Event::ToolResult {
+            id: "t1".into(),
+            output: "Interrupted.".into(),
+            is_error: true,
+        },
+        5,
+    );
+    assert!(
+        (changes.iter()).any(|c| matches!(c, Change::Withdrawn(id) if id == "r1")),
+        "the child's request is withdrawn"
+    );
+    assert_eq!(agents.for_request("r1"), None);
+}

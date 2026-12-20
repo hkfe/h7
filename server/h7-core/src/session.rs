@@ -1515,6 +1515,14 @@ impl State {
 
     fn tell(&mut self, changes: Vec<Change>) {
         for change in changes {
+            // Clients drop the card, and a window that attaches later
+            // never shows it.
+            if let Change::Withdrawn(request_id) = change {
+                let cancelled = Event::ApprovalCancelled { request_id };
+                self.fold(&cancelled);
+                self.broadcast(cancelled);
+                continue;
+            }
             let update = Update::Agent(change);
             self.listeners.retain(|s| s.send(update.clone()).is_ok());
         }
@@ -1807,6 +1815,57 @@ mod tests {
         // A late answer changes nothing.
         gated(&Arc::downgrade(&session.inner), "r1", 1, None);
         assert!(heard(&updates).is_empty());
+    }
+
+    // An interrupted parent fails the child it waited on. The child's open
+    // approval can no longer be answered: clients drop its card, and the
+    // turn's end does not leave it to a window that attaches later.
+    #[test]
+    fn a_failed_childs_request_is_withdrawn() {
+        let session = Session::new(
+            PathBuf::from("claude"),
+            PathBuf::from("."),
+            None,
+            None,
+            None,
+            Vec::new(),
+            0,
+        );
+        let updates = session.listen();
+        let nested = |parent: &str, event: Event| Event::Nested {
+            parent: parent.into(),
+            event: Box::new(event),
+        };
+        follow(&session.inner, 0, task("outer", "survey"));
+        follow(&session.inner, 0, nested("outer", task("inner", "audit")));
+        let bash = Event::ToolCall {
+            id: "bash-1".into(),
+            name: "Bash".into(),
+            input: serde_json::json!({"command": "ls"}),
+        };
+        follow(&session.inner, 0, nested("inner", bash));
+        let mut from_child = asks("r1", "ls");
+        if let Event::ApprovalNeeded { tool_use_id, .. } = &mut from_child {
+            *tool_use_id = Some("bash-1".into());
+        }
+        follow(&session.inner, 0, from_child);
+        assert_eq!(session.agent_for_request("r1").as_deref(), Some("inner"));
+        assert!(session.waiting());
+        heard(&updates);
+        let interrupted = Event::ToolResult {
+            id: "outer".into(),
+            output: "Interrupted.".into(),
+            is_error: true,
+        };
+        follow(&session.inner, 0, interrupted);
+        let cancelled = heard(&updates)
+            .into_iter()
+            .any(|e| matches!(e, Event::ApprovalCancelled { request_id } if request_id == "r1"));
+        assert!(cancelled);
+        assert!(!session.waiting());
+        assert_ne!(session.phase(), Phase::Waiting);
+        let late = session.approve("r1", Approval::Allow).unwrap_err();
+        assert_eq!(late.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

@@ -1864,6 +1864,8 @@ impl Hub {
                 Update::Agent(Change::Todos(todos)) => vec![Event::Todos {
                     todos: events::todos(&todos),
                 }],
+                // The session sends it on as `ApprovalCancelled`.
+                Update::Agent(Change::Withdrawn(_)) => continue,
                 // A subagent's own event: its clients get it, and scripts
                 // that listen for `agent_event` (not `*`).
                 Update::Agent(Change::Event {

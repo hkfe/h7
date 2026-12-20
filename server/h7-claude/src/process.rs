@@ -664,7 +664,8 @@ fn help_text(program: &Path) -> Option<String> {
 
 /// Whether `--help` output `text` declares option `flag`: on a line of
 /// its own that starts with options (`  -p, --print <x>  What it does`),
-/// before the description. A flag named only in prose does not count.
+/// before the description. A flag named only in prose does not count,
+/// even prose that starts a line with it (`  --x was removed`).
 fn help_lists(text: &str, flag: &str) -> bool {
     text.lines().any(|line| {
         let options = line.trim_start();
@@ -675,11 +676,15 @@ fn help_lists(text: &str, flag: &str) -> bool {
         // Two or more spaces, or a tab, start the description.
         let options = options.split('\t').next().unwrap_or_default();
         let options = options.split("  ").next().unwrap_or_default();
-        options
+        let mut words = options
             .split(|c: char| c.is_whitespace() || c == ',')
-            .filter(|word| !word.is_empty())
-            .take_while(|word| word.starts_with(['-', '<', '[']))
-            .any(|word| word == flag)
+            .filter(|word| !word.is_empty());
+        // Before the description only options and their values
+        // (`<file>`, `[value]`) come: any other word makes it prose.
+        let declared = words
+            .clone()
+            .all(|word| word.starts_with(['-', '<', '[']) || word.ends_with(['>', ']']));
+        declared && words.any(|word| word == flag)
     })
 }
 
@@ -760,8 +765,8 @@ enum Probe {
     Failed,
 }
 
-/// How often a probe asks `--help` again for the life of the server, as a
-/// `claude` can update itself.
+/// How often a probe asks `--help` again while it is read, as a `claude`
+/// can update itself.
 const ASK_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// How long after a failed `--help` it is asked again.
@@ -771,29 +776,37 @@ const RETRY: Duration = Duration::from_secs(60);
 /// this, so an answer runs out only while `--help` hangs.
 const REFRESH: Duration = Duration::from_secs(10 * 60);
 
+/// How long a probe nobody reads keeps asking. A `claude` found at a new
+/// path (an npm shim replaced by a native install, say) gets a probe of
+/// its own; the old path's stops a day after its last read.
+const IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// When a probe asks again, and how long its answers hold.
 #[derive(Debug, Clone, Copy)]
 struct Timing {
     every: Duration,
     retry: Duration,
     valid: Duration,
+    idle: Duration,
 }
 
 const TIMING: Timing = Timing {
     every: ASK_EVERY,
     retry: RETRY,
     valid: REFRESH,
+    idle: IDLE,
 };
 
 type Key = (PathBuf, String);
 
-static PROBES: Mutex<BTreeMap<Key, Probe>> = Mutex::new(BTreeMap::new());
+/// Each probe, and when it was last read.
+static PROBES: Mutex<BTreeMap<Key, (Probe, Instant)>> = Mutex::new(BTreeMap::new());
 
 /// [`help_has`] without waiting: `None` until a thread of its own has the
 /// answer. The first call for a program and flag starts that thread, which
-/// asks `--help` again every five minutes for the life of the server (a
-/// minute after a failure); later calls only read its answer. An answer
-/// is trusted for ten minutes; one that could not be read is `None`.
+/// asks `--help` again every five minutes (a minute after a failure) until
+/// nobody has called for a day; later calls only read its answer. An
+/// answer is trusted for ten minutes; one that could not be read is `None`.
 pub fn help_has_later(program: &Path, flag: &str) -> Option<bool> {
     keep_asking(program, flag, TIMING, help_text);
     help_answer(program, flag)
@@ -807,13 +820,14 @@ pub fn help_answer(program: &Path, flag: &str) -> Option<bool> {
 fn answer(program: &Path, flag: &str, valid: Duration) -> Option<bool> {
     let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
     match probes.get(&(program.to_path_buf(), flag.to_string())) {
-        Some(Probe::Known(has, at)) if at.elapsed() < valid => Some(*has),
+        Some((Probe::Known(has, at), _)) if at.elapsed() < valid => Some(*has),
         _ => None,
     }
 }
 
 /// Starts the thread that asks `help` about `flag` now and again, unless
-/// one already does.
+/// one already does; either way the probe counts as read now. The thread
+/// ends, and forgets its answer, once nobody has read it for `timing.idle`.
 fn keep_asking(
     program: &Path,
     flag: &str,
@@ -823,10 +837,11 @@ fn keep_asking(
     let key = (program.to_path_buf(), flag.to_string());
     {
         let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
-        if probes.contains_key(&key) {
+        if let Some((_, read)) = probes.get_mut(&key) {
+            *read = Instant::now();
             return;
         }
-        probes.insert(key.clone(), Probe::Asking);
+        probes.insert(key.clone(), (Probe::Asking, Instant::now()));
     }
     thread::spawn(move || {
         loop {
@@ -837,11 +852,21 @@ fn keep_asking(
                 ),
                 None => (Probe::Failed, timing.retry),
             };
-            PROBES
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key.clone(), probe);
+            {
+                let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(entry) = probes.get_mut(&key) {
+                    entry.0 = probe;
+                }
+            }
             thread::sleep(wait);
+            let mut probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
+            if probes
+                .get(&key)
+                .is_some_and(|(_, read)| read.elapsed() >= timing.idle)
+            {
+                probes.remove(&key);
+                return;
+            }
         }
     });
 }
@@ -851,6 +876,7 @@ pub(crate) use h7_backend::proc::hide_console;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn read_events(stdin: &Stdin, stdout: &[u8], stderr: &'static [u8]) -> Vec<Event> {
         let (events, received) = mpsc::channel();
@@ -985,7 +1011,7 @@ mod tests {
 
     fn state(program: &Path) -> Probe {
         let probes = PROBES.lock().unwrap_or_else(PoisonError::into_inner);
-        probes[&(program.to_path_buf(), FLAG.to_string())]
+        probes[&(program.to_path_buf(), FLAG.to_string())].0
     }
 
     /// Waits up to 10 seconds for the probe of `program` to be `want`.
@@ -1010,6 +1036,7 @@ mod tests {
             every: Duration::ZERO,
             retry: Duration::ZERO,
             valid: REFRESH,
+            idle: IDLE,
         };
         let asks = scripted(program, timing);
         assert!(matches!(state(program), Probe::Asking));
@@ -1033,6 +1060,7 @@ mod tests {
             every: Duration::ZERO,
             retry: Duration::from_secs(3600),
             valid: REFRESH,
+            idle: IDLE,
         };
         let asks = scripted(program, timing);
         asks.send(None).unwrap();
@@ -1040,6 +1068,52 @@ mod tests {
         asks.send(Some(LISTS)).unwrap();
         thread::sleep(Duration::from_millis(200));
         assert!(matches!(state(program), Probe::Failed));
+    }
+
+    // A probe nobody reads stops: the old path of a `claude` that moved
+    // is not asked for the life of the server. One that is read goes on.
+    #[test]
+    fn a_probe_nobody_reads_stops() {
+        let program = Path::new("no-such-claude-for-the-idle-test");
+        let timing = Timing {
+            every: Duration::from_millis(5),
+            retry: Duration::from_millis(5),
+            valid: REFRESH,
+            idle: Duration::from_millis(200),
+        };
+        let key = (program.to_path_buf(), FLAG.to_string());
+        let asked = Arc::new(AtomicUsize::new(0));
+        fn help(asked: &Arc<AtomicUsize>) -> impl FnMut(&Path) -> Option<String> + Send + 'static {
+            let asked = Arc::clone(asked);
+            move |_| {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Some(LISTS.to_string())
+            }
+        }
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(500) {
+            keep_asking(program, FLAG, timing, help(&asked));
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            PROBES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains_key(&key)
+        );
+        let start = Instant::now();
+        while PROBES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&key)
+        {
+            assert!(start.elapsed() < Duration::from_secs(10), "still asking");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = asked.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(asked.load(Ordering::SeqCst), stopped);
+        assert_eq!(answer(program, FLAG, REFRESH), None);
     }
 
     // A probe already running is not started again: later calls only read.
@@ -1050,6 +1124,7 @@ mod tests {
             every: Duration::ZERO,
             retry: Duration::ZERO,
             valid: REFRESH,
+            idle: IDLE,
         };
         let asks = scripted(program, timing);
         keep_asking(program, FLAG, timing, |_| Some(DROPS.into()));
@@ -1068,6 +1143,7 @@ mod tests {
             every: Duration::ZERO,
             retry: Duration::ZERO,
             valid: REFRESH,
+            idle: IDLE,
         };
         let asks = scripted(program, timing);
         asks.send(Some(LISTS)).unwrap();
@@ -1094,6 +1170,7 @@ mod tests {
             every: Duration::ZERO,
             retry: Duration::ZERO,
             valid,
+            idle: IDLE,
         };
         let asks = scripted(program, timing);
         asks.send(Some(LISTS)).unwrap();

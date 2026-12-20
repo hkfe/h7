@@ -83,6 +83,9 @@ pub enum Change {
     },
     /// The main agent's todo list.
     Todos(Vec<Todo>),
+    /// An open approval or question of an agent that ended: it can no
+    /// longer be answered. The session withdraws it.
+    Withdrawn(String),
 }
 
 struct Entry {
@@ -316,6 +319,11 @@ impl Agents {
     }
 
     fn finish(&mut self, id: &str, state: AgentState, result: &str, now_ms: u64) -> Vec<Change> {
+        let mut open: Vec<String> = (self.waiting.iter())
+            .filter(|(_, a)| *a == id)
+            .map(|(request, _)| request.clone())
+            .collect();
+        open.sort();
         self.waiting.retain(|_, a| a != id);
         let Some(entry) = self.entry_mut(id) else {
             return Vec::new();
@@ -325,6 +333,7 @@ impl Agents {
         agent.ended_at = Some(now_ms);
         agent.result = (!result.is_empty()).then(|| cut(result, 160));
         let mut changes = vec![Change::Agent(agent.clone())];
+        changes.extend(open.into_iter().map(Change::Withdrawn));
         // A failed agent (stopped, say) gets no result for the Tasks it was
         // still waiting on: those children failed with it. A launched
         // background child works on.

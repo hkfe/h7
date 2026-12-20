@@ -53,8 +53,9 @@ impl ClaudeBackend {
     }
 
     /// When on, starts the `--help` probe for the flag on a thread of its
-    /// own, which asks again every five minutes for the life of the
-    /// server, so that chats started after its answer get it. The server
+    /// own, which asks again every five minutes while launches read it
+    /// (it stops a day after the last), so that chats started after its
+    /// answer get it. The server
     /// calls this once at startup; off, `--help` never runs.
     pub fn start_probe(&self) {
         if self.forward_subagent_text {
