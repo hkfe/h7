@@ -188,6 +188,25 @@ class RustTest(Base):
         )
         self.assertEqual(self.tree(crates=crates).rust(), [])
 
+    def test_r10_matches_package_names_not_folders(self):
+        # A driver moved to another folder is still a driver.
+        crates = dict(BASE)
+        crates["server/drivers/claude"] = crate("h7-claude")
+        crates["server/h7-core"] = crate("h7-core", 'h7-claude = { path = "../drivers/claude" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+        crates["server/h7-history"] = crate("h7-history", 'h7-claude = { path = "../drivers/claude" }\n')
+        crates["server/h7-core"] = crate("h7-core", 'h7-history = { path = "../h7-history" }\n')
+        problems = self.tree(crates=crates).rust()
+        self.assertRule(problems, "R10")
+        self.assertIn("through server/h7-history", problems[0])
+        # So is h7-core in another folder.
+        crates = dict(BASE)
+        del crates["server/h7-core"]
+        crates["server/core"] = crate("h7-core", 'h7-claude = { path = "../h7-claude" }\n')
+        crates["server/h7-claude"] = crate("h7-claude")
+        crates["server/h7-server"] = crate("h7-server", 'h7-core = { path = "../core" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R10")
+
     def test_r7_h7_names_are_path_dependencies(self):
         crates = dict(BASE)
         crates["server/h7-core"] = crate("h7-core", 'h7-protocol = "0.2"\n')

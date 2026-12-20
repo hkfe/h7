@@ -152,9 +152,13 @@ impl Core {
         home::trust(&self.h7_home, dir)
     }
 
-    /// The `claude` executable.
+    /// The `claude` executable: `[backends.claude].program`, read now,
+    /// else the top-level `claude`, else the one on the PATH.
     pub fn claude_program(&self) -> PathBuf {
-        self.config.claude.clone().unwrap_or_else(default_claude)
+        let table = config::get(&self.h7_home, &["backends"]).unwrap_or_default();
+        backends::claude_program(table.as_ref())
+            .or_else(|| self.config.claude.clone())
+            .unwrap_or_else(default_claude)
     }
 
     /// Chats, pinned first, then this folder's, newest first. A name given
@@ -474,6 +478,7 @@ fn entry_event(entry: Entry) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use h7_backend::Backend;
 
     #[test]
     fn an_npm_install_of_claude_is_found_as_claude_cmd_on_windows() {
@@ -491,5 +496,52 @@ mod tests {
         let path = std::env::join_paths([&npm, &other]).ok();
         assert_eq!(claude_on_path(true, path), PathBuf::from("claude"));
         assert_eq!(claude_on_path(true, None), PathBuf::from("claude"));
+    }
+
+    /// Records the `claude` each session is given.
+    #[derive(Default)]
+    struct Recording(std::sync::Mutex<Vec<PathBuf>>);
+
+    impl BackendFactory for Recording {
+        fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend> {
+            self.0.lock().unwrap().push(program);
+            Arc::new(h7_backend::fake::FakeBackend::new("claude"))
+        }
+
+        fn built_in(&self) -> &[&str] {
+            &[]
+        }
+
+        fn backend(&self, _: &str, _: Option<PathBuf>) -> Option<Arc<dyn Backend>> {
+            None
+        }
+
+        fn acp(
+            &self,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: &[(String, String)],
+        ) -> Option<Arc<dyn Backend>> {
+            None
+        }
+    }
+
+    #[test]
+    fn sessions_run_the_claude_of_backends_claude() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("h7");
+        std::fs::create_dir_all(&home).unwrap();
+        let config = "claude = \"/top/claude\"\n[backends.claude]\nprogram = \"/opt/claude\"\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let factory = Arc::new(Recording::default());
+        let core = Core::new(home.clone(), dir.path().join("claude"), factory.clone()).unwrap();
+        drop(core.open(Open::New(dir.path().to_path_buf())).unwrap());
+        drop(core.dormant("chat", dir.path().to_path_buf()));
+        let opt = PathBuf::from("/opt/claude");
+        assert_eq!(*factory.0.lock().unwrap(), [opt.clone(), opt]);
+        // Without it, the top-level `claude`.
+        std::fs::write(home.join("config.toml"), "claude = \"/top/claude\"\n").unwrap();
+        assert_eq!(core.claude_program(), PathBuf::from("/top/claude"));
     }
 }

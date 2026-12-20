@@ -40,12 +40,8 @@ impl BackendFactory for Drivers {
         command: &[String],
         env: &[(String, String)],
     ) -> Option<Arc<dyn Backend>> {
-        Some(Arc::new(agent(id, name, command, env)))
+        Some(Arc::new(AcpBackend::custom(id, name, command, env)))
     }
-}
-
-fn agent(id: &str, name: &str, command: &[String], env: &[(String, String)]) -> AcpBackend {
-    AcpBackend::custom(id, name, command, env)
 }
 
 fn on_path(name: &str) -> PathBuf {
@@ -87,9 +83,10 @@ mod tests {
         let acp = Drivers.acp("my-agent", "My agent", &command, &env).unwrap();
         assert_eq!((acp.id(), acp.name()), ("my-agent", "My agent"));
         // The arguments stay whole and the environment is kept.
-        let built = agent("my-agent", "My agent", &command, &env);
-        assert_eq!(built.args(), ["--acp", "a b"]);
-        assert_eq!(built.env(), env.as_slice());
+        let acp: Arc<dyn std::any::Any + Send + Sync> = acp;
+        let acp = acp.downcast::<AcpBackend>().unwrap();
+        assert_eq!(acp.args(), ["--acp", "a b"]);
+        assert_eq!(acp.env(), env.as_slice());
     }
 
     #[test]

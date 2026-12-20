@@ -193,6 +193,17 @@ impl Backends {
     }
 }
 
+/// `[backends.claude].program`, if that table is one H7 can use (as
+/// [`Backends::from_table`] reads it): the `claude` every session runs.
+pub fn claude_program(table: Option<&toml::Value>) -> Option<PathBuf> {
+    let value = table?.get(DEFAULT).filter(|v| v.is_table())?;
+    let config: BackendConfig = value.clone().try_into().ok()?;
+    if config.kind.is_some() || !config.command.is_empty() {
+        return None;
+    }
+    config.program
+}
+
 fn custom(factory: &dyn BackendFactory, id: &str, config: &BackendConfig) -> Result<Entry, String> {
     match config.kind.as_deref() {
         Some("acp") => {}

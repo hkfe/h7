@@ -36,9 +36,9 @@ true` (through the root [workspace.dependencies]).
     R9  a leaf crate (LEAVES: the backend seam, server/h7-backend) depends
         on no internal crate, so every driver can use it without a cycle
     R10 h7-core has no normal or build dependency on a driver crate
-        (DRIVERS), directly or through other internal crates: h7-server
-        builds the drivers (BackendFactory); core's tests may still use
-        one as a dev-dependency
+        (DRIVERS, matched by package name wherever it lives), directly or
+        through other internal crates: h7-server builds the drivers
+        (BackendFactory); core's tests may still use one as a dev-dependency
 
 TypeScript rule.
 
@@ -85,11 +85,11 @@ PUBLIC_PATHS: tuple[str, ...] = (
 LEAVES: dict[str, str] = {
     "server/h7-backend": "the backend seam: every driver (h7-claude, h7-codex, h7-acp) and h7-core use it",
 }
-#: R10: the driver crates, one per agent CLI.
-DRIVERS: tuple[str, ...] = ("server/h7-claude", "server/h7-codex", "server/h7-acp")
-#: R10: crates that build no driver themselves, -> who does.
+#: R10: the driver crates by package name, one per agent CLI.
+DRIVERS: tuple[str, ...] = ("h7-claude", "h7-codex", "h7-acp")
+#: R10: crates (by package name) that build no driver themselves, -> who does.
 NO_DRIVERS: dict[str, str] = {
-    "server/h7-core": "h7-server builds the drivers through a BackendFactory",
+    "h7-core": "h7-server builds the drivers through a BackendFactory",
 }
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
@@ -257,10 +257,10 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
                     "or add an ALLOW entry with a reason."
                 )
                 continue
-            if crate.dir in NO_DRIVERS and target.dir in DRIVERS and dep.kind != "dev-dependencies":
+            if crate.name in NO_DRIVERS and target.name in DRIVERS and dep.kind != "dev-dependencies":
                 problems.append(
-                    f"check-deps: {crate.dir} -> {target.dir} ({dep.kind}): R10: {crate.dir} depends on no "
-                    f"driver crate ({NO_DRIVERS[crate.dir]}). Take the driver as an `Arc<dyn Backend>`, "
+                    f"check-deps: {crate.dir} -> {target.dir} ({dep.kind}): R10: {crate.name} depends on no "
+                    f"driver crate ({NO_DRIVERS[crate.name]}). Take the driver as an `Arc<dyn Backend>`, "
                     "or add an ALLOW entry with a reason."
                 )
                 continue
@@ -305,24 +305,23 @@ def _indirect_drivers(by_dir: dict[str, Crate]) -> list[str]:
     driver along normal and build dependencies. The direct edge is
     reported in rust_problems."""
     problems = []
-    for start in NO_DRIVERS:
-        if start not in by_dir:
-            continue
+    for start in sorted(d for d, c in by_dir.items() if c.name in NO_DRIVERS):
+        why = NO_DRIVERS[by_dir[start].name]
         # The internal crates reached so far, -> the chain that reached them.
         seen: dict[str, list[str]] = {}
         todo = [(d.path, [start]) for d in by_dir[start].deps if d.kind != "dev-dependencies" and d.path in by_dir]
         while todo:
             here, chain = todo.pop()
-            if here in seen or here in DRIVERS:
+            if here in seen or by_dir[here].name in DRIVERS:
                 continue
             seen[here] = chain + [here]
             for dep in by_dir[here].deps:
                 if dep.kind == "dev-dependencies" or dep.path not in by_dir:
                     continue
-                if dep.path in DRIVERS and (start, dep.path) not in ALLOW:
+                if by_dir[dep.path].name in DRIVERS and (start, dep.path) not in ALLOW:
                     problems.append(
                         f"check-deps: {start} -> {dep.path} (through {' -> '.join(seen[here][1:])}): R10: "
-                        f"{start} depends on no driver crate ({NO_DRIVERS[start]}), not even through another "
+                        f"{start} depends on no driver crate ({why}), not even through another "
                         "internal crate. Take the driver as an `Arc<dyn Backend>`, or add an ALLOW entry with a reason."
                     )
                 todo.append((dep.path, seen[here]))

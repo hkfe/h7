@@ -1,6 +1,7 @@
 //! The traits every agent CLI implements: a [`Backend`] starts
 //! [`Driver`]s, one per running chat.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
@@ -49,8 +50,9 @@ pub struct Probe {
     pub why: Option<String>,
 }
 
-/// An agent CLI H7 can run threads on.
-pub trait Backend: Send + Sync {
+/// An agent CLI H7 can run threads on. `Any`, so a test can see the
+/// driver a factory built.
+pub trait Backend: Any + Send + Sync {
     /// Its id in config and on the wire: `claude`, `codex`, `gemini`, ...
     fn id(&self) -> &str;
     /// Its name for people.
