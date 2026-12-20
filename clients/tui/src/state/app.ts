@@ -202,10 +202,13 @@ export class App {
    * The thread the connection is on while the window shows another, or
    * missed its events (an overtaken attach put it there): its transcript
    * and the events after it, to show when a later attach to it comes with
-   * none, or the latest one fails. Its status and panel pieces too: the
-   * server sends those once, after that attach's reply.
+   * none, or the latest one fails. Its status, panel and label pieces
+   * too: the server sends those once, after that attach's reply. `seq` is
+   * its last event's.
    */
-  private onThread: { session: SessionInfo; transcript: Event[]; bars: UiMessage[] } | undefined
+  private onThread: { session: SessionInfo; transcript: Event[]; seq: number; pieces: UiMessage[] } | undefined
+  /** The shown thread's last event, as far as the window has it: an attach reply that has no newer one brought nothing it missed. */
+  private shownSeq: number | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
   reconnecting = false
   /** It dropped because the server was stopped on purpose (`h7 stop`): the window waits for one to appear. */
@@ -300,7 +303,9 @@ export class App {
    * that comes into sight (new, or no longer hidden by a screen, a view,
    * the picker, the `/` menu or editing) waits `GUARD_MS` before it takes
    * its keys, and the composer coming back after one waits as long before
-   * Enter sends. A new card on top starts with its first option.
+   * Enter sends. An approval being edited that comes back into sight
+   * (after a screen or a view) waits too: its Enter approves. A new card
+   * on top starts with its first option.
    */
   private noteFront() {
     const top = this.cards[0]
@@ -314,7 +319,7 @@ export class App {
     const before = this.frontKey
     this.frontKey = front
     if (guardedFront(front)) this.guardFrom = this.now()
-    else if ((front === "input" || front === "edit") && (guardedFront(before) || before === "edit")) this.inputFrom = this.now()
+    else if (front === "edit" || (front === "input" && (guardedFront(before) || before === "edit"))) this.inputFrom = this.now()
   }
 
   /**
@@ -464,7 +469,10 @@ export class App {
     // The shown thread was closed (from another window, or a plugin). Not
     // one the window already left for a thread it is about to show.
     const shown = this.session?.session_id
-    if (shown !== undefined && shown === this.on && (message.removed ?? []).includes(shown)) void this.moveOn(shown)
+    const removed = message.removed ?? []
+    if (shown !== undefined && shown === this.on && removed.includes(shown)) void this.moveOn(shown)
+    // The thread the connection was on is gone: it is on none now.
+    if (this.on !== undefined && removed.includes(this.on)) this.on = undefined
     this.changed()
   }
 
@@ -755,8 +763,12 @@ export class App {
    * transcript. When an overtaken attach put the connection there, the
    * window shows what it kept of that attach (`onThread`). The window never
    * leaves a thread on its own: a detach could end one nobody else is on.
+   * A reply for the shown thread with no event the window does not have
+   * (it went to another and back before anything happened) changes
+   * nothing shown either.
+   *
    * A latest attach that fails leaves the window on the thread the
-   * connection is on.
+   * connection is on; if that thread is gone, it opens the shown one again.
    */
   private async attach(request: Extract<Request, { type: "session.open" }>) {
     const n = ++this.attaches
@@ -765,31 +777,52 @@ export class App {
         const id = reply.session.session_id
         const again = id === this.on
         this.on = id
-        if (!again) this.onThread = { session: reply.session, transcript: [...reply.transcript], bars: [] }
+        // Back on the shown thread, which missed nothing: what shows is current.
+        const current = !again && !this.reconnecting && id === this.session?.session_id && reply.seq === this.shownSeq
+        if (current) {
+          this.onThread = undefined
+          // The server sends its status and panel pieces again, after this reply.
+          this.views.clearBars()
+        } else if (!again) this.onThread = { session: reply.session, transcript: [...reply.transcript], seq: reply.seq, pieces: [] }
         else if (this.onThread) this.onThread.session = reply.session
-        if (n !== this.attaches) return
+        if (n !== this.attaches) return current ? this.kept(reply.session) : undefined
         const held = this.onThread
         this.onThread = undefined
         // The shown thread, never left: nothing it shows changes.
-        if (again && held === undefined && id === this.session?.session_id) return this.kept(reply.session)
-        this.show(reply.session, again ? (held?.transcript ?? []) : reply.transcript)
-        if (again && held) this.restoreBars(held.bars)
+        if ((current || again) && held === undefined && id === this.session?.session_id) return this.kept(reply.session)
+        if (again) this.show(reply.session, held?.transcript ?? [], held?.seq)
+        else this.show(reply.session, reply.transcript, reply.seq)
+        if (again && held) this.restorePieces(held.pieces)
       })
     } catch (error) {
       const held = this.onThread
+      const shown = this.session?.session_id
       if (n === this.attaches && held) {
         this.onThread = undefined
-        this.show(held.session, held.transcript)
-        this.restoreBars(held.bars)
+        this.show(held.session, held.transcript, held.seq)
+        this.restorePieces(held.pieces)
+      } else if (n === this.attaches && shown !== undefined && this.on !== shown && !this.reconnecting && !this.movingOn && !this.gone.has(shown)) {
+        // The thread an overtaken attach put the connection on was closed
+        // since: the window is on none, so it opens the shown one again.
+        void this.rejoin(shown)
       }
       throw error
     }
   }
 
-  /** Puts back the status and panel pieces an overtaken attach's thread was sent: none come again. */
-  private restoreBars(bars: UiMessage[]) {
-    for (const message of bars) this.views.take(message.piece, message.ui_id)
-    if (bars.length > 0) this.changed()
+  /** Opens the shown thread again; one the server no longer has leaves a new chat. */
+  private async rejoin(sessionId: string) {
+    try {
+      await this.openSession(sessionId)
+    } catch (error) {
+      await this.failed("could not open the chat again", error, sessionId)
+    }
+  }
+
+  /** Puts back the status, panel and label pieces an overtaken attach's thread was sent: none come again. */
+  private restorePieces(pieces: UiMessage[]) {
+    for (const message of pieces) this.piece(message)
+    if (pieces.length > 0) this.changed()
   }
 
   /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */
@@ -799,6 +832,7 @@ export class App {
     this.serverStopped = stopped
     this.on = undefined
     this.onThread = undefined
+    this.shownSeq = undefined
     this.changed()
   }
 
@@ -861,8 +895,8 @@ export class App {
     }
   }
 
-  /** Shows an opened session: its transcript goes to history once. */
-  private show(session: SessionInfo, transcript: Event[]) {
+  /** Shows an opened session: its transcript, up to event `seq`, goes to history once. */
+  private show(session: SessionInfo, transcript: Event[], seq: number | undefined) {
     // Popups belong to the chat they were opened on: a box left open would
     // act for that chat from this one. They close, and their scripts hear it.
     const before = this.session
@@ -878,6 +912,7 @@ export class App {
     const rejoin = before?.session_id === session.session_id
     const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
     this.session = session
+    this.shownSeq = seq
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
@@ -915,8 +950,9 @@ export class App {
     }
     this.setBusy(now.busy)
     this.worked = undefined
-    // A screen kept through a rejoin that shows a subagent: its transcript comes whole again.
-    if (rejoin) {
+    // A screen kept through a rejoin that shows a subagent: its transcript
+    // comes whole again. Not after a reconnect: the screens go then.
+    if (rejoin && !this.reconnecting) {
       for (const screen of this.views.screens.values()) {
         if (screen.view && !this.agentTranscripts.isComplete(screen.view)) this.fetchAgent(screen.view)
       }
@@ -958,10 +994,14 @@ export class App {
   }
 
   private event(message: EventMessage) {
-    if (message.session_id === this.onThread?.session.session_id) this.onThread.transcript.push(message.event)
+    if (message.session_id === this.onThread?.session.session_id) {
+      this.onThread.transcript.push(message.event)
+      this.onThread.seq = message.seq
+    }
     // Another thread's: one this window left, or one an attach overtaken
     // by a later one opened.
     if (message.session_id !== this.session?.session_id) return
+    this.shownSeq = message.seq
     this.follow(message.event)
     this.changed()
   }
@@ -1070,7 +1110,7 @@ export class App {
   private ui(message: UiMessage) {
     const id = message.session_id
     const piece = message.piece
-    if (id !== undefined && id === this.onThread?.session.session_id && (piece.kind === "status" || piece.kind === "panel")) this.onThread.bars.push(message)
+    if (id !== undefined && id === this.onThread?.session.session_id && (piece.kind === "status" || piece.kind === "panel" || piece.kind === "label")) this.onThread.pieces.push(message)
     // A pick answered anywhere closes here; one about another thread
     // shows here too, named after that thread.
     const elsewhere = id !== undefined && id !== this.session?.session_id

@@ -4,9 +4,9 @@
 
 import { afterEach, expect, test } from "bun:test"
 
-import { type Attached, Client, type EventMessage, type UiMessage } from "../src/connection/client"
+import { type Attached, Client, type EventMessage, type SessionsChangedMessage, type UiMessage } from "../src/connection/client"
 import type { ClientMessage, Event, SessionInfo, SessionResult } from "../src/protocol"
-import { App, type Server } from "../src/state/app"
+import { App, GUARD_MS, type Server } from "../src/state/app"
 import { press, type, waitFor, type World, world } from "./helpers"
 
 let w: World | undefined
@@ -123,6 +123,7 @@ test("rapid switches end on the last thread, and the window never sends detach o
 function held(now = () => 1_000_000) {
   let toEvent: (m: EventMessage) => void = () => {}
   let toUi: (m: UiMessage) => void = () => {}
+  let toSessions: (m: SessionsChangedMessage) => void = () => {}
   const replies: { answer: (result: SessionResult) => void; refuse: (error: Error) => void }[] = []
   const requests: Record<string, unknown>[] = []
   const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "commands.list": { commands: [] }, "chats.list": { chats: [] } }
@@ -145,11 +146,15 @@ function held(now = () => 1_000_000) {
     }) as Server["request"],
     onEvent: (h) => void (toEvent = h),
     onUi: (h) => void (toUi = h),
+    onSessions: (h) => void (toSessions = h),
   }
   const app = new App(server, { cwd: "/w", version: "0.1.0", now, clipboard: async () => undefined })
   const info = (id: string, change: Partial<SessionInfo> = {}): SessionInfo => ({ session_id: id, rev: 1, title: "", pinned: false, cwd: "/w", mode: "default", busy: true, waiting: false, attached_clients: 1, chat_id: `c-${id}`, ...change })
   const event = (session_id: string, seq: number, event: Event) => toEvent({ type: "event", session_id, seq, event })
   const piece = (session_id: string, key: string) => toUi({ type: "ui", ui_id: key, session_id, piece: { kind: "status", key, text: key } })
+  const label = (session_id: string, target: string, text: string) => toUi({ type: "ui", ui_id: `l-${target}`, session_id, piece: { kind: "label", target, text } })
+  /** Another window closed thread `id`. */
+  const removed = (id: string) => toSessions({ type: "sessions_changed", sessions: [], removed: [id] } as SessionsChangedMessage)
   const screen = (session_id: string, key: string, agent_id: string) =>
     toUi({ type: "ui", ui_id: key, session_id, piece: { kind: "screen", key, lines: [], view: { agent_id } } as UiMessage["piece"] })
   /** Answers the oldest open or attach still waiting. */
@@ -162,7 +167,7 @@ function held(now = () => 1_000_000) {
     while (replies.length === 0) await Bun.sleep(1)
     replies.shift()!.refuse(new Error(message))
   }
-  return { app, event, piece, screen, reply, refuse, requests, answers, info }
+  return { app, event, piece, label, removed, screen, reply, refuse, requests, answers, info }
 }
 
 const user = (text: string): Event => ({ kind: "user", text })
@@ -247,6 +252,7 @@ test("a failed switch after overtaken ones shows the thread the connection is on
   const moves = [h.app.openSession("s2"), h.app.openSession("s2"), h.app.open("nope")]
   await h.reply("s2", [user("two")], 1)
   h.piece("s2", "two")
+  h.label("s2", "t1", "pondering")
   await h.reply("s2", [], 1)
   h.event("s2", 2, ask("r1"))
   expect(h.app.session!.session_id).toBe("s1")
@@ -257,6 +263,7 @@ test("a failed switch after overtaken ones shows the thread the connection is on
   expect(texts(h.app)).toEqual(["two"])
   expect(asks(h.app)).toEqual(["r1"])
   expect(h.app.segments.has("two")).toBe(true)
+  expect(h.app.transcript.labels.get("t1")?.text).toBe("pondering")
   // Its events go on showing.
   h.event("s2", 3, user("later"))
   expect(texts(h.app)).toEqual(["two", "later"])
@@ -276,6 +283,7 @@ test("going back to the shown thread through another shows what it missed", asyn
   await h.reply("s1", [user("one"), ask("r1")], 2)
   // Sent once, after that reply, while s1 still shows.
   h.piece("s1", "one")
+  h.label("s1", "t1", "pondering")
   h.event("s1", 3, ask("r2"))
   await h.reply("s1", [], 3)
   await Promise.all(moves)
@@ -283,6 +291,7 @@ test("going back to the shown thread through another shows what it missed", asyn
   expect(texts(h.app)).toEqual(["one"])
   expect(asks(h.app)).toEqual(["r1", "r2"])
   expect(h.app.segments.has("one")).toBe(true)
+  expect(h.app.transcript.labels.get("t1")?.text).toBe("pondering")
   expect(leaves(h)).toEqual([])
 })
 
@@ -320,11 +329,96 @@ test("going back to the shown thread through another fetches a kept screen's sub
   await waitFor(() => fetches() === 1, "the first fetch")
   const moves = [h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s1")]
   await h.reply("s2", [user("two")], 1)
-  await h.reply("s1", [user("one")], 1)
-  await h.reply("s1", [], 1)
+  // s1 went on while the window was on s2: it is shown again from this reply.
+  await h.reply("s1", [user("one"), user("more")], 2)
+  await h.reply("s1", [], 2)
   await Promise.all(moves)
+  expect(texts(h.app)).toEqual(["one", "more"])
   expect(h.app.screens.has("watch")).toBe(true)
   expect(fetches()).toBe(2)
+})
+
+// Round 18: A, B, A, A from A, before any reply, with nothing new on A.
+// The last reply rebuilt A: the user's own notices, its scroll and its
+// unfolded items went.
+test("going to another thread and back before anything happened changes nothing shown", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  h.app.transcript.notice("the help text", "info")
+  const transcript = h.app.transcript
+  const moves = [h.app.openSession("s1"), h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s1")]
+  await h.reply("s1", [], 1)
+  await h.reply("s2", [user("two")], 1)
+  await h.reply("s1", [user("one")], 1)
+  h.piece("s1", "one")
+  await h.reply("s1", [], 1)
+  await Promise.all(moves)
+  expect(h.app.session!.session_id).toBe("s1")
+  expect(h.app.transcript).toBe(transcript)
+  expect(h.app.transcript.items.some((i) => i.kind === "notice" && i.text === "the help text")).toBe(true)
+  expect(h.app.segments.has("one")).toBe(true)
+  // Its events go on showing.
+  h.event("s1", 2, user("later"))
+  expect(texts(h.app)).toEqual(["one", "later"])
+  expect(leaves(h)).toEqual([])
+})
+
+// Round 18: from A, B then a chat that cannot open; B was closed between
+// the two replies. The window showed A on a connection that was on no thread.
+test("a failed switch whose overtaken thread was closed meanwhile opens the shown thread again", async () => {
+  const h = held()
+  const first = h.app.open("c-s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const moves = [h.app.openSession("s2"), h.app.open("nope")]
+  await h.reply("s2", [user("two")], 1)
+  h.removed("s2")
+  await h.refuse("no chat nope")
+  const results = await Promise.allSettled(moves)
+  expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"])
+  // The window asks for its thread again.
+  await waitFor(() => h.requests.filter((r) => r.type === "session.open").length === 4, "the rejoin")
+  expect(h.requests.at(-1)).toMatchObject({ type: "session.open", session_id: "s1" })
+  await h.reply("s1", [user("one")], 1)
+  expect(h.app.session!.session_id).toBe("s1")
+  expect(texts(h.app)).toEqual(["one"])
+  h.event("s1", 2, user("later"))
+  expect(texts(h.app)).toEqual(["one", "later"])
+  expect(leaves(h)).toEqual([])
+})
+
+// Round 18: an approval's input being edited, under a screen, through a
+// reconnect. The screen went and the edit came back in front at once: a
+// reflex Enter approved the tool.
+test("an approval edit back in front after a reconnect waits out the guard, and no dropped screen is fetched", async () => {
+  let t = 1_000_000
+  const h = held(() => t)
+  h.answers["session.agent"] = { agent: undefined, events: [], next: 0 }
+  const first = h.app.open("c-s1")
+  await h.reply("s1", [user("one"), ask("r1")], 2)
+  await first
+  t += GUARD_MS
+  type(h.app, "e")
+  expect(h.app.editing).toBe("r1")
+  h.screen("s1", "watch", "a1")
+  const fetches = () => h.requests.filter((r) => r.type === "session.agent").length
+  await waitFor(() => fetches() === 1, "the first fetch")
+  t += 10_000
+  h.app.lost()
+  const back = h.app.reconnected()
+  await h.reply("s1", [user("one"), ask("r1")], 2)
+  await back
+  expect(h.app.screens.has("watch")).toBe(false)
+  expect(h.app.editing).toBe("r1")
+  expect(fetches()).toBe(1)
+  const approvals = () => h.requests.filter((r) => r.type === "session.approve").length
+  press(h.app, "enter")
+  expect(approvals()).toBe(0)
+  t += GUARD_MS
+  press(h.app, "enter")
+  expect(approvals()).toBe(1)
 })
 
 // Round 3: a failed switch showed the thread the connection is on from its
