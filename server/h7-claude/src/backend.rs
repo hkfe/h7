@@ -313,7 +313,8 @@ mod tests {
 
     #[test]
     fn claude_caps_say_reads_are_not_asked_about() {
-        let caps = ClaudeBackend::new("claude").caps();
+        // A program that is not there: the steer probe runs nothing.
+        let caps = ClaudeBackend::new("no-such-claude-anywhere").caps();
         assert!(!caps.gate.asks.contains(&AskKind::Reads));
         assert!(caps.gate.asks.contains(&AskKind::Commands));
         assert_eq!(

@@ -422,7 +422,7 @@ export class MockServer {
           delete item.waits
           if (s.info.busy) {
             s.queued.unshift(item)
-            this.emit(s, { kind: "notice", text: "It goes next: Claude cannot take a message in the middle of a turn, so it is sent when this turn ends.", level: "info" })
+            this.emit(s, { kind: "notice", text: "It goes next: this CLI cannot take a message in the middle of a turn, so it is sent when this turn ends.", level: "info" })
           }
         }
         this.ok(c, m.id)

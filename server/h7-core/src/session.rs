@@ -594,8 +594,8 @@ impl Session {
                 state.queued.move_to(id, rev, 0)?;
                 state.queued.resume();
                 state.broadcast(Event::Notice {
-                    text: "It goes next: Claude cannot take a message in the middle of \
-                           a turn, so it is sent when this turn ends."
+                    text: "It goes next: this CLI cannot take a message in the middle \
+                           of a turn, so it is sent when this turn ends."
                         .into(),
                 });
                 return Ok(());
@@ -774,8 +774,8 @@ impl Session {
         let why = match steers {
             true => "Queued first: it is sent when this turn ends.",
             false => {
-                "Queued first: Claude cannot take a message in the middle of a turn \
-                 here, so it is sent when this turn ends."
+                "Queued first: this CLI cannot take a message in the middle of a \
+                 turn here, so it is sent when this turn ends."
             }
         };
         self.send_held(text, images, None, Some(why))

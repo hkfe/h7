@@ -1317,3 +1317,30 @@ async fn a_message_a_window_heard_was_queued_survives_a_crash() {
     let again = listed(&mut c, ASKING_CHAT).await;
     assert_eq!(again["queued"][0]["text"], "then the docs", "{again}");
 }
+
+// `steer` was read from `session.send` and nothing tested it: a steer
+// during a turn of a CLI that takes none goes first in the queue.
+#[tokio::test]
+async fn a_steer_during_a_turn_goes_first_in_the_queue() {
+    let server = Server::start();
+    let dir = asking_folder(&server, "chat", 1);
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    a.request(json!({"type":"session.send","session_id":id,"text":"then the docs"}))
+        .await
+        .unwrap();
+    let steer = json!({"type":"session.send","session_id":id,"text":"stop, use tabs","steer":true});
+    a.request(steer).await.unwrap();
+    loop {
+        let seen = a.events_until("notice").await;
+        let text = seen.last().unwrap()["event"]["text"]
+            .as_str()
+            .unwrap_or_default();
+        if text.starts_with("Queued first") {
+            break;
+        }
+    }
+    let queued = sessions(&mut a).await[0]["queued"].clone();
+    assert_eq!(queued[0]["text"], "stop, use tabs", "{queued}");
+    assert_eq!(queued[1]["text"], "then the docs", "{queued}");
+}
