@@ -216,6 +216,48 @@ test("Delete withdraws the picked message, and the pick goes to the next one", a
   expect(w.app.queuePick).toBe(w.app.session!.queued![0]!.id)
 })
 
+test("a paste ends the pick: Delete and Enter then edit and send the pasted text", async () => {
+  w = await world()
+  await waiting(w, ["one", "two"])
+  press(w.app, "up")
+  w.app.paste("hello")
+  expect(w.app.queuePick).toBeUndefined()
+  press(w.app, "delete")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 4, "the pasted message")
+  expect(queueOps(w)).toEqual([])
+  expect((sent(w, "session.send")[3] as { text: string }).text).toBe("hello")
+})
+
+test("a withdraw the server refuses leaves the pick where it is: the message going later ends it", async () => {
+  w = await world()
+  await waiting(w, ["one", "two"])
+  const request = w.client.request.bind(w.client)
+  let refuse = true
+  w.client.request = ((m: Parameters<typeof request>[0]) => {
+    if (refuse && m.type === "session.queue" && m.op.kind === "withdraw") {
+      refuse = false
+      return Promise.reject(Object.assign(new Error("changed"), { code: "bad_request" }))
+    }
+    return request(m)
+  }) as typeof w.client.request
+  press(w.app, "up")
+  press(w.app, "up")
+  press(w.app, "delete")
+  await waitFor(() => w.app.toastText()?.includes("another window") === true, "the refusal")
+  expect(w.app.queuePick).toBe(w.app.session!.queued![0]!.id)
+  // Another window withdraws it: this window's pick ends, not moves to "two".
+  const client = await Client.connect(w.address)
+  others.push(client)
+  const other = new App(client, { cwd: "/work/demo", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
+  await other.open(w.app.session!.chat_id)
+  press(other, "up")
+  press(other, "up")
+  press(other, "delete")
+  await waitFor(() => texts(w.app).length === 1, "this window to hear of it")
+  expect(w.app.queuePick).toBeUndefined()
+})
+
 test("only plain Delete withdraws: Backspace and ctrl or alt+Delete leave the message queued", async () => {
   w = await world()
   await waiting(w, ["one", "two"])

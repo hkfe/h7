@@ -1490,6 +1490,9 @@ export class App {
       return
     }
     this.typed()
+    // A paste ends a queue pick, as a typed letter does: the keys after it
+    // edit the composer, not the picked message.
+    this.queuePick = undefined
     if (this.composer.isEmpty()) this.pickedForClaude = undefined
     // A card hides the composer: a paste goes into an `Other` answer being
     // typed, as one line, and is dropped otherwise.
@@ -2120,7 +2123,8 @@ export class App {
     const queued = this.queued()
     const at = queued.findIndex((q) => q.id === this.queuePick)
     const item = queued[at]
-    if (!item) {
+    // Text in the composer (pasted, say) is what the keys edit.
+    if (!item || !this.composer.isEmpty()) {
       this.queuePick = undefined
       return false
     }
@@ -2139,10 +2143,7 @@ export class App {
       if (at < queued.length - 1) this.pickQueue(at + 1)
       else this.queuePick = undefined
     } else if (key.name === "enter" && !key.shift && plain) this.editQueued(item)
-    else if (key.name === "delete" && !key.shift && plain) {
-      this.queueWithdrew = item.id
-      this.queueOp(item, { kind: "withdraw" })
-    }
+    else if (key.name === "delete" && !key.shift && plain) this.queueOp(item, { kind: "withdraw" })
     else if (key.name === "char" && key.char === "s" && plain) {
       this.queuePick = undefined
       this.queueOp(item, { kind: "send_now" })
@@ -2159,9 +2160,14 @@ export class App {
     const session = this.session
     if (!session) return
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: change the queue once it is back")
+    // A withdraw the server takes moves the pick on; one it refuses does not.
+    if (op.kind === "withdraw") this.queueWithdrew = item.id
     this.server
       .request({ type: "session.queue", session_id: session.session_id, item: item.id, rev: item.rev, op })
-      .catch((error) => this.queueFailed(error, session.session_id))
+      .catch((error) => {
+        if (op.kind === "withdraw" && this.queueWithdrew === item.id) this.queueWithdrew = undefined
+        return this.queueFailed(error, session.session_id)
+      })
   }
 
   /** A change the server refused: the message went, or another window changed it first. */
