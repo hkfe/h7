@@ -329,6 +329,7 @@ export type QueueOp =
   | { "kind": "withdraw" }
   | { "kind": "move", to: number }
   | { "kind": "send_now" }
+  | { "kind": "get" }
 
 export type ErrorCode = "protocol_mismatch" | "bad_request" | "not_found" | "busy" | "claude_failed" | "internal" | "unauthorized" | "forbidden" | "overloaded" | "deadline_exceeded" | "cancelled" | "too_large" | "unavailable" | "unknown";
 
@@ -357,6 +358,12 @@ export type SessionResult = {
 
 export type SessionsListResult = {
   sessions: Array<SessionInfo>,
+};
+
+export type QueueGetResult = {
+  rev: number,
+  text: string,
+  attachments?: Array<Attachment>,
 };
 
 export type CommandsListResult = {

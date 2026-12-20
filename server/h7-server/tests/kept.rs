@@ -878,17 +878,144 @@ async fn a_long_queued_message_is_listed_by_its_start_and_old_clients_get_no_que
         "{}",
         start.len()
     );
-    // A window that saw only its start does not edit it.
-    let change = |op: Value| json!({"type":"session.queue","session_id":id,"item":item["id"],"rev":1,"op":op});
-    let refused = a
-        .request(change(json!({"kind":"edit","text":"short"})))
+    // A window that saw only its start reads it whole, and edits it.
+    let change = |rev: u64, op: Value| json!({"type":"session.queue","session_id":id,"item":item["id"],"rev":rev,"op":op});
+    let whole = a.request(change(1, json!({"kind":"get"}))).await.unwrap();
+    assert_eq!(whole["text"], long);
+    assert_eq!(whole["rev"], 1);
+    let longer = format!("{long} and more");
+    a.request(change(1, json!({"kind":"edit","text":longer})))
         .await
-        .unwrap_err();
-    assert_eq!(refused["code"], "bad_request", "{refused}");
+        .unwrap();
+    // Still cut, still editable: an edit that grew it past the start
+    // listed did not lock it.
+    let whole = a.request(change(2, json!({"kind":"get"}))).await.unwrap();
+    assert_eq!(whole["text"], longer);
+    a.request(change(2, json!({"kind":"edit","text":"short"})))
+        .await
+        .unwrap();
+    let item = sessions(&mut a).await[0]["queued"][0].clone();
+    assert_eq!(item["text"], "short", "{item}");
+    assert_eq!(item["cut"], Value::Null, "{item}");
 
     let seen = sessions(&mut old).await;
     assert_eq!(seen[0]["queued"], Value::Null, "{seen:?}");
     assert_eq!(seen[0]["session_id"], id);
-    a.request(change(json!({"kind":"withdraw"}))).await.unwrap();
+    a.request(change(3, json!({"kind":"withdraw"})))
+        .await
+        .unwrap();
     assert_eq!(sessions(&mut a).await[0]["queued"], Value::Null);
+}
+
+// Past the 3 seconds a stopping server waits for a first turn's chat id,
+// the thread was not kept, and the messages queued behind that turn
+// were lost.
+#[tokio::test]
+async fn a_queue_behind_a_first_turn_is_kept_when_the_chat_id_never_comes() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "approval_allow.jsonl");
+    fs::write(
+        dir.join("fake-claude.chaos.json"),
+        json!({"line_delay_ms": 10_000}).to_string(),
+    )
+    .unwrap();
+    let mut a = window(&server, "000000000000000a").await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    for text in ["write it", "then the docs"] {
+        a.request(json!({"type":"session.send","session_id":id,"text":text}))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        sessions(&mut a).await[0]["queued"][0]["text"],
+        "then the docs"
+    );
+
+    stop_and_start(&mut server, &mut a).await;
+    fs::remove_file(dir.join("fake-claude.chaos.json")).unwrap();
+    let mut b = window(&server, "000000000000000b").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let again = loop {
+        let listed = sessions(&mut b).await;
+        if let Some(found) = listed.into_iter().find(|s| !s["queued"].is_null()) {
+            break found;
+        }
+        assert!(Instant::now() < deadline, "the queue was not kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        again["queued"],
+        json!([{"id":"q1","rev":1,"text":"then the docs"}]),
+        "{again}"
+    );
+    assert_eq!(again["chat_id"], Value::Null, "{again}");
+    // It goes when asked, in a new chat.
+    b.request(json!({"type":"session.open","session_id":again["session_id"],"cwd":dir}))
+        .await
+        .unwrap();
+    b.request(
+        json!({"type":"session.queue","session_id":again["session_id"],
+                     "item":"q1","rev":1,"op":{"kind":"send_now"}}),
+    )
+    .await
+    .unwrap();
+    b.events_until("approval_needed").await;
+}
+
+// Nothing showed that an edited item kept its images across a restart,
+// nor that they went to Claude with the edited text.
+#[tokio::test]
+async fn an_edited_item_with_images_is_sent_whole_after_a_restart() {
+    let mut server = Server::start();
+    let dir = asking_folder(&server, "chat", 2);
+    let mut a = window(&server, "000000000000000a").await;
+    let (id, _) = asking(&mut a, &dir, "write it").await;
+    let image = json!({"kind":"image","media_type":"image/png","data":"iVBORw0K"});
+    a.request(json!({"type":"session.send","session_id":id,"text":"look",
+                     "attachments":[image]}))
+        .await
+        .unwrap();
+    a.request(
+        json!({"type":"session.queue","session_id":id,"item":"q1","rev":1,
+                     "op":{"kind":"edit","text":"look at this"}}),
+    )
+    .await
+    .unwrap();
+    stored_chat_as(&server, &dir, ASKING_CHAT);
+
+    stop_and_start(&mut server, &mut a).await;
+    let mut b = window(&server, "000000000000000b").await;
+    let again = listed(&mut b, ASKING_CHAT).await;
+    assert_eq!(
+        again["queued"],
+        json!([{"id":"q1","rev":2,"text":"look at this","images":1}]),
+        "{again}"
+    );
+    let whole = b
+        .request(
+            json!({"type":"session.queue","session_id":again["session_id"],
+                        "item":"q1","rev":2,"op":{"kind":"get"}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(whole["attachments"], json!([image]), "{whole}");
+    b.request(json!({"type":"session.open","session_id":again["session_id"],"cwd":dir}))
+        .await
+        .unwrap();
+    b.request(
+        json!({"type":"session.queue","session_id":again["session_id"],
+                     "item":"q1","rev":2,"op":{"kind":"send_now"}}),
+    )
+    .await
+    .unwrap();
+    b.events_until("approval_needed").await;
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap();
+    let sent = (log.lines())
+        .rfind(|l| l.contains("look at this"))
+        .unwrap_or_else(|| panic!("{log}"));
+    assert!(sent.contains("iVBORw0K"), "{sent}");
 }

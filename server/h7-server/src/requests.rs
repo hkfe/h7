@@ -12,15 +12,15 @@ use h7_lua::{Check, Level, Ui, UiPiece, next_ui_id};
 use h7_protocol::{
     ApproveScope, Attachment, BackendEntry, BackendsListResult, Chat, ChatsListResult,
     ClientMessage, Command, CommandRunResult, CommandsListResult, Decision, ErrorCode,
-    MAX_IMAGE_BYTES, MAX_IMAGES, QueueOp, Scope, SessionsListResult, Source, UiItem, UiKeyResult,
-    UiLoadResult,
+    MAX_IMAGE_BYTES, MAX_IMAGES, QueueGetResult, QueueOp, Scope, SessionsListResult, Source,
+    UiItem, UiKeyResult, UiLoadResult,
 };
 use serde_json::json;
 
 use crate::commands;
 use crate::conn::Conn;
 use crate::events;
-use crate::hub::{Failure, Hub, QUEUED_PREVIEW, Target};
+use crate::hub::{Failure, Hub, Target};
 use crate::log;
 use crate::pkg;
 use crate::plugins;
@@ -350,15 +350,22 @@ fn with_session(
         log::write(format!("session {session_id}: {e}"));
         let code = match e.kind() {
             io::ErrorKind::NotFound => ErrorCode::NotFound,
+            // The queue is full.
+            io::ErrorKind::QuotaExceeded => ErrorCode::Busy,
             _ => ErrorCode::ClaudeFailed,
         };
         (code, e.to_string())
     })
 }
 
-/// Changes a queued message. A change made against an old rev is a
-/// `bad_request`: the window looks again and retries. One the window saw
-/// only the start of (`cut`) is not edited: the rest would be lost.
+/// The most a queued message's text (as JSON) and images may take after
+/// an edit: its `get` reply fits in a line.
+const EDIT_MOST: usize = h7_protocol::framing::MAX_LINE - 64 * 1024;
+
+/// Changes or reads a queued message. A change made against an old rev
+/// is a `bad_request`: the window looks again and retries. A window that
+/// saw only the start of one (`cut`) reads it whole with `get` before it
+/// edits it.
 fn queue_change(
     hub: &Hub,
     session_id: &str,
@@ -369,24 +376,37 @@ fn queue_change(
     let session = hub
         .session(session_id)
         .ok_or_else(|| no_session(session_id))?;
-    let cut = (session.snapshot().queued.iter())
-        .any(|queued| queued.id == item && queued.text.len() > QUEUED_PREVIEW);
     let done = match op {
-        QueueOp::Edit { .. } if cut => {
-            return Err((
-                ErrorCode::BadRequest,
-                format!(
-                    "queued message {item} is too long to edit here: withdraw it and \
-                     send it again"
-                ),
-            ));
+        QueueOp::Edit { text } => {
+            // What `get` reads back must fit in a line, with its images.
+            let images: usize = (session.queued(item, rev).iter())
+                .flat_map(|whole| whole.images.iter())
+                .map(|image| image.data.len())
+                .sum();
+            let size = serde_json::to_string(&text).map_or(usize::MAX, |t| t.len());
+            if size.saturating_add(images) > EDIT_MOST {
+                let why = format!("the edit of queued message {item} is too long to send");
+                return Err((ErrorCode::TooLarge, why));
+            }
+            session.edit_queued(item, rev, &text).map(|()| json!({}))
         }
-        QueueOp::Edit { text } => session.edit_queued(item, rev, &text),
-        QueueOp::Withdraw => session.withdraw_queued(item, rev),
-        QueueOp::Move { to } => session.move_queued(item, rev, to as usize),
-        QueueOp::SendNow => session.send_queued_now(item, rev),
+        QueueOp::Withdraw => session.withdraw_queued(item, rev).map(|()| json!({})),
+        QueueOp::Move { to } => (session.move_queued(item, rev, to as usize)).map(|()| json!({})),
+        QueueOp::SendNow => session.send_queued_now(item, rev).map(|()| json!({})),
+        QueueOp::Get => session.queued(item, rev).map(|whole| {
+            json!(QueueGetResult {
+                rev: whole.rev,
+                text: whole.text.clone(),
+                attachments: (whole.images.iter())
+                    .map(|image| Attachment::Image {
+                        media_type: image.media_type.clone(),
+                        data: image.data.clone(),
+                    })
+                    .collect(),
+            })
+        }),
     };
-    done.map(|()| json!({})).map_err(|e| {
+    done.map_err(|e| {
         let code = match &e {
             QueueError::Gone(_) => ErrorCode::NotFound,
             QueueError::Changed(_) => ErrorCode::BadRequest,

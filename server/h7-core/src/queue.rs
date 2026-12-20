@@ -6,6 +6,11 @@
 //! the ids, and new ones go on after them), and a `rev` that goes up with
 //! each edit. A change names the rev it was made against: one made
 //! against an older rev (another window edited it meanwhile) is refused.
+//!
+//! A queue can be paused: no turn's end sends its next message. It is
+//! paused when it comes back after a restart, when Claude stopped, and
+//! when a queued message could not be sent; "send now" on an item goes
+//! on. An empty queue is never paused.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -46,6 +51,14 @@ impl fmt::Display for QueueError {
 
 impl std::error::Error for QueueError {}
 
+/// Ids and revs stay below this: a restored queue gives anew those
+/// past it ([`Queue::restore`]), so counting up never overflows.
+const MOST: u64 = u64::MAX / 2;
+
+/// The most messages a thread's queue holds: each is listed in the
+/// thread's record, which goes to every client in one line.
+pub const MAX_QUEUED: usize = 64;
+
 /// The queued messages, first to go first. Items are shared: a snapshot
 /// of the queue copies no text or image.
 #[derive(Debug, Clone, Default)]
@@ -53,22 +66,61 @@ pub struct Queue {
     items: VecDeque<Arc<Item>>,
     /// The number the next item's id gets.
     next: u64,
+    /// No turn's end sends the next item (see the module's docs).
+    paused: bool,
 }
 
 impl Queue {
     /// A queue holding `items` again, as they were kept: their ids and
     /// revs stay, and new items get ids from `next` on, and after theirs
     /// (an id once given, even to an item sent since, is not given again).
+    /// It comes back paused: nothing is sent until asked for. Numbers
+    /// no queue reaches (a file edited by hand) are not kept: such an id
+    /// is given anew, such a rev starts at 1 again, and `next` past
+    /// [`MOST`] counts from the ids.
     pub fn restore(items: Vec<Item>, next: u64) -> Queue {
+        let fits = |id: &str| number(id).is_none_or(|n| n < MOST);
         let after = (items.iter())
             .filter_map(|item| number(&item.id))
+            .filter(|n| *n < MOST)
             .max()
             .map_or(1, |n| n + 1);
-        let next = next.max(after);
-        Queue {
-            items: items.into_iter().map(Arc::new).collect(),
-            next,
+        let mut queue = Queue {
+            paused: !items.is_empty(),
+            items: VecDeque::new(),
+            next: after.max(if next < MOST { next } else { 0 }),
+        };
+        for mut item in items {
+            if !fits(&item.id) {
+                item.id = format!("q{}", queue.next);
+                queue.next += 1;
+            }
+            if item.rev >= MOST {
+                item.rev = 1;
+            }
+            queue.items.push_back(Arc::new(item));
         }
+        queue
+    }
+
+    /// Whether it holds [`MAX_QUEUED`] messages: no more are taken.
+    pub fn is_full(&self) -> bool {
+        self.items.len() >= MAX_QUEUED
+    }
+
+    /// Whether a turn's end leaves the next item waiting.
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Stops sending at each turn's end, if anything waits.
+    pub fn pause(&mut self) {
+        self.paused = !self.items.is_empty();
+    }
+
+    /// Sends again at each turn's end.
+    pub fn resume(&mut self) {
+        self.paused = false;
     }
 
     /// Adds a message at the end: the item made.
@@ -87,7 +139,9 @@ impl Queue {
 
     /// Takes the first item, to send it.
     pub fn pop_front(&mut self) -> Option<Arc<Item>> {
-        self.items.pop_front()
+        let item = self.items.pop_front();
+        self.settle();
+        item
     }
 
     /// Puts an item taken from the queue back first in line.
@@ -110,6 +164,7 @@ impl Queue {
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.settle();
     }
 
     /// The number the next item's id gets: kept, so a restart does not
@@ -132,16 +187,33 @@ impl Queue {
     /// Removes item `id`: it is not sent.
     pub fn withdraw(&mut self, id: &str, rev: u64) -> Result<Arc<Item>, QueueError> {
         let at = self.find(id, rev)?;
-        Ok(self.items.remove(at).unwrap_or_else(|| unreachable!()))
+        let item = self.items.remove(at).unwrap_or_else(|| unreachable!());
+        self.settle();
+        Ok(item)
+    }
+
+    /// Item `id` whole, if `rev` is still its rev.
+    pub fn get(&self, id: &str, rev: u64) -> Result<Arc<Item>, QueueError> {
+        let at = self.find(id, rev)?;
+        Ok(Arc::clone(&self.items[at]))
     }
 
     /// Moves item `id` to place `to` (0 goes first; past the end goes
     /// last).
     pub fn move_to(&mut self, id: &str, rev: u64, to: usize) -> Result<(), QueueError> {
-        let item = self.withdraw(id, rev)?;
+        let at = self.find(id, rev)?;
+        let item = self.items.remove(at).unwrap_or_else(|| unreachable!());
         let to = to.min(self.items.len());
         self.items.insert(to, item);
         Ok(())
+    }
+
+    /// An empty queue is not paused: the next message queued goes when
+    /// its turn comes.
+    fn settle(&mut self) {
+        if self.items.is_empty() {
+            self.paused = false;
+        }
     }
 
     /// Where item `id` is, if `rev` is still its rev.
@@ -286,5 +358,84 @@ mod tests {
             0,
         );
         assert_eq!(odd.push("y", &[]).id, "q1");
+    }
+
+    // A file with the largest id or rev panicked (debug) or wrapped
+    // (release) on the next id or edit.
+    #[test]
+    fn numbers_no_queue_reaches_are_given_anew_on_restore() {
+        let kept = vec![
+            Item {
+                id: format!("q{}", u64::MAX),
+                rev: u64::MAX,
+                text: "a".into(),
+                images: Vec::new(),
+            },
+            Item {
+                id: "q3".into(),
+                rev: 2,
+                text: "b".into(),
+                images: Vec::new(),
+            },
+        ];
+        let mut queue = Queue::restore(kept, u64::MAX);
+        let ids: Vec<(String, u64)> = (queue.items().iter())
+            .map(|i| (i.id.clone(), i.rev))
+            .collect();
+        assert_eq!(ids, [("q4".into(), 1), ("q3".into(), 2)]);
+        assert_eq!(queue.edit("q4", 1, "c").unwrap().rev, 2);
+        assert_eq!(queue.push("d", &[]).id, "q5");
+    }
+
+    #[test]
+    fn a_restored_queue_is_paused_until_resumed_or_emptied() {
+        let item = |id: &str| Item {
+            id: id.into(),
+            rev: 1,
+            text: id.into(),
+            images: Vec::new(),
+        };
+        assert!(!Queue::restore(Vec::new(), 3).is_paused());
+        let mut queue = Queue::restore(vec![item("q1"), item("q2")], 0);
+        assert!(queue.is_paused());
+        queue.resume();
+        assert!(!queue.is_paused());
+        queue.pause();
+        queue.withdraw("q1", 1).unwrap();
+        assert!(queue.is_paused());
+        queue.withdraw("q2", 1).unwrap();
+        // Emptied, it is not paused: the next message goes in turn.
+        assert!(!queue.is_paused());
+        queue.pause();
+        assert!(!queue.is_paused());
+    }
+
+    #[test]
+    fn get_returns_the_whole_item_at_its_rev() {
+        let mut queue = Queue::default();
+        let image = Image {
+            media_type: "image/png".into(),
+            data: "AAAA".into(),
+        };
+        let long = "x".repeat(10_000);
+        let item = queue.push(&long, std::slice::from_ref(&image));
+        let got = queue.get(&item.id, 1).unwrap();
+        assert_eq!((got.text.len(), got.images.len()), (10_000, 1));
+        queue.edit(&item.id, 1, "short").unwrap();
+        assert!(matches!(
+            queue.get(&item.id, 1),
+            Err(QueueError::Changed(_))
+        ));
+        assert!(matches!(queue.get("q9", 1), Err(QueueError::Gone(_))));
+    }
+
+    #[test]
+    fn a_full_queue_says_so() {
+        let mut queue = Queue::default();
+        for n in 0..MAX_QUEUED {
+            assert!(!queue.is_full(), "{n}");
+            queue.push("m", &[]);
+        }
+        assert!(queue.is_full());
     }
 }

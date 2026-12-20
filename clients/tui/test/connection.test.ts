@@ -665,3 +665,39 @@ test("the mock lists the queue as the server does: image counts, edits, and none
     await server.close()
   }
 })
+
+// The mock cut queued texts by UTF-16 units where the server cuts by
+// UTF-8 bytes, refused edits the server takes, and sent the queue to
+// protocol-6 clients.
+test("the mock cuts queued texts by UTF-8 bytes, reads them whole, and keeps the queue from protocol-6 clients", async () => {
+  const { address, server } = await mock()
+  const client = await Client.connect(address)
+  const old = await Client.connect(address, 6)
+  let record: SessionInfo | undefined
+  client.onEvent((m) => {
+    if (m.event.kind === "session_updated") record = m.event.session
+  })
+  try {
+    const { session } = await client.request({ type: "session.open", cwd: "/work/demo" })
+    const id = session.session_id
+    await client.request({ type: "session.send", session_id: id, text: "slow" })
+    await waitFor(() => record?.busy === true, "the turn to start")
+    // 2,049 characters, 4,098 bytes: over the limit.
+    const long = "é".repeat(2049)
+    await client.request({ type: "session.send", session_id: id, text: long })
+    await waitFor(() => record?.queued !== undefined, "the queued record")
+    expect(record!.queued![0]!.cut).toBe(true)
+    expect(Buffer.byteLength(record!.queued![0]!.text)).toBe(4096)
+    const whole = await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "get" } })
+    expect(whole).toEqual({ rev: 1, text: long })
+    await client.request({ type: "session.queue", session_id: id, item: "q1", rev: 1, op: { kind: "edit", text: `${long}!` } })
+    await waitFor(() => record?.queued?.[0]?.rev === 2, "the edit")
+    const { sessions } = await old.request({ type: "sessions.list" })
+    expect(sessions[0]!.session_id).toBe(id)
+    expect("queued" in sessions[0]!).toBe(false)
+  } finally {
+    client.close()
+    old.close()
+    await server.close()
+  }
+})

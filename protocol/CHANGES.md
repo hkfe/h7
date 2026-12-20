@@ -103,12 +103,18 @@ client declares (`protocol/rust/src/caps.rs`).
   waiting for the running turn to end (`id`, `rev`, `text`, `images`
   count), first to go first, and the server keeps them across a
   restart. Ids are never given twice in a thread, restarts included. A
-  text over 4 KiB is listed by its start, with `cut`; such an item
-  cannot be edited. A protocol-6 client gets no `queued`. `session.queue` (`session_id`, `item`, `rev`, `op`) edits one
-  (`edit` with `text`), takes it back (`withdraw`), moves it (`move`
-  with `to`, 0 going next) or sends it (`send_now`: at once while idle,
-  else it goes next). A change against an old `rev` is `bad_request`; an
-  item already sent or withdrawn is `not_found`.
+  thread holds at most 64; a `session.send` past that is `busy`. A text
+  over 4 KiB (or past 16 KiB for the whole queue) is listed by its
+  start, with `cut`. A protocol-6 client gets no `queued`.
+  `session.queue` (`session_id`, `item`, `rev`, `op`) edits one (`edit`
+  with `text`; read a `cut` one whole first), takes it back
+  (`withdraw`), moves it (`move` with `to`, 0 going next), sends it
+  (`send_now`: at once while idle, else it goes next) or reads it whole
+  (`get`: `rev`, `text`, `attachments`). A change against an old `rev`
+  is `bad_request`; an item already sent or withdrawn is `not_found`. A
+  queue kept across a restart, or left when Claude stopped or could not
+  take the next message, waits: nothing goes until a `send_now`, and
+  then the rest follow one per turn.
 
 ## 6
 

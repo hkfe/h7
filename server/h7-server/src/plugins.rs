@@ -53,6 +53,57 @@ const RESERVED_COMMANDS: &[&str] = &["plugins", "plugin"];
 /// How long a folder's runtime stays with no thread in the folder.
 const FOLDER_IDLE: Duration = Duration::from_secs(600);
 
+/// A thread's record as plugins read it (`h7.sessions()`,
+/// `session:info()`): the v1 `SessionSnapshot` only. Every field is named,
+/// so one added to the record is left out of plugins until chosen here.
+fn plugin_record(info: h7_protocol::SessionInfo) -> h7_protocol::SessionInfo {
+    let h7_protocol::SessionInfo {
+        session_id,
+        rev,
+        chat_id,
+        aliases,
+        title,
+        name,
+        pinned,
+        cwd,
+        model,
+        mode,
+        effort,
+        busy,
+        waiting,
+        since_ms,
+        action,
+        asks,
+        attached_clients,
+        background,
+        dormant,
+        // Unsent prompts are not in the v1 API.
+        queued: _,
+    } = info;
+    h7_protocol::SessionInfo {
+        session_id,
+        rev,
+        chat_id,
+        aliases,
+        title,
+        name,
+        pinned,
+        cwd,
+        model,
+        mode,
+        effort,
+        busy,
+        waiting,
+        since_ms,
+        action,
+        asks,
+        attached_clients,
+        background,
+        dormant,
+        queued: Vec::new(),
+    }
+}
+
 /// [`FOLDER_IDLE`], or `H7_FOLDER_IDLE_SECS` (for tests).
 fn folder_idle() -> Duration {
     std::env::var("H7_FOLDER_IDLE_SECS")
@@ -2292,7 +2343,12 @@ impl Host {
             manifests: Vec::new(),
             sessions: Some(Arc::new({
                 let hub = hub.clone();
-                move || hub.upgrade().map(|hub| hub.infos()).unwrap_or_default()
+                move || {
+                    (hub.upgrade().map(|hub| hub.infos()).unwrap_or_default())
+                        .into_iter()
+                        .map(plugin_record)
+                        .collect()
+                }
             })),
             clients: Some(Rc::new({
                 let hub = hub.clone();

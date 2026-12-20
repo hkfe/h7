@@ -1205,6 +1205,31 @@ fn the_queue_its_changes_and_its_items() {
                "op":{"kind":"send_now"}}),
     );
     assert_eq!(change(44, "q1", 1, QueueOp::SendNow).id(), 44);
+    check(
+        change(45, "q2", 1, QueueOp::Get),
+        json!({"type":"session.queue","id":45,"session_id":"s1-2","item":"q2","rev":1,
+               "op":{"kind":"get"}}),
+    );
+    check(
+        QueueGetResult {
+            rev: 1,
+            text: "see the picture".into(),
+            attachments: vec![Attachment::Image {
+                media_type: "image/png".into(),
+                data: "AAAA".into(),
+            }],
+        },
+        json!({"rev":1,"text":"see the picture",
+               "attachments":[{"kind":"image","media_type":"image/png","data":"AAAA"}]}),
+    );
+    check(
+        QueueGetResult {
+            rev: 2,
+            text: "plain".into(),
+            attachments: Vec::new(),
+        },
+        json!({"rev":2,"text":"plain"}),
+    );
 
     let session = SessionInfo {
         session_id: "s1".into(),

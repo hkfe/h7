@@ -463,8 +463,12 @@ pub enum QueueOp {
     Withdraw,
     /// Moves it to place `to` (0 goes next).
     Move { to: u32 },
-    /// Sends it at once if no turn runs; else it goes next.
+    /// Sends it at once if no turn runs; else it goes next. A paused
+    /// queue goes on.
     SendNow,
+    /// Reads it whole: its text (a record lists a long one by its start)
+    /// and images. The result is a [`QueueGetResult`].
+    Get,
 }
 
 /// What a `ui.form.reply` does.
@@ -542,6 +546,18 @@ pub struct SessionResult {
     /// events that follow the reply go on from it, one after another.
     #[serde(default)]
     pub seq: u64,
+}
+
+/// `result` of a `session.queue` with `get`: a queued message whole.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(optional_fields))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueueGetResult {
+    pub rev: u64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<Attachment>>", optional))]
+    pub attachments: Vec<Attachment>,
 }
 
 /// `result` of `sessions.list`.

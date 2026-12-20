@@ -16,6 +16,7 @@ import {
   type Event,
   MIN_PROTOCOL,
   PROTOCOL,
+  type QueueGetResult,
   type ServerMessage,
   type SessionResult,
   type SessionsListResult,
@@ -55,7 +56,8 @@ export interface Results {
   "session.approve": Record<string, never>
   "session.answer": Record<string, never>
   "session.interrupt": Record<string, never>
-  "session.queue": Record<string, never>
+  /** `QueueGetResult` for `get`; empty otherwise. */
+  "session.queue": QueueGetResult | Record<string, never>
   "session.set_model": Record<string, never>
   "session.set_mode": Record<string, never>
   "session.agent": AgentResult

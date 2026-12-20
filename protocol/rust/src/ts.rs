@@ -70,6 +70,7 @@ fn generate() -> String {
         ChatsListResult::decl(&cfg),
         SessionResult::decl(&cfg),
         SessionsListResult::decl(&cfg),
+        QueueGetResult::decl(&cfg),
         CommandsListResult::decl(&cfg),
         CommandRunResult::decl(&cfg),
         AgentResult::decl(&cfg),

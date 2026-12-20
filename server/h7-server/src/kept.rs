@@ -38,7 +38,9 @@ pub struct Kept {
     /// The thread's id; none in a file from before ids were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    /// Claude's id for the chat.
+    /// Claude's id for the chat; empty for a thread kept for its queue
+    /// before its first turn said its chat's id (a new chat starts).
+    #[serde(default)]
     pub chat_id: String,
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]

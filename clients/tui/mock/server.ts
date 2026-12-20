@@ -4,12 +4,36 @@
 import { createServer, type Server as NetServer, type Socket } from "node:net"
 
 import { encode, LineReader } from "../src/connection/lines"
-import { type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type Queued, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
+import { type Attachment, type Chat, type ClientMessage, type Command, type Event, MIN_PROTOCOL, PROTOCOL, type Queued, type ServerMessage, type SessionInfo, type UiPiece } from "../src/protocol"
 
 export type Step = { delay: number } | { event: Event; denied?: Step[] }
 
-/** The most of a queued text a record carries, as the server's limit (bytes there; characters here). */
+/** The most of a queued text a record carries, in bytes of its JSON (UTF-8), as the server's limit. */
 const QUEUED_PREVIEW = 4096
+/** The most text of all of a thread's queued messages its record carries, in bytes of JSON. */
+const QUEUED_BUDGET = 16 * 1024
+/** The most messages a thread's queue holds. */
+const MAX_QUEUED = 64
+
+/** `text` cut where its JSON (UTF-8, escapes counted) would pass `most` bytes, at a character's edge, and that size. */
+function utf8Start(text: string, most: number): [string, number] {
+  let bytes = 0
+  let end = 0
+  for (const ch of text) {
+    const size = Buffer.byteLength(JSON.stringify(ch)) - 2
+    if (bytes + size > most) break
+    bytes += size
+    end += ch.length
+  }
+  return [text.slice(0, end), bytes]
+}
+
+/** A record as a client of `protocol` reads it: a protocol-6 one gets no queue. */
+function recordFor(info: SessionInfo, protocol: number | undefined): SessionInfo {
+  if ((protocol ?? PROTOCOL) >= 7 || info.queued === undefined) return info
+  const { queued: _, ...old } = info
+  return old
+}
 
 export interface Turn {
   /** A regular expression (ignoring case) the sent text must match; the turn without one is the default. */
@@ -58,8 +82,8 @@ interface Session {
   turn: number
   /** Approvals and questions waiting for a reply. */
   waiting: Map<string, (reply: ClientMessage) => void>
-  /** Messages sent during a turn, each run as a turn of its own after it (also in `info.queued`). */
-  queued: Queued[]
+  /** Messages sent during a turn, each run as a turn of its own after it (also in `info.queued`), with their images. */
+  queued: (Queued & { attachments: Attachment[] })[]
   /** The number the next queued message's id gets. */
   nextQueued: number
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
@@ -178,7 +202,21 @@ export class MockServer {
   }
 
   private write(c: Connection, message: ServerMessage) {
-    if (!c.socket.destroyed) c.socket.write(encode(message))
+    if (!c.socket.destroyed) c.socket.write(encode(this.forClient(c, message)))
+  }
+
+  /** `message` as `c` reads it: a protocol-6 client gets no queue in any record. */
+  private forClient(c: Connection, message: ServerMessage): ServerMessage {
+    if ((c.protocol ?? PROTOCOL) >= 7) return message
+    const old = (info: SessionInfo) => recordFor(info, c.protocol)
+    if (message.type === "sessions_changed") return { ...message, sessions: message.sessions.map(old) }
+    if (message.type === "event" && message.event.kind === "session_updated") return { ...message, event: { ...message.event, session: old(message.event.session) } }
+    if (message.type === "ok") {
+      const result = message.result as { sessions?: SessionInfo[]; session?: SessionInfo } | undefined
+      if (result?.sessions) return { ...message, result: { ...result, sessions: result.sessions.map(old) } }
+      if (result?.session) return { ...message, result: { ...result, session: old(result.session) } }
+    }
+    return message
   }
 
   private ok(c: Connection, id: number, result: unknown = {}) {
@@ -197,11 +235,16 @@ export class MockServer {
     this.tell([session.info])
   }
 
-  /** Lists the queue in the record as the server does: a long text by its start, and none at all when it is empty. */
+  /** Lists the queue in the record as the server does: a long text by its start (UTF-8 bytes, within a budget for the thread), and none at all when it is empty. */
   private listQueue(s: Session) {
     s.info = { ...s.info }
     delete s.info.queued
-    const queued = s.queued.map((q) => (q.text.length > QUEUED_PREVIEW ? { ...q, text: q.text.slice(0, QUEUED_PREVIEW), cut: true } : q))
+    let left = QUEUED_BUDGET
+    const queued = s.queued.map(({ attachments: _, ...q }): Queued => {
+      const [start, bytes] = utf8Start(q.text, Math.min(left, QUEUED_PREVIEW))
+      left -= bytes
+      return start.length < q.text.length ? { ...q, text: start, cut: true } : q
+    })
     this.update(s, queued.length > 0 ? { queued } : {})
   }
 
@@ -309,11 +352,13 @@ export class MockServer {
       }
       case "session.send":
         if (!needSession()) return
+        if (session!.info.busy && session!.queued.length >= MAX_QUEUED) return this.error(c, m.id, "busy", `${MAX_QUEUED} messages wait already: send or withdraw one first`)
         this.ok(c, m.id)
         // As the server does: a message sent during a turn waits for it to end.
         if (session!.info.busy) {
-          const images = (m.attachments ?? []).filter((a) => a.kind === "image").length
-          session!.queued.push({ id: `q${session!.nextQueued++}`, rev: 1, text: m.text, ...(images > 0 ? { images } : {}) })
+          const attachments = (m.attachments ?? []).filter((a) => a.kind === "image")
+          const images = attachments.length
+          session!.queued.push({ id: `q${session!.nextQueued++}`, rev: 1, text: m.text, ...(images > 0 ? { images } : {}), attachments })
           this.listQueue(session!)
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
@@ -328,9 +373,7 @@ export class MockServer {
         const item = s.queued[at]!
         if (item.rev !== m.rev) return this.error(c, m.id, "bad_request", `queued message ${m.item} changed (rev ${item.rev}, not ${m.rev}): look again`)
         const op = m.op
-        if (op.kind === "edit" && item.text.length > QUEUED_PREVIEW) {
-          return this.error(c, m.id, "bad_request", `queued message ${m.item} is too long to edit here: withdraw it and send it again`)
-        }
+        if (op.kind === "get") return this.ok(c, m.id, { rev: item.rev, text: item.text, ...(item.attachments.length > 0 ? { attachments: item.attachments } : {}) })
         if (op.kind === "edit") s.queued[at] = { ...item, rev: item.rev + 1, text: op.text }
         else s.queued.splice(at, 1)
         if (op.kind === "move") s.queued.splice(Math.min(op.to, s.queued.length), 0, item)
@@ -439,7 +482,7 @@ export class MockServer {
       }
     }
     lines.push(...(this.after.shift() ?? []).map((event) => this.played(s, event, c)))
-    if (!c.socket.destroyed) c.socket.write(lines.map(encode).join(""))
+    if (!c.socket.destroyed) c.socket.write(lines.map((line) => encode(this.forClient(c, line))).join(""))
     if (!again) this.tell([s.info])
     // After the reply, as the server does.
     if (left !== undefined) this.leave(c, left)

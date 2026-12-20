@@ -1188,3 +1188,95 @@ fn the_next_id_is_in_the_snapshot_and_restored() {
     );
     again.close();
 }
+
+// Claude exiting with messages queued cleared them: a queue kept across
+// restarts, and a message "send now" had put back, were lost.
+#[test]
+fn claude_exiting_keeps_the_queue_paused() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_exit", 2);
+    // Claude stops once it asks, when the test says so.
+    let chaos = json!({"pause_after_lines": 3, "exit_after_lines": 3});
+    fs::write(dir.join("fake-claude.chaos.json"), chaos.to_string()).unwrap();
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.send("next").unwrap();
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
+    let told = until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("Claude stopped")),
+    );
+    assert!(!told.is_empty());
+    let snapshot = session.snapshot();
+    assert!(snapshot.queue_paused);
+    assert_eq!(queued(&session), [("q1".into(), 1, "next".into())]);
+    assert_eq!(sent_texts(&dir), ["start"]);
+    session.close();
+}
+
+// A kept queue went after the user's next message, without being asked
+// for: the new message went first, then every kept one in turn.
+#[test]
+fn a_kept_queue_waits_while_a_new_message_goes() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_kept_new", 2);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_queue(vec![kept_item("q1", "kept")], 2);
+    assert!(session.snapshot().queue_paused);
+    let events = session.subscribe();
+    session.send("new").unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    allow_and_end(&session, &events, &asked);
+    // The new message's turn ended: the kept one still waits.
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(queued(&session), [("q1".into(), 1, "kept".into())]);
+    assert_eq!(session.phase(), Phase::Idle);
+    session.send_queued_now("q1", 1).unwrap();
+    let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    allow_and_end(&session, &events, &asked);
+    assert_eq!(sent_texts(&dir), ["new", "kept"]);
+    session.close();
+}
+
+// "Send now" took its message out of the queue while the stopping server
+// kept the queue and closed the session: the message was lost.
+#[test]
+fn send_now_is_refused_once_the_queue_is_held() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_stop", 1);
+    let session = world.core.open(Open::New(dir.clone())).unwrap();
+    session.set_queue(vec![kept_item("q1", "kept")], 0);
+    std::thread::scope(|scope| {
+        let sending = session.transition();
+        let holding = scope.spawn(|| session.hold_queue());
+        std::thread::sleep(Duration::from_millis(100));
+        // It waits for a send under way.
+        assert!(!holding.is_finished());
+        drop(sending);
+        holding.join().unwrap();
+    });
+    let refused = session.send_queued_now("q1", 1).unwrap_err();
+    assert!(matches!(refused, QueueError::Unsent(_)), "{refused}");
+    assert_eq!(queued(&session), [("q1".into(), 1, "kept".into())]);
+    assert!(!dir.join("fake-claude.log").exists());
+    session.close();
+}
+
+#[test]
+fn a_full_queue_refuses_another_message() {
+    let world = World::new();
+    let dir = asking_folder(&world, "queue_full", 1);
+    let session = world.core.open(Open::New(dir)).unwrap();
+    let events = session.subscribe();
+    session.send("start").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    for n in 0..h7_core::queue::MAX_QUEUED {
+        session.send(&format!("m{n}")).unwrap();
+    }
+    let full = session.send("one more").unwrap_err();
+    assert!(full.to_string().contains("wait already"), "{full}");
+    assert_eq!(queued(&session).len(), h7_core::queue::MAX_QUEUED);
+    session.close();
+}

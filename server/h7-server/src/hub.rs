@@ -538,9 +538,11 @@ impl Hub {
                 ));
                 continue;
             }
-            if stored
-                .as_ref()
-                .is_some_and(|ids| !ids.contains(&thread.chat_id))
+            // One with no chat yet (kept for its queue) has none to miss.
+            if !thread.chat_id.is_empty()
+                && stored
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&thread.chat_id))
             {
                 log::write(format!(
                     "chat {}: Claude no longer has it, not held again",
@@ -550,7 +552,7 @@ impl Hub {
             }
             let extra = extras.get(&thread.chat_id).cloned().unwrap_or_default();
             let naming = Naming {
-                chat_id: Some(thread.chat_id.clone()),
+                chat_id: Some(thread.chat_id.clone()).filter(|id| !id.is_empty()),
                 name: extra.name,
                 pinned: extra.pinned,
                 claude_title: thread.title.clone(),
@@ -574,7 +576,12 @@ impl Hub {
     /// Reopens one kept thread as it was.
     fn reopen_one(self: &Arc<Self>, thread: &Kept, naming: Naming) -> std::io::Result<String> {
         // Dormant: its chat is read, and its `claude` started, once used.
-        let session = self.core.dormant(&thread.chat_id, thread.cwd.clone());
+        // One kept with no chat (its first turn never said its id, and
+        // messages waited behind it) starts a new one when used.
+        let session = match thread.chat_id.as_str() {
+            "" => self.core.open(h7_core::Open::New(thread.cwd.clone()))?,
+            chat_id => self.core.dormant(chat_id, thread.cwd.clone()),
+        };
         session.set_rules(thread.rules.clone());
         session.set_cost(thread.cost_usd);
         session.set_queue(
@@ -599,7 +606,9 @@ impl Hub {
         }
         // A file from before it was kept: when the chat last changed.
         let since_ms = (thread.since_ms).or_else(|| {
-            let (chat, _) = self.core.chat(&thread.chat_id)?;
+            let (chat, _) = (!thread.chat_id.is_empty())
+                .then(|| self.core.chat(&thread.chat_id))
+                .flatten()?;
             let at = chat.modified.duration_since(std::time::UNIX_EPOCH).ok()?;
             Some(at.as_millis() as u64)
         });
@@ -613,6 +622,12 @@ impl Hub {
         if let Some(live) = self.state().sessions.get_mut(&id) {
             live.plugin_bypass = bypass;
             live.aliases = thread.aliases.clone();
+            // Its first message went, though no chat says so: it is not
+            // an empty thread to drop (while "send now" has its only
+            // queued message out, say).
+            if thread.chat_id.is_empty() {
+                live.first_user = Some(thread.title.clone().unwrap_or_default());
+            }
         }
         if thread.interrupted {
             // Its transcript, read once it is opened, ends with a turn that
@@ -1740,8 +1755,11 @@ impl Hub {
                 (id, session, snapshot)
             })
             .collect();
-        let (empty, resting): (Vec<_>, Vec<_>) =
-            (now.into_iter()).partition(|(_, _, snapshot)| snapshot.status.session_id.is_none());
+        // One with no chat but a queue is kept for it: it neither closes
+        // nor sleeps (there is no chat to sleep with).
+        let (empty, resting): (Vec<_>, Vec<_>) = (now.into_iter())
+            .filter(|(_, _, s)| s.status.session_id.is_some() || s.queued.is_empty())
+            .partition(|(_, _, snapshot)| snapshot.status.session_id.is_none());
         self.close_empty(empty.into_iter().map(|(id, _, s)| (id, s)).collect(), idle);
         // Side by side, as each may take a moment to exit.
         let slept: Vec<(String, Session)> = thread::scope(|scope| {
@@ -2027,6 +2045,7 @@ fn empty(live: &Live) -> bool {
         && live.first_user.is_none()
         && live.snapshot.phase == Phase::Idle
         && live.background.is_none()
+        && live.snapshot.queued.is_empty()
 }
 
 /// A window that left a thread (see [`leave`]).
@@ -2084,14 +2103,20 @@ fn approve_scope(scope: h7_core::gate::RuleScope) -> Option<h7_protocol::Approve
 }
 
 /// What is kept of a session for the next server, with its status as
-/// `snapshot` says: nothing before it has a chat.
+/// `snapshot` says: nothing before it has a chat, unless messages are
+/// queued (kept with no chat id; the next server starts a new chat).
 fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
     let status = &snapshot.status;
+    let chat_id = match &status.session_id {
+        Some(chat_id) => chat_id.clone(),
+        None if !snapshot.queued.is_empty() => String::new(),
+        None => return None,
+    };
     // Approvals come back off only for a thread a plugin started so.
     let mode = Some(status.mode.clone()).filter(|m| m != BYPASS || live.plugin_bypass);
     Some(Kept {
         id: Some(id.into()),
-        chat_id: status.session_id.clone()?,
+        chat_id,
         cwd: status.cwd.clone(),
         model: status.model.clone(),
         mode,
@@ -2114,7 +2139,8 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
 }
 
 /// How long a stopping server waits for a first turn's chat id when
-/// messages are queued behind it: a thread is kept only with its chat.
+/// messages are queued behind it: past it, the queue is kept with no
+/// chat (the first turn's chat is not resumed).
 const FIRST_CHAT: Duration = Duration::from_secs(3);
 
 /// Waits, up to [`FIRST_CHAT`], until no session has messages queued
@@ -2136,21 +2162,55 @@ fn first_chats(sessions: &[Session]) {
 /// The most of a queued message's text a session's record carries, in
 /// bytes: the record goes to every client, in one line with every other
 /// thread's.
-pub(crate) const QUEUED_PREVIEW: usize = 4096;
+const QUEUED_PREVIEW: usize = 4096;
 
-/// A queued message as a session's record lists it: a long text by its
-/// start only.
-fn queued_record(item: &h7_core::QueuedItem) -> h7_protocol::Queued {
-    let mut end = item.text.len().min(QUEUED_PREVIEW);
-    while !item.text.is_char_boundary(end) {
-        end -= 1;
+/// The most text of all its queued messages a session's record carries,
+/// in bytes: past it, the rest are listed by a shorter start, or none.
+/// With at most [`h7_core::queue::MAX_QUEUED`] items, a thread's queue
+/// adds about 20 KiB to a line at most: 16 MiB holds some 800 such.
+const QUEUED_BUDGET: usize = 16 * 1024;
+
+/// A thread's queue as its record lists it (see [`QUEUED_BUDGET`]).
+fn queued_records(items: &[Arc<h7_core::QueuedItem>]) -> Vec<h7_protocol::Queued> {
+    let mut left = QUEUED_BUDGET;
+    (items.iter())
+        .map(|item| {
+            let (record, size) = queued_record(item, left.min(QUEUED_PREVIEW));
+            left -= size;
+            record
+        })
+        .collect()
+}
+
+/// A queued message as a session's record lists it: a text whose JSON
+/// takes more than `most` bytes by its start only. With that size.
+fn queued_record(item: &h7_core::QueuedItem, most: usize) -> (h7_protocol::Queued, usize) {
+    let (mut end, mut size) = (0, 0);
+    for (at, c) in item.text.char_indices() {
+        let more = json_size(c);
+        if size + more > most {
+            break;
+        }
+        size += more;
+        end = at + c.len_utf8();
     }
-    h7_protocol::Queued {
+    let record = h7_protocol::Queued {
         id: item.id.clone(),
         rev: item.rev,
         text: item.text[..end].into(),
         images: item.images.len() as u32,
         cut: end < item.text.len(),
+    };
+    (record, size)
+}
+
+/// The bytes `c` takes in a JSON string: escaped (`\n`, `\u0001`) or as
+/// UTF-8.
+fn json_size(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if (c as u32) < 0x20 => 6,
+        c => c.len_utf8(),
     }
 }
 
@@ -2268,9 +2328,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         attached_clients: live.clients.values().filter(|c| c.is_window()).count() as u32,
         background: live.background.clone(),
         dormant: live.snapshot.asleep(),
-        queued: (live.snapshot.queued.iter())
-            .map(|item| queued_record(item))
-            .collect(),
+        queued: queued_records(&live.snapshot.queued),
     };
     if now == live.sent {
         return now;
@@ -2519,5 +2577,39 @@ mod tests {
             idle_timeout_from(Some("300".into())),
             Duration::from_millis(300)
         );
+    }
+
+    // Nothing bounded a queue's record: some 4,096 full previews across
+    // the threads went over the line limit, and updates were dropped.
+    #[test]
+    fn a_full_queue_of_long_messages_stays_small_in_the_record() {
+        let mut queue = h7_core::queue::Queue::default();
+        for _ in 0..h7_core::queue::MAX_QUEUED {
+            queue.push(&"é".repeat(10_000), &[]);
+        }
+        let records = queued_records(&queue.items());
+        assert_eq!(records.len(), h7_core::queue::MAX_QUEUED);
+        assert!(records.iter().all(|r| r.cut));
+        assert_eq!(records[0].text.len(), QUEUED_PREVIEW);
+        let text: usize = records.iter().map(|r| r.text.len()).sum();
+        assert!(text <= QUEUED_BUDGET, "{text}");
+        let line = serde_json::to_string(&records).map_or(usize::MAX, |l| l.len());
+        assert!(line < 24 * 1024, "{line}");
+    }
+
+    // The budget counted a text's bytes, not its JSON: control
+    // characters take six bytes each there.
+    #[test]
+    fn the_budget_counts_the_json_a_text_takes() {
+        let mut queue = h7_core::queue::Queue::default();
+        for _ in 0..h7_core::queue::MAX_QUEUED {
+            queue.push(&"\u{1}\"".repeat(4096), &[]);
+        }
+        let records = queued_records(&queue.items());
+        let line = serde_json::to_string(&records).map_or(usize::MAX, |l| l.len());
+        assert!(line < 24 * 1024, "{line}");
+        let (one, size) = queued_record(&queue.items()[0], 7);
+        assert_eq!((one.text.as_str(), size), ("\u{1}", 6));
+        assert!(one.cut);
     }
 }
