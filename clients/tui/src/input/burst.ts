@@ -15,7 +15,8 @@ export const WINDOW_MS = 80
 /** Characters in a fast run that make it a paste. */
 const RUN = 3
 
-export type Input = { key: Key } | { paste: string }
+/** `rest`: the rest of a paste the window moved to another thread during (see `cut`). */
+export type Input = { key: Key } | { paste: string; rest?: true }
 
 export class Burst {
   private held = ""
@@ -28,6 +29,13 @@ export class Burst {
    * busy): an Enter that starts it is the paste going on, not a send.
    */
   private pastedAt: number | undefined
+  /**
+   * When a paste was cut short by a thread switch, or its rest last handed
+   * on: keys this close are more of its rest (see `cut`).
+   */
+  private restAt: number | undefined
+  /** The held characters are a paste's rest. */
+  private rest = false
 
   /** Takes a key pressed at `now` (ms); returns what to hand on now. */
   key(key: Key, now: number): Input[] {
@@ -35,15 +43,26 @@ export class Burst {
     const close = since !== undefined && since <= GAP_MS
     const joins = this.held.length > 0 && (close || (this.paste && since !== undefined && since <= WINDOW_MS))
     const goesOn = this.held.length === 0 && this.pastedAt !== undefined && now - this.pastedAt <= WINDOW_MS
+    const rest = this.held.length === 0 && this.restAt !== undefined && now - this.restAt <= WINDOW_MS
     const plain = !key.ctrl && !key.alt
     const bare = plain && !key.shift
     let c: string
     if (key.name === "char" && plain && key.char) c = key.char
-    else if (key.name === "enter" && bare && (joins || goesOn)) c = "\r"
-    else if (key.name === "tab" && bare && joins) c = "\t"
-    else return [...this.flush(), { key }]
+    else if (key.name === "enter" && bare && (joins || goesOn || rest)) c = "\r"
+    else if (key.name === "tab" && bare && (joins || rest)) c = "\t"
+    else {
+      // Another key (an arrow, Ctrl+something) is the user: no paste goes on past it.
+      this.restAt = undefined
+      this.pastedAt = undefined
+      return [...this.flush(), { key }]
+    }
     const out = joins ? [] : this.flush()
-    if (this.held.length === 0) this.first = key
+    if (this.held.length === 0) {
+      this.first = key
+      // The rest of a paste cut short is a paste, however few its keys.
+      this.rest = rest
+      this.paste = rest
+    }
     this.held += c
     this.last = now
     // Before it is a paste, at most RUN characters are held, so counting them stays cheap.
@@ -61,9 +80,39 @@ export class Burst {
   tick(now: number): Input[] {
     const due = this.deadline()
     if (due === undefined || now < due) return []
+    const rest = this.rest
     const out = this.flush()
     if (out.some((input) => "paste" in input)) this.pastedAt = now
+    // A long paste's rest comes in more chunks: they are its rest too.
+    this.restAt = rest ? now : undefined
     return out
+  }
+
+  /**
+   * Hands on held characters now, as `flush`, as the window moves to
+   * another thread at `now`. A paste still coming goes on: what comes of
+   * it from now on is handed on as its `rest`, never as typed keys whose
+   * Enter would send the next thread's input.
+   */
+  cut(now: number): Input[] {
+    const going = this.paste || (this.pastedAt !== undefined && now - this.pastedAt <= WINDOW_MS)
+    const out = this.flush()
+    this.restAt = going ? now : undefined
+    return out
+  }
+
+  /** The rest of a paste cut short is held, or may still come (see `cut`). */
+  resting(now: number): boolean {
+    return this.rest || (this.held.length === 0 && this.restAt !== undefined && now - this.restAt <= WINDOW_MS)
+  }
+
+  /**
+   * Keys are held, or a paste may still be coming, for the input shown:
+   * what it holds is not all there is. A paste's rest is not (see `resting`).
+   */
+  busy(now: number): boolean {
+    if (this.resting(now)) return false
+    return this.held.length > 0 || (this.pastedAt !== undefined && now - this.pastedAt <= WINDOW_MS)
   }
 
   /** Hands on held characters now: one or two typed keys stay keys; a paste is a paste. */
@@ -71,13 +120,15 @@ export class Burst {
     const held = [...this.held]
     const first = this.first
     const paste = this.paste
+    const rest = this.rest
     this.held = ""
     this.first = undefined
     this.paste = false
+    this.rest = false
     if (held.length === 0) return []
     if (!paste && first && held.length <= 2) {
       return held.map((c, i) => ({ key: i === 0 ? first : char(c) }))
     }
-    return [{ paste: held.join("") }]
+    return [rest ? { paste: held.join(""), rest: true } : { paste: held.join("") }]
   }
 }

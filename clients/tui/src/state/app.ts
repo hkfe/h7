@@ -4,7 +4,7 @@
 import type { Attached, ChatsChangedMessage, EventMessage, Request, Results, SessionsChangedMessage, UiMessage } from "../connection/client"
 import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
-import { Composer, type Draft, draftText, sameDraft } from "../input/composer"
+import { Composer, type Draft, draftText, keptOf } from "../input/composer"
 import type { Key } from "../input/key"
 import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
@@ -292,6 +292,12 @@ export class App {
   private restoredFrom = Number.NEGATIVE_INFINITY
   /** The key being handled came while the guard held. */
   private held = false
+  /**
+   * The thread a paste the window switched during was pasted in: its rest
+   * goes to its input (see `Burst.cut`); `drop`: the paste went elsewhere
+   * (a card, a list, an approval's input), and its rest goes nowhere.
+   */
+  private pasteFor: { id: string; label: string; drop: boolean } | undefined
   /** A clipboard image is being read; messages taken from the input so far. */
   private readingClipboard = false
   private sends = 0
@@ -1027,9 +1033,16 @@ export class App {
    */
   private show(session: SessionInfo, transcript: Event[], carry?: string) {
     // Keys paste detection still holds were typed into the thread shown
-    // until now: they go there, not into the one shown next. The same
-    // thread again: a paste still coming goes on.
-    if (this.session?.session_id !== session.session_id) this.give(this.burst.flush())
+    // until now: they go there, not into the one shown next, and so does
+    // the rest of a paste still coming. The same thread again, or a new
+    // chat that keeps the input as it is: a paste still coming goes on.
+    const left = this.session
+    if (left && left.session_id !== session.session_id && carry !== left.session_id) {
+      // A paste's rest already coming stays with the thread it began in.
+      const resting = this.burst.resting(this.now())
+      this.give(this.burst.cut(this.now()))
+      if (!resting) this.pasteFor = { id: left.session_id, label: label(left), drop: this.front() !== "input" }
+    }
     // Popups belong to the chat they were opened on: a box left open would
     // act for that chat from this one. They close, and their scripts hear it.
     const before = this.session
@@ -1052,6 +1065,9 @@ export class App {
     // go on to a new chat shown in its place: the server's replay lacks them.
     const carrying = carry !== undefined && carry === before?.session_id
     const own = rejoin || carrying ? this.transcript.ownItems() : undefined
+    // The thread left's commands are not this one's: a draft put back is
+    // matched against this thread's list, once it comes.
+    if (!rejoin) this.commands = []
     const switched = rejoin ? undefined : this.unpark(before, session.session_id, carrying)
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
@@ -1128,9 +1144,9 @@ export class App {
    */
   private unpark(from: SessionInfo | undefined, to: string, carry: boolean): { parked?: Parked; stray?: { draft: Draft; label: string; closed: boolean; picked?: string } } {
     this.endEdit()
-    this.restoredFrom = Number.NEGATIVE_INFINITY
     const kept = this.parked.get(to)
     this.parked.delete(to)
+    // The input stays as it is: so does its guard (a failed send put back just now).
     if (carry || from === undefined) {
       if (!kept?.draft) return {}
       if (this.composer.isEmpty()) {
@@ -1139,9 +1155,11 @@ export class App {
       }
       return { stray: { draft: kept.draft, label: kept.label, closed: false, picked: kept.picked } }
     }
+    this.restoredFrom = Number.NEGATIVE_INFINITY
     const left: Parked = {
       draft: this.composer.draft(),
-      picked: this.pickedForClaude,
+      // A recalled message's pick too, kept while its arguments are typed.
+      picked: this.pickedForClaude ?? this.composer.recalledPick(),
       scroll: this.scroll.save(this.transcript.changes),
       expanded: new Set(this.expanded),
       own: this.transcript.ownItems(),
@@ -1226,7 +1244,10 @@ export class App {
     const name = label(session)
     if (id === this.session?.session_id) {
       // An approval's input being edited holds the composer: not empty.
-      if (this.editing === undefined && this.composer.isEmpty()) this.restoreInput(draft, picked)
+      // So do keys paste detection still holds, typed since the send.
+      const now = this.now()
+      const coming = this.front() === "input" && (this.burst.busy(now) || (this.burst.resting(now) && this.pasteFor?.id === id))
+      if (this.editing === undefined && this.composer.isEmpty() && !coming) this.restoreInput(draft, picked)
       else this.putBack(draft, name, false, picked)
       return
     }
@@ -1662,9 +1683,30 @@ export class App {
   private give(inputs: Input[]) {
     for (const input of inputs) {
       if ("key" in input) this.key(input.key)
+      else if (input.rest) this.pasteRest(input.paste)
       else this.paste(input.paste)
     }
     if (inputs.length > 0 || this.burst.deadline() !== undefined) this.changed()
+  }
+
+  /**
+   * The rest of a paste the window switched threads during: it goes on
+   * in the thread it was pasted in, not into the input shown now (as keys,
+   * its Enter would send that input). A thread closed since keeps it as
+   * a draft of its own (see `putBack`).
+   */
+  private pasteRest(text: string) {
+    const to = this.pasteFor
+    if (to === undefined || to.id === this.session?.session_id) return this.paste(text)
+    if (to.drop) return
+    const parked = this.parked.get(to.id)
+    const composer = new Composer()
+    if (parked?.draft) composer.restore(parked.draft)
+    composer.paste(text)
+    const draft = composer.draft()
+    if (!draft) return
+    if (parked) parked.draft = draft
+    else this.putBack(draft, to.label, true)
   }
 
   paste(text: string) {
@@ -1701,8 +1743,9 @@ export class App {
       else this.composer.attach(image)
       return
     }
-    if (file) return this.composer.insert(`${mention(file.path, this.session?.cwd || this.cwd)} `)
-    this.composer.paste(text)
+    if (file) this.composer.insert(`${mention(file.path, this.session?.cwd || this.cwd)} `)
+    else this.composer.paste(text)
+    this.dropStalePick()
   }
 
   /** Ctrl+V or Alt+V: the clipboard's image, as a chip. */
@@ -1822,12 +1865,23 @@ export class App {
     if (this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
-    // Typing the command's name again undoes a pick; Ctrl+R and the like do not.
-    if (entries && !key.ctrl && !key.alt) this.pickedForClaude = undefined
     const files = entries ? undefined : this.mentions()
     if (files && this.mentionKey(key, files)) return
     if ((key.ctrl || key.alt) && key.name === "char" && key.char === "v") return this.pasteImage()
     this.inputKey(key)
+    this.dropStalePick()
+  }
+
+  /**
+   * A `/` menu pick lasts while the input starts with its command:
+   * arguments typed after it keep it; changing the command, or typing its
+   * name again, undoes it.
+   */
+  private dropStalePick() {
+    // An approval's input being edited is not the draft the pick goes with.
+    if (this.editing !== undefined) return
+    const picked = this.pickedForClaude
+    if (picked !== undefined && this.composer.command() !== picked) this.pickedForClaude = undefined
   }
 
   /** A key in a settings form: it edits the form here; a save, a reset or a close goes to the server. */
@@ -2379,8 +2433,10 @@ export class App {
     const input = editing ? this.editDraft : this.composer.draft()
     const shown = input ? draftText(input) : ""
     const others = [...this.parked.values()].flatMap((p) => (p.draft ? [{ label: p.label, text: draftText(p.draft) }] : []))
-    // A kept draft brought back into the input is printed once.
-    others.push(...this.stray.flatMap((s) => (input && sameDraft(s.draft, input) ? [] : [{ label: s.label, text: draftText(s.draft) }])))
+    // A kept draft brought back into the input is printed once; another
+    // thread's the same is another draft.
+    const recalled = input === undefined ? undefined : editing ? keptOf(input) : this.composer.recalledKept()
+    others.push(...this.stray.flatMap((s) => (s.draft === recalled ? [] : [{ label: s.label, text: draftText(s.draft) }])))
     if (others.length === 0) return shown
     const all = shown ? [{ label: this.session ? label(this.session) : "this window", text: shown }, ...others] : others
     return all.map((d) => `[${d.label}]\n${d.text}`).join("\n\n")

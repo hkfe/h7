@@ -9,7 +9,7 @@ import type { Attached } from "../src/connection/client"
 import type { SessionsChangedMessage } from "../src/connection/client"
 import type { Command, Event, SessionInfo, SessionResult } from "../src/protocol"
 import { App, GUARD_MS, type Server } from "../src/state/app"
-import { char, ctrl } from "../src/input/key"
+import { char, ctrl, key } from "../src/input/key"
 import { press, type, waitFor } from "./helpers"
 
 const user = (text: string): Event => ({ kind: "user", text })
@@ -17,7 +17,7 @@ const user = (text: string): Event => ({ kind: "user", text })
 /**
  * An app on a fake server: `session.open` answers at once (a new chat
  * waits while `holdNew` is set, a thread named while `holdOpen` is;
- * `ui.load` while `holdUi` is); a
+ * `ui.load` while `holdUi` is, `commands.list` while `holdCommands` is); a
  * `session.send` waits for the test. As h7-server does, a new chat nobody
  * wrote in ends when the window leaves it.
  */
@@ -25,8 +25,8 @@ function fake() {
   const runs: Record<string, unknown>[] = []
   const sends: { request: Record<string, unknown>; settle: (error?: Error) => void }[] = []
   const transcripts: Record<string, Event[]> = {}
-  const held: { news: (() => void)[]; opens: (() => void)[]; ui: (() => void)[] } = { news: [], opens: [], ui: [] }
-  const hold = { holdNew: false, holdOpen: false, holdUi: false }
+  const held: { news: (() => void)[]; opens: (() => void)[]; ui: (() => void)[]; commands: (() => void)[] } = { news: [], opens: [], ui: [], commands: [] }
+  const hold = { holdNew: false, holdOpen: false, holdUi: false, holdCommands: false }
   let fresh = 0
   let on: string | undefined
   const used = new Set<string>()
@@ -79,7 +79,11 @@ function fake() {
         return new Promise((resolve, reject) => sends.push({ request: r, settle: (error) => (error ? reject(error) : resolve({} as never)) }))
       }
       if (r.type === "ui.load" && hold.holdUi) return new Promise((resolve) => held.ui.push(() => resolve({ pieces: [] } as never)))
-      if (r.type === "commands.list") return Promise.resolve({ commands: commandsFor[r.session_id as string] ?? commands })
+      if (r.type === "commands.list") {
+        const reply = () => ({ commands: commandsFor[r.session_id as string] ?? commands })
+        if (hold.holdCommands) return new Promise((resolve) => held.commands.push(() => resolve(reply() as never)))
+        return Promise.resolve(reply())
+      }
       if (r.type === "sessions.list") return Promise.resolve({ sessions: [...opened].filter((id) => !ended.has(id)).map(info) })
       const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "commands.list": { commands }, "chats.list": { chats: [] } }
       return Promise.resolve(answers[r.type] ?? {})
@@ -950,4 +954,337 @@ test("a draft put back highlights its command in its own thread's list, not the 
   press(app, "enter")
   await waitFor(() => runs.length === 1, "the command")
   expect(runs[0]).toMatchObject({ name: "deploy" })
+})
+
+test("the rest of a paste the window switches threads during goes to the thread it was pasted in", async () => {
+  const { app, sends, advance } = fake()
+  await app.openSession("s2")
+  type(app, "draft")
+  app.composer.attach(png("S2"))
+  await app.openSession("s1")
+  // A console paste: a fast run of keys, in chunks.
+  for (const c of "abc") {
+    app.input(char(c))
+    advance(1)
+  }
+  await app.openSession("s2")
+  advance(30)
+  app.input(char("d"))
+  advance(20)
+  app.tick()
+  app.input(key("enter"))
+  advance(1)
+  app.input(char("e"))
+  advance(200)
+  app.tick()
+  await Bun.sleep(5)
+  expect(sends.length).toBe(0)
+  expect(app.composer.text()).toBe("draft[Image #1]")
+  advance(GUARD_MS)
+  await app.openSession("s1")
+  expect(app.composer.text()).toBe("abcd\ne")
+})
+
+test("a failed send is not merged with keys paste detection still holds", async () => {
+  const { app, sends, advance } = fake()
+  await app.openSession("s1")
+  type(app, "first")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  app.input(char("x"))
+  sends[0]!.settle(new Error("connection lost"))
+  await waitFor(() => notices(app).some((n) => n.includes("its input holds another")), "the notice")
+  advance(100)
+  app.tick()
+  expect(app.composer.text()).toBe("x")
+  press(app, ctrl("c"))
+  press(app, "up")
+  expect(app.composer.text()).toBe("first")
+})
+
+test("a failed send put back behind the guard keeps it when a new chat replaces its closed thread", async () => {
+  const { app, sends, end, hold, held, advance } = fake()
+  await app.openSession("s1")
+  type(app, "not unseen")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  hold.holdNew = true
+  end("s1")
+  await waitFor(() => held.news.length === 1, "the new chat")
+  sends[0]!.settle(notFound())
+  await waitFor(() => app.composer.text() === "not unseen", "the draft back")
+  hold.holdNew = false
+  held.news[0]!()
+  await waitFor(() => app.session?.session_id === "new1", "the new chat shown")
+  press(app, "enter")
+  await Bun.sleep(5)
+  expect(sends.length).toBe(1)
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => sends.length === 2, "the second send")
+  expect(sends[1]!.request).toMatchObject({ session_id: "new1", text: "not unseen" })
+})
+
+test("a recalled screenshot replaced by another is still kept, and the new one is sent", async () => {
+  const { app, sends, end } = fake()
+  await app.openSession("s1")
+  app.composer.attach(png("OLD"))
+  await app.openSession("s2")
+  end("s1")
+  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
+  press(app, "up")
+  expect(app.composer.text()).toBe("[Image #1]")
+  press(app, "backspace")
+  app.composer.attach(png("NEW"))
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  expect(sends[0]!.request).toMatchObject({ attachments: [{ data: "NEW" }] })
+  expect(app.draft()).toBe("[/w/s1]\n[Image #1]")
+  press(app, "up")
+  press(app, "up")
+  expect(app.composer.images()).toEqual([png("OLD")])
+})
+
+test("an edited recalled command picked for Claude still goes to Claude after a switch", async () => {
+  const { app, sends, runs, advance } = fake()
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "the commands")
+  type(app, "/status")
+  press(app, "down")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  sends[0]!.settle()
+  press(app, "up")
+  expect(app.composer.text()).toBe("/status")
+  type(app, " now")
+  await app.openSession("s2")
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "the commands again")
+  expect(app.composer.text()).toBe("/status now")
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => sends.length === 2, "the second send")
+  expect(sends[1]!.request).toMatchObject({ text: "/status now" })
+  expect(runs).toEqual([])
+})
+
+test("a draft put back before its thread's commands come is not matched against the thread left's", async () => {
+  const { app, runs, advance, commandsFor, hold } = fake()
+  const deploy: Command = { name: "deploy", description: "", source: "script", runs: true }
+  const prod: Command = { name: "deploy-prod", description: "", source: "script", runs: true }
+  commandsFor.s1 = [deploy, prod]
+  commandsFor.s2 = [prod]
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "s1's commands")
+  type(app, "/deploy")
+  await app.openSession("s2")
+  await waitFor(() => app.commands.length === 1, "s2's commands")
+  hold.holdCommands = true
+  await app.openSession("s1")
+  expect(app.composer.text()).toBe("/deploy")
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => runs.length === 1, "the command")
+  expect(runs[0]).toMatchObject({ name: "deploy" })
+})
+
+test("a failed Claude command keeps going to Claude when arguments are typed with the menu open", async () => {
+  const { app, sends, runs, advance } = fake()
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "the commands")
+  type(app, "/status")
+  press(app, "down")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  sends[0]!.settle(new Error("connection lost"))
+  await waitFor(() => app.composer.text() === "/status", "the draft back")
+  advance(GUARD_MS)
+  type(app, " now")
+  press(app, "enter")
+  await waitFor(() => sends.length === 2, "the second send")
+  expect(sends[1]!.request).toMatchObject({ text: "/status now" })
+  expect(runs).toEqual([])
+})
+
+test("typing a picked command's name again sends it to the plugin", async () => {
+  const { app, runs } = fake()
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "the commands")
+  type(app, "/status")
+  press(app, "down")
+  press(app, "tab")
+  press(app, "backspace")
+  press(app, "backspace")
+  type(app, "s")
+  press(app, "enter")
+  await waitFor(() => runs.length === 1, "the command")
+  expect(runs[0]).toMatchObject({ name: "status" })
+})
+
+test("the exit print keeps identical drafts typed in two threads apart", async () => {
+  const { app, end } = fake()
+  await app.openSession("s1")
+  type(app, "same")
+  await app.openSession("s2")
+  type(app, "same")
+  end("s1")
+  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
+  expect(app.draft()).toBe("[/w/s2]\nsame\n\n[/w/s1]\nsame")
+})
+
+test("a failed send put back and kept when its thread closes is in recall once", async () => {
+  const { app, sends, end } = fake()
+  await app.openSession("s1")
+  type(app, "msg")
+  app.composer.attach(png("MSG"))
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  sends[0]!.settle(new Error("connection lost"))
+  await waitFor(() => app.composer.text() === "msg[Image #1]", "the draft back")
+  await app.openSession("s2")
+  end("s1")
+  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
+  expect(app.composer.recallSize().messages).toBe(1)
+})
+
+test("a failed send put back and sent again is in recall once", async () => {
+  const { app, sends, advance } = fake()
+  await app.openSession("s1")
+  type(app, "again")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  sends[0]!.settle(new Error("connection lost"))
+  await waitFor(() => app.composer.text() === "again", "the draft back")
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => sends.length === 2, "the second send")
+  expect(app.composer.recallSize().messages).toBe(1)
+})
+
+test("a paste's rest goes to the thread it began in when the window switches twice during it", async () => {
+  const { app, advance } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  for (const c of "abc") {
+    app.input(char(c))
+    advance(1)
+  }
+  await app.openSession("s2")
+  await app.openSession("s1")
+  advance(10)
+  for (const c of "def") {
+    app.input(char(c))
+    advance(1)
+  }
+  advance(200)
+  app.tick()
+  expect(app.composer.text()).toBe("abcdef")
+  await app.openSession("s2")
+  expect(app.composer.text()).toBe("")
+})
+
+test("a failed send comes back into its empty input while another thread's paste rest is coming", async () => {
+  const { app, sends } = fake()
+  await app.openSession("s1")
+  await app.openSession("s2")
+  type(app, "mine")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  await app.openSession("s1")
+  for (const c of "abc") app.input(char(c))
+  await app.openSession("s2")
+  sends[0]!.settle(new Error("connection lost"))
+  await waitFor(() => app.composer.text() === "mine", "the draft back")
+})
+
+test("an approval's input being edited keeps the hidden draft's command pick", async () => {
+  const { app, sends, runs, advance } = fake()
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "the commands")
+  type(app, "/status")
+  press(app, "down")
+  press(app, "tab")
+  type(app, "now")
+  app.cards.push({ kind: "approval", requestId: "r1", tool: "Bash", input: { command: "ls" }, at: 0 })
+  app.changed()
+  advance(GUARD_MS)
+  press(app, char("e"))
+  press(app, "left")
+  press(app, "escape")
+  expect(app.composer.text()).toBe("/status now")
+  app.cards = []
+  app.changed()
+  advance(GUARD_MS)
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  expect(runs).toEqual([])
+})
+
+test("a pick stays when the arguments typed after the command are a large paste", async () => {
+  const { app, sends, runs } = fake()
+  await app.openSession("s1")
+  await waitFor(() => app.commands.length === 2, "the commands")
+  type(app, "/status")
+  press(app, "down")
+  press(app, "tab")
+  press(app, "backspace")
+  // Tab left `/status `: the space goes, and comes back with the paste.
+  app.pasted(` ${"x".repeat(1001)}`)
+  expect(app.composer.text()).toBe("/status[Pasted 1002 chars]")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  expect(runs).toEqual([])
+})
+
+test("a kept draft recalled into the input is printed once while an approval's input is edited, and after", async () => {
+  const { app, end, advance } = fake()
+  await app.openSession("s1")
+  type(app, "kept")
+  await app.openSession("s2")
+  end("s1")
+  await waitFor(() => notices(app).some((n) => n.includes("closed thread (/w/s1)")), "the notice")
+  press(app, "up")
+  type(app, "!")
+  press(app, "backspace")
+  expect(app.composer.text()).toBe("kept")
+  app.cards.push({ kind: "approval", requestId: "r1", tool: "Bash", input: { command: "ls" }, at: 0 })
+  app.changed()
+  advance(GUARD_MS)
+  press(app, char("e"))
+  expect(app.draft()).toBe("kept")
+  press(app, "escape")
+  expect(app.draft()).toBe("kept")
+})
+
+test("the rest of a paste into an approval's input does not go into its thread's draft", async () => {
+  const { app, advance } = fake()
+  await app.openSession("s2")
+  await app.openSession("s1")
+  type(app, "chat draft")
+  app.cards.push({ kind: "approval", requestId: "r1", tool: "Bash", input: { command: "ls" }, at: 0 })
+  app.changed()
+  advance(GUARD_MS)
+  press(app, char("e"))
+  for (const c of "abc") app.input(char(c))
+  await app.openSession("s2")
+  advance(10)
+  for (const c of "def") app.input(char(c))
+  advance(200)
+  app.tick()
+  expect(app.composer.text()).toBe("")
+  await app.openSession("s1")
+  expect(app.composer.text()).toBe("chat draft")
+})
+
+test("a failed send comes back into its empty input while keys go to the chat picker", async () => {
+  const { app, sends } = fake()
+  await app.openSession("s1")
+  type(app, "draft")
+  press(app, "enter")
+  await waitFor(() => sends.length === 1, "the send")
+  press(app, ctrl("r"))
+  await waitFor(() => app.picker !== undefined, "the chat picker")
+  app.input(char("q"))
+  sends[0]!.settle(new Error("connection lost"))
+  await waitFor(() => app.composer.text() === "draft", "the draft back")
 })

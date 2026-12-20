@@ -331,6 +331,48 @@ describe("paste detection", () => {
     expect(burst.key(key("enter"), flushed + 5000)).toEqual([{ key: key("enter") }])
   })
 
+  test("a paste cut by a thread switch goes on as its rest, in chunks; later keys are typing", () => {
+    const burst = new Burst()
+    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+    expect(burst.cut(3)).toEqual([{ paste: "abc" }])
+    // One key of it is a paste still: its Enter must not send.
+    burst.key(char("d"), 30)
+    expect(burst.tick(200)).toEqual([{ paste: "d", rest: true }])
+    expect(burst.key(key("enter"), 210)).toEqual([])
+    expect(burst.tick(400)).toEqual([{ paste: "\r", rest: true }])
+    // Its rest is coming, for the thread it began in: not for the input shown.
+    expect(burst.resting(400)).toBe(true)
+    expect(burst.busy(400)).toBe(false)
+    expect(burst.resting(1000)).toBe(false)
+    expect(burst.key(key("enter"), 1000)).toEqual([{ key: key("enter") }])
+  })
+
+  test("another key ends a paste's rest", () => {
+    const burst = new Burst()
+    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+    burst.cut(3)
+    expect(burst.key(key("left"), 10)).toEqual([{ key: key("left") }])
+    burst.key(char("d"), 20)
+    expect(burst.tick(200)).toEqual([{ key: char("d") }])
+  })
+
+  test("a key between a paste and a thread switch ends it", () => {
+    const burst = new Burst()
+    for (const [at, c] of [[0, "a"], [1, "b"], [2, "c"]] as const) burst.key(char(c), at)
+    expect(burst.tick(90)).toEqual([{ paste: "abc" }])
+    burst.key(ctrl("c"), 95)
+    burst.cut(100)
+    burst.key(char("d"), 110)
+    expect(burst.tick(200)).toEqual([{ key: char("d") }])
+  })
+
+  test("typing cut by a thread switch stays typing", () => {
+    const burst = new Burst()
+    burst.key(char("x"), 0)
+    expect(burst.cut(5)).toEqual([{ key: char("x") }])
+    expect(burst.key(key("enter"), 10)).toEqual([{ key: key("enter") }])
+  })
+
   test("a long paste typed in as keys takes linear time", () => {
     const burst = new Burst()
     const n = 200_000
