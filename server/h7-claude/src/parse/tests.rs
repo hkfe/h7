@@ -592,6 +592,18 @@ fn extra_usage_running_out_resets_at_its_own_reset() {
 }
 
 #[test]
+fn a_passed_nested_overage_reset_does_not_hide_overage_resets_at() {
+    let mut parser = Parser::new();
+    let allowed = json!({"status": "allowed", "overageStatus": "allowed",
+        "overageResetsAt": LATER, "unifiedWindows": {"overage": {"resetsAt": 1}}});
+    parser.line(&rate_limit_with("allowed", allowed));
+    let overage = json!({"rateLimitType": "overage", "overageStatus": "rejected"});
+    let seen = limits(parser.line(&bare(overage)));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+}
+
+#[test]
 fn a_reset_in_an_event_without_a_status_is_kept() {
     let mut parser = Parser::new();
     // No known status, only the five-hour window's use and reset.
@@ -661,6 +673,21 @@ fn a_late_reset_counts_when_the_rejection_named_no_window() {
 }
 
 #[test]
+fn a_late_reset_counts_when_the_update_names_the_rejected_window() {
+    let mut parser = Parser::new();
+    let rejected = json!({"overageStatus": "rejected", "rateLimitType": null});
+    let seen = limits(parser.line(&bare(rejected)));
+    assert_eq!(seen[0].resets_at_ms, None);
+    // No status; `rateLimitType` names the window, whose status is rejected.
+    let update = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "rateLimitType": "five_hour", "resetsAt": LATER,
+        "unifiedWindows": {"five_hour": {"status": "rejected"}}}});
+    let seen = limits(parser.line(&update.to_string()));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, Some(LATER * 1000));
+}
+
+#[test]
 fn a_passed_reset_does_not_replace_one_still_ahead() {
     let mut parser = Parser::new();
     let rejected = json!({"overageStatus": "rejected", "resetsAt": LATER});
@@ -724,6 +751,22 @@ fn an_inferred_window_does_not_take_the_top_level_reset_or_use() {
     assert_eq!(seen[0].weekly, None);
     let weekly = json!({"overageStatus": "rejected", "rateLimitType": "seven_day"});
     let seen = limits(parser.line(&bare(weekly)));
+    assert!(seen[0].limited);
+    assert_eq!(seen[0].resets_at_ms, None);
+}
+
+#[test]
+fn a_late_inferred_window_does_not_keep_the_top_level_reset() {
+    let mut parser = Parser::new();
+    // The rejection names no window; its top-level reset is published.
+    let rejected = json!({"overageStatus": "rejected", "rateLimitType": null,
+        "resetsAt": LATER - 3600});
+    let seen = limits(parser.line(&bare(rejected)));
+    assert_eq!(seen[0].resets_at_ms, Some((LATER - 3600) * 1000));
+    // No status; the weekly window is rejected and names no reset.
+    let update = json!({"type": "rate_limit_event", "rate_limit_info": {
+        "unifiedWindows": {"seven_day": {"status": "rejected"}}}});
+    let seen = limits(parser.line(&update.to_string()));
     assert!(seen[0].limited);
     assert_eq!(seen[0].resets_at_ms, None);
 }

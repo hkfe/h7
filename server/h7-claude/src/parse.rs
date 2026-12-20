@@ -193,7 +193,8 @@ impl Parser {
     /// a passed one never replaces one still ahead. While limited, info
     /// with no known status sets the reset to the last one known for the
     /// limiting window, if still ahead; if the rejection named no window,
-    /// the window inferred from such info becomes the limiting window.
+    /// the window such info shows rejected becomes the limiting window,
+    /// with its own reset or none.
     /// Other info with no known status and no use says nothing.
     fn limits(&mut self, info: &Value) -> Vec<Event> {
         if !info.is_object() {
@@ -232,26 +233,28 @@ impl Parser {
         let (session, weekly) = (used("five_hour"), used("seven_day"));
         let status = info["status"].as_str();
         let known = matches!(status, Some("allowed" | "allowed_warning" | "rejected"));
-        let named: Vec<u64> = [
-            top("resetsAt").and_then(Value::as_u64),
-            windows[window]["resetsAt"].as_u64(),
-            (window == "overage")
-                .then(|| info["overageResetsAt"].as_u64())
-                .flatten(),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|s| s.saturating_mul(1000))
-        .collect();
-        // The first reset named that is still ahead, else the first named.
         let now = now_ms();
-        let reset = (named.iter().copied().find(|&ms| ms > now)).or(named.first().copied());
+        let reset = first_ahead(
+            [
+                top("resetsAt").and_then(Value::as_u64),
+                windows[window]["resetsAt"].as_u64(),
+                (window == "overage")
+                    .then(|| info["overageResetsAt"].as_u64())
+                    .flatten(),
+            ],
+            now,
+        );
         // Kept whatever the status, so a later rejection that names no
         // reset can still use it.
         self.remember_resets(info, window, reset, now);
-        if !known && limits.limited && self.limited_by.is_empty() && inferred {
-            // The rejection did not say which window: the one window this
-            // info shows rejected is taken to be it.
+        // The rejection did not say which window: the window this info
+        // shows rejected, by its own status, is taken to be it. Its reset
+        // then replaces the one the rejection named, even with none.
+        let adopted = !known
+            && limits.limited
+            && self.limited_by.is_empty()
+            && (inferred || windows[window]["status"] == "rejected");
+        if adopted {
             self.limited_by = window.to_string();
         }
         // A reset for the window that limits now, learned after the
@@ -259,12 +262,12 @@ impl Parser {
         let late = (!known && limits.limited)
             .then(|| self.reset_ahead(&self.limited_by, now))
             .flatten();
-        if !known && session.is_none() && weekly.is_none() && late.is_none() {
+        if !known && session.is_none() && weekly.is_none() && late.is_none() && !adopted {
             return Vec::new();
         }
         limits.session = session.or(limits.session);
         limits.weekly = weekly.or(limits.weekly);
-        if late.is_some() {
+        if late.is_some() || adopted {
             limits.resets_at_ms = late;
         }
         if known {
@@ -293,9 +296,9 @@ impl Parser {
         let mut named: Vec<(&str, u64)> = (info["unifiedWindows"].as_object())
             .into_iter()
             .flat_map(|w| w.keys())
-            .filter_map(|name| Some((name.as_str(), window_reset(info, name)?)))
+            .filter_map(|name| Some((name.as_str(), window_reset(info, name, now)?)))
             .collect();
-        named.extend(window_reset(info, "overage").map(|ms| ("overage", ms)));
+        named.extend(window_reset(info, "overage", now).map(|ms| ("overage", ms)));
         named.extend(reset.filter(|_| !window.is_empty()).map(|ms| (window, ms)));
         for (name, ms) in named {
             if ms > now || self.resets.get(name).is_none_or(|&kept| kept <= now) {
@@ -882,15 +885,29 @@ fn replace_lone_surrogates(line: &str) -> String {
 
 /// The reset `info` names for window `name` (Unix ms): its
 /// `unifiedWindows` entry's `resetsAt`, or `overageResetsAt` for extra
-/// usage.
-fn window_reset(info: &Value, name: &str) -> Option<u64> {
-    (info["unifiedWindows"][name]["resetsAt"].as_u64())
-        .or_else(|| {
+/// usage, whichever is first still ahead of `now`.
+fn window_reset(info: &Value, name: &str, now: u64) -> Option<u64> {
+    first_ahead(
+        [
+            info["unifiedWindows"][name]["resetsAt"].as_u64(),
             (name == "overage")
                 .then(|| info["overageResetsAt"].as_u64())
-                .flatten()
-        })
-        .map(|s| s.saturating_mul(1000))
+                .flatten(),
+        ],
+        now,
+    )
+}
+
+/// Of resets named in Unix seconds, the first still ahead of `now`, else
+/// the first named; in Unix ms.
+fn first_ahead<const N: usize>(named: [Option<u64>; N], now: u64) -> Option<u64> {
+    let mut named = named.into_iter().flatten().map(|s| s.saturating_mul(1000));
+    let first = named.next()?;
+    Some(if first > now {
+        first
+    } else {
+        named.find(|&ms| ms > now).unwrap_or(first)
+    })
 }
 
 /// The wall clock in Unix milliseconds.
