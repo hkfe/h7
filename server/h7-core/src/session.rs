@@ -116,7 +116,7 @@ pub struct Snapshot {
     /// Goes up with every event the session sends; a later snapshot has a
     /// version at least as high.
     pub version: u64,
-    /// The tag of the message whose turn runs, or ran last.
+    /// The tag of the message whose turn runs, until it ends.
     pub send: Option<String>,
     /// Its "don't ask again" rules.
     pub rules: Vec<Rule>,
@@ -177,7 +177,7 @@ struct State {
     /// before it ends, so one message is one turn and `busy` holds until
     /// the last one is answered. Never filled while idle.
     queued: VecDeque<(String, Vec<Image>, Option<String>)>,
-    /// The tag of the message whose turn runs, or ran last.
+    /// The tag of the message whose turn runs, until it ends.
     turn_send: Option<String>,
     /// What became of tagged messages since the last
     /// [`Session::take_fates`].
@@ -1497,6 +1497,8 @@ impl State {
                 ..
             } => {
                 status.busy = false;
+                // A turn Claude starts on its own is no message's.
+                self.turn_send = None;
                 status.context_tokens = *context_tokens;
                 // The model's, which a model change can make smaller.
                 if *context_window > 0 {

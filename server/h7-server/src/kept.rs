@@ -152,9 +152,9 @@ pub struct Receipt {
 pub const RECEIPTS: usize = 32;
 
 /// A thread's receipts as they are written: the message whose turn runs
-/// or ran last (`turn`) reached the agent, even if the queue sent it and
-/// the hub has not heard yet; while that turn runs (`running`), it is
-/// written as `interrupted`, which it is if the server stops now.
+/// (`turn`) reached the agent, even if the queue sent it and the hub has
+/// not heard yet; while that turn runs (`running`), it is written as
+/// `interrupted`, which it is if the server stops now.
 pub fn to_keep(sends: &[Receipt], turn: Option<&str>, running: bool) -> Vec<Receipt> {
     let mut sends = sends.to_vec();
     let had = (sends.iter_mut()).find(|r| Some(r.id.as_str()) == turn);

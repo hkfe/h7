@@ -177,6 +177,9 @@ export function keyName(key: Key): string {
   return `${mods}${key.shift ? "shift+" : ""}${name}`
 }
 
+/** A message that could not be sent: its thread, text, images' data and `send_id`. */
+type Unsent = { session: string; text: string; images: string[]; sendId: string }
+
 export class App {
   readonly cwd: string
   readonly version: string
@@ -275,7 +278,7 @@ export class App {
   private readingClipboard = false
   private sends = 0
   /** The last message that could not be sent, and its `send_id`: sent again as it was, it keeps the id, so the server never sends it twice. */
-  private unsent: { session: string; text: string; images: number; sendId: string } | undefined
+  private unsent: Unsent | undefined
   /** The session's subagents, by id. */
   agents = new Map<string, Agent>()
   /** Each subagent's own transcript, by its id. */
@@ -2089,6 +2092,7 @@ export class App {
     this.pickedForClaude = undefined
     // The working line shows at once, before the server says the turn started.
     if (!command && !session.busy) this.sentAt = this.now()
+    let unsent: Unsent | undefined
     void (async () => {
       try {
         if (command) {
@@ -2104,10 +2108,16 @@ export class App {
           this.changed()
         }
         const attachments = images.map((image) => ({ kind: "image" as const, ...image }))
+        const data = images.map((image) => image.data)
         const again = this.unsent
-        const same = again?.session === session.session_id && again.text === text && again.images === images.length
+        const same =
+          again?.session === session.session_id &&
+          again.text === text &&
+          again.images.length === data.length &&
+          again.images.every((d, i) => d === data[i])
         const sendId = same ? again.sendId : crypto.randomUUID()
-        this.unsent = { session: session.session_id, text, images: images.length, sendId }
+        this.unsent = undefined
+        unsent = { session: session.session_id, text, images: data, sendId }
         const result = await this.server.request({
           type: "session.send",
           session_id: session.session_id,
@@ -2115,12 +2125,16 @@ export class App {
           ...(attachments.length > 0 ? { attachments } : {}),
           send_id: sendId,
         })
-        if (this.unsent?.sendId === sendId) this.unsent = undefined
+        unsent = undefined
         if ("duplicate" in result && result.duplicate) {
+          // Nothing was sent now: no turn starts for it.
+          this.sentAt = undefined
           const what = result.state === "unknown" ? "it may not have reached Claude: the transcript shows" : `it is ${result.state}`
           this.showToast(`Sent already: ${what}`)
         }
       } catch (error) {
+        // Sent again as it was, it keeps its id.
+        if (unsent) this.unsent = unsent
         // Not sent (a thread that is gone, a dropped connection): the
         // message, images too, waits in the input, unless something else
         // was typed meanwhile.

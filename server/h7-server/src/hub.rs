@@ -548,6 +548,8 @@ impl Hub {
                 .find(|(aliases, _)| aliases.iter().any(|a| a == chat))
                 .map_or_else(|| chat.to_string(), |(_, id)| id.clone())
         };
+        // A chat's move first: a fork of it then inherits from its new id.
+        threads.sort_by_key(|t| t.settle.as_ref().is_some_and(|s| s.fork));
         for thread in &mut threads {
             if let Some(settle) = &thread.settle {
                 let id = thread.id.as_deref().unwrap_or("kept");
@@ -858,9 +860,10 @@ impl Hub {
         };
         let id = self.add_with(fork, None, Some(naming), None, None);
         // Kept before the reply, though it has no chat yet: a crash right
-        // after it does not lose it.
+        // after it would lose it.
         if let Err(e) = self.save() {
-            log::write(format!("session {id}: the fork is not kept yet: {e}"));
+            self.close(&id);
+            return Err(ForkError::Failed(format!("cannot keep the fork: {e}")));
         }
         Ok(id)
     }
@@ -1611,6 +1614,8 @@ impl Hub {
                     live.action = None;
                     live.action_id = None;
                 }
+                // A turn started: the one a crash cut short is behind it.
+                Event::UserMessage { .. } => live.interrupted = false,
                 _ => {}
             }
             match event {
