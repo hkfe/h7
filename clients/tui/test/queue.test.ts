@@ -1,0 +1,218 @@
+// The queue above the composer: the server's queued messages, shown in
+// every window on the thread, and picked, edited, moved, sent now or
+// withdrawn from any of them.
+
+import { afterEach, expect, test } from "bun:test"
+
+import { Client } from "../src/connection/client"
+import { char, key } from "../src/input/key"
+import type { ClientMessage } from "../src/protocol"
+import { App } from "../src/state/app"
+import { frameText, screen } from "../src/ui/screen"
+import { hasText, press, type, waitFor, type World, world } from "./helpers"
+
+let w: World
+const others: Client[] = []
+afterEach(async () => {
+  for (const c of others.splice(0)) c.close()
+  await w?.close()
+})
+
+const sent = (w: World, type: ClientMessage["type"]) => w.server.received.filter((m) => m.type === type)
+const queueOps = (w: World) => sent(w, "session.queue").map((m) => (m as Extract<ClientMessage, { type: "session.queue" }>).op)
+const texts = (app: App) => (app.session?.queued ?? []).map((q) => q.text)
+const frame = (app: App) => frameText(screen(app, 80, 30, 1_000_000))
+
+/** A turn running, with `messages` sent during it and so queued. */
+async function queue(w: World, messages: string[]) {
+  type(w.app, "slow")
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.busy === true, "the turn to start")
+  for (const m of messages) {
+    type(w.app, m)
+    press(w.app, "enter")
+  }
+  await waitFor(() => w.app.session?.queued?.length === messages.length, "the queued messages")
+}
+
+/** As `queue`, then Esc: the turn stops and the queue waits, so nothing in it goes by itself. */
+async function waiting(w: World, messages: string[]) {
+  await queue(w, messages)
+  press(w.app, "escape")
+  await waitFor(() => w.app.session?.busy === false && w.app.session?.queued?.every((q) => q.waits) === true, "the stop")
+}
+
+test("Enter while a turn runs queues, and the queue shows just above the composer", async () => {
+  w = await world()
+  await queue(w, ["first thing", "second thing"])
+  expect(sent(w, "session.send").map((m) => (m as { text: string }).text)).toEqual(["slow", "first thing", "second thing"])
+  expect(w.app.composer.isEmpty()).toBe(true)
+  const rows = frame(w.app)
+  const title = rows.findIndex((r) => r.includes("queued 2"))
+  const composer = rows.findIndex((r) => r.startsWith("┌"))
+  expect(title).toBeGreaterThan(0)
+  expect(rows[title + 1]).toContain("1  first thing")
+  expect(rows[title + 2]).toContain("2  second thing")
+  expect(rows[title + 3]).toContain("↑ edit the queue")
+  // Its bottom edge touches the composer's top one.
+  expect(composer).toBe(title + 4)
+})
+
+test("Up on an empty composer picks the last queued message; Up and Down move; Down past the end leaves", async () => {
+  w = await world()
+  await waiting(w, ["one", "two", "three"])
+  press(w.app, "up")
+  expect(w.app.queuePick).toBe(w.app.session!.queued![2]!.id)
+  press(w.app, "up")
+  press(w.app, "up")
+  expect(w.app.queuePick).toBe(w.app.session!.queued![0]!.id)
+  expect(frame(w.app).find((r) => r.includes("1  one"))).toContain("› 1  one")
+  expect(frame(w.app).join("\n")).toContain("enter edit")
+  press(w.app, "down")
+  press(w.app, "down")
+  press(w.app, "down")
+  expect(w.app.queuePick).toBeUndefined()
+  expect(w.app.composer.isEmpty()).toBe(true)
+})
+
+test("Up past the first queued message goes on to the messages sent before", async () => {
+  w = await world()
+  await waiting(w, ["one"])
+  press(w.app, "up")
+  expect(w.app.queuePick).toBeDefined()
+  press(w.app, "up")
+  expect(w.app.queuePick).toBeUndefined()
+  expect(w.app.composer.text()).toBe("one")
+})
+
+test("Enter edits the picked message in the composer, and Enter saves it in place", async () => {
+  w = await world()
+  await waiting(w, ["fix the tset", "then commit"])
+  press(w.app, "up")
+  press(w.app, "up")
+  press(w.app, "enter")
+  expect(w.app.queueEdit?.item).toBe(w.app.session!.queued![0]!.id)
+  expect(w.app.composer.text()).toBe("fix the tset")
+  expect(frame(w.app).join("\n")).toContain("editing queued 1")
+  for (let i = 0; i < 4; i++) press(w.app, "backspace")
+  type(w.app, "test")
+  press(w.app, "enter")
+  await waitFor(() => texts(w.app)[0] === "fix the test", "the edit")
+  expect(queueOps(w)).toEqual([{ kind: "edit", text: "fix the test" }])
+  expect(sent(w, "session.queue")[0]).toMatchObject({ rev: 1 })
+  expect(w.app.queueEdit).toBeUndefined()
+  expect(w.app.composer.isEmpty()).toBe(true)
+  // Not sent as a new message, and the queue still waits.
+  expect(sent(w, "session.send").length).toBe(3)
+  expect(texts(w.app)).toEqual(["fix the test", "then commit"])
+})
+
+test("Esc leaves the queue, and Esc while editing drops the edit", async () => {
+  w = await world()
+  await waiting(w, ["one"])
+  press(w.app, "up")
+  press(w.app, "escape")
+  expect(w.app.queuePick).toBeUndefined()
+  press(w.app, "up")
+  press(w.app, "enter")
+  type(w.app, " more")
+  press(w.app, "escape")
+  expect(w.app.queueEdit).toBeUndefined()
+  expect(w.app.composer.isEmpty()).toBe(true)
+  expect(queueOps(w)).toEqual([])
+})
+
+test("a letter typed in the queue leaves it and goes to the composer", async () => {
+  w = await world()
+  await waiting(w, ["one"])
+  press(w.app, "up")
+  type(w.app, "hi")
+  expect(w.app.queuePick).toBeUndefined()
+  expect(w.app.composer.text()).toBe("hi")
+})
+
+test("Delete withdraws the picked message, and the pick goes to the next one", async () => {
+  w = await world()
+  await waiting(w, ["one", "two"])
+  press(w.app, "up")
+  press(w.app, "up")
+  press(w.app, "delete")
+  await waitFor(() => texts(w.app).length === 1, "the withdraw")
+  expect(queueOps(w)).toEqual([{ kind: "withdraw" }])
+  expect(texts(w.app)).toEqual(["two"])
+  expect(w.app.queuePick).toBe(w.app.session!.queued![0]!.id)
+})
+
+test("shift+Up and shift+Down move the picked message, and it stays picked", async () => {
+  w = await world()
+  await waiting(w, ["one", "two", "three"])
+  press(w.app, "up")
+  const picked = w.app.queuePick
+  press(w.app, key("up", { shift: true }))
+  await waitFor(() => texts(w.app)[1] === "three", "the move up")
+  press(w.app, key("up", { shift: true }))
+  await waitFor(() => texts(w.app)[0] === "three", "the second move up")
+  press(w.app, key("down", { shift: true }))
+  await waitFor(() => texts(w.app)[1] === "three", "the move down")
+  expect(queueOps(w)).toEqual([
+    { kind: "move", to: 1 },
+    { kind: "move", to: 0 },
+    { kind: "move", to: 1 },
+  ])
+  expect(w.app.queuePick).toBe(picked)
+})
+
+test("s sends the picked message now: a waiting queue goes on", async () => {
+  w = await world()
+  await waiting(w, ["Reply with exactly: pong", "later"])
+  expect(frame(w.app).join("\n")).toContain("queued 2 · waits")
+  press(w.app, "up")
+  press(w.app, "up")
+  press(w.app, char("s"))
+  await waitFor(() => hasText(w.app, "pong"), "the sent message's turn")
+  expect(queueOps(w)[0]).toEqual({ kind: "send_now" })
+  expect(w.app.queuePick).toBeUndefined()
+})
+
+test("a cut message is read whole before it is edited", async () => {
+  w = await world()
+  const long = `${"x".repeat(5000)} the end`
+  await waiting(w, [long])
+  expect(w.app.session!.queued![0]!.cut).toBe(true)
+  press(w.app, "up")
+  press(w.app, "enter")
+  await waitFor(() => w.app.queueEdit !== undefined, "the whole message")
+  expect(queueOps(w)).toEqual([{ kind: "get" }])
+  expect(w.app.composer.text()).toBe(long)
+})
+
+test("an edit of a message sent meanwhile keeps the text in the composer", async () => {
+  w = await world()
+  await queue(w, ["Reply with exactly: pong"])
+  press(w.app, "up")
+  press(w.app, "enter")
+  type(w.app, " now")
+  // The running turn ends, and the queued message goes before the edit is saved.
+  await waitFor(() => (w.app.session?.queued ?? []).length === 0, "the queued message to go")
+  expect(w.app.queueEdit).toBeUndefined()
+  expect(w.app.composer.text()).toBe("Reply with exactly: pong now")
+  expect(w.app.toastText()).toContain("was sent before your edit")
+})
+
+test("another window on the thread sees the queue and can change it", async () => {
+  w = await world()
+  await waiting(w, ["one", "two"])
+  const client = await Client.connect(w.address)
+  others.push(client)
+  const other = new App(client, { cwd: "/work/demo", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
+  await other.open(w.app.session!.chat_id)
+  expect(texts(other)).toEqual(["one", "two"])
+  expect(frame(other).join("\n")).toContain("1  one")
+  // The other window withdraws the first; this one stops showing it.
+  press(other, "up")
+  press(other, "up")
+  press(other, "delete")
+  await waitFor(() => texts(w.app).length === 1, "this window to hear of it")
+  expect(frame(w.app).join("\n")).not.toContain("1  one")
+  expect(frame(w.app).join("\n")).toContain("1  two")
+})
