@@ -366,6 +366,14 @@ impl Session {
         drop(old);
     }
 
+    /// How long the hooks get from now on, in place of
+    /// [`gate::GATE_DEADLINE`]: tests that answer for the hooks themselves
+    /// use a long one, so the real deadline never comes first.
+    #[cfg(test)]
+    pub(crate) fn set_deadline(&self, deadline: Duration) {
+        self.state().deadline = deadline;
+    }
+
     /// The "don't ask again" label clients show for an open request, when
     /// plugin hooks changed it from core's: `Some(None)` if they removed
     /// the offer. `None` when core's own ([`Rule::for_request`]) stands.

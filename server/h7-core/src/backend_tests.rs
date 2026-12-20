@@ -426,6 +426,9 @@ fn passing_hooks_never_allow_a_request_whose_agent_failed_meanwhile() {
     session.set_rules(ls_rule());
     let hooks = Arc::new(Held::default());
     session.set_policy(hooks.clone());
+    // The hooks answer below, not the deadline: the real one would ask,
+    // and that ask is withdrawn too, so the pass would test nothing.
+    session.set_deadline(Duration::from_secs(3600));
     let events = session.subscribe();
     session.send("go").unwrap();
     let handle = fake.handles()[0].clone();
