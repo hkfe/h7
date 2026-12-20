@@ -298,9 +298,9 @@ test("each kind of animation, frame by frame", () => {
   expect(fade(1000).spans[0]!.style!.fg).toBe(p.bg)
   expect(fade(1100).spans[0]!.style!.fg).toBe(mix("bg", "t1", 0.5, p))
   expect(fade(1200)).toEqual({ spans: [span("abc", { fg: p.t1, anim: undefined })], next: undefined })
-  // tween: a number counts up to the one in the text.
+  // tween: a number counts up to the one in the text, padded at the start to its width.
   const tween = (t: number) => plain(animate(span("42% used"), { kind: "tween", from_value: 0, ms: 100, ease: "linear" }, t, 0, m, p).spans)
-  expect(tween(0)).toBe("0% used")
+  expect(tween(0)).toBe(" 0% used")
   expect(tween(50)).toBe("21% used")
   expect(tween(100)).toBe("42% used")
   // Reduced: the still frame, never a next.
