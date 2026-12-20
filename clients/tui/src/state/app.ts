@@ -854,7 +854,7 @@ export class App {
    * Opens a chat, or a new one without `chatId`. By default it is in the
    * shown thread's folder, which may not be the one the window started in.
    */
-  async open(chatId?: string, cwd = this.session?.cwd || this.cwd) {
+  async open(chatId?: string, cwd = this.here()) {
     if (!this.uiLoaded) await this.loadUi()
     await this.attach({ type: "session.open", cwd, ...(chatId ? { chat_id: chatId } : {}) })
   }
@@ -964,9 +964,6 @@ export class App {
         this.dropView(key)
         this.sendKey("close", key, before.session_id)
       }
-      // The chat picker was ranked and labelled for the chat left; a
-      // plugin's pick waiting behind it still opens.
-      if (this.picker?.kind === "chats") this.closePicker()
     }
     // The same thread again (back after a drop): its cards still waiting
     // keep what the user did on them (an answer half given, an input
@@ -974,6 +971,13 @@ export class App {
     const rejoin = before?.session_id === session.session_id
     const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
     this.session = session
+    // The chat picker was ranked and labelled for the chat left; a
+    // plugin's pick waiting behind it still opens, titled for the chat now
+    // shown. The composer is shared: Enter waits before it sends there.
+    if (!rejoin && this.picker?.kind === "chats") {
+      this.closePicker()
+      this.inputFrom = this.now()
+    }
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []

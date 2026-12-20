@@ -228,6 +228,60 @@ test("an open chat picker closes when the shown chat switches under it", async (
   }
 })
 
+test("a draft is not sent to the chat a plugin switched to under the chat picker", async () => {
+  w = await world()
+  const { Client } = await import("../src/connection/client")
+  const background = await Client.connect(w.address)
+  try {
+    const other = await background.request({ type: "session.open", cwd: "/work/elsewhere" })
+    const id = other.session.session_id
+    w.app.composer.set("meant for the first chat")
+    await w.app.openChatPicker()
+    w.server.ui({ kind: "action", name: "open_session", arg: id })
+    await waitFor(() => w!.app.session?.session_id === id, "the switch")
+    expect(w.app.picker).toBeUndefined()
+    // A reflex Enter meant for the picker does not send the draft here.
+    press(w.app, "enter")
+    expect(w.server.received.some((m) => m.type === "session.send")).toBe(false)
+    expect(w.app.composer.text()).toBe("meant for the first chat")
+    w.advance(GUARD_MS)
+    press(w.app, "enter")
+    await waitFor(() => w!.server.received.some((m) => m.type === "session.send"), "the send")
+  } finally {
+    background.close()
+  }
+})
+
+test("a pick waiting behind the chat picker is titled for the chat it is about after a switch", async () => {
+  w = await world()
+  const { Client } = await import("../src/connection/client")
+  const background = await Client.connect(w.address)
+  try {
+    const first = w.app.session!.session_id
+    w.app.threads.set(first, { ...w.app.session!, title: "Release prep" })
+    const other = await background.request({ type: "session.open", cwd: "/work/elsewhere" })
+    const id = other.session.session_id
+    const ui = w.server.ui({ kind: "pick", title: "Allow git?", options: [{ label: "Yes" }, { label: "No" }] }, first)
+    await waitFor(() => w!.app.picker?.kind === "pick", "the pick")
+    await w.app.openChatPicker()
+    expect(w.app.picker?.kind).toBe("chats")
+    w.server.ui({ kind: "action", name: "open_session", arg: id })
+    await waitFor(() => w!.app.session?.session_id === id, "the switch")
+    const picker = w.app.picker
+    expect(picker?.kind).toBe("pick")
+    if (picker?.kind !== "pick") return
+    expect(picker.title).toBe("Allow git? · Release prep")
+    expect(picker.sessionId).toBe(first)
+    w.advance(GUARD_MS)
+    press(w.app, "enter")
+    const replies = () => w!.server.received.filter((m) => m.type === "ui.reply")
+    await waitFor(() => replies().length === 1, "the reply")
+    expect(replies()[0]).toMatchObject({ ui_id: ui, value: 0 })
+  } finally {
+    background.close()
+  }
+})
+
 test("open_chat (a plugin's search hit) opens that stored chat", async () => {
   w = await world()
   w.server.ui({ kind: "action", name: "open_chat", arg: "chat-1" })

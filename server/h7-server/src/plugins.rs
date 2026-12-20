@@ -17,7 +17,7 @@
 //! events go only to its own runtime and global handlers that opt in.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -800,12 +800,7 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
                 None if start.cwd.is_absolute() => start.cwd.clone(),
                 None => return Err("h7.agents.start: no folder; pass cwd".into()),
             };
-            // One spelling per folder (`repo/.`, `repo/` or `x/../repo` is
-            // `repo`): chats are listed by it.
-            let folder = tidy(&folder);
-            if !folder.is_dir() {
-                return Err(format!("no folder {}", folder.display()));
-            }
+            let folder = folder_at(&folder)?;
             let session = (hub.core)
                 .open(h7_core::Open::New(folder.clone()))
                 .map_err(|e| e.to_string())?;
@@ -854,28 +849,57 @@ fn agents_access(grants: &Grants, hub: &Weak<Hub>, at: &At) -> AgentsAccess {
     }
 }
 
-/// The folder a background session was started from: its thread's, else
-/// the window's, else its own.
-/// `path` without `.` and with each `..` taken off the part before it,
-/// as the folder a process started in reports itself.
+/// The folder `path` names, checked on disk, in one spelling per folder
+/// (`repo/.`, `repo/` or `x/../repo` is `repo`): chats are listed by it.
+fn folder_at(path: &Path) -> Result<PathBuf, String> {
+    // The filesystem resolves it: a link or a missing folder before `..`
+    // is what the system says it is.
+    if !path.is_dir() {
+        return Err(format!("no folder {}", path.display()));
+    }
+    Ok(tidy(path))
+}
+
+/// `path` without `.` and `..` parts, naming the same folder as the
+/// filesystem resolves it. Windows takes `..` off the part before it
+/// whatever that part is, and resolves a drive-relative `C:..`.
+#[cfg(windows)]
 fn tidy(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `path` without `.` and `..` parts, naming the same folder as the
+/// filesystem resolves it: `..` after a link is the link's target's parent,
+/// so the part before it is resolved first.
+#[cfg(not(windows))]
+fn tidy(path: &Path) -> PathBuf {
+    use std::path::Component;
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
             Component::CurDir => {}
             Component::ParentDir => match out.components().next_back() {
                 Some(Component::Normal(_)) => {
+                    let link = out.symlink_metadata().is_ok_and(|m| m.is_symlink());
+                    if link && let Ok(real) = std::fs::canonicalize(&out) {
+                        out = real;
+                    }
                     out.pop();
                 }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::RootDir) => {}
                 _ => out.push(".."),
             },
             part => out.push(part),
         }
     }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
     out
 }
 
+/// The folder a background session was started from: its thread's, else
+/// the window's, else its own.
 fn base_or(folder: &Path, session: Option<&Session>, here: &Here) -> PathBuf {
     base(session, here).unwrap_or_else(|| folder.to_path_buf())
 }
@@ -2869,6 +2893,54 @@ mod tests {
         assert!(grants.allowed(&other, "index"));
         assert!(!grants.allowed(&other, "notify"));
         assert!(!grants.allowed(&other, "history"));
+    }
+
+    #[test]
+    fn a_folder_is_spelled_once_as_the_filesystem_resolves_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("a").join("repo")).unwrap();
+        std::fs::create_dir_all(root.join("b").join("sub")).unwrap();
+        std::fs::create_dir_all(root.join("b").join("repo")).unwrap();
+        let a = root.join("a");
+        assert_eq!(
+            folder_at(&a.join("repo").join(".")).unwrap(),
+            a.join("repo")
+        );
+        // A missing folder before `..` is no folder (Windows drops it unseen).
+        #[cfg(unix)]
+        assert_eq!(folder_at(&a.join("x").join("..").join("repo")).ok(), None);
+        let up = root.join("b").join("sub").join("..").join("repo");
+        assert_eq!(folder_at(&up).unwrap(), root.join("b").join("repo"));
+        assert!(folder_at(Path::new(".")).unwrap().is_dir());
+    }
+
+    // `a/link/../repo` with `link` -> `b/sub` is `b/repo` on Unix, not `a/repo`.
+    #[cfg(unix)]
+    #[test]
+    fn dot_dot_after_a_link_is_the_link_targets_parent() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        for dir in ["a/repo", "b/sub", "b/repo"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        std::os::unix::fs::symlink(root.join("b/sub"), root.join("a/link")).unwrap();
+        let folder = folder_at(&root.join("a/link/../repo")).unwrap();
+        assert_eq!(folder, root.join("b/repo"));
+        assert_eq!(tidy(Path::new(".")), PathBuf::from("."));
+    }
+
+    // `C:..\repo` is the parent of the drive's own folder, not `C:repo`.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_relative_dot_dot_is_kept() {
+        let here = std::env::current_dir().unwrap();
+        let Some(std::path::Component::Prefix(drive)) = here.components().next() else {
+            return;
+        };
+        let drive = drive.as_os_str().to_string_lossy().into_owned();
+        let up = tidy(Path::new(&format!("{drive}..")));
+        assert_eq!(up, here.parent().unwrap_or(&here));
     }
 }
 
