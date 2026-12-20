@@ -209,7 +209,7 @@ async fn a_claude_name_and_an_interrupt_do_not_wait_for_a_slow_script() {
 async fn a_claude_name_does_not_wait_for_a_folder_runtime_to_load() {
     let server = Server::start_with(&[
         ("H7_PLUGIN_BUDGET_MS", "30000"),
-        ("H7_PLUGIN_CALL_WAIT_MS", "500"),
+        ("H7_PLUGIN_CALL_WAIT_MS", "200"),
     ]);
     let mut client = connect(&server, &["lanes", "commands.claude"]).await;
     let other = server.folder("other", "text.jsonl");
@@ -250,43 +250,62 @@ async fn a_claude_name_does_not_wait_for_a_folder_runtime_to_load() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     fs::create_dir_all(&own).unwrap();
+    // Loading holds the plugin thread until the test releases it, or for
+    // 0.9 s at most (a load has 1 s). Which ended it names its command.
     let release = other.join("release");
     let slow = format!(
-        "h7.command(\"late\", \"Loaded late\", function() end)\n\
-         while not h7.fs.exists([[{}]]) do end\n",
+        "local t = os.clock()\n\
+         while not h7.fs.exists([[{0}]]) and os.clock() - t < 0.9 do end\n\
+         h7.command(h7.fs.exists([[{0}]]) and \"released\" or \"timed_out\", \"\", function() end)\n",
         release.display()
     );
     fs::write(own.join("slow.luau"), slow).unwrap();
-    // The plugin thread is loading it once a folder it has no list for
-    // gets no answer in time.
-    let fresh = server.folder("fresh", "text.jsonl");
+    // The plugin thread is loading it once a folder with no list yet gets
+    // no answer in time.
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    for n in 0.. {
+        let fresh = server.folder(&format!("fresh{n}"), "text.jsonl");
         let list = json!({"type":"commands.list","cwd":fresh});
         if client.request(list).await.is_err() {
             break;
         }
-        assert!(Instant::now() < deadline, "the slow runtime never started");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            Instant::now() < deadline,
+            "the slow runtime never started:\n{}",
+            log_of(&server)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    let started = Instant::now();
+    // Answered while the runtime still loads: it ends only once released.
     client
         .request(json!({"type":"session.send","session_id":sessions[1],
                         "text":"/claude:compact now"}))
         .await
         .unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
     fs::write(&release, "").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !has_command(&mut client, &other, "late").await {
-        assert!(Instant::now() < deadline, "the slow runtime never loaded");
+    loop {
+        if has_command(&mut client, &other, "released").await {
+            break;
+        }
+        assert!(
+            !has_command(&mut client, &other, "timed_out").await,
+            "the send waited for the runtime to load:\n{}",
+            log_of(&server)
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the slow runtime never loaded:\n{}",
+            log_of(&server)
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// The server's log, for a failure.
+fn log_of(server: &Server) -> String {
+    fs::read_to_string(server.home.join("server.log")).unwrap_or_default()
 }
 
 const QUICK: &str = "h7.command(\"quick\", \"Loaded quickly\", function() end)\n";
