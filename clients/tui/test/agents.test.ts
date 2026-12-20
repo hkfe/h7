@@ -1124,3 +1124,38 @@ test("/clear in a thread whose folder is gone starts the new chat in the window'
     background.close()
   }
 })
+
+test("/clear does not replace a chat opened while its new chat was on its way", async () => {
+  w = await world()
+  const { Client } = await import("../src/connection/client")
+  const background = await Client.connect(w.address)
+  try {
+    const other = await background.request({ type: "session.open", cwd: "/work/gone" })
+    const id = other.session.session_id
+    w.server.ui({ kind: "action", name: "open_session", arg: id })
+    await waitFor(() => w!.app.session?.session_id === id, "the switch")
+    w.server.missing.add("/work/gone")
+    // The /clear open is held until a plugin's open of a chat has shown.
+    const request = w.client.request.bind(w.client)
+    let release!: () => void
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    w.client.request = (async (...args: Parameters<typeof request>) => {
+      const message = args[0]
+      if (message.type === "session.open" && !message.chat_id && message.cwd === "/work/gone") await released
+      return request(...args)
+    }) as typeof w.client.request
+    const opens = w.server.received.filter((m) => m.type === "session.open").length
+    w.server.ui({ kind: "action", name: "clear_screen" })
+    w.server.ui({ kind: "action", name: "open_chat", arg: "chat-1" })
+    await waitFor(() => w!.app.session?.chat_id === "chat-1", "the chat")
+    release()
+    await waitFor(() => hasText(w!.app, "could not start a new chat"), "the failure")
+    expect(w.app.session?.chat_id).toBe("chat-1")
+    const open = w.server.received.filter((m) => m.type === "session.open").slice(opens)
+    expect(open.map((m) => (m as { cwd: string }).cwd)).toEqual(["/work/demo", "/work/gone"])
+  } finally {
+    background.close()
+  }
+})

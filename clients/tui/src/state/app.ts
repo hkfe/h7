@@ -1453,14 +1453,18 @@ export class App {
 
   /**
    * `/clear`: a new chat in the shown thread's folder. If that folder is
-   * gone, the new chat opens in the window's folder instead, and says so.
+   * gone (the server refuses it as a bad request), the new chat opens in
+   * the window's folder instead, and says so. Not if another open came
+   * meanwhile (a chat chosen, a plugin's): that one is shown and stays.
    */
   private async clear() {
     const folder = this.here()
+    const before = this.attaches
     try {
       await this.open(undefined, folder)
     } catch (error) {
-      if (folder === this.cwd) throw error
+      const overtaken = this.attaches !== before + 1
+      if (folder === this.cwd || overtaken || (error as { code?: string }).code !== "bad_request") throw error
       await this.open(undefined, this.cwd)
       this.notice(`could not start a new chat in ${folder} (${(error as Error).message}): this one is in ${this.cwd}`, "warn")
     }
