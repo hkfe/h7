@@ -363,8 +363,13 @@ fn a_request_the_hooks_hold_defers_the_stop() {
     held.recv_timeout(Duration::from_secs(5)).unwrap();
     session.interrupt().unwrap();
     // Shown once the hooks' deadline passes, long after the timeout: the
-    // stop waited for it.
-    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    // stop waited for it. Until then there is no card, so nothing to answer.
+    until(&events, |e| {
+        if let Event::Notice { text } = e {
+            assert!(!text.contains("open approval"), "{text}");
+        }
+        matches!(e, Event::ApprovalNeeded { .. })
+    });
     assert!(!handle.calls().contains(&Call::Stop));
     assert!(!handle.calls().contains(&Call::Interrupt));
     let answered = Instant::now();
@@ -647,15 +652,47 @@ fn a_subagents_open_ask_holds_the_interrupt_after_the_turn() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(interrupts(&handle), 0, "the interrupt waits for the ask");
     session.approve("sub", Approval::Allow).unwrap();
-    // Again before the held one goes: with no turn and no ask, nothing is
-    // stopped either.
-    session.interrupt().unwrap();
+    // The held one goes once the ask closes; with no turn, nothing is
+    // stopped.
     let deadline = Instant::now() + Duration::from_secs(5);
     while interrupts(&handle) == 0 {
-        assert!(Instant::now() < deadline, "the interrupt goes");
+        assert!(Instant::now() < deadline, "the held interrupt goes");
         std::thread::sleep(Duration::from_millis(10));
     }
     std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(interrupts(&handle), 1);
+    assert!(!handle.calls().contains(&Call::Stop));
+    assert!(session.status().running);
+}
+
+// Interrupted again after the ask closed but before the held one went:
+// that one goes at once, the held one is done, and nothing is stopped.
+#[test]
+fn an_interrupt_after_the_ask_closed_replaces_the_held_one() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ToolCall {
+        id: "task-1".into(),
+        name: "Task".into(),
+        input: json!({"description": "look around"}),
+    });
+    ask(&handle, "sub", Some("task-1"));
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    turn_ended(&handle);
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    session.interrupt().unwrap();
+    until(&events, held);
+    {
+        // The watchdog waits for the launch lock: the held interrupt
+        // cannot go before the second one.
+        let _held = session.transition();
+        session.approve("sub", Approval::Allow).unwrap();
+        session.interrupt().unwrap();
+        assert_eq!(interrupts(&handle), 1);
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(interrupts(&handle), 1);
     assert!(!handle.calls().contains(&Call::Stop));
     assert!(session.status().running);
 }

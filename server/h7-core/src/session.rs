@@ -818,7 +818,8 @@ impl Session {
     /// Stops the running turn. While an approval or question is open
     /// (shown, or held for the hooks), a subagent's after the turn too, the
     /// interrupt is held, with a notice, and goes once the last one closes
-    /// (if a turn ran, only while it still runs). If the turn has not
+    /// (if a turn ran, only while it still runs). One repeated while only
+    /// hook checks are open keeps the first one's clock. If the turn has not
     /// ended [`STOP_TIMEOUT`] after the interrupt went, `claude` is stopped
     /// (listeners hear `Ended`); the next message starts it again, resuming
     /// the chat. The clock waits while the user is asked: stopping would
@@ -836,12 +837,25 @@ impl Session {
         }
         let busy = state.status.busy;
         let asked = state.asks_open();
+        // Only an ask the user sees holds an interrupt that already went
+        // again: a hook check alone keeps its clock.
+        let shown = !state.pending.is_empty();
+        let went = state
+            .stopping
+            .is_some_and(|s| s.generation == state.generation && s.sent.is_some());
         if asked {
             state.held_for = state.gating.keys().cloned().collect();
+        }
+        if shown {
             state.broadcast(Event::Notice {
                 text: "The interrupt waits for the open approval or question: it goes once \
                        that is answered."
                     .into(),
+            });
+        } else if asked && !went {
+            // No card: the hooks decide by their deadline.
+            state.broadcast(Event::Notice {
+                text: "The interrupt waits for the hooks to decide the open request.".into(),
             });
         }
         // Watched even if it did not go: a `claude` whose stdin broke may
@@ -858,9 +872,13 @@ impl Session {
         }
         let watched = match state.stopping.as_mut() {
             Some(stopping) if stopping.generation == generation => {
-                // Held again for an ask opened after it went: it goes
-                // again once that closes.
-                stopping.sent = if asked { None } else { stopping.sent.or(now) };
+                // Held again for an ask shown after it went: it goes again
+                // once that closes.
+                stopping.sent = if shown {
+                    None
+                } else {
+                    stopping.sent.or(now)
+                };
                 stopping.turn |= busy;
                 true
             }
