@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use h7_backend::{
@@ -22,9 +23,12 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 #[derive(Debug, Clone)]
 pub struct ClaudeBackend {
     program: PathBuf,
-    /// Whether it takes a user line mid-turn ([`crate::steer::probe`]),
-    /// asked once.
-    steers: Arc<OnceLock<bool>>,
+    /// Whether it takes a user line mid-turn: asked of the CLI at each
+    /// launch, so no request waits on it and an updated CLI is asked
+    /// again. False until the first launch.
+    steers: Arc<AtomicBool>,
+    /// How it is asked: [`crate::steer::probe`].
+    steer_probe: fn(&Path) -> bool,
 }
 
 impl ClaudeBackend {
@@ -32,6 +36,7 @@ impl ClaudeBackend {
         ClaudeBackend {
             program: program.into(),
             steers: Arc::default(),
+            steer_probe: crate::steer::probe,
         }
     }
 
@@ -98,9 +103,7 @@ impl Backend for ClaudeBackend {
             compaction: true,
             slash_commands: true,
             // Off until a recorded fixture proves it (see `steer.rs`).
-            steer: *self
-                .steers
-                .get_or_init(|| crate::steer::probe(&self.program)),
+            steer: self.steers.load(Ordering::Relaxed),
             fork: true,
         }
     }
@@ -121,6 +124,8 @@ impl Backend for ClaudeBackend {
     }
 
     fn spawn(&self, launch: &h7_backend::Launch) -> io::Result<(Box<dyn Driver>, Receiver<Event>)> {
+        self.steers
+            .store((self.steer_probe)(&self.program), Ordering::Relaxed);
         let (claude, events) = Claude::spawn(&self.launch(launch))?;
         Ok((Box::new(claude), events))
     }
@@ -343,5 +348,33 @@ mod tests {
                 .iter()
                 .all(|m| m.efforts.len() == EFFORTS.len())
         );
+    }
+
+    static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static ANSWER: AtomicBool = AtomicBool::new(true);
+
+    fn counted(_: &Path) -> bool {
+        ASKED.fetch_add(1, Ordering::Relaxed);
+        ANSWER.load(Ordering::Relaxed)
+    }
+
+    // Reading the caps never asks the CLI; each launch asks it again.
+    #[test]
+    fn steering_is_asked_at_each_launch_not_in_a_request() {
+        let backend = ClaudeBackend {
+            steer_probe: counted,
+            ..ClaudeBackend::new("no-such-claude-anywhere")
+        };
+        assert!(!backend.caps().steer);
+        assert!(!backend.caps().steer);
+        assert_eq!(ASKED.load(Ordering::Relaxed), 0);
+        assert!(backend.spawn(&h7(|_| {})).is_err());
+        assert_eq!(ASKED.load(Ordering::Relaxed), 1);
+        assert!(backend.caps().steer);
+        // The CLI changed under the server: the next launch sees it.
+        ANSWER.store(false, Ordering::Relaxed);
+        assert!(backend.spawn(&h7(|_| {})).is_err());
+        assert_eq!(ASKED.load(Ordering::Relaxed), 2);
+        assert!(!backend.caps().steer);
     }
 }

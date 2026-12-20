@@ -203,6 +203,23 @@ test("arrow keys choose an approval option; No denies and stops the turn", async
   await waitFor(idle(w), "the turn")
 })
 
+test("ctrl+enter never answers an approval card: it steers the draft kept under it", async () => {
+  w = await world()
+  await approval(w)
+  // Nothing typed before the card: nothing goes, and the card stays.
+  press(w.app, key("enter", { ctrl: true }))
+  expect(w.app.toastText()).toContain("Nothing to steer")
+  expect(w.app.cards.length).toBe(1)
+  // A draft kept from before the card goes as a steer; Yes, highlighted, is not sent.
+  w.app.composer.set("use the docs folder")
+  press(w.app, key("enter", { ctrl: true }))
+  await waitFor(() => sent(w, "session.send").length === 2, "the steered message")
+  const steered = sent(w, "session.send")[1] as Extract<ClientMessage, { type: "session.send" }>
+  expect([steered.text, steered.steer]).toEqual(["use the docs folder", true])
+  expect(sent(w, "session.approve")).toEqual([])
+  expect(w.app.cards.length).toBe(1)
+})
+
 test("number keys answer an approval: 1 allows", async () => {
   w = await world()
   await approval(w)

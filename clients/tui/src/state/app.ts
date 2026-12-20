@@ -28,7 +28,7 @@ type AgentEvent = Extract<Event, { kind: "agent_event" }>
 
 const HELP: [string, string][] = [
   ["enter", "send (while Claude works: queue it)"],
-  ["ctrl+enter", "steer: add it to the running turn, or send it first after it"],
+  ["ctrl+enter", "steer: add it to the running turn, or send it first after it (never answers a card)"],
   ["shift+enter, ctrl+j", "new line"],
   ["up, down", "recall sent messages"],
   ["esc", "stop the turn"],
@@ -1621,7 +1621,13 @@ export class App {
     }
     if (this.picker) return this.pickerKey(key)
     const card = this.cards[0]
-    if (this.editing === undefined && card) {
+    // ctrl+enter is never a card's answer: it steers the draft in the input into the turn the card holds.
+    // The card hides the input, but a draft typed before it came is kept and is what goes.
+    const steerKey = key.name === "enter" && key.ctrl === true
+    if (steerKey && this.editing === undefined && card && this.composer.text().trim().length === 0) {
+      return this.showToast("Nothing to steer: type the message before the card comes, or answer it first")
+    }
+    if (this.editing === undefined && card && !steerKey) {
       const typing = card.kind === "questions" && card.questions.typing !== undefined
       // A character the card does not answer to, or a backspace, is the user typing: it holds the guard.
       // An answer key it swallowed does not, so pressing one again answers once the guard ends.
@@ -1922,7 +1928,7 @@ export class App {
     const n = key.name === "char" && !key.ctrl && /^[1-9]$/.test(key.char ?? "") ? Number(key.char) - 1 : undefined
     if (key.name === "up") return void (this.cardChoice = Math.max(0, this.cardChoice - 1))
     if (key.name === "down") return void (this.cardChoice = Math.min(last, this.cardChoice + 1))
-    if (key.name === "enter") ({ answer, scope } = options[Math.min(last, this.cardChoice)]!)
+    if (key.name === "enter" && !key.ctrl) ({ answer, scope } = options[Math.min(last, this.cardChoice)]!)
     else if (n !== undefined && n <= last) ({ answer, scope } = options[n]!)
     else if (key.name === "char" && !key.ctrl && key.char === "y") answer = "yes"
     else if (key.name === "char" && !key.ctrl && key.char === "n") answer = "no"
