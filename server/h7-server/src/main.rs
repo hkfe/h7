@@ -19,6 +19,7 @@ mod debug_chrome;
 mod debug_cmd;
 mod debug_stats;
 mod events;
+mod git_hooks;
 mod hub;
 mod job;
 mod kept;
@@ -126,6 +127,10 @@ fn main() -> ExitCode {
     }
     if let Err(e) = install_types(&home) {
         log::write(format!("cannot install types/h7.d.luau: {e}"));
+    }
+    // Threads' git runs them only once they are all there.
+    if let Err(e) = git_hooks::install(&home) {
+        log::write(format!("cannot install the git hooks: {e}"));
     }
     let core = match Core::with_home(home.clone()) {
         Ok(core) => core,

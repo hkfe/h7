@@ -609,6 +609,73 @@ fn set(out: &mut Changes, name: &str, value: Option<String>) {
     out.insert(name.to_string(), value);
 }
 
+/// The trailer H7 adds to the commits made in its threads, by default
+/// (`[git] coauthor_trailer` changes it).
+pub const COAUTHOR_TRAILER: &str =
+    "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>";
+
+/// H7's git hooks, under its home: the server writes them on start.
+pub const GIT_HOOKS: &str = "git-hooks";
+
+/// Tells H7's `prepare-commit-msg` hook the trailer to add.
+pub const TRAILER_VAR: &str = "H7_COAUTHOR_TRAILER";
+
+/// Tells H7's hooks the folder git has them from, which is not the
+/// repository's own.
+pub const GIT_HOOKS_VAR: &str = "H7_GIT_HOOKS";
+
+/// The trailer a thread in `cwd` adds to its commits, if any: config.toml's
+/// `[git] coauthor` (default true) and `coauthor_trailer` in H7's `home`.
+/// The folder's own `.h7/config.toml` may turn it off, never change it.
+pub fn coauthor_trailer(home: &Path, cwd: &Path) -> Option<String> {
+    let on = |value: Option<toml::Value>| value.and_then(|v| v.as_bool()) != Some(false);
+    if !on(crate::home::setting(home, "git.coauthor")) {
+        return None;
+    }
+    let folder = std::fs::read_to_string(cwd.join(".h7").join("config.toml")).ok();
+    let folder = folder.and_then(|text| toml::from_str::<toml::Table>(&text).ok());
+    let folder = folder.and_then(|t| t.get("git")?.get("coauthor").cloned());
+    if !on(folder) {
+        return None;
+    }
+    let trailer = crate::home::setting(home, "git.coauthor_trailer")
+        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+        .unwrap_or_else(|| COAUTHOR_TRAILER.to_string());
+    Some(trailer).filter(|t| !t.is_empty())
+}
+
+/// Makes every git a launch starts run H7's hooks in `hooks`, which add
+/// `trailer` to its commits and then run the repository's own hooks:
+/// `core.hooksPath` through `GIT_CONFIG_COUNT` (git 2.31 or later), after
+/// the entries the launch (else the server) already has. Nothing is
+/// written to the repository or the user's git config.
+pub fn coauthor(
+    out: &mut Changes,
+    hooks: &Path,
+    trailer: &str,
+    server: &dyn Fn(&str) -> Option<String>,
+) {
+    let count = match lookup(out, "GIT_CONFIG_COUNT") {
+        Some((_, value)) => value.clone(),
+        None => server("GIT_CONFIG_COUNT"),
+    };
+    let n: usize = count.and_then(|c| c.trim().parse().ok()).unwrap_or(0);
+    // Git for Windows's sh and git both take forward slashes.
+    let mut dir = hooks.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        dir = dir.replace('\\', "/");
+    }
+    set(
+        out,
+        &format!("GIT_CONFIG_KEY_{n}"),
+        Some("core.hooksPath".into()),
+    );
+    set(out, &format!("GIT_CONFIG_VALUE_{n}"), Some(dir.clone()));
+    set(out, "GIT_CONFIG_COUNT", Some((n + 1).to_string()));
+    set(out, GIT_HOOKS_VAR, Some(dir));
+    set(out, TRAILER_VAR, Some(trailer.to_string()));
+}
+
 /// The lines `/info` shows about a launch's environment in `cwd`:
 /// `changes`, made of `kept` and `folder` (see [`launch`]). `server` reads
 /// the server's own variables, which a launch has where `changes` leaves
@@ -689,6 +756,9 @@ pub fn describe(
         Folder::Untrusted => format!(".h7/{FILE}: not read, the folder is not trusted"),
         Folder::Broken(why) => format!(".h7/{FILE}: not read, {why}"),
     });
+    if let Some((_, Some(trailer))) = lookup(changes, TRAILER_VAR) {
+        lines.push(format!("git: commits get {trailer:?}"));
+    }
     lines
 }
 
@@ -1668,5 +1738,72 @@ mod tests {
         let env = ThreadEnv::capture(shell(&[("PATH", "/a"), ("GOPATH", "/g")]));
         let text = serde_json::to_string(&env).unwrap();
         assert_eq!(serde_json::from_str::<ThreadEnv>(&text).unwrap(), env);
+    }
+
+    #[test]
+    fn coauthoring_points_git_at_h7s_hooks() {
+        let mut out = Changes::new();
+        coauthor(&mut out, Path::new("/h/git-hooks"), "A: b", &bare);
+        assert_eq!(out["GIT_CONFIG_COUNT"].as_deref(), Some("1"));
+        assert_eq!(out["GIT_CONFIG_KEY_0"].as_deref(), Some("core.hooksPath"));
+        assert_eq!(out["GIT_CONFIG_VALUE_0"].as_deref(), Some("/h/git-hooks"));
+        assert_eq!(out[GIT_HOOKS_VAR].as_deref(), Some("/h/git-hooks"));
+        assert_eq!(out[TRAILER_VAR].as_deref(), Some("A: b"));
+    }
+
+    #[test]
+    fn coauthoring_keeps_the_git_config_variables_already_set() {
+        let server = |name: &str| (name == "GIT_CONFIG_COUNT").then(|| "2".to_string());
+        let mut out = Changes::new();
+        coauthor(&mut out, Path::new("/h/git-hooks"), "A: b", &server);
+        assert_eq!(out["GIT_CONFIG_COUNT"].as_deref(), Some("3"));
+        assert_eq!(out["GIT_CONFIG_KEY_2"].as_deref(), Some("core.hooksPath"));
+        assert!(!out.contains_key("GIT_CONFIG_KEY_0"));
+        // A launch's own count (a kept one) comes before the server's.
+        let mut out = Changes::from([("GIT_CONFIG_COUNT".to_string(), Some("1".to_string()))]);
+        coauthor(&mut out, Path::new("/h/git-hooks"), "A: b", &server);
+        assert_eq!(out["GIT_CONFIG_COUNT"].as_deref(), Some("2"));
+        assert_eq!(out["GIT_CONFIG_KEY_1"].as_deref(), Some("core.hooksPath"));
+    }
+
+    #[test]
+    fn coauthoring_is_on_by_default_and_a_setting_turns_it_off() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let trailer = |h: &Path| coauthor_trailer(h, cwd.path());
+        assert_eq!(trailer(home.path()).as_deref(), Some(COAUTHOR_TRAILER));
+        let config = home.path().join("config.toml");
+        std::fs::write(&config, "[git]\ncoauthor_trailer = \"Helped-by: me\"\n").unwrap();
+        assert_eq!(trailer(home.path()).as_deref(), Some("Helped-by: me"));
+        std::fs::write(&config, "[git]\ncoauthor = false\n").unwrap();
+        assert_eq!(trailer(home.path()), None);
+        std::fs::write(&config, "[git]\ncoauthor_trailer = \" \"\n").unwrap();
+        assert_eq!(trailer(home.path()), None);
+    }
+
+    #[test]
+    fn a_folder_can_turn_coauthoring_off_but_not_change_it() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        std::fs::create_dir(cwd.path().join(".h7")).unwrap();
+        let file = cwd.path().join(".h7").join("config.toml");
+        std::fs::write(&file, "[git]\ncoauthor_trailer = \"X: y\"\n").unwrap();
+        let trailer = coauthor_trailer(home.path(), cwd.path());
+        assert_eq!(trailer.as_deref(), Some(COAUTHOR_TRAILER));
+        std::fs::write(&file, "[git]\ncoauthor = false\n").unwrap();
+        assert_eq!(coauthor_trailer(home.path(), cwd.path()), None);
+    }
+
+    #[test]
+    fn info_says_when_commits_are_coauthored() {
+        let mut changes = Changes::new();
+        let lines = describe(None, &changes, &Folder::None, Path::new("."), &bare);
+        assert!(!lines.iter().any(|l| l.starts_with("git:")), "{lines:?}");
+        coauthor(&mut changes, Path::new("/h/git-hooks"), "A: b", &bare);
+        let lines = describe(None, &changes, &Folder::None, Path::new("."), &bare);
+        assert!(
+            lines.contains(&"git: commits get \"A: b\"".to_string()),
+            "{lines:?}"
+        );
     }
 }

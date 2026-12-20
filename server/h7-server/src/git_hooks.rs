@@ -1,0 +1,339 @@
+//! H7's git hooks, `<home>/git-hooks/`: one wrapper under every hook name.
+//!
+//! A thread's git runs them through `core.hooksPath`, which core puts in
+//! the thread's environment (see `h7_core::env::coauthor`). Each runs the
+//! repository's own hook of the same name, so husky, lefthook and
+//! pre-commit keep working, and `prepare-commit-msg` then adds H7's
+//! co-author trailer. `git commit --no-verify` skips `pre-commit` and
+//! `commit-msg`, not `prepare-commit-msg`: the trailer survives it.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use h7_core::env::GIT_HOOKS;
+
+/// The wrapper, the same under every name: it reads its name from `$0`.
+const HOOK: &str = include_str!("../assets/git-hooks/hook.sh");
+
+/// The hooks git runs from `core.hooksPath` (githooks(5)). Not
+/// `push-to-checkout`: git does something else when it exists, and a
+/// wrapper without a repository hook would stop a push from updating the
+/// checked-out branch.
+pub const NAMES: &[&str] = &[
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+    "post-index-change",
+];
+
+/// Writes the wrappers into `home`'s `git-hooks`, leaving those already
+/// right alone. Core points a thread's git at them only once
+/// `prepare-commit-msg` is there.
+pub fn install(home: &Path) -> io::Result<()> {
+    let dir = home.join(GIT_HOOKS);
+    fs::create_dir_all(&dir)?;
+    // Git for Windows's sh does not take CRLF, whatever a checkout did.
+    let text = HOOK.replace("\r\n", "\n");
+    // prepare-commit-msg last: until it is there, nothing uses the folder.
+    let names = NAMES.iter().filter(|n| **n != "prepare-commit-msg");
+    for name in names.chain(["prepare-commit-msg"].iter()) {
+        let path = dir.join(name);
+        if fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+            h7_core::write_replacing(&path, text.as_bytes())?;
+        }
+        executable(&path)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(path)?.permissions().mode();
+    if mode & 0o755 != 0o755 {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o755))?;
+    }
+    Ok(())
+}
+
+/// Git for Windows runs a hook that starts with `#!`.
+#[cfg(not(unix))]
+fn executable(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::process::{Command, Output};
+
+    use h7_core::env::{COAUTHOR_TRAILER, Changes};
+
+    use super::*;
+
+    /// A temp H7 home with the hooks, and a repository with one commit.
+    struct World {
+        _dir: tempfile::TempDir,
+        home: PathBuf,
+        repo: PathBuf,
+        /// An empty global git config: the user's never counts.
+        global: PathBuf,
+    }
+
+    impl World {
+        fn new() -> World {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("home");
+            let repo = dir.path().join("repo");
+            let global = dir.path().join("gitconfig");
+            fs::create_dir_all(&repo).unwrap();
+            fs::write(&global, "").unwrap();
+            install(&home).unwrap();
+            let world = World {
+                _dir: dir,
+                home,
+                repo,
+                global,
+            };
+            world.git(None, &["init", "-q", "-b", "main"]);
+            world.commit(None, &["--allow-empty", "-m", "first"]);
+            world
+        }
+
+        /// A thread's environment: coauthoring with `trailer`.
+        fn thread(&self, trailer: &str) -> Changes {
+            let mut env = Changes::new();
+            let hooks = self.home.join(GIT_HOOKS);
+            h7_core::env::coauthor(&mut env, &hooks, trailer, &|_| None);
+            env
+        }
+
+        /// Git in the repository, with `env` (a plain shell's without).
+        fn git(&self, env: Option<&Changes>, args: &[&str]) -> Output {
+            let out = self.run(env, args);
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            out
+        }
+
+        /// [`World::git`], which may fail.
+        fn run(&self, env: Option<&Changes>, args: &[&str]) -> Output {
+            let mut cmd = Command::new("git");
+            cmd.args(args).current_dir(&self.repo);
+            for name in [
+                "GIT_CONFIG_COUNT",
+                "GIT_DIR",
+                "GIT_INDEX_FILE",
+                "GIT_WORK_TREE",
+            ] {
+                cmd.env_remove(name);
+            }
+            cmd.env("GIT_CONFIG_GLOBAL", &self.global)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .env_remove("H7_COAUTHOR")
+                .env_remove(h7_core::env::TRAILER_VAR);
+            for (k, v) in env.into_iter().flatten() {
+                match v {
+                    Some(v) => cmd.env(k, v),
+                    None => cmd.env_remove(k),
+                };
+            }
+            cmd.output().unwrap()
+        }
+
+        fn commit(&self, env: Option<&Changes>, args: &[&str]) {
+            let mut all = vec!["commit", "-q"];
+            all.extend(args);
+            self.git(env, &all);
+        }
+
+        /// The last commit's message.
+        fn message(&self) -> String {
+            let out = self.git(None, &["log", "-1", "--format=%B"]);
+            String::from_utf8(out.stdout).unwrap()
+        }
+
+        /// A hook of the repository's in `dir` (from the repository) that
+        /// leaves a file named after it.
+        fn repo_hook(&self, dir: &str, name: &str) {
+            let dir = self.repo.join(dir);
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(name);
+            fs::write(&path, format!("#!/bin/sh\necho \"$@\" > ran-{name}\n")).unwrap();
+            executable(&path).unwrap();
+        }
+
+        fn ran(&self, name: &str) -> bool {
+            self.repo.join(format!("ran-{name}")).is_file()
+        }
+    }
+
+    fn count(text: &str, part: &str) -> usize {
+        text.matches(part).count()
+    }
+
+    #[test]
+    fn every_hook_is_written_with_unix_line_ends() {
+        let world = World::new();
+        for name in NAMES {
+            let text = fs::read_to_string(world.home.join(GIT_HOOKS).join(name)).unwrap();
+            assert!(text.starts_with("#!/bin/sh\n"), "{name}");
+            assert!(!text.contains('\r'), "{name}");
+        }
+        assert!(!world.home.join(GIT_HOOKS).join("push-to-checkout").exists());
+        // Again: nothing to do.
+        install(&world.home).unwrap();
+    }
+
+    #[test]
+    fn a_threads_commit_gets_the_trailer_once() {
+        let world = World::new();
+        let env = world.thread(COAUTHOR_TRAILER);
+        world.commit(Some(&env), &["--allow-empty", "-m", "change"]);
+        let message = world.message();
+        assert_eq!(count(&message, COAUTHOR_TRAILER), 1, "{message}");
+        assert!(message.starts_with("change\n"), "{message}");
+    }
+
+    #[test]
+    fn the_repositorys_own_hooks_still_run() {
+        let world = World::new();
+        // Husky's way: core.hooksPath in the repository's config.
+        world.git(None, &["config", "core.hooksPath", ".husky"]);
+        world.repo_hook(".husky", "pre-commit");
+        world.repo_hook(".husky", "commit-msg");
+        world.repo_hook(".husky", "prepare-commit-msg");
+        let env = world.thread(COAUTHOR_TRAILER);
+        world.commit(Some(&env), &["--allow-empty", "-m", "change"]);
+        assert!(world.ran("pre-commit"));
+        assert!(world.ran("commit-msg"));
+        // With git's arguments.
+        let args = fs::read_to_string(world.repo.join("ran-prepare-commit-msg")).unwrap();
+        assert!(args.contains("COMMIT_EDITMSG message"), "{args}");
+        assert_eq!(count(&world.message(), COAUTHOR_TRAILER), 1);
+    }
+
+    #[test]
+    fn hooks_in_the_git_folder_still_run() {
+        let world = World::new();
+        world.repo_hook(".git/hooks", "pre-commit");
+        world.repo_hook(".git/hooks", "post-commit");
+        let env = world.thread(COAUTHOR_TRAILER);
+        world.commit(Some(&env), &["--allow-empty", "-m", "change"]);
+        assert!(world.ran("pre-commit"));
+        assert!(world.ran("post-commit"));
+    }
+
+    #[test]
+    fn a_failing_repository_hook_still_stops_the_commit() {
+        let world = World::new();
+        let path = world.repo.join(".git").join("hooks").join("pre-commit");
+        fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
+        executable(&path).unwrap();
+        let env = world.thread(COAUTHOR_TRAILER);
+        let out = world.run(
+            Some(&env),
+            &["commit", "-q", "--allow-empty", "-m", "change"],
+        );
+        assert!(!out.status.success());
+        assert_eq!(world.message().trim(), "first");
+    }
+
+    #[test]
+    fn no_verify_keeps_the_trailer() {
+        let world = World::new();
+        world.repo_hook(".git/hooks", "pre-commit");
+        let env = world.thread(COAUTHOR_TRAILER);
+        world.commit(
+            Some(&env),
+            &["--no-verify", "--allow-empty", "-m", "change"],
+        );
+        assert!(!world.ran("pre-commit"));
+        assert_eq!(count(&world.message(), COAUTHOR_TRAILER), 1);
+    }
+
+    #[test]
+    fn amending_does_not_add_it_twice() {
+        let world = World::new();
+        let env = world.thread(COAUTHOR_TRAILER);
+        world.commit(Some(&env), &["--allow-empty", "-m", "change"]);
+        world.commit(Some(&env), &["--allow-empty", "--amend", "--no-edit"]);
+        world.commit(Some(&env), &["--allow-empty", "--amend", "-m", "again"]);
+        let message = world.message();
+        assert_eq!(count(&message, COAUTHOR_TRAILER), 1, "{message}");
+    }
+
+    #[test]
+    fn fixups_and_merges_get_none() {
+        let world = World::new();
+        let env = world.thread(COAUTHOR_TRAILER);
+        world.commit(Some(&env), &["--allow-empty", "-m", "fixup! first"]);
+        assert_eq!(count(&world.message(), COAUTHOR_TRAILER), 0);
+        world.git(None, &["checkout", "-q", "-b", "side"]);
+        world.commit(None, &["--allow-empty", "-m", "side"]);
+        world.git(None, &["checkout", "-q", "main"]);
+        world.commit(None, &["--allow-empty", "-m", "main"]);
+        world.git(Some(&env), &["merge", "-q", "--no-ff", "--no-edit", "side"]);
+        assert_eq!(count(&world.message(), COAUTHOR_TRAILER), 0);
+    }
+
+    #[test]
+    fn turned_off_or_from_a_plain_shell_there_is_none() {
+        let world = World::new();
+        // Coauthoring off: core adds no hooks path at all.
+        world.commit(Some(&Changes::new()), &["--allow-empty", "-m", "off"]);
+        assert_eq!(count(&world.message(), COAUTHOR_TRAILER), 0);
+        // A plain shell.
+        world.commit(None, &["--allow-empty", "-m", "plain"]);
+        assert_eq!(count(&world.message(), COAUTHOR_TRAILER), 0);
+        // H7_COAUTHOR=0 in the thread's shell.
+        let mut env = world.thread(COAUTHOR_TRAILER);
+        env.insert("H7_COAUTHOR".into(), Some("0".into()));
+        world.commit(Some(&env), &["--allow-empty", "-m", "zero"]);
+        assert_eq!(count(&world.message(), COAUTHOR_TRAILER), 0);
+    }
+
+    #[test]
+    fn the_trailer_text_is_the_setting() {
+        let world = World::new();
+        let env = world.thread("Helped-by: someone <s@example.com>");
+        world.commit(Some(&env), &["--allow-empty", "-m", "change"]);
+        let message = world.message();
+        assert!(
+            message.ends_with("\n\nHelped-by: someone <s@example.com>\n\n")
+                || message.ends_with("\n\nHelped-by: someone <s@example.com>\n"),
+            "{message:?}"
+        );
+    }
+}

@@ -47,6 +47,10 @@ model = "haiku"                     # the model that names chats
 
 [hooks]
 enabled = false                     # register Claude's hooks (see below)
+
+[git]
+coauthor = true                     # co-author commits made in threads (see below)
+coauthor_trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
 ```
 
 A plugin that asks a model (`autotitle`, `thinking` with `summary = "model"`) runs your own `claude` headless: no tools, at most $0.05 and 60 seconds a call. A plugin you install asks you once before it may, and your answer is kept under `[plugins.allowed]`.
@@ -57,3 +61,17 @@ Claude's hooks (`PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`,
 listen for its kind (`h7.on("claude.pre_tool_use", ...)`). It is off by
 default: Claude's hook protocol is not a public contract yet. Your own hooks
 in Claude's `settings.json` run either way.
+
+Commits made in an H7 thread get the `[git] coauthor_trailer` line, once
+(amends and rebases never add it twice). H7 points the thread's git at its
+own hooks in `<home>/git-hooks` through `GIT_CONFIG_*` variables (git 2.31
+or later); nothing is written to your repositories or your git config, and
+commits from your own terminal are untouched. Each of those hooks first runs
+your repository's own hook of the same name (from its `core.hooksPath`, or
+`.git/hooks`), so husky, lefthook and pre-commit keep working. The trailer is
+added in `prepare-commit-msg`, which `git commit --no-verify` still runs.
+Merge commits and `fixup!`/`squash!` commits get none. A folder turns it off
+with `coauthor = false` under `[git]` in its `.h7/config.toml`, and a shell
+with `H7_COAUTHOR=0`. Commits made through a git library that skips hooks
+(libgit2, JGit) get no trailer, and a repository hook that itself sets
+`core.hooksPath` is not supported.
