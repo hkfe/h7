@@ -630,13 +630,17 @@ async fn a_settings_save_that_finds_the_disk_full_is_kept_and_written_later() {
         r#"h7.command("greet", "Greet", function(args, ctx) ctx.notify(h7.settings.greeting) end)"#,
     )
     .unwrap();
-    let here = server.temp.path().join("here");
-    fs::create_dir_all(&here).unwrap();
+    let here = server.folder("here", "text.jsonl");
     let mut client = Client::connect(&server.endpoint).await;
     client
         .hello_v7(json!({"kind":"tui","name":"h7-tui","version":"0.3.0",
                          "platform":{"os":"linux","arch":"x86_64","runtime":"bun"},
                          "caps":["ui.form"],"instance":"0123456789abcdef"}))
+        .await
+        .unwrap();
+    // On a thread: a window on none hears the disk notice on its first.
+    client
+        .request(json!({"type":"session.open","cwd":here}))
         .await
         .unwrap();
     wait_for_greeter(&mut client, &here).await;
