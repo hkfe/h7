@@ -241,8 +241,8 @@ test("heights and gaps are capped: at the rows given, or MAX_VIEW_ROWS without t
   expect(draw(n("Column", {}, [txt("a", { height: 1e6 })]), 3, 1)).toEqual(["a  "])
   expect(draw(n("Row", {}, [txt("a", { height: 1e6 })]), 3, 1)).toEqual(["a  "])
   expect(draw(n("Stack", {}, [n("Spacer", { height: 1e6 }), txt("b")]), 3, 2)).toEqual(["b  ", "   "])
-  // The gap takes the rows first, as any gap does.
-  expect(draw(n("Column", { gap: 1e6 }, [txt("a"), txt("b")]), 3, 2)).toEqual(["   ", "   "])
+  // The first child keeps its row; the gap after it takes the rest, so b gets none.
+  expect(draw(n("Column", { gap: 1e6 }, [txt("a"), txt("b")]), 3, 2)).toEqual(["a  ", "   "])
   expect(draw(n("Column", { gap: 1e6 }, []), 3).length).toBe(0)
   expect(draw(n("Column", { gap: 1e6 }, [txt("a"), txt("b")]), 3).length).toBe(MAX_VIEW_ROWS)
   expect(draw(n("Stack", {}, [txt("a", { height: 1e6 })]), 3).length).toBe(MAX_VIEW_ROWS)
@@ -293,6 +293,25 @@ test("with no rows given, the root's own Height sets its rows", () => {
   expect(draw(n("Spacer", { height: 1e9 }), 1).length).toBe(MAX_VIEW_ROWS)
   // Rows given win over the root's Height.
   expect(draw(n("Spacer", { height: 2 }), 1, 4).length).toBe(4)
+})
+
+test("the root's own Width sets its columns, at the left of the view", () => {
+  expect(draw(n("Box", { width: 12, title: "t" }, [txt("hi")]), 30)).toEqual(draw(n("Column", {}, [n("Box", { width: 12, title: "t" }, [txt("hi")])]), 30))
+  expect(draw(n("Box", { width: 12 }, [txt("hi")]), 30)[0]).toBe("╭" + "─".repeat(10) + "╮" + " ".repeat(18))
+  expect(draw(txt("hello world", { width: 5 }), 20)).toEqual(["hell…".padEnd(20)])
+  expect(draw(txt("hi", { width: "fit" }), 6)).toEqual(["hi    "])
+  // A Width wider than the view is cut to it.
+  expect(draw(txt("hello world", { width: 50 }), 8)).toEqual(["hello w…"])
+  // A click right of the root lands on nothing.
+  const view = renderView(txt("hello world", { width: 5 }), 20)
+  expect(nodeAt(view, 2, 0)).toEqual([])
+  expect(nodeAt(view, 10, 0)).toBeUndefined()
+})
+
+test("a Column with rows given keeps no gap before a child that gets no rows", () => {
+  expect(draw(n("Column", { gap: 1 }, [txt("a"), txt("b"), txt("c")]), 1, 3)).toEqual(["a", " ", "b"])
+  expect(draw(n("Column", { gap: 1 }, [txt("a"), txt("b"), txt("c")]), 1, 5)).toEqual(["a", " ", "b", " ", "c"])
+  expect(draw(n("Column", { gap: 1 }, [txt("a"), txt("b")]), 1, 2)).toEqual(["a", " "])
 })
 
 test("in a Row or Stack with no rows given, a fill child takes the rows the others take", () => {

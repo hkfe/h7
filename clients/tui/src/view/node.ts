@@ -91,7 +91,16 @@ export function renderView(tree: ViewNode, columns: number, options: RenderOptio
   // Without rows given, a root with its own Height is that many rows high.
   const own = length(props(tree).height)
   const h = rows ?? (typeof own === "number" ? Math.min(own, MAX_VIEW_ROWS) : undefined)
-  const { g, hits } = draw(tree, [], columns, h, ctx, Math.max(rows ?? 0, MAX_VIEW_ROWS))
+  // A root with its own Width (or `fit`) is drawn that wide, at the left.
+  const width = length(props(tree).width)
+  const w = typeof width === "number" ? Math.min(width, columns) : width === "fit" ? Math.min(natural(tree, ctx), columns) : columns
+  let root = draw(tree, [], w, h, ctx, Math.max(rows ?? 0, MAX_VIEW_ROWS))
+  if (w !== columns) {
+    const full: Drawn = { g: grid(columns, root.g.rows.length), hits: [] }
+    place(full, root, 0, 0)
+    root = full
+  }
+  const { g, hits } = root
   if (rows !== undefined && g.rows.length !== rows) {
     const exact = grid(columns, rows)
     blit(exact, g, 0, 0)
@@ -512,11 +521,19 @@ function stackRows(kids: Child[], path: number[], w: number, h: number | undefin
   const gaps = gap * Math.max(0, kids.length - 1)
   let drawn = first
   let heights = first.map((d) => d.g.rows.length)
+  let after = kids.map(() => gap)
   if (h !== undefined) {
-    heights = distribute(
-      kids.map((c, i) => claim(c.node, length(props(c.node).height), () => first[i]!.g.rows.length, ctx)),
-      h - gaps,
+    // Each gap is a claim between two children, so short of rows a gap is
+    // cut with the child after it: no rows go to a gap before nothing.
+    const sizes = distribute(
+      kids.flatMap((c, i) => {
+        const one = claim(c.node, length(props(c.node).height), () => first[i]!.g.rows.length, ctx)
+        return i === 0 ? [one] : [{ base: gap, grow: 0 }, one]
+      }),
+      h,
     )
+    heights = kids.map((_, i) => sizes[2 * i]!)
+    after = kids.map((_, i) => sizes[2 * i + 1] ?? 0)
     drawn = kids.map((c, i) => (heights[i] === first[i]!.g.rows.length ? first[i]! : draw(c.node, [...path, c.index], widths[i]!, heights[i], ctx, max)))
   }
   const total = h ?? capRows(heights.reduce((a, b) => a + b, 0) + gaps, undefined, max)
@@ -524,7 +541,7 @@ function stackRows(kids: Child[], path: number[], w: number, h: number | undefin
   let y = 0
   drawn.forEach((d, i) => {
     place(out, d, align(how, w, widths[i]!), y)
-    y += heights[i]! + gap
+    y += heights[i]! + after[i]!
   })
   return out
 }
