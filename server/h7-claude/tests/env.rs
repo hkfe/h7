@@ -100,6 +100,8 @@ fn children_never_see_a_parent_sessions_variables() {
         ("CLAUDE_CODE_SESSION_ATTENDED", "1"),
         ("CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS", "1"),
         ("CLAUDE_PID", "1"),
+        ("CLAUDE_EFFORT", "low"),
+        ("CLAUDE_CODE_EFFORT_LEVEL", "low"),
     ];
     let settings = [
         ("CLAUDE_CODE_OAUTH_TOKEN", "t"),
@@ -137,10 +139,13 @@ fn children_never_see_a_parent_sessions_variables() {
 
     // The --help probe: fake-claude lists what it was given.
     for name in seen {
-        assert!(help_has(&fake_claude(), name), "{name}");
+        assert!(help_has(&fake_claude(), &format!("--env-{name}")), "{name}");
     }
     for (name, _) in markers {
-        assert!(!help_has(&fake_claude(), name), "{name}");
+        assert!(
+            !help_has(&fake_claude(), &format!("--env-{name}")),
+            "{name}"
+        );
     }
 }
 

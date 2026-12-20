@@ -1,6 +1,6 @@
 //! `--forward-subagent-text` through a real server: switched on, the
-//! server asks `claude --help` at startup, so its first chat already has
-//! the flag; switched off, it never asks.
+//! server asks `claude --help` at startup, so chats get the flag without
+//! asking again; switched off, it never asks.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -27,9 +27,10 @@ fn wait_helps(file: &Path, n: usize) {
     }
 }
 
-/// Starts a chat in a new folder and returns the args of its `claude`.
-async fn first_chat_args(server: &Server) -> Vec<String> {
-    let dir = server.folder("chat", "text.jsonl");
+/// Starts a chat in new folder `name` and returns the args of its
+/// `claude`.
+async fn chat_args(server: &Server, name: &str) -> Vec<String> {
+    let dir = server.folder(name, "text.jsonl");
     let mut client = server.client().await;
     let opened = client
         .request(json!({"type":"session.open","cwd":dir}))
@@ -56,10 +57,10 @@ async fn first_chat_args(server: &Server) -> Vec<String> {
     }
 }
 
-// The startup probe has answered before the first chat: that chat has
-// the flag (a launch alone would start the probe and go without it).
+// The startup probe's answer reaches chats: once the server holds it, a
+// chat has the flag, and no chat had to ask --help again.
 #[tokio::test]
-async fn switched_on_the_first_chat_has_subagent_text() {
+async fn switched_on_chats_get_subagent_text() {
     let temp = tempfile::tempdir().unwrap();
     let help_log = temp.path().join("help.log");
     let server = Server::start_with(&[
@@ -69,13 +70,21 @@ async fn switched_on_the_first_chat_has_subagent_text() {
     ]);
     // One --help for forks at a message, one for this flag.
     wait_helps(&help_log, 2);
-    // The server keeps the answer a moment after fake-claude logs it.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let args = first_chat_args(&server).await;
-    assert!(
-        args.iter().any(|a| a == "--forward-subagent-text"),
-        "{args:?}"
-    );
+    // The server keeps the answer a moment after fake-claude logs it:
+    // chats until then go without the flag.
+    let start = Instant::now();
+    for n in 0.. {
+        let args = chat_args(&server, &format!("chat{n}")).await;
+        if args.iter().any(|a| a == "--forward-subagent-text") {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "no chat got the flag: {args:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(helps(&help_log), 2);
 }
 
 // Switched off, only the fork probe asks --help, and no chat has the flag.
@@ -89,7 +98,7 @@ async fn switched_off_nothing_asks_for_subagent_text() {
         ("FAKE_CLAUDE_HELP_LOG", help_log.to_str().unwrap()),
     ]);
     wait_helps(&help_log, 1);
-    let args = first_chat_args(&server).await;
+    let args = chat_args(&server, "chat").await;
     assert!(
         !args.iter().any(|a| a == "--forward-subagent-text"),
         "{args:?}"

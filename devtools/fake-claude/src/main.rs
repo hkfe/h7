@@ -47,7 +47,7 @@
 //!
 //! Its `--help` also lists `--forward-subagent-text` when
 //! `FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT=1`, and the names of the `CLAUDE*`
-//! variables it was given (as `env <name>` lines). Other launches write
+//! variables it was given (as `--env-<name>` options). Other launches write
 //! those names, one per line, to `fake-claude.env`. With
 //! `FAKE_CLAUDE_HELP_DELAY_MS=<n>` its `--help` waits that long before it
 //! answers, and with `FAKE_CLAUDE_HELP_FAILS=1` it prints its help and
@@ -345,7 +345,7 @@ fn main() {
             println!("  --forward-subagent-text");
         }
         for name in claude_vars() {
-            println!("env {name}");
+            println!("  --env-{name}");
         }
         let _ = std::io::stdout().flush();
         if let Some(file) = std::env::var_os("FAKE_CLAUDE_HELP_LOG") {
