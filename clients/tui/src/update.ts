@@ -110,7 +110,7 @@ export async function waitIdleAndStop(server: IdleServer, options: IdleOptions):
       if (said === undefined) {
         say(
           version !== undefined
-            ? `H7 ${version} is ready. It switches once these are done (h7 update --now switches at once):`
+            ? `H7 ${version} is ready. It switches once these are done (to switch at once: Ctrl+C, then h7 update --now):`
             : "the server stops once these are done:",
         )
       }

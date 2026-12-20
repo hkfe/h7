@@ -35,6 +35,7 @@ import errno
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import signal
@@ -236,7 +237,9 @@ class System:
     def follow(self, argv: list[str], cwd: Path, say: Say) -> int:
         """Runs a program for as long as it takes, passing each line of its
         output to ``say``. Interrupted (Ctrl+C reaches no windowless
-        child), the program is stopped too: it must not act later."""
+        child), the program is stopped too: it must not act later. Its
+        output is read on another thread: on Windows a read that waits on
+        a silent program would not see Ctrl+C until the next line."""
         with subprocess.Popen(
             [find_program(argv[0], self.env), *argv[1:]],
             cwd=cwd,
@@ -250,10 +253,28 @@ class System:
             creationflags=_no_window(),
         ) as proc:
             assert proc.stdout is not None
+            lines: queue.Queue[Optional[str]] = queue.Queue()
+            stdout = proc.stdout
+
+            def read() -> None:
+                try:
+                    for line in stdout:
+                        lines.put(line)
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    lines.put(None)
+
+            threading.Thread(target=read, daemon=True).start()
             try:
-                for line in proc.stdout:
+                while True:
+                    try:
+                        line = lines.get(timeout=FOLLOW_POLL)
+                    except queue.Empty:
+                        continue
+                    if line is None:
+                        return proc.wait()
                     say(line.rstrip("\r\n"))
-                return proc.wait()
             except BaseException:
                 _kill(proc)
                 _reap(proc)
@@ -433,6 +454,9 @@ def _kill(proc: subprocess.Popen) -> None:
     except OSError:
         pass
 
+
+#: Seconds ``System.follow`` waits for a line before it looks for Ctrl+C.
+FOLLOW_POLL = 0.2
 
 #: Seconds a killed program has to exit.
 REAP_TIMEOUT = 10.0
@@ -993,6 +1017,11 @@ def stop_server(
     )
 
 
+#: What an h7 from before ``stop --when-idle`` says to it: the whole line,
+#: so a busy thread's title that holds these words is not taken for one.
+OLD_H7_REFUSALS = ("h7: unknown argument: stop", "h7: unknown argument: --when-idle")
+
+
 def stop_when_idle(home: Home, system: System, say: Say, ready: str, folders: list[Path]) -> bool:
     """Runs ``h7 stop --when-idle --update <ready>``, of the build ``ready``
     first (it knows the option), else of ``folders``: it lists the threads
@@ -1012,13 +1041,13 @@ def stop_when_idle(home: Home, system: System, say: Say, ready: str, folders: li
         def tell(line: str) -> None:
             said.append(line)
             # An older h7's refusal is not news: another one is tried.
-            if "unknown argument" not in line:
+            if line.strip() not in OLD_H7_REFUSALS:
                 say(line)
 
         code = system.follow(system.tool(folder, "h7") + ["stop", "--when-idle", "--update", ready], home.path, tell)
         if code == 0:
             return True
-        if any("unknown argument" in line for line in said):
+        if any(line.strip() in OLD_H7_REFUSALS for line in said):
             continue
         why = next((line for line in reversed(said) if line.strip()), f"exit code {code}")
         raise Failure(f"waiting for every thread to be idle failed: {why}. Nothing was switched.")

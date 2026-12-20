@@ -76,9 +76,9 @@ FAKE_H7 = textwrap.dedent(
         # is listed, and the server stops once the file is gone.
         busy = server.with_name("busy.txt")
         if busy.exists():
-            print(f"H7 {args[3]} is ready. It switches once these are done (h7 update --now switches at once):")
+            print(f"H7 {args[3]} is ready. It switches once these are done (to switch at once: Ctrl+C, then h7 update --now):")
             print("  " + busy.read_text().strip(), flush=True)
-            deadline = time.time() + 20
+            deadline = time.time() + float(os.environ.get("FAKE_IDLE_WAIT", "20"))
             while busy.exists() and time.time() < deadline:
                 time.sleep(0.05)
             if busy.exists():
@@ -917,7 +917,7 @@ class UpdateTest(Case):
             deadline = time.time() + 20
             while "  fix the tests: a turn is running (Bash cargo test)" not in w.out and time.time() < deadline:
                 time.sleep(0.05)
-            self.assertIn(f"H7 {name} is ready. It switches once these are done (h7 update --now switches at once):", w.out)
+            self.assertIn(f"H7 {name} is ready. It switches once these are done (to switch at once: Ctrl+C, then h7 update --now):", w.out)
             self.assertTrue((w.home / "versions" / name).is_dir())
             self.assertEqual(w.server.read_text(), "listening")
             self.assertEqual(w.in_use(), self.first)
@@ -941,6 +941,20 @@ class UpdateTest(Case):
         self.assertEqual(w.in_use(), f"0.2.0-{new[:7]}")
         self.assertIn(f"h7 stop {self.first}", w.log_lines())
         self.assertNotIn("is ready", w.text())
+
+    def test_a_thread_title_like_an_old_h7s_refusal_is_shown_and_its_failure_raised(self):
+        w = self.w
+        w.server.write_text("listening")
+        busy = w.server.with_name("busy.txt")
+        busy.write_text("why h7: unknown argument: stop happens")
+        w.push("two")
+        # The turn never ends: the waiter gives up, and the update with it.
+        w.env["FAKE_IDLE_WAIT"] = "1"
+        self.assertNotEqual(w.run("update"), 0, w.text())
+        self.assertIn("  why h7: unknown argument: stop happens", w.text())
+        self.assertIn("waiting for every thread to be idle failed: h7: still busy. Nothing was switched.", w.text())
+        self.assertEqual(w.in_use(), self.first)
+        self.assertEqual(w.server.read_text(), "listening")
 
     def test_an_h7_that_cannot_wait_for_idle_threads(self):
         w = self.w
@@ -1129,6 +1143,38 @@ class PiecesTest(unittest.TestCase):
                 system.run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=30)
         self.assertEqual(len(started), 1)
         self.assertIsNotNone(started[0].poll())
+
+    def test_ctrl_c_stops_a_followed_program_that_says_nothing(self):
+        # A waiting `h7 stop --when-idle` is silent until the busy list
+        # changes: Ctrl+C must not wait for its next line.
+        import _thread
+
+        system = core.System(dict(os.environ))
+        child = "import sys, time; print('waiting', flush=True); time.sleep(60); print('late')"
+        said: list[str] = []
+        started: list[subprocess.Popen] = []
+        real = subprocess.Popen
+
+        def popen(*args, **kwargs):
+            proc = real(*args, **kwargs)
+            started.append(proc)
+            return proc
+
+        def say(line: str) -> None:
+            said.append(line)
+            threading.Timer(0.5, _thread.interrupt_main).start()
+
+        begun = time.monotonic()
+        with unittest.mock.patch.object(core.subprocess, "Popen", popen):
+            with self.assertRaises(KeyboardInterrupt):
+                system.follow([sys.executable, "-c", child], Path.cwd(), say)
+        self.assertLess(time.monotonic() - begun, 15)
+        self.assertEqual(said, ["waiting"])
+        self.assertIsNotNone(started[0].poll())
+        # Not interrupted, it passes on every line and the exit code.
+        lines: list[str] = []
+        code = system.follow([sys.executable, "-c", "print('a'); print('b'); import sys; sys.exit(3)"], Path.cwd(), lines.append)
+        self.assertEqual((code, lines), (3, ["a", "b"]))
 
     def test_no_room_for_a_timed_runs_output_is_a_scratch_error(self):
         with tempfile.TemporaryDirectory() as tmp:
