@@ -463,6 +463,15 @@ class InstallTest(Base):
         self.assertEqual(self.ok("install", "sparkle"), ["sparkle 0.1.0 is already installed"])
         self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], True)
 
+    def test_a_failed_install_leaves_the_lock_as_it_was(self):
+        self.ok("install", "celebrate")
+        before = self.w.lock()
+        (core.plugins_dir(self.w.home) / "celebrate" / "init.luau").write_text("-- mine\n")
+        # sparkle is planned first and is already installed; celebrate then fails.
+        self.assertIn("nothing was changed", self.fails("install", "celebrate", "sparkle"))
+        self.assertEqual(self.w.lock(), before)
+        self.assertIs(self.w.lock()["plugins"]["sparkle"]["explicit"], False)
+
     def test_an_entry_an_older_h7_wrote_into_a_version_2_lock(self):
         self.ok("install", "sparkle")
         lock = self.w.lock()
@@ -645,10 +654,29 @@ class InstallTest(Base):
         (own / "plugin.toml").write_text('schema = 3\nname = "sparkle"\n')
         (own / "src" / "init.luau").write_text("-- my own\n")
         err = self.fails("install", "celebrate")
-        self.assertIn("celebrate needs sparkle, but your sparkle keeps its code in src/", err)
+        self.assertIn("celebrate needs sparkle, but your sparkle is a schema 3 plugin", err)
         self.assertFalse((core.plugins_dir(self.w.home) / "celebrate").exists())
         self.assertEqual((own / "src" / "init.luau").read_text(), "-- my own\n")
         self.assertNotIn("celebrate", self.w.lock().get("plugins", {}))
+
+    def test_a_schema_3_manifest_beside_a_root_init_does_not_count_as_a_dependency(self):
+        # Half ported: h7 refuses a schema-3 manifest with its code at the root.
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        own.mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 3\nname = "sparkle"\n')
+        (own / "init.luau").write_text("-- left over\n")
+        err = self.fails("install", "celebrate")
+        self.assertIn("celebrate needs sparkle, but your sparkle is a schema 3 plugin", err)
+        self.assertFalse((core.plugins_dir(self.w.home) / "celebrate").exists())
+        self.assertEqual((own / "init.luau").read_text(), "-- left over\n")
+
+    def test_a_schema_2_folder_still_counts_as_a_dependency(self):
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        own.mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 2\nname = "sparkle"\n[x]\nschema = 3\n')
+        (own / "init.luau").write_text("-- my own\n")
+        self.assertIn("installed celebrate 0.1.0", self.ok("install", "celebrate"))
+        self.assertEqual((own / "init.luau").read_text(), "-- my own\n")
 
     def test_a_forced_schema_3_folder_is_replaced_whatever_the_order(self):
         for order in (("celebrate", "sparkle"), ("sparkle", "celebrate")):

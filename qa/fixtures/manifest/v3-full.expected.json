@@ -36,6 +36,7 @@
       "diff_summary",
       "status"
     ],
+    "services.secrets.version": "^2.0",
     "load.on": [
       "command:wt",
       "key:demo.threads",

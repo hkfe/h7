@@ -85,12 +85,12 @@ fn limits_take_their_exact_edge() {
     // 200 characters, not bytes: each is two bytes in UTF-8.
     let why = "é".repeat(200);
     let m = read(&format!(
-        "[services]\nfs = {{ version = \"^2.0\", why = \"{why}\" }}\n"
+        "[services]\nui = {{ version = \"^2.0\", why = \"{why}\" }}\n"
     ))
     .unwrap();
-    assert_eq!(m.services["fs"].why.as_deref(), Some(why.as_str()));
-    let over = format!("[services]\nfs = {{ version = \"^2.0\", why = \"{why}é\" }}\n");
-    assert!(said(&over, &["services", "fs", "why"]).contains("at most 200"));
+    assert_eq!(m.services["ui"].why.as_deref(), Some(why.as_str()));
+    let over = format!("[services]\nui = {{ version = \"^2.0\", why = \"{why}é\" }}\n");
+    assert!(said(&over, &["services", "ui", "why"]).contains("at most 200"));
 }
 
 #[test]

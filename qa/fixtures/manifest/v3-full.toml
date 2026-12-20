@@ -22,6 +22,7 @@ exec = { version = "^2.0", programs = ["gh", "git"] }
 fs = { version = "^2.0", read = ["$workspace"], write = ["$data/cache"] }
 presence = { version = "^2.0", providers = ["discord"] }
 tools = "^2.0"
+secrets = "^2.0"
 git = { version = "^2.0", scopes = ["read"] }
 
 [load]

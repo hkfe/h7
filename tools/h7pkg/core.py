@@ -386,6 +386,27 @@ _STRING_KEY = re.compile(
 )
 
 
+_SCHEMA_LINE = re.compile(r"^schema\s*=\s*3\s*(?:#.*)?$")
+
+
+def says_schema_3(text: str) -> bool:
+    """Whether a plugin.toml's top level has ``schema = 3``."""
+    try:
+        import tomllib  # Python 3.11+
+    except ImportError:
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                return False
+            if _SCHEMA_LINE.match(line):
+                return True
+        return False
+    try:
+        return tomllib.loads(text).get("schema") == 3
+    except ValueError:
+        return False
+
+
 def simple_plugins_table(text: str) -> dict:
     """The string keys of ``[plugins]`` (or ``plugins.<key>`` at the top),
     for Pythons without tomllib: basic and literal strings, comments."""
@@ -653,11 +674,19 @@ class Home:
                     found[d.name] = self.lock["plugins"].get(d.name, {})
         return found
 
-    def src_only(self, name: str) -> bool:
-        """Its code is only in src/ (schema 3): the folder is taken, but this
-        h7 cannot load it, so it does not count as a dependency."""
+    def schema_3(self, name: str) -> bool:
+        """Its code is in src/, or its plugin.toml says schema = 3: the
+        folder is taken, but this h7 cannot load it (a schema-3 manifest
+        beside a root init.luau is refused too), so it does not count as a
+        dependency."""
         d = self.dir(name)
-        return not (d / "init.luau").is_file() and (d / "src" / "init.luau").is_file()
+        if (d / "src" / "init.luau").is_file():
+            return True
+        try:
+            text = (d / "plugin.toml").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return False
+        return says_schema_3(text)
 
     def edited(self, name: str) -> bool:
         """Its files differ from what was installed (or H7 never installed it)."""
@@ -706,9 +735,9 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
         if name in planned:
             return
         if name in installed and not wanted:
-            if stack and home.src_only(name):
+            if stack and home.schema_3(name):
                 raise Failure(
-                    f"{stack[-1]} needs {name}, but your {name} keeps its code in src/ (schema 3), "
+                    f"{stack[-1]} needs {name}, but your {name} is a schema 3 plugin, "
                     "which this h7 cannot load: move that folder aside first"
                 )
             return
@@ -1068,6 +1097,7 @@ def install(
 
     # Decide everything before touching the disk.
     downloads: dict[str, dict[str, bytes]] = {}
+    named: list[str] = []
     for step in plan:
         if step.kind != "install":
             continue
@@ -1084,15 +1114,25 @@ def install(
             if current and current.get("hash") == entry["hash"] and not force:
                 if not upgrade_only:
                     report.append(f"{step.name} {entry['version']} is already installed")
-                    # Asked for by name now, though it came as a dependency.
-                    recorded = home.lock["plugins"].get(step.name)
-                    if step.name in names and isinstance(recorded, dict) and recorded.get("explicit") is not True:
-                        recorded["explicit"] = True
-                        home.save()
+                    # Asked for by name now, though it came as a dependency:
+                    # marked once the whole install has worked.
+                    if step.name in names:
+                        named.append(step.name)
                 continue
         downloads[step.name] = registry.download(step.name)
 
+    def mark_named() -> None:
+        changed = False
+        for name in named:
+            recorded = home.lock["plugins"].get(name)
+            if isinstance(recorded, dict) and recorded.get("explicit") is not True:
+                recorded["explicit"] = True
+                changed = True
+        if changed:
+            home.save()
+
     if not downloads and not any(step.kind == "restore" for step in plan):
+        mark_named()
         return report
     txn = Txn(home, "update" if upgrade_only else "install")
     try:
@@ -1104,6 +1144,7 @@ def install(
             pass  # The journal stays: the next command undoes it.
         raise
     txn.commit()
+    mark_named()
     return report
 
 

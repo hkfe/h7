@@ -159,6 +159,15 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
         .cloned()
         .unwrap_or_default();
     settings(ck, t, &mut m, &network, true);
+    // Secret settings are kept by the Secrets service (spec 5.3).
+    if !m.services.contains_key("secrets") {
+        for s in m.settings.iter().filter(|s| s.secret) {
+            ck.bad(
+                path!["settings", s.key.as_str(), "secret"],
+                "a secret setting needs the Secrets service: add secrets = \"^2.0\" to [services]",
+            );
+        }
+    }
     errors(ck, t, &mut m, true);
     exports(ck, t, &mut m);
     storage(ck, t, &mut m);
@@ -430,6 +439,16 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                     ),
                 );
             }
+        }
+        // Fs's read and write are each optional, but one of them is needed:
+        // a bare fs grants nothing.
+        if def.name == "Fs"
+            && !table.is_some_and(|d| d.contains_key("read") || d.contains_key("write"))
+        {
+            ck.bad(
+                p.clone(),
+                "Fs needs read = [...] or write = [...]: write fs = { version = \"^2.0\", read = [...] }",
+            );
         }
         m.services.insert(key.clone(), svc);
     }
@@ -817,6 +836,11 @@ fn store_type(ck: &mut Ck<'_>, v: &Value, p: Vec<String>) -> Option<StoreType> {
         Value::Table(t) if !t.is_empty() => {
             let mut fields = BTreeMap::new();
             for (field, v) in t {
+                // `x-` keys are free and declare nothing (spec 13.2); a
+                // field name cannot hold a `-`, so none is lost.
+                if field.starts_with("x-") {
+                    continue;
+                }
                 let fp = path_of(&p, field);
                 let b = field.as_bytes();
                 if !b
