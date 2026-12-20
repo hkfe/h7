@@ -119,13 +119,19 @@ const viewError = (view: unknown) => (view === undefined || view === null ? unde
 function declarationReadError(declared: unknown): string | undefined {
   if (declared === undefined || declared === null) return undefined
   if (typeof declared !== "object" || Array.isArray(declared)) return "declaration: not an object"
-  const { caps, view } = declared as { caps?: unknown; view?: unknown }
+  const fields = declared as Record<string, unknown>
+  // As h7-protocol's `ClientDeclaration`: these have no default.
+  for (const field of ["kind", "name", "version", "instance"]) {
+    if (typeof fields[field] !== "string") return `declaration.${field}: not a string`
+  }
+  const { caps, view } = fields
   if (caps !== undefined && !(Array.isArray(caps) && caps.every((cap) => typeof cap === "string"))) return "declaration.caps: not a list of names"
   return view === undefined || view === null ? undefined : viewReadError(view)
 }
 
 /** As h7-server reads a `view.*` request: why it cannot, if it cannot. */
 export function viewRequestError(m: Record<string, unknown>): string | undefined {
+  if (!["view.event", "view.resync", "view.size"].includes(m.type as string)) return `not a request: unknown type ${m.type}`
   if (!isU64(m.id)) return `${m.type}.id: not a whole number`
   if (m.type === "view.size") {
     if (!isU64(m.window)) return "view.size.window: not a whole number"

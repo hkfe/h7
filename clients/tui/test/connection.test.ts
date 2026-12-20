@@ -775,6 +775,30 @@ describe("the mock's protocol 8", () => {
     expect(viewRequestError(size)).toBe("view.size.id: not a whole number")
   })
 
+  test("an unknown view.* request is bad_request, as h7-server cannot read it", async () => {
+    const hello = { type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view"], { components: ["Text"] }) }
+    const hover = { type: "view.hover", id: 2, view: "v", node: [0], event: "activate", rev: 1 }
+    const after = await raw([hello, hover, { type: "sessions.list", id: 3 }], 4)
+    const replies = after.filter((m) => m.id !== undefined)
+    expect(replies.map((m) => [m.type, m.code, m.id])).toEqual([["hello_ok", undefined, 1], ["error", "bad_request", 2], ["ok", undefined, 3]])
+    // Before hello, the connection closes.
+    const before = await rawUntilClosed([hover, { type: "sessions.list", id: 3 }])
+    expect(before.map((m) => [m.type, m.code, m.id])).toEqual([["error", "bad_request", 2]])
+  })
+
+  test("a declaration without kind, name, version or instance cannot be read, and no view is granted", async () => {
+    // A raw hello, as h7-server reads it: these fields have no default.
+    const full = declaration(["view"], { components: ["Text"] })
+    for (const field of ["kind", "name", "version", "instance"]) {
+      const { [field]: _, ...missing } = full as Record<string, unknown>
+      const replies = await rawUntilClosed([{ type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: missing }, { type: "sessions.list", id: 2 }])
+      expect(replies).toHaveLength(1)
+      expect(replies[0]).toMatchObject({ type: "error", code: "bad_request", id: 1, message: `declaration.${field}: not a string` })
+    }
+    const bare = await rawUntilClosed([{ type: "hello", id: 1, protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: { caps: ["view"], view: {} } }])
+    expect(bare.map((m) => [m.type, m.code])).toEqual([["error", "bad_request"]])
+  })
+
   /** Writes `lines` as they are (ids and all) on a fresh connection to the mock; the first `count` messages back. */
   async function raw(lines: unknown[], count: number): Promise<Reply[]> {
     const { address, server } = await mock()
