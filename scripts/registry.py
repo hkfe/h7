@@ -215,6 +215,8 @@ def load(root: Path) -> tuple[dict, dict, list[str]]:
             problems.append(f"{where}/plugin.toml: name {name!r} is not the folder's name")
         if not core.NAME.match(folder.name):
             problems.append(f"{where}: a name is lowercase letters, digits and -, up to 40")
+        if core.device_name(folder.name):
+            problems.append(f"{where}: the name is a Windows device name")
         if folder.name.lower() in seen:
             problems.append(f"{where}: the name is taken by {REGISTRY}/{seen[folder.name.lower()]}")
         seen[folder.name.lower()] = folder.name

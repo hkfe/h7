@@ -306,6 +306,29 @@ fn a_required_dependency_refused_on_the_api_blocks_its_dependent() {
     assert!(commands(&scripts).is_empty(), "{:?}", commands(&scripts));
 }
 
+#[test]
+fn a_plugin_refused_for_a_conflict_with_an_old_one_blocks_its_dependent() {
+    let dir = tempfile::tempdir().unwrap();
+    old(dir.path(), "legacy", "");
+    plugin(
+        dir.path(),
+        "mid",
+        "[conflicts]\nlegacy = { version = \"*\" }",
+    );
+    plugin(dir.path(), "top", "[dependencies]\nmid = \"^1\"");
+    let (scripts, said) = load(dir.path());
+    assert!(
+        said.iter()
+            .any(|t| t.contains("top") && t.contains("h7/dep_blocked")),
+        "{said:?}"
+    );
+    assert!(
+        !said.iter().any(|t| t.contains("h7/dep_missing")),
+        "{said:?}"
+    );
+    assert_eq!(commands(&scripts), ["legacy"]);
+}
+
 /// A schema-3 plugin `name` at `version`, whose code registers command
 /// `name` at load.
 fn schema_3(dir: &Path, name: &str, version: &str) {

@@ -1651,8 +1651,9 @@ impl Scripts {
                 .unwrap_or(semver::Version::new(0, 0, 0));
             // A plugin this runtime's API cannot run is refused before the
             // set is checked: it never loads, so its version must not
-            // block a plugin that only may use it.
-            let mut no_api: BTreeSet<String> = BTreeSet::new();
+            // block a plugin that only may use it. One refused for a
+            // conflict with an old plugin cannot load either.
+            let mut no_api: BTreeSet<String> = against_old.iter().map(|(n, _)| n.clone()).collect();
             for (m, _, file) in members.iter().filter(|(m, _, _)| v2(m)) {
                 if m.h7.api.matches(&api) {
                     continue;

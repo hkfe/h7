@@ -330,7 +330,8 @@ pub fn check_dir(dir: &Path) -> Vec<Problem> {
             .with_key(vec!["name".into()]),
         );
     }
-    if m.load.lazy {
+    // Schema 3 code lives in src/; its lazy_lasting lint comes later.
+    if m.load.lazy && m.schema < 3 {
         let init = dir.join("init.luau");
         let code = std::fs::read_to_string(&init).unwrap_or_default();
         for (line, call) in lazy_lasting(&code) {

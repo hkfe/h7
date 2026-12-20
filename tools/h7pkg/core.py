@@ -143,10 +143,22 @@ def safe_path(rel: str) -> PurePosixPath:
     return path
 
 
+def device_name(name: str) -> bool:
+    """Whether Windows keeps `name` for a device (con, nul, com1, com\u00b9
+    and so on): a plugin's folder has its name, and Windows cannot make it.
+
+    Keep in step with device_name in server/h7-manifest/src/parse/names.rs.
+    """
+    stem = name.lower().split(".")[0]
+    return stem in {"con", "prn", "aux", "nul"} or (
+        len(stem) == 4 and stem[:3] in {"com", "lpt"} and stem[3] in "0123456789\u00b9\u00b2\u00b3"
+    )
+
+
 def safe_name(name) -> str:
     """A plugin name from the index or the user, refused unless it is a
     plain name: it becomes a folder that install and remove delete."""
-    if not isinstance(name, str) or not NAME.match(name):
+    if not isinstance(name, str) or not NAME.match(name) or device_name(name):
         raise Failure(f"not a valid plugin name: {name!r}")
     return name
 

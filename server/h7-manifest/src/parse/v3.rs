@@ -228,6 +228,8 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     let Some(tools) = ck.table(t, &[], "tools") else {
         return;
     };
+    // `x-` keys are free and declare nothing.
+    let tools: Vec<_> = tools.iter().filter(|(k, _)| !k.starts_with("x-")).collect();
     if tools.len() > MAX_TOOLS {
         ck.bad(
             path!["tools"],
@@ -679,6 +681,9 @@ fn storage(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     let mut stores = BTreeMap::new();
     if let Some(declared) = ck.table(storage, &at, "stores") {
         for (name, v) in declared {
+            if name.starts_with("x-") {
+                continue;
+            }
             let p = path!["storage", "stores", name];
             if !setting_key(name) {
                 ck.bad(

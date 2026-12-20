@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
 import json
 import shutil
 import subprocess
@@ -948,6 +949,22 @@ class RegistryScriptTest(Base):
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
             code = registry_script.main(["check", *options], self.w.root)
         return code, err.getvalue()
+
+    def test_device_names_are_refused_as_runtime_refuses_them(self):
+        for name in ("con", "nul", "com1", "lpt9", "COM\u00b9", "lpt\u00b3.txt"):
+            self.assertTrue(core.device_name(name), name)
+        for name in ("console", "com10", "com", "comx"):
+            self.assertFalse(core.device_name(name), name)
+        with self.assertRaises(core.Failure):
+            core.safe_name("con")
+        self.assertEqual(core.safe_name("console"), "console")
+
+    @unittest.skipIf(os.name == "nt", "Windows cannot make a folder named con")
+    def test_a_device_name_is_refused_in_the_registry(self):
+        self.w.plugin("con")
+        code, err = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("plugin-registry/con: the name is a Windows device name", err)
 
     def test_build_history_comes_from_release_files_and_the_working_tree(self):
         self.w.plugin("sparkle", requires=["motion"], extra={"CHANGELOG.md": "## 0.1.0\nFirst.\n"})

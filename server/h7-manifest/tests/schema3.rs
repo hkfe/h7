@@ -105,6 +105,47 @@ fn x_keys_under_services_grant_nothing() {
 }
 
 #[test]
+fn x_keys_under_tools_and_stores_declare_nothing() {
+    let mut text = tools(32);
+    text.push_str("[tools.x-note]\nmine = 1\n");
+    text.push_str("[storage.stores.x-note]\nmine = 1\n[storage.stores.cache]\nscope = \"global\"\nversion = 1\nschema = \"any\"\n");
+    let m = read(&text).unwrap();
+    assert_eq!(m.tools.len(), 32);
+    assert!(!m.tools.contains_key("x-note"));
+    assert_eq!(
+        m.storage.unwrap().stores.keys().collect::<Vec<_>>(),
+        ["cache"]
+    );
+}
+
+#[test]
+fn fs_paths_refuse_device_names_with_superscript_digits() {
+    for name in ["COM\u{b9}.txt", "lpt\u{b2}", "com\u{b3}"] {
+        for key in ["read", "write"] {
+            let text =
+                format!("[services]\nfs = {{ version = \"^2.0\", {key} = [\"$data/{name}\"] }}\n");
+            assert!(read(&text).is_err(), "{key} {name}");
+        }
+    }
+    let fine = "[services]\nfs = { version = \"^2.0\", read = [\"$data/com\u{b9}x\"] }\n";
+    assert!(read(fine).is_ok());
+}
+
+#[test]
+fn check_dir_skips_the_v1_lazy_scan_for_schema_3() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("demo");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("plugin.toml"), HEAD).unwrap();
+    std::fs::write(dir.join("init.luau"), "h7.theme({})\n").unwrap();
+    let problems = h7_manifest::check_dir(&dir);
+    assert!(
+        !problems.iter().any(|p| p.message.contains("lazy plugin")),
+        "{problems:?}"
+    );
+}
+
+#[test]
 fn windows_device_names_are_refused() {
     for name in ["con", "nul", "com1", "lpt9", "aux"] {
         let text = HEAD.replace("\"demo\"", &format!("\"{name}\""));
