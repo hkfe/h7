@@ -1,6 +1,8 @@
 --!strict
 -- Net: HTTP to the hosts plugin.toml lists, and only those (redirects
--- included). Bare and wildcard hosts never reach a private address.
+-- included). Bare and wildcard hosts never reach a private address. A
+-- redirect to another origin drops the Authorization, Cookie and Secret
+-- headers; a redirect within the same origin keeps them.
 
 --- @since 2.0
 export type Request = {
@@ -34,7 +36,8 @@ export type Response = {
 
 declare extern type Net with
 	--- Errors: h7/net_host_denied, h7/net_timeout, h7/net_too_large, h7/net_failed,
-	--- h7/unavailable.
+	--- h7/unavailable, and h7/perm_denied for a Secret sent to a host outside
+	--- its setting's hosts (before any connection).
 	--- @scope hosts
 	--- @since 2.0
 	function Request(self, req: Request): Future<Response>

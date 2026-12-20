@@ -53,6 +53,10 @@ declare extern type Settings with
 	--- The settings as a folder sees them: a repo's .h7/config.toml may set a
 	--- declared setting that has `folder = true`, never a secret, never hosts.
 	--- A Session stands for its thread's folder (no sessions.read needed).
+	--- A string folder must be in $workspace, with the same home and
+	--- network-path rules as Git.d.luau's header: outside it, For returns
+	--- the plain settings with no folder file applied and makes no file call
+	--- (so it does not tell whether that folder's file sets anything).
 	--- @since 2.0
 	function For(self, folder: string | Session): SettingsView
 	--- A key changed (in config.toml, /plugins, or a folder's file).

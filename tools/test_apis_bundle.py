@@ -218,7 +218,25 @@ class LayoutTest(unittest.TestCase):
     def test_clipboard_prompt_covers_commands(self):
         meta = tomllib.loads((APIS / "clipboard" / "service.toml").read_text(encoding="utf-8"))
         self.assertIn("command", meta["scopes"]["read"]["plain"])
-        self.assertIn("command the user invoked", " ".join(tags("clipboard/Clipboard.d.luau", "declare extern type Clipboard with")["Read"]))
+        read = " ".join(line.removeprefix("--- ") for line in tags("clipboard/Clipboard.d.luau", "declare extern type Clipboard with")["Read"])
+        self.assertIn("command the user invoked", read)
+        # Idle and Complete get an Invocation too; only a user's Run counts,
+        # for its own window, and only until it first yields.
+        for words in ("inside a CommandSpec or MapSpec Run, for inv.Window, and before that Run first yields",
+                      "IdleSpec.Run, CommandSpec.Complete, a timer, a signal, another window, or after the first yield",
+                      "it reads nothing and the Future gives nil"):
+            self.assertIn(words, read)
+
+    def test_settings_for_stays_in_the_workspace(self):
+        # Settings is basic with no scopes; For reads <folder>/.h7/config.toml,
+        # so a UNC path would be an SMB call with no grant.
+        doc = " ".join(line.removeprefix("--- ") for line in tags("settings/Settings.d.luau", "declare extern type Settings with")["For"])
+        for words in ("A string folder must be in $workspace", "same home and network-path rules as Git.d.luau's header",
+                      "outside it, For returns the plain settings with no folder file applied and makes no file call"):
+            self.assertIn(words, doc)
+        git = (APIS / "git" / "Git.d.luau").read_text(encoding="utf-8")
+        self.assertIn("network share, device or drive-relative path on Windows is refused", " ".join(
+            line.removeprefix("--").strip() for line in git[:git.index("--- @since")].splitlines()))
 
 
     def test_profiler_has_what_the_profile_tab_sorts_by(self):
@@ -1645,6 +1663,20 @@ class BundleTest(unittest.TestCase):
         self.assertIn("GET, POST, PUT, PATCH, DELETE or HEAD", rust)
         self.assertIn('Method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?,', request)
         self.assertIn("A HEAD response has an empty Body.", request)
+
+    def test_net_redirects_and_secrets_match_v1(self):
+        tests = (ROOT / "server" / "h7-server" / "src" / "net" / "tests.rs").read_text(encoding="utf-8")
+        for name in ("fn a_redirect_to_another_origin_drops_credentials_and_secrets()",
+                     "fn a_redirect_within_the_origin_keeps_credentials()", "fn a_secret_goes_only_to_its_hosts()"):
+            self.assertIn(name, tests)
+        self.assertIn('assert_eq!(error.code, "h7/perm_denied");', tests)
+        text = (APIS / "net" / "Net.d.luau").read_text(encoding="utf-8")
+        header = " ".join(line.removeprefix("--").strip() for line in text[:text.index("--- @since")].splitlines())
+        for words in ("A redirect to another origin drops the Authorization, Cookie and Secret headers",
+                      "a redirect within the same origin keeps them"):
+            self.assertIn(words, header)
+        errors = " ".join(line.strip().removeprefix("--- ") for line in block("net/Net.d.luau", "declare extern type Net with"))
+        self.assertIn("h7/perm_denied for a Secret sent to a host outside its setting's hosts", errors)
 
     def test_mocks_can_stub_failures(self):
         # A plugin must handle a missing gh or a dead host; tests must be
