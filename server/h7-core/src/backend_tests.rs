@@ -306,6 +306,7 @@ fn an_open_ask_defers_the_stop_until_it_is_answered() {
     });
     until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
     session.interrupt().unwrap();
+    until(&events, held);
     std::thread::sleep(Duration::from_millis(400));
     assert!(
         !handle.calls().contains(&Call::Stop),
@@ -520,4 +521,213 @@ fn requests_the_hooks_decide_alone_do_not_put_the_stop_off() {
     );
     stopped(&handle);
     busy.join().unwrap();
+}
+
+/// The notice that says an interrupt is held for an open ask.
+fn held(event: &Event) -> bool {
+    matches!(event, Event::Notice { text } if text.contains("interrupt waits"))
+}
+
+fn ask(handle: &h7_backend::fake::Handle, id: &str, call: Option<&str>) {
+    handle.emit(Event::ApprovalNeeded {
+        request_id: id.into(),
+        tool: "Bash".into(),
+        input: json!({"command": "ls"}),
+        tool_use_id: call.map(String::from),
+    });
+}
+
+fn turn_ended(handle: &h7_backend::fake::Handle) {
+    handle.emit(Event::TurnEnded {
+        usage: json!({}),
+        cost_usd: 0.0,
+        duration_ms: 0,
+        context_tokens: 0,
+        context_window: 0,
+        is_error: false,
+    });
+}
+
+fn interrupts(handle: &h7_backend::fake::Handle) -> usize {
+    let calls = handle.calls();
+    calls.iter().filter(|c| **c == Call::Interrupt).count()
+}
+
+/// Hooks that deny each request after a delay (under the hooks'
+/// deadline, so none is shown): their checks overlap
+/// while the turn keeps making tool calls. The first check is sent on.
+struct SlowDenies(Duration, Sender<()>);
+
+impl Policy for SlowDenies {
+    fn active(&self, _: &std::path::Path) -> bool {
+        true
+    }
+    fn decide(&self, _: GateRequest, _: Duration, done: Box<dyn FnOnce(Verdicts) + Send>) {
+        let _ = self.1.send(());
+        let delay = self.0;
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            done(Verdicts {
+                answers: vec![(
+                    "guard".into(),
+                    Narrow::Deny {
+                        reason: "no".into(),
+                    },
+                    OfferChoice::default(),
+                )],
+                missing: Vec::new(),
+                lost: Vec::new(),
+            });
+        });
+    }
+}
+
+// Hook checks started after the interrupt was held never hold it: only
+// the one held when it came does, until the hooks decide it.
+#[test]
+fn hook_checks_after_a_held_interrupt_do_not_hold_it_for_ever() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    let (asked, checks) = mpsc::channel();
+    session.set_policy(Arc::new(SlowDenies(Duration::from_millis(200), asked)));
+    let handle = fake.handles()[0].clone();
+    ask(&handle, "r0", None);
+    checks.recv_timeout(Duration::from_secs(5)).unwrap();
+    let interrupted = Instant::now();
+    session.interrupt().unwrap();
+    until(&events, held);
+    let calls = handle.clone();
+    let busy = std::thread::spawn(move || {
+        let mut n = 0;
+        while !calls.calls().contains(&Call::Stop) && interrupted.elapsed() < Duration::from_secs(4)
+        {
+            n += 1;
+            ask(&calls, &format!("r{n}"), None);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(
+        interrupted.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        interrupted.elapsed()
+    );
+    assert_eq!(interrupts(&handle), 1);
+    stopped(&handle);
+    busy.join().unwrap();
+}
+
+// A subagent's card outlives the turn: the interrupt still waits for it,
+// and, with no turn left to stop, nothing is stopped.
+#[test]
+fn a_subagents_open_ask_holds_the_interrupt_after_the_turn() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    let handle = fake.handles()[0].clone();
+    handle.emit(Event::ToolCall {
+        id: "task-1".into(),
+        name: "Task".into(),
+        input: json!({"description": "look around"}),
+    });
+    ask(&handle, "sub", Some("task-1"));
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    turn_ended(&handle);
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(session.waiting());
+    session.interrupt().unwrap();
+    until(&events, held);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(interrupts(&handle), 0, "the interrupt waits for the ask");
+    session.approve("sub", Approval::Allow).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while interrupts(&handle) == 0 {
+        assert!(Instant::now() < deadline, "the interrupt goes");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!handle.calls().contains(&Call::Stop));
+    assert!(session.status().running);
+}
+
+// An ask opened after the interrupt went holds a second interrupt, which
+// goes again once the ask closes.
+#[test]
+fn an_interrupt_repeated_during_a_later_ask_goes_again() {
+    let fake = FakeBackend::new("fake");
+    let (session, events) = stuck(&fake, Duration::from_millis(100));
+    let handle = fake.handles()[0].clone();
+    session.interrupt().unwrap();
+    ask(&handle, "r1", None);
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.interrupt().unwrap();
+    until(&events, held);
+    assert_eq!(interrupts(&handle), 1);
+    session.approve("r1", Approval::Allow).unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert_eq!(interrupts(&handle), 2);
+    stopped(&handle);
+}
+
+// A second interrupt while one is held sends nothing, and a turn that
+// ends on its own drops the held one.
+#[test]
+fn a_held_interrupt_is_dropped_when_the_turn_ends() {
+    let fake = FakeBackend::new("fake");
+    let timeout = Duration::from_millis(100);
+    let (session, events) = stuck(&fake, timeout);
+    let handle = fake.handles()[0].clone();
+    ask(&handle, "r1", None);
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    session.interrupt().unwrap();
+    session.interrupt().unwrap();
+    until(&events, held);
+    until(&events, held);
+    assert_eq!(interrupts(&handle), 0);
+    turn_ended(&handle);
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    std::thread::sleep(timeout + Duration::from_millis(50) + Duration::from_millis(300));
+    assert_eq!(interrupts(&handle), 0);
+    assert!(!handle.calls().contains(&Call::Stop));
+    assert!(session.status().running);
+}
+
+// A first launch that hangs before it starts the chat is stopped too, and
+// the user is told the next message starts a new chat.
+#[test]
+fn a_launch_stopped_before_the_chat_started_says_the_chat_is_new() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    session.set_stop_timeout(Duration::from_millis(100));
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.interrupt().unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.contains("new one")),
+    );
+    stopped(&fake.handles()[0]);
+    session.send("again").unwrap();
+    assert_eq!(fake.handles()[1].launch.resume, None);
+}
+
+// An ask opened after the interrupt went, and answered just before the
+// timeout, gives the turn the whole timeout from the answer.
+#[test]
+fn an_ask_after_the_interrupt_gives_the_turn_the_whole_timeout_again() {
+    let fake = FakeBackend::new("fake");
+    let timeout = Duration::from_millis(1000);
+    let (session, events) = stuck(&fake, timeout);
+    let handle = fake.handles()[0].clone();
+    session.interrupt().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    ask(&handle, "r1", None);
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    std::thread::sleep(Duration::from_millis(500));
+    let answered = Instant::now();
+    session.approve("r1", Approval::Allow).unwrap();
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(answered.elapsed() >= timeout, "{:?}", answered.elapsed());
+    assert_eq!(interrupts(&handle), 1);
+    stopped(&handle);
 }
