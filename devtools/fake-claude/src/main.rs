@@ -39,7 +39,8 @@
 //! next to its executable (such as `later-claude.help-exit`) it then exits
 //! with the code in that file, like a `claude` whose `--help` fails. With
 //! a `<its name>.no-mcp` file there it leaves `--mcp-config` out, like an
-//! older `claude`.
+//! older `claude`. With a `<its name>.help-delay` file (milliseconds) it
+//! waits that long before it answers, like a slow `claude`.
 //!
 //! With `fake-claude.stall` present it never reads stdin (like a hung
 //! `claude`), and exits after 30 seconds.
@@ -350,6 +351,13 @@ fn main() {
         let no_mcp = exe
             .as_ref()
             .is_some_and(|exe| exe.with_extension("no-mcp").exists());
+        let delay = exe
+            .as_ref()
+            .and_then(|exe| std::fs::read_to_string(exe.with_extension("help-delay")).ok())
+            .and_then(|ms| ms.trim().parse().ok());
+        if let Some(ms) = delay {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         println!("Usage: claude [options]\n  --resume <id>\n  --fork-session");
         if !no_mcp {
             println!("  --mcp-config <configs...>");

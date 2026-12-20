@@ -11,7 +11,7 @@
 //! - A set that breaks a rule is refused whole, and the plugin keeps its
 //!   earlier set.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use serde_json::Value;
@@ -276,20 +276,38 @@ impl std::io::Write for SizeLimit {
 /// Whether `schema` uses the 2020-12 keywords correctly, at every depth.
 /// Keywords not in 2020-12 or older drafts are left alone. Each `$ref` and
 /// `$dynamicRef` must point at a part of the schema that was checked as a
-/// schema: see [`Walk::ref_ok`].
+/// schema (see [`Walk::resolve`]), and following refs must always move
+/// into the instance: see [`acyclic`].
 fn schema_ok(schema: &Value) -> bool {
     let mut walk = Walk::default();
-    walk.schema(schema, "", 0) && walk.refs.iter().all(|r| walk.ref_ok(r))
+    if !walk.schema(schema, "", 0) {
+        return false;
+    }
+    let mut edges = std::mem::take(&mut walk.same);
+    for (from, reference) in &walk.refs {
+        let Some(to) = walk.resolve(reference) else {
+            return false;
+        };
+        edges.push((from.clone(), to));
+    }
+    acyclic(&edges)
 }
 
 /// What checking a schema found: the JSON pointer of every value checked
-/// as a schema, the anchors those declare, and the refs to resolve once
-/// the walk is done (a `#` ref checked on the spot would recurse).
+/// as a schema, the anchors those declare, the refs to resolve once the
+/// walk is done (a `#` ref checked on the spot would recurse), and the
+/// schemas each one applies to the same instance.
 #[derive(Default)]
 struct Walk {
     schemas: HashSet<String>,
-    anchors: HashSet<String>,
-    refs: Vec<String>,
+    /// Anchor name to the pointer of the schema that declares it.
+    anchors: HashMap<String, String>,
+    /// `(where, ref)` for each `$ref` and `$dynamicRef`.
+    refs: Vec<(String, String)>,
+    /// `(from, to)`: `from` applies `to` to the same instance, through
+    /// `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else`,
+    /// `dependentSchemas` or `dependencies`.
+    same: Vec<(String, String)>,
 }
 
 impl Walk {
@@ -306,33 +324,41 @@ impl Walk {
             return true;
         };
         object.iter().all(|(key, value)| {
-            let at = format!("{at}/{}", pointer_token(key));
+            let child = format!("{at}/{}", pointer_token(key));
             match key.as_str() {
                 "type" => type_ok(value),
                 "properties" | "patternProperties" | "$defs" | "definitions"
                 | "dependentSchemas" => value.as_object().is_some_and(|m| {
                     m.iter().all(|(k, v)| {
-                        self.schema(v, &format!("{at}/{}", pointer_token(k)), depth + 1)
+                        let to = format!("{child}/{}", pointer_token(k));
+                        if key == "dependentSchemas" {
+                            self.same.push((at.to_owned(), to.clone()));
+                        }
+                        self.schema(v, &to, depth + 1)
                     })
                 }),
+                "not" | "if" | "then" | "else" => {
+                    self.same.push((at.to_owned(), child.clone()));
+                    self.schema(value, &child, depth + 1)
+                }
                 // 2020-12, MCP's default dialect, has no tuple form of `items`.
                 "items"
                 | "additionalProperties"
-                | "not"
                 | "contains"
                 | "propertyNames"
                 | "additionalItems"
-                | "if"
-                | "then"
-                | "else"
                 | "unevaluatedProperties"
                 | "unevaluatedItems"
-                | "contentSchema" => self.schema(value, &at, depth + 1),
+                | "contentSchema" => self.schema(value, &child, depth + 1),
                 "prefixItems" | "anyOf" | "oneOf" | "allOf" => value.as_array().is_some_and(|a| {
                     !a.is_empty()
-                        && a.iter()
-                            .enumerate()
-                            .all(|(i, v)| self.schema(v, &format!("{at}/{i}"), depth + 1))
+                        && a.iter().enumerate().all(|(i, v)| {
+                            let to = format!("{child}/{i}");
+                            if key != "prefixItems" {
+                                self.same.push((at.to_owned(), to.clone()));
+                            }
+                            self.schema(v, &to, depth + 1)
+                        })
                 }),
                 "required" => distinct_strings(value),
                 "dependentRequired" => value
@@ -341,21 +367,37 @@ impl Walk {
                 // Older drafts: each value is a schema or a list of names.
                 "dependencies" => value.as_object().is_some_and(|m| {
                     m.iter().all(|(k, v)| {
-                        distinct_strings(v)
-                            || self.schema(v, &format!("{at}/{}", pointer_token(k)), depth + 1)
+                        if distinct_strings(v) {
+                            return true;
+                        }
+                        let to = format!("{child}/{}", pointer_token(k));
+                        self.same.push((at.to_owned(), to.clone()));
+                        self.schema(v, &to, depth + 1)
                     })
                 }),
                 "enum" => value.is_array(),
                 "$ref" | "$dynamicRef" => value.as_str().is_some_and(|r| {
-                    self.refs.push(r.to_owned());
+                    self.refs.push((at.to_owned(), r.to_owned()));
                     true
                 }),
+                // A name may be declared once; `$anchor` and
+                // `$dynamicAnchor` on one schema may share it.
                 "$anchor" | "$dynamicAnchor" => value.as_str().is_some_and(|a| {
-                    self.anchors.insert(a.to_owned());
-                    true
+                    anchor_ok(a)
+                        && *self
+                            .anchors
+                            .entry(a.to_owned())
+                            .or_insert_with(|| at.to_owned())
+                            == at
                 }),
-                // A nested `$id` would move where its refs resolve.
-                "$id" => depth == 0 && value.is_string(),
+                // A nested `$id` would move where its refs resolve, and an
+                // `$id` may not have a fragment.
+                "$id" => {
+                    depth == 0
+                        && value
+                            .as_str()
+                            .is_some_and(|id| id.split_once('#').is_none_or(|(_, f)| f.is_empty()))
+                }
                 "title" | "description" | "pattern" | "format" | "$schema" | "$comment"
                 | "contentEncoding" | "contentMediaType" => value.is_string(),
                 "readOnly" | "writeOnly" | "deprecated" => value.is_boolean(),
@@ -375,19 +417,64 @@ impl Walk {
         })
     }
 
-    /// Whether `reference` points at a checked schema: `#`, a JSON pointer
-    /// such as `#/$defs/path`, or `#name` for an `$anchor` or
-    /// `$dynamicAnchor` in one. Nothing outside the schema can be fetched,
-    /// and a ref that points nowhere breaks the schema for every H7 tool.
-    fn ref_ok(&self, reference: &str) -> bool {
-        let Some(fragment) = reference.strip_prefix('#') else {
-            return false;
-        };
+    /// The pointer of the checked schema `reference` points at: `#`, a JSON
+    /// pointer such as `#/$defs/path`, or `#name` for an `$anchor` or
+    /// `$dynamicAnchor`. Nothing outside the schema can be fetched, and a
+    /// ref that points nowhere breaks the schema for every H7 tool.
+    fn resolve(&self, reference: &str) -> Option<String> {
+        let fragment = reference.strip_prefix('#')?;
         if fragment.is_empty() || fragment.starts_with('/') {
-            return percent_decoded(fragment).is_some_and(|p| self.schemas.contains(&p));
+            return percent_decoded(fragment).filter(|p| self.schemas.contains(p));
         }
-        self.anchors.contains(fragment)
+        self.anchors.get(fragment).cloned()
     }
+}
+
+/// Whether following `edges` (schemas applied to the same instance)
+/// always ends. A cycle, such as `{"$ref": "#"}` at the root, makes a
+/// validator recurse until its stack runs out.
+fn acyclic(edges: &[(String, String)]) -> bool {
+    let mut next: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (from, to) in edges {
+        next.entry(from.as_str()).or_default().push(to.as_str());
+    }
+    // `false` while on the path being followed, `true` once done.
+    let mut done: HashMap<&str, bool> = HashMap::new();
+    for &start in next.keys() {
+        if done.contains_key(start) {
+            continue;
+        }
+        done.insert(start, false);
+        let mut path = vec![(start, 0)];
+        while let Some(top) = path.last_mut() {
+            let (node, i) = *top;
+            top.1 += 1;
+            match next.get(node).and_then(|n| n.get(i)) {
+                Some(&to) => match done.get(to) {
+                    Some(false) => return false,
+                    Some(true) => {}
+                    None => {
+                        done.insert(to, false);
+                        path.push((to, 0));
+                    }
+                },
+                None => {
+                    done.insert(node, true);
+                    path.pop();
+                }
+            }
+        }
+    }
+    true
+}
+
+/// An anchor name as 2020-12 allows it: `^[A-Za-z_][-A-Za-z0-9._]*$`.
+fn anchor_ok(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
 }
 
 /// `key` as one JSON pointer token: `~` and `/` escaped.
@@ -632,6 +719,22 @@ mod tests {
             json!({"type": "object", "x": {"type": 42}, "properties": {"path": {"$ref": "#/x"}}}),
             json!({"type": "object", "properties": {"path": {"default": {"$anchor": "a"}, "$ref": "#a"}}}),
             json!({"type": "object", "properties": {"path": {"$id": "p.json", "type": "string"}}}),
+            // Refs that never move into the instance: a validator recurses
+            // until its stack runs out.
+            json!({"type": "object", "$ref": "#"}),
+            json!({"type": "object", "properties": {"p": {"$ref": "#/properties/p"}}}),
+            json!({"type": "object", "$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"allOf": [{"$ref": "#/$defs/a"}]}}}),
+            json!({"type": "object", "$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}}),
+            json!({"type": "object", "$defs": {"a": {"$anchor": "a", "if": {"$ref": "#a"}}}}),
+            json!({"type": "object", "dependentSchemas": {"x": {"$ref": "#"}}}),
+            // Identifiers 2020-12 refuses.
+            json!({"type": "object", "$defs": {"a": {"$anchor": ""}}}),
+            json!({"type": "object", "$defs": {"a": {"$anchor": "a/b"}}}),
+            json!({"type": "object", "$defs": {"a": {"$anchor": "1a"}}}),
+            json!({"type": "object", "$defs": {"a": {"$dynamicAnchor": "a b"}}}),
+            json!({"type": "object", "$defs": {"a": {"$anchor": "x"}, "b": {"$anchor": "x"}}}),
+            json!({"type": "object", "$defs": {"a": {"$anchor": "x"}, "b": {"$dynamicAnchor": "x"}}}),
+            json!({"type": "object", "$id": "x.json#frag"}),
         ] {
             let mut bad = tool("read");
             bad.input_schema = schema.clone();
@@ -661,7 +764,17 @@ mod tests {
                 "r": {"$ref": "#name"},
                 "self": {"$ref": "#"},
                 "any": {"$ref": "#/properties/p"},
+                "tree": {"$ref": "#/$defs/tree"},
             },
+            // Recursion through a keyword that moves into the instance.
+            "$id": "https://example.com/t.json#",
+        });
+        t.input_schema["$defs"]["tree"] = json!({
+            "$dynamicAnchor": "node",
+            "$anchor": "node",
+            "type": "object",
+            "properties": {"kids": {"type": "array", "items": {"$ref": "#node"}}},
+            "anyOf": [{"required": ["kids"]}, {"$ref": "#/$defs/path"}],
         });
         Registry::new().declare("p", vec![t]).unwrap();
     }

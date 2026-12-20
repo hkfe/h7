@@ -294,7 +294,9 @@ fn h7s_server_goes_only_to_a_claude_that_takes_mcp_config() {
         mcp: Some(h7_server(&dir.path().join("t1.json"))),
         ..Default::default()
     };
-    // fake-claude lists `--mcp-config` in its `--help`.
+    // fake-claude lists `--mcp-config` in its `--help`; a launch uses
+    // only an answer already known.
+    assert!(h7_claude::launch::takes_mcp_config(&fake_claude()));
     let kept = h7_claude::ClaudeBackend::new(fake_claude()).launch(&launch);
     assert!(kept.args().contains(&"--mcp-config".to_owned()));
     // A CLI that does not answer `--help` with it would refuse to start.
@@ -332,6 +334,10 @@ fn a_claude_whose_help_lacks_mcp_config_gets_neither_flag_nor_env() {
         mcp: Some(h7_server(&dir.path().join("t1.json"))),
         ..Default::default()
     };
+    // Known before the launch, so the launch keeps out H7's server because
+    // of the answer, not because there is none yet.
+    assert!(!h7_claude::launch::takes_mcp_config(&old));
+    assert_eq!(h7_claude::launch::takes_mcp_config_now(&old), Some(false));
     let launch = h7_claude::ClaudeBackend::new(old).launch(&launch);
     assert!(launch.mcp.is_none());
     assert!(!launch.args().contains(&"--mcp-config".to_owned()));
@@ -343,6 +349,54 @@ fn a_claude_whose_help_lacks_mcp_config_gets_neither_flag_nor_env() {
     assert!(!logged_args(dir.path()).contains(&"--mcp-config".to_owned()));
     if std::env::var_os("ENABLE_TOOL_SEARCH").is_none() {
         assert!(!dir.path().join("fake-claude.tool-search").exists());
+    }
+}
+
+#[test]
+fn a_launch_never_waits_on_a_slow_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let slow = dir
+        .path()
+        .join(format!("slow-claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(fake_claude(), &slow).unwrap();
+    std::fs::write(slow.with_extension("help-delay"), "3000").unwrap();
+    let launch = h7_backend::Launch {
+        cwd: dir.path().to_path_buf(),
+        mcp: Some(h7_server(&dir.path().join("t1.json"))),
+        ..Default::default()
+    };
+    let backend = h7_claude::ClaudeBackend::new(&slow);
+    // Not known yet: the launch goes without H7's server at once, and
+    // the probe runs in the background.
+    let started = std::time::Instant::now();
+    let first = backend.launch(&launch);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(first.mcp.is_none());
+    // A later launch uses the probe's answer. A copy run right after it
+    // was written can fail to start (see `takes_mcp_config_soon`), and a
+    // launch then starts another probe.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let started = std::time::Instant::now();
+        let later = backend.launch(&launch);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        if later.mcp.is_some() {
+            assert!(later.args().contains(&"--mcp-config".to_owned()));
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the probe never answered"
+        );
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 

@@ -29,13 +29,56 @@ pub fn mcp_config(server: &McpServer) -> Value {
     json!({ "mcpServers": { SERVER_NAME.to_owned(): h7 } })
 }
 
+/// `--help` answers kept by [`takes_mcp_config`], by program.
+static ASKED: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
+
+/// What [`takes_mcp_config`] has learned about `program`, without waiting:
+/// `None` until a probe got an answer. Then a probe starts in the
+/// background, and a later launch uses its answer. A launch must never
+/// wait on `--help` (up to 10 seconds): it runs under the session's lock.
+pub fn takes_mcp_config_now(program: &Path) -> Option<bool> {
+    let known = ASKED
+        .lock()
+        .ok()
+        .and_then(|asked| asked.get(program).copied());
+    if known.is_none() {
+        probe_in_background(program);
+    }
+    known
+}
+
+/// Runs [`takes_mcp_config`] on its own thread, once at a time per program.
+fn probe_in_background(program: &Path) {
+    static PROBING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let done = |program: &Path| {
+        if let Ok(mut probing) = PROBING.lock() {
+            probing.remove(program);
+        }
+    };
+    if !PROBING
+        .lock()
+        .is_ok_and(|mut probing| probing.insert(program.to_path_buf()))
+    {
+        return;
+    }
+    let owned = program.to_path_buf();
+    let spawned = std::thread::Builder::new()
+        .name("h7-claude-probe".into())
+        .spawn(move || {
+            takes_mcp_config(&owned);
+            done(&owned);
+        });
+    if spawned.is_err() {
+        done(program);
+    }
+}
+
 /// Whether the `claude` at `program` takes `--mcp-config`, from its
 /// `--help`. The flag is not watched by the drift job yet: M7.1 records a
 /// real MCP fixture. Only an answer is kept for the server's life; a
 /// `claude` that could not be run, did not answer, or failed is asked
-/// again.
+/// again. This waits for `--help`: a launch uses [`takes_mcp_config_now`].
 pub fn takes_mcp_config(program: &Path) -> bool {
-    static ASKED: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
     static TOLD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
     let known = ASKED
         .lock()
