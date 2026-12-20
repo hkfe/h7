@@ -1,0 +1,326 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::cell::RefCell;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use h7_manifest::Level;
+
+use super::check::{self, Toolbox};
+use super::new::{self, Features};
+
+/// One run of a fake tool: its name, arguments and working folder.
+#[derive(Debug, Clone)]
+struct Ran {
+    tool: String,
+    args: Vec<String>,
+    cwd: PathBuf,
+}
+
+/// Tools that are all installed (unless `missing` names them), pass
+/// unless `fails` gives their output, and record each run.
+#[derive(Default)]
+struct Fake {
+    missing: Vec<&'static str>,
+    fails: Vec<(&'static str, String)>,
+    ran: RefCell<Vec<Ran>>,
+}
+
+impl Toolbox for Fake {
+    fn find(&self, tool: &str) -> Option<PathBuf> {
+        (!self.missing.contains(&tool)).then(|| PathBuf::from(format!("/fake/{tool}")))
+    }
+
+    fn run(&self, program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)> {
+        let tool = program.file_name().unwrap().to_string_lossy().into_owned();
+        self.ran.borrow_mut().push(Ran {
+            tool: tool.clone(),
+            args: args
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect(),
+            cwd: cwd.to_path_buf(),
+        });
+        match self.fails.iter().find(|(t, _)| *t == tool) {
+            Some((_, output)) => Ok((false, output.clone())),
+            None => Ok((true, String::new())),
+        }
+    }
+}
+
+/// A home with H7's type bundles and tool configs.
+fn home(root: &Path) -> PathBuf {
+    let home = root.join("home");
+    for file in ["types/h7.d.luau", "types/h7-test.d.luau"] {
+        fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+        fs::write(home.join(file), "").unwrap();
+    }
+    fs::create_dir_all(home.join("tools")).unwrap();
+    for file in ["stylua.toml", "selene.toml", "selene-tests.toml"] {
+        fs::write(home.join("tools").join(file), "").unwrap();
+    }
+    home
+}
+
+fn all_features() -> Vec<Features> {
+    let mut out = Vec::new();
+    for bits in 0..8u8 {
+        out.push(Features {
+            ui: bits & 1 != 0,
+            tools: bits & 2 != 0,
+            storage: bits & 4 != 0,
+        });
+    }
+    out
+}
+
+#[test]
+fn a_new_plugin_passes_the_check_with_every_feature_set() {
+    for features in all_features() {
+        let root = tempfile::tempdir().unwrap();
+        let home = home(root.path());
+        let dir = new::create("my-plugin", root.path(), features, &home).unwrap();
+        assert_eq!(dir, root.path().join("my-plugin"));
+        let fake = Fake::default();
+        let checked = check::check(&dir, &home, &fake, false);
+        let shown: Vec<String> = checked.problems.iter().map(|p| p.to_string()).collect();
+        assert!(shown.is_empty(), "{features:?}: {shown:#?}");
+        let tools: Vec<String> = fake.ran.borrow().iter().map(|r| r.tool.clone()).collect();
+        // Types and lint once for src/ and once for tests/.
+        assert_eq!(
+            tools,
+            ["luau-lsp", "luau-lsp", "stylua", "selene", "selene"],
+            "{features:?}"
+        );
+    }
+}
+
+#[test]
+fn the_tools_get_h7s_bundles_configs_and_the_plugins_files() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    let own = home.join("types").join("plugins").join("demo");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("settings.d.luau"), "").unwrap();
+    let fake = Fake::default();
+    check::check(&dir, &home, &fake, false);
+    let ran = fake.ran.borrow();
+    let src = |name: &str| dir.join("src").join(name).to_string_lossy().into_owned();
+    let spec = dir
+        .join("tests")
+        .join("demo.spec.luau")
+        .to_string_lossy()
+        .into_owned();
+    let types = home.join("types");
+    let def = |name: &str, path: &Path| format!("--definitions=@{name}={}", path.display());
+
+    assert_eq!(
+        ran[0].args,
+        [
+            "analyze".into(),
+            "--platform=standard".into(),
+            def("h7", &types.join("h7.d.luau")),
+            def("h7_plugin0", &own.join("settings.d.luau")),
+            src("greet.luau"),
+            src("init.luau"),
+        ]
+    );
+    assert_eq!(ran[1].args[2], def("h7", &types.join("h7-test.d.luau")));
+    assert_eq!(ran[1].args.last().unwrap(), &spec);
+
+    let tools = home.join("tools");
+    assert_eq!(
+        ran[2].args,
+        [
+            "--check".into(),
+            "--config-path".into(),
+            tools.join("stylua.toml").to_string_lossy().into_owned(),
+            src("greet.luau"),
+            src("init.luau"),
+            spec.clone(),
+        ]
+    );
+    // selene runs from <home>/tools, where H7's h7.yml is.
+    assert_eq!(ran[3].cwd, tools);
+    assert_eq!(
+        ran[3].args[..2],
+        [
+            "--config".to_string(),
+            tools.join("selene.toml").to_string_lossy().into_owned()
+        ]
+    );
+    assert_eq!(
+        ran[4].args[1],
+        tools
+            .join("selene-tests.toml")
+            .to_string_lossy()
+            .into_owned()
+    );
+    assert_eq!(ran[4].args.last().unwrap(), &spec);
+}
+
+#[test]
+fn a_failing_tool_is_an_error_per_line_with_short_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    let init = dir.join("src").join("init.luau");
+    let output = format!(
+        "{}(3,7): TypeError: Unknown global 'nope'\n\n",
+        init.display()
+    );
+    let fake = Fake {
+        fails: vec![("luau-lsp", output), ("selene", String::new())],
+        ..Fake::default()
+    };
+    let checked = check::check(&dir, &home, &fake, false);
+    assert!(checked.failed());
+    let shown: Vec<String> = checked.problems.iter().map(|p| p.to_string()).collect();
+    let src_dir = format!("src{}", std::path::MAIN_SEPARATOR);
+    assert!(
+        shown.contains(&format!(
+            "error h7/types: {src_dir}init.luau(3,7): TypeError: Unknown global 'nope'"
+        )),
+        "{shown:#?}"
+    );
+    assert!(
+        shown.contains(&"error h7/lint: selene failed and said nothing".to_string()),
+        "{shown:#?}"
+    );
+}
+
+#[test]
+fn a_tool_not_installed_is_skipped_with_a_warning() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    fs::remove_file(home.join("types").join("h7-test.d.luau")).unwrap();
+    let fake = Fake {
+        missing: vec!["stylua", "selene"],
+        ..Fake::default()
+    };
+    let checked = check::check(&dir, &home, &fake, false);
+    assert!(!checked.failed());
+    let codes: Vec<(&str, Level)> = checked
+        .problems
+        .iter()
+        .map(|p| (p.code.as_str(), p.level))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            ("h7/types", Level::Warn),
+            ("h7/style", Level::Warn),
+            ("h7/lint", Level::Warn)
+        ]
+    );
+    assert!(
+        checked.problems[0]
+            .message
+            .contains("h7-test.d.luau is missing")
+    );
+    assert!(
+        checked.problems[1]
+            .message
+            .contains("stylua is not installed")
+    );
+    // Types still ran for src/.
+    assert_eq!(fake.ran.borrow().len(), 1);
+}
+
+#[test]
+fn fix_formats_before_the_check() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+    let fake = Fake::default();
+    check::check(&dir, &home, &fake, true);
+    let ran = fake.ran.borrow();
+    assert_eq!(ran[0].tool, "stylua");
+    assert_eq!(ran[0].args[0], "--config-path");
+    assert!(
+        ran.iter()
+            .skip(1)
+            .any(|r| r.args.first().is_some_and(|a| a == "--check"))
+    );
+}
+
+#[test]
+fn a_schema_2_plugin_gets_no_luau_tools() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = root.path().join("old");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("plugin.toml"),
+        "schema = 2\nname = \"old\"\nversion = \"0.1.0\"\ndescription = \"d\"\n[h7]\napi = \"^1\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("init.luau"), "").unwrap();
+    let fake = Fake::default();
+    let checked = check::check(&dir, &home, &fake, true);
+    assert!(checked.problems.is_empty());
+    assert!(fake.ran.borrow().is_empty());
+}
+
+#[test]
+fn new_refuses_bad_names_and_full_folders() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    for name in ["Bad", "1x", "plugins", "con", "a b", ""] {
+        let e = new::create(name, root.path(), Features::default(), &home).unwrap_err();
+        assert!(e.contains("is not a plugin name"), "{name}: {e}");
+    }
+    fs::create_dir_all(root.path().join("full")).unwrap();
+    fs::write(root.path().join("full").join("x"), "").unwrap();
+    let e = new::create("full", root.path(), Features::default(), &home).unwrap_err();
+    assert!(e.contains("is not empty"), "{e}");
+    assert_eq!(fs::read_dir(root.path().join("full")).unwrap().count(), 1);
+    // An empty folder is fine.
+    fs::create_dir_all(root.path().join("empty")).unwrap();
+    new::create("empty", root.path(), Features::default(), &home).unwrap();
+}
+
+#[test]
+fn with_takes_ui_tools_and_storage() {
+    assert_eq!(
+        Features::parse("storage, ui,ui").unwrap(),
+        Features {
+            ui: true,
+            tools: false,
+            storage: true
+        }
+    );
+    assert!(Features::parse("ui,net").unwrap_err().contains("\"net\""));
+}
+
+#[test]
+fn the_editor_settings_point_luau_lsp_at_the_homes_types() {
+    let home = Path::new("/h7home");
+    let files = new::files("demo", Features::default(), home);
+    let (_, settings) = files
+        .iter()
+        .find(|(rel, _)| rel == ".vscode/settings.json")
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(settings).unwrap();
+    let defs: Vec<&str> = json["luau-lsp.types.definitionFiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        defs,
+        [
+            home.join("types").join("h7.d.luau").to_string_lossy(),
+            home.join("types").join("h7-test.d.luau").to_string_lossy(),
+        ]
+    );
+    assert_eq!(json["luau-lsp.require.mode"], "relativeToFile");
+    let (_, luaurc) = files.iter().find(|(rel, _)| rel == ".luaurc").unwrap();
+    let luaurc: serde_json::Value = serde_json::from_slice(luaurc).unwrap();
+    assert_eq!(luaurc["languageMode"], "strict");
+}

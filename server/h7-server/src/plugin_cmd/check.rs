@@ -1,0 +1,322 @@
+//! `h7 plugin check [--fix] [dir...]` (spec §13.2): for each plugin folder
+//! the manifest, layout, H7 lints and docs (`h7_manifest::check_dir`),
+//! then, for a schema-3 plugin, the Luau tools:
+//!
+//! - types: `luau-lsp analyze` with H7's type bundle from `<home>/types`
+//!   (`h7.d.luau` for `src/`, `h7-test.d.luau` for `tests/`) and the
+//!   plugin's generated types (`<home>/types/plugins/<name>/*.d.luau`).
+//!   luau-analyze cannot load definition files, so luau-lsp runs it;
+//! - style: `stylua --check` with H7's `stylua.toml` (`--fix` formats
+//!   first);
+//! - lint: `selene` with H7's `selene.toml` (`selene-tests.toml` for
+//!   tests), run from `<home>/tools`, where H7's `h7.yml` standard library
+//!   is.
+//!
+//! The tools and configs are those `h7 plugin tools` installs into
+//! `<home>/tools`. A tool not installed there is skipped with a warning.
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use h7_manifest::{Level, Problem};
+
+/// Most lines of one tool's output kept as problems.
+const MAX_LINES: usize = 200;
+
+/// Finds and runs the Luau tools; tests use a fake.
+pub(crate) trait Toolbox {
+    /// The installed binary of `tool` (`luau-lsp`, `stylua`, `selene`).
+    fn find(&self, tool: &str) -> Option<PathBuf>;
+    /// Runs `program` in `cwd`: whether it succeeded, and its output
+    /// (stdout, then stderr).
+    fn run(&self, program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)>;
+}
+
+/// The tools `h7 plugin tools` installs into `<home>/tools`.
+pub(crate) struct Installed {
+    pub home: PathBuf,
+}
+
+impl Toolbox for Installed {
+    /// `<home>/tools/<tool>-<version>-<platform>-<hash>/<tool>[.exe]`, the
+    /// newest folder by name when there are several.
+    fn find(&self, tool: &str) -> Option<PathBuf> {
+        let dir = self.home.join("tools");
+        let exe = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
+        let prefix = format!("{tool}-");
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+            .map(|e| e.path().join(&exe))
+            .filter(|p| p.is_file())
+            .collect();
+        found.sort();
+        found.pop()
+    }
+
+    fn run(&self, program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)> {
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(cwd)
+            .stdin(std::process::Stdio::null());
+        crate::pkg::no_window(&mut command);
+        let done = command.output()?;
+        let mut text = String::from_utf8_lossy(&done.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&done.stderr));
+        Ok((done.status.success(), text))
+    }
+}
+
+/// What one plugin folder's check found.
+pub(crate) struct Checked {
+    pub problems: Vec<Problem>,
+}
+
+impl Checked {
+    pub(crate) fn failed(&self) -> bool {
+        self.problems.iter().any(|p| p.level == Level::Error)
+    }
+}
+
+/// Checks the plugin folder `dir`. `home` holds the type bundles and the
+/// tool configs.
+pub(crate) fn check(dir: &Path, home: &Path, tools: &dyn Toolbox, fix: bool) -> Checked {
+    let manifest = h7_manifest::parse_dir(dir).ok();
+    let mut problems = Vec::new();
+    // Formatting first, so the checks see the result.
+    if let Some(m) = manifest.as_ref().filter(|m| fix && m.schema >= 3) {
+        let mut luau = Luau::new(dir, home, tools, &m.name);
+        luau.format();
+        problems.extend(luau.out);
+    }
+    problems.extend(h7_manifest::check_dir(dir));
+    if let Some(m) = manifest.as_ref().filter(|m| m.schema >= 3) {
+        let mut luau = Luau::new(dir, home, tools, &m.name);
+        luau.types();
+        luau.style();
+        luau.lint();
+        problems.extend(luau.out);
+    }
+    Checked { problems }
+}
+
+/// The Luau tools' stages for one schema-3 plugin.
+struct Luau<'a> {
+    dir: &'a Path,
+    home: &'a Path,
+    tools: &'a dyn Toolbox,
+    name: &'a str,
+    src: Vec<PathBuf>,
+    tests: Vec<PathBuf>,
+    out: Vec<Problem>,
+}
+
+impl<'a> Luau<'a> {
+    fn new(dir: &'a Path, home: &'a Path, tools: &'a dyn Toolbox, name: &'a str) -> Luau<'a> {
+        let dir_abs = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let src = luau_files(&dir_abs.join("src"), ".luau");
+        let tests = luau_files(&dir_abs.join("tests"), ".spec.luau");
+        Luau {
+            dir,
+            home,
+            tools,
+            name,
+            src,
+            tests,
+            out: Vec::new(),
+        }
+    }
+
+    fn warn(&mut self, code: &str, message: String) {
+        self.out
+            .push(Problem::core(self.name, code, message).with_level(Level::Warn));
+    }
+
+    /// The tool's binary, or a warning that `stage` was skipped.
+    fn tool(&mut self, code: &str, tool: &str) -> Option<PathBuf> {
+        let found = self.tools.find(tool);
+        if found.is_none() {
+            self.warn(
+                code,
+                format!(
+                    "skipped: {tool} is not installed in {}; `h7 plugin tools` installs it",
+                    self.home.join("tools").display()
+                ),
+            );
+        }
+        found
+    }
+
+    /// One of H7's configs in `<home>/tools`, or a warning.
+    fn config(&mut self, code: &str, file: &str) -> Option<PathBuf> {
+        let path = self.home.join("tools").join(file);
+        if path.is_file() {
+            return Some(path);
+        }
+        self.warn(
+            code,
+            format!(
+                "skipped: {} is missing; `h7 plugin tools` writes it",
+                path.display()
+            ),
+        );
+        None
+    }
+
+    /// Runs a tool; its output lines become `code` errors when it fails.
+    fn run(&mut self, code: &str, tool: &str, program: &Path, args: Vec<OsString>, cwd: &Path) {
+        match self.tools.run(program, &args, cwd) {
+            Ok((true, _)) => {}
+            Ok((false, output)) => {
+                let lines: Vec<String> = output
+                    .lines()
+                    .map(|l| self.shorten(l.trim_end()))
+                    .filter(|l| !l.trim().is_empty())
+                    .collect();
+                if lines.is_empty() {
+                    self.error(code, format!("{tool} failed and said nothing"));
+                }
+                let more = lines.len().saturating_sub(MAX_LINES);
+                for line in lines.into_iter().take(MAX_LINES) {
+                    self.error(code, line);
+                }
+                if more > 0 {
+                    self.error(code, format!("... and {more} more lines from {tool}"));
+                }
+            }
+            Err(e) => self.error(code, format!("cannot run {}: {e}", program.display())),
+        }
+    }
+
+    fn error(&mut self, code: &str, message: String) {
+        self.out.push(Problem::core(self.name, code, message));
+    }
+
+    /// A tool's line with the plugin folder's path taken off its paths.
+    fn shorten(&self, line: &str) -> String {
+        let abs = std::path::absolute(self.dir).unwrap_or_else(|_| self.dir.to_path_buf());
+        let mut prefix = abs.to_string_lossy().into_owned();
+        prefix.push(std::path::MAIN_SEPARATOR);
+        line.replace(&prefix, "")
+    }
+
+    fn types(&mut self) {
+        let Some(lsp) = self.tool("types", "luau-lsp") else {
+            return;
+        };
+        let types = self.home.join("types");
+        let own: Vec<PathBuf> = luau_files(&types.join("plugins").join(self.name), ".d.luau");
+        for (files, bundle) in [
+            (self.src.clone(), "h7.d.luau"),
+            (self.tests.clone(), "h7-test.d.luau"),
+        ] {
+            if files.is_empty() {
+                continue;
+            }
+            let Some(bundle) = Some(types.join(bundle)).filter(|p| p.is_file()) else {
+                self.warn(
+                    "types",
+                    format!(
+                        "skipped: {} is missing; H7 installs it when its server starts",
+                        types.join(bundle).display()
+                    ),
+                );
+                continue;
+            };
+            let mut args: Vec<OsString> = vec!["analyze".into(), "--platform=standard".into()];
+            args.push(definitions("h7", &bundle));
+            for (i, path) in own.iter().enumerate() {
+                args.push(definitions(&format!("h7_plugin{i}"), path));
+            }
+            args.extend(files.iter().map(|p| p.clone().into_os_string()));
+            let dir = self.dir.to_path_buf();
+            self.run("types", "luau-lsp", &lsp, args, &dir);
+        }
+    }
+
+    fn style(&mut self) {
+        let Some(stylua) = self.tool("style", "stylua") else {
+            return;
+        };
+        let Some(config) = self.config("style", "stylua.toml") else {
+            return;
+        };
+        let mut args: Vec<OsString> = vec!["--check".into(), "--config-path".into(), config.into()];
+        args.extend(self.all_files());
+        let dir = self.dir.to_path_buf();
+        self.run("style", "stylua", &stylua, args, &dir);
+    }
+
+    /// `--fix`: StyLua formats the files in place.
+    fn format(&mut self) {
+        let Some(stylua) = self.tool("style", "stylua") else {
+            return;
+        };
+        let Some(config) = self.config("style", "stylua.toml") else {
+            return;
+        };
+        let mut args: Vec<OsString> = vec!["--config-path".into(), config.into()];
+        args.extend(self.all_files());
+        let dir = self.dir.to_path_buf();
+        self.run("style", "stylua", &stylua, args, &dir);
+    }
+
+    fn lint(&mut self) {
+        let Some(selene) = self.tool("lint", "selene") else {
+            return;
+        };
+        let tools = self.home.join("tools");
+        for (files, file) in [
+            (self.src.clone(), "selene.toml"),
+            (self.tests.clone(), "selene-tests.toml"),
+        ] {
+            if files.is_empty() {
+                continue;
+            }
+            let Some(config) = self.config("lint", file) else {
+                continue;
+            };
+            let mut args: Vec<OsString> = vec![
+                "--config".into(),
+                config.into(),
+                "--display-style=quiet".into(),
+                "--no-summary".into(),
+            ];
+            args.extend(files.iter().map(|p| p.clone().into_os_string()));
+            self.run("lint", "selene", &selene, args, &tools);
+        }
+    }
+
+    fn all_files(&self) -> Vec<OsString> {
+        (self.src.iter().chain(&self.tests))
+            .map(|p| p.clone().into_os_string())
+            .collect()
+    }
+}
+
+/// `--definitions=@<name>=<path>`.
+fn definitions(name: &str, path: &Path) -> OsString {
+    let mut arg = OsString::from(format!("--definitions=@{name}="));
+    arg.push(path);
+    arg
+}
+
+/// The plain files in `dir` whose names end in `suffix`, sorted. Links
+/// are left out; the layout check reports them.
+fn luau_files(dir: &Path, suffix: &str) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(suffix))
+        .filter(|e| std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_file()))
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out
+}

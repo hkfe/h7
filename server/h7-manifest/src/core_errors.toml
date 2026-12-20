@@ -181,3 +181,18 @@ help = "Add it under [commands.<name>], [keys.<action>] or [tools.<name>]."
 level = "error"
 message = "The plugin's README does not mention a command, action or setting, or its CHANGELOG has no entry for its version."
 help = "Name each command, action and setting in README.md, and add a `## <version>` heading to CHANGELOG.md."
+
+[types]
+level = "error"
+message = "The plugin's Luau does not type-check against H7's type bundle (luau-lsp analyze)."
+help = "Fix the type errors the problem names; editors with luau-lsp show them as you type."
+
+[style]
+level = "error"
+message = "The plugin's Luau is not formatted with H7's StyLua config (tabs, 120 columns, double quotes)."
+help = "Run `h7 plugin check --fix` to format it."
+
+[lint]
+level = "error"
+message = "selene, with H7's standard library, found a problem in the plugin's Luau."
+help = "Fix what the problem names: no globals but h7, no unused variables."
