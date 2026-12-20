@@ -49,12 +49,14 @@ SIGNAL_MEMBER = re.compile(r"^\s*(?:(?:read|write)\s+)?[A-Za-z_]\w*\s*:\s*Signal
 # digits only (no drive, separator or dot).
 SERVICE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 TYPE_START = re.compile(r"^\s*declare\s+extern\s+type\b")
-TYPE_END = re.compile(r"^\s*end\s*$")
+TYPE_END = re.compile(r"^\s*end\s*(?:--.*)?$")
 EXPECT = re.compile(r"^-- expect: (\S.*)$", re.M)
 # The keys service.toml may hold (see apis.toml); the rest are refused.
 SERVICE_KEYS = {"name", "key", "version", "stability", "set", "sensitivity", "plain", "primitive", "scopes", "params", "depends"}
 SCOPE_KEYS = {"plain", "sensitivity", "implies", "eager", "tiers"}
-PARAM_KEYS = {"type", "required", "values", "plain"}
+PARAM_KEYS = {"type", "required", "values", "plain", "token_tiers"}
+# The tokens a `paths` parameter may start with.
+PATH_TOKENS = {"$workspace", "$data", "$home"}
 PARAM_TYPES = {"paths", "programs", "hosts", "enum-list", "tool-list"}
 STABILITY = {"stable", "preview"}
 TIERS = ["official", "verified", "community", "unverified"]
@@ -342,6 +344,16 @@ def _check(apis: Path) -> list[str]:
             rel = path.relative_to(apis).as_posix()
             if rel not in listed_defs:
                 problems.append(f"apis/{rel}: not in apis.toml `shared` or `test`, so no bundle has it")
+    # Anywhere else: at the top, or below a service's own folder. Folders
+    # [sets] does not list are reported above.
+    bundled = {path.relative_to(apis).as_posix() for path in bundle_files(apis, test=True)}
+    for path in sorted((p for p in apis.rglob("*") if definition_name(p.name)), key=lambda p: p.as_posix()):
+        parts = path.relative_to(apis).parts
+        rel = "/".join(parts)
+        if rel in bundled or parts[0].startswith("_") or (len(parts) > 1 and parts[0] not in keys):
+            continue
+        problems.append(f"apis/{rel}: in no bundle, so luau-lsp never checks it: a service's definitions sit "
+                        f"directly in its folder, shared ones are listed in apis.toml")
     for folder in sorted((p for p in apis.iterdir() if p.is_dir()), key=lambda p: p.name):
         for path in sorted(folder.iterdir(), key=lambda p: p.name):
             if definition_name(path.name) and not path.name.endswith(SUFFIX):
@@ -484,6 +496,18 @@ def check_shape(where: str, meta: dict, services: set[str]) -> list[str]:
         if (values is not None or spec.get("type") == "enum-list") and (
                 not isinstance(values, list) or not values or not all(isinstance(v, str) for v in values)):
             problems.append(f"{head} values must be a non-empty list of strings, for an enum-list")
+        if "token_tiers" in spec:
+            limits = spec["token_tiers"]
+            if spec.get("type") != "paths":
+                problems.append(f"{head} token_tiers is only for a paths parameter")
+            elif not isinstance(limits, dict) or not limits:
+                problems.append(f"{head} token_tiers must be a table of path tokens")
+            else:
+                for token, tiers in limits.items():
+                    if token not in PATH_TOKENS:
+                        problems.append(f"{head} token_tiers names {token!r}, which is not one of {sorted(PATH_TOKENS)}")
+                    elif not isinstance(tiers, list) or not tiers or not all(t in TIERS for t in tiers):
+                        problems.append(f"{head} token_tiers {token!r} must be a non-empty list of {TIERS}")
         if "plain" in spec:
             text = spec["plain"]
             if not isinstance(text, str) or not text.strip():
@@ -571,7 +595,8 @@ def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], us
         if tagged_signal:
             problems.append(f"apis/{rel}:{tagged_signal}: @signal is not in the doc comment of a member")
 
-    for number, line in enumerate(code_lines(path.read_text(encoding="utf-8")), 1):
+    lines = code_lines(path.read_text(encoding="utf-8"))
+    for number, line in enumerate(lines, 1):
         if TYPE_START.match(line):
             in_type, previous = True, ""
         elif TYPE_END.match(line):
@@ -595,7 +620,12 @@ def check_file(apis: Path, path: Path, key: str, scopes: dict[str, set[str]], us
                 problems.append(f"apis/{rel}:{number}: write `--- @since <major>.<minor>`")
             since = True
         elif member:
-            signal = bool(SIGNAL_MEMBER.match(line))
+            # A member split after its colon: its type is on the next line.
+            whole = line
+            if line.rstrip().endswith(":"):
+                rest = next((later for later in lines[number:] if later.strip()), "")
+                whole = f"{line.rstrip()} {rest.strip()}"
+            signal = bool(SIGNAL_MEMBER.match(whole))
             if signal and not tagged_signal:
                 problems.append(f"apis/{rel}:{number}: a Signal member needs `--- @signal` in its doc comment")
             if tagged_signal and not signal:
@@ -736,6 +766,11 @@ def analyze(lsp: str, apis: Path, out: Path) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    # A Windows console's code page cannot print every name: escape what it
+    # cannot, rather than lose the problem line to a UnicodeEncodeError.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     if argv[:1] == ["check"] and len(argv) <= 2:
         problems = check(Path(argv[1]) if len(argv) == 2 else APIS)
         for problem in problems:

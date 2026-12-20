@@ -27,6 +27,32 @@ export type Token =
 	-- light and flicker
 	| "gold" | "forge_1" | "forge_2" | "forge_3" | "forge_4" | "forge_light"
 
+--- A full palette for Theme:Register: every Token, each as "#rrggbb". A
+--- missing Token does not type-check; Register refuses an unknown key at
+--- run time (h7/theme_incomplete).
+--- @since 2.0
+export type Palette = {
+	-- the background, then text, brightest to faintest; t0b is t0 in bold weight
+	bg: string, fg: string, t0: string, t0b: string, t1: string, t2: string, t3: string, t4: string,
+	hair: string, faint: string, cursor: string,
+	accent: string, accent_dim: string, accent_deep: string,
+	ok: string, warn: string, err: string, err_dim: string,
+	-- the transcript
+	user_bg: string, user_mark: string, user_fg: string, assistant: string, strong: string, code: string, heading: string,
+	code_kw: string, code_str: string, lnum: string, tool_text: string,
+	-- tool kinds
+	look: string, edit: string, create: string, run: string, fail: string, web: string, mcp: string, agent: string, think: string, think_txt: string, plan: string,
+	-- diffs and selection
+	add_fg: string, del_fg: string, add_bg: string, del_bg: string, diff_txt: string, sel_bg: string,
+	meter_on: string, meter_off: string,
+	-- subagents and badges
+	agent_band: string, agent_rail: string, head_bg: string, badge_bg: string, badge_fg: string,
+	-- where a command, skill or setting comes from
+	src_h7: string, src_claude: string, src_user: string, src_project: string, src_skill: string, src_plugin: string, src_script: string,
+	-- light and flicker
+	gold: string, forge_1: string, forge_2: string, forge_3: string, forge_4: string, forge_light: string,
+}
+
 --- A named animation from the motion spec. The client runs it on its own
 --- frame clock; the server never sends frames. "sparkle_text" and
 --- "sparkle_star" are sparkle's old effects, folded into motion in 0.5.0.
@@ -71,12 +97,15 @@ declare extern type Theme with
 	function Ms(self, token: string | number): number
 
 	--- Define a palette: every Token must be given, as "#rrggbb". Fails with
-	--- h7/theme_contrast when fg on bg is under 3:1 (WCAG contrast ratio):
-	--- approval cards use these, and must stay readable (spec 9.5). A theme
-	--- may recolour a card, never change its layout or text.
+	--- h7/theme_incomplete when a Token is missing, a key is not a Token or
+	--- a value is not "#rrggbb" (Palette catches a missing Token before
+	--- run time, not an unknown key). Fails with h7/theme_contrast when
+	--- fg on bg is under 3:1 (WCAG contrast ratio): approval cards use
+	--- these, and must stay readable (spec 9.5). A theme may recolour a
+	--- card, never change its layout or text.
 	--- @scope define
 	--- @since 2.0
-	function Register(self, name: string, palette: { [Token]: string }): Handle
+	function Register(self, name: string, palette: Palette): Handle
 	--- Make a registered palette the active one.
 	--- @scope define
 	--- @since 2.0

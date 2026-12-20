@@ -5,6 +5,12 @@
 --   [tools.status]
 --   description = "The git status of the thread's folder"
 --   read_only = true      # the install prompt offers "allow without asking"
+--   input = { type = "object", properties = { path = { type = "string" } }, required = ["path"] }
+--
+-- input is the tool's JSON Schema, inline or as a path to a .json file in
+-- the plugin's folder (input = "schemas/status.json"). tools/list sends it
+-- before the plugin loads (spec 10.1), so a lazy tool is listed with its
+-- arguments. With no input the tool takes none: { type = "object" }.
 --
 -- The agent sees "mcp__h7__<plugin>_<name>". Every call goes through H7's
 -- approval gate; approvals narrowers see it like any tool.
@@ -31,7 +37,10 @@ export type ToolOutput = { read Text: string } | { read Json: Json } | { read Er
 export type ToolSpec = {
 	--- Must match a [tools.<name>] in plugin.toml.
 	Name: string,
-	Input: JsonSchema,
+	--- Default: the manifest's input. When given it must equal it (as
+	--- JSON), else Register raises h7/tool_schema: the agent was already
+	--- shown the manifest's.
+	Input: JsonSchema?,
 	--- May yield (Await). Two limits: each slice of the handler between
 	--- yields gets 1000 ms (the call budget), and the whole call, waits
 	--- included, gets 30 s unless [tools.<name>] timeout_ms says more (at

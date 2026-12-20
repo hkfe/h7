@@ -15,5 +15,5 @@ primitive = "server/h7-server/src/git/ (to build)"
 plain = "Reads the git status, branches and worktrees of your threads' folders"
 
 [scopes.write]
-plain = "Adds and removes git worktrees and branches, and fetches"
+plain = "Adds, removes and prunes git worktrees, deletes branches, and fetches"
 implies = ["read"]

@@ -10,13 +10,18 @@ primitive = "h7.fs in server/h7-lua/src/api.rs (exists: read-only, 1 MiB); write
 # Paths may start with these tokens:
 #   $workspace  any folder a thread runs in (and below)
 #   $data       the plugin's own data folder (<home>/plugin-data/<name>)
-#   $home       the user's home folder (refused for registry plugins below Verified)
+#   $home       the user's home folder
 # Either may be declared alone, so each has its own clause.
+# token_tiers: the tiers that may use a token (spec 9.2). $home is refused
+# for registry plugins below Verified; a local (unverified) plugin is the
+# user's own folder, so it may.
 [params.read]
 type = "paths"
 required = false
 plain = "reads {read}"
+token_tiers = { "$home" = ["official", "verified", "unverified"] }
 [params.write]
 type = "paths"
 required = false
 plain = "writes {write}"
+token_tiers = { "$home" = ["official", "verified", "unverified"] }

@@ -85,15 +85,58 @@ export type LogQuery = {
 	Limit: number?,
 }
 
---- One declared setting of a plugin, for its settings form.
+--- One value of an enum, with its label (the value when plugin.toml gives
+--- no labels).
+--- @since 2.0
+export type SettingChoice = { Value: string, Label: string }
+
+--- What a value accepts, as plugin.toml declares it: a setting's own rules,
+--- or a list's item rules. Only the fields of its Type are set.
+--- @since 2.0
+export type SettingItem = {
+	Type: "bool" | "int" | "float" | "string" | "enum" | "path" | "model",
+	--- enum: the values, in order.
+	Choices: { SettingChoice }?,
+	--- int and float: the bounds.
+	Min: number?,
+	Max: number?,
+	--- string: the pattern's source, and the length bounds.
+	Pattern: string?,
+	MinLen: number?,
+	MaxLen: number?,
+	--- path: a folder rather than a file, and whether it must exist.
+	Dir: boolean?,
+	MustExist: boolean?,
+}
+
+--- One declared setting of a plugin, for its settings form. A list of
+--- enum items is drawn as a multi-choice of Item.Choices, any other list as
+--- a text list, as settings_form.rs does.
 --- @since 2.0
 export type SettingField = {
 	Key: string,
 	Type: "bool" | "int" | "float" | "string" | "enum" | "path" | "model" | "list" | "secret",
 	Title: string,
 	Help: string?,
-	--- For enum settings.
-	Choices: { string }?,
+	--- enum: the values, in order, with their labels.
+	Choices: { SettingChoice }?,
+	--- int and float: the bounds.
+	Min: number?,
+	Max: number?,
+	--- string: the pattern's source, and the length bounds.
+	Pattern: string?,
+	MinLen: number?,
+	MaxLen: number?,
+	--- path: a folder rather than a file, and whether it must exist.
+	Dir: boolean?,
+	MustExist: boolean?,
+	--- list: what each item accepts.
+	Item: SettingItem?,
+	--- list: no item twice.
+	Unique: boolean?,
+	--- list: the bounds on the number of items.
+	MinItems: number?,
+	MaxItems: number?,
 	--- nil when the setting has no default.
 	Default: Json?,
 	--- The value config.toml sets, or nil for the default. Always nil for a
@@ -292,7 +335,7 @@ declare extern type Plugins with
 	--- holds the new Rev: read it there before the next save.
 	--- @scope manage
 	--- @since 2.0
-	function SaveSettings(self, name: string, values: { [string]: Json }, rev: string, reset: { string }?): Future<boolean>
+	function SaveSettings(self, name: string, values: JsonObject, rev: string, reset: { string }?): Future<boolean>
 	--- Another plugin's key bindings after overrides, with their conflicts
 	--- (the detail page's Keys pane). With win, the unbinds of the .h7 of
 	--- that window's folder are applied too, as Input:BindingsIn.

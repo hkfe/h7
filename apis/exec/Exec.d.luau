@@ -45,7 +45,9 @@ declare extern type Exec with
 	--- @scope programs
 	--- @since 2.0
 	function Run(self, spec: RunSpec): Future<RunResult>
-	--- Whether the program is on PATH (for health checks).
+	--- Whether program is found on the PATH of session's environment, as
+	--- Run would resolve it (for health checks). Default as RunSpec.Session:
+	--- the invoking thread; with none, H7's own environment.
 	--- @since 2.0
-	function Has(self, program: string): boolean
+	function Has(self, program: string, session: Session?): boolean
 end

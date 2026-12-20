@@ -298,7 +298,7 @@ class LayoutTest(unittest.TestCase):
 
     def test_settings_save_can_reset_and_rev_is_opaque(self):
         lines = block("plugins/Plugins.d.luau", "declare extern type Plugins with")
-        self.assertIn("\tfunction SaveSettings(self, name: string, values: { [string]: Json }, rev: string, reset: { string }?): Future<boolean>", lines)
+        self.assertIn("\tfunction SaveSettings(self, name: string, values: JsonObject, rev: string, reset: { string }?): Future<boolean>", lines)
         self.assertIn("Rev: string,", [line.strip() for line in block("plugins/Plugins.d.luau", "export type SettingsForm = {")])
 
     def test_manager_has_detail_data(self):
@@ -389,6 +389,23 @@ class LayoutTest(unittest.TestCase):
             self.assertIn(words, doc)
         self.assertNotIn("the call budget is 30 s", doc)
 
+    def test_lazy_tools_declare_their_input(self):
+        # Spec 7.3 and 10.1: tools/list shows a lazy plugin's tools before
+        # it loads, so the schema is in plugin.toml.
+        text = (APIS / "tools" / "Tools.d.luau").read_text(encoding="utf-8")
+        header = " ".join(line.removeprefix("--").strip() for line in text[:text.index("--- A JSON Schema")].splitlines())
+        for words in ('input = { type = "object", properties = { path = { type = "string" } }, required = ["path"] }',
+                      "input is the tool's JSON Schema, inline or as a path to a .json file",
+                      "tools/list sends it before the plugin loads", "With no input the tool takes none"):
+            self.assertIn(words, header)
+        fields = [line.strip() for line in block("tools/Tools.d.luau", "export type ToolSpec = {")]
+        self.assertIn("Input: JsonSchema?,", fields)
+        doc = " ".join(f.removeprefix("--- ") for f in fields if f.startswith("---"))
+        self.assertIn("Default: the manifest's input. When given it must equal it (as JSON), else Register raises h7/tool_schema", doc)
+        example = (APIS / "tools" / "examples" / "required-args.luau").read_text(encoding="utf-8")
+        self.assertIn('required = ["name"]', example)
+        self.assertIn('required = { "name" }', example)
+
     def test_background_ended_says_why(self):
         # hub.rs sends turn_ended, ended (the process exited first) and dropped.
         lines = (APIS / "agents" / "Agents.d.luau").read_text(encoding="utf-8").splitlines()
@@ -453,6 +470,22 @@ class LayoutTest(unittest.TestCase):
         self.assertGreater(len(roles), 60)
         self.assertEqual(roles - tokens, set())
 
+    def test_palette_needs_every_token(self):
+        # An index signature would accept {}: Palette has every Token as a
+        # required field, and Register documents the run-time error.
+        import re
+        theme = (APIS / "theme" / "Theme.d.luau").read_text(encoding="utf-8")
+        tokens = set(re.findall(r'"([a-z0-9_]+)"', theme[theme.index("export type Token ="):theme.index("export type Palette")]))
+        fields = re.findall(r"([a-z0-9_]+): string,", "\n".join(block("theme/Theme.d.luau", "export type Palette = {")))
+        self.assertEqual(len(fields), len(set(fields)))
+        self.assertEqual(set(fields), tokens)
+        self.assertIn("\tfunction Register(self, name: string, palette: Palette): Handle", theme.splitlines())
+        self.assertNotIn("{ [Token]: string }", theme)
+        self.assertIn("h7/theme_incomplete when a Token is missing, a key is not a Token",
+                      " ".join(line.removeprefix("--- ") for line in tags("theme/Theme.d.luau", "declare extern type Theme with")["Register"]))
+        self.assertLessEqual({"palette-empty.luau", "palette-missing-token.luau"}, {p.name for p in apis_bundle.fail_files(APIS)})
+        self.assertIn("palette.luau", {p.name for p in apis_bundle.example_files(APIS)})
+
     def test_git_counts_each_changed_file_once(self):
         # P-GIT-05 "main ●3": Staged and Unstaged overlap.
         fields = [line.strip() for line in block("git/Git.d.luau", "export type GitStatus = {")]
@@ -477,6 +510,27 @@ class LayoutTest(unittest.TestCase):
         self.assertNotIn(".Cwd", example.replace("session.Cwd (which needs read)", ""))
         self.assertNotIn('Git:Watch("/', example)
 
+    def test_git_folders_stay_in_the_workspace(self):
+        # service.toml says "your threads' folders"; AddWorktree writes a
+        # checkout, so it gets the Fs:Write refusals too.
+        text = (APIS / "git" / "Git.d.luau").read_text(encoding="utf-8")
+        header = " ".join(line.removeprefix("--").strip() for line in text[:text.index("--- @since")].splitlines())
+        for words in ("a string folder must be in $workspace", "compared as Fs compares paths",
+                      "Outside it Watch and Status give nil, and Worktrees and the write calls fail with h7/git_denied"):
+            self.assertIn(words, header)
+        add = " ".join(line.removeprefix("--- ") for line in tags("git/Git.d.luau", "declare extern type Git with")["AddWorktree"])
+        for words in ("path must be in $workspace or in <MainRoot>.worktrees/", "never a path Fs:Write refuses",
+                      "h7/git_denied"):
+            self.assertIn(words, add)
+
+    def test_git_prunes_worktrees_without_exec(self):
+        # Spec 16.2: /wt prune with git:write and no Exec.
+        self.assertIn("\tfunction PruneWorktrees(self, folder: string | Session): Future<boolean>",
+                      block("git/Git.d.luau", "declare extern type Git with"))
+        self.assertIn("--- @scope write", tags("git/Git.d.luau", "declare extern type Git with")["PruneWorktrees"])
+        self.assertIn('{ "worktree", "prune" }', (ROOT / "plugin-registry" / "worktrees" / "init.luau").read_text(encoding="utf-8"))
+        self.assertIn("Git:PruneWorktrees(session)", (APIS / "git" / "examples" / "prune.luau").read_text(encoding="utf-8"))
+
     def test_exec_picks_a_thread_not_a_folder(self):
         # R6: two threads in one folder can have different environments, so
         # Cwd cannot choose between them; Session does.
@@ -489,6 +543,32 @@ class LayoutTest(unittest.TestCase):
         example = (APIS / "exec" / "examples" / "two-threads.luau").read_text(encoding="utf-8")
         self.assertIn("for _, session in folder.Sessions do", example)
         self.assertIn("Session = session", example)
+
+    def test_exec_has_checks_a_threads_path(self):
+        # Run depends on RunSpec.Session, so Has can pick it too.
+        self.assertIn("\tfunction Has(self, program: string, session: Session?): boolean",
+                      block("exec/Exec.d.luau", "declare extern type Exec with"))
+        doc = " ".join(line.removeprefix("--- ") for line in tags("exec/Exec.d.luau", "declare extern type Exec with")["Has"])
+        for words in ("PATH of session's environment, as Run would resolve it", "Default as RunSpec.Session",
+                      "with none, H7's own environment"):
+            self.assertIn(words, doc)
+
+    def test_json_objects_are_accepted_read_only(self):
+        # JsonObject is { read [string]: Json }: a writable map parameter
+        # would refuse it and any typed map.
+        log = "\n".join(block("log/Log.d.luau", "declare extern type Log with"))
+        for name in ("Info", "Warn", "Error"):
+            self.assertIn(f"function {name}(self, message: string, fields: JsonObject?): ()", log)
+        self.assertIn("values: JsonObject, rev: string", "\n".join(block("plugins/Plugins.d.luau", "declare extern type Plugins with")))
+        example = (APIS / "log" / "examples" / "typed-fields.luau").read_text(encoding="utf-8")
+        for words in ("local names: { [string]: string }", "local fields: JsonObject", 'Log:Info("status", names)',
+                      'SaveSettings("working", counts'):
+            self.assertIn(words, example)
+
+    def test_empty_array_is_written_without_a_literal(self):
+        doc = " ".join(line.strip().removeprefix("--- ") for line in block("_shared/Global.d.luau", "declare extern type H7 with"))
+        self.assertIn("For an empty array write h7:Array(), not h7:Array({})", doc)
+        self.assertIn("array-empty-literal.luau", {p.name for p in apis_bundle.fail_files(APIS)})
 
     def test_exec_env_names_ignore_case_on_windows(self):
         doc = " ".join(line.strip().removeprefix("--- ") for line in block("exec/Exec.d.luau", "export type RunSpec = {"))
@@ -528,6 +608,37 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("{ [key] = h7.null }", example)
         self.assertIn("field.Optional", example)
         self.assertIn("{ key })", example)
+        # The setting it unsets exists, is optional and has a default.
+        manifest = tomllib.loads((ROOT / "plugin-registry" / "discord" / "plugin.toml").read_text(encoding="utf-8"))
+        client_id = manifest["settings"]["client_id"]
+        self.assertEqual((client_id["type"], client_id["optional"]), ("string", True))
+        self.assertIn("default", client_id)
+        for words in ('SettingsOf("discord")', 'SaveSettings("discord"', 'MaybeString("client_id")'):
+            self.assertIn(words, example)
+        self.assertNotIn("notify_cmd", example)
+
+    def test_setting_fields_keep_list_items_and_rules(self):
+        # settings_form.rs draws a list of enum items as a multi-choice with
+        # labels, and checks every rule the manifest declares.
+        fields = [line.strip() for line in block("plugins/Plugins.d.luau", "export type SettingField = {")]
+        for field in ("Choices: { SettingChoice }?,", "Item: SettingItem?,", "Unique: boolean?,", "MinItems: number?,",
+                      "MaxItems: number?,", "Min: number?,", "Max: number?,", "Pattern: string?,", "MinLen: number?,",
+                      "MaxLen: number?,", "Dir: boolean?,", "MustExist: boolean?,"):
+            self.assertIn(field, fields)
+        item = [line.strip() for line in block("plugins/Plugins.d.luau", "export type SettingItem = {")]
+        self.assertIn('Type: "bool" | "int" | "float" | "string" | "enum" | "path" | "model",', item)
+        self.assertIn("Choices: { SettingChoice }?,", item)
+        self.assertIn("export type SettingChoice = { Value: string, Label: string }",
+                      (APIS / "plugins" / "Plugins.d.luau").read_text(encoding="utf-8"))
+        # The example's setting is what the discord manifest declares.
+        manifest = tomllib.loads((ROOT / "plugin-registry" / "discord" / "plugin.toml").read_text(encoding="utf-8"))
+        images = manifest["settings"]["model_images"]
+        self.assertEqual((images["type"], images["item"]["type"], images["unique"]), ("list", "enum", True))
+        self.assertEqual(images["item"]["labels"], ["Opus", "Sonnet", "Haiku"])
+        example = (APIS / "plugins" / "examples" / "settings-list.luau").read_text(encoding="utf-8")
+        for words in ('SettingsOf("discord")', 'field.Key == "model_images"', 'item.Type == "enum"', "choice.Label",
+                      "field.Unique"):
+            self.assertIn(words, example)
 
     def test_examples_never_await_at_module_load(self):
         # task.rs prepare throws NotAsync for a yield outside a task.
@@ -556,6 +667,14 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(meta["params"]["read"]["plain"], "reads {read}")
         self.assertEqual(meta["params"]["write"]["plain"], "writes {write}")
 
+    def test_fs_home_is_limited_by_tier(self):
+        # Spec 9.2: $home only from Verified up (or a local plugin); the
+        # generated registry reads the limit from service.toml, not a comment.
+        meta = tomllib.loads((APIS / "fs" / "service.toml").read_text(encoding="utf-8"))
+        for name in ("read", "write"):
+            self.assertEqual(meta["params"][name]["token_tiers"], {"$home": ["official", "verified", "unverified"]}, name)
+        self.assertNotIn("community", str(meta["params"]))
+
     def test_fs_write_refuses_paths_past_the_gate(self):
         # Spec 9.4: claude reads its own allow rules (.claude/, launched with
         # project settings) and H7's [approvals] before the gate sees a call.
@@ -564,8 +683,16 @@ class LayoutTest(unittest.TestCase):
                       "a folder's .h7/", "~/.claude.json (its mcpServers start programs)",
                       "CLAUDE_CONFIG_DIR is set, anything under that folder",
                       "any path with a .git part, file or folder, at any depth", "a linked\n--     worktree's .git file",
-                      ".git/modules/<n>/config", "~/.gitconfig", "git/config under\n--     XDG_CONFIG_HOME", "h7/fs_denied"):
+                      ".git/modules/<n>/config", "~/.gitconfig", "git/config under\n--     XDG_CONFIG_HOME", "h7/fs_denied",
+                      "a folder's .mcp.json (claude loads its servers"):
             self.assertIn(words, header)
+        # Other spellings of a refused path are refused too.
+        flat = " ".join(line.removeprefix("--").strip() for line in header.splitlines() if line.startswith("--"))
+        for words in ("the check runs on the real path of the deepest parent that exists",
+                      "Names are compared ignoring case on Windows and macOS, so .Claude/ and .GIT are the same",
+                      "On Windows a name ending in a dot or a space, or a ':' anywhere after the drive",
+                      "fails with h7/fs_denied", "an 8.3 short name (PROGRA~1) is resolved to its long name"):
+            self.assertIn(words, flat)
         self.assertIn("--- h7/fs_denied outside write, and on the paths the header lists.",
                       tags("fs/Fs.d.luau", "declare extern type Fs with")["Write"])
 
@@ -978,6 +1105,14 @@ class CheckMoreTest(unittest.TestCase):
             (LOG_TOML + '[params.hosts]\ntype = "hosts"\nrequired = true\nport = 1\n', "[params.hosts] has unknown key 'port'"),
             (LOG_TOML + '[params.hosts]\ntype = "hosts"\nrequired = false\nplain = "to {write}"\n', "may fill in only {hosts}"),
             (LOG_TOML + "[scopes.hosts]\nplain = \"x\"\n[params.hosts]\ntype = \"hosts\"\nrequired = true\n", "both a scope and a parameter"),
+            (LOG_TOML + '[params.at]\ntype = "paths"\nrequired = false\nplain = "at {at}"\ntoken_tiers = { "$nope" = ["official"] }\n',
+             "token_tiers names '$nope'"),
+            (LOG_TOML + '[params.at]\ntype = "paths"\nrequired = false\nplain = "at {at}"\ntoken_tiers = { "$home" = ["gold"] }\n',
+             "token_tiers '$home' must be"),
+            (LOG_TOML + '[params.at]\ntype = "paths"\nrequired = false\nplain = "at {at}"\ntoken_tiers = { "$home" = [] }\n',
+             "token_tiers '$home' must be"),
+            (LOG_TOML + '[params.at]\ntype = "hosts"\nrequired = false\nplain = "at {at}"\ntoken_tiers = { "$home" = ["official"] }\n',
+             "token_tiers is only for a paths parameter"),
         ]
         for text, problem in cases:
             with self.subTest(problem=problem):
@@ -1095,6 +1230,39 @@ class CheckMoreTest(unittest.TestCase):
         self.assertProblem("apis/_test/Extra.d.luau", "not in apis.toml")
         write(self.root, "_other/X.d.luau", "--!strict\n")
         self.assertProblem("apis/_other/X.d.luau", "not in apis.toml")
+
+    def test_orphaned_definitions_anywhere(self):
+        # At the top, or in a service's subfolder: no bundle has them.
+        write(self.root, "Other.d.luau", "not luau\n")
+        self.assertProblem("apis/Other.d.luau", "in no bundle")
+        write(self.root, "log/internal/Extra.d.luau", "not luau\n")
+        self.assertProblem("apis/log/internal/Extra.d.luau", "in no bundle")
+        # A service's own extra file is bundled, so it is fine.
+        write(self.root, "log/More.d.luau", "--!strict\nexport type More = {}\n")
+        self.assertFalse(any("log/More.d.luau" in p for p in self.problems()))
+
+    def test_split_signal_member_needs_its_tag(self):
+        write(self.root, "log/Log.d.luau", LOG.replace("\t--- @signal\n", "").replace("Written: Signal<string>",
+                                                                                         "Written:\n\t\tSignal<string>"))
+        self.assertProblem("Log.d.luau:7", "needs `--- @signal`")
+        # Tagged, it passes.
+        write(self.root, "log/Log.d.luau", LOG.replace("Written: Signal<string>", "Written:\n\t\tSignal<string>"))
+        self.assertEqual(self.problems(), [])
+
+    def test_end_with_a_comment_closes_the_type(self):
+        write(self.root, "log/Log.d.luau", LOG.replace("end\n", "end -- Log\n") + "export type Row = {\n\tField: string,\n}\n")
+        self.assertEqual(self.problems(), [])
+
+    def test_problems_print_on_a_narrow_console(self):
+        # A cp1252 console cannot encode CJK: the line is escaped, not lost.
+        import os
+        import subprocess
+        write(self.root, "log/service.toml", LOG_TOML + '[params."\u8def\u5f84"]\ntype = "paths"\nrequired = true\n')
+        env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+        result = subprocess.run([sys.executable, str(SCRIPT), "check", str(self.root)], capture_output=True, env=env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
+        self.assertIn(b"[params.\\u8def\\u5f84]", result.stdout)
 
     def test_definition_suffix_ignores_case_on_every_os(self):
         # rglob("*.d.luau") ignores case on Windows only.

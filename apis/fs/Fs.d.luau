@@ -1,6 +1,12 @@
 --!strict
 -- Fs: files under the paths plugin.toml lists. H7's secrets.toml is never
--- readable. Paths are compared after resolving . and .. and symlinks.
+-- readable. Paths are compared after resolving . and .. and symlinks: the
+-- check runs on the real path of the deepest parent that exists, with the
+-- rest of the path added to it. Names are compared ignoring case on Windows
+-- and macOS, so .Claude/ and .GIT are the same as .claude/ and .git. On
+-- Windows a name ending in a dot or a space, or a ':' anywhere after the
+-- drive (an alternate stream), fails with h7/fs_denied; an 8.3 short name
+-- (PROGRA~1) is resolved to its long name before the check.
 --
 -- Write never writes, whatever write lists, to a path that would get a
 -- plugin past the approval gate (spec 9.4) or run code later:
@@ -11,6 +17,8 @@
 --   - the user's ~/.claude.json (its mcpServers start programs) and, when
 --     CLAUDE_CONFIG_DIR is set, anything under that folder;
 --   - a folder's .h7/;
+--   - a folder's .mcp.json (claude loads its servers, which start programs,
+--     on its next launch in a trusted folder);
 --   - any path with a .git part, file or folder, at any depth (a linked
 --     worktree's .git file, a submodule's .git, .git/modules/<n>/config):
 --     a redirected gitdir's config runs code on the next git status;

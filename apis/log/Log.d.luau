@@ -4,11 +4,11 @@
 
 declare extern type Log with
 	--- @since 2.0
-	function Info(self, message: string, fields: { [string]: Json }?): ()
+	function Info(self, message: string, fields: JsonObject?): ()
 	--- @since 2.0
-	function Warn(self, message: string, fields: { [string]: Json }?): ()
+	function Warn(self, message: string, fields: JsonObject?): ()
 	--- @since 2.0
-	function Error(self, message: string, fields: { [string]: Json }?): ()
+	function Error(self, message: string, fields: JsonObject?): ()
 	--- Show problem "<plugin>/<code>" from plugin.toml [errors] (a small notice;
 	--- `l` opens the log) and record it for /plugins. Returns the error value.
 	--- @since 2.0
