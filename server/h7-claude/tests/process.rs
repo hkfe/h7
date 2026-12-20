@@ -229,6 +229,40 @@ fn the_process_exiting_ends_the_stream() {
 }
 
 #[test]
+fn a_launch_with_h7s_server_passes_its_config_and_turns_tool_search_off() {
+    let dir = chat_dir("text.jsonl");
+    let config = dir.path().join("h7-mcp.json");
+    let mut launch = Launch::new(fake_claude(), dir.path());
+    launch.mcp = Some(h7_backend::McpServer {
+        command: "h7-server".into(),
+        args: vec!["mcp".into(), "--thread".into(), "t1".into()],
+        env: BTreeMap::from([("H7_MCP_TOKEN".to_owned(), "secret".to_owned())]),
+        config_file: Some(config.clone()),
+    });
+    let (mut claude, events) = Claude::spawn(&launch).expect("spawn");
+    claude.send("hi").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    claude.stop();
+    let args = logged_args(dir.path());
+    let at = args.iter().position(|a| a == "--mcp-config").unwrap();
+    assert_eq!(Path::new(&args[at + 1]), config);
+    assert!(!args.iter().any(|a| a.contains("secret")));
+    let tool_search = std::fs::read_to_string(dir.path().join("fake-claude.tool-search"));
+    assert_eq!(tool_search.unwrap(), "false");
+
+    // Without the server the CLI's environment is left alone.
+    if std::env::var_os("ENABLE_TOOL_SEARCH").is_none() {
+        let dir = chat_dir("text.jsonl");
+        let (mut claude, events) = start(dir.path());
+        claude.send("hi").unwrap();
+        until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+        claude.stop();
+        assert!(!logged_args(dir.path()).contains(&"--mcp-config".to_owned()));
+        assert!(!dir.path().join("fake-claude.tool-search").exists());
+    }
+}
+
+#[test]
 fn a_claude_that_stops_reading_never_blocks_the_writer_and_is_stopped() {
     let dir = chat_dir("text.jsonl");
     std::fs::write(dir.path().join("fake-claude.stall"), "").unwrap();

@@ -49,6 +49,8 @@ pub enum DeclareError {
     },
     SchemaTooBig(String),
     SchemaNotObject(String),
+    /// `properties` is not an object, or `required` not a list of strings.
+    SchemaMalformed(String),
 }
 
 impl fmt::Display for DeclareError {
@@ -72,6 +74,10 @@ impl fmt::Display for DeclareError {
             Self::SchemaNotObject(name) => write!(
                 f,
                 "tool {name:?}: its input schema must be an object with \"type\": \"object\""
+            ),
+            Self::SchemaMalformed(name) => write!(
+                f,
+                "tool {name:?}: in its input schema, \"properties\" must be an object and \"required\" a list of strings"
             ),
         }
     }
@@ -185,6 +191,17 @@ fn check_schema(tool: &ToolDecl) -> Result<(), DeclareError> {
     if object.and_then(|o| o.get("type")).and_then(Value::as_str) != Some("object") {
         return Err(DeclareError::SchemaNotObject(tool.name.clone()));
     }
+    // One bad schema in `tools/list` could break every H7 tool: they all
+    // share the one `h7` server.
+    let properties_ok = object
+        .and_then(|o| o.get("properties"))
+        .is_none_or(Value::is_object);
+    let required_ok = object
+        .and_then(|o| o.get("required"))
+        .is_none_or(|r| r.as_array().is_some_and(|r| r.iter().all(Value::is_string)));
+    if !properties_ok || !required_ok {
+        return Err(DeclareError::SchemaMalformed(tool.name.clone()));
+    }
     if tool.input_schema.to_string().len() > MAX_SCHEMA {
         return Err(DeclareError::SchemaTooBig(tool.name.clone()));
     }
@@ -256,6 +273,28 @@ mod tests {
             registry.declare("p", vec![loose]),
             Err(DeclareError::SchemaNotObject("loose".into()))
         );
+        for schema in [
+            json!({"type": "object", "properties": [], "required": "path"}),
+            json!({"type": "object", "properties": []}),
+            json!({"type": "object", "properties": "x"}),
+            json!({"type": "object", "required": "path"}),
+            json!({"type": "object", "required": ["path", 1]}),
+        ] {
+            let mut bad = tool("bad");
+            bad.input_schema = schema.clone();
+            assert_eq!(
+                registry.declare("p", vec![tool("ok"), bad]),
+                Err(DeclareError::SchemaMalformed("bad".into())),
+                "{schema}"
+            );
+        }
+        let mut good = tool("good");
+        good.input_schema = json!({
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        });
+        Registry::new().declare("p", vec![good]).unwrap();
         assert_eq!(
             registry.declare("p", vec![tool("a"), tool("a")]),
             Err(DeclareError::Twice("a".into()))

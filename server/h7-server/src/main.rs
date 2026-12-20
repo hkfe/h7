@@ -111,6 +111,10 @@ fn main() -> ExitCode {
         }
         Err(e) => return fail(format!("cannot lock {}: {e}", home.display())),
     };
+    // MCP config files a crashed server left: their tokens died with it.
+    if let Err(e) = mcp::config::clear(&mcp::config::dir(&home)) {
+        log::write(format!("cannot clear the old MCP config files: {e}"));
+    }
     // The server outlives the window that started it: it does not keep
     // that window's folder as its own (on Windows that folder could not be
     // deleted or renamed while the server runs).

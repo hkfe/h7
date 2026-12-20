@@ -13,7 +13,8 @@ pub const SERVER_NAME: &str = "h7";
 /// front of the model instead of behind Claude's tool search.
 pub const TOOL_SEARCH_ENV: &str = "ENABLE_TOOL_SEARCH";
 
-/// The `--mcp-config` file's content for `server`.
+/// The `--mcp-config` file's content for `server`. The server makes sure
+/// its paths are UTF-8, so the lossy forms here never change one.
 pub fn mcp_config(server: &McpServer) -> Value {
     let h7 = json!({
         "type": "stdio",

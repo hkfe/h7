@@ -4,7 +4,8 @@
 //! exits with the code in `fake-claude.exit` (default 0). Its `init` line
 //! reports the `--permission-mode` it was launched with, as `claude` does.
 //! On every launch, in every mode but `--help`, it first appends its pid and a newline
-//! to `fake-claude.pid` (if it can).
+//! to `fake-claude.pid` (if it can). With `ENABLE_TOOL_SEARCH` in its
+//! environment it writes the value to `fake-claude.tool-search`.
 //!
 //! `fake-claude.chaos.json` in the same folder can change the replay.
 //! For example, `{"exit_after_lines":7,"code":137}` exits with 137 after
@@ -327,6 +328,9 @@ fn main() {
         .append(true)
         .open("fake-claude.pid")
         .and_then(|mut file| file.write_all(format!("{}\n", std::process::id()).as_bytes()));
+    if let Some(value) = std::env::var_os("ENABLE_TOOL_SEARCH") {
+        let _ = std::fs::write("fake-claude.tool-search", value.as_encoded_bytes());
+    }
     let chaos = Chaos::load().unwrap_or_else(|e| fail("fake-claude.chaos.json", e));
 
     let log = OpenOptions::new()

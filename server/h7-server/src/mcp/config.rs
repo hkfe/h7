@@ -9,7 +9,9 @@
 //! - The token is in the file and in the MCP server's environment, never
 //!   on a command line.
 //! - Dropping the [`McpLaunch`] (when the CLI has exited) removes the file
-//!   and revokes the token.
+//!   and revokes the token. A file a crash (or Windows) left behind is
+//!   removed when the server next starts ([`clear`]); its token died with
+//!   the server that issued it.
 
 use std::fs;
 use std::io::{self, Write};
@@ -23,6 +25,31 @@ use super::auth::{Grant, Tokens};
 pub const TOKEN_ENV: &str = "H7_MCP_TOKEN";
 /// The server's local address in the MCP server's environment.
 pub const SOCKET_ENV: &str = "H7_SOCKET";
+
+/// `<home>/run/mcp`: every launch's config file.
+pub fn dir(home: &Path) -> PathBuf {
+    home.join("run").join("mcp")
+}
+
+/// Removes every config file in `dir` (from a server that is gone). Run
+/// once at start, before any launch. A folder that is not there is fine.
+pub fn clear(dir: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut first_error = None;
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "json")
+            && let Err(e) = fs::remove_file(&path)
+        {
+            first_error.get_or_insert(e);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
 
 /// One launch's MCP server. Keep it as long as the CLI runs.
 #[derive(Debug)]
@@ -44,8 +71,21 @@ pub struct Where<'a> {
 }
 
 impl McpLaunch {
-    /// Issues a token for `thread` and writes the config file.
+    /// Issues a token for `thread` and writes the config file. An empty
+    /// thread, or a path that is not UTF-8 (JSON cannot carry it), is
+    /// `InvalidInput`.
     pub fn prepare(at: &Where<'_>, tokens: &Tokens, thread: &str) -> io::Result<McpLaunch> {
+        if thread.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "no thread id"));
+        }
+        for path in [at.exe, at.dir] {
+            if path.to_str().is_none() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} is not UTF-8", path.display()),
+                ));
+            }
+        }
         let grant = tokens.issue(thread)?;
         let mut server = McpServer {
             command: at.exe.to_path_buf(),
@@ -79,7 +119,14 @@ impl McpLaunch {
 
 impl Drop for McpLaunch {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.file);
+        if let Err(e) = fs::remove_file(&self.file)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            crate::log::write(format!(
+                "cannot remove {} (it goes at the next start): {e}",
+                self.file.display()
+            ));
+        }
     }
 }
 
@@ -186,13 +233,70 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("mcp");
         let tokens = Tokens::new();
-        for thread in ["../../evil", "a/b", "a\\b", "C:x", ""] {
+        for thread in ["../../evil", "a/b", "a\\b", "C:x", ".", ".."] {
             let launch = McpLaunch::prepare(&at(&dir), &tokens, thread).unwrap();
             let file = launch.server().config_file.clone().unwrap();
             assert_eq!(file.parent(), Some(dir.as_path()), "{thread:?}");
             // The thread itself is passed unchanged, for the hub to check.
             assert_eq!(launch.server().args[2], thread);
         }
+    }
+
+    #[test]
+    fn an_empty_thread_gets_no_token_and_no_file() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("mcp");
+        let tokens = Tokens::new();
+        let e = McpLaunch::prepare(&at(&dir), &tokens, "").unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_path_that_is_not_utf8_is_refused() {
+        #[cfg(unix)]
+        let bad = {
+            use std::os::unix::ffi::OsStrExt;
+            PathBuf::from(std::ffi::OsStr::from_bytes(b"/opt/h7/\xff"))
+        };
+        #[cfg(windows)]
+        let bad = {
+            use std::os::windows::ffi::OsStringExt;
+            // A lone surrogate.
+            PathBuf::from(std::ffi::OsString::from_wide(&[0x43, 0x3a, 0x5c, 0xd800]))
+        };
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("mcp");
+        let tokens = Tokens::new();
+        let as_exe = Where {
+            exe: &bad,
+            ..at(&dir)
+        };
+        let as_dir = Where {
+            dir: &bad,
+            ..at(&dir)
+        };
+        for at in [as_exe, as_dir] {
+            let e = McpLaunch::prepare(&at, &tokens, "t1").unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        }
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn clear_removes_files_left_by_an_earlier_server() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = dir(home.path());
+        // No folder yet: nothing to do.
+        clear(&dir).unwrap();
+        let launch = McpLaunch::prepare(&at(&dir), &Tokens::new(), "t1").unwrap();
+        let file = launch.server().config_file.clone().unwrap();
+        // A crash: the launch is never dropped.
+        std::mem::forget(launch);
+        fs::write(dir.join("notes.txt"), "keep").unwrap();
+        clear(&dir).unwrap();
+        assert!(!file.exists());
+        assert!(dir.join("notes.txt").exists());
     }
 
     #[cfg(unix)]

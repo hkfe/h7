@@ -7,35 +7,58 @@
 //!   thread; the hub, not the plugin, then sets the thread of every call.
 //! - A token is refused for any other thread, and for every thread once
 //!   its launch has ended (its [`Grant`] is dropped).
+//! - A binding belongs to its launch: once that launch ends it is dead
+//!   ([`Binding::is_live`]), even if the same thread launches again.
 //! - Only a hash of each token is kept, so a lookup never compares the
 //!   secret itself.
 
 use std::collections::HashMap;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use sha2::{Digest, Sha256};
 
 type Hash = [u8; 32];
 
+/// One running launch: its thread, and whether it still runs.
+#[derive(Debug)]
+struct Launch {
+    thread: String,
+    live: Arc<AtomicBool>,
+}
+
+type Launches = Arc<Mutex<HashMap<Hash, Launch>>>;
+
 /// The tokens of every running launch.
 #[derive(Debug, Clone, Default)]
 pub struct Tokens {
-    threads: Arc<Mutex<HashMap<Hash, String>>>,
+    launches: Launches,
 }
 
-/// One launch's token. Dropping it revokes the token. Its `Debug` hides
-/// the token.
+/// One launch's token. Dropping it revokes the token and ends every
+/// binding made with it. Its `Debug` hides the token.
 pub struct Grant {
     token: String,
-    threads: Arc<Mutex<HashMap<Hash, String>>>,
+    live: Arc<AtomicBool>,
+    launches: Launches,
 }
 
-/// A connection bound to one thread.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A connection bound to one thread, for one launch.
+#[derive(Debug, Clone)]
 pub struct Binding {
     thread: String,
+    live: Arc<AtomicBool>,
 }
+
+/// Two bindings are equal when they are for the same launch.
+impl PartialEq for Binding {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.live, &other.live)
+    }
+}
+
+impl Eq for Binding {}
 
 /// Why a connection was refused. The client is told only that it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,20 +78,29 @@ impl Tokens {
     pub fn issue(&self, thread: &str) -> io::Result<Grant> {
         // 32 random bytes, as 64 hex characters.
         let token = h7_protocol::transport::nonce()? + &h7_protocol::transport::nonce()?;
-        lock(&self.threads).insert(hash(&token), thread.to_owned());
+        let live = Arc::new(AtomicBool::new(true));
+        lock(&self.launches).insert(
+            hash(&token),
+            Launch {
+                thread: thread.to_owned(),
+                live: Arc::clone(&live),
+            },
+        );
         Ok(Grant {
             token,
-            threads: Arc::clone(&self.threads),
+            live,
+            launches: Arc::clone(&self.launches),
         })
     }
 
     /// Binds a connection that says it serves `thread` and shows `token`.
     pub fn bind(&self, token: &str, thread: &str) -> Result<Binding, Refused> {
-        match lock(&self.threads).get(&hash(token)) {
+        match lock(&self.launches).get(&hash(token)) {
             None => Err(Refused::Unknown),
-            Some(owner) if owner != thread => Err(Refused::OtherThread),
-            Some(owner) => Ok(Binding {
-                thread: owner.clone(),
+            Some(launch) if launch.thread != thread => Err(Refused::OtherThread),
+            Some(launch) => Ok(Binding {
+                thread: launch.thread.clone(),
+                live: Arc::clone(&launch.live),
             }),
         }
     }
@@ -89,7 +121,8 @@ impl std::fmt::Debug for Grant {
 
 impl Drop for Grant {
     fn drop(&mut self) {
-        lock(&self.threads).remove(&hash(&self.token));
+        self.live.store(false, Ordering::SeqCst);
+        lock(&self.launches).remove(&hash(&self.token));
     }
 }
 
@@ -97,6 +130,12 @@ impl Binding {
     /// The thread every call on this connection runs for.
     pub fn thread(&self) -> &str {
         &self.thread
+    }
+
+    /// Whether its launch still runs. The hub refuses calls on a dead
+    /// binding: a token is good for one launch only.
+    pub fn is_live(&self) -> bool {
+        self.live.load(Ordering::SeqCst)
     }
 }
 
@@ -133,6 +172,25 @@ mod tests {
         let again = tokens.issue("A").unwrap();
         assert_ne!(again.token(), token);
         assert_eq!(tokens.bind(&token, "A"), Err(Refused::Unknown));
+    }
+
+    #[test]
+    fn a_binding_dies_with_its_launch_and_a_relaunch_does_not_revive_it() {
+        let tokens = Tokens::new();
+        let first = tokens.issue("A").unwrap();
+        let old = tokens.bind(first.token(), "A").unwrap();
+        assert!(old.is_live());
+        drop(first);
+        assert!(!old.is_live());
+        // The next launch of the same thread.
+        let second = tokens.issue("A").unwrap();
+        let new = tokens.bind(second.token(), "A").unwrap();
+        assert!(new.is_live());
+        assert!(!old.is_live());
+        assert_ne!(old, new);
+        assert_eq!(new, tokens.bind(second.token(), "A").unwrap());
+        drop(second);
+        assert!(!new.is_live());
     }
 
     #[test]
