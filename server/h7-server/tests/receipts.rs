@@ -19,6 +19,16 @@ use support::{Client, Server, project_key};
 /// The chat id `resume.jsonl` reports.
 const CHAT: &str = "00000000-0000-0000-0000-000000000000";
 
+/// A server without the bundled autotitle plugin: its late answer to a
+/// turn would rename the chats these tests check.
+fn start() -> Server {
+    start_with(&[])
+}
+
+fn start_with(env: &[(&str, &str)]) -> Server {
+    Server::start_configured("[plugins]\ndisabled = [\"autotitle\"]\n", env)
+}
+
 /// Chat `id`, as Claude stores it for `dir`.
 fn stored_chat(server: &Server, dir: &Path, id: &str) {
     let project = server.claude_dir().join("projects").join(project_key(dir));
@@ -105,7 +115,7 @@ async fn send(client: &mut Client, session: &Value, text: &str, send_id: &str) -
 
 #[tokio::test]
 async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "approval_allow.jsonl");
     let mut a = server.client().await;
     let opened = a
@@ -220,7 +230,7 @@ async fn a_send_id_is_sent_once_and_a_crash_mid_turn_says_interrupted() {
 // the same: after a crash, a retry sent it twice.
 #[tokio::test]
 async fn a_message_whose_receipt_cannot_be_kept_is_not_sent() {
-    let server = Server::start();
+    let server = start();
     let dir = server.folder("chat", "text.jsonl");
     let mut a = server.client().await;
     let opened = a
@@ -250,7 +260,7 @@ async fn a_message_whose_receipt_cannot_be_kept_is_not_sent() {
 // its chat: a crash before that lost the receipt and the thread.
 #[tokio::test]
 async fn a_new_thread_keeps_its_first_receipt_before_it_has_a_chat() {
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "text.jsonl");
     // Claude never answers: the thread never gets a chat id.
     fs::write(dir.join("fake-claude.stall"), "").unwrap();
@@ -304,7 +314,7 @@ async fn first_message_asked_again(client: &mut Client, id: &Value) {
 // thread and its receipts.
 #[tokio::test]
 async fn a_first_chat_id_claude_never_wrote_keeps_the_thread() {
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "text.jsonl");
     // Claude's chats can be listed: another one is stored.
     stored_chat(&server, &dir, CHAT);
@@ -350,7 +360,7 @@ async fn a_change_a_crash_cut_short_is_finished_at_start() {
     const FIRST: &str = "55555555-5555-5555-5555-555555555555";
     const SECOND: &str = "66666666-6666-6666-6666-666666666666";
     const THIRD: &str = "77777777-7777-7777-7777-777777777777";
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     stored_chat(&server, &dir, OLD);
@@ -430,7 +440,7 @@ async fn a_fork_on_a_drive_not_mounted_is_held_again() {
     else {
         return;
     };
-    let mut server = Server::start();
+    let mut server = start();
     let dir = std::path::PathBuf::from(format!("{letter}:\\h7-offline\\work"));
     stored_chat(&server, &dir, CHAT);
     Client::connect(&server.endpoint).await.hello().await;
@@ -467,7 +477,7 @@ async fn a_fork_on_a_drive_not_mounted_is_held_again() {
 // or lost what the window had seen.
 #[tokio::test]
 async fn a_turn_the_window_saw_end_is_kept_as_ended() {
-    let server = Server::start();
+    let server = start();
     let dir = server.folder("chat", "text.jsonl");
     let mut a = server.client().await;
     let opened = a
@@ -498,7 +508,7 @@ async fn a_new_id_claude_never_wrote_goes_back_to_the_chat_it_had() {
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
     const UNWRITTEN: &str = "88888888-8888-8888-8888-888888888888";
     const NO_FORK: &str = "99999999-9999-9999-9999-999999999999";
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, OLD);
     Client::connect(&server.endpoint).await.hello().await;
@@ -543,7 +553,7 @@ async fn a_new_id_claude_never_wrote_goes_back_to_the_chat_it_had() {
 // the thread slept, it was gone, though Enter still sent "continue".
 #[tokio::test]
 async fn an_interrupted_thread_says_so_after_it_sleeps() {
-    let mut server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "300")]);
+    let mut server = start_with(&[("H7_IDLE_TIMEOUT_MS", "300")]);
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     Client::connect(&server.endpoint).await.hello().await;
@@ -595,7 +605,7 @@ fn open(id: &str) -> Value {
 // message Claude never had.
 #[tokio::test]
 async fn a_message_not_written_yet_is_sending_and_unknown_after_a_crash() {
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "text.jsonl");
     // Claude never reads its input: a message larger than a pipe holds
     // waits in the writer.
@@ -628,7 +638,7 @@ async fn a_message_not_written_yet_is_sending_and_unknown_after_a_crash() {
 #[tokio::test]
 async fn a_move_done_before_claude_wrote_the_chat_is_taken_back_after_a_crash() {
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, OLD);
     Client::connect(&server.endpoint).await.hello().await;
@@ -686,7 +696,7 @@ async fn a_move_done_before_claude_wrote_the_chat_is_taken_back_after_a_crash() 
 #[tokio::test]
 async fn a_closed_thread_still_finishes_its_steps() {
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     Client::connect(&server.endpoint).await.hello().await;
@@ -729,7 +739,7 @@ async fn a_closed_thread_still_finishes_its_steps() {
 // news thread, a moment later: its events never wait for a write.
 #[tokio::test]
 async fn a_turn_without_a_send_id_is_kept_as_it_starts() {
-    let server = Server::start();
+    let server = start();
     let dir = server.folder("chat", "text.jsonl");
     let mut a = server.client().await;
     let opened = a
@@ -754,7 +764,7 @@ async fn a_turn_without_a_send_id_is_kept_as_it_starts() {
 // "send it again" after every restart, though it was seen.
 #[tokio::test]
 async fn a_restart_warning_stays_until_a_window_sees_it() {
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     Client::connect(&server.endpoint).await.hello().await;
@@ -811,7 +821,7 @@ async fn a_restart_warning_stays_until_a_window_sees_it() {
 // every restart.
 #[tokio::test]
 async fn a_thread_with_no_chat_and_nothing_on_its_way_is_swept() {
-    let mut server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "300")]);
+    let mut server = start_with(&[("H7_IDLE_TIMEOUT_MS", "300")]);
     let dir = server.folder("chat", "text.jsonl");
     Client::connect(&server.endpoint).await.hello().await;
     server.kill();
@@ -838,7 +848,7 @@ async fn a_thread_with_no_chat_and_nothing_on_its_way_is_swept() {
 #[tokio::test]
 async fn a_move_not_marked_done_is_moved_back_when_taken_back() {
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, OLD);
     Client::connect(&server.endpoint).await.hello().await;
@@ -871,7 +881,7 @@ async fn a_move_not_marked_done_is_moved_back_when_taken_back() {
 #[tokio::test]
 async fn a_done_step_stays_while_claudes_chats_cannot_be_listed() {
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, OLD);
     Client::connect(&server.endpoint).await.hello().await;
@@ -916,7 +926,7 @@ async fn a_done_step_stays_while_claudes_chats_cannot_be_listed() {
 #[tokio::test]
 async fn a_closed_threads_steps_are_finished_by_the_next_server() {
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     Client::connect(&server.endpoint).await.hello().await;
@@ -967,7 +977,7 @@ async fn a_closed_threads_steps_are_finished_by_the_next_server() {
 // one-key "continue".
 #[tokio::test]
 async fn a_message_not_written_yet_leaves_a_cut_turn_interrupted() {
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     Client::connect(&server.endpoint).await.hello().await;
@@ -1003,7 +1013,7 @@ async fn a_message_not_written_yet_leaves_a_cut_turn_interrupted() {
 // restart's warning as seen, and no window ever showed it.
 #[tokio::test]
 async fn only_a_window_sees_a_restart_warning() {
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     Client::connect(&server.endpoint).await.hello().await;
@@ -1046,7 +1056,7 @@ async fn only_a_window_sees_a_restart_warning() {
 #[tokio::test]
 async fn a_closed_threads_move_done_before_claude_wrote_the_chat_is_taken_back() {
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, OLD);
     Client::connect(&server.endpoint).await.hello().await;
@@ -1100,7 +1110,7 @@ async fn a_closed_threads_move_done_before_claude_wrote_the_chat_is_taken_back()
 async fn a_fork_of_a_closed_chat_that_moved_inherits_from_its_new_id() {
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
     const FORK: &str = "22222222-2222-2222-2222-222222222222";
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     stored_chat(&server, &dir, OLD);
@@ -1142,7 +1152,7 @@ async fn a_fork_of_a_closed_chat_that_moved_inherits_from_its_new_id() {
 // ended between two reads left the thread interrupted for good.
 #[tokio::test]
 async fn a_turn_that_ends_clears_a_cut_turn() {
-    let mut server = Server::start();
+    let mut server = start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     Client::connect(&server.endpoint).await.hello().await;

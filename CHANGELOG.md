@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   archived; on a tap from them, run `brew untap --force hkfe/h7` and tap
   again.
 
+### Fixed
+
+- **autotitle keeps a name you gave.** If the model answered after the
+  chat's thread closed, autotitle could replace a name set with
+  `/rename`. It now reads the name from the chat, not its thread.
+
 ## [0.4.0] - 2026-12-19
 
 ### Upgrading from 0.3.0

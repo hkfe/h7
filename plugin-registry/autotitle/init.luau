@@ -140,14 +140,11 @@ local function clean(text: string?): string?
   return table.concat(words, " ")
 end
 
--- The chat's H7 name, if it has one.
+-- The chat's H7 name, if it has one. Read from the chat, not its thread:
+-- an answer can come after the thread closed.
 local function name_of(chat: string): string?
-  for _, info in h7.sessions() do
-    if info.chat_id == chat then
-      return info.name
-    end
-  end
-  return nil
+  local info = h7.chat(chat)
+  return info and info.name
 end
 
 h7.on("user", function(event, ctx)

@@ -35,11 +35,21 @@ impl Server {
 
     /// [`Server::start`] with extra environment variables for the server.
     pub fn start_with(env: &[(&str, &str)]) -> Server {
+        Server::start_configured("", env)
+    }
+
+    /// [`Server::start_with`] with `config` added to `config.toml` before
+    /// the server starts, so it holds from the first request on.
+    pub fn start_configured(config: &str, env: &[(&str, &str)]) -> Server {
         let temp = tempfile::tempdir().unwrap();
         let home = transport::canonical_home(&temp.path().join("h7")).unwrap();
         fs::create_dir_all(temp.path().join("claude")).unwrap();
         let fake = fake_claude().to_string_lossy().replace('\\', "\\\\");
-        fs::write(home.join("config.toml"), format!("claude = \"{fake}\"\n")).unwrap();
+        fs::write(
+            home.join("config.toml"),
+            format!("claude = \"{fake}\"\n{config}"),
+        )
+        .unwrap();
         let endpoint = transport::endpoint(&home);
         let env: Vec<(String, String)> = env
             .iter()

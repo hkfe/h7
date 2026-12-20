@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
@@ -1597,6 +1598,17 @@ impl World {
     /// The bundled scripts with a model, seeing `session`'s chat with its
     /// H7 name as the core has it.
     fn scripts_with_model(&self, model: &Arc<FakeModel>, session: &Session) -> Scripts {
+        self.scripts_with_model_while(model, session, Arc::new(AtomicBool::new(true)))
+    }
+
+    /// [`World::scripts_with_model`], where `h7.sessions()` lists the
+    /// thread only while `open` is set.
+    fn scripts_with_model_while(
+        &self,
+        model: &Arc<FakeModel>,
+        session: &Session,
+        open: Arc<AtomicBool>,
+    ) -> Scripts {
         let chat = session.status().session_id.expect("a chat id");
         let core = Arc::clone(&self.core);
         let mut scripts = Scripts::load_with(Setup {
@@ -1604,6 +1616,9 @@ impl World {
             manifests: manifests(),
             core: Some(Arc::clone(&self.core)),
             sessions: Some(Arc::new(move || {
+                if !open.load(Ordering::SeqCst) {
+                    return Vec::new();
+                }
                 let name = core.chat_extras().get(&chat).and_then(|e| e.name.clone());
                 vec![SessionInfo {
                     session_id: "s".into(),
@@ -1760,6 +1775,28 @@ fn autotitle_leaves_a_named_chat_alone_and_survives_no_answer() {
     let mut fresh = world.scripts_with_model(&model, &session);
     exchange(&mut fresh, &session, "go", "pong");
     assert!(model.calls().is_empty());
+}
+
+// A user's name stands even when the model answers after the thread
+// closed: the plugin read the name from the open threads, found none, and
+// took the chat for one it had not named.
+#[test]
+fn autotitle_keeps_a_users_name_given_before_a_late_answer() {
+    let world = World::new("");
+    let session = world.session("text.jsonl");
+    let chat = session.status().session_id.unwrap();
+    let model = Arc::new(FakeModel::default());
+    let open = Arc::new(AtomicBool::new(true));
+    let mut scripts = world.scripts_with_model_while(&model, &session, Arc::clone(&open));
+    exchange(&mut scripts, &session, "go", "pong");
+    let (id, _) = model.calls()[0].clone();
+    world.core.rename_chat(&chat, "Mine").unwrap();
+    open.store(false, Ordering::SeqCst);
+    assert!(scripts.completed(id, Ok("Fake answer".into())));
+    assert_eq!(notices(&mut scripts), Vec::<String>::new());
+    let extras = world.core.chat_extras();
+    assert_eq!(extras[&chat].name.as_deref(), Some("Mine"));
+    assert_eq!(extras[&chat].named_by, None);
 }
 
 // Text is cut by bytes; a cut never splits a character, so the prompt
