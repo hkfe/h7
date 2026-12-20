@@ -34,8 +34,13 @@ impl ClaudeBackend {
         &self.program
     }
 
-    /// The `claude` launch for an H7 launch.
+    /// The `claude` launch for an H7 launch. H7's MCP server is left out
+    /// when this `claude` does not list `--mcp-config` in its `--help`: it
+    /// would refuse to start.
     pub fn launch(&self, launch: &h7_backend::Launch) -> Launch {
+        let mcp = launch.mcp.clone().filter(|mcp| {
+            mcp.config_file.is_none() || crate::launch::takes_mcp_config(&self.program)
+        });
         Launch {
             program: self.program.clone(),
             cwd: launch.cwd.clone(),
@@ -48,7 +53,7 @@ impl ClaudeBackend {
             fork_session: launch.fork,
             resume_at: launch.fork_at.clone(),
             hooks: launch.hooks,
-            mcp: launch.mcp.clone(),
+            mcp,
         }
     }
 }

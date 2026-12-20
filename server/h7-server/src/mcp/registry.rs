@@ -40,7 +40,15 @@ pub struct ToolDecl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeclareError {
     TooMany(usize),
+    /// The plugin's name cannot start a tool name Claude accepts.
+    BadPlugin(String),
+    /// The tool's own name has a character Claude refuses, or is empty.
     BadName(String),
+    /// `<plugin>_<tool>` is too long; `room` is what the plugin leaves.
+    NameTooLong {
+        name: String,
+        room: usize,
+    },
     Twice(String),
     /// Another plugin already has a tool of this exposed name.
     Taken {
@@ -59,9 +67,16 @@ impl fmt::Display for DeclareError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooMany(n) => write!(f, "{n} tools; a plugin may have {MAX_TOOLS}"),
-            Self::BadName(name) => write!(
+            Self::BadPlugin(plugin) => write!(
                 f,
-                "tool name {name:?}: use letters, digits, _ and -, with {PREFIX}<plugin>_<tool> at most {MAX_NAME} characters"
+                "plugin name {plugin:?} cannot name tools: {PREFIX}<plugin>_<tool> takes letters, digits, _ and -, at most {MAX_NAME} characters"
+            ),
+            Self::BadName(name) => {
+                write!(f, "tool name {name:?}: use letters, digits, _ and -")
+            }
+            Self::NameTooLong { name, room } => write!(
+                f,
+                "tool name {name:?} is too long: this plugin's tool names may have at most {room} characters"
             ),
             Self::Twice(name) => write!(f, "tool {name:?} is declared twice"),
             Self::Taken { name, by } => {
@@ -108,12 +123,23 @@ impl Registry {
         if tools.len() > MAX_TOOLS {
             return Err(DeclareError::TooMany(tools.len()));
         }
+        // What `mcp__h7__<plugin>_` leaves for a tool's name.
+        let room = MAX_NAME.saturating_sub(PREFIX.len() + plugin.len() + 1);
+        if !tools.is_empty() && (plugin.is_empty() || !valid_chars(plugin) || room == 0) {
+            return Err(DeclareError::BadPlugin(plugin.to_owned()));
+        }
         let mut names = Vec::with_capacity(tools.len());
         for tool in &tools {
-            let exposed = exposed(plugin, &tool.name);
-            if tool.name.is_empty() || !valid_name(&exposed) {
+            if tool.name.is_empty() || !valid_chars(&tool.name) {
                 return Err(DeclareError::BadName(tool.name.clone()));
             }
+            if tool.name.len() > room {
+                return Err(DeclareError::NameTooLong {
+                    name: tool.name.clone(),
+                    room,
+                });
+            }
+            let exposed = exposed(plugin, &tool.name);
             if names.contains(&exposed) {
                 return Err(DeclareError::Twice(tool.name.clone()));
             }
@@ -187,11 +213,9 @@ pub fn exposed(plugin: &str, tool: &str) -> String {
     format!("{plugin}_{tool}")
 }
 
-fn valid_name(exposed: &str) -> bool {
-    PREFIX.len() + exposed.len() <= MAX_NAME
-        && exposed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+fn valid_chars(name: &str) -> bool {
+    name.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 fn check_schema(tool: &ToolDecl) -> Result<(), DeclareError> {
@@ -206,10 +230,23 @@ fn check_schema(tool: &ToolDecl) -> Result<(), DeclareError> {
     }
     // One bad schema in `tools/list` could break every H7 tool: they all
     // share the one `h7` server.
-    if !schema_ok(&tool.input_schema, 0) {
+    if !envelope_ok(&tool.input_schema) || !schema_ok(&tool.input_schema, 0) {
         return Err(DeclareError::SchemaMalformed(tool.name.clone()));
     }
     Ok(())
+}
+
+/// What MCP itself asks of `inputSchema`, beyond JSON Schema: a string
+/// `$schema`, and an object (not `true` or `false`) for each property.
+fn envelope_ok(schema: &Value) -> bool {
+    let Some(object) = schema.as_object() else {
+        return false;
+    };
+    object.get("$schema").is_none_or(Value::is_string)
+        && object.get("properties").is_none_or(|p| {
+            p.as_object()
+                .is_some_and(|m| m.values().all(Value::is_object))
+        })
 }
 
 /// Nesting allowed in a schema.
@@ -278,15 +315,19 @@ fn schema_ok(schema: &Value, depth: usize) -> bool {
             .as_object()
             .is_some_and(|m| m.values().all(|v| distinct_strings(v) || sub(v))),
         "enum" => value.is_array(),
-        "title" | "description" | "pattern" | "format" | "$ref" => value.is_string(),
+        "title" | "description" | "pattern" | "format" | "$ref" | "$schema" => value.is_string(),
         "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" => value.is_number(),
         "multipleOf" => value.as_f64().is_some_and(|n| n > 0.0),
-        "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties" | "maxProperties" => {
-            value.is_u64()
-        }
+        "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties" | "maxProperties"
+        | "minContains" | "maxContains" => count_ok(value),
         "uniqueItems" => value.is_boolean(),
         _ => true,
     })
+}
+
+/// A non-negative integer; JSON Schema counts `3.0` as one.
+fn count_ok(value: &Value) -> bool {
+    value.is_u64() || value.as_f64().is_some_and(|n| n >= 0.0 && n.fract() == 0.0)
 }
 
 fn type_ok(value: &Value) -> bool {
@@ -414,6 +455,17 @@ mod tests {
             json!({"type": "object", "unevaluatedProperties": {"type": "x"}}),
             json!({"type": "object", "properties": {"l": {"unevaluatedItems": 3}}}),
             json!({"type": "object", "properties": {"s": {"contentSchema": {"type": 1}}}}),
+            // MCP's own rules for the root.
+            json!({"type": "object", "$schema": false}),
+            json!({"type": "object", "$schema": 7}),
+            json!({"type": "object", "properties": {"any": true}}),
+            json!({"type": "object", "properties": {"none": false}}),
+            json!({"type": "object", "properties": {"o": {"$schema": false}}}),
+            json!({"type": "object", "properties": {"l": {"minContains": -1}}}),
+            json!({"type": "object", "properties": {"l": {"maxContains": 1.5}}}),
+            json!({"type": "object", "properties": {"l": {"maxContains": "2"}}}),
+            json!({"type": "object", "properties": {"s": {"minLength": 2.5}}}),
+            json!({"type": "object", "properties": {"s": {"minLength": -1.0}}}),
         ] {
             let mut bad = tool("bad");
             bad.input_schema = schema.clone();
@@ -425,12 +477,13 @@ mod tests {
         }
         let mut good = tool("good");
         good.input_schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "where", "maxLength": 200},
-                "any": true,
-                "none": false,
+                "path": {"type": "string", "description": "where", "maxLength": 200, "minLength": 3.0},
                 "mode": {"enum": ["a", "b"]},
+                "inner": {"type": "object", "properties": {"any": true, "none": false}},
+                "list": {"type": "array", "contains": {"type": "string"}, "minContains": 1, "maxContains": 2.0},
                 "n": {"type": ["integer", "null"], "minimum": 0},
                 "tags": {"type": "array", "items": {"type": "string"}},
                 "opt": {"type": "object", "properties": {"x": {"type": "boolean"}}, "required": ["x"]},
@@ -442,7 +495,7 @@ mod tests {
             "dependentRequired": {"path": ["mode"]},
             "dependencies": {"n": ["path"], "tags": {"required": ["opt"]}},
             "unevaluatedProperties": false,
-            "required": ["path", "any"],
+            "required": ["path", "inner"],
             "additionalProperties": false,
         });
         Registry::new().declare("p", vec![good]).unwrap();
@@ -545,20 +598,40 @@ mod tests {
         let longest = "t".repeat(MAX_NAME - PREFIX.len() - "p_".len());
         registry.declare("p", vec![tool(&longest)]).unwrap();
         let too_long = format!("{longest}t");
-        for bad in [
-            "",
-            "has space",
-            "dot.ted",
-            "colon:x",
-            "caf\u{e9}",
-            too_long.as_str(),
-        ] {
+        for bad in ["", "has space", "dot.ted", "colon:x", "caf\u{e9}"] {
             assert_eq!(
                 registry.declare("p", vec![tool(bad)]),
                 Err(DeclareError::BadName(bad.into())),
                 "{bad:?}"
             );
         }
+        assert_eq!(
+            registry.declare("p", vec![tool(&too_long)]),
+            Err(DeclareError::NameTooLong {
+                name: too_long.clone(),
+                room: longest.len()
+            })
+        );
+        // The plugin's name is the problem, not the tool's: a dotted
+        // legacy name, or one that leaves no room for any tool.
+        let no_room = "p".repeat(MAX_NAME - PREFIX.len() - 1);
+        for plugin in ["tool.v1", "", no_room.as_str()] {
+            let refused = registry.declare(plugin, vec![tool("status")]);
+            assert_eq!(refused, Err(DeclareError::BadPlugin(plugin.into())));
+            assert!(
+                refused.unwrap_err().to_string().contains("plugin name"),
+                "{plugin:?}"
+            );
+            // Removing such a plugin's tools is never refused.
+            registry.declare(plugin, Vec::new()).unwrap();
+        }
+        // A long plugin name gets a message with the room it leaves.
+        let long_plugin = "p".repeat(40);
+        let message = registry
+            .declare(&long_plugin, vec![tool(&"t".repeat(20))])
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("at most 14 characters"), "{message}");
     }
 
     #[test]

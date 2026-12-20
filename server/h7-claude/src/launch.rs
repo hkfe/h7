@@ -3,6 +3,10 @@
 //! The server writes the config file (see `h7-server`'s `mcp::config`);
 //! this module says what goes in it, and how `claude` is told about it.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
 use h7_backend::McpServer;
 use serde_json::{Value, json};
 
@@ -23,6 +27,26 @@ pub fn mcp_config(server: &McpServer) -> Value {
         "env": server.env,
     });
     json!({ "mcpServers": { SERVER_NAME.to_owned(): h7 } })
+}
+
+/// Whether the `claude` at `program` takes `--mcp-config`, from its
+/// `--help` (the drift job watches the flag too). Asked once per program
+/// while the server runs.
+pub fn takes_mcp_config(program: &Path) -> bool {
+    static ASKED: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
+    let known = ASKED
+        .lock()
+        .ok()
+        .and_then(|asked| asked.get(program).copied());
+    if let Some(known) = known {
+        return known;
+    }
+    // Not under the lock: `--help` can take seconds.
+    let takes = crate::process::help_has(program, "--mcp-config");
+    if let Ok(mut asked) = ASKED.lock() {
+        asked.insert(program.to_path_buf(), takes);
+    }
+    takes
 }
 
 /// The arguments that point `claude` at the config file, if there is one.

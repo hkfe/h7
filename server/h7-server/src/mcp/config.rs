@@ -3,9 +3,10 @@
 //!
 //! - The file is `<home>/run/mcp/<thread>-<random>.json`, new for each
 //!   launch, so a launch that ends never removes the next one's file.
-//! - It is created new and, on Unix, readable by its owner only (0600) in
-//!   a 0700 folder; on Windows it takes the home's permissions (the user's
-//!   profile by default), as the server key does.
+//! - It is created new and readable by its owner only, in a folder only
+//!   its owner may use: modes 0600 and 0700 on Unix; on Windows, protected
+//!   DACLs for the user and SYSTEM, so a home such as `C:\h7` that lets
+//!   other users read it gives them nothing here.
 //! - The token is in the file and in the MCP server's environment, never
 //!   on a command line.
 //! - Dropping the [`McpLaunch`] (when the CLI has exited) removes the file
@@ -155,20 +156,25 @@ fn private_dir(dir: &Path) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
+    #[cfg(windows)]
+    crate::listener::security::own_folder(dir)?;
     Ok(())
 }
 
-/// Creates `path`, which must not exist, readable by its owner only on
-/// Unix. A file left half written is removed.
+/// Creates `path`, which must not exist, readable by its owner only. A
+/// file left half written is removed.
 fn write_new_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
     #[cfg(unix)]
-    {
+    let mut file = {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?
+    };
+    #[cfg(windows)]
+    let mut file = crate::listener::security::create_private_file(path)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     if written.is_err() {
         drop(file);
@@ -297,6 +303,93 @@ mod tests {
         clear(&dir).unwrap();
         assert!(!file.exists());
         assert!(dir.join("notes.txt").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_file_and_its_folder_are_for_their_owner_only() {
+        use std::os::windows::ffi::OsStrExt;
+
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+            SDDL_REVISION_1, SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+
+        /// The DACL of the file or folder at `path`, as SDDL.
+        fn dacl(path: &Path) -> String {
+            let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            // SAFETY: `name` is NUL-terminated; what Windows allocates is
+            // freed once copied.
+            unsafe {
+                let mut descriptor = std::ptr::null_mut();
+                let got = GetNamedSecurityInfoW(
+                    name.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut descriptor,
+                );
+                assert_eq!(got, 0, "GetNamedSecurityInfoW failed: {got}");
+                let mut text: *mut u16 = std::ptr::null_mut();
+                let converted = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut text,
+                    std::ptr::null_mut(),
+                );
+                assert_ne!(converted, 0, "{}", io::Error::last_os_error());
+                let mut n = 0;
+                while *text.add(n) != 0 {
+                    n += 1;
+                }
+                let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+                LocalFree(text.cast());
+                LocalFree(descriptor);
+                sddl
+            }
+        }
+
+        /// The trustees of `sddl`'s entries; all must allow.
+        fn trustees(sddl: &str) -> Vec<String> {
+            let aces: Vec<&str> = sddl.split('(').skip(1).collect();
+            aces.iter()
+                .map(|ace| {
+                    assert!(ace.starts_with("A;"), "{sddl}");
+                    let ace = ace.trim_end_matches(')');
+                    ace.rsplit(';').next().unwrap().to_owned()
+                })
+                .collect()
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("run").join("mcp");
+        let launch = McpLaunch::prepare(&at(&dir), &Tokens::new(), "t1").unwrap();
+        let file = launch.server().config_file.clone().unwrap();
+        // A temp folder lets others in through inherited entries; none
+        // may reach the file or its folder.
+        let sid = crate::listener::security::current_user_sid().unwrap();
+        // This user may come out as the alias LA (the built-in admin).
+        let me = |t: &str| t == sid || t == "LA";
+        for path in [&file, &dir] {
+            let sddl = dacl(path);
+            assert!(sddl.starts_with("D:P"), "{sddl}: inherits from its folder");
+            let who = trustees(&sddl);
+            assert_eq!(who.len(), 2, "{sddl}");
+            assert!(who.iter().any(|t| t == "SY"), "{sddl}");
+            assert!(who.iter().any(|t| me(t)), "{sddl}");
+            for other in ["WD", "AU", "BU", "BA", "S-1-1-0"] {
+                assert!(!who.iter().any(|t| t == other), "{sddl}");
+            }
+        }
+        // The content is still there for the owner.
+        let config: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert!(config["mcpServers"]["h7"].is_object());
     }
 
     #[cfg(unix)]

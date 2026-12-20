@@ -46,6 +46,11 @@
 //! Control requests H7 sends (initialize, interrupt, set_model, ...)
 //! are answered with success.
 //!
+//! With `--mcp-config <file>` it reads the file as the real CLI does: one
+//! that is missing, or not JSON with an `mcpServers` object, exits 1 with
+//! the reason on stderr. A good one is copied, parsed, to
+//! `fake-claude.mcp-config.json`.
+//!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
 //! option unless `FAKE_CLAUDE_FORK_AT=1`.
@@ -132,6 +137,26 @@ impl Chaos {
         }
         if n == self.exit_after_lines {
             std::process::exit(i32::from(self.code));
+        }
+    }
+}
+
+/// Reads `--mcp-config`'s file, or exits 1 as the real CLI does.
+fn mcp_config(file: &str) {
+    let config = std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        .and_then(|config| match config.get("mcpServers") {
+            Some(Value::Object(_)) => Ok(config),
+            _ => Err("no mcpServers object".to_owned()),
+        });
+    match config {
+        Ok(config) => {
+            let _ = std::fs::write("fake-claude.mcp-config.json", config.to_string());
+        }
+        Err(e) => {
+            eprintln!("Error: invalid MCP configuration {file}: {e}");
+            std::process::exit(1);
         }
     }
 }
@@ -315,7 +340,9 @@ fn main() {
     // Asked what it can do: it answers, and writes nothing.
     if args == ["--help"] {
         let at = std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1");
-        println!("Usage: claude [options]\n  --resume <id>\n  --fork-session");
+        println!(
+            "Usage: claude [options]\n  --resume <id>\n  --fork-session\n  --mcp-config <configs...>"
+        );
         if at {
             println!("  --resume-session-at <message id>");
         }
@@ -330,6 +357,15 @@ fn main() {
         .and_then(|mut file| file.write_all(format!("{}\n", std::process::id()).as_bytes()));
     if let Some(value) = std::env::var_os("ENABLE_TOOL_SEARCH") {
         let _ = std::fs::write("fake-claude.tool-search", value.as_encoded_bytes());
+    }
+    if let Some(file) = std::env::args()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .find(|w| w[0] == "--mcp-config")
+        .map(|w| w[1].clone())
+    {
+        mcp_config(&file);
     }
     let chaos = Chaos::load().unwrap_or_else(|e| fail("fake-claude.chaos.json", e));
 
