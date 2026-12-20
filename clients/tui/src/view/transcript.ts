@@ -174,13 +174,31 @@ export class Transcript {
           // A delta may end mid-line: the next goes on with that line. An
           // older server's event is whole lines.
           const delta = this.delta()
-          const raw = event.text.replace(/\r/g, "")
+          const raw = event.text.replace(delta ? /\r\n/g : /\r/g, delta ? "\n" : "")
           const text = delta || raw.endsWith("\n") ? raw : `${raw}\n`
           const parts = text.split("\n")
           const open = parts[parts.length - 1] !== ""
           if (!open) parts.pop()
+          // A lone \r goes back to the start of the line, as progress output
+          // does: what comes after it takes the line's place. One at the end
+          // waits for the text that takes its place.
+          let anew = false
+          let back = false
+          if (delta) {
+            parts.forEach((part, i) => {
+              const runs = part.split("\r")
+              let k = runs.length - 1
+              while (k > 0 && runs[k] === "") k--
+              parts[i] = runs[k]!
+              if (i === 0) anew = k > 0 || (tool.liveBack === true && runs[0] !== "")
+              if (i === parts.length - 1 && open) back = runs.length > 1 && runs[runs.length - 1] === ""
+            })
+          }
           const live = [...(tool.live ?? [])]
-          if (delta && tool.liveOpen && live.length > 0 && parts.length > 0) parts[0] = live.pop()! + parts[0]!
+          if (delta && tool.liveOpen && live.length > 0 && parts.length > 0) {
+            const before = live.pop()!
+            if (!anew) parts[0] = before + parts[0]!
+          }
           // A line that never ends is ended at each 64K, as each line kept
           // is bounded, however the output came in parts: what comes after
           // goes on a new line, and the newline that ends it adds none.
@@ -201,7 +219,10 @@ export class Transcript {
             while (notes.length < live.length) notes.push(false)
             if (cut) notes[live.length - 1] = true
           }
-          if (text) tool.liveOpen = !cut && open
+          if (text) {
+            tool.liveOpen = !cut && open
+            tool.liveBack = !cut && back ? true : undefined
+          }
           // Only the last 20 lines are kept while it runs: the pager says how many went.
           if (live.length > 20) tool.liveCut = (tool.liveCut ?? 0) + live.length - 20
           tool.live = live.slice(-20)

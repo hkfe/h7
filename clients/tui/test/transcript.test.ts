@@ -196,6 +196,21 @@ describe("transcript", () => {
     expect((d.items.find((i) => i.kind === "tool") as Extract<(typeof d.items)[number], { kind: "tool" }>).tool.live).toEqual(["working 50%"])
   })
 
+  test("with output.delta, a lone \\r redraws the open line instead of adding to it", () => {
+    const live = (chunks: string[]) => {
+      const t = new Transcript("", () => true)
+      t.apply(bash("1", "build"), 1000)
+      for (const text of chunks) t.apply({ kind: "tool_output", id: "1", text }, 1200)
+      return (t.items.find((i) => i.kind === "tool") as Extract<(typeof t.items)[number], { kind: "tool" }>).tool.live
+    }
+    expect(live(["working 10%", "\rworking 50%", "\rworking 90%"])).toEqual(["working 90%"])
+    // A return at the end waits for the text that takes the line's place.
+    expect(live(["10%\r", "50%\r", "90%"])).toEqual(["90%"])
+    expect(live(["10%\r", "\n", "done\n"])).toEqual(["10%", "done"])
+    expect(live(["a\r\nb\n"])).toEqual(["a", "b"])
+    expect(live(["start\n10%\r20%\r30%\ndone"])).toEqual(["start", "30%", "done"])
+  })
+
   test("a running tool: a spinner in its kind's colour, how long it has run, and the last three lines it printed", () => {
     const t = new Transcript()
     t.apply(bash("1", "cargo test"), 1000)

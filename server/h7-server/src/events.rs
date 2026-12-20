@@ -165,12 +165,14 @@ impl WholeLines {
                 Whole::Same
             }
             // A turn that ends, or the agent, ends what its tools left open.
+            // The main turn's end leaves the subagents' lines: one may run on
+            // past it, and its own replay never sees that end.
+            Event::Ended { .. } if agent.is_empty() => {
+                self.open.clear();
+                Whole::Same
+            }
             Event::TurnEnded { .. } | Event::Ended { .. } => {
-                if agent.is_empty() {
-                    self.open.clear();
-                } else {
-                    self.open.retain(|(of, _), _| of != agent);
-                }
+                self.open.retain(|(of, _), _| of != agent);
                 Whole::Same
             }
             Event::AgentEvent {
@@ -759,7 +761,9 @@ mod tests {
         assert_ne!(whole.event(&output("t", "!")), Whole::Same);
         whole.event(&turn_ended);
         assert_eq!(whole.event(&output("t", "new")), Whole::Same);
-        assert_eq!(whole.open.len(), 1);
+        // The main turn's end leaves the subagent's line open.
+        assert_ne!(whole.event(&nested(output("s", "!"))), Whole::Same);
+        assert_eq!(whole.open.len(), 2);
         whole.event(&Event::Ended {
             reason: "closed".into(),
         });

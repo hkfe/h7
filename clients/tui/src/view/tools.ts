@@ -90,6 +90,8 @@ export interface Tool {
   liveNotes?: boolean[]
   /** The last line of `live` has not ended yet: more of it may come. */
   liveOpen?: boolean
+  /** The open line ended on a lone \r: the next text takes its place. */
+  liveBack?: boolean
   /** An ask about it came cut, so its revised input is not known here: `input` may be an earlier draft. */
   draft?: boolean
   /** An Edit's or MultiEdit's first line, per edit: found once, when its result came. */
