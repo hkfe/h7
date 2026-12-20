@@ -462,19 +462,23 @@ async fn send_during_sleep(tagged: bool) {
             .unwrap();
         let transcript = attached["transcript"].as_array().unwrap().clone();
         assert_eq!(transcript[0]["text"], "earlier question", "round {n}");
+        // The message is in the transcript, or came live after it: once.
+        // A thread with receipts keeps the turn before it tells of it, so
+        // its events may come a moment after the send's reply.
+        let shown = |a: &Client| {
+            let live = (a.queued().into_iter())
+                .filter(|m| m["type"] == "event" && m["session_id"] == id)
+                .map(|m| m["event"].clone());
+            (transcript.iter().cloned().chain(live))
+                .filter(|e| e["kind"] == "user" && e["text"] == text.as_str())
+                .count()
+        };
         let deadline = Instant::now() + Duration::from_secs(10);
-        while record(&mut a, &id).await.unwrap()["busy"] == true {
+        while record(&mut a, &id).await.unwrap()["busy"] == true || shown(&a) == 0 {
             assert!(Instant::now() < deadline, "round {n}: the turn did not end");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        // The message is in the transcript, or came live after it: once.
-        let live = (a.queued().into_iter())
-            .filter(|m| m["type"] == "event" && m["session_id"] == id)
-            .map(|m| m["event"].clone());
-        let shown = (transcript.into_iter().chain(live))
-            .filter(|e| e["kind"] == "user" && e["text"] == text.as_str())
-            .count();
-        assert_eq!(shown, 1, "round {n}");
+        assert_eq!(shown(&a), 1, "round {n}");
     }
 }
 
