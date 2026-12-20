@@ -280,13 +280,15 @@ function fitCount(count: string, text: string): string {
  * The count takes no more room than the number it ends on: one that would
  * is held at the widest value that fits on its side, or at 0, so the rest
  * of the text is never cut. A number with more decimals than `toFixed`
- * takes (past 20) is left as it is.
+ * takes (past 20), or too big for it to write out (1e21 and up), is left
+ * as it is.
  */
 function counted(text: string, from: number, x: number): string {
   return text.replace(/-?\d+(?:\.\d+)?/, (n) => {
     const [int, frac] = n.replace("-", "").split(".")
     const digits = frac?.length ?? 0
-    if (digits > 20) return n
+    const to = Number(n)
+    if (digits > 20 || !Number.isFinite(to) || Math.abs(to) >= 1e21) return n
     const pad = int!.length >= 2 && int!.startsWith("0") ? int!.length : 0
     const show = (v: number) => {
       const s = v.toFixed(digits)
@@ -294,13 +296,15 @@ function counted(text: string, from: number, x: number): string {
       const [vi, vf] = s.slice(sign.length).split(".")
       return sign + vi!.padStart(pad, "0") + (vf === undefined ? "" : `.${vf}`)
     }
-    const v = show(from + (Number(n) - from) * x)
-    if (v.length <= n.length) return v
+    // `toFixed` writes 1e21 and up as an exponent: too wide, whatever its length.
+    const fits = (v: number) => Number.isFinite(v) && Math.abs(v) < 1e21 && show(v).length <= n.length
+    const v = from + (to - from) * x
+    if (fits(v)) return show(v)
     // Too wide: the widest value of this sign that fits, else 0.
-    const sign = v.startsWith("-") ? -1 : 1
+    const sign = v < 0 ? -1 : 1
     for (let k = Math.min(n.length, 300); k >= 1; k--) {
-      const held = show(sign * (10 ** k - 10 ** -digits))
-      if (held.length <= n.length) return held
+      const held = sign * (10 ** k - 10 ** -digits)
+      if (fits(held)) return show(held)
     }
     return show(0)
   })

@@ -510,6 +510,16 @@ test("animated, a counted tween ends on the plugin's text; leading zeros stay wh
   expect(at("00:05", -5, 0)).toBe("00:05")
   expect(at("5", 1e15, 0)).toBe("9")
   expect(at("2.5 s", 100, 0)).toBe("9.9 s")
+  // A count too big for toFixed is held at what fits; a number too big to count stays as it is.
+  expect(at("123456 files", 1e25, 0)).toBe("999999 files")
+  for (const big of [`${"9".repeat(30)} x`, `${"9".repeat(400)} x`]) {
+    const { lines } = renderView(txt(big, tween(0)), 500, { rows: 1 })
+    const animator = new Animator()
+    for (const now of [0, 100]) {
+      animator.begin(now)
+      expect(plain(animator.lines(lines, "view", { ...FALLBACK_MOTION, reduced: false }, FALLBACK)[0]!).trimEnd()).toBe(big)
+    }
+  }
   // More decimals than a count can show: the number stays as it is, and the frame still draws.
   const long = `0.${"1".repeat(120)} s`
   const { lines } = renderView(txt(long, tween(5)), 200, { rows: 1 })
