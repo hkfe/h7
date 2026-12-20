@@ -580,82 +580,115 @@ export class App {
 
   /** Moves the window to thread `sessionId`, then shows its subagent `id`. */
   private async openAgentIn(sessionId: string, id: string, back?: string) {
-    // The lookup belongs to this visit of the thread: after a switch away
-    // (and back: the same session id) its reply is old and its failure not
-    // this chat's.
-    // A switch that overtakes the move itself: its failure is not the
-    // chat's switched to either. An agent opened or closed meanwhile (by
-    // the user, or a later open_agent) is the newer choice: the reply
-    // leaves it, and a failure says nothing.
-    // A move already on its way to the thread is waited for, not sent
-    // again: a second attach's reply has no transcript (the connection is
-    // there already), and the thread would show without its history.
-    // On the thread already, with no move on its way: only the lookup.
+    // One attach at a time: a move already on its way lands first, so the
+    // window shows the thread the connection is on (a failed move after it
+    // leaves both there), and a second attach to the same thread is not
+    // sent (its reply has no transcript). Then the window moves, if it is
+    // not on the thread yet, and an agent not known yet is fetched whole.
+    // An agent opened or closed meanwhile (by the user, or a later
+    // open_agent) is the newer choice, and so is a switch sent meanwhile:
+    // this one stops, and a failure says nothing. The lookup belongs to
+    // this visit of the thread; its failure shows while its agent does.
     const nav = ++this.navs
     let attach: number | undefined
     let visit: number | undefined
     const same = () => this.visits === visit && this.session?.session_id === sessionId
     try {
       const pending = this.heading
-      if (pending ? pending.sessionId !== sessionId : this.session?.session_id !== sessionId) {
+      if (pending) {
+        // Its failure is its sender's to report.
+        await pending.done.catch(() => undefined)
+        if (this.navs !== nav || this.attaches !== pending.n) return
+      }
+      // A thread closed meanwhile: opening it would start a new chat.
+      if (this.gone.has(sessionId)) return
+      if (this.session?.session_id !== sessionId) {
         attach = this.attaches + 1
         await this.openSession(sessionId)
-      } else if (pending) {
-        attach = pending.n
-        await pending.done
       }
       if (this.session?.session_id !== sessionId || this.navs !== nav) return
       if (!this.agents.has(id)) {
         visit = this.visits
-        const result = await this.server.request({ type: "session.agent", session_id: sessionId, agent_id: id })
-        if (!same() || this.navs !== nav) return
-        // An `agent` event that came meanwhile is newer than the reply.
-        if (!this.agents.has(id)) this.agents.set(id, result.agent)
+        const whole = await this.fetchWhole(id, sessionId)
+        if (!whole || !same() || this.navs !== nav) return
+        if (!this.agents.has(id)) throw new Error(`the server sent no agent ${id}`)
       }
       this.openAgent(id)
       this.viewBack = this.viewing === id ? back : undefined
     } catch (error) {
-      if (this.navs !== nav) return
-      if (visit === undefined ? this.attaches === attach : same()) this.fail("could not open that agent", error)
+      if (visit !== undefined) {
+        if (same() && (this.navs === nav || this.viewing === id)) this.fail("could not open that agent", error)
+        return
+      }
+      if (this.navs === nav && this.attaches === attach) this.fail("could not open that agent", error)
     }
   }
 
-  /** Fetches subagent `id`'s whole transcript. */
+  /**
+   * True while a move to a named thread is on its way and the window did
+   * not lose its thread: an agent picked on the shown thread then waits
+   * for it, and the window comes back if it moved. A new chat, a chat
+   * opened by id or the move on from a closed thread are not contested.
+   */
+  private contested(): boolean {
+    return this.heading?.sessionId !== undefined && !this.movingOn
+  }
+
+  /** Fetches subagent `id`'s whole transcript; a failure shows. */
   private fetchAgent(id: string) {
     const session = this.session
     if (!session) return
+    this.fetchWhole(id, session.session_id).catch((error) => this.fail("could not open the agent", error))
+  }
+
+  /**
+   * Fetches subagent `id`'s whole transcript, and its record unless an
+   * `agent` event came meanwhile. False if a switch or a later fetch
+   * overtook it; throws if it failed.
+   */
+  private async fetchWhole(id: string, sessionId: string): Promise<boolean> {
     const done = this.agentTranscripts.fetching(id)
     const before = this.agents.get(id)
-    this.server
-      .request({ type: "session.agent", session_id: session.session_id, agent_id: id })
-      .then((result) => {
-        // A reply after a switch belongs to the chat left.
-        if (this.session?.session_id !== session.session_id) return
-        // One a later fetch or a switch away and back overtook changes nothing.
-        // The agent's record goes in once the transcript is built: a held
-        // event that cannot be shown throws after that, a bad reply before.
-        let failed: { error: unknown } | undefined
-        try {
-          const record = () => {
-            // An `agent` event that came during the fetch is newer than the reply.
-            if (this.agents.get(id) === before && result.agent) this.agents.set(id, result.agent)
-          }
-          if (!done(result, record)) return
-        } catch (error) {
-          failed = { error }
+    try {
+      const result = await this.server.request({ type: "session.agent", session_id: sessionId, agent_id: id })
+      // A reply after a switch belongs to the chat left.
+      if (this.session?.session_id !== sessionId) return false
+      // One a later fetch or a switch away and back overtook changes nothing.
+      // The agent's record goes in once the transcript is built: a held
+      // event that cannot be shown throws after that, a bad reply before.
+      let failed: { error: unknown } | undefined
+      try {
+        const record = () => {
+          // An `agent` event that came during the fetch is newer than the reply.
+          if (this.agents.get(id) === before && result.agent) this.agents.set(id, result.agent)
         }
-        this.changed()
-        if (failed) throw failed.error
-      })
-      .catch((error) => {
-        if (this.session?.session_id !== session.session_id) return
-        try {
-          if (!done()) return
-        } catch {
-          // A held event that cannot be shown: the error below says enough.
-        }
-        this.fail("could not open the agent", error)
-      })
+        if (!done(result, record)) return false
+      } catch (error) {
+        failed = { error }
+      }
+      this.changed()
+      if (failed) throw failed.error
+      return true
+    } catch (error) {
+      if (this.session?.session_id !== sessionId) return false
+      try {
+        if (!done()) return false
+      } catch {
+        // A held event that cannot be shown: the error thrown says enough.
+      }
+      throw error
+    }
+  }
+
+  /**
+   * The user picked agent `id` of the shown thread. A move elsewhere on its
+   * way would show another thread over it: the window comes back for it.
+   */
+  private pickAgent(id: string) {
+    const back = this.viewBack
+    const sessionId = this.session?.session_id
+    this.openAgent(id)
+    if (sessionId !== undefined && this.contested()) void this.openAgentIn(sessionId, id, back)
   }
 
   /** Keys inside a subagent: [ and ] step between agents, Esc goes back; it is read-only. */
@@ -679,8 +712,8 @@ export class App {
       this.viewBack = undefined
       return this.sendKey(name)
     }
-    if (key.name === "char" && key.char === "[" && at > 0) this.openAgent(list[at - 1]!.id)
-    else if (key.name === "char" && key.char === "]" && at < list.length - 1) this.openAgent(list[at + 1]!.id)
+    if (key.name === "char" && key.char === "[" && at > 0) this.pickAgent(list[at - 1]!.id)
+    else if (key.name === "char" && key.char === "]" && at < list.length - 1) this.pickAgent(list[at + 1]!.id)
     else if (key.name === "up") this.agentScroll.by(-1)
     else if (key.name === "down") this.agentScroll.by(1)
   }
@@ -1155,11 +1188,14 @@ export class App {
     switch (name) {
       case "open_agent": {
         if (!arg) return
-        // The latest choice wins: a move on its way (to this thread or
-        // another) decides where the agent opens, and an agent not known
-        // yet is looked up, both after any lookup still on its way.
-        const target = sessionId ?? this.session?.session_id
-        if (target !== undefined && (this.heading || target !== this.session?.session_id || !this.agents.has(arg))) {
+        // The latest choice wins. One that names a thread moves there, after
+        // any move on its way. One for the shown thread waits for a move to
+        // a named thread, and comes back (see `contested`); with no move on
+        // its way, an agent not known yet is looked up.
+        const shown = this.session?.session_id
+        const target = sessionId ?? shown
+        const move = sessionId !== undefined ? this.heading !== undefined || sessionId !== shown : this.contested()
+        if (target !== undefined && (move || (!this.heading && !this.agents.has(arg)))) {
           void this.openAgentIn(target, arg, back)
           return
         }
