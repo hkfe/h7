@@ -5,6 +5,8 @@
 //! - types: `luau-lsp analyze` with H7's type bundle from `<home>/types`
 //!   (`h7.d.luau` for `src/`, `h7-test.d.luau` for `tests/`) and the
 //!   plugin's generated types (`<home>/types/plugins/<name>/*.d.luau`).
+//!   A missing `h7.d.luau` is written from the binary first; a missing
+//!   `h7-test.d.luau` is a missing tool (below).
 //!   luau-analyze cannot load definition files, so luau-lsp runs it;
 //! - style: `stylua --check` with H7's `stylua.toml` (`--fix` formats
 //!   first);
@@ -245,6 +247,17 @@ impl<'a> Luau<'a> {
             return;
         };
         let types = self.home.join("types");
+        // The main bundle is the binary's own: written here when missing
+        // (a fresh home, registry CI), so the stage does not wait for a
+        // server start. A present one is left alone; the server keeps it
+        // current.
+        let main = types.join("h7.d.luau");
+        if !main.is_file()
+            && let Err(e) = crate::install_types(self.home)
+        {
+            self.error("types", format!("cannot write {}: {e}", main.display()));
+            return;
+        }
         let own: Vec<PathBuf> = luau_files(&types.join("plugins").join(self.name), ".d.luau");
         for (files, bundle) in [
             (self.src.clone(), "h7.d.luau"),
@@ -254,12 +267,9 @@ impl<'a> Luau<'a> {
                 continue;
             }
             let Some(bundle) = Some(types.join(bundle)).filter(|p| p.is_file()) else {
-                self.warn(
+                self.missing(
                     "types",
-                    format!(
-                        "skipped: {} is missing; H7 installs it when its server starts",
-                        types.join(bundle).display()
-                    ),
+                    format!("skipped: {} is missing", types.join(bundle).display()),
                 );
                 continue;
             };

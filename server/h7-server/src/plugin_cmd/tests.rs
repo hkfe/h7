@@ -240,6 +240,44 @@ fn a_tool_not_installed_is_skipped_with_a_warning() {
 }
 
 #[test]
+fn a_home_without_types_gets_the_binarys_bundle() {
+    // A fresh machine or registry CI: no server ever started in the home.
+    for strict in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let home = home(root.path());
+        let dir = new::create("demo", root.path(), Features::default(), &home).unwrap();
+        fs::remove_dir_all(home.join("types")).unwrap();
+        let fake = Fake {
+            strict,
+            ..Fake::default()
+        };
+        let checked = check::check(&dir, &home, &fake, false);
+        let main = home.join("types").join("h7.d.luau");
+        assert_eq!(fs::read_to_string(&main).unwrap(), h7_lua::TYPES);
+        // Types ran for src/ with that bundle; tests/ has no bundle.
+        let ran = fake.ran.borrow();
+        assert_eq!(ran[0].tool, "luau-lsp");
+        assert_eq!(
+            ran[0].args[2],
+            format!("--definitions=@h7={}", main.display())
+        );
+        assert_eq!(ran.iter().filter(|r| r.tool == "luau-lsp").count(), 1);
+        let want = if strict { Level::Error } else { Level::Warn };
+        let types: Vec<(Level, &str)> = (checked.problems.iter())
+            .filter(|p| p.code.as_str() == "h7/types")
+            .map(|p| (p.level, p.message.as_str()))
+            .collect();
+        assert_eq!(types.len(), 1, "{types:#?}");
+        assert_eq!(types[0].0, want);
+        assert!(
+            types[0].1.contains("h7-test.d.luau is missing"),
+            "{types:#?}"
+        );
+        assert_eq!(checked.failed(), strict);
+    }
+}
+
+#[test]
 fn a_new_plugin_with_the_longest_name_fits_stylua_columns() {
     // StyLua's limit is 120 columns, a tab counting 4; a longer line
     // fails h7/style.
