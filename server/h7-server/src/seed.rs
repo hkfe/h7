@@ -296,9 +296,11 @@ pub fn write_lock(home: &Path, lock: &Lock) -> io::Result<()> {
 }
 
 /// A default's folder that has no `init.luau`: emptied or half removed,
-/// not edited.
+/// not edited. A `plugin.toml` with `src/init.luau` (the schema 3 layout,
+/// a default the user ported in place) is an edit, not damage.
 fn damaged(dir: &Path) -> bool {
-    dir.is_dir() && !dir.join("init.luau").is_file()
+    let src = dir.join("plugin.toml").is_file() && dir.join("src").join("init.luau").is_file();
+    dir.is_dir() && !dir.join("init.luau").is_file() && !src
 }
 
 /// A plugin's content hash: SHA-256 over its files, sorted by their path
@@ -1033,6 +1035,30 @@ mod tests {
             reset(home.path(), &["motion".into()], false).unwrap(),
             ["restored motion"]
         );
+    }
+
+    // A default ported in place to the schema 3 layout (src/init.luau)
+    // was taken for damage: startup and reset-defaults wrote over it.
+    #[test]
+    fn a_default_ported_to_the_src_layout_is_kept() {
+        let home = home();
+        seed(home.path()).unwrap();
+        let motion = plugins_dir(home.path()).join("motion");
+        fs::create_dir_all(motion.join("src")).unwrap();
+        fs::rename(motion.join("init.luau"), motion.join("src/init.luau")).unwrap();
+        fs::write(
+            motion.join("plugin.toml"),
+            "schema = 3\nname = \"motion\"\n",
+        )
+        .unwrap();
+        let ported = hash_dir(&motion).unwrap();
+        assert_eq!(seed(home.path()).unwrap(), Report::new());
+        assert_eq!(
+            reset(home.path(), &["motion".into()], false).unwrap(),
+            ["kept motion: its files were changed (--force replaces them)"]
+        );
+        assert_eq!(hash_dir(&motion).unwrap(), ported);
+        assert!(!motion.join("init.luau").exists());
     }
 
     #[test]

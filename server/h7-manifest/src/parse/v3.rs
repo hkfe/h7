@@ -111,8 +111,12 @@ const TOOL_KINDS: &[&str] = &[
 ];
 const STORE_SCOPES: &[&str] = &["global", "folder", "thread"];
 const STORE_TYPES: &[&str] = &["string", "number", "boolean", "any"];
-/// Where Fs paths may point.
+/// Where Fs paths may point. Spec 9.2 allows `$home` only for Verified
+/// plugins and above. The manifest does not know the tier, so that rule
+/// is not checked here (deferred to where the tier is known).
 const PATH_ROOTS: &[&str] = &["$workspace", "$data", "$home"];
+/// The longest Fs path part, in bytes.
+const PART_MAX: usize = 255;
 
 pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
     let t = &ck.doc.table;
@@ -135,7 +139,7 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
         only(ck, h7, "h7", &["min"]);
         m.h7.min = ck.version(h7, &at, "min");
     }
-    relations(ck, t, &mut m, name.as_deref());
+    relations(ck, t, &mut m, name.as_deref(), true);
     commands(ck, t, &mut m, true);
     keys(ck, t, &mut m);
     tools(ck, t, &mut m);
@@ -483,11 +487,13 @@ fn portable_path(item: &str) -> bool {
     rest.split('/').all(portable_part)
 }
 
-/// A path part every system can make: not empty, `.` or `..`, no `\`, `:`
-/// or other character Windows refuses, not a Windows device name, and not
-/// ending in a dot or a space (Windows drops them).
+/// A path part every system can make: not empty, `.` or `..`, at most 255
+/// bytes (NTFS counts 255 UTF-16 units, ext4 and APFS 255 bytes), no `\`,
+/// `:` or other character Windows refuses, not a Windows device name, and
+/// not ending in a dot or a space (Windows drops them).
 fn portable_part(part: &str) -> bool {
     !matches!(part, "" | "." | "..")
+        && part.len() <= PART_MAX
         && !part.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
         && !part.chars().any(char::is_control)
         && !part.ends_with(['.', ' '])

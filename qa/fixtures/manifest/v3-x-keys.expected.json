@@ -4,6 +4,8 @@
     "keys": {},
     "settings": {},
     "commands": {},
-    "errors": {}
+    "errors": {},
+    "dependencies": {},
+    "conflicts": {}
   }
 }

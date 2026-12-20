@@ -10,3 +10,7 @@ anything = 1
 anything = 1
 [errors.x-note]
 anything = 1
+[dependencies]
+x-note = "not a range"
+[conflicts]
+x-note = { anything = 1 }

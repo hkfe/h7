@@ -71,7 +71,7 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
     }
 
     // [dependencies], [conflicts]
-    relations(ck, t, &mut m, name.as_deref());
+    relations(ck, t, &mut m, name.as_deref(), false);
 
     // [permissions]
     if let Some(perms) = ck.table(t, &[], "permissions") {
@@ -354,10 +354,20 @@ pub(super) fn header(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
     m.default = ck.boolean(t, &[], "default").unwrap_or(false);
 }
 
-/// `[dependencies]` and `[conflicts]`.
-pub(super) fn relations(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, name: Option<&str>) {
+/// `[dependencies]` and `[conflicts]`. In schema 3 (`v3`), `x-` keys are
+/// free and declare nothing.
+pub(super) fn relations(
+    ck: &mut Ck<'_>,
+    t: &Table,
+    m: &mut Manifest,
+    name: Option<&str>,
+    v3: bool,
+) {
     if let Some(deps) = ck.table(t, &[], "dependencies") {
         for (dep, v) in deps {
+            if v3 && dep.starts_with("x-") {
+                continue;
+            }
             let p = path!["dependencies", dep];
             if !valid_name(dep) {
                 ck.bad(p.clone(), format!("{dep:?} is not a plugin name"));
@@ -389,6 +399,9 @@ pub(super) fn relations(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest, name: Opti
     }
     if let Some(conflicts) = ck.table(t, &[], "conflicts") {
         for (other, v) in conflicts {
+            if v3 && other.starts_with("x-") {
+                continue;
+            }
             let p = path!["conflicts", other];
             if !valid_name(other) {
                 ck.bad(p.clone(), format!("{other:?} is not a plugin name"));

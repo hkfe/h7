@@ -369,7 +369,7 @@ class InstallTest(Base):
         }
         path = core.journal_path(self.w.home)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"id": "old", "op": "install", "steps": [step]}), encoding="utf-8")
+        path.write_text(json.dumps({"id": "0123abcd", "op": "install", "steps": [step]}), encoding="utf-8")
         self.assertIn("undone (aux)", core.recover(self.w.home)[0])
         self.assertFalse((plugins / "aux").exists())
         self.assertFalse(path.exists())
@@ -638,6 +638,17 @@ class InstallTest(Base):
             [[str(server), "seed", "--reset", "motion"], [str(server), "seed", "--reset", "saver"]],
         )
         self.assertEqual(lines, ["restored motion", "restored saver"])
+
+    def test_a_schema_3_folder_does_not_count_as_a_dependency(self):
+        own = core.plugins_dir(self.w.home) / "sparkle"
+        (own / "src").mkdir(parents=True)
+        (own / "plugin.toml").write_text('schema = 3\nname = "sparkle"\n')
+        (own / "src" / "init.luau").write_text("-- my own\n")
+        err = self.fails("install", "celebrate")
+        self.assertIn("celebrate needs sparkle, but your sparkle keeps its code in src/", err)
+        self.assertFalse((core.plugins_dir(self.w.home) / "celebrate").exists())
+        self.assertEqual((own / "src" / "init.luau").read_text(), "-- my own\n")
+        self.assertNotIn("celebrate", self.w.lock().get("plugins", {}))
 
 
 class LockTest(Base):

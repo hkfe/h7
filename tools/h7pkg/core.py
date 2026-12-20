@@ -653,6 +653,12 @@ class Home:
                     found[d.name] = self.lock["plugins"].get(d.name, {})
         return found
 
+    def src_only(self, name: str) -> bool:
+        """Its code is only in src/ (schema 3): the folder is taken, but this
+        h7 cannot load it, so it does not count as a dependency."""
+        d = self.dir(name)
+        return not (d / "init.luau").is_file() and (d / "src" / "init.luau").is_file()
+
     def edited(self, name: str) -> bool:
         """Its files differ from what was installed (or H7 never installed it)."""
         entry = self.lock["plugins"].get(name)
@@ -697,6 +703,11 @@ def resolve(names: list[str], registry: Registry, home: Home, h7_version: str | 
         if name in planned:
             return
         if name in installed and not wanted:
+            if stack and home.src_only(name):
+                raise Failure(
+                    f"{stack[-1]} needs {name}, but your {name} keeps its code in src/ (schema 3), "
+                    "which this h7 cannot load: move that folder aside first"
+                )
             return
         entry = available.get(name)
         if entry and entry.get("default") and name in home.lock["removed"] and name not in installed:
