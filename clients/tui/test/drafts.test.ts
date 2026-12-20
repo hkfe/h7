@@ -2836,6 +2836,66 @@ test("an overtaken switch back to the thread shown keeps its own notices after w
   expect(items.slice(-2)).toEqual(["live", "notice"])
 })
 
+test("an overtaken switch back to the thread shown runs its script pieces once", async () => {
+  const { app, hold, held, end, ui } = fake()
+  await app.openSession("s3")
+  await app.openSession("s2")
+  await app.openSession("s1")
+  end("s3", false)
+  hold.holdOpen = true
+  const b = app.openSession("s2")
+  const a = app.openSession("s1")
+  const c = app.openSession("s3").catch(() => {})
+  const d = app.openSession("s1")
+  await waitFor(() => held.opens.length === 4, "the opens")
+  held.opens.shift()!()
+  held.opens.shift()!()
+  await b
+  await a
+  ui({ type: "ui", ui_id: "n1", session_id: "s1", piece: { kind: "notice", text: "from a script", level: "info" } })
+  ui({ type: "ui", ui_id: "p1", session_id: "s1", piece: { kind: "pick", title: "Pick", options: [{ label: "one" }] } })
+  ui({ type: "ui", ui_id: "p1", session_id: "s1", piece: { kind: "answered", ui_id: "p1" } })
+  ui({ type: "ui", ui_id: "k1", session_id: "s1", piece: { kind: "status", key: "k", text: "on" } })
+  expect(app.picker).toBeUndefined()
+  held.opens.shift()!()
+  await c
+  held.opens.shift()!()
+  await d
+  expect(app.session?.session_id).toBe("s1")
+  expect(app.transcript.items.filter((item) => item.kind === "notice" && item.text === "from a script").length).toBe(1)
+  // Answered while the connection was away: it stays closed.
+  expect(app.picker).toBeUndefined()
+  // Status is cleared when the thread is drawn again: it comes back.
+  expect(app.segments.get("k")).toBeDefined()
+})
+
+test("a thread that does not open after one overtaken put the connection back runs the shown thread's script pieces once", async () => {
+  const { app, hold, held, end, ui } = fake()
+  await app.openSession("s3")
+  await app.openSession("s2")
+  await app.openSession("s1")
+  end("s3", false)
+  hold.holdOpen = true
+  const b = app.openSession("s2").catch(() => {})
+  const a = app.openSession("s1").catch(() => {})
+  const c = app.openSession("s3").catch(() => {})
+  await waitFor(() => held.opens.length === 3, "the opens")
+  hold.holdOpen = false
+  held.opens.shift()!()
+  await b
+  held.opens.shift()!()
+  await a
+  ui({ type: "ui", ui_id: "n1", session_id: "s1", piece: { kind: "notice", text: "from a script", level: "info" } })
+  ui({ type: "ui", ui_id: "p1", session_id: "s1", piece: { kind: "pick", title: "Pick", options: [{ label: "one" }] } })
+  ui({ type: "ui", ui_id: "p1", session_id: "s1", piece: { kind: "answered", ui_id: "p1" } })
+  held.opens.shift()!()
+  await c
+  await Bun.sleep(20)
+  expect(app.session?.session_id).toBe("s1")
+  expect(app.transcript.items.filter((item) => item.kind === "notice" && item.text === "from a script").length).toBe(1)
+  expect(app.picker).toBeUndefined()
+})
+
 test("the chat picker's filter typed while a thread opens stays in the picker", async () => {
   const { app, hold, held, advance } = fake()
   await app.openSession("s2")

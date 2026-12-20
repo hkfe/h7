@@ -1794,8 +1794,11 @@ export class App {
       return this.changed()
     }
     // The thread the connection is on, not shown again yet: kept for when
-    // it is (see `behind`). Pieces of a thread this window is not on go no further.
-    if (id && id === this.behind?.id) this.behind.later.push({ ui: message })
+    // it is (see `behind`). Of the thread shown, only status and panel
+    // pieces: drawing it again clears just those, the rest ran already.
+    // Pieces of a thread this window is not on go no further.
+    const redrawn = !elsewhere && piece.kind !== "status" && piece.kind !== "panel"
+    if (id && id === this.behind?.id && !redrawn) this.behind.later.push({ ui: message })
     if (id && id !== this.session?.session_id) return
     this.piece(message)
     this.changed()
