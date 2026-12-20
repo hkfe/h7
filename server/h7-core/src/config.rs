@@ -151,23 +151,10 @@ fn text_of(bytes: &[u8]) -> Result<&str, ConfigError> {
 /// held for the whole read, change and write.
 static WRITING: Mutex<()> = Mutex::new(());
 
-/// Keys H7 itself reads at the top of `config.toml`, and names under
-/// `[plugins]` that are H7's (`allowed`, `disabled`): a plugin's settings
-/// never live there.
-pub const RESERVED: &[&str] = &[
-    "allowed",
-    "disabled",
-    "dev",
-    "h7",
-    "core",
-    "plugins",
-    "registry",
-    "settings",
-    "lock",
-    "builtin",
-    "channel",
-    "manager-core",
-    "claude",
+/// Keys H7 itself reads at the top of `config.toml`, besides the names no
+/// plugin may take ([`h7_manifest::RESERVED`], which has `[plugins]`'s own
+/// `allowed` and `disabled`): a plugin's settings never live there.
+const CONFIG_KEYS: &[&str] = &[
     "model",
     "permission_mode",
     "effort",
@@ -178,6 +165,12 @@ pub const RESERVED: &[&str] = &[
     "registry_ref",
     "registry_repo",
 ];
+
+/// Whether `name` is H7's, not a plugin's: a reserved plugin name or a
+/// top-level key of `config.toml`.
+pub fn reserved(name: &str) -> bool {
+    h7_manifest::RESERVED.contains(&name) || CONFIG_KEYS.contains(&name)
+}
 
 /// How long a writer waits for another to finish (a stopped `h7-server
 /// config` holding the lock must not hang the server).
@@ -414,7 +407,7 @@ pub fn reset(
     keys: &[&str],
     based_on: Option<&Rev>,
 ) -> Result<Rev, ConfigError> {
-    if RESERVED.contains(&plugin) {
+    if reserved(plugin) {
         return Err(ConfigError::Reserved(plugin.to_string()));
     }
     edit(home, based_on, |doc| {
@@ -477,7 +470,7 @@ pub fn set_plugin_settings(
     if plugin == "plugins" || plugin.is_empty() {
         return Err(ConfigError::Reserved(plugin.to_string()));
     }
-    let legacy = !RESERVED.contains(&plugin);
+    let legacy = !reserved(plugin);
     let mut values = Vec::new();
     for change in changes {
         let value = match &change.value {
@@ -741,7 +734,8 @@ mod tests {
     fn h7s_own_tables_are_not_a_plugins_to_reset() {
         let h = home("[plugins]\ndisabled = ['x']\n\n[plugins.allowed]\nx = ['bypass']\n");
         let before = text(&h);
-        for name in ["allowed", "disabled", "plugins", "model"] {
+        let names = h7_manifest::RESERVED.iter().copied();
+        for name in names.chain(["model", "registry_ref"]) {
             let err = reset(h.path(), name, &["x", "disabled"], None).unwrap_err();
             assert!(matches!(err, ConfigError::Reserved(_)), "{err}");
         }

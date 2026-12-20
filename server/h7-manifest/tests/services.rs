@@ -151,3 +151,69 @@ fn a_schema_1_folder_warns_once_from_its_headers() {
         m.warnings
     );
 }
+
+// The headers replace plugin.toml's list, so its warnings go too: the old
+// filter rebuilt the name from the message ("old name" read as "old").
+#[test]
+fn a_schema_1_folder_drops_every_warning_about_the_replaced_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("probe");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.toml"),
+        "name = \"probe\"\nversion = \"0.1.0\"\npermissions = [\"old name\", \"network\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("init.luau"),
+        "--! permissions: model\nreturn {}\n",
+    )
+    .unwrap();
+    let m = h7_manifest::parse_dir(&plugin).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert_eq!(m.permissions.names(), ["model"]);
+}
+
+// Header warnings named no file: in a plugin of several modules the bad
+// `--!` line could not be found.
+#[test]
+fn schema_1_header_warnings_say_where() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("probe");
+    std::fs::create_dir_all(plugin.join("lib")).unwrap();
+    std::fs::write(
+        plugin.join("init.luau"),
+        "--! permissions: model\nreturn {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("lib").join("util.luau"),
+        "local x = 1\n  --!  permissions: run, bogus\n--! run: gh, -helper\nreturn x\n",
+    )
+    .unwrap();
+    let m = h7_manifest::parse_dir(&plugin).unwrap_or_else(|p| panic!("{p:?}"));
+    let at = |text: &str| {
+        let p = (m.warnings.iter())
+            .find(|p| p.message.contains(text))
+            .unwrap_or_else(|| panic!("{text}: {:?}", m.warnings));
+        let (file, line, column) = p.at.clone().expect("a place");
+        assert!(file.ends_with("util.luau"), "{file}");
+        (line, column)
+    };
+    assert_eq!(at("bogus is not a permission"), (2, 26));
+    assert_eq!(at("\"-helper\" is not a program name"), (3, 14));
+    assert_eq!(m.warnings.len(), 2, "{:?}", m.warnings);
+    assert_eq!(m.permissions.names(), ["model", "run"]);
+    assert_eq!(m.permissions.run.as_ref().unwrap().items, ["gh"]);
+}
+
+// A plugin with many bad names gets at most the problem cap, not one each.
+#[test]
+fn schema_1_header_warnings_are_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("probe.luau");
+    let names: Vec<String> = (0..300).map(|i| format!("bad{i}")).collect();
+    std::fs::write(&file, format!("--! permissions: {}\n", names.join(", "))).unwrap();
+    let m = h7_manifest::parse_loose(&file).unwrap_or_else(|p| panic!("{p:?}"));
+    assert_eq!(m.warnings.len(), 100);
+}

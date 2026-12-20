@@ -103,3 +103,12 @@ pub fn with_reason() -> impl Iterator<Item = &'static str> {
         .filter(|s| s.form == Form::Reason)
         .map(|s| s.key)
 }
+
+/// The keys a schema-1 plugin may declare: all but those declared with
+/// hosts. `h7-manifest services` prints them for `scripts/registry.py`.
+pub fn schema_1_keys() -> impl Iterator<Item = &'static str> {
+    SERVICES
+        .iter()
+        .filter(|s| s.form != Form::Hosts)
+        .map(|s| s.key)
+}

@@ -45,14 +45,11 @@ pub const MAX_OUTPUT: usize = 1 << 20;
 /// process it left behind keeps writing; then the run ends with what came.
 const AFTER_EXIT: Duration = Duration::from_secs(2);
 
-/// Whether `cmd` is a bare program name: no path, no shell syntax.
+/// Whether `cmd` is a bare program name: no path, no shell syntax, and not
+/// starting with `-` or `.` (it could pass for an option or be hidden).
+/// The same rule as a manifest's `run` programs and `plugin allow run:<program>`.
 pub fn bare(cmd: &str) -> bool {
-    !cmd.is_empty()
-        && cmd.len() <= 64
-        && cmd
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-        && !cmd.starts_with('.')
+    h7_manifest::program_name(cmd)
 }
 
 /// The executable `cmd` names on `path`: on Windows only an `.exe` (a
@@ -347,6 +344,8 @@ mod tests {
             "gh;rm",
             "gh args",
             ".hidden",
+            "-helper",
+            "--version",
             "a|b",
         ] {
             assert!(!bare(bad), "{bad}");

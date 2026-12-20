@@ -777,14 +777,16 @@ pub fn declared(code: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The programs a script declares it runs: `--! run: gh, git`.
+/// The programs a script declares it runs: `--! run: gh, git`. A name that
+/// is not a bare program name ([`h7_manifest::program_name`]) is left out,
+/// as the manifest reader leaves it out.
 pub fn declared_runs(code: &str) -> BTreeSet<String> {
     (code.lines())
         .filter_map(|l| l.trim().strip_prefix("--!"))
         .filter_map(|l| l.trim().strip_prefix("run:"))
         .flat_map(|l| l.split([',', ' ']))
         .map(str::trim)
-        .filter(|p| !p.is_empty())
+        .filter(|p| h7_manifest::program_name(p))
         .map(String::from)
         .collect()
 }

@@ -63,21 +63,53 @@ KEYS = {"name", "version", "description", "author", "requires", "min_h7"}
 OPTIONAL = {"schema", "permissions", "run", "default"}
 
 
-def schema_1_permissions(services_rs: Path) -> set[str]:
-    """What a schema-1 plugin may ask the user for: the service registry's
-    keys (server/h7-manifest/src/services.rs), less those declared with
-    hosts, which need a schema-2 plugin.toml."""
-    text = services_rs.read_text(encoding="utf-8")
-    keys = set(re.findall(r'\breason\("([a-z_]+)"\)', text))
-    for key, form in re.findall(r'key:\s*"([a-z_]+)",\s*form:\s*Form::(\w+)', text):
+def schema_1_permissions(text: str) -> set[str]:
+    """What a schema-1 plugin may ask the user for: the keys of ``SERVICES``
+    in server/h7-manifest/src/services.rs, less those declared with hosts,
+    which need a schema-2 plugin.toml. Raises ValueError when the table is
+    not where it was or has an entry this cannot read: the parse must not
+    quietly drop a key. ``registry_problems`` checks the result against the
+    h7-manifest binary's own list when that is built."""
+    text = re.sub(r"//[^\n]*", "", text)
+    table = re.search(r"pub const SERVICES: &\[Service\] = &\[(.*?)\n\];", text, re.DOTALL)
+    if not table:
+        raise ValueError("services.rs: no SERVICES table")
+    body = table[1]
+    keys: set[str] = set()
+    entries = re.findall(r'\breason\("([^"]*)"\)', body)
+    keys.update(entries)
+    structs = re.findall(r'Service\s*\{\s*key:\s*"([^"]*)",\s*form:\s*Form::(\w+)', body)
+    for key, form in structs:
         if form != "Hosts":
             keys.add(key)
+    found = len(entries) + len(structs)
+    listed = body.count("reason(") + len(re.findall(r"\bService\s*\{", body))
+    bad = [k for k in [*entries, *(k for k, _ in structs)] if not re.fullmatch(r"[a-z][a-z0-9_]*", k)]
+    if not found or found != listed or bad:
+        raise ValueError(f"services.rs: cannot read the SERVICES table ({found} of {listed} entries; bad keys {bad})")
     return keys
+
+
+def registry_problems(tool: Path | None) -> list[str]:
+    """Problems when PERMISSIONS is not what the h7-manifest binary says (it
+    reads the table itself). None without the binary."""
+    if tool is None:
+        return []
+    shown = subprocess.run([str(tool), "services"], capture_output=True, text=True, encoding="utf-8")
+    if shown.returncode != 0:
+        return [f"h7-manifest services failed: {shown.stderr.strip() or shown.returncode}"]
+    real = set(shown.stdout.split())
+    if real != PERMISSIONS:
+        return [
+            "scripts/registry.py reads the schema-1 permissions as"
+            f" {sorted(PERMISSIONS)}, but h7-manifest has {sorted(real)}: fix schema_1_permissions"
+        ]
+    return []
 
 
 # What a plugin may ask the user for; H7 reads them from init.luau's
 # `--! permissions: model` line, so the two must agree.
-PERMISSIONS = schema_1_permissions(ROOT / "server/h7-manifest/src/services.rs")
+PERMISSIONS = schema_1_permissions((ROOT / "server/h7-manifest/src/services.rs").read_text(encoding="utf-8"))
 EMBED = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]*(?:\.luau|plugin\.toml))"')
 HEADER = re.compile(r"^\s*--!\s*permissions:(.*)$", re.MULTILINE)
 # The programs a plugin with the `run` permission runs: `--! run: gh, git`.
@@ -614,6 +646,7 @@ def run(command: str, root: Path, *, report_history: bool) -> int:
     index, current, problems = load(root)
     problems += embedding_problems(root)
     problems += version_problems(root, index)
+    problems += registry_problems(manifest_tool(root))
     if problems:
         raise core.Failure("\n".join(problems))
     full = index_v2(root, current)

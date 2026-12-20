@@ -85,6 +85,8 @@ GROUPS = {
         "server/h7-claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "scripts/registry.py",
+        # registry.py reads the schema-1 permissions from it.
+        "server/h7-manifest/src/services.rs",
         ".github/workflows/dispatch-bot.yml",
         ".github/dispatch-app.json",
         # Shared fixtures (tools/test_contract_fixtures.py checks them).

@@ -667,16 +667,41 @@ mod tests {
         }
     }
 
-    // `plugin allow` took `run:.git`, a program the manifest refuses.
+    // `plugin allow` took `run:.git`, a program the manifest refuses; the
+    // runtime and the `--! run:` readers took `-helper`, which no grant
+    // could allow. Every layer takes the same programs.
     #[test]
-    fn plugin_allow_takes_the_programs_the_manifest_takes() {
-        for program in ["git", "_x", "a.b-c", ".git", "-git", "a b", ""] {
+    fn plugin_allow_takes_the_programs_the_manifest_takes() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("probe.luau");
+        for program in [
+            "git",
+            "_x",
+            "a.b-c",
+            "9p",
+            ".git",
+            "-git",
+            "--version",
+            "a|b",
+            "",
+        ] {
+            let takes = h7_manifest::program_name(program);
+            let allowed = allowable(&format!("run:{program}")).is_some();
+            assert_eq!(allowed, takes, "plugin allow: {program}");
+            assert_eq!(h7_core::run::bare(program), takes, "runtime: {program}");
+            let header = format!("--! permissions: run\n--! run: {program}\nreturn {{}}\n");
+            let runtime = h7_lua::declared_runs(&header);
+            assert_eq!(runtime.contains(program), takes, "h7-lua header: {program}");
+            fs::write(&file, &header)?;
+            let m = h7_manifest::parse_loose(&file).unwrap_or_else(|p| panic!("{p:?}"));
+            let listed = m.permissions.run.as_ref().map(|r| r.items.clone());
             assert_eq!(
-                allowable(&format!("run:{program}")).is_some(),
-                h7_manifest::program_name(program),
-                "{program}"
+                listed.unwrap_or_default().iter().any(|p| p == program),
+                takes,
+                "manifest header: {program}"
             );
         }
+        Ok(())
     }
 
     #[test]

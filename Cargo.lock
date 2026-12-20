@@ -452,6 +452,7 @@ dependencies = [
  "h7-claude",
  "h7-codex",
  "h7-history",
+ "h7-manifest",
  "proptest",
  "serde",
  "serde_json",

@@ -112,6 +112,9 @@ struct Ck<'a> {
     problems: Vec<Problem>,
     /// Schema 1: wrong values are warnings and are left out.
     lenient: bool,
+    /// Schema 1 in a folder: the `--!` headers give the permissions, so
+    /// the `permissions` list's names are not checked (only its shape).
+    headers_rule: bool,
 }
 
 impl Ck<'_> {
@@ -333,6 +336,12 @@ fn path_of(at: &[String], key: &str) -> Vec<String> {
 /// Reads one `plugin.toml`. `file` names it in problems. Schema 1 (no
 /// `schema` key) is read leniently; schema 2 strictly.
 pub fn parse(text: &str, file: &str) -> Result<crate::Manifest, Vec<Problem>> {
+    parse_as(text, file, false)
+}
+
+/// [`parse`]; with `headers_rule`, a schema-1 `permissions` list is only
+/// checked for its shape ([`parse_dir`] reads the headers instead).
+fn parse_as(text: &str, file: &str, headers_rule: bool) -> Result<Manifest, Vec<Problem>> {
     if text.len() > MAX_MANIFEST {
         return Err(vec![Problem::core(
             "",
@@ -369,6 +378,7 @@ pub fn parse(text: &str, file: &str) -> Result<crate::Manifest, Vec<Problem>> {
         plugin,
         problems: Vec::new(),
         lenient: false,
+        headers_rule,
     };
     let schema = match doc.table.get("schema") {
         None => 1,
@@ -519,8 +529,10 @@ fn v1(ck: &mut Ck<'_>) -> Option<Manifest> {
             },
         );
     }
-    for perm in ck.strings(t, &[], "permissions", false).unwrap_or_default() {
-        if let Some(message) = add_v1_permission(&mut m.permissions, &perm, &[]) {
+    let listed = ck.strings(t, &[], "permissions", false).unwrap_or_default();
+    let checked = if ck.headers_rule { Vec::new() } else { listed };
+    for perm in &checked {
+        if let Some(message) = add_v1_permission(&mut m.permissions, perm, &[]) {
             ck.bad(path!["permissions"], message);
         }
     }
@@ -1330,27 +1342,92 @@ fn check_range(ck: &mut Ck<'_>, p: &[String], what: &str, min: Option<u32>, max:
     }
 }
 
-/// The `--!` header lines of a script: `(permissions, programs)`.
-fn headers(code: &str) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut perms = BTreeSet::new();
-    let mut runs = BTreeSet::new();
-    for line in code.lines().filter_map(|l| l.trim().strip_prefix("--!")) {
-        let line = line.trim();
-        let (set, rest) = if let Some(rest) = line.strip_prefix("permissions:") {
+/// A name on a `--!` header line, and where: file, line and column (from 1).
+struct Named {
+    name: String,
+    at: (String, u32, u32),
+}
+
+/// The names on the `--!` header lines of script `file`: `(permissions,
+/// programs)`.
+fn headers(file: &str, code: &str) -> (Vec<Named>, Vec<Named>) {
+    let mut perms = Vec::new();
+    let mut runs = Vec::new();
+    for (i, line) in code.lines().enumerate() {
+        let Some(rest) = line.trim_start().strip_prefix("--!") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let (list, rest) = if let Some(rest) = rest.strip_prefix("permissions:") {
             (&mut perms, rest)
-        } else if let Some(rest) = line.strip_prefix("run:") {
+        } else if let Some(rest) = rest.strip_prefix("run:") {
             (&mut runs, rest)
         } else {
             continue;
         };
-        set.extend(
-            rest.split([',', ' '])
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .map(String::from),
-        );
+        // `rest` ends `line`, so its names' columns count from there.
+        let mut column = line.len() - rest.len();
+        for word in rest.split([',', ' ']) {
+            let start = column + (word.len() - word.trim_start().len());
+            column += word.len() + 1;
+            let word = word.trim();
+            if word.is_empty() {
+                continue;
+            }
+            let line_no = u32::try_from(i + 1).unwrap_or(u32::MAX);
+            let col = u32::try_from(line[..start].chars().count() + 1).unwrap_or(u32::MAX);
+            list.push(Named {
+                name: word.to_string(),
+                at: (file.to_string(), line_no, col),
+            });
+        }
     }
     (perms, runs)
+}
+
+/// A schema-1 header warning at `at`, within [`MAX_PROBLEMS`].
+fn warn_at(m: &mut Manifest, at: (String, u32, u32), message: String) {
+    if m.warnings.len() < MAX_PROBLEMS {
+        let mut p = v1_warning(&m.name, message);
+        p.at = Some(at);
+        m.warnings.push(p);
+    }
+}
+
+/// Schema 1: `m`'s permissions are the `--!` headers of `scripts` (file,
+/// code). A name the service registry does not back, or a program that is
+/// not a bare name ([`program_name`]), is left out with a warning at it.
+fn v1_headers(m: &mut Manifest, scripts: &[(String, String)]) {
+    let mut perms: BTreeMap<String, (String, u32, u32)> = BTreeMap::new();
+    let mut runs: BTreeMap<String, (String, u32, u32)> = BTreeMap::new();
+    for (file, code) in scripts {
+        let (p, r) = headers(file, code);
+        for (into, named) in [(&mut perms, p), (&mut runs, r)] {
+            for n in named {
+                into.entry(n.name).or_insert(n.at);
+            }
+        }
+    }
+    let mut programs = Vec::new();
+    for (program, at) in runs {
+        if program_name(&program) {
+            programs.push(program);
+        } else {
+            warn_at(
+                m,
+                at,
+                format!(
+                    "{program:?} is not a program name: a bare name that starts with a letter, digit or _"
+                ),
+            );
+        }
+    }
+    m.permissions = Permissions::default();
+    for (perm, at) in perms {
+        if let Some(message) = add_v1_permission(&mut m.permissions, &perm, &programs) {
+            warn_at(m, at, message);
+        }
+    }
 }
 
 /// Every `*.luau` file of a folder, recursively, sorted.
@@ -1387,7 +1464,7 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
         .unwrap_or_default();
     let file = dir.join("plugin.toml");
     let mut m = match std::fs::read_to_string(&file) {
-        Ok(text) => parse(&text, &file.to_string_lossy())?,
+        Ok(text) => parse_as(&text, &file.to_string_lossy(), true)?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if !dir.join("init.luau").is_file() {
                 return Err(vec![Problem::core(
@@ -1425,29 +1502,14 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
         }
     };
     if m.schema == 1 {
-        let mut perms = BTreeSet::new();
-        let mut runs = BTreeSet::new();
-        for f in luau_files(dir) {
-            if let Ok(code) = std::fs::read_to_string(&f) {
-                let (p, r) = headers(&code);
-                perms.extend(p);
-                runs.extend(r);
-            }
-        }
-        let runs: Vec<String> = runs.into_iter().collect();
-        // The headers replace plugin.toml's list, and its warnings about
-        // names with it (not those about its shape).
-        m.permissions = Permissions::default();
-        m.warnings.retain(|w| {
-            let name = w.message.split(' ').next().unwrap_or_default();
-            w.key.first().is_none_or(|k| k != "permissions")
-                || services::schema_1_problem(name).as_deref() != Some(w.message.as_str())
-        });
-        for perm in &perms {
-            if let Some(message) = add_v1_permission(&mut m.permissions, perm, &runs) {
-                m.warnings.push(v1_warning(&m.name, message));
-            }
-        }
+        let scripts: Vec<(String, String)> = luau_files(dir)
+            .into_iter()
+            .filter_map(|f| {
+                let code = std::fs::read_to_string(&f).ok()?;
+                Some((f.to_string_lossy().into_owned(), code))
+            })
+            .collect();
+        v1_headers(&mut m, &scripts);
     }
     Ok(m)
 }
@@ -1483,13 +1545,7 @@ pub fn parse_loose(file: &Path) -> Result<Manifest, Vec<Problem>> {
             .with_level(Level::Warn),
         );
     }
-    let (perms, runs) = headers(&code);
-    let runs: Vec<String> = runs.into_iter().collect();
-    for perm in &perms {
-        if let Some(message) = add_v1_permission(&mut m.permissions, perm, &runs) {
-            m.warnings.push(v1_warning(&name, message));
-        }
-    }
+    v1_headers(&mut m, &[(file.to_string_lossy().into_owned(), code)]);
     Ok(m)
 }
 

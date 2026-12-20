@@ -1163,6 +1163,38 @@ class RegistryScriptTest(Base):
             {"model", "presence", "run", "agents", "bypass", "sessions", "notify", "history", "manage", "guard"},
         )
 
+    def test_schema_1_permissions_fail_rather_than_drop_a_key(self):
+        table = (
+            "// reason(\"commented\"),\n"
+            "pub const SERVICES: &[Service] = &[\n"
+            "    reason(\"model\"), // reason(\"note\")\n"
+            "    reason(\"v2\"),\n"
+            "    Service {\n        key: \"web\",\n        form: Form::Hosts,\n        hook: false,\n    },\n"
+            "];\n"
+        )
+        self.assertEqual(registry_script.schema_1_permissions(table), {"model", "v2"})
+        for broken in (
+            "",
+            table.replace("SERVICES", "LIST"),
+            table.replace('reason("v2")', "reason(V2)"),
+            table.replace('reason("v2")', 'reason("Bad-Key")'),
+            table.replace("key: \"web\",", "name: \"web\","),
+        ):
+            with self.assertRaises(ValueError):
+                registry_script.schema_1_permissions(broken)
+
+    def test_check_fails_when_h7_manifest_lists_other_permissions(self):
+        fake = mock.Mock(returncode=0, stdout="model\nextra\n", stderr="")
+        with mock.patch.object(registry_script.subprocess, "run", return_value=fake):
+            problems = registry_script.registry_problems(Path("h7-manifest"))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("h7-manifest has ['extra', 'model']", problems[0])
+        self.assertEqual(registry_script.registry_problems(None), [])
+
+    @unittest.skipUnless(registry_script.manifest_tool(REPO), "needs the h7-manifest binary (H7_MANIFEST)")
+    def test_schema_1_permissions_are_what_h7_manifest_says(self):
+        self.assertEqual(registry_script.registry_problems(registry_script.manifest_tool(REPO)), [])
+
     def test_check_refuses_the_index_permission(self):
         self.w.plugin("finder", code="--! permissions: index\nreturn nil\n")
         (self.w.root / "plugin-registry/finder/plugin.toml").write_text(
