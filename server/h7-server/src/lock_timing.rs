@@ -30,6 +30,9 @@ pub struct Held {
     pub wait: Duration,
     /// From getting the lock to letting it go.
     pub hold: Duration,
+    /// When it was let go, in Unix microseconds: a hold told later, once
+    /// an outer one is let go, still keeps its own time.
+    pub at_us: u64,
 }
 
 /// Where a [`Held`] goes: the tap, or a test's list.
@@ -127,15 +130,20 @@ impl<T> Drop for Timed<'_, T> {
         // The hold ends here, before letting go; then let go, so the sink
         // never runs under the lock, nor under any other timed lock this
         // thread holds: those wait for the outermost to be let go.
-        let timing =
-            (self.timing.take()).map(|t| ((t.clock)().saturating_duration_since(t.got), t));
+        let timing = (self.timing.take()).map(|t| {
+            let hold = (t.clock)().saturating_duration_since(t.got);
+            (hold, crate::tap::now_us(), t)
+        });
         drop(self.guard.take());
-        let Some((hold, t)) = timing else { return };
+        let Some((hold, at_us, t)) = timing else {
+            return;
+        };
         let held = Held {
             lock: t.lock,
             site: t.site,
             wait: t.wait,
             hold,
+            at_us,
         };
         let still = HELD.with(|n| {
             n.set(n.get().saturating_sub(1));
@@ -267,8 +275,12 @@ mod tests {
         drop(inner.lock_into(Location::caller(), Some(keep), Instant::now));
         // Telling it now would count toward the outer hold.
         assert_eq!(told("test.inner"), 0);
+        thread::sleep(Duration::from_millis(2));
         drop(held);
         assert_eq!((told("test.inner"), told("test.outer")), (1, 1));
+        // Told late, the inner hold still keeps the time it was let go.
+        let (inner_at, outer_at) = (seen("test.inner")[0].at_us, seen("test.outer")[0].at_us);
+        assert!(inner_at < outer_at, "{inner_at} {outer_at}");
         // Nothing is left waiting: the next hold is told at once.
         drop(inner.lock_into(Location::caller(), Some(keep), Instant::now));
         assert_eq!(told("test.inner"), 2);

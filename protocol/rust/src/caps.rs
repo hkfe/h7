@@ -28,6 +28,7 @@ pub const DEBUG: &str = "debug";
 
 /// The tap's `lock` kind: a server without it takes a filter naming
 /// `lock` but never sends one, so `h7 debug --kind lock` checks first.
+/// A client not granted it may not name `lock` (`forbidden`).
 pub const DEBUG_LOCK: &str = "debug.lock";
 
 /// Every capability this build can grant.

@@ -785,11 +785,21 @@ async fn debug_request(
     }
     match message {
         ClientMessage::DebugTap { filter, .. } => {
+            let filter = filter.unwrap_or_default();
+            // Nothing gated by a capability the client did not get.
+            if filter.wants(TapKind::Lock) && !conn.has(caps::DEBUG_LOCK) {
+                conn.error(
+                    Some(id),
+                    ErrorCode::Forbidden,
+                    "the lock kind needs the debug.lock capability",
+                );
+                return None;
+            }
             // The old tap stops first: one stream per client, and no
             // record of it comes after this reply. Records of the new
             // one come after it.
             *tapping = None;
-            let mut started = tap::Tapping::start(conn.clone(), filter.unwrap_or_default());
+            let mut started = tap::Tapping::start(conn.clone(), filter);
             conn.ok(id, json!({}));
             started.go();
             *tapping = Some(started);

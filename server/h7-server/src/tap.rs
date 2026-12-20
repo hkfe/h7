@@ -211,7 +211,10 @@ pub fn lock_held(held: crate::lock_timing::Held) {
     }
     emit(|| {
         let site = crate::lock_timing::site_name(held.site);
-        lock_record(held.lock, &site, held.wait, held.hold)
+        let mut record = lock_record(held.lock, &site, held.wait, held.hold);
+        // Its own time, not when it was told.
+        record.ts_us = held.at_us;
+        record
     });
 }
 

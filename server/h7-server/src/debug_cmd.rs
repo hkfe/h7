@@ -56,6 +56,10 @@ filters (each but --grep may repeat, or take a comma-separated list):
                      what a person typed or a model said
   --count N          stop after N records
 
+\"Only when named\" is for live tapping. Reading a recording (view, stats,
+chrome) keeps its plugin and lock records unless --kind names others;
+Claude's own lines still show only when named.
+
 chrome writes a recording as a Chrome trace for ui.perfetto.dev or
 chrome://tracing: each request a span from send to reply, the rest marks
 in time; names, ids and error codes only, no message or log text.";
@@ -990,6 +994,8 @@ mod tests {
         assert_eq!(read_back(vec![TapKind::ClaudeOut]), [TapKind::ClaudeOut]);
         // Naming other kinds still leaves them out.
         assert_eq!(read_back(vec![TapKind::Log]), [TapKind::Log]);
+        // And the help says so, apart from live tapping.
+        assert!(USAGE.contains("Reading a recording (view, stats,\nchrome) keeps"));
     }
 
     #[test]
