@@ -874,11 +874,7 @@ impl Session {
             Some(stopping) if stopping.generation == generation => {
                 // Held again for an ask shown after it went: it goes again
                 // once that closes.
-                stopping.sent = if shown {
-                    None
-                } else {
-                    stopping.sent.or(now)
-                };
+                stopping.sent = if shown { None } else { stopping.sent.or(now) };
                 stopping.turn |= busy;
                 true
             }
