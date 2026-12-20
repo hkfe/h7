@@ -84,6 +84,13 @@ test("List: too many to fit, it scrolls to the selection and counts what is hidd
   expect(draw(list(ids, { selected: "f" }), 12, { rows: 4 })).toEqual(["  ↑ 3 more  ", "  d         ", "  e         ", "▌ f         "])
 })
 
+test("List: under three rows high it shows the selection without the more rows", () => {
+  const ids = ["a", "b", "c", "d"]
+  expect(draw(list(ids, { selected: "c", height: 1 }), 6)).toEqual(["▌ c   "])
+  expect(draw(list(ids, { selected: "c", height: 2 }), 6)).toEqual(["  b   ", "▌ c   "])
+  expect(draw(list(ids, { selected: "a", height: 2 }), 6)).toEqual(["▌ a   ", "  b   "])
+})
+
 test("List: without colour the selection is its mark only", () => {
   const { lines } = renderView(list(["a", "b"]), 4, { color: "none" })
   expect(lines.map((l) => plain(l))).toEqual(["▌ a ", "  b "])
@@ -214,6 +221,17 @@ test("Table: empty, its empty text; measured, its columns", () => {
   expect(draw(table(), 32)[0]).toContain("loaded")
 })
 
+test("Table: a column with no min is as wide as its widest cell, at most its max", () => {
+  const cols = (state: Record<string, unknown>) => [{ key: "name", min: 6 }, { key: "state", title: "State", ...state }]
+  const t = (state: Record<string, unknown>, more: Record<string, unknown> = {}) => table({ columns: cols(state), ...more })
+  expect(draw(t({}), 20)).toEqual(["▌    git     loaded ", "     motion  lazy   "])
+  // Measured as drawn.
+  expect(measure(t({}))).toBe(5 + 6 + 2 + 6 + 1)
+  expect(draw(t({ max: 4 }), 20)[0]).toBe("▌    git     loa…   ")
+  // With the header on, the title counts too.
+  expect(measure(t({ title: "Loaded state" }, { header: true }))).toBe(5 + 6 + 2 + 12 + 1)
+})
+
 test("Table keys: as a List's", () => {
   expect(press(table(), ["down"]).events).toEqual([{ path: [], event: "select", value: "motion" }])
   expect(viewKey(table(), "enter")?.event).toEqual({ event: "activate", value: "git" })
@@ -341,6 +359,28 @@ test("keys go to the focused collection first, then the ones around it", () => {
   // Focused on the tabs, the list inside is not asked.
   expect(viewKey(view, "down", { focus: [] })).toBeUndefined()
   expect(viewKey(view, "tab", { focus: [0] })?.path).toEqual([])
+})
+
+test("keys go only to collections that are drawn", () => {
+  // A Tabs draws its first child only.
+  const tabs = n("Tabs", { tabs: [{ id: "a", title: "A" }], selected: "a" }, [txt("x"), list(["x", "y"])])
+  expect(collectionPaths(tabs)).toEqual([[]])
+  expect(viewKey(tabs, "down")).toBeUndefined()
+  // A List under a closed Tree node is hidden; open, it takes the key.
+  const nested = (open: Record<string, boolean>) =>
+    n("Tree", { items: [{ id: "top" }, { id: "inner", depth: 1 }], open }, [txt("top"), list(["x", "y"])])
+  expect(collectionPaths(nested({}))).toEqual([[]])
+  expect(viewKey(nested({}), "down")).toEqual({ path: [] })
+  expect(collectionPaths(nested({ top: true }))).toEqual([[], [1]])
+  expect(viewKey(nested({ top: true }), "down")?.path).toEqual([1])
+  // A node drawn as its fallback draws no children as nodes.
+  expect(collectionPaths(n("Gizmo", { fallback: "?" }, [list(["x"])]))).toEqual([])
+  // A List scrolled out of sight, by the last draw's hits.
+  const ids = ["a", "b", "c", "d", "e"]
+  const outer = n("List", { items: ids.map((id) => ({ id })), height: 3 }, [...ids.slice(0, 4).map((id) => txt(id)), list(["x", "y"])])
+  const view = renderView(outer, 10)
+  expect(viewKey(outer, "down", { drawn: view.hits.map((h) => h.path) })).toEqual({ path: [], set: { selected: "b" }, event: { event: "select", value: "b" } })
+  expect(viewKey(outer, "down")?.path).toEqual([4])
 })
 
 test("a collection the client did not declare takes no keys", () => {

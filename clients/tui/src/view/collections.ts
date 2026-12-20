@@ -13,6 +13,12 @@
 //   heading?, dim?}]`; `{node: i}` draws child i in that place.
 // - Tabs: `tabs: [{id, title, badge?}]`; the first child is the content.
 //
+// This differs from the Luau sketch (`apis/ui/View.d.luau`) on purpose: a
+// Tree's `Nodes` (each with `Content` and nested `Children`) go on the
+// wire flat, as `items` in order with a depth, the contents as children;
+// a Tabs' `Content` is its first child. Plugins write the Luau shape; the
+// server maps it to this one.
+//
 // `selected` (and a Tree's `open`) is two-way. A key moves it here: the
 // client sets the prop in its own copy of the tree (`KeyResult.set`) and
 // sends the event (`select` with the id, `toggle` with the new `open`,
@@ -22,7 +28,7 @@
 
 import type { ViewEventKind, ViewNode } from "../protocol"
 import { type Placed, cutSpans, placeColumns } from "../ui/list"
-import { COMPONENT_NAMES, drawnAs } from "./components"
+import { COMPONENT_NAMES, SCHEMA, drawnAs } from "./components"
 import { type Grid, fromLines, grid, under } from "./layout"
 import type { Drawn } from "./node"
 import { type Line, type Style, oneRow, plain, span, width } from "./text"
@@ -100,6 +106,11 @@ interface Window {
 /** The items of `count` shown in `room` rows with item `sel` in sight; a marker row takes one item's place. */
 function scrollTo(count: number, room: number, sel: number): Window {
   if (count <= room) return { top: 0, end: count }
+  // Under three rows a marker would leave no room for the selection: no markers.
+  if (room < 3) {
+    const top = Math.max(0, Math.min(sel - room + 1, count - room))
+    return { top, end: top + room }
+  }
   let top = 0
   let shown = room
   // Settle the markers and the scroll together: each marker takes a row.
@@ -142,9 +153,10 @@ function scrolled(count: number, sel: number, w: number, h: number | undefined, 
   const room = Math.max(0, (h ?? Math.min(count + before.length, max)) - before.length)
   const { top, end } = scrollTo(count, room, Math.max(0, sel))
   const rows = [...before]
-  if (top > 0) rows.push(moreRow("↑", top, w, env))
+  const marks = room >= 3
+  if (marks && top > 0) rows.push(moreRow("↑", top, w, env))
   for (let i = top; i < end; i++) rows.push(row(i))
-  if (end < count) rows.push(moreRow("↓", count - end, w, env))
+  if (marks && end < count) rows.push(moreRow("↓", count - end, w, env))
   return column(rows.slice(0, before.length + room), w, h, env)
 }
 
@@ -240,17 +252,28 @@ interface Col {
   drop?: number
 }
 
-function columnsOf(v: unknown): Col[] {
+/** The columns `cellWidth` wants for a cell. */
+type CellWidth = (c: Cell | undefined) => number
+
+function cellWidthOf(env: Env): CellWidth {
+  return (c) => (c === undefined ? 0 : typeof c === "string" ? width(c) : env.natural(c.node))
+}
+
+/** A Table's columns. A column with no `min` has its widest cell (and its title, with the header on), at most its `max`. */
+function columnsOf(p: Props, rows: TableRow[], cellWidth: CellWidth): Col[] {
+  const v = p.columns
   if (!Array.isArray(v)) return []
   return v.flatMap((x): Col[] => {
     if (!isObj(x) || typeof x.key !== "string") return []
+    const key = x.key
     const title = str(x.title) === undefined ? undefined : oneRow(x.title as string)
     const cells = (n: unknown) => (num(n) === undefined ? undefined : Math.min(1000, Math.max(0, Math.floor(num(n)!))))
-    const min = cells(x.min) ?? Math.max(1, title ? width(title) : 1)
-    const col: Col = { key: x.key, min }
+    const most = cells(x.max)
+    const widest = () => Math.max(1, p.header === true && title ? width(title) : 0, ...rows.map((r) => cellWidth(r.cells[key])))
+    const min = cells(x.min) ?? Math.min(1000, most ?? Number.POSITIVE_INFINITY, widest())
+    const col: Col = { key, min }
     if (title !== undefined) col.title = title
     if (x.align === "left" || x.align === "right") col.align = x.align
-    const most = cells(x.max)
     if (most !== undefined) col.max = Math.max(min, most)
     if (x.flex === true) col.flex = true
     const drop = num(x.drop)
@@ -354,7 +377,7 @@ function tableRow(rows: TableRow[], i: number, placed: Placed[], w: number, sele
 export function drawTable(p: Props, w: number, h: number | undefined, max: number, env: Env): Drawn {
   const rows = rowsOf(p.rows)
   if (rows.length === 0) return emptyRows(p, w, h, max, env)
-  const placed = placeColumns(columnsOf(p.columns) as Parameters<typeof placeColumns>[0], w)
+  const placed = placeColumns(columnsOf(p, rows, cellWidthOf(env)) as Parameters<typeof placeColumns>[0], w)
   const sel = selectedAt(rows, p.selected)
   const header = p.header === true && max > 0 && (h === undefined || h > 0) ? [headerRow(placed, w, env)] : []
   return scrolled(rows.length, sel, w, h, max, (i) => tableRow(rows, i, placed, w, i === sel, env), env, header)
@@ -362,9 +385,9 @@ export function drawTable(p: Props, w: number, h: number | undefined, max: numbe
 
 /** The columns a Table wants: each column's widest cell (a flex one at least twice its min, so it is not dropped), the lead and gaps. */
 function measureTable(p: Props, env: Env): number {
-  const cols = columnsOf(p.columns)
   const rows = rowsOf(p.rows)
-  const cellWidth = (c: Cell | undefined) => (c === undefined ? 0 : typeof c === "string" ? width(c) : env.natural(c.node))
+  const cellWidth = cellWidthOf(env)
+  const cols = columnsOf(p, rows, cellWidth)
   const widths = cols.map((col) => {
     const want = Math.max(p.header === true && col.title ? width(col.title) : 0, ...rows.map((r) => cellWidth(r.cells[col.key])))
     const least = col.flex ? 2 * col.min : col.min
@@ -466,6 +489,8 @@ export interface KeyOptions {
   page?: number
   /** The components the client declared. Default all. */
   components?: readonly string[]
+  /** The paths of the nodes the last draw showed (`Rendered.hits`): a collection not among them takes no keys. Default: every collection that would be drawn. */
+  drawn?: readonly (readonly number[])[]
 }
 
 function props(node: ViewNode): Props {
@@ -476,6 +501,24 @@ function kids(node: ViewNode): ViewNode[] {
   return Array.isArray(node.c) ? node.c.filter((x) => isObj(x)) : []
 }
 
+/** The children a node draws, by index: a collection draws only some (a Tabs its content, a Tree the items it shows); a fallback none. */
+function drawnKids(t: string, p: Props, count: number): number[] {
+  switch (t) {
+    case "":
+      return []
+    case "List":
+      return itemsOf(p.items).map((i) => i.index)
+    case "Tree":
+      return shownTree(p).items.map((i) => i.index)
+    case "Table":
+      return rowsOf(p.rows).flatMap((r) => [...Object.values(r.cells), r.glyph, r.mark].flatMap((c) => (c !== undefined && typeof c !== "string" ? [c.node] : [])))
+    case "Tabs":
+      return [CONTENT]
+    default:
+      return SCHEMA.components[t]?.children ? Array.from({ length: count }, (_, i) => i) : []
+  }
+}
+
 /** The paths of the collections drawn in `tree`, parents before their children. */
 export function collectionPaths(tree: ViewNode, components: readonly string[] = COMPONENT_NAMES): number[][] {
   const known = new Set(components)
@@ -483,9 +526,13 @@ export function collectionPaths(tree: ViewNode, components: readonly string[] = 
   const walk = (node: ViewNode, path: number[]) => {
     const p = props(node)
     if (p.visible === false) return
-    const t = typeof node.t === "string" ? node.t : ""
-    if (COLLECTIONS.includes(t) && drawnAs(t, p, known) === t) out.push(path)
-    kids(node).forEach((c, i) => walk(c, [...path, i]))
+    const t = drawnAs(typeof node.t === "string" ? node.t : "", p, known)
+    if (COLLECTIONS.includes(t)) out.push(path)
+    const children = kids(node)
+    for (const i of [...new Set(drawnKids(t, p, children.length))].sort((a, b) => a - b)) {
+      const c = children[i]
+      if (c) walk(c, [...path, i])
+    }
   }
   walk(tree, [])
   return out
@@ -506,7 +553,10 @@ const prefixOf = (root: number[], path: number[]) => root.length <= path.length 
  */
 export function viewKey(tree: ViewNode, key: string, options: KeyOptions = {}): KeyResult | undefined {
   const focus = options.focus
-  const paths = collectionPaths(tree, options.components).filter((path) => focus === undefined || prefixOf(path, focus))
+  const drawn = options.drawn === undefined ? undefined : new Set(options.drawn.map((path) => path.join(",")))
+  const paths = collectionPaths(tree, options.components)
+    .filter((path) => focus === undefined || prefixOf(path, focus))
+    .filter((path) => drawn === undefined || drawn.has(path.join(",")))
   // Innermost first; among equals, the first drawn.
   const order = paths.map((path, i) => ({ path, i })).sort((a, b) => b.path.length - a.path.length || a.i - b.i)
   for (const { path } of order) {
