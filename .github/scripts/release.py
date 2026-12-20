@@ -273,12 +273,13 @@ def changelog_lines(body: str | None) -> list[str] | None:
     # `shown` has each line, blank where it is code.
     text = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL).replace("\r\n", "\n")
     shown = coauthor_check.visible(text).split("\n")
+    # What follows the last trailer outside code is a bot's: its own
+    # `## Changelog` section does not count. An earlier one is quoted text
+    # (a commit message pasted as is).
+    ends = [i for i, seen in enumerate(shown) if coauthor_check.is_trailer(seen)]
+    end = ends[-1] if ends else len(shown)
     section: list[tuple[str, str]] | None = None
-    for line, seen in zip(text.split("\n"), shown):
-        if coauthor_check.is_trailer(seen):
-            # What follows the trailer is a bot's: its own `## Changelog`
-            # section does not count.
-            break
+    for line, seen in zip(text.split("\n")[:end], shown[:end]):
         if re.match(r"^\s{0,3}#{1,2}(?:\s|$)", seen):
             if section is not None:
                 break
@@ -293,10 +294,8 @@ def changelog_lines(body: str | None) -> list[str] | None:
     for line, seen in section:
         line = line.rstrip()
         if coauthor_check.is_trailer(seen):
-            # The trailer, indented or not, outside code, as the co-author
-            # check reads it, ends the author's text: what follows is a
-            # bot's (a review summary).
-            break
+            # A quoted trailer, outside code, is no bullet.
+            continue
         m = re.match(r"^\s*[-*+]\s+(.*)$", line)
         if m:
             bullets.append(m.group(1).strip())

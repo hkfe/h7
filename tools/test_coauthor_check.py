@@ -30,12 +30,22 @@ def user(login):
     return {"login": login, "type": "Bot" if login.endswith("[bot]") else "User"}
 
 
-def commit(message, sha="a" * 40, parents=1, author="hkfe"):
-    return {"sha": sha, "commit": {"message": message}, "parents": [{"sha": "p"}] * parents, "author": user(author)}
+def commit(message, sha="a" * 40, parents=1, author="hkfe", email="hkfe@example.com"):
+    return {
+        "sha": sha,
+        "commit": {"message": message, "author": {"name": "x", "email": email}},
+        "parents": [{"sha": "p"}] * parents,
+        "author": user(author) if author else None,
+    }
 
 
-def pr(body="", branch="feature", author="hkfe", base="staging"):
-    return {"body": body, "head": {"ref": branch}, "base": {"ref": base}, "user": user(author)}
+def pr(body="", branch="feature", author="hkfe", base="staging", repo="hkfe/h7"):
+    return {
+        "body": body,
+        "head": {"ref": branch, "repo": {"full_name": repo} if repo else None},
+        "base": {"ref": base, "repo": {"full_name": "hkfe/h7"}},
+        "user": user(author),
+    }
 
 
 # Commit messages whose trailers git and the check must read alike.
@@ -349,6 +359,28 @@ class TrailerTest(unittest.TestCase):
         self.assertFalse(check.body_has_trailer("> ```\n> " + TRAILER + "\n> ```\n"))
         self.assertFalse(check.body_has_trailer("> > ~~~\n> > " + TRAILER + "\n"))
 
+    def test_an_html_blockquote_or_an_inline_pre_hides_its_text(self):
+        for body in (
+            "Their footer:\n<blockquote>\n" + TRAILER + "\n</blockquote>\n",
+            "Their footer:\n\n<blockquote>\n<pre>\nx\n</pre>\n" + TRAILER + "\n</blockquote>\n",
+            "Example: <pre>\n" + TRAILER + "\n</pre>\n",
+            "Example: <blockquote>\n\n" + TRAILER + "\n\n</blockquote>\n",
+        ):
+            self.assertFalse(check.body_has_trailer(body), body)
+            self.assertTrue(check.body_has_trailer(body + "\n" + TRAILER), body)
+        claude = "Co-Authored-By: Claude <noreply@anthropic.com>"
+        self.assertEqual(check.warnings(pr("Quoted:\n<blockquote>\n" + claude + "\n</blockquote>\n"), [commit("Fix a typo")]), [])
+        # In inline code, the tag quotes nothing.
+        self.assertTrue(check.body_has_trailer("Use `<pre>` here.\n" + TRAILER))
+
+    def test_a_comment_opener_in_code_over_lines_hides_nothing(self):
+        self.assertTrue(check.body_has_trailer("Use `a <!--\nb` here.\n\n" + TRAILER))
+        self.assertTrue(check.body_has_trailer("Use `a <!--\nb` here.\n" + TRAILER))
+        claude = "Co-Authored-By: Claude <noreply@anthropic.com>"
+        self.assertTrue(check.has_other_attribution(check.visible("Use `a <!--\nb` here.\n\n" + claude)))
+        # With no closing run in its paragraph, it opens a comment.
+        self.assertFalse(check.body_has_trailer("Use `a <!--\n\nb` " + TRAILER + "\n"))
+
     def test_inline_code_is_not_attribution(self):
         self.assertFalse(check.is_agent_text(check.visible("`Generated with Claude Code` is the default footer.")))
         self.assertFalse(check.is_agent_text(check.visible("`" + TRAILER + "`")))
@@ -468,6 +500,19 @@ class WarningsTest(unittest.TestCase):
         self.assertEqual(check.warnings(pr("Body", branch="dispatch/12"), commits), [])
         self.assertEqual(check.warnings(pr("Body", author="h7-dispatch[bot]"), commits), [])
 
+    def test_a_fork_branch_name_exempts_nothing(self):
+        claude = [commit("Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>")]
+        self.assertNotEqual(check.warnings(pr("Body", branch="dispatch/5", repo="someone/h7"), claude), [])
+        self.assertNotEqual(check.warnings(pr("Body", branch="dispatch/5", repo=None), claude), [])
+        signed = [commit("Fix\n\n" + TRAILER)]
+        for branch, base in (("staging", "v2"), ("master", "staging"), ("v2", "staging"),
+                             ("release/v0.4.0", "master"), ("back-merge/v0.4.0", "staging")):
+            found = check.warnings(pr("Body", branch=branch, base=base, repo="someone/h7"), signed)
+            self.assertEqual(len(found), 1, (branch, found))
+            self.assertIn("description has no h7-agent trailer", found[0])
+            # The same branch in this repo is an integration one.
+            self.assertEqual(check.warnings(pr("Body", branch=branch, base=base), signed), [], branch)
+
     def test_only_issue_branches_are_dispatch(self):
         commits = [commit("Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>")]
         for branch in ("dispatch/docs", "dispatch/12/x", "dispatch/"):
@@ -559,6 +604,12 @@ class WarningsTest(unittest.TestCase):
         self.assertTrue(check.is_agent_user({"login": "copilot"}))
         self.assertFalse(check.is_agent_user({"login": "github-actions[bot]", "type": "Bot"}))
         self.assertFalse(check.is_agent_user({"login": "hkfe", "type": "User"}))
+
+    def test_an_agent_git_address_marks_a_human_opened_pr(self):
+        for email in ("codex@openai.com", "noreply@anthropic.com", "Cursoragent@cursor.com"):
+            found = check.warnings(pr("Body"), [commit("Fix the bug", author=None, email=email)])
+            self.assertEqual(len(found), 2, (email, found))
+        self.assertEqual(check.warnings(pr("Body"), [commit("Fix the bug", author=None, email="ann@openai.com")]), [])
 
     def test_a_bot_authored_commit_marks_a_human_opened_pr(self):
         commits = [commit("One\n\n" + TRAILER, "1" * 40), commit("Fix the bug", "2" * 40, author="copilot-swe-agent[bot]")]

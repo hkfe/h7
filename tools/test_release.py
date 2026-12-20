@@ -198,6 +198,15 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         self.assertIsNone(release.changelog_lines("Body.\n\n" + trailer + "\n\n## Changelog\n- Bot bullet\n"))
         self.assertIsNone(release.changelog_lines("Body.\n\n" + trailer + "\n\n## Changelog\nNone\n"))
         self.assertEqual(release.changelog_lines("## Changelog\n- A.\n\n" + trailer + "\n\n## Changelog\nNone\n"), ["A."])
+        # A trailer quoted before the section (an HTML quote, an inline
+        # <pre> or a pasted commit message) ends nothing: the last one does.
+        for quote in (
+            "<blockquote>\n" + trailer + "\n</blockquote>",
+            "Example: <pre>\n" + trailer + "\n</pre>",
+            "Their commit:\n\nFix it\n\n" + trailer,
+        ):
+            body = quote + "\n\n## Changelog\n- A.\n\n" + trailer + "\n\n- Bot note\n"
+            self.assertEqual(release.changelog_lines(body), ["A."], quote)
         # A trailer quoted in a <pre> after other tags ends nothing.
         details = "## Changelog\n- One\n<details><summary>Example</summary><pre>\n" + trailer + "\n</pre></details>\n\n- Two\n"
         self.assertEqual(release.changelog_lines(details)[-1], "Two")

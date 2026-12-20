@@ -13,12 +13,14 @@ malformed h7-agent lines, on other assistants' attribution and on any
 other co-author line. A pull request opened by a bot account (other than
 Dispatch, GitHub Actions and dependency updaters; GitHub's Copilot agent
 is one) counts as an agent's too, and so does one with a commit whose
-GitHub author is such a bot account. Dispatch pull requests are left
+GitHub author is such a bot account, or whose git author has a known
+agent's address (codex@openai.com). Dispatch pull requests are left
 alone. Commits already on staging, master or v2 (checked on their own
 pull requests) and commits by those non-agent bots (the release commit)
 are not checked. Release (release/vX.Y.Z into master), back-merge
 (back-merge/vX.Y.Z into staging) and sync pull requests (from staging, master
 or v2) are checked on their other commits only, not their description.
+Branch names count only on branches of this repo, not a fork's.
 
 Known limits: a maintainer's agent commits as the maintainer, so a
 human's commit inside an agent's pull request is warned on like an
@@ -79,14 +81,15 @@ CODE_SPAN = re.compile(r"\\.|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)")
 PARAGRAPH_CODE = re.compile(
     r"\\[\s\S]|(?<!`)(`+)(?!`)[^`]*?(?<!`)\1(?!`)|(<code\b[^>]*>.*?</code\s*>)", re.IGNORECASE | re.DOTALL
 )
-# An HTML block that shows its text as is (CommonMark type 1), maybe in a
-# list item or after other tags on its line ("<details><summary>Example
-# </summary><pre>"), and its end.
+# An HTML block that shows its text as is (CommonMark type 1) or quotes
+# it (<blockquote>), maybe in a list item or after other tags on its line
+# ("<details><summary>Example</summary><pre>").
 RAW_HTML = re.compile(
-    r"^ {0,3}(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*(?:<[A-Za-z/][^>]*>[^<]*)*<(pre|script|style|textarea)(?=[ \t>]|$)",
+    r"^ {0,3}(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*(?:<[A-Za-z/][^>]*>[^<]*)*<(pre|script|style|textarea|blockquote)(?=[ \t>]|$)",
     re.IGNORECASE,
 )
-RAW_HTML_END = re.compile(r"</(pre|script|style|textarea)>", re.IGNORECASE)
+# Such a tag, opening or closing, anywhere on a line ("Example: <pre>").
+RAW_TAG = re.compile(r"<(/?)(pre|script|style|textarea|blockquote)(?=[ \t>]|$)", re.IGNORECASE)
 # Markdown code: a fence (maybe in a list item) opens a fenced block; 4
 # spaces or a tab indent a line after a blank line or a heading.
 FENCE = re.compile(r"^ {0,3}((?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+)*)(`{3,}|~{3,})")
@@ -284,7 +287,8 @@ def visible(text: str) -> str:
     `text` stays a line (blank when hidden)."""
     kept: list[str] = []
     fence = ""
-    raw_html = False
+    # The open quoting tag and how deep it is nested (0: none).
+    raw_tag, raw_count = "", 0
     fence_indent = 0
     # Where the open list item's content starts (0: none).
     list_indent = 0
@@ -293,14 +297,15 @@ def visible(text: str) -> str:
     comment = False
     # The blockquote depth each open block started at.
     comment_depth = raw_depth = fence_depth = 0
-    for line in (text or "").replace("\r\n", "\n").split("\n"):
+    lines = (text or "").replace("\r\n", "\n").split("\n")
+    for index, line in enumerate(lines):
         indent = len(line) - len(line.lstrip(" "))
         markers = QUOTE.match(line).group(0)
         depth, inner = markers.count(">"), line[len(markers) :]
         if depth < comment_depth:
             comment = False
         if depth < raw_depth:
-            raw_html = False
+            raw_count = 0
         if depth < fence_depth:
             fence = ""
         if fence and fence_depth:
@@ -315,8 +320,8 @@ def visible(text: str) -> str:
                 continue
             comment = False
             line = line[end + 3 :]
-        elif raw_html:
-            raw_html = not RAW_HTML_END.search(line)
+        elif raw_count:
+            raw_tag, raw_count = raw_state(line, raw_tag, raw_count)
             kept.append("")
             continue
         elif fence and not (fence_indent and body.strip() and indent < fence_indent):
@@ -357,17 +362,51 @@ def visible(text: str) -> str:
                 continue
             opened = RAW_HTML.match(rest)
             if opened:
-                raw_html = not RAW_HTML_END.search(rest, opened.end())
+                raw_tag, raw_count = raw_state(rest[opened.start(1) - 1 :], "", 0)
                 raw_depth = depth
                 opens_code = True
                 kept.append("")
                 continue
-        line, comment = uncommented(line)
+        line, comment = uncommented(line, paragraph_after(lines, index))
         comment_depth = depth
         # Inline code quotes text: it attributes nothing.
-        kept.append(CODE_SPAN.sub(mask_code, line))
+        line = CODE_SPAN.sub(mask_code, line)
+        # A quoting tag inside a line ("Example: <pre>") hides the line and
+        # what follows up to its end tag; a comment opened in it is its text.
+        opened = next((m for m in RAW_TAG.finditer(line) if not m.group(1)), None)
+        if opened:
+            raw_tag, raw_count = raw_state(line[opened.start() :], "", 0)
+            raw_depth = depth
+            comment = False
+            opens_code = True
+            kept.append("")
+            continue
+        kept.append(line)
         opens_code = not line.strip() or bool(HEADING.match(line))
     return "\n".join(masked_paragraphs(kept))
+
+
+def raw_state(text: str, tag: str, count: int) -> tuple[str, int]:
+    """The open quoting tag and its nesting after `text`, from `tag` open
+    `count` deep (0: none open)."""
+    for m in RAW_TAG.finditer(text):
+        name = m.group(2).lower()
+        if not count:
+            if not m.group(1):
+                tag, count = name, 1
+        elif name == tag:
+            count += -1 if m.group(1) else 1
+    return tag, count
+
+
+def paragraph_after(lines: list[str], index: int) -> list[str]:
+    """The lines after `lines[index]` up to the end of its paragraph."""
+    after: list[str] = []
+    for line in lines[index + 1 :]:
+        if not line.strip():
+            break
+        after.append(line)
+    return after
 
 
 def mask_code(m: re.Match) -> str:
@@ -410,21 +449,32 @@ def masked_paragraphs(lines: list[str]) -> list[str]:
     return out
 
 
-def uncommented(line: str) -> tuple[str, bool]:
+def uncommented(line: str, after: list[str] = ()) -> tuple[str, bool]:
     """`line` without its HTML comments, outside inline code, and whether
-    the last one is still open at its end."""
+    the last one is still open at its end. `after`: the rest of its
+    paragraph, where inline code opened in `line` may close."""
     out = ""
     while True:
         # An escaped "<" ("\\<!--") opens no comment either.
         masked = CODE_SPAN.sub(lambda m: re.sub(r"[^\n]", "x", m.group(0)), line)
         start = masked.find("<!--")
-        if start < 0:
+        if start < 0 or code_goes_on(masked[:start], [masked[start:], *after]):
             return out + line, False
         out += line[:start]
         end = line.find("-->", start + 4)
         if end < 0:
             return out, True
         line = line[end + 3 :]
+
+
+def code_goes_on(before: str, rest: list[str]) -> bool:
+    """Whether a backtick run left open in `before` (its spans masked)
+    closes in `rest`: what lies between is inline code."""
+    following = re.sub(r"\\.", "xx", "\n".join(rest))
+    for run in re.finditer(r"(?<!`)`+(?!`)", before):
+        if re.search(rf"(?<!`){run.group(0)}(?!`)", following):
+            return True
+    return False
 
 
 def body_has_trailer(body: str) -> bool:
@@ -469,13 +519,28 @@ def is_agent_user(user: dict | None) -> bool:
     return login.lower().endswith("[bot]") or (user or {}).get("type") == "Bot" or login.lower() in AGENT_LOGINS
 
 
+def is_agent_email(c: dict) -> bool:
+    """A commit whose git author has a known agent's address, whatever
+    GitHub account it is linked to (none, often)."""
+    email = (((c.get("commit") or {}).get("author") or {}).get("email") or "").strip()
+    return bool(email) and has_other_attribution(f"Co-authored-by: x <{email}>")
+
+
 def is_not_agent_bot(c: dict) -> bool:
     """A commit whose GitHub author is a bot that is not a coding agent."""
     return ((c.get("author") or {}).get("login") or "") in NOT_AGENTS
 
 
+def same_repo(pr: dict) -> bool:
+    """Whether the pull request's branch is in its base's repo: a fork may
+    name its branch anything, so only then does a branch name count."""
+    head = (((pr.get("head") or {}).get("repo")) or {}).get("full_name")
+    base = (((pr.get("base") or {}).get("repo")) or {}).get("full_name")
+    return bool(head) and head == base
+
+
 def is_dispatch(pr: dict) -> bool:
-    return bool(DISPATCH.match(pr["head"]["ref"])) or pr["user"]["login"] == "h7-dispatch[bot]"
+    return (same_repo(pr) and bool(DISPATCH.match(pr["head"]["ref"]))) or pr["user"]["login"] == "h7-dispatch[bot]"
 
 
 def is_release(pr: dict) -> bool:
@@ -483,6 +548,8 @@ def is_release(pr: dict) -> bool:
     its back-merge brings the release commit into staging."""
     base = (pr.get("base") or {}).get("ref")
     head = pr["head"]["ref"]
+    if not same_repo(pr):
+        return False
     return (base == "master" and bool(RELEASE.match(head))) or (base == "staging" and bool(BACK_MERGE.match(head)))
 
 
@@ -490,7 +557,7 @@ def is_integration(pr: dict) -> bool:
     """A release, back-merge or sync pull request (from a long-lived branch,
     such as "Merge staging into v2"): a bot or a maintainer writes its
     description, and only its commits not yet on a long-lived branch are new."""
-    return is_release(pr) or pr["head"]["ref"] in LONG_LIVED
+    return is_release(pr) or (same_repo(pr) and pr["head"]["ref"] in LONG_LIVED)
 
 
 def warnings(
@@ -517,7 +584,7 @@ def warnings(
     # folded into another trailer is still shown, though git sees none.
     texts = [unfolded(m) for m in messages]
     folds = [folded_lines(m) for m in messages]
-    bot_commit = any(is_agent_user(c.get("author")) for c in own)
+    bot_commit = any(is_agent_user(c.get("author")) or is_agent_email(c) for c in own)
     if not is_agent_account(pr) and not bot_commit and not any(is_agent_text(t) for t in [body, *texts, *folds]):
         return found
     for c, message, text, fold in zip(own, messages, texts, folds):
