@@ -33,6 +33,8 @@ pub struct Plugin {
     pub settings: BTreeMap<String, Setting>,
     /// Action ids the files rewritten before this one took.
     pub taken: BTreeSet<String>,
+    /// Status segments the files rewritten before this one made.
+    pub segments: usize,
 }
 
 /// What the rewrite found that the manifest must declare.
@@ -56,6 +58,8 @@ pub struct Found {
     /// `--! permissions:` and `--! run:` header values.
     pub permissions: Vec<String>,
     pub programs: Vec<String>,
+    /// Status segments made in this file.
+    pub segments: usize,
 }
 
 impl Found {
@@ -72,6 +76,7 @@ impl Found {
         self.presence |= other.presence;
         self.permissions.extend(other.permissions);
         self.programs.extend(other.programs);
+        self.segments += other.segments;
     }
 }
 
@@ -117,7 +122,7 @@ fn key_of(global: &str) -> &'static str {
 
 /// A v1 event kind -> the v2 signal, `Service.Signal`. Each of these
 /// signals passes the session first.
-fn signal(kind: &str) -> Option<(&'static str, &'static str)> {
+pub(super) fn signal(kind: &str) -> Option<(&'static str, &'static str)> {
     Some(match kind {
         "opened" | "session_opened" => ("Sessions", "Opened"),
         "closed" | "session_closed" => ("Sessions", "Closed"),
@@ -150,18 +155,88 @@ fn renamed(path: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Calls whose arguments or results changed shape: v1 path -> (service,
-/// method, what to check).
-fn reshaped(path: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    const FUTURE: &str =
-        "takes one spec table and returns a Future (add :Await()): check the fields";
+/// method).
+fn reshaped(path: &str) -> Option<(&'static str, &'static str)> {
     Some(match path {
-        "run" => ("Exec", "Run", FUTURE),
-        "complete" => ("Model", "Complete", FUTURE),
-        "agents.start" => ("Agents", "Start", FUTURE),
-        "os.notify" => ("Notify", "Send", "takes a Note table: check the fields"),
-        "http.get" => ("Net", "Get", FUTURE),
-        "http.post" => ("Net", "Post", FUTURE),
-        "http.request" => ("Net", "Request", FUTURE),
+        "run" => ("Exec", "Run"),
+        "complete" => ("Model", "Complete"),
+        "agents.start" => ("Agents", "Start"),
+        "os.notify" => ("Notify", "Send"),
+        "http.get" => ("Net", "Get"),
+        "http.post" => ("Net", "Post"),
+        "http.request" => ("Net", "Request"),
+        _ => return None,
+    })
+}
+
+/// `h7.http.request{...}` fields -> Net's Request.
+const REQUEST_FIELDS: &[(&str, &str)] = &[
+    ("url", "Url"),
+    ("method", "Method"),
+    ("headers", "Headers"),
+    ("body", "Body"),
+    ("timeout_ms", "TimeoutMs"),
+];
+
+/// `h7.os.notify{...}` fields -> Notify's Note.
+const NOTE_FIELDS: &[(&str, &str)] = &[
+    ("title", "Title"),
+    ("body", "Body"),
+    ("tag", "Tag"),
+    ("urgency", "Urgency"),
+];
+
+/// `h7.presence.set{...}` fields -> Presence's Activity.
+const ACTIVITY_FIELDS: &[(&str, &str)] = &[
+    ("details", "Details"),
+    ("state", "State"),
+    ("start", "Start"),
+    ("large_image", "LargeImage"),
+    ("large_text", "LargeText"),
+    ("small_image", "SmallImage"),
+    ("small_text", "SmallText"),
+];
+
+/// What a v1 Net response read becomes.
+const RESPONSE: &str = "a Future of a Response: add :Await() (v1 :await()) and read Status, Headers, Body and :Json() (v1 status, headers, body, url, json)";
+
+/// Methods of v1 handles (Session, timer, future, event subscription)
+/// and what v2 has instead. A call of one, on any receiver, gets a TODO.
+fn v1_method(method: &str) -> Option<(&'static str, &'static str)> {
+    const SESSION: &str = "Session";
+    Some(match method {
+        "send" => (SESSION, "v2 has :Send(text) (Sessions scope drive)"),
+        "interrupt" => (SESSION, "v2 has :Interrupt() (Sessions scope drive)"),
+        "set_model" => (SESSION, "v2 has :SetModel(model) (Sessions scope drive)"),
+        "set_mode" => (SESSION, "v2 has :SetMode(mode) (Sessions scope drive)"),
+        "set_effort" => (SESSION, "v2 has :SetEffort(effort) (Sessions scope drive)"),
+        "id" => (SESSION, "v2 has the field .Id"),
+        "key" => (SESSION, "v2 has no key: use .Id"),
+        "status" | "info" => (
+            SESSION,
+            "v2 has live fields instead (Cwd, Model, Mode, Effort, State, Context, CostUsd)",
+        ),
+        "todos" => (SESSION, "v2 has the live field .Todos"),
+        "agents" => (SESSION, "v2 has Agents:For(session)"),
+        "history" => (SESSION, "v2 has Chat:Transcript(session)"),
+        "meta" => (SESSION, "v2 has Chat:Of(session)"),
+        "fork" => (SESSION, "v2 has Chat:Fork(session, opts)"),
+        "off" => (
+            "event handle",
+            "a v2 signal's :Connect returns a Connection: call :Disconnect()",
+        ),
+        "cancel" => (
+            "timer or future",
+            "a v2 Timer has :Remove(), a Future :Cancel()",
+        ),
+        "await" => (
+            "future",
+            "a v2 Future has :Await(), which returns (value, err)",
+        ),
+        "on_done" => (
+            "future",
+            "a v2 Future has :Then(function(value, err) ... end)",
+        ),
         _ => return None,
     })
 }
@@ -200,7 +275,7 @@ fn spec_fields(path: &str) -> Option<(&'static [(&'static str, &'static str)], &
                 ("mode", "Mode"),
                 ("backend", "Backend"),
             ],
-            "the started Subagent",
+            "the started Session",
         ),
         _ => return None,
     })
@@ -285,10 +360,15 @@ enum Kind {
 }
 
 /// A handler the rewrite changed the parameters of.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Scope {
+    /// From its parameter list to its `end`.
+    whole: (usize, usize),
     body: (usize, usize),
     kind: Kind,
+    /// The parameter the rewrite gave it: `session` or `inv`, or another
+    /// name when that one is taken there.
+    var: String,
     /// The v1 `ctx` parameter's name.
     ctx: Option<String>,
     /// A command's v1 `args` parameter's name.
@@ -306,12 +386,15 @@ struct Rewrite<'a> {
     src: &'a str,
     plugin: &'a Plugin,
     binders: &'a [Binder],
+    /// Every name used or bound, with where: what a new name must not
+    /// capture.
+    idents: Vec<(usize, String)>,
+    /// Strings and comments that span lines.
+    long: &'a [(usize, usize)],
     edits: Vec<Edit>,
     /// (line start, text).
     todos: BTreeSet<(usize, String)>,
     scopes: Vec<Scope>,
-    /// Status segments made so far, for their ids.
-    segments: usize,
     found: Found,
 }
 
@@ -320,14 +403,21 @@ struct Rewrite<'a> {
 pub fn rewrite(src: &str, plugin: &Plugin) -> Result<(String, Found), String> {
     let ast = parse(src)?;
     let scan = scan(&ast);
+    let mut idents: Vec<(usize, String)> = (scan.names.iter())
+        .map(|n| (n.start, n.name.clone()))
+        .chain(scan.chains.iter().map(|c| (c.start, c.head.clone())))
+        .chain(scan.binders.iter().map(|b| (b.from, b.name.clone())))
+        .collect();
+    idents.sort();
     let mut r = Rewrite {
         src,
         plugin,
         binders: &scan.binders,
+        idents,
+        long: &scan.long,
         edits: Vec::new(),
         todos: BTreeSet::new(),
         scopes: Vec::new(),
-        segments: 0,
         found: Found::default(),
     };
     r.run(&scan);
@@ -389,6 +479,41 @@ impl Rewrite<'_> {
         self.found.scopes.entry(service).or_default().insert(scope);
     }
 
+    /// Whether `name` is used or bound in `range` (the whole file: None).
+    fn used(&self, name: &str, range: Option<(usize, usize)>) -> bool {
+        self.idents
+            .iter()
+            .any(|(at, n)| n == name && range.is_none_or(|(from, to)| from <= *at && *at < to))
+    }
+
+    /// `base`, or `base2`, `base3`... : the first not used in `range`.
+    fn fresh(&self, base: &str, range: Option<(usize, usize)>, also: &[String]) -> String {
+        let mut name = base.to_string();
+        let mut n = 2;
+        while self.used(&name, range) || also.contains(&name) {
+            name = format!("{base}{n}");
+            n += 1;
+        }
+        name
+    }
+
+    /// The file-wide local a service (or `defaultStore`,
+    /// `discordPresence`) gets: its own name unless the file has that
+    /// name already.
+    fn local(&self, global: &str) -> String {
+        self.fresh(global, None, &[])
+    }
+
+    /// The parameter a rewritten handler spanning `whole` gets: `base`
+    /// unless the handler, or a handler around it, uses that name.
+    fn param(&self, base: &str, whole: (usize, usize)) -> String {
+        let outer: Vec<String> = (self.scopes.iter())
+            .filter(|s| s.whole.0 <= whole.0 && whole.1 <= s.whole.1)
+            .map(|s| s.var.clone())
+            .collect();
+        self.fresh(base, Some(whole), &outer)
+    }
+
     fn run(&mut self, scan: &Scan) {
         self.header();
         // Handlers first: they open the scopes the `ctx` rules need.
@@ -415,15 +540,28 @@ impl Rewrite<'_> {
         }
     }
 
+    /// Whether the line starting at `at` starts inside a string or
+    /// comment that spans lines.
+    fn in_long(&self, at: usize) -> Option<usize> {
+        (self.long.iter())
+            .find(|(from, to)| *from < at && at < *to)
+            .map(|(from, _)| *from)
+    }
+
     /// `--! permissions: a, b` and `--! run: x` lines, anywhere, go to the
     /// manifest (split on commas and spaces, as v1 read them); the file
-    /// starts with `--!strict`.
+    /// starts with `--!strict`. Lines inside a long string are its text.
     fn header(&mut self) {
         let src = self.src;
         let mut at = 0;
         let mut strict = false;
         let mut leading = true;
         for line in src.split_inclusive('\n') {
+            if self.in_long(at).is_some() {
+                leading = false;
+                at += line.len();
+                continue;
+            }
             let trimmed = line.trim();
             let directive = trimmed.strip_prefix("--!").map(str::trim);
             let list = |s: &str| -> Vec<String> {
@@ -473,24 +611,39 @@ impl Rewrite<'_> {
             ("config", Some(call)) => self.config(chain, call),
             ("require", Some(call)) => self.require(chain, call),
             ("about", Some(_)) => self.about(chain, callee_end),
-            (p, Some(_)) if renamed(p).is_some() => {
+            (p, Some(call)) if renamed(p).is_some() => {
                 let (service, method) = renamed(p).unwrap_or_default();
                 self.use_service(service);
-                self.edit(chain.start, callee_end, format!("{service}:{method}"));
+                let local = self.local(service);
+                self.edit(chain.start, callee_end, format!("{local}:{method}"));
+                if matches!(p, "after" | "every") {
+                    self.timer(chain, call, method);
+                }
             }
             (p, Some(call)) if reshaped(p).is_some() => self.reshaped(chain, call, p, callee_end),
             // Passed as a value, as in `pcall(h7.complete, spec, fn)`.
             (p, None) if renamed(p).is_some() || reshaped(p).is_some() => {
-                let (service, method) = renamed(p)
-                    .or_else(|| reshaped(p).map(|(s, m, _)| (s, m)))
-                    .unwrap_or_default();
+                let (service, method) = renamed(p).or_else(|| reshaped(p)).unwrap_or_default();
                 self.use_service(service);
+                let local = self.local(service);
                 self.todo(
                     chain.start,
-                    format!("h7.{p} passed as a value: call {service}:{method} instead"),
+                    format!("h7.{p} passed as a value: call {local}:{method} instead"),
                 );
             }
+            ("store", _) => self.store_alias(chain),
             (p, Some(_)) if p.starts_with("store.") => self.store(chain, p, callee_end),
+            (p, None) if p.starts_with("store.") => {
+                self.use_service("Storage");
+                self.found.store = true;
+                let store = self.local("defaultStore");
+                self.todo(
+                    chain.start,
+                    format!(
+                        "h7.{p} passed as a value: call {store}:Get, :Set, :Remove or :Keys instead"
+                    ),
+                );
+            }
             (p, None) if p.starts_with("settings.") && chain.fields.len() == 2 => {
                 let key = chain.fields[1].0.clone();
                 self.setting(chain.start, callee_end, &key);
@@ -506,6 +659,36 @@ impl Rewrite<'_> {
                 format!("h7.{p} has no mechanical v2 equivalent: see the v2 API reference"),
             ),
         }
+    }
+
+    /// `Tasks:Delay` and `:Every` call `fn` with no arguments; v1 passed
+    /// a `ctx` about no session.
+    fn timer(&mut self, chain: &Chain, call: &CallArgs, method: &str) {
+        let takes_ctx = match call.args.get(1).map(|a| &a.kind) {
+            Some(ArgKind::Func(f)) => !f.params.is_empty(),
+            Some(_) => true,
+            None => false,
+        };
+        if takes_ctx {
+            self.todo(
+                chain.start,
+                format!("Tasks:{method} calls fn with no arguments (v1 passed a ctx): drop the parameter and what used it; the Timer it returns has :Remove() (v1 :cancel())"),
+            );
+        }
+    }
+
+    /// `local store = h7.store` -> the default store; the calls on it
+    /// become methods.
+    fn store_alias(&mut self, chain: &Chain) {
+        self.use_service("Storage");
+        self.found.store = true;
+        let store = self.local("defaultStore");
+        let end = chain.fields.last().map_or(chain.head_end, |f| f.1);
+        self.edit(chain.start, end, store.clone());
+        self.todo(
+            chain.start,
+            format!("h7.store is {store} here: its v1 calls store.get(k), .set, .delete and .keys are {store}:Get(k), :Set, :Remove and :Keys"),
+        );
     }
 
     /// `h7.about().os` -> `h7:About().Os`.
@@ -533,11 +716,33 @@ impl Rewrite<'_> {
     /// `h7.run(spec, fn)` -> `Exec:Run(spec):Then(fn)`, the spec's fields
     /// renamed; `h7.http.get(...)` -> `Net:Get(...)`.
     fn reshaped(&mut self, chain: &Chain, call: &CallArgs, path: &str, callee_end: usize) {
-        let (service, method, why) = reshaped(path).unwrap_or_default();
+        let (service, method) = reshaped(path).unwrap_or_default();
         self.use_service(service);
-        self.edit(chain.start, callee_end, format!("{service}:{method}"));
+        let local = self.local(service);
+        self.edit(chain.start, callee_end, format!("{local}:{method}"));
+        match path {
+            "http.request" => {
+                let todo = format!("Net:Request returns {RESPONSE}");
+                self.spec_table(chain, call.args.first(), REQUEST_FIELDS, todo, &[]);
+                return;
+            }
+            "http.get" | "http.post" => {
+                self.net_short(chain, call, method);
+                return;
+            }
+            "os.notify" => {
+                self.spec_table(
+                    chain,
+                    call.args.first(),
+                    NOTE_FIELDS,
+                    String::new(),
+                    &["Title", "Body"],
+                );
+                return;
+            }
+            _ => {}
+        }
         let Some((fields, result)) = spec_fields(path) else {
-            self.todo(chain.start, format!("{service}:{method} {why}"));
             return;
         };
         let mut left = Vec::new();
@@ -588,25 +793,116 @@ impl Rewrite<'_> {
         self.todo(chain.start, todo);
     }
 
+    /// A spec table's fields renamed; a TODO when one is left, a required
+    /// one is missing, or the spec is not a table here. `todo` says what
+    /// else to check ("" for nothing).
+    fn spec_table(
+        &mut self,
+        chain: &Chain,
+        spec: Option<&Arg>,
+        names: &[(&str, &str)],
+        todo: String,
+        required: &[&str],
+    ) {
+        let mut notes = Vec::new();
+        match spec.map(|a| &a.kind) {
+            Some(ArgKind::Table(table)) => {
+                let left = self.rename_fields(table, names);
+                if !left.is_empty() {
+                    notes.push(format!("fields with no v2 name: {}", left.join(", ")));
+                }
+                let given: Vec<&str> = (table.iter())
+                    .filter_map(|f| f.key.as_ref())
+                    .filter_map(|(k, _, _)| names.iter().find(|(v1, _)| *v1 == k.as_str()))
+                    .map(|(_, v2)| *v2)
+                    .collect();
+                let missing: Vec<&str> = (required.iter())
+                    .filter(|r| !given.contains(*r))
+                    .copied()
+                    .collect();
+                if !missing.is_empty() {
+                    notes.push(format!("v2 requires {}", missing.join(", ")));
+                }
+            }
+            _ => notes.push("the spec is built elsewhere: rename its fields".into()),
+        }
+        match (notes.is_empty(), todo.is_empty()) {
+            (true, true) => {}
+            (true, false) => self.todo(chain.start, todo),
+            (false, true) => self.todo(chain.start, notes.join("; ")),
+            (false, false) => self.todo(chain.start, format!("{todo}; {}", notes.join("; "))),
+        }
+    }
+
+    /// `h7.http.get(url, opts)` and `.post(url, body, opts)` -> `Net:Get(url,
+    /// headers)` and `Net:Post(url, body, headers)`.
+    fn net_short(&mut self, chain: &Chain, call: &CallArgs, method: &str) {
+        let at = if method == "Get" { 1 } else { 2 };
+        let mut todo = format!("Net:{method} returns {RESPONSE}");
+        match call.args.get(at) {
+            None => {}
+            Some(Arg {
+                kind: ArgKind::Table(opts),
+                start,
+                end,
+            }) => {
+                let headers = opts
+                    .iter()
+                    .find(|f| f.key.as_ref().is_some_and(|k| k.0 == "headers"));
+                let others: Vec<String> = (opts.iter())
+                    .filter_map(|f| f.key.as_ref().map(|k| k.0.clone()))
+                    .filter(|k| k != "headers")
+                    .collect();
+                if opts.iter().any(|f| f.key.is_none()) {
+                    todo.push_str("; its options are headers now: pass the headers table");
+                } else {
+                    // Around the headers value, so edits inside it still apply.
+                    match headers {
+                        Some(h) => {
+                            self.edit(*start, h.value.start, "");
+                            self.edit(h.value.end, *end, "");
+                        }
+                        None => self.edit(*start, *end, "nil"),
+                    }
+                    if !others.is_empty() {
+                        todo.push_str(&format!(
+                            "; options dropped: {} (Net:Request takes TimeoutMs)",
+                            others.join(", ")
+                        ));
+                    }
+                }
+            }
+            Some(_) => todo.push_str(&format!(
+                "; argument {} is the headers table now (v1: options with headers)",
+                at + 1
+            )),
+        }
+        self.todo(chain.start, todo);
+    }
+
     /// `h7.presence.set(a)` -> `discordPresence:Set(a)`, on one Presence
     /// connection made at the top.
     fn presence(&mut self, chain: &Chain, path: &str, call: Option<&CallArgs>, callee_end: usize) {
         self.use_service("Presence");
         self.found.presence = true;
+        let conn = self.local("discordPresence");
         match (path, call) {
-            ("presence.set", Some(_)) => {
-                self.edit(chain.start, callee_end, "discordPresence:Set");
-                self.todo(
-                    chain.start,
-                    "discordPresence:Set takes an Activity: check the fields",
+            ("presence.set", Some(call)) => {
+                self.edit(chain.start, callee_end, format!("{conn}:Set"));
+                self.spec_table(
+                    chain,
+                    call.args.first(),
+                    ACTIVITY_FIELDS,
+                    String::new(),
+                    &[],
                 );
             }
             ("presence.clear", Some(_)) => {
-                self.edit(chain.start, callee_end, "discordPresence:Clear")
+                self.edit(chain.start, callee_end, format!("{conn}:Clear"))
             }
             _ => self.todo(
                 chain.start,
-                format!("h7.{path}: use the Presence connection (discordPresence:Set, :Clear)"),
+                format!("h7.{path}: use the Presence connection ({conn}:Set, :Clear)"),
             ),
         }
     }
@@ -639,14 +935,17 @@ impl Rewrite<'_> {
             return;
         };
         self.use_service(service);
+        let local = self.local(service);
         let handler = &call.args[1];
         self.edit(
             chain.start,
             handler.start,
-            format!("{service}.{name}:Connect("),
+            format!("{local}.{name}:Connect("),
         );
         match &handler.kind {
             ArgKind::Func(f) => {
+                let whole = (f.params_open, f.body.1);
+                let var = self.param("session", whole);
                 let event = f.params.first().filter(|p| *p != "_" && *p != "...");
                 let params = match event {
                     Some(event) => {
@@ -654,14 +953,16 @@ impl Rewrite<'_> {
                             handler.start,
                             format!("{service}.{name} passes (session, ...): check the fields used on `{event}`"),
                         );
-                        format!("(session, {event})")
+                        format!("({var}, {event})")
                     }
-                    None => "(session)".to_string(),
+                    None => format!("({var})"),
                 };
                 self.edit(f.params_open, f.params_close + 1, params);
                 self.scopes.push(Scope {
+                    whole,
                     body: f.body,
                     kind: Kind::Event,
+                    var,
                     ctx: f.params.get(1).cloned(),
                     args: None,
                 });
@@ -699,7 +1000,8 @@ impl Rewrite<'_> {
             );
         }
         let head = format!(
-            "Input:Command({{ Name = {}, Description = {}, Run = ",
+            "{}:Command({{ Name = {}, Description = {}, Run = ",
+            self.local("Input"),
             self.text(name.start, name.end),
             self.text(desc.start, desc.end)
         );
@@ -742,7 +1044,8 @@ impl Rewrite<'_> {
             .keys
             .insert(action.clone(), (k.clone(), d.clone()));
         let head = format!(
-            "Input:Map({{ Action = \"{action}\", Keys = {}, Desc = {}, Run = ",
+            "{}:Map({{ Action = \"{action}\", Keys = {}, Desc = {}, Run = ",
+            self.local("Input"),
             self.text(keys.start, keys.end),
             self.text(desc.start, desc.end)
         );
@@ -756,7 +1059,9 @@ impl Rewrite<'_> {
         self.edit(call.close, call.close + 1, " })");
         match &run.kind {
             ArgKind::Func(f) => {
-                self.edit(f.params_open, f.params_close + 1, "(inv)");
+                let whole = (f.params_open, f.body.1);
+                let var = self.param("inv", whole);
+                self.edit(f.params_open, f.params_close + 1, format!("({var})"));
                 let named = |i: usize| {
                     f.params
                         .get(i)
@@ -764,8 +1069,10 @@ impl Rewrite<'_> {
                         .cloned()
                 };
                 self.scopes.push(Scope {
+                    whole,
                     body: f.body,
                     kind: Kind::Invocation,
+                    var,
                     ctx: named(ctx_at),
                     args: if ctx_at == 1 { named(0) } else { None },
                 });
@@ -818,7 +1125,8 @@ impl Rewrite<'_> {
         };
         if setting.secret {
             self.use_service("Secrets");
-            self.edit(start, end, format!("Secrets:Get(\"{key}\")"));
+            let local = self.local("Secrets");
+            self.edit(start, end, format!("{local}:Get(\"{key}\")"));
             self.todo(
                 start,
                 format!("\"{key}\" is a secret: Secrets:Get gives a handle (nil while unset) that only Net takes, as a header value"),
@@ -833,7 +1141,14 @@ impl Rewrite<'_> {
             _ => "String",
         };
         self.use_service("Settings");
-        self.edit(start, end, format!("Settings:{getter}(\"{key}\"):Get()"));
+        let local = self.local("Settings");
+        self.edit(start, end, format!("{local}:{getter}(\"{key}\"):Get()"));
+        if setting.optional && getter != "MaybeString" {
+            self.todo(
+                start,
+                format!("\"{key}\" is optional: v1 read nil while it was unset, Settings:{getter} never gives nil (a list is empty): check the nil tests"),
+            );
+        }
     }
 
     /// `h7.require("me/x")` -> `require("./x")`; another plugin's ->
@@ -874,7 +1189,8 @@ impl Rewrite<'_> {
         } else {
             self.use_service("Plugins");
             self.found.dependencies.insert(name.clone());
-            self.edit(chain.start, chain.end, format!("Plugins:Get(\"{name}\")"));
+            let local = self.local("Plugins");
+            self.edit(chain.start, chain.end, format!("{local}:Get(\"{name}\")"));
         }
     }
 
@@ -895,7 +1211,8 @@ impl Rewrite<'_> {
         };
         self.use_service("Storage");
         self.found.store = true;
-        self.edit(chain.start, callee_end, format!("defaultStore:{method}"));
+        let store = self.local("defaultStore");
+        self.edit(chain.start, callee_end, format!("{store}:{method}"));
     }
 
     /// The innermost rewritten handler around `at`.
@@ -919,27 +1236,42 @@ impl Rewrite<'_> {
         })
     }
 
-    /// The handler around `at`, with its `ctx` and `args` names unless an
-    /// inner scope binds them again.
-    fn handler_at(&self, at: usize, name: &str) -> Option<(Kind, Option<String>, Option<String>)> {
+    /// The handler around `at`, unless an inner scope binds `name` again.
+    fn handler_at(&self, at: usize, name: &str) -> Option<Scope> {
         let s = self.scope(at)?;
         if self.rebound(name, at, s.body) {
             return None;
         }
-        Some((s.kind, s.ctx.clone(), s.args.clone()))
+        Some(s.clone())
     }
 
-    /// `ctx.x` and `args` inside a rewritten handler; `ctx.x` anywhere else.
+    /// `ctx.x` and `args` inside a rewritten handler; `ctx.x` anywhere else;
+    /// a v1 handle method called on anything.
     fn in_scope(&mut self, chain: &Chain) {
         let scope = self.handler_at(chain.start, &chain.head);
-        if let Some((_, _, Some(args))) = &scope
-            && *args == chain.head
+        let in_handler = scope
+            .as_ref()
+            .is_some_and(|s| s.ctx.as_deref() == Some(chain.head.as_str()));
+        let field = chain.fields.first().cloned();
+        let ctx_session = (in_handler || chain.head == "ctx")
+            && chain.fields.len() == 1
+            && field.as_ref().is_some_and(|f| f.0 == "session");
+        if let Next::Method(method, _) = &chain.next
+            && !ctx_session
+            && let Some((what, hint)) = v1_method(method)
         {
-            self.edit(chain.start, chain.head_end, "inv.Args");
+            self.todo(
+                chain.start,
+                format!("if this is a v1 {what}, :{method} is gone: {hint}"),
+            );
+        }
+        if let Some(s) = &scope
+            && s.args.as_deref() == Some(chain.head.as_str())
+        {
+            self.edit(chain.start, chain.head_end, format!("{}.Args", s.var));
             return;
         }
-        let in_handler = matches!(&scope, Some((_, Some(ctx), _)) if *ctx == chain.head);
-        let Some((field, field_end)) = chain.fields.first().cloned() else {
+        let Some((field, field_end)) = field else {
             return;
         };
         // The UI calls are rewritten the same in a handler or out of one.
@@ -951,7 +1283,7 @@ impl Rewrite<'_> {
             self.ui(chain, call, &field);
             return;
         }
-        if !in_handler {
+        let Some(scope) = scope.filter(|_| in_handler) else {
             if chain.head == "ctx" {
                 self.todo(
                     chain.start,
@@ -959,38 +1291,52 @@ impl Rewrite<'_> {
                 );
             }
             return;
-        }
-        let kind = scope.map_or(Kind::Event, |s| s.0);
-        let target = match kind {
-            Kind::Event => "session",
-            Kind::Invocation => "inv.Session",
         };
-        match (field.as_str(), kind, &chain.next) {
+        let var = scope.var.clone();
+        let target = match scope.kind {
+            Kind::Event => var.clone(),
+            Kind::Invocation => format!("{var}.Session"),
+        };
+        match (field.as_str(), scope.kind, &chain.next) {
             ("session", _, Next::Method(method, call)) if chain.fields.len() == 1 => {
                 match (method.as_str(), call) {
-                    ("fork", Some(call)) => self.fork(chain, call, target),
+                    ("fork", Some(call)) => self.fork(chain, call, &target),
                     _ => {
                         self.edit(chain.start, field_end, target);
+                        let hint = v1_method(method)
+                            .filter(|(what, _)| *what == "Session")
+                            .map_or("see Sessions and Chat in the v2 API reference", |(_, h)| h);
                         self.todo(
                             chain.start,
-                            format!("v2 Session has no :{method}: see Sessions and Chat in the v2 API reference"),
+                            format!("the v1 session:{method} is gone: {hint}"),
                         );
                     }
                 }
             }
             ("session", _, _) => self.edit(chain.start, field_end, target),
-            ("window", Kind::Invocation, _) => self.edit(chain.start, field_end, "inv.Window"),
+            ("window", Kind::Invocation, Next::Nothing) if chain.fields.len() == 1 => {
+                // v1 gave the window's number.
+                self.edit(chain.start, field_end, format!("{var}.Window.Id"));
+            }
+            ("window", Kind::Invocation, _) => {
+                self.edit(chain.start, field_end, format!("{var}.Window"));
+                self.todo(
+                    chain.start,
+                    format!("ctx.window was the window's number; {var}.Window is a Window (its number is {var}.Window.Id)"),
+                );
+            }
             ("notify", _, Next::Call(call)) if chain.fields.len() == 1 => {
                 self.use_service("UI");
-                let (method, target) = match kind {
-                    Kind::Event => ("Notice", "session"),
-                    Kind::Invocation => ("Toast", "inv.Window"),
+                let ui = self.local("UI");
+                let (method, target) = match scope.kind {
+                    Kind::Event => ("Notice", var.clone()),
+                    Kind::Invocation => ("Toast", format!("{var}.Window")),
                 };
                 let sep = if call.args.is_empty() { "" } else { ", " };
                 self.edit(
                     chain.start,
                     call.open + 1,
-                    format!("UI:{method}({target}{sep}"),
+                    format!("{ui}:{method}({target}{sep}"),
                 );
             }
             ("action", Kind::Invocation, Next::Call(call)) if chain.fields.len() == 1 => {
@@ -1004,11 +1350,12 @@ impl Rewrite<'_> {
                     ] if action == "open_session" => {
                         self.use_service("Sessions");
                         self.need_scope("windows", "drive");
+                        let sessions = self.local("Sessions");
                         // Around the id, so edits inside it still apply.
                         self.edit(
                             chain.start,
                             id.start,
-                            "inv.Window:OpenSession(Sessions:Get(",
+                            format!("{var}.Window:OpenSession({sessions}:Get("),
                         );
                         self.edit(id.end, call.close + 1, "))");
                     }
@@ -1026,11 +1373,12 @@ impl Rewrite<'_> {
     fn fork(&mut self, chain: &Chain, call: &CallArgs, target: &str) {
         self.use_service("Chat");
         self.need_scope("chat", "write");
+        let chat = self.local("Chat");
         let sep = if call.args.is_empty() { "" } else { ", " };
         self.edit(
             chain.start,
             call.open + 1,
-            format!("Chat:Fork({target}{sep}"),
+            format!("{chat}:Fork({target}{sep}"),
         );
         self.edit(call.close + 1, call.close + 1, ":Await()");
         let mut left = Vec::new();
@@ -1079,35 +1427,36 @@ impl Rewrite<'_> {
         let text_of =
             |r: Option<(usize, usize)>| r.map_or("...".to_string(), |(s, e)| self.short(s, e));
         let key = text_of(arg(0).map(|a| (a.start, a.end)));
-        match what {
-            "status" => self.status(chain, call),
+        let todo = match what {
+            "status" => return self.status(chain, call),
             "list" => {
-                let todo = format!(
+                format!(
                     "ctx.list: make it once as UI:Float({{ Id = {key}, Title = {}, Render = function(scope, win) return UI.Table({{ Columns = {}, Rows = {}, Empty = {}, Header = true }}) end }}) and :Open(win) it; check the columns' fields (Key, Title, Align)",
                     text_of(field(1, "title")),
                     text_of(field(1, "columns")),
                     text_of(field(1, "rows")),
                     text_of(field(1, "empty")),
-                );
-                self.todo(chain.start, todo);
+                )
             }
             "popup" => {
-                let todo = format!(
+                format!(
                     "ctx.popup: make it once as UI:Float({{ Id = {key}, Title = {}, Width = {}, Render = function(scope, win) return UI.Column({{ Children = {} }}) end }}) and :Open(win) it; make the lines UI.Text",
                     text_of(field(1, "title")),
                     text_of(field(1, "width")),
                     text_of(field(1, "lines")),
-                );
-                self.todo(chain.start, todo);
+                )
             }
             _ => {
-                let todo = format!(
+                format!(
                     "ctx.screen: make it once as UI:Screen({{ Id = {key}, Render = function(scope, win) return UI.Column({{ Children = {} }}) end }}) and :Open(win) it; make the lines UI.Text",
                     text_of(arg(1).map(|a| (a.start, a.end))),
-                );
-                self.todo(chain.start, todo);
+                )
             }
-        }
+        };
+        // The skeleton uses the UI service: it is declared and fetched.
+        self.use_service("UI");
+        let ui = self.local("UI");
+        self.todo(chain.start, todo.replace("UI", &ui));
     }
 
     fn status(&mut self, chain: &Chain, call: &CallArgs) {
@@ -1131,15 +1480,16 @@ impl Rewrite<'_> {
                 _ => self.todo(chain.start, "ctx.status with a computed slot: pick the Bar"),
             }
         }
-        self.segments += 1;
-        let id = match self.segments {
+        self.found.segments += 1;
+        let id = match self.plugin.segments + self.found.segments {
             1 => self.plugin.name.clone(),
             n => format!("{}-{n}", self.plugin.name),
         };
+        let ui = self.local("UI");
         self.edit(
             chain.start,
             spans.start,
-            format!("UI:Segment({{ Id = \"{id}\", Bar = \"{bar}\", Render = function(scope, win) return "),
+            format!("{ui}:Segment({{ Id = \"{id}\", Bar = \"{bar}\", Render = function(scope, win) return "),
         );
         self.edit(spans.end, call.close + 1, " end })");
         let mut todo = "UI:Segment is made once and renders itself: move it out of the code that ran ctx.status, and bind the values it shows".to_string();
@@ -1152,11 +1502,11 @@ impl Rewrite<'_> {
         }
         match &spans.kind {
             ArgKind::Str(_) => {
-                self.edit(spans.start, spans.start, "UI.Text({ Text = ");
+                self.edit(spans.start, spans.start, format!("{ui}.Text({{ Text = "));
                 self.edit(spans.end, spans.end, " })");
             }
             ArgKind::Table(items) => {
-                self.edit(spans.start, spans.start, "UI.Row({ Children = ");
+                self.edit(spans.start, spans.start, format!("{ui}.Row({{ Children = "));
                 self.edit(spans.end, spans.end, " })");
                 let mut left = false;
                 for item in items {
@@ -1166,11 +1516,15 @@ impl Rewrite<'_> {
                     }
                     match &item.value.kind {
                         ArgKind::Str(_) => {
-                            self.edit(item.value.start, item.value.start, "UI.Text({ Text = ");
+                            self.edit(
+                                item.value.start,
+                                item.value.start,
+                                format!("{ui}.Text({{ Text = "),
+                            );
                             self.edit(item.value.end, item.value.end, " })");
                         }
                         ArgKind::Table(span) => {
-                            self.edit(item.value.start, item.value.start, "UI.Text(");
+                            self.edit(item.value.start, item.value.start, format!("{ui}.Text("));
                             self.edit(item.value.end, item.value.end, ")");
                             left |= !self.rename_fields(span, SPAN_FIELDS).is_empty();
                         }
@@ -1182,7 +1536,7 @@ impl Rewrite<'_> {
                 }
             }
             _ => {
-                self.edit(spans.start, spans.start, "UI.Row({ Children = ");
+                self.edit(spans.start, spans.start, format!("{ui}.Row({{ Children = "));
                 self.edit(spans.end, spans.end, " })");
                 todo.push_str("; make the spans UI.Text nodes");
             }
@@ -1192,17 +1546,18 @@ impl Rewrite<'_> {
 
     /// A bare name: a command's `args`, or a handler's `ctx` passed on.
     fn bare(&mut self, start: usize, end: usize, name: &str) {
-        let Some((kind, ctx, args)) = self.handler_at(start, name) else {
+        let Some(s) = self.handler_at(start, name) else {
             return;
         };
-        if args.as_deref() == Some(name) {
-            self.edit(start, end, "inv.Args");
-        } else if ctx.as_deref() == Some(name) {
-            match kind {
-                Kind::Invocation => self.edit(start, end, "inv"),
+        let var = &s.var;
+        if s.args.as_deref() == Some(name) {
+            self.edit(start, end, format!("{var}.Args"));
+        } else if s.ctx.as_deref() == Some(name) {
+            match s.kind {
+                Kind::Invocation => self.edit(start, end, var.clone()),
                 Kind::Event => self.todo(
                     start,
-                    format!("`{name}` (the v1 ctx) is gone: pass `session` instead"),
+                    format!("`{name}` (the v1 ctx) is gone: pass `{var}` instead"),
                 ),
             }
         }
@@ -1252,19 +1607,22 @@ impl Rewrite<'_> {
         let mut block = String::new();
         for (key, global) in SERVICES {
             if self.found.services.contains(key) {
-                block.push_str(&format!("local {global} = h7:GetService(\"{global}\")\n"));
+                let local = self.local(global);
+                block.push_str(&format!("local {local} = h7:GetService(\"{global}\")\n"));
             }
         }
         if self.found.store {
+            let (store, storage) = (self.local("defaultStore"), self.local("Storage"));
             block.push_str(&format!(
                 "-- {TODO} v1 h7.store is one global store here: split it into typed stores or records\n\
-                 local defaultStore = Storage:GetStore(\"default\")\n"
+                 local {store} = {storage}:GetStore(\"default\")\n"
             ));
         }
         if self.found.presence {
+            let (conn, presence) = (self.local("discordPresence"), self.local("Presence"));
             block.push_str(&format!(
                 "-- {TODO} pass AppId when the plugin has its own Discord app (its client_id setting)\n\
-                 local discordPresence = Presence:Connect({{ Provider = \"discord\" }})\n"
+                 local {conn} = {presence}:Connect({{ Provider = \"discord\" }})\n"
             ));
         }
         if !block.is_empty() {
@@ -1276,11 +1634,18 @@ impl Rewrite<'_> {
             });
         }
         // After the services: a TODO stays right above its own line, or
-        // above the edit its line is inside of.
+        // above the edit or the long string its line is inside of.
         for (line, text) in &self.todos {
             let mut line = *line;
-            while let Some(k) = kept.iter().find(|k| k.start < line && line < k.end) {
-                line = self.line_start(k.start);
+            loop {
+                let inside = (kept.iter())
+                    .find(|k| k.start < line && line < k.end)
+                    .map(|k| k.start)
+                    .or_else(|| self.in_long(line));
+                match inside {
+                    Some(at) => line = self.line_start(at),
+                    None => break,
+                }
             }
             let indent: String = self.src[line..]
                 .chars()
@@ -1339,7 +1704,7 @@ fn ctx_hint(field: &str) -> &'static str {
         "label" => "use a label decoration",
         "notify" => "UI:Toast(window, ...) or UI:Notice(session, ...)",
         "session" => "use the session the signal or Invocation passes",
-        "window" => "use inv.Window",
+        "window" => "use inv.Window.Id (the window's number, as ctx.window was)",
         _ => "see the v2 API reference",
     }
 }
@@ -1388,9 +1753,11 @@ mod tests {
                 ("every".to_string(), setting("int", false, false)),
                 ("token".to_string(), setting("string", true, false)),
                 ("client_id".to_string(), setting("string", false, true)),
+                ("words".to_string(), setting("list", false, true)),
             ]
             .into(),
             taken: BTreeSet::new(),
+            segments: 0,
         }
     }
 
@@ -1559,10 +1926,11 @@ mod tests {
             src: "local x = f(y)\n",
             plugin: &p,
             binders: &[],
+            idents: Vec::new(),
+            long: &[],
             edits: Vec::new(),
             todos: BTreeSet::new(),
             scopes: Vec::new(),
-            segments: 0,
             found: Found::default(),
         };
         r.edit(10, 14, "g(z)");
@@ -1592,6 +1960,133 @@ mod tests {
         assert!(
             out.contains("Agents:Start({ Cwd = c, Prompt = p, Name = n }):Then(function(s) end)")
         );
+        assert!(out.contains("(the started Session)"), "{out}");
+    }
+
+    #[test]
+    fn v1_session_methods_get_a_todo_on_any_receiver() {
+        let (out, _) = run(
+            "local function f(s)\n  s:set_model(\"x\")\n  s:key()\nend\n\
+             h7.command(\"a\", \"A\", function(args, ctx)\n  ctx.session:send(\"hi\")\nend)\n",
+        );
+        assert!(
+            out.contains(
+                "  -- TODO(migrate): if this is a v1 Session, :set_model is gone: v2 has :SetModel(model)"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("if this is a v1 Session, :key is gone: v2 has no key"));
+        assert!(out.contains("  inv.Session:send(\"hi\")"), "{out}");
+        assert!(out.contains("the v1 session:send is gone: v2 has :Send(text)"));
+        assert!(!out.contains("has no :send"));
+    }
+
+    #[test]
+    fn timers_and_futures_get_their_v2_calls() {
+        let (out, _) = run("local t = h7.after(10, function(ctx) end)\n\
+             local u = h7.every(10, function() end)\nt:cancel()\nlocal v = f:await()\n");
+        assert!(out.contains("local t = Tasks:Delay(10, function(ctx) end)"));
+        assert!(out.contains("TODO(migrate): Tasks:Delay calls fn with no arguments"));
+        assert!(!out.contains("Tasks:Every calls fn"), "{out}");
+        assert!(out.contains("a v2 Timer has :Remove(), a Future :Cancel()"));
+        assert!(out.contains("a v2 Future has :Await()"));
+    }
+
+    #[test]
+    fn net_notify_and_presence_fields_are_renamed() {
+        let (out, found) = run(
+            "local a = h7.http.get(u, { headers = H, timeout_ms = 5 })\n\
+             local b = h7.http.post(u, body)\n\
+             local c = h7.http.request({ url = u, method = \"POST\", max_bytes = 1 })\n\
+             h7.os.notify({ title = \"t\", body = \"b\" })\nh7.os.notify({ title = \"t\" })\n\
+             h7.presence.set({ details = d, large_image = i, buttons = {} })\n",
+        );
+        assert!(out.contains("local a = Net:Get(u, H)"), "{out}");
+        assert!(out.contains("options dropped: timeout_ms"));
+        assert!(out.contains("local b = Net:Post(u, body)"));
+        assert!(out.contains("Net:Request({ Url = u, Method = \"POST\", max_bytes = 1 })"));
+        assert!(out.contains("fields with no v2 name: max_bytes"));
+        assert!(out.contains("Status, Headers, Body and :Json()"));
+        assert!(
+            out.contains("\nNotify:Send({ Title = \"t\", Body = \"b\" })"),
+            "{out}"
+        );
+        assert!(out.contains("TODO(migrate): v2 requires Body\nNotify:Send({ Title = \"t\" })"));
+        assert!(out.contains("discordPresence:Set({ Details = d, LargeImage = i, buttons = {} })"));
+        assert!(out.contains("fields with no v2 name: buttons"));
+        assert!(!out.contains("takes one spec table"));
+        assert!(found.services.contains("net") && found.services.contains("notify"));
+    }
+
+    #[test]
+    fn new_names_do_not_capture_existing_ones() {
+        let (out, _) = run("local inv = load()\nlocal UI = 1\n\
+             h7.command(\"a\", \"A\", function(args, ctx)\n  ctx.notify(#inv .. args)\nend)\n\
+             h7.key(\"k\", \"K\", function(ctx)\n  local inv = {}\n  ctx.notify(\"x\")\nend)\n\
+             h7.on(\"turn_ended\", function(e, ctx)\n  for _, session in ipairs(all) do\n    \
+             print(session.id == ctx.session.id)\n  end\nend)\n");
+        assert!(out.contains("local UI2 = h7:GetService(\"UI\")"), "{out}");
+        assert!(
+            out.contains("Run = function(inv2)\n  UI2:Toast(inv2.Window, #inv .. inv2.Args)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Run = function(inv2)\n  local inv = {}\n  UI2:Toast(inv2.Window, \"x\")")
+        );
+        assert!(out.contains("Connect(function(session2, e)"));
+        assert!(out.contains("print(session.id == session2.id)"), "{out}");
+    }
+
+    #[test]
+    fn long_strings_keep_their_text() {
+        let src = "local s = [[\n--! permissions: run\n]]\nlocal t = [[\nabc]] .. h7.window()\n";
+        let (out, found) = run(src);
+        assert!(found.permissions.is_empty());
+        assert!(
+            out.contains("local s = [[\n--! permissions: run\n]]"),
+            "{out}"
+        );
+        assert!(
+            out.contains("-- TODO(migrate): h7.window has no mechanical v2 equivalent: see the v2 API reference\nlocal t = [[\nabc]]"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn window_ids_stay_numbers() {
+        let (out, _) = run("h7.command(\"a\", \"A\", function(args, ctx)\n  \
+             local w = ctx.window or 0\n  local n = ctx.window.name\nend)\n");
+        assert!(out.contains("local w = inv.Window.Id or 0"), "{out}");
+        assert!(out.contains("local n = inv.Window.name"));
+        assert!(out.contains("ctx.window was the window's number"));
+    }
+
+    #[test]
+    fn optional_settings_that_are_never_nil_get_a_todo() {
+        let (out, _) = run("if h7.settings.words ~= nil then end\n");
+        assert!(out.contains("Settings:List(\"words\"):Get() ~= nil"));
+        assert!(out.contains("\"words\" is optional: v1 read nil while it was unset"));
+    }
+
+    #[test]
+    fn ui_skeletons_and_store_aliases_declare_their_services() {
+        let (out, found) =
+            run("local store = h7.store\nlocal function f(ctx)\n  ctx.popup(\"p\", {})\nend\n");
+        assert!(found.services.contains("ui") && found.services.contains("storage"));
+        assert!(found.store);
+        assert!(out.contains("local store = defaultStore"), "{out}");
+        assert!(out.contains("local defaultStore = Storage:GetStore(\"default\")"));
+        assert!(out.contains("store.get(k), .set, .delete and .keys are defaultStore:Get(k)"));
+    }
+
+    #[test]
+    fn segment_ids_count_across_files() {
+        let mut p = plugin();
+        p.segments = 1;
+        let (out, found) =
+            rewrite("local function f(ctx)\n  ctx.status(\"x\")\nend\n", &p).unwrap();
+        assert!(out.contains("Id = \"demo-2\""), "{out}");
+        assert_eq!(found.segments, 1);
     }
 
     #[test]
@@ -1600,7 +2095,10 @@ mod tests {
         assert!(
             out.contains("local discordPresence = Presence:Connect({ Provider = \"discord\" })")
         );
-        assert!(out.contains("discordPresence:Set({ details = \"x\" })"));
+        assert!(
+            out.contains("discordPresence:Set({ Details = \"x\" })"),
+            "{out}"
+        );
         assert!(out.contains("discordPresence:Clear()"), "{out}");
         assert!(found.presence && found.services.contains("presence"));
     }

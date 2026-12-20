@@ -9,7 +9,7 @@ use full_moon::ast::{
     VarExpression,
 };
 use full_moon::node::Node;
-use full_moon::tokenizer::{TokenReference, TokenType};
+use full_moon::tokenizer::{Token, TokenReference, TokenType};
 use full_moon::visitors::Visitor;
 
 /// `head.a.b(args)` or `head.a.b`: a name, then field names, then maybe a
@@ -115,6 +115,9 @@ pub struct Scan {
     pub strings: Vec<(usize, String)>,
     /// Every name bound in the file, with where it is visible.
     pub binders: Vec<Binder>,
+    /// Strings and comments that span lines: where they start and end.
+    /// A line that starts inside one is not a line of code.
+    pub long: Vec<(usize, usize)>,
     /// Where the blocks being visited end.
     blocks: Vec<usize>,
 }
@@ -125,6 +128,7 @@ pub fn scan(ast: &Ast) -> Scan {
     scan.chains.sort_by_key(|c| (c.start, c.end));
     scan.names.sort_by_key(|n| n.start);
     scan.strings.sort_by_key(|s| s.0);
+    scan.long.sort();
     scan
 }
 
@@ -292,6 +296,14 @@ impl Scan {
         }
     }
 
+    /// A token that spans lines.
+    fn long_token(&mut self, token: &Token) {
+        if token.start_position().line() != token.end_position().line() {
+            let (from, to) = (token.start_position().bytes(), token.end_position().bytes());
+            self.long.push((from, to));
+        }
+    }
+
     /// Where the innermost block being visited ends.
     fn block_end(&self) -> usize {
         self.blocks.last().copied().unwrap_or(usize::MAX)
@@ -357,6 +369,18 @@ impl Visitor for Scan {
 
     fn visit_numeric_for(&mut self, node: &NumericFor) {
         self.bind(node.index_variable(), end(node.do_token()), end(node));
+    }
+
+    fn visit_string_literal(&mut self, token: &Token) {
+        self.long_token(token);
+    }
+
+    fn visit_multi_line_comment(&mut self, token: &Token) {
+        self.long_token(token);
+    }
+
+    fn visit_interpolated_string_segment(&mut self, token: &Token) {
+        self.long_token(token);
     }
 
     fn visit_expression(&mut self, node: &Expression) {

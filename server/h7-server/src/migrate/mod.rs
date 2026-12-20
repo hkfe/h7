@@ -48,7 +48,8 @@ pub fn command(args: impl Iterator<Item = OsString>) -> ExitCode {
         }
     }
     let dir = dir.unwrap_or_else(|| ".".into());
-    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    let dir = lexical(&dir);
+    let out = out.as_deref().map(lexical);
     let done = std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || migrate(&dir, out.as_deref()))
@@ -97,11 +98,23 @@ pub struct Todo {
 /// Migrates the v1 plugin in `dir`, into `out` or in place.
 pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
     let manifest_path = dir.join("plugin.toml");
-    let manifest_src = fs::read_to_string(&manifest_path)
-        .map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
-    let table: Table = manifest_src
-        .parse()
-        .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let table: Table = match fs::read_to_string(&manifest_path) {
+        Ok(text) => text
+            .parse()
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?,
+        // As v1 read it: a folder with only an init.luau is a schema 1
+        // plugin named after the folder.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if folder.is_empty() {
+                return Err(format!("{} has no plugin.toml", dir.display()));
+            }
+            let mut t = Table::new();
+            t.insert("name".into(), Value::from(folder));
+            t
+        }
+        Err(e) => return Err(format!("cannot read {}: {e}", manifest_path.display())),
+    };
     let schema = table.get("schema").and_then(Value::as_integer).unwrap_or(1);
     if schema >= 3 {
         return Err(format!(
@@ -148,6 +161,7 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         modules: sources.keys().filter(|m| *m != "init").cloned().collect(),
         settings: settings(&table),
         taken: Default::default(),
+        segments: 0,
     };
 
     let mut found = luau::Found::default();
@@ -155,6 +169,7 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
     for (module, (_, src)) in &sources {
         let (text, f) = luau::rewrite(src, &plugin).map_err(|e| format!("{module}.luau: {e}"))?;
         plugin.taken.extend(f.keys.keys().cloned());
+        plugin.segments += f.segments;
         found.merge(f);
         files.insert(format!("src/{module}.luau"), text);
     }
@@ -170,14 +185,11 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
     let target = out.map_or_else(|| dir.to_path_buf(), Path::to_path_buf);
     let mut notes = Vec::new();
     let mut undo = Undo::default();
+    // A v1 src folder would be copied, or mixed with the migrated one.
+    if dir.join("src").exists() {
+        return Err(format!("{} already has a src folder", dir.display()));
+    }
     if out.is_some() {
-        let up = std::path::absolute(&target)
-            .unwrap_or_else(|_| target.clone())
-            .components()
-            .any(|c| c == std::path::Component::ParentDir);
-        if up {
-            return Err(format!("{}: give --out without ..", target.display()));
-        }
         if canonical(&target).starts_with(canonical(dir)) {
             return Err(format!(
                 "{} is inside {}: pick a folder outside the plugin",
@@ -192,14 +204,19 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         {
             return Err(format!("{} is not empty", target.display()));
         }
-        undo.out = Some((target.clone(), target.exists()));
+        let existed = target.exists();
+        fs::create_dir_all(&target)
+            .map_err(|e| format!("cannot create {}: {e}", target.display()))?;
+        claim(&target)?;
+        undo.out = Some((target.clone(), existed));
         let copied = copy_other_files(dir, &target, true);
         if let Err(e) = copied {
             undo.roll_back();
             return Err(e);
         }
-    } else if dir.join("src").exists() {
-        return Err(format!("{} already has a src folder", dir.display()));
+    } else {
+        claim(&target)?;
+        undo.dirs.push(target.join("src"));
     }
     // A doc that is there but cannot be read (not UTF-8) is left alone.
     let existing = |file: &str| match fs::read_to_string(target.join(file)) {
@@ -223,8 +240,20 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
     if let Ok(None) = existing("README.md") {
         files.insert("README.md".into(), readme(&name, &table, &found));
     }
-    if !target.join("tests").exists() {
+    if !has_spec(&target.join("tests")) {
         files.insert("tests/basic.spec.luau".into(), SPEC_STUB.into());
+    }
+    for file in nested_luau(dir, dir) {
+        let text = if file.starts_with("tests/") {
+            "a v1 test: port it to the v2 test API (describe, it, expect; no h7test)"
+        } else {
+            "a nested v1 file, copied as it was: migrate its h7 calls and add --!strict by hand"
+        };
+        notes.push(Todo {
+            file,
+            line: 1,
+            text: text.into(),
+        });
     }
 
     // plugin.toml last: it is what marks the folder as migrated. Any
@@ -264,6 +293,76 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         out: target,
         todos,
     })
+}
+
+/// Takes the migration of `target` for this run: its `src` folder is
+/// made here, and a run that finds it there stops before writing
+/// anything. So two runs at once never mix their writes.
+fn claim(target: &Path) -> Result<(), String> {
+    let src = target.join("src");
+    match fs::create_dir(&src) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
+            "{} already has a src folder (or another migration is running)",
+            target.display()
+        )),
+        Err(e) => Err(format!("cannot create {}: {e}", src.display())),
+    }
+}
+
+/// Whether `tests` holds a `.spec.luau` file, at any depth.
+fn has_spec(tests: &Path) -> bool {
+    fs::read_dir(tests)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            let path = e.path();
+            if path.is_dir() {
+                has_spec(&path)
+            } else {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.to_ascii_lowercase().ends_with(".spec.luau"))
+            }
+        })
+}
+
+/// The `.luau` files below the root of `root` (`dir` is where to look),
+/// relative with `/`, in a stable order: left as they were.
+fn nested_luau(root: &Path, dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut entries: Vec<PathBuf> = (fs::read_dir(dir).into_iter().flatten().flatten())
+        .map(|e| e.path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            out.extend(nested_luau(root, &path));
+        } else if dir != root && is_luau(&path) {
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    out
+}
+
+/// `path` made absolute, with `.` and `..` resolved on the text, as
+/// Windows does.
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn is_luau(path: &Path) -> bool {
@@ -394,7 +493,9 @@ fn copy_other_files(dir: &Path, target: &Path, root: bool) -> Result<(), String>
         if path.is_dir() {
             copy_other_files(&path, &target.join(name), false)?;
         } else {
-            fs::copy(&path, target.join(name))
+            // The bytes only: a read-only file stays writable in the copy.
+            fs::read(&path)
+                .and_then(|bytes| fs::write(target.join(name), bytes))
                 .map_err(|e| format!("cannot copy {}: {e}", path.display()))?;
         }
     }
@@ -449,8 +550,122 @@ end)
 ";
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// A v1 plugin `name` under `root`, with a manifest or without.
+    fn v1(root: &Path, name: &str, manifest: bool) -> PathBuf {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        if manifest {
+            fs::write(
+                dir.join("plugin.toml"),
+                format!("name = \"{name}\"\nversion = \"0.1.0\"\nauthor = \"me\"\n"),
+            )
+            .unwrap();
+        }
+        fs::write(dir.join("init.luau"), "h7.after(1, function() end)\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn runs_at_once_never_leave_a_manifest_without_source() {
+        for round in 0..20 {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = v1(tmp.path(), "demo", true);
+            let runs: Vec<_> = (0..4)
+                .map(|_| {
+                    let dir = dir.clone();
+                    std::thread::Builder::new()
+                        .stack_size(STACK)
+                        .spawn(move || migrate(&dir, None).is_ok())
+                        .unwrap()
+                })
+                .collect();
+            let ok = runs.into_iter().filter(|r| r.join().unwrap()).count();
+            assert_eq!(ok, 1, "round {round}: one run migrates");
+            let manifest = fs::read_to_string(dir.join("plugin.toml")).unwrap();
+            assert!(manifest.starts_with("schema = 3\n"), "round {round}");
+            assert!(dir.join("src/init.luau").is_file(), "round {round}");
+            assert!(!dir.join("init.luau").exists(), "round {round}");
+        }
+    }
+
+    #[test]
+    fn a_folder_with_only_init_luau_migrates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "bare", false);
+        let report = migrate(&dir, None).unwrap();
+        assert_eq!(report.name, "bare");
+        let manifest = fs::read_to_string(dir.join("plugin.toml")).unwrap();
+        assert!(manifest.contains("name = \"bare\""), "{manifest}");
+        assert!(dir.join("src/init.luau").is_file());
+    }
+
+    #[test]
+    fn out_with_dots_is_resolved_and_a_v1_src_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        let out = lexical(&tmp.path().join("x").join("..").join("out"));
+        assert_eq!(out, lexical(&tmp.path().join("out")));
+        migrate(&dir, Some(&out)).unwrap();
+        assert!(out.join("src/init.luau").is_file());
+
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/init.luau"), "-- v1\n").unwrap();
+        let again = tmp.path().join("again");
+        let e = migrate(&dir, Some(&again)).unwrap_err();
+        assert!(e.contains("already has a src folder"), "{e}");
+        assert!(!again.exists());
+    }
+
+    #[test]
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn read_only_files_copy_to_writable_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        let changelog = dir.join("CHANGELOG.md");
+        fs::write(&changelog, "# demo\n\n## 0.1.0\n\n- First.\n").unwrap();
+        let mut perms = fs::metadata(&changelog).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&changelog, perms.clone()).unwrap();
+        let out = tmp.path().join("out");
+        let done = migrate(&dir, Some(&out));
+        perms.set_readonly(false);
+        fs::set_permissions(&changelog, perms).unwrap();
+        done.unwrap();
+        let text = fs::read_to_string(out.join("CHANGELOG.md")).unwrap();
+        assert!(text.contains("## 0.2.0"), "{text}");
+    }
+
+    #[test]
+    fn nested_luau_files_are_reported_and_tests_need_a_spec() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        fs::create_dir_all(dir.join("tests/__snapshots__")).unwrap();
+        fs::write(dir.join("tests/__snapshots__/a.snap"), "x").unwrap();
+        fs::create_dir_all(dir.join("lib")).unwrap();
+        fs::write(dir.join("lib/util.luau"), "return {}\n").unwrap();
+        let report = migrate(&dir, None).unwrap();
+        assert!(dir.join("tests/basic.spec.luau").is_file());
+        let notes: Vec<&str> = (report.todos.iter())
+            .filter(|t| t.line == 1 && t.file.ends_with(".luau") && !t.file.starts_with("src/"))
+            .map(|t| t.file.as_str())
+            .collect();
+        assert_eq!(notes, ["lib/util.luau"]);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = v1(tmp.path(), "demo", true);
+        fs::create_dir_all(dir.join("tests")).unwrap();
+        fs::write(dir.join("tests/a.spec.luau"), "h7test.run()\n").unwrap();
+        let report = migrate(&dir, None).unwrap();
+        assert!(!dir.join("tests/basic.spec.luau").exists());
+        assert!(
+            (report.todos.iter())
+                .any(|t| t.file == "tests/a.spec.luau" && t.text.starts_with("a v1 test"))
+        );
+    }
 
     #[test]
     fn changelog_gets_an_entry_on_top() {

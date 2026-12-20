@@ -329,3 +329,57 @@ fn an_upper_case_extension_is_migrated() {
     assert!(dir.join("src/init.luau").is_file());
     assert!(!dir.join("init.LUAU").exists());
 }
+
+/// The migrated text of a registry plugin's files, by relative path.
+fn migrated(tmp: &Path, name: &str) -> BTreeMap<String, String> {
+    let out = tmp.join(name);
+    let source = root().join("plugin-registry").join(name);
+    let done = migrate(tmp, &[Path::new("--out"), &out, &source]);
+    assert!(
+        done.status.success(),
+        "{name}: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    files(&out)
+        .into_iter()
+        .map(|(k, v)| (k, String::from_utf8(v).unwrap()))
+        .collect()
+}
+
+#[test]
+fn registry_plugins_keep_their_meaning() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    // An optional list setting is never nil in v2.
+    let working = migrated(tmp.path(), "working");
+    assert!(
+        working["src/init.luau"].contains("\"words\" is optional: v1 read nil"),
+        "working"
+    );
+
+    // An aliased store still declares Storage and the default store.
+    let usage = migrated(tmp.path(), "usage");
+    assert!(usage["src/turns.luau"].contains("local store = defaultStore"));
+    assert!(usage["src/turns.luau"].contains("local Storage = h7:GetService(\"Storage\")"));
+    assert!(usage["plugin.toml"].contains("[storage.stores.default]"));
+    assert!(usage["plugin.toml"].contains("storage = \"^2.0\""));
+    // Window numbers stay numbers.
+    assert!(
+        !usage["src/init.luau"].contains("inv.Window or 0"),
+        "usage: ctx.window is a number"
+    );
+
+    // A popup skeleton needs the UI service.
+    let celebrate = migrated(tmp.path(), "celebrate");
+    assert!(
+        celebrate["plugin.toml"].contains("ui = \"^2.0\""),
+        "celebrate"
+    );
+
+    // Timer and Session methods on locals get a TODO.
+    let search = migrated(tmp.path(), "search");
+    assert!(search["src/init.luau"].contains(":cancel is gone: a v2 Timer has :Remove()"));
+    let models = migrated(tmp.path(), "models");
+    assert!(models["src/init.luau"].contains(":set_model is gone: v2 has :SetModel(model)"));
+    assert!(models["src/init.luau"].contains(":status is gone: v2 has live fields"));
+}
