@@ -15,7 +15,7 @@ use crate::problem::Problem;
 /// Every strict-mode problem of the plugin folder `dir`.
 pub(crate) fn check(dir: &Path, m: &Manifest) -> Vec<Problem> {
     let mut out = Vec::new();
-    let mut files = luau(dir, "src", |n| layout::module_name(n));
+    let mut files = luau(dir, "src", layout::module_name);
     files.extend(luau(dir, "tests", |n| n.ends_with(".spec.luau")));
     for (rel, path) in files {
         // A file that is not UTF-8 is reported by the layout check (src/)
