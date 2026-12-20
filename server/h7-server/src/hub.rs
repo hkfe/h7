@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_core::{Change, Core, Phase, Sent, Session, Snapshot, Update};
+use h7_core::{Change, Core, Fate, Phase, Sent, Session, Snapshot, Update};
 use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
 use h7_protocol::{
     Background, Chat, ErrorCode, Event, SendResult, SendState, ServerMessage, SessionInfo, Slot,
@@ -1737,30 +1737,16 @@ impl Hub {
         let now = {
             let mut state = self.state();
             drop(order);
-            let live = state.sessions.get_mut(session_id)?;
-            kept::told(&mut live.sends, fates);
-            let receipt = (live.sends.iter_mut()).find(|r| r.id == send_id);
-            let now = match receipt {
-                // Still as it was reserved: what the send says. One queued
-                // whose turn the queue started already is on its way.
-                Some(receipt) if receipt.state == SendState::Sending => {
-                    let started = turn.send.as_deref() == Some(send_id);
-                    receipt.state = match went {
-                        SendState::Queued if started => SendState::Sending,
-                        went => went,
-                    };
-                    kept::written(&mut live.sends, turn.send.as_deref(), turn.written);
-                    (live.sends.iter())
-                        .find(|r| r.id == send_id)
-                        .map(|r| r.state)
-                }
-                // What became of it since (see `kept::told`).
-                Some(receipt) => Some(receipt.state),
-                // The agent stopped before it had it: not sent.
-                None => None,
-            };
-            kept::evict(&mut live.sends, turn.send.as_deref());
-            now
+            let running = turn.send.as_deref();
+            settle_send(
+                &mut state.sessions,
+                session_id,
+                send_id,
+                went,
+                running,
+                turn.written,
+                fates,
+            )
         };
         // Kept before the reply, with its turn: a crash once the window
         // has heard `accepted` finds it interrupted, not unknown.
@@ -3229,12 +3215,75 @@ fn finishes_block(event: &Event) -> bool {
     )
 }
 
+/// What became of send `send_id` of thread `session_id` once its send
+/// returned `went`, with what the session told of its queued messages
+/// (`fates`) and the message whose turn runs (`running`, `written` to
+/// the agent's input or not). None: the agent stopped before it had it,
+/// so it was not sent. Its thread closed meanwhile (from another window):
+/// `unknown`, as it may have reached Claude.
+fn settle_send(
+    sessions: &mut BTreeMap<String, Live>,
+    session_id: &str,
+    send_id: &str,
+    went: SendState,
+    running: Option<&str>,
+    written: bool,
+    fates: Vec<Fate>,
+) -> Option<SendState> {
+    let Some(live) = sessions.get_mut(session_id) else {
+        return Some(SendState::Unknown);
+    };
+    kept::told(&mut live.sends, fates);
+    let receipt = (live.sends.iter_mut()).find(|r| r.id == send_id);
+    let now = match receipt {
+        // Still as it was reserved: what the send says. One queued whose
+        // turn the queue started already is on its way.
+        Some(receipt) if receipt.state == SendState::Sending => {
+            let started = running == Some(send_id);
+            receipt.state = match went {
+                SendState::Queued if started => SendState::Sending,
+                went => went,
+            };
+            kept::written(&mut live.sends, running, written);
+            (live.sends.iter())
+                .find(|r| r.id == send_id)
+                .map(|r| r.state)
+        }
+        // What became of it since (see `kept::told`).
+        Some(receipt) => Some(receipt.state),
+        // The agent stopped before it had it: not sent.
+        None => None,
+    };
+    kept::evict(&mut live.sends, running);
+    now
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn texts(log: &[Arc<Event>]) -> Vec<Event> {
         log.iter().map(|e| (**e).clone()).collect()
+    }
+
+    // Another window could close the thread while a message went to
+    // Claude: its send was then answered not_found, and the window sent
+    // the draft again to a new thread with no warning.
+    #[test]
+    fn a_send_whose_thread_closed_meanwhile_is_unknown() {
+        let mut sessions = BTreeMap::new();
+        for went in [SendState::Accepted, SendState::Queued, SendState::Sending] {
+            let now = settle_send(
+                &mut sessions,
+                "gone",
+                "s1",
+                went,
+                Some("s1"),
+                true,
+                Vec::new(),
+            );
+            assert_eq!(now, Some(SendState::Unknown));
+        }
     }
 
     #[test]
