@@ -74,11 +74,15 @@ Merge commits and `fixup!`/`squash!` commits get none. A folder turns it off
 with `coauthor = false` under `[git]` in its `.h7/config.toml`, and a shell
 with `H7_COAUTHOR=0`. Commits made through a git library that skips hooks
 (libgit2, JGit) get no trailer, and a repository hook that itself sets
-`core.hooksPath` is not supported.
+`core.hooksPath` is not supported. Your repository's `reference-transaction`,
+`post-index-change` and `push-to-checkout` hooks do not run in a thread: git
+runs the first two on every ref update and index write, and a wrapper there
+would make everyday git much slower.
 
 Inside a thread, `git rev-parse --git-path hooks` names H7's hook folder,
 not your repository's. Install hooks (`git lfs install`, `lefthook
 install`, an `npm install` that runs one) from your own terminal: in a
-thread they usually fail, since H7's hooks are read-only. If a tool moves one of
-them aside anyway, threads stop using the folder until the server's next
-start writes it again.
+thread they usually fail, since H7's hooks are read-only (on Unix the folder
+too). On Windows a tool can still move one of them aside. If one changes,
+threads started afterwards do not use the folder until the server's next start
+writes it again; threads already running keep it, so restart them.

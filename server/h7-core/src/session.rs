@@ -2146,7 +2146,6 @@ mod tests {
     // only while they are as written: a `core.hooksPath` with no hooks in
     // it would skip the repository's.
     #[test]
-    #[allow(clippy::permissions_set_readonly_false)] // a test file
     fn a_launch_coauthors_commits_once_the_hooks_are_written() {
         let home = tempfile::tempdir().unwrap();
         let cwd = tempfile::tempdir().unwrap();
@@ -2171,14 +2170,15 @@ mod tests {
         assert_eq!(trailer(&session), on);
         // An installer moved one aside.
         let pre_push = hooks.join("pre-push");
-        let mut perms = std::fs::metadata(&pre_push).unwrap().permissions();
-        perms.set_readonly(false);
-        std::fs::set_permissions(&pre_push, perms).unwrap();
+        crate::git_hooks::writable(&hooks).unwrap();
+        crate::git_hooks::writable(&pre_push).unwrap();
         std::fs::rename(&pre_push, hooks.join("pre-push.old")).unwrap();
         assert_eq!(trailer(&session), None);
         crate::git_hooks::install(home.path()).unwrap();
         assert_eq!(trailer(&session), on);
         std::fs::write(home.path().join("config.toml"), "[git]\ncoauthor = false\n").unwrap();
         assert_eq!(trailer(&session), None);
+        // So the temp dir can be removed.
+        crate::git_hooks::writable(&hooks).unwrap();
     }
 }

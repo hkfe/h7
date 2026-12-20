@@ -10,8 +10,10 @@
 //! In a thread, `git rev-parse --git-path hooks` names this folder, so a
 //! hook installer run there (`git lfs install`, lefthook, simple-git-hooks)
 //! would write into it, for every thread in every repository. The wrappers
-//! are read-only, so such an installer fails instead, and threads use the
-//! folder only while every wrapper is as shipped ([`intact`]).
+//! are read-only (and on Unix the folder too), so such an installer fails
+//! instead, and new threads use the folder only while every wrapper is as
+//! shipped ([`intact`]). On Windows a read-only file can still be renamed
+//! aside, and a thread already running keeps the folder until it ends.
 
 use std::fs;
 use std::io;
@@ -22,10 +24,8 @@ use crate::env::GIT_HOOKS;
 /// The wrapper, the same under every name: it reads its name from `$0`.
 const HOOK: &str = include_str!("../assets/git-hooks/hook.sh");
 
-/// The hooks git runs from `core.hooksPath` (githooks(5)). Not
-/// `push-to-checkout`: git does something else when it exists, and a
-/// wrapper without a repository hook would stop a push from updating the
-/// checked-out branch.
+/// The hooks git runs from `core.hooksPath` (githooks(5)), except
+/// [`ABSENT`].
 pub const NAMES: &[&str] = &[
     "applypatch-msg",
     "pre-applypatch",
@@ -44,7 +44,6 @@ pub const NAMES: &[&str] = &[
     "proc-receive",
     "post-receive",
     "post-update",
-    "reference-transaction",
     "pre-auto-gc",
     "post-rewrite",
     "sendemail-validate",
@@ -53,6 +52,19 @@ pub const NAMES: &[&str] = &[
     "p4-prepare-changelist",
     "p4-post-changelist",
     "p4-pre-submit",
+];
+
+/// Hooks with no wrapper, so a repository's own hook of these names does
+/// not run in a thread. `push-to-checkout`: git does something else when
+/// it exists, and a wrapper without a repository hook would stop a push
+/// from updating the checked-out branch. `reference-transaction` and
+/// `post-index-change`: git runs them on every ref update and index
+/// write, and starting the wrapper each time makes everyday git in a
+/// thread several times slower (on Windows a commit went from about 0.1 s
+/// to 1.3 s).
+pub const ABSENT: &[&str] = &[
+    "push-to-checkout",
+    "reference-transaction",
     "post-index-change",
 ];
 
@@ -63,11 +75,21 @@ fn text() -> String {
 }
 
 /// Writes the read-only wrappers into `home`'s `git-hooks`, putting back
-/// any that changed and leaving those already right alone. Core points a
-/// thread's git at them only once they are all there.
+/// any that changed, leaving those already right alone and removing any
+/// under an [`ABSENT`] name. Core points a thread's git at them only once
+/// they are all there.
 pub fn install(home: &Path) -> io::Result<()> {
     let dir = home.join(GIT_HOOKS);
     fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    writable(&dir)?;
+    for name in ABSENT {
+        let path = dir.join(name);
+        if fs::symlink_metadata(&path).is_ok() {
+            let _ = writable(&path);
+            fs::remove_file(&path)?;
+        }
+    }
     let text = text();
     // prepare-commit-msg last: until it is there, nothing uses the folder.
     let names = NAMES.iter().filter(|n| **n != "prepare-commit-msg");
@@ -80,20 +102,27 @@ pub fn install(home: &Path) -> io::Result<()> {
         }
         read_only(&path)?;
     }
+    // Nothing can be added, removed or renamed in it either.
+    #[cfg(unix)]
+    read_only(&dir)?;
     Ok(())
 }
 
-/// Whether every wrapper in `hooks` is there and as shipped. Without one,
-/// git would skip the repository's own hook of that name; a changed one
-/// (an installer that moved it aside) may run anything.
+/// Whether every wrapper in `hooks` is there and as shipped, and nothing
+/// is under an [`ABSENT`] name. Without a wrapper, git would skip the
+/// repository's own hook of that name; a changed one (an installer that
+/// moved it aside) may run anything.
 pub fn intact(hooks: &Path) -> bool {
     let text = text();
     NAMES
         .iter()
         .all(|name| fs::read(hooks.join(name)).ok().as_deref() == Some(text.as_bytes()))
+        && ABSENT
+            .iter()
+            .all(|name| fs::symlink_metadata(hooks.join(name)).is_err())
 }
 
-/// Executable by all, writable by none.
+/// Executable (or for the folder, listable) by all, writable by none.
 #[cfg(unix)]
 fn read_only(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -115,15 +144,16 @@ fn read_only(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Writable again: for [`install`] and tests.
 #[cfg(unix)]
-fn writable(path: &Path) -> io::Result<()> {
+pub(crate) fn writable(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))
 }
 
 #[cfg(not(unix))]
 #[allow(clippy::permissions_set_readonly_false)] // only a file of ours
-fn writable(path: &Path) -> io::Result<()> {
+pub(crate) fn writable(path: &Path) -> io::Result<()> {
     let mut perms = fs::metadata(path)?.permissions();
     perms.set_readonly(false);
     fs::set_permissions(path, perms)
@@ -242,6 +272,13 @@ mod tests {
         }
     }
 
+    impl Drop for World {
+        // A read-only folder would stop the temp dir's removal.
+        fn drop(&mut self) {
+            let _ = writable(&self.home.join(GIT_HOOKS));
+        }
+    }
+
     fn count(text: &str, part: &str) -> usize {
         text.matches(part).count()
     }
@@ -268,7 +305,17 @@ mod tests {
                 fs::write(hooks.join(name), "#!/bin/sh\n").is_err(),
                 "{name}"
             );
+            // Windows lets a read-only file be renamed; only Unix's
+            // read-only folder stops it.
+            #[cfg(unix)]
+            assert!(
+                fs::rename(hooks.join(name), hooks.join("moved")).is_err(),
+                "{name}"
+            );
         }
+        // Nor can one be added.
+        #[cfg(unix)]
+        assert!(fs::write(hooks.join("post-index-change"), "#!/bin/sh\n").is_err());
         assert!(intact(&ours));
     }
 
@@ -279,6 +326,7 @@ mod tests {
         assert!(intact(&hooks));
         // An installer that moves H7's hook aside and writes its own.
         let path = hooks.join("pre-commit");
+        writable(&hooks).unwrap();
         writable(&path).unwrap();
         fs::rename(&path, hooks.join("pre-commit.old")).unwrap();
         assert!(!intact(&hooks));
@@ -287,6 +335,24 @@ mod tests {
         install(&world.home).unwrap();
         assert!(intact(&hooks));
         assert!(fs::write(&path, "#!/bin/sh\n").is_err());
+        // One under a name H7 leaves out also stops it, until removed.
+        writable(&hooks).unwrap();
+        fs::write(hooks.join("reference-transaction"), "#!/bin/sh\n").unwrap();
+        assert!(!intact(&hooks));
+        install(&world.home).unwrap();
+        assert!(intact(&hooks));
+    }
+
+    // Git runs these on every ref update and index write: a wrapper there
+    // makes every commit in a thread much slower.
+    #[test]
+    fn no_hook_for_every_ref_update_or_index_write() {
+        let world = World::new();
+        let hooks = world.home.join(GIT_HOOKS);
+        for name in ABSENT {
+            assert!(!NAMES.contains(name), "{name}");
+            assert!(!hooks.join(name).exists(), "{name}");
+        }
     }
 
     // Git for Windows also runs a hook named <hook>.exe; so does the
@@ -315,7 +381,6 @@ mod tests {
             assert!(text.starts_with("#!/bin/sh\n"), "{name}");
             assert!(!text.contains('\r'), "{name}");
         }
-        assert!(!world.home.join(GIT_HOOKS).join("push-to-checkout").exists());
         // Again: nothing to do.
         install(&world.home).unwrap();
         assert!(intact(&world.home.join(GIT_HOOKS)));
