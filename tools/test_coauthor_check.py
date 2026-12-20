@@ -397,7 +397,7 @@ class TrailerTest(unittest.TestCase):
             "Their footer:\n<blockquote>\n" + TRAILER + "\n</blockquote>\n",
             "Their footer:\n\n<blockquote>\n<pre>\nx\n</pre>\n" + TRAILER + "\n</blockquote>\n",
             "Example: <pre>\n" + TRAILER + "\n</pre>\n",
-            "Example: <blockquote>\n\n" + TRAILER + "\n\n</blockquote>\n",
+            "Example: <blockquote>\n" + TRAILER + "\n</blockquote>\n",
         ):
             self.assertFalse(check.body_has_trailer(body), body)
             self.assertTrue(check.body_has_trailer(body + "\n" + TRAILER), body)
@@ -452,6 +452,19 @@ class TrailerTest(unittest.TestCase):
             self.assertEqual(check.warnings(pr(body), [commit("One\n\n" + TRAILER)]), [])
         # A later tag on the line that ends still hides.
         self.assertFalse(check.body_has_trailer("Escape <script> and <pre>\n" + TRAILER + "\n</pre>\n"))
+
+    def test_a_tag_in_prose_hides_no_more_than_its_paragraph(self):
+        # An end tag after a blank line or a heading is not its own.
+        prose = "Titles with a <script> tag no longer run.\n"
+        tail = "- A title ending in </script> shows as text.\n"
+        for gap in ("\n", "## Changelog\n"):
+            for body in (prose + gap + TRAILER + "\n\n" + tail, prose + gap + TRAILER + "\n" + tail):
+                self.assertTrue(check.body_has_trailer(body), body)
+                self.assertEqual(check.warnings(pr(body), [commit("One\n\n" + TRAILER)]), [], body)
+        self.assertTrue(check.body_has_trailer("Example: <blockquote>\n\n" + TRAILER + "\n\n</blockquote>\n"))
+        self.assertIn("> shown", check.visible("> Example: <pre>\n>\n> shown\n> </pre>\n"))
+        # Its end tag in the paragraph still hides what comes before it.
+        self.assertFalse(check.body_has_trailer("Example: <pre>\nx\n" + TRAILER + "\n</pre>\n"))
 
     def test_a_tag_that_starts_a_list_item_ends_with_the_item(self):
         for bullet in ("- <pre> blocks in replies now wrap.", "1. <script> runs.", "* <style> works.",

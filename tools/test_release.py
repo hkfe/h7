@@ -242,6 +242,12 @@ class ChangelogFromLabelsTest(unittest.TestCase):
         ):
             body = "## Changelog\n\n- " + bullet + "\n\n## Tests\n\nran\n\n" + trailer + "\n\n- Bot note\n"
             self.assertEqual(release.changelog_lines(body), [bullet.replace("\n  ", " ")], bullet)
+        # An end tag in a later paragraph is not the tag's: it hides nothing.
+        for gap in ("\n\n", "\n"):
+            body = ("Titles with a <script> tag no longer run." + gap + "## Changelog" + gap
+                    + "- Fixed: titles are escaped." + gap + "## Tests" + gap
+                    + "- A title ending in </script> shows as text.\n\n" + trailer)
+            self.assertEqual(release.changelog_lines(body), ["Fixed: titles are escaped."], repr(gap))
 
     def test_a_tag_that_starts_a_bullet_hides_nothing_after_it(self):
         trailer = "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"

@@ -296,7 +296,8 @@ def visible(text: str) -> str:
     comment, fence or `<pre>` block opened there ends with it; a lazy line
     of a quoted paragraph (in a list item too) is shown quoted. An escaped
     tag ("\\<pre>") and a tag in inline code open nothing, nor does one
-    inside a line whose end tag never comes. Each line of
+    inside a line whose end tag does not come in its paragraph (one that
+    does ends there at the latest). Each line of
     `text` stays a line (blank when hidden)."""
     kept: list[str] = []
     fence = ""
@@ -304,8 +305,9 @@ def visible(text: str) -> str:
     raw_tag, raw_count = "", 0
     # Where the list item it opened in has its content (0: none): it ends
     # with the item. Whether it ends at a blank line (an HTML <blockquote>
-    # block, CommonMark type 6).
-    raw_list, raw_blank = 0, False
+    # block, CommonMark type 6), and whether at a heading too (one opened
+    # inside a line ends with its paragraph).
+    raw_list, raw_blank, raw_inline = 0, False, False
     fence_indent = 0
     # Where the open list item's content starts (0: none).
     list_indent = 0
@@ -339,7 +341,10 @@ def visible(text: str) -> str:
             comment = False
         if depth < raw_depth:
             raw_count = 0
-        if raw_count and ((raw_list and line.strip() and indent < raw_list) or (raw_blank and not inner.strip())):
+        if raw_count and (
+            (raw_list and line.strip() and indent < raw_list)
+            or (raw_blank and (not inner.strip() or (raw_inline and HEADING.match(inner))))
+        ):
             raw_count = 0
         if depth < fence_depth:
             fence = ""
@@ -401,7 +406,7 @@ def visible(text: str) -> str:
             if opened:
                 raw_tag, raw_count = raw_state(mrest[opened.start(1) - 1 :], "", 0)
                 raw_depth = depth
-                raw_list, raw_blank = (0 if depth else list_indent), raw_tag == "blockquote"
+                raw_list, raw_blank, raw_inline = (0 if depth else list_indent), raw_tag == "blockquote", False
                 opens_code = True
                 kept.append("")
                 continue
@@ -411,16 +416,17 @@ def visible(text: str) -> str:
         line = CODE_SPAN.sub(mask_code, line)
         # A quoting tag inside a line ("Example: <pre>") hides the line and
         # what follows up to its end tag; a comment opened in it is its
-        # text. With no end tag after it, it is text ("Escape <script> tags").
+        # text. With no end tag in the rest of its paragraph, it is text
+        # ("Escape <script> tags").
         tags = CODE_SPAN.sub(mask_code, uncommented(mline, paragraph_after(masked_lines, index))[0])
         opened = next((
             m for m in RAW_TAG.finditer(escapes_masked(tags))
-            if not m.group(1) and raw_closes(tags[m.start() :], lines[index + 1 :], depth)
+            if not m.group(1) and raw_closes(tags[m.start() :], paragraph_lines(lines, index), depth)
         ), None)
         if opened:
             raw_tag, raw_count = raw_state(tags[opened.start() :], "", 0)
             raw_depth = depth
-            raw_list, raw_blank = (0 if depth else list_indent), False
+            raw_list, raw_blank, raw_inline = (0 if depth else list_indent), True, True
             comment = False
             opens_code = True
             kept.append("")
@@ -494,6 +500,18 @@ def paragraph_after(lines: list[str], index: int) -> list[str]:
     after: list[str] = []
     for line in lines[index + 1 :]:
         if not line.strip():
+            break
+        after.append(line)
+    return after
+
+
+def paragraph_lines(lines: list[str], index: int) -> list[str]:
+    """The lines after `lines[index]` up to the end of its paragraph: a
+    blank line (in its blockquote too) or a heading ends it."""
+    after: list[str] = []
+    for line in lines[index + 1 :]:
+        inner = line[len(QUOTE.match(line).group(0)) :]
+        if not inner.strip() or HEADING.match(inner):
             break
         after.append(line)
     return after
