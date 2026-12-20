@@ -306,7 +306,7 @@ These live in GitHub, not in files, so the workflows cannot set them.
      needed passed; jobs skipped as irrelevant count as passed. It runs on
      every PR (and in a merge queue, `merge_group`, should one become
      available), and the release workflows start it on the branches they
-     push. Do not require the per-job checks (`rust (...)`, `tui (...)`,
+     push. Do not require the per-job checks (`windows-latest / test 1/3`, `tui (...)`,
      ...): they skip when a change does not need them. Do not
      require `hygiene`, `dispatch-link` or `dispatch-ci`: they skip forks
      and non-dispatch PRs.

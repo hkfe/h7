@@ -1,23 +1,34 @@
 #!/usr/bin/env python3
 """Which CI jobs a change needs, and the `ci` gate. Standard library only.
 
-    changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
-        Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, e2e, qa, snap, python, index, luau, actionlint, build,
-        upload, coverage) and `full`. FILE holds the changed paths (or the labels),
-        one per line. A Markdown table of the plan goes to $GITHUB_STEP_SUMMARY
-        when that is set.
-    changes.py gate NEEDS_JSON
+    changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF] [--diff FILE]
+        Print `key=value` lines for $GITHUB_OUTPUT: `true|false` for each
+        job group (rust, tui, e2e, qa, snap, python, index, luau,
+        actionlint, build, upload, coverage), `full`, `native` (a job of
+        ci-platform.yml runs) and `macos` (its macOS leg runs), and
+        `platforms`, the JSON matrix of ci-platform.yml's calls (one per
+        runner, with its number of test shards). FILE holds the changed
+        paths (or the labels), one per line; the diff is the pull
+        request's (`git diff BASE HEAD`), read for the macOS rule. A
+        Markdown table of the plan goes to $GITHUB_STEP_SUMMARY when that
+        is set.
+    changes.py gate NEEDS_JSON [--plan PLAN_JSON]
         NEEDS_JSON is `toJSON(needs)` of the gate job. Exits 1 when a job
         failed or was cancelled, or was skipped although the plan (the
         `changes` job's outputs) said it should run. A job skipped as
-        irrelevant counts as passed.
+        irrelevant counts as passed. With --plan (ci-platform.yml's own
+        gate, `toJSON(inputs)`), the plan is PLAN_JSON and the jobs are
+        that workflow's (PLATFORM_JOB_KEYS).
 
 Pull requests run only what their paths need. Pushes (staging, master),
 the merge queue (merge_group), workflow_dispatch and schedule run
 everything, and so does a pull request labelled `ci:full`. A pull request
 builds the release archives only when a build input changed or it is
 labelled `build` or `preview`; `preview` also uploads them.
+
+On a pull request macOS runs only when the change can behave differently
+there (MACOS_PATHS, or a changed line matching PLATFORM_LINE), or with
+`ci:full`; Linux and Windows always run. Every other event runs macOS.
 
 The rules are below (GROUPS); CONTRIBUTING.md ("CI") has the same table
 for people.
@@ -26,6 +37,7 @@ for people.
 import argparse
 import json
 import os
+import re
 import sys
 from fnmatch import fnmatchcase
 
@@ -158,6 +170,8 @@ NO_JOB = [
     "scripts/pr-label.sh",
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/*",
+    # Who reviews what (GitHub reads it; no job tests it).
+    ".github/CODEOWNERS",
 ]
 
 # A change to CI itself runs every test job on its pull request (not the
@@ -174,7 +188,77 @@ CI_ITSELF = [
     "tools/test_affected.py",
     "tools/test_junit_report.py",
     "tools/test_ci_summary.py",
+    ".github/workflows/ci-platform.yml",
+    ".github/scripts/shards.py",
+    "tools/test_shards.py",
+    # The shards' balance; refreshed with `ci_stats.py timings`.
+    ".config/test-timings.json",
 ]
+
+# A pull request runs the macOS legs (ci-platform.yml) only when it
+# touches what can behave differently there: packaging and the
+# installer, how H7 is built, and the code that starts or signals
+# processes, holds terminals, pipes, sockets and locks. `*` matches
+# across `/`, so "*process*" is any path with "process" in it.
+MACOS_PATHS = GROUPS["build"] + [
+    "packaging/*",
+    "HomebrewFormula/*",
+    "tools/h7up/*",
+    "install.py",
+    "Cargo.toml",
+    "*/Cargo.toml",
+    "rust-toolchain",
+    ".github/workflows/upgrade.yml",
+    # By name: processes, terminals, signals, pipes, IPC, locks.
+    "*process*",
+    "*/proc.rs",
+    "*pty*",
+    "*terminal*",
+    "*signal*",
+    "*spawn*",
+    "*pipe*",
+    "*ipc*",
+    "*lock*.rs",
+    "*clipboard*",
+    # By what they hold (each starts, signals or waits on processes, or
+    # binds sockets, pipes or files that the OS shapes).
+    "protocol/rust/src/transport.rs",
+    "server/h7-backend/src/tree.rs",
+    "server/h7-core/src/home.rs",
+    "server/h7-core/src/run.rs",
+    "server/h7-acp/src/driver.rs",
+    "server/h7-codex/src/driver.rs",
+    "server/h7-claude/src/complete.rs",
+    "server/h7-notify/*",
+    "server/h7-server/src/main.rs",
+    "server/h7-server/src/listener.rs",
+    "server/h7-server/src/net.rs",
+    "server/h7-server/src/net/*",
+    "server/h7-server/src/crash.rs",
+    "server/h7-server/src/kept.rs",
+    "server/h7-server/src/job.rs",
+    "server/h7-server/tests/children.rs",
+    "server/h7-server/tests/crash.rs",
+    "devtools/fake-claude/src/*",
+    "clients/tui/src/connection/*",
+    "clients/tui/src/dev_window.ts",
+    "clients/tui/src/update.ts",
+    "clients/tui/src/crash.ts",
+]
+
+# A changed (added or removed) line that branches on the platform, in any
+# file but CI's own (which name platforms as data) and the docs.
+PLATFORM_LINE = re.compile(
+    r"cfg!?\s*\(.*\b(unix|windows|macos)\b"
+    r"|target_os|target_family|target_vendor"
+    r"|process\.platform|sys\.platform|platform\.system\(|\bos\.name\b"
+    r"|std::os::(unix|windows)|libc::|windows_sys|\bSIG(TERM|KILL|INT|HUP|CHLD|PIPE|QUIT|STOP|CONT)\b"
+)
+
+# The runners of ci-platform.yml and their number of test shards (the
+# Rust test archive is split across that many jobs). Windows is the
+# slowest; macOS also has the fewest runners (5 at a time).
+PLATFORMS = [("windows-latest", 3), ("ubuntu-latest", 2), ("macos-latest", 2)]
 
 # Events that always run everything.
 FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
@@ -184,14 +268,16 @@ MAX_FILES = 3000
 
 KEYS = ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "actionlint", "build", "upload", "coverage"]
 
+# Printed besides KEYS: whether ci-platform.yml runs at all, and its macOS leg.
+EXTRA_KEYS = ["native", "macos"]
+
 # Gate: which plan key says each job must run. Jobs not listed here
-# (changes, report) must always succeed or be skipped.
+# (changes, report) must always succeed or be skipped. `platform` calls
+# ci-platform.yml once per runner, which gates its own jobs
+# (PLATFORM_JOB_KEYS).
 JOB_KEYS = {
-    "rust": "rust",
+    "platform": "native",
     "tui": "tui",
-    "e2e": "e2e",
-    "qa": "qa",
-    "snap": "snap",
     "python": "python",
     "index": "index",
     "luau": "luau",
@@ -200,13 +286,66 @@ JOB_KEYS = {
     "coverage": "coverage",
 }
 
+# ci-platform.yml's jobs and the input that says each must run (its `done`
+# job runs the gate with --plan).
+PLATFORM_JOB_KEYS = {
+    "build": "native",
+    "test": "rust",
+    "testkit": "testkit",
+    "e2e": "e2e",
+    "qa": "qa",
+    "snap": "snap",
+}
+
 
 def matches(path, patterns):
     return any(fnmatchcase(path, p) for p in patterns)
 
 
-def plan(event, files, labels, ref=""):
-    """The plan: {key: bool} for KEYS plus `full`."""
+def changed_lines(diff):
+    """(path, line) for every added or removed line of a unified diff."""
+    path = None
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            path = None
+        elif line.startswith("+++ ") or line.startswith("--- "):
+            name = line[4:].strip()
+            if name != "/dev/null":
+                path = name[2:] if name[:2] in ("a/", "b/") else name
+        elif path and line[:1] in ("+", "-"):
+            yield path, line[1:]
+
+
+def needs_macos(event, files, labels, diff):
+    """Whether the macOS legs run (see MACOS_PATHS and PLATFORM_LINE)."""
+    if event != "pull_request" or "ci:full" in labels or len(files) >= MAX_FILES:
+        return True
+    if any(matches(f, MACOS_PATHS) for f in files):
+        return True
+    if diff is None:
+        # No diff to read: run it rather than guess.
+        return True
+    for path, line in changed_lines(diff):
+        if matches(path, CI_ITSELF) or matches(path, NO_JOB):
+            continue
+        if PLATFORM_LINE.search(line):
+            return True
+    return False
+
+
+def platforms(result):
+    """The matrix of ci-platform.yml's calls: {"include": [{os, shards}]}."""
+    include = []
+    for os_name, count in PLATFORMS:
+        if os_name.startswith("macos") and not result["macos"]:
+            continue
+        include.append({"os": os_name, "shards": count, "shard_list": json.dumps(list(range(1, count + 1)), separators=(",", ":"))})
+    return {"include": include}
+
+
+def plan(event, files, labels, ref="", diff=None):
+    """The plan: {key: bool} for KEYS, EXTRA_KEYS and `full`. `diff` is
+    the pull request's unified diff (None when it could not be read)."""
     labels = set(labels)
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
     result = {}
@@ -222,6 +361,8 @@ def plan(event, files, labels, ref=""):
     result["upload"] = result["build"] and (event != "pull_request" or "preview" in labels)
     result["coverage"] = event == "push" and ref == "refs/heads/staging"
     result["full"] = full
+    result["native"] = any(result[k] for k in ("rust", "e2e", "qa", "snap"))
+    result["macos"] = needs_macos(event, files, labels, diff)
     return result
 
 
@@ -236,24 +377,39 @@ def summary(result, event, files):
     ]
     for key in KEYS:
         lines.append(f"| {key} | {'yes' if result[key] else 'no'} |")
+    if result["native"]:
+        legs = ", ".join(f"{p['os']} ({p['shards']} test shards)" for p in platforms(result)["include"])
+        lines += ["", f"Platforms: {legs}." + ("" if result["macos"] else " macOS is skipped: nothing in the change is platform-specific (add `ci:full` to run it).")]
     return "\n".join(lines) + "\n"
 
 
-def gate(needs):
-    """Problems with the jobs in `needs` (toJSON(needs)); empty when it passes."""
+def gate(needs, plan_inputs=None):
+    """Problems with the jobs in `needs` (toJSON(needs)); empty when it
+    passes. With `plan_inputs` (ci-platform.yml's inputs) the plan is that
+    and the jobs are PLATFORM_JOB_KEYS; otherwise the plan is the
+    `changes` job's outputs."""
     problems = []
-    changes = needs.get("changes")
-    if changes is None or changes.get("result") != "success":
-        result = changes.get("result") if changes else "missing"
-        return [f"changes: {result} (the plan is unknown)"]
-    outputs = changes.get("outputs") or {}
+    if plan_inputs is None:
+        job_keys = JOB_KEYS
+        changes = needs.get("changes")
+        if changes is None or changes.get("result") != "success":
+            result = changes.get("result") if changes else "missing"
+            return [f"changes: {result} (the plan is unknown)"]
+        outputs = changes.get("outputs") or {}
+    else:
+        job_keys = PLATFORM_JOB_KEYS
+        outputs = plan_inputs
+        # Every job of the workflow is in `needs`: one left out is never gated.
+        for job in sorted(set(job_keys) - set(needs)):
+            problems.append(f"{job}: not in the gate's needs")
     for job, info in sorted(needs.items()):
         result = info.get("result")
         if result in ("failure", "cancelled"):
             problems.append(f"{job}: {result}")
         elif result == "skipped":
-            key = JOB_KEYS.get(job)
-            if key and outputs.get(key) == "true":
+            key = job_keys.get(job)
+            # Inputs are booleans; job outputs are strings.
+            if key and outputs.get(key) in (True, "true"):
                 problems.append(f"{job}: skipped, but the plan says it should run")
         elif result != "success":
             problems.append(f"{job}: {result}")
@@ -275,15 +431,22 @@ def main(argv=None):
     p.add_argument("--files")
     p.add_argument("--labels")
     p.add_argument("--ref", default="")
+    p.add_argument("--diff")
     g = sub.add_parser("gate")
     g.add_argument("needs")
+    g.add_argument("--plan")
     args = parser.parse_args(argv)
 
     if args.command == "plan":
         files = read_lines(args.files)
-        result = plan(args.event, files, read_lines(args.labels), args.ref)
-        for key in KEYS + ["full"]:
+        diff = None
+        if args.diff and os.path.exists(args.diff):
+            with open(args.diff, encoding="utf-8", errors="replace") as f:
+                diff = f.read()
+        result = plan(args.event, files, read_lines(args.labels), args.ref, diff)
+        for key in KEYS + EXTRA_KEYS + ["full"]:
             print(f"{key}={'true' if result[key] else 'false'}")
+        print(f"platforms={json.dumps(platforms(result), separators=(',', ':'))}")
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if step_summary:
             with open(step_summary, "a", encoding="utf-8") as f:
@@ -293,7 +456,7 @@ def main(argv=None):
     needs = json.loads(args.needs)
     for job, info in sorted(needs.items()):
         print(f"{job}: {info.get('result')}")
-    problems = gate(needs)
+    problems = gate(needs, json.loads(args.plan) if args.plan else None)
     if problems:
         for problem in problems:
             print(f"::error title=ci gate::{problem}")

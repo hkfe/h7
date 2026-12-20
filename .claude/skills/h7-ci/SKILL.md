@@ -16,7 +16,8 @@ description: Read why an H7 CI job failed from the evidence it keeps (server log
 
 | Job | Summary | Artifact |
 |---|---|---|
-| rust | "Evidence of N failed test(s)" in the job summary | `evidence-rust-<os>` (7 days) |
+| `<os> / test K/N` (a Rust test shard) | "Evidence of N failed test(s)" in the job summary | `evidence-rust-<os>-<K>` (7 days) |
+| `<os> / testkit` | the same | `evidence-rust-<os>-testkit` |
 | qa | "qa: failed scenarios" in the job summary | `qa-<os>`: `results.jsonl` and each failed scenario's folder (`--keep`) |
 | any | "Flaky tests and timing" | `junit-*` |
 
@@ -30,7 +31,7 @@ A failed server test keeps `$H7_ARTIFACTS/rust/<test>-<pid>/`:
 
 ```
 gh run view <run> --repo hkfe/h7 --log-failed        the failing test and its panic
-gh run download <run> --repo hkfe/h7 -n evidence-rust-windows-latest -D %TEMP%\h7-evidence
+gh run download <run> --repo hkfe/h7 -n evidence-rust-windows-latest-1 -D %TEMP%\h7-evidence
 h7-server debug view %TEMP%\h7-evidence\rust\<test>\trace-server-<pid>.jsonl --kind wire
 h7-server debug stats %TEMP%\h7-evidence\rust\<test>\trace-server-<pid>.jsonl
 h7-server debug chrome %TEMP%\h7-evidence\rust\<test>\trace-server-<pid>.jsonl --out %TEMP%\trace.json

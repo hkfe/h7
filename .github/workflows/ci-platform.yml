@@ -1,0 +1,577 @@
+name: CI platform
+
+# One runner's share of CI (ci.yml calls this once per runner, from the
+# `changes` job's plan): build once, then test from what was built.
+#
+#   build    the programs (h7-server, fake-claude, fake-cli, h7-qa,
+#            h7-snap) and every Rust test binary, compiled once into a
+#            nextest archive (.config/nextest.toml, profile `ci`), then fmt
+#            and clippy. Its artifacts: `bins-<os>` and `tests-<os>`. The
+#            jobs after it run when it fails too, from what it uploaded.
+#   test     N shards run the archive, each a share of the test binaries
+#            balanced by their measured time (.github/scripts/shards.py).
+#   testkit  the chaos hooks: another feature set, so its own build, in
+#            parallel with the others.
+#   e2e, qa, snap  the TUI and h7-qa against the built server.
+#   done     this workflow's gate: every job that had to run passed
+#            (changes.py gate --plan); ci.yml's `ci` needs it.
+#
+# The shards run the archive in the checkout's own place (the same path
+# on every runner of an OS), so the paths compiled into the tests
+# (CARGO_MANIFEST_DIR, CARGO_BIN_EXE_*) hold.
+on:
+  workflow_call:
+    inputs:
+      os:
+        type: string
+        required: true
+      shards:
+        description: How many test shards.
+        type: number
+        required: true
+      shard_list:
+        description: The shards as a JSON list, [1, ..., shards].
+        type: string
+        required: true
+      packages:
+        description: The Rust packages to test (affected.py), or `all`.
+        type: string
+        required: true
+      # What runs (the plan): the build always.
+      native:
+        type: boolean
+        default: true
+      rust:
+        type: boolean
+        required: true
+      testkit:
+        type: boolean
+        required: true
+      e2e:
+        type: boolean
+        required: true
+      qa:
+        type: boolean
+        required: true
+      snap:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  # Same as the cache that staging saves (rust-cache hashes CARGO_* into its key).
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The same nextest builds the archive and runs it.
+  NEXTEST_VERSION: 0.9.154
+
+jobs:
+  build:
+    name: build
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      PACKAGES: ${{ inputs.packages }}
+      EXE: ${{ startsWith(inputs.os, 'windows') && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      # One cache per OS, shared with luau and index (same key), saved only
+      # from staging: pull request caches would evict it and no other
+      # branch could use them.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: ${{ github.ref == 'refs/heads/staging' }}
+      # What the tests, e2e, qa and snap start. A tar keeps the modes.
+      - name: The programs
+        run: |
+          set -euo pipefail
+          cargo build --locked -p h7-server -p fake-claude -p h7-qa -p h7-snap
+          (cd target/debug && tar -cf ../../bins.tar \
+            "h7-server$EXE" "fake-claude$EXE" "fake-cli$EXE" "h7-qa$EXE" "h7-snap$EXE")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bins-${{ inputs.os }}
+          path: bins.tar
+          retention-days: 3
+      - if: inputs.rust
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
+      # Every test binary of the packages to test, compiled once; the
+      # programs above go in too (archive.include).
+      - name: Test archive
+        if: inputs.rust
+        run: |
+          set -euo pipefail
+          if [ "$PACKAGES" = all ]; then
+            args=(--workspace)
+          else
+            read -ra pkgs <<< "$PACKAGES"
+            args=()
+            for p in "${pkgs[@]}"; do args+=(-p "$p"); done
+          fi
+          echo "Testing: ${args[*]}"
+          mkdir -p tests
+          cargo nextest archive --locked --profile ci "${args[@]}" --archive-file tests/tests.tar.zst
+          cargo nextest list --locked --profile ci "${args[@]}" --list-type binaries-only \
+            --message-format json > tests/binaries.json
+          ls -l tests
+      - name: Shards
+        if: inputs.rust
+        env:
+          OS: ${{ inputs.os }}
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" .github/scripts/shards.py plan --binaries tests/binaries.json \
+            --timings .config/test-timings.json --os "$OS" --count "$SHARDS" \
+            --out tests/shards.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: inputs.rust
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-${{ inputs.os }}
+          path: tests/
+          # Already zstd.
+          compression-level: 0
+          retention-days: 3
+      # Last, so the tests and the rest run even when only a lint fails
+      # (they wait for this job, but not for its success).
+      - if: ${{ !cancelled() && inputs.rust }}
+        run: cargo fmt --all -- --check
+      - if: ${{ !cancelled() && inputs.rust }}
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # The server builds without Discord too (NP-31): once, on Linux.
+      - if: ${{ !cancelled() && inputs.rust && runner.os == 'Linux' }}
+        run: cargo clippy --locked -p h7-server --no-default-features -- -D warnings
+
+  # Shard K of N: its binaries from the archive (shards.json), both tiers.
+  # A failing test is retried once; a pass on retry is reported as flaky
+  # (ci.yml's report job).
+  test:
+    name: test ${{ matrix.shard }}/${{ inputs.shards }}
+    needs: build
+    if: ${{ !cancelled() && inputs.rust }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shard_list) }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Nothing here compiles: the runner's stable, never the pinned one
+      # (rust-toolchain.toml), in case anything asks rustc.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      # A failed test copies its server.log, crash records and
+      # fake-claude.log there (tests/support); the last steps summarise and
+      # upload them.
+      - name: Lock dir backstop
+        run: |
+          echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
+          echo "H7_ARTIFACTS=$RUNNER_TEMP/h7-artifacts" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: tests-${{ inputs.os }}
+          path: ${{ runner.temp }}/tests
+      - name: Tests
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+          mapfile -t shard < <("$py" .github/scripts/shards.py args --plan "$RUNNER_TEMP/tests/shards.json" --shard "$SHARD" | tr -d '\r')
+          echo "Shard $SHARD: ${shard[*]}"
+          # Into the checkout, where the build had its target/.
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/tests/tests.tar.zst" \
+            --workspace-remap . --extract-to . --extract-overwrite \
+            --profile ci --no-tests=pass "${shard[@]}"
+      - name: Flaky tests and timing
+        if: ${{ !cancelled() }}
+        env:
+          JOB: ${{ inputs.os }} test ${{ matrix.shard }}/${{ inputs.shards }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          mkdir -p junit
+          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+          xml=target/nextest/ci/junit.xml
+          [ -f "$xml" ] || exit 0
+          cp "$xml" "junit/rust-shard-$SHARD.xml"
+          "$py" .github/scripts/junit_report.py nextest-flaky "$xml" \
+            --job "rust ($JOB)" --out "junit/flaky-rust-$SHARD.json"
+          "$py" .github/scripts/junit_report.py timing "$xml" --title "rust ($JOB)"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-rust-${{ inputs.os }}-${{ matrix.shard }}
+          path: junit/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Evidence of failed tests
+        if: failure()
+        run: |
+          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" .github/scripts/ci_summary.py "$H7_ARTIFACTS" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: evidence-rust-${{ inputs.os }}-${{ matrix.shard }}
+          path: ${{ env.H7_ARTIFACTS }}
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The chaos hooks (h7_core::testkit), in a build that has them: another
+  # feature set than the archive's, so it compiles on its own, alongside
+  # the build.
+  testkit:
+    name: testkit
+    if: inputs.testkit
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lock dir backstop
+        run: |
+          echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
+          echo "H7_ARTIFACTS=$RUNNER_TEMP/h7-artifacts" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      # Restores the build's cache; only the build saves it.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
+      # The tests start fake-claude, which no testkit package builds.
+      - run: cargo build --locked -p fake-claude
+      - name: Testkit tests
+        run: cargo nextest run --locked --profile ci-testkit -p h7-core -p h7-server --features h7-server/testkit
+      - name: Flaky tests and timing
+        if: ${{ !cancelled() }}
+        env:
+          OS: ${{ inputs.os }}
+        run: |
+          mkdir -p junit
+          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+          xml=target/nextest/ci-testkit/junit.xml
+          [ -f "$xml" ] || exit 0
+          cp "$xml" junit/rust-testkit.xml
+          "$py" .github/scripts/junit_report.py nextest-flaky "$xml" \
+            --job "rust ($OS) testkit" --out junit/flaky-rust-testkit.json
+          "$py" .github/scripts/junit_report.py timing "$xml" --title "rust ($OS): testkit tests"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-rust-${{ inputs.os }}-testkit
+          path: junit/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Evidence of failed tests
+        if: failure()
+        run: |
+          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" .github/scripts/ci_summary.py "$H7_ARTIFACTS" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: evidence-rust-${{ inputs.os }}-testkit
+          path: ${{ env.H7_ARTIFACTS }}
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The TUI against the real h7-server (clients/tui/test/*.e2e.test.ts), with
+  # fake-claude as `claude`. The tests start the server hidden, each with its
+  # own temp H7_HOME, and stop it at the end; the last step kills any left.
+  # On Windows too: named pipes, its paths and its PATH lookups have code
+  # of their own.
+  e2e:
+    name: e2e
+    needs: build
+    if: ${{ !cancelled() && inputs.e2e }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7 (tests/harness_env.rs checks they all set one).
+      - name: Lock dir backstop
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: bins-${{ inputs.os }}
+      - name: The built programs
+        run: mkdir -p target/debug && tar -xf bins.tar -C target/debug && ls -l target/debug
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: clients/tui
+      - name: bun test (e2e)
+        working-directory: clients/tui
+        env:
+          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          # Nothing may touch the runner's ~/.h7, even by mistake.
+          H7_HOME: ${{ runner.temp }}/h7-home
+          JOB: e2e (${{ inputs.os }})
+          # A skipped e2e test is a failure here: that is what this job is for.
+          NO_SKIPS: "1"
+          # The snapshot scenes' frames (test/snap.e2e.test.ts).
+          SNAP_OUT: ${{ runner.temp }}/snap
+        run: ../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" e2e e2e.test
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: snap-${{ inputs.os }}
+          path: ${{ runner.temp }}/snap/
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-e2e-${{ inputs.os }}
+          path: ${{ runner.temp }}/junit/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Kill leftover servers
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
+            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
+          else
+            pkill -9 -x h7-server || true
+            pkill -9 -x fake-claude || true
+          fi
+
+  # h7-qa's scenarios (devtools/h7-qa): the protocol's conformance and the
+  # smoke tests, each against a fresh h7-server on a temp home with
+  # fake-claude as `claude`. A failure prints the step, what it expected
+  # and the end of the server's log; the JSON results are kept.
+  qa:
+    name: qa
+    needs: build
+    if: ${{ !cancelled() && inputs.qa }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bins-${{ inputs.os }}
+      - name: The built programs
+        run: mkdir -p target/debug && tar -xf bins.tar -C target/debug && ls -l target/debug
+      - name: Scenarios
+        env:
+          # Nothing may touch the runner's ~/.h7, even by mistake.
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/qa/kept"
+          # A failed scenario's folder (home, server.log, work) is kept
+          # here and uploaded.
+          export TMPDIR="$RUNNER_TEMP/qa/kept" TEMP="$RUNNER_TEMP/qa/kept" TMP="$RUNNER_TEMP/qa/kept"
+          target/debug/h7-qa run protocol/conformance qa/scenarios/smoke --json --keep \
+            | tee "$RUNNER_TEMP/qa/results.jsonl"
+      - name: Failed scenarios
+        if: failure()
+        run: |
+          if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" - "$RUNNER_TEMP/qa/results.jsonl" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          print("### qa: failed scenarios\n")
+          for line in open(sys.argv[1], encoding="utf-8"):
+              try:
+                  r = json.loads(line)
+              except ValueError:
+                  continue
+              if r.get("passed"):
+                  continue
+              f = r.get("failure") or {}
+              print(f"- **{r.get('name')}** (`{r.get('file')}`), step {f.get('step')}: {f.get('why', '')[:500]}")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: qa-${{ inputs.os }}
+          path: ${{ runner.temp }}/qa/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Kill leftover servers
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
+            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
+          else
+            pkill -9 -x h7-server || true
+            pkill -9 -x fake-claude || true
+          fi
+
+  # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
+  # with their baselines. Only the ubuntu leg can fail it (the others
+  # continue on error). The ubuntu leg is the reference: on a pull request
+  # it also draws the pictures of what changed since the base
+  # (`snap-report`, which snap-comment.yml posts). The other systems
+  # compare without failing, so a difference between systems shows in
+  # their summaries.
+  snap:
+    name: snap
+    needs: build
+    if: ${{ !cancelled() && inputs.snap }}
+    runs-on: ${{ inputs.os }}
+    continue-on-error: ${{ inputs.os != 'ubuntu-latest' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bins-${{ inputs.os }}
+      - name: The built programs
+        run: mkdir -p target/debug && tar -xf bins.tar -C target/debug && ls -l target/debug
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: clients/tui
+      - name: Draw the scenes
+        working-directory: clients/tui
+        env:
+          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          # Each scene has a home of its own; this one is never used.
+          H7_HOME: ${{ runner.temp }}/h7-home
+        # Twice each, in fresh worlds: a scene that draws two frames fails here.
+        run: node_modules/.bin/bun snap/run.ts --out "$RUNNER_TEMP/head" --repeat 2
+      - name: Compare with the baselines
+        id: check
+        run: |
+          set +e
+          target/debug/h7-snap check --baseline clients/tui/snap/baselines --current "$RUNNER_TEMP/head" \
+            > "$RUNNER_TEMP/check.txt"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/check.txt"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Snapshots ($RUNNER_OS)"
+            echo
+            if [ "$code" -eq 0 ]; then
+              echo "Every scene matches its baseline."
+            else
+              echo "The screens differ from \`clients/tui/snap/baselines\`. If the change is meant, run"
+              echo "\`npm run snap -- --update\` in \`clients/tui\` (H7_SERVER set) and commit the baselines."
+            fi
+            echo
+            echo '```'
+            head -c 60000 "$RUNNER_TEMP/check.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # What the pull request changes on screen: the base's baselines
+      # against the frames drawn now.
+      - name: Pictures of the change
+        if: inputs.os == 'ubuntu-latest' && github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          base="$RUNNER_TEMP/base"
+          mkdir -p "$base"
+          git fetch --depth=1 origin "$BASE_SHA"
+          # None at the base (the scenes are new): every scene is added.
+          if git cat-file -e "$BASE_SHA:clients/tui/snap/baselines" 2>/dev/null; then
+            git archive "$BASE_SHA" clients/tui/snap/baselines | tar -x -C "$base" --strip-components=4
+          fi
+          out="$RUNNER_TEMP/snap-report"
+          target/debug/h7-snap report --base "$base" --head "$RUNNER_TEMP/head" --out "$out"
+          python3 - "$out/meta.json" <<'PY'
+          import json, os, sys
+          meta = {
+              "pr": int(os.environ["PR"]),
+              "head_sha": os.environ["HEAD_SHA"],
+              "merge_sha": os.environ["MERGE_SHA"],
+              "base_sha": os.environ["BASE_SHA"],
+              "run_id": int(os.environ["RUN_ID"]),
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as f:
+              json.dump(meta, f)
+              f.write("\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: inputs.os == 'ubuntu-latest' && github.event_name == 'pull_request' && !cancelled()
+        with:
+          name: snap-report
+          path: ${{ runner.temp }}/snap-report/
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: snap-frames-${{ inputs.os }}
+          path: ${{ runner.temp }}/head/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: The scenes match their baselines
+        env:
+          CODE: ${{ steps.check.outputs.code }}
+        run: test "$CODE" = 0
+      - name: Kill leftover servers
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
+            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
+          else
+            pkill -9 -x h7-server || true
+            pkill -9 -x fake-claude || true
+          fi
+
+  # This runner's gate: every job the inputs say must run passed (a job
+  # skipped as irrelevant counts as passed; snap's non-ubuntu legs
+  # continue on error, as before).
+  done:
+    name: done
+    needs: [build, test, testkit, e2e, qa, snap]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Every job that had to run passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          PLAN: ${{ toJSON(inputs) }}
+        run: python3 .github/scripts/changes.py gate "$NEEDS" --plan "$PLAN"

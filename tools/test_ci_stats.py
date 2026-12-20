@@ -88,5 +88,59 @@ class StatsTest(unittest.TestCase):
         self.assertEqual(stats.flaky_counts([comment], SINCE), Counter({"t": 1}))
 
 
+JUNIT = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run">
+  <testsuite name="h7-server::lanes"><testcase name="a" time="2.0"/></testsuite>
+</testsuites>
+"""
+
+
+def zipped(files):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+    return buf.getvalue()
+
+
+class TimingsTest(unittest.TestCase):
+    def test_which_artifacts_hold_timings(self):
+        artifacts = [
+            {"name": "junit-rust-windows-latest-1", "id": 1},
+            {"name": "junit-rust-windows-latest-2", "id": 2},
+            {"name": "junit-rust-windows-latest-testkit", "id": 3},
+            {"name": "junit-rust-macos-latest", "id": 4},
+            {"name": "junit-tui-ubuntu-latest", "id": 5},
+            {"name": "junit-rust-ubuntu-latest-1", "id": 6, "expired": True},
+        ]
+        found = {os: [a["id"] for a in group] for os, group in stats.timing_artifacts(artifacts).items()}
+        self.assertEqual(found, {"windows-latest": [1, 2], "macos-latest": [4]})
+
+    def test_refresh_writes_each_runner(self):
+        import contextlib
+        import io
+        import tempfile
+
+        def api(args):
+            if "runs?" in args[-1]:
+                return {"workflow_runs": [{"id": 7}]}
+            return [{"artifacts": [{"name": "junit-rust-ubuntu-latest-1", "id": 11}, {"name": "junit-rust-ubuntu-latest-testkit", "id": 12}]}]
+
+        def download(args):
+            self.assertIn("artifacts/11/zip", args[0])
+            return zipped({"rust-shard-1.xml": JUNIT, "rust-testkit.xml": JUNIT, "flaky-rust-1.json": "[]"})
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "timings.json"
+            path.write_text(json.dumps({"windows-latest": {"x": 1.0}}), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(stats.refresh_timings("o/r", path, api=api, download=download), 7)
+            data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(data, {"ubuntu-latest": {"h7-server::lanes": 2.0}, "windows-latest": {"x": 1.0}})
+
+
 if __name__ == "__main__":
     unittest.main()

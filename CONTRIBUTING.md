@@ -187,8 +187,9 @@ cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
 target\debug\h7-qa run protocol\conformance qa\scenarios\smoke
 ```
 
-CI's `qa` job runs both folders on Windows, Linux and macOS whenever
-the server, h7-qa or a scenario changes. `--json` prints one line per scenario, with the failing step, what it
+CI's `qa` job runs both folders on Windows, Linux and macOS (on a pull
+request, macOS only for platform-specific changes; see [CI](#ci))
+whenever the server, h7-qa or a scenario changes. `--json` prints one line per scenario, with the failing step, what it
 expected and the last messages the client got; `--keep` keeps a failed
 scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
 
@@ -280,11 +281,48 @@ irrelevant counts as passed; a failed or cancelled one fails it.
 | label `preview` | build, and its archives are uploaded (artifacts `h7-<target>`, 14 days) for `h7 update --pr N` |
 | `ci.yml` or CI's own scripts | every test job |
 
+| docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
+
 Rust tests run only for the crates a change touches and the crates that
 depend on them (`.github/scripts/affected.py`); a change to
 `h7-protocol`, `fake-claude`, the workspace `Cargo.toml` or `Cargo.lock`
 tests them all. The TUI always runs all its tests: they are fast.
-| docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
+
+The Rust build and tests, `e2e`, `qa` and `snap` run once per runner
+(`.github/workflows/ci-platform.yml`; the checks are named
+`<os> / <job>`):
+
+- **build** compiles the programs (`h7-server`, `fake-claude`, `h7-qa`,
+  `h7-snap`) and every test binary once, into a nextest archive, then
+  runs fmt and clippy.
+- **test K/N** runs a share of that archive: 3 shards on Windows, 2 on
+  Linux and macOS (`PLATFORMS` in `changes.py`). The binaries are split
+  by how long their tests took (`.github/scripts/shards.py`, from
+  `.config/test-timings.json`); a binary with no timing yet weighs the
+  median, and with no timings at all nextest's hash partition splits
+  them.
+- **testkit** builds and runs the chaos hooks (another feature set) in
+  parallel with the build.
+- **e2e**, **qa** and **snap** use the build's programs.
+- **done** is that runner's gate; `ci` needs it.
+
+On a pull request, **macOS** runs only when the change can behave
+differently there: packaging, `install.py`, `tools/h7up/`, the build and
+toolchain files, `Cargo.toml`s and `Cargo.lock`, the code that starts,
+signals or talks to processes, terminals, pipes, sockets and locks
+(`MACOS_PATHS` in `changes.py`), or any added or removed line that
+branches on the platform (`cfg(unix)`, `cfg(windows)`, `target_os`,
+`process.platform`, `sys.platform`, ...: `PLATFORM_LINE`). The label
+`ci:full` runs it too. Pushes, the merge queue and manual runs always run
+macOS. CI's own files are not read for platform lines: a change to the
+macOS legs of the workflows should add `ci:full`.
+
+The shard timings: every Monday *CI stats* measures them again from
+staging's last run, and when they changed its run has the artifact
+`test-timings` and a note in its summary. Commit that file as
+`.config/test-timings.json`, or make it yourself:
+`python .github/scripts/ci_stats.py --repo hkfe/h7 --timings .config/test-timings.json`.
+Stale timings only make the shards less even; every test still runs.
 
 Pushes to `staging` and `master`, the merge queue, a manual run
 (*Run workflow*) and the `ci:full` label run everything, the build too;
@@ -302,7 +340,8 @@ of `ci`: if your change touches those paths, check that it is green.
 
 Reports:
 
-- Each test job's summary lists its tests' time and the slowest ones.
+- Each test job's summary lists its tests' time and the slowest ones;
+  each runner's build lists its shards and their measured seconds.
 - Pushes to `staging` also run `coverage` (cargo-llvm-cov over every Rust
   test): a summary, and the artifact `coverage` (`lcov.info`, the HTML
   report).

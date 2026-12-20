@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -197,10 +198,12 @@ class PlanTest(unittest.TestCase):
                 if old is not None:
                     os.environ["GITHUB_STEP_SUMMARY"] = old
         self.assertEqual(code, 0)
-        lines = dict(line.split("=") for line in out.getvalue().split())
+        lines = dict(line.split("=", 1) for line in out.getvalue().split())
         self.assertEqual(lines["tui"], "true")
         self.assertEqual(lines["rust"], "false")
         self.assertEqual(lines["full"], "false")
+        self.assertEqual(lines["native"], "true")
+        self.assertEqual(json.loads(lines["platforms"])["include"][0]["os"], "windows-latest")
 
 
 def needs(plan_outputs, **results):
@@ -221,15 +224,15 @@ class GateTest(unittest.TestCase):
         self.assertEqual(changes.gate(needs({}, e2e="cancelled")), ["e2e: cancelled"])
 
     def test_a_skipped_job_that_should_have_run_fails(self):
-        problems = changes.gate(needs({"rust": "true"}, rust="skipped"))
+        problems = changes.gate(needs({"native": "true"}, platform="skipped"))
         self.assertEqual(len(problems), 1)
         self.assertIn("should run", problems[0])
 
-    def test_qa_and_snap_are_gated(self):
-        for job in ["qa", "snap"]:
-            self.assertEqual(changes.JOB_KEYS[job], job)
-            self.assertEqual(len(changes.gate(needs({job: "true"}, **{job: "skipped"}))), 1, job)
-            self.assertEqual(changes.gate(needs({job: "true"}, **{job: "failure"})), [f"{job}: failure"])
+    def test_the_platform_calls_are_gated(self):
+        self.assertEqual(changes.JOB_KEYS["platform"], "native")
+        self.assertEqual(len(changes.gate(needs({"native": "true"}, platform="skipped"))), 1)
+        self.assertEqual(changes.gate(needs({"native": "false"}, platform="skipped")), [])
+        self.assertEqual(changes.gate(needs({"native": "true"}, platform="failure")), ["platform: failure"])
 
     def test_the_ci_job_needs_every_gated_job(self):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
@@ -237,6 +240,16 @@ class GateTest(unittest.TestCase):
         line = next(l for l in gate.splitlines() if l.strip().startswith("needs:"))
         listed = {n.strip() for n in line.split("[", 1)[1].split("]", 1)[0].split(",")}
         self.assertLessEqual(set(changes.JOB_KEYS), listed)
+
+    def test_every_job_of_ci_yml_is_in_the_gate(self):
+        """A job the gate does not need could fail without failing `ci`."""
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        jobs = set(re.findall(r"(?m)^  ([a-z][a-z0-9_-]*):$", ci[ci.index("\njobs:\n"):]))
+        gate = ci[ci.index("\n  ci:\n"):]
+        line = next(l for l in gate.splitlines() if l.strip().startswith("needs:"))
+        listed = {n.strip() for n in line.split("[", 1)[1].split("]", 1)[0].split(",")}
+        self.assertEqual(jobs - {"ci"}, listed)
+
 
     def test_a_failed_plan_fails(self):
         data = needs({}, rust="skipped")
@@ -250,6 +263,178 @@ class GateTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(changes.main(["gate", json.dumps(needs({}, rust="success"))]), 0)
             self.assertEqual(changes.main(["gate", json.dumps(needs({}, rust="failure"))]), 1)
+
+
+def platform_needs(**results):
+    return {job: {"result": result, "outputs": {}} for job, result in results.items()}
+
+
+ALL_PLATFORM_JOBS = {job: "success" for job in changes.PLATFORM_JOB_KEYS}
+
+
+class PlatformGateTest(unittest.TestCase):
+    """ci-platform.yml's own gate: its inputs are the plan."""
+
+    def test_all_passed(self):
+        inputs = {"native": True, "rust": True, "testkit": True, "e2e": True, "qa": True, "snap": True}
+        self.assertEqual(changes.gate(platform_needs(**ALL_PLATFORM_JOBS), inputs), [])
+
+    def test_macos_has_no_e2e(self):
+        inputs = {"native": True, "rust": True, "testkit": True, "e2e": False, "qa": True, "snap": True}
+        jobs = dict(ALL_PLATFORM_JOBS, e2e="skipped")
+        self.assertEqual(changes.gate(platform_needs(**jobs), inputs), [])
+
+    def test_a_skipped_shard_job_that_should_run_fails(self):
+        inputs = {"native": True, "rust": True, "testkit": False, "e2e": False, "qa": False, "snap": False}
+        jobs = dict(ALL_PLATFORM_JOBS, test="skipped", testkit="skipped", e2e="skipped", qa="skipped", snap="skipped")
+        problems = changes.gate(platform_needs(**jobs), inputs)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("test: skipped", problems[0])
+
+    def test_skipped_when_not_planned_passes(self):
+        inputs = {"native": True, "rust": False, "testkit": False, "e2e": True, "qa": False, "snap": True}
+        jobs = dict(ALL_PLATFORM_JOBS, test="skipped", testkit="skipped", qa="skipped")
+        self.assertEqual(changes.gate(platform_needs(**jobs), inputs), [])
+
+    def test_a_failed_build_fails(self):
+        inputs = {"native": True, "rust": True, "testkit": True, "e2e": True, "qa": True, "snap": True}
+        jobs = dict(ALL_PLATFORM_JOBS, build="failure", test="skipped", e2e="skipped", qa="skipped", snap="skipped")
+        problems = changes.gate(platform_needs(**jobs), inputs)
+        self.assertIn("build: failure", problems)
+        self.assertGreater(len(problems), 1)
+
+    def test_a_job_missing_from_needs_fails(self):
+        jobs = dict(ALL_PLATFORM_JOBS)
+        del jobs["testkit"]
+        self.assertEqual(changes.gate(platform_needs(**jobs), {"native": True}), ["testkit: not in the gate's needs"])
+
+    def test_the_done_job_needs_every_job(self):
+        wf = (ROOT / ".github" / "workflows" / "ci-platform.yml").read_text(encoding="utf-8")
+        jobs = set(re.findall(r"(?m)^  ([a-z][a-z0-9_-]*):$", wf[wf.index("\njobs:\n"):]))
+        self.assertEqual(jobs - {"done"}, set(changes.PLATFORM_JOB_KEYS))
+        done = wf[wf.index("\n  done:\n"):]
+        line = next(l for l in done.splitlines() if l.strip().startswith("needs:"))
+        listed = {n.strip() for n in line.split("[", 1)[1].split("]", 1)[0].split(",")}
+        self.assertEqual(listed, set(changes.PLATFORM_JOB_KEYS))
+
+    def test_main_reads_the_plan(self):
+        import contextlib
+        import io
+
+        inputs = json.dumps({"native": True, "rust": True})
+        ok = json.dumps(platform_needs(**ALL_PLATFORM_JOBS))
+        bad = json.dumps(platform_needs(**dict(ALL_PLATFORM_JOBS, test="skipped")))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(changes.main(["gate", ok, "--plan", inputs]), 0)
+            self.assertEqual(changes.main(["gate", bad, "--plan", inputs]), 1)
+
+
+def macos(files, diff="", event="pull_request", labels=()):
+    return changes.plan(event, files, labels, "", diff)["macos"]
+
+
+def patch(path, *lines):
+    body = "\n".join(lines)
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n{body}\n"
+
+
+class MacosTest(unittest.TestCase):
+    def test_other_events_always_run_macos(self):
+        for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
+            self.assertTrue(macos(["server/h7-core/src/lib.rs"], event=event), event)
+            self.assertTrue(macos([], event=event), event)
+
+    def test_an_ordinary_change_skips_macos(self):
+        files = ["server/h7-core/src/rules.rs", "clients/tui/src/ui/home.ts"]
+        diff = patch("server/h7-core/src/rules.rs", "-let a = 1;", "+let a = 2;")
+        self.assertFalse(macos(files, diff))
+
+    def test_ci_full_runs_macos(self):
+        self.assertTrue(macos(["server/h7-core/src/rules.rs"], "", labels=["ci:full"]))
+
+    def test_platform_paths_run_macos(self):
+        for path in [
+            "packaging/systemd/h7-server.service",
+            "HomebrewFormula/h7.rb",
+            "tools/h7up/core.py",
+            "install.py",
+            "scripts/build",
+            "server/h7-server/build.rs",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            "Cargo.toml",
+            "Cargo.lock",
+            "server/h7-lua/Cargo.toml",
+            "clients/tui/package.json",
+            "server/h7-claude/src/process.rs",
+            "server/h7-backend/src/proc.rs",
+            "protocol/client/src/pipe.rs",
+            "server/h7-discord/src/ipc.rs",
+            "server/h7-server/src/lock.rs",
+            "server/h7-core/src/plugins_lock.rs",
+            "devtools/h7-qa/src/spawn.rs",
+            "clients/tui/src/input/terminal.ts",
+            "clients/tui/src/input/clipboard.ts",
+            "server/h7-server/tests/chaos_process.rs",
+            "server/h7-server/src/listener.rs",
+            "devtools/fake-claude/src/main.rs",
+        ]:
+            self.assertTrue(macos([path], ""), path)
+
+    def test_platform_lines_run_macos(self):
+        for line in [
+            "+#[cfg(target_os = \"macos\")]",
+            "+#[cfg(unix)]",
+            "-#[cfg(windows)]",
+            "+#[cfg(not(windows))]",
+            "+#[cfg(all(unix, not(target_os = \"linux\")))]",
+            "+    if cfg!(windows) {",
+            "+const IS_WIN = process.platform === \"win32\";",
+            "+if sys.platform == \"darwin\":",
+            "+use std::os::unix::process::CommandExt;",
+            "+    unsafe { libc::kill(pid, libc::SIGTERM) };",
+            "+    if target_family == \"unix\" {",
+        ]:
+            diff = patch("server/h7-core/src/rules.rs", line)
+            self.assertTrue(macos(["server/h7-core/src/rules.rs"], diff), line)
+
+    def test_a_platform_word_in_context_does_not_count(self):
+        # Context lines (a leading space) are not changed.
+        diff = patch("server/h7-core/src/rules.rs", " #[cfg(windows)]", "+let a = 2;")
+        self.assertFalse(macos(["server/h7-core/src/rules.rs"], diff))
+
+    def test_ci_files_and_docs_are_not_read(self):
+        for path in [".github/scripts/changes.py", "tools/test_changes.py", ".github/workflows/ci.yml", "docs/x.md", "README.md"]:
+            diff = patch(path, "+    \"cfg(target_os\",", "+runs-on: macos-latest # target_os")
+            self.assertFalse(macos([path], diff), path)
+
+    def test_no_diff_runs_macos(self):
+        self.assertTrue(macos(["server/h7-core/src/rules.rs"], None))
+
+    def test_too_many_files_runs_macos(self):
+        files = [f"server/h7-core/src/{i}.rs" for i in range(changes.MAX_FILES)]
+        self.assertTrue(macos(files, ""))
+
+    def test_a_removed_file_is_read(self):
+        diff = ("diff --git a/server/x.rs b/server/x.rs\ndeleted file mode 100644\n"
+                "--- a/server/x.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-#[cfg(unix)]\n")
+        self.assertTrue(macos(["server/x.rs"], diff))
+
+    def test_the_matrix_follows_macos(self):
+        with_mac = changes.plan("push", [], [], "refs/heads/staging")
+        oses = [p["os"] for p in changes.platforms(with_mac)["include"]]
+        self.assertEqual(oses, ["windows-latest", "ubuntu-latest", "macos-latest"])
+        without = changes.plan("pull_request", ["server/h7-core/src/rules.rs"], [], "", "")
+        self.assertTrue(without["native"])
+        oses = [p["os"] for p in changes.platforms(without)["include"]]
+        self.assertEqual(oses, ["windows-latest", "ubuntu-latest"])
+        for p in changes.platforms(with_mac)["include"]:
+            self.assertEqual(json.loads(p["shard_list"]), list(range(1, p["shards"] + 1)))
+
+    def test_native_is_any_job_of_ci_platform(self):
+        self.assertFalse(changes.plan("pull_request", ["README.md"], [], "", "")["native"])
+        self.assertTrue(changes.plan("pull_request", ["clients/tui/src/main.tsx"], [], "", "")["native"])
+        self.assertFalse(changes.plan("pull_request", ["tools/h7up/core.py"], [], "", "")["native"])
 
 
 if __name__ == "__main__":

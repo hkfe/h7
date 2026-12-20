@@ -11,14 +11,26 @@ only, plus the `gh` CLI.
         --dry-run it prints the comment instead. The jobs are read for up to
         --sample runs of each workflow (60) and scaled up to all its runs:
         GITHUB_TOKEN may make 1000 API calls an hour.
+    ci_stats.py --repo OWNER/NAME --timings FILE [--run ID]
+        Instead: refresh the test shards' timings FILE
+        (.config/test-timings.json, read by shards.py) from the nextest
+        JUnit of the last successful CI run of a push to staging (or run
+        ID): per runner, the seconds each test binary took. Commit the
+        file when it changed (CONTRIBUTING.md, "CI").
 """
 
 import argparse
+import importlib.util
+import io
 import json
 import math
 import random
+import re
 import subprocess
 import sys
+import tempfile
+import zipfile
+from pathlib import Path
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -43,6 +55,63 @@ def gh_post(path, payload):
         check=True,
     ).stdout
     return json.loads(out) if out.strip() else None
+
+
+def gh_bytes(args):
+    return subprocess.run(["gh", "api"] + args, capture_output=True, check=True).stdout
+
+
+def shards_module():
+    path = Path(__file__).resolve().parent / "shards.py"
+    spec = importlib.util.spec_from_file_location("shards", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# junit-rust-<os> (one job per runner, before the shards) or
+# junit-rust-<os>-<shard>; the testkit's is a build of its own.
+JUNIT_ARTIFACT = re.compile(r"^junit-rust-(?P<os>.+?)(?:-(?P<shard>\d+))?$")
+# The nextest JUnit files in them (the testkit's left out).
+JUNIT_FILE = re.compile(r"(^|/)rust-(unit|integration|shard-\d+)\.xml$")
+
+
+def timing_artifacts(artifacts):
+    """{os: [artifact]} of the Rust test JUnit artifacts of a run."""
+    by_os = {}
+    for artifact in artifacts:
+        name = artifact.get("name") or ""
+        if artifact.get("expired") or name.endswith("-testkit"):
+            continue
+        m = JUNIT_ARTIFACT.match(name)
+        if m:
+            by_os.setdefault(m.group("os"), []).append(artifact)
+    return by_os
+
+
+def refresh_timings(repo, path, run_id=None, api=gh, download=gh_bytes):
+    """Rewrite the timings file from a CI run's JUnit; returns the run id."""
+    if run_id is None:
+        runs = api([f"repos/{repo}/actions/workflows/ci.yml/runs?branch=staging&event=push&status=success&per_page=1"])
+        found = (runs or {}).get("workflow_runs") or []
+        if not found:
+            raise SystemExit("no successful CI run of a push to staging")
+        run_id = found[0]["id"]
+    artifacts = list(pages(api(["--paginate", "--slurp", f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100"]), "artifacts"))
+    shards = shards_module()
+    with tempfile.TemporaryDirectory() as tmp:
+        for os_name, group in sorted(timing_artifacts(artifacts).items()):
+            xmls = []
+            for artifact in group:
+                with zipfile.ZipFile(io.BytesIO(download([f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"]))) as z:
+                    for member in z.namelist():
+                        if JUNIT_FILE.search(member):
+                            out = Path(tmp) / f"{artifact['id']}-{Path(member).name}"
+                            out.write_bytes(z.read(member))
+                            xmls.append(str(out))
+            if xmls:
+                shards.main(["timings", "--os", os_name, "--into", str(path)] + sorted(xmls))
+    return run_id
 
 
 def pages(data, key=None):
@@ -167,8 +236,14 @@ def main(argv=None):
     parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--sample", type=int, default=60, help="runs per workflow whose jobs are read")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--timings", help="refresh this timings file instead of reporting")
+    parser.add_argument("--run", type=int, help="with --timings: the CI run to read")
     args = parser.parse_args(argv)
     repo = args.repo
+    if args.timings:
+        run_id = refresh_timings(repo, args.timings, args.run)
+        print(f"Timings from run {run_id} in {args.timings}")
+        return 0
     since = datetime.now(timezone.utc) - timedelta(days=args.days)
 
     # Per workflow and per day: a filtered list stops at 1000 runs, and this

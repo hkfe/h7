@@ -2,7 +2,9 @@ name: CI stats
 
 # Every Monday: the last week's CI runner minutes (per OS and per workflow)
 # and flaky tests, as a comment on the issue labelled `ci-stats`
-# (.github/scripts/ci_stats.py).
+# (.github/scripts/ci_stats.py). Also the test shards' timings
+# (.config/test-timings.json) measured again on staging's last run: when
+# they changed, the artifact `test-timings` holds the new file to commit.
 
 on:
   schedule:
@@ -21,9 +23,41 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            .config
       - name: Post the weekly report
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: python3 .github/scripts/ci_stats.py --repo "$REPO"
+      - name: Test shard timings
+        id: timings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/ci_stats.py --repo "$REPO" --timings .config/test-timings.json
+          if git diff --quiet -- .config/test-timings.json; then
+            echo "The test shard timings are current." >> "$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "### Test shard timings changed"
+              echo
+              echo "Commit the artifact \`test-timings\` as \`.config/test-timings.json\`"
+              echo "(or run \`python .github/scripts/ci_stats.py --repo $REPO --timings .config/test-timings.json\`)."
+              echo
+              echo '```'
+              git diff --stat -- .config/test-timings.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.timings.outputs.changed == 'true'
+        with:
+          name: test-timings
+          path: .config/test-timings.json
+          retention-days: 14

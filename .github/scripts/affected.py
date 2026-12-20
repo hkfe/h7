@@ -41,8 +41,10 @@ ALL = [
     "clients/tui/src/protocol.ts",
     "devtools/fake-claude/*",
     ".github/workflows/ci.yml",
+    ".github/workflows/ci-platform.yml",
     ".github/scripts/changes.py",
     ".github/scripts/affected.py",
+    ".github/scripts/shards.py",
 ]
 
 # Paths outside the crates that packages' tests or builds read.

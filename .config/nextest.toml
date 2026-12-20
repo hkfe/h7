@@ -8,7 +8,7 @@
 #   cargo nextest run -P integration
 #   cargo nextest run              (both)
 #
-# The CI profiles retry a failing test once and write JUnit
+# The CI profiles (ci: both tiers, ci-testkit) retry a failing test once and write JUnit
 # (target/nextest/<profile>/junit.xml). A test that passes only on its retry
 # is flaky: CI reports it on the pull request and in the `flaky` issue
 # (.github/scripts/junit_report.py).
@@ -21,26 +21,26 @@ default-filter = "kind(lib) | kind(bin) | kind(proc-macro)"
 [profile.integration]
 default-filter = "kind(test)"
 
-[profile.ci-unit]
-default-filter = "kind(lib) | kind(bin) | kind(proc-macro)"
+# CI's test shards (.github/workflows/ci-platform.yml): both tiers, from
+# one archive (`cargo nextest archive --profile ci`), each shard a share
+# of the binaries (.github/scripts/shards.py).
+[profile.ci]
 retries = 1
 fail-fast = false
 failure-output = "immediate-final"
 slow-timeout = { period = "60s" }
+# The programs the tests start, found next to their own binary
+# (target/debug): in the archive whichever packages it holds.
+archive.include = [
+    { path = "debug/fake-claude", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/fake-claude.exe", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/fake-cli", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/fake-cli.exe", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/h7-server", relative-to = "target", on-missing = "ignore" },
+    { path = "debug/h7-server.exe", relative-to = "target", on-missing = "ignore" },
+]
 
-[profile.ci-unit.junit]
-path = "junit.xml"
-store-success-output = false
-store-failure-output = true
-
-[profile.ci-integration]
-default-filter = "kind(test)"
-retries = 1
-fail-fast = false
-failure-output = "immediate-final"
-slow-timeout = { period = "60s" }
-
-[profile.ci-integration.junit]
+[profile.ci.junit]
 path = "junit.xml"
 store-success-output = false
 store-failure-output = true
