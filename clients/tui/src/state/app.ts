@@ -279,9 +279,9 @@ export class App {
   private sends = 0
   /** Messages that could not be sent, each with its `send_id`: one sent again as it was keeps its id, so the server never sends it twice. */
   private unsent: Unsent[] = []
-  /** Drafts of messages that could not be sent while something else was in the input: each comes back once the input is empty. */
-  private waiting: Draft[] = []
-  /** The thread a "continue" went to from an empty input: a second Enter before its turn shows sends no second one. */
+  /** Drafts of messages that could not be sent while something else was in the input, each with its thread: one comes back to that thread's input once it is empty there (a send, or the thread opened). */
+  private waiting: { session: string; draft: Draft }[] = []
+  /** The interrupted thread a message went to: a second Enter before its turn shows sends no "continue". */
   private continuing: string | undefined
   /** The session's subagents, by id. */
   agents = new Map<string, Agent>()
@@ -974,6 +974,8 @@ export class App {
     const rejoin = before?.session_id === session.session_id
     const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
     this.session = session
+    // A message of this thread that could not be sent, if the input is empty.
+    if (!rejoin) this.bringBack(session.session_id)
     this.gone.delete(session.session_id)
     this.keepRecord(session)
     this.cards = []
@@ -2094,14 +2096,15 @@ export class App {
       return
     }
     if (!session) return
-    if (continued) this.continuing = session.session_id
     // A message that could not be sent earlier comes back now the input is empty.
-    const back = this.waiting.shift()
-    if (back) this.composer.restore(back)
+    this.bringBack(session.session_id)
     const parsed = parseCommand(text)
     // Picked in the menu over a plugin's command of the same name: straight to Claude.
     const command = parsed?.name === this.pickedForClaude ? undefined : parsed
     this.pickedForClaude = undefined
+    // Any message goes on with the cut turn, typed or not: an Enter on the
+    // input it left empty sends no "continue" too.
+    if (cut && !command) this.continuing = session.session_id
     // The working line shows at once, before the server says the turn started.
     if (!command && !session.busy) this.sentAt = this.now()
     let unsent: Unsent | undefined
@@ -2139,9 +2142,10 @@ export class App {
           this.sentAt = undefined
           if (result.state === "unknown") {
             // It may never have reached Claude: back in the input, it goes
-            // with a new id if sent again.
-            this.showToast("Sent already, but it may not have reached Claude: check the transcript before sending it again")
-            this.giveBack(draft)
+            // with a new id if sent again. The warning stays the toast.
+            const now = this.giveBack(draft, session.session_id, true)
+            const later = now ? "" : " (it comes back once you send what is in the input)"
+            this.showToast(`Sent already, but it may not have reached Claude: check the transcript before sending it again${later}`)
           } else this.showToast(`Sent already: it is ${result.state}`)
         }
       } catch (error) {
@@ -2154,20 +2158,36 @@ export class App {
         // Not sent (a thread that is gone, a dropped connection): the
         // message, images too, waits in the input; if something else is
         // there now, once it is empty.
-        await this.failed("could not send", error, session.session_id)
-        this.giveBack(draft)
+        const movedOn = await this.failed("could not send", error, session.session_id)
+        // Its thread is gone: it goes with the window to the new one.
+        const owner = movedOn ? (this.session?.session_id ?? session.session_id) : session.session_id
+        this.giveBack(draft, owner)
       }
     })()
   }
 
-  /** Puts a message that did not go back in the input, or, if something else is there, keeps it for when the input is empty. */
-  private giveBack(draft: Draft) {
-    if (this.composer.isEmpty()) this.composer.restore(draft)
+  /**
+   * Puts a message of thread `session` that did not go back in the input,
+   * if that thread is open and the input empty; else keeps it for when
+   * it is (see `bringBack`). True if it is back now; `quiet`: no toast.
+   */
+  private giveBack(draft: Draft, session: string, quiet = false): boolean {
+    const now = this.session?.session_id === session && this.composer.isEmpty()
+    if (now) this.composer.restore(draft)
     else {
-      this.waiting.push(draft)
-      this.showToast("A message that was not sent comes back once the input is empty")
+      this.waiting.push({ session, draft })
+      if (!quiet) this.showToast("A message that was not sent comes back once you send what is in the input, or open its thread again")
     }
     this.changed()
+    return now
+  }
+
+  /** Puts back in the empty input the oldest message of thread `session` that waits (see `giveBack`). */
+  private bringBack(session: string) {
+    if (!this.composer.isEmpty()) return
+    const at = this.waiting.findIndex((w) => w.session === session)
+    if (at < 0) return
+    this.composer.restore(this.waiting.splice(at, 1)[0]!.draft)
   }
 
   /** What is typed and not sent, for when the window goes without sending it. */

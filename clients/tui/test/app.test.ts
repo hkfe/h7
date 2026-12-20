@@ -230,6 +230,64 @@ test("a second Enter before the turn shows sends no second continue", async () =
   expect(w.app.session?.interrupted).not.toBe(true)
 })
 
+// R5 round 3: a typed message cleared the input, so a second Enter
+// before the turn showed sent "continue" too.
+test("a second Enter after a typed message on an interrupted thread sends nothing more", async () => {
+  w = await world()
+  w.server.record(w.app.session!.session_id, { interrupted: true })
+  await waitFor(() => w.app.session?.interrupted === true, "the interrupted record")
+  type(w.app, "go on please")
+  press(w.app, "enter")
+  press(w.app, "enter")
+  await waitFor(() => idle(w)(), "the turn")
+  expect(sent(w, "session.send")).toHaveLength(1)
+  expect(sent(w, "session.send")[0]).toMatchObject({ text: "go on please" })
+})
+
+// R5 round 3: a draft that waited had no thread, and came back in
+// whatever thread was open next.
+test("a message that could not be sent comes back only in its own thread", async () => {
+  w = await world()
+  const first = w.app.session!.session_id
+  // A thread with a turn: it stays once its window leaves.
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => idle(w)(), "the first turn")
+  w.server.refuseSends = 2
+  type(w.app, "one")
+  press(w.app, "enter")
+  type(w.app, "two")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "one", "the first message back in the input")
+  await waitFor(() => w.app.toastText()?.includes("comes back") === true, "the second one waits")
+  press(w.app, ctrl("c"))
+  await w.app.open()
+  expect(w.app.session!.session_id).not.toBe(first)
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  expect(w.app.composer.isEmpty()).toBe(true)
+  await waitFor(() => idle(w, 2)(), "the turn")
+  await w.app.openSession(first)
+  await waitFor(() => w.app.composer.text() === "two", "the second message back in its thread")
+})
+
+// R5 round 3: the toast of a draft that waits hid the warning that the
+// message may not have reached Claude.
+test("the warning that a message may not have reached Claude stays when the input has text", async () => {
+  w = await world()
+  w.server.refuseSends = 1
+  type(w.app, "Reply with exactly: pong")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "Reply with exactly: pong", "the message back in the input")
+  const first = sent(w, "session.send")[0] as Extract<ClientMessage, { type: "session.send" }>
+  w.server.receipt(w.app.session!.session_id, first.send_id!, "unknown")
+  press(w.app, "enter")
+  type(w.app, "something else")
+  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
+  await waitFor(() => w.app.toastText()?.includes("may not have reached Claude") === true, "the warning")
+  expect(w.app.composer.text()).toBe("something else")
+})
+
 test("Enter on an empty input goes on with a turn a server crash cut short", async () => {
   w = await world()
   w.server.record(w.app.session!.session_id, { interrupted: true })

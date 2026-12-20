@@ -93,10 +93,11 @@ pub struct Kept {
     /// first (at most [`RECEIPTS`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sends: Vec<Receipt>,
-    /// A change to `chats.json` that follows a new chat id, if it was not
-    /// known to be done when this was written: the next server does it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settle: Option<Settle>,
+    /// The changes to `chats.json` that follow its new chat ids, oldest
+    /// first, that were not known to be done when this was written: the
+    /// next server does them, in order (see [`steps`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settle: Vec<Settle>,
 }
 
 impl Kept {
@@ -123,10 +124,12 @@ pub struct KeptFork {
     pub name: Option<String>,
 }
 
-/// The steps that follow a chat's new id, written before they are done
+/// The step that follows a chat's new id, written before it is done
 /// (crash ordering): `threads.json` names the new id first, then
 /// `chats.json` follows it, then this is cleared. Each step can be done
-/// twice, so the next server simply does them all again.
+/// twice, so the next server simply does them all again. A chat that got
+/// another new id before a step was done has one step for each: the
+/// first goes to the id the second comes from (see [`steps`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Settle {
     /// The id the chat had, or the chat a fork forked.
@@ -139,6 +142,49 @@ pub struct Settle {
     /// A fork's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The message a fork ends at, if not the last: a fork whose chat
+    /// Claude never wrote is held again as a fork not started yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+}
+
+/// Each step of `settle`, oldest first, with the chat id it goes to: the
+/// id the next step comes from, and the last to `chat_id`, the thread's.
+pub fn steps<'a>(settle: &'a [Settle], chat_id: &'a str) -> Vec<(&'a Settle, &'a str)> {
+    (settle.iter().enumerate())
+        .map(|(i, step)| {
+            let to = settle.get(i + 1).map_or(chat_id, |next| next.from.as_str());
+            (step, to)
+        })
+        .collect()
+}
+
+/// Takes back the new chat ids of `thread` that Claude never wrote (`has`
+/// says which chats Claude has): a crash came after `threads.json` named
+/// one, but before Claude saved it. The chat goes back to the id it had
+/// (its transcript is there), or a fork to one not started yet, and the
+/// steps to the ids taken back are dropped: done, they would move the
+/// chat's name and meta to a chat that is not there. True if any was.
+pub fn unsettle_unwritten(thread: &mut Kept, has: impl Fn(&str) -> bool) -> bool {
+    let mut any = false;
+    while !thread.chat_id.is_empty() && !has(&thread.chat_id) {
+        let Some(step) = thread.settle.pop() else {
+            break;
+        };
+        any = true;
+        if step.fork {
+            thread.chat_id.clear();
+            thread.fork = Some(KeptFork {
+                of: step.from,
+                at: step.at,
+                name: step.name,
+            });
+            break;
+        }
+        thread.aliases.retain(|a| *a != step.from);
+        thread.chat_id = step.from;
+    }
+    any
 }
 
 /// What became of one message sent with a `send_id`.
@@ -180,6 +226,21 @@ pub fn after_restart(sends: &[Receipt]) -> Vec<Receipt> {
     let mut sends = sends.to_vec();
     for receipt in &mut sends {
         if matches!(receipt.state, SendState::Sending | SendState::Queued) {
+            receipt.state = SendState::Unknown;
+        }
+    }
+    sends
+}
+
+/// The receipts of a thread held again with no chat of its own (a new
+/// thread whose chat Claude never saved, or a fork not started yet):
+/// whatever was on its way or ran may have reached the agent, but nothing
+/// of it was kept, so each is `unknown`. Its id is not sent again: the
+/// client sends the message again with a new one.
+pub fn chatless(sends: &[Receipt]) -> Vec<Receipt> {
+    let mut sends = sends.to_vec();
+    for receipt in &mut sends {
+        if receipt.state != SendState::Accepted {
             receipt.state = SendState::Unknown;
         }
     }
@@ -684,18 +745,19 @@ mod tests {
             since_ms: Some(2),
             fork: None,
             sends: Vec::new(),
-            settle: None,
+            settle: Vec::new(),
         };
         let receipts = Kept {
             sends: vec![Receipt {
                 id: "w1-1".into(),
                 state: SendState::Accepted,
             }],
-            settle: Some(Settle {
+            settle: vec![Settle {
                 from: "older".into(),
                 fork: false,
                 name: None,
-            }),
+                at: None,
+            }],
             ..thread.clone()
         };
         // A fork not started yet has no chat: an old server skips it
@@ -798,6 +860,95 @@ mod tests {
         assert_eq!(sends, vec![receipt("a", Unknown), receipt("b", Accepted)]);
     }
 
+    // A thread held again with no chat dropped its receipts, so a retry
+    // of a message the agent may have had went again.
+    #[test]
+    fn a_chatless_thread_keeps_its_receipts_as_unknown() {
+        use SendState::*;
+        let sends = vec![
+            receipt("a", Accepted),
+            receipt("b", Interrupted),
+            receipt("c", Sending),
+            receipt("d", Queued),
+        ];
+        let held = chatless(&sends);
+        assert_eq!(
+            held,
+            vec![
+                receipt("a", Accepted),
+                receipt("b", Unknown),
+                receipt("c", Unknown),
+                receipt("d", Unknown),
+            ]
+        );
+    }
+
+    fn step(from: &str, fork: bool) -> Settle {
+        Settle {
+            from: from.into(),
+            fork,
+            name: fork.then(|| "fork: x".into()),
+            at: fork.then(|| "m1".into()),
+        }
+    }
+
+    // A second new id replaced a step not done yet: A -> B became B -> C,
+    // and A's name, pin and meta stayed under A.
+    #[test]
+    fn each_step_goes_to_the_id_the_next_comes_from() {
+        let settle = vec![step("a", false), step("b", false)];
+        let steps = steps(&settle, "c");
+        assert_eq!(steps, vec![(&settle[0], "b"), (&settle[1], "c")]);
+    }
+
+    // A restart finished A -> B before it checked Claude had B: A's name
+    // went to a chat that is not there, and the thread was left blank.
+    #[test]
+    fn a_new_id_claude_never_wrote_is_taken_back() {
+        let thread = |chat: &str, aliases: &[&str], settle: Vec<Settle>| Kept {
+            id: Some("s1-1".into()),
+            chat_id: chat.into(),
+            cwd: PathBuf::from("/w"),
+            model: None,
+            mode: None,
+            effort: None,
+            background: None,
+            title: None,
+            plugin_bypass: false,
+            interrupted: false,
+            rules: Vec::new(),
+            aliases: aliases.iter().map(|a| a.to_string()).collect(),
+            cost_usd: 0.0,
+            since_ms: None,
+            fork: None,
+            sends: Vec::new(),
+            settle,
+        };
+        let has = |chat: &str| chat == "a" || chat == "b";
+        // C was never written: back to B, whose step is still to do.
+        let mut moved = thread("c", &["a", "b"], vec![step("a", false), step("b", false)]);
+        assert!(unsettle_unwritten(&mut moved, has));
+        assert_eq!(moved, thread("b", &["a"], vec![step("a", false)]));
+        // Nothing to take back.
+        assert!(!unsettle_unwritten(&mut moved, has));
+        // A fork whose first id was never written: a fork not started yet,
+        // with its parent, fork point and name.
+        let mut fork = thread("f", &[], vec![step("a", true)]);
+        assert!(unsettle_unwritten(&mut fork, has));
+        let back = KeptFork {
+            of: "a".into(),
+            at: Some("m1".into()),
+            name: Some("fork: x".into()),
+        };
+        assert_eq!(fork.chat(), "a");
+        assert_eq!(fork.fork, Some(back));
+        assert!(fork.chat_id.is_empty() && fork.settle.is_empty());
+        // A chat gone with no step: left as it is (it is not held again).
+        let mut gone = thread("z", &[], Vec::new());
+        assert!(!unsettle_unwritten(&mut gone, has));
+        assert_eq!(gone.chat_id, "z");
+    }
+
     // A held id could be pushed out by 32 newer ones, or by one that then
     // failed, and a retry of it was sent twice.
     #[test]
@@ -848,7 +999,7 @@ mod tests {
                 name: Some("later".into()),
             }),
             sends: Vec::new(),
-            settle: None,
+            settle: Vec::new(),
         };
         assert_eq!(fork.chat(), "parent");
         let home = tempfile::tempdir().unwrap();
@@ -919,11 +1070,20 @@ mod tests {
                     receipt("w1-1", SendState::Accepted),
                     receipt("w1-2", SendState::Unknown),
                 ],
-                settle: Some(Settle {
-                    from: "c0".into(),
-                    fork: true,
-                    name: Some("fork: x".into()),
-                }),
+                settle: vec![
+                    Settle {
+                        from: "c0".into(),
+                        fork: true,
+                        name: Some("fork: x".into()),
+                        at: Some("m3".into()),
+                    },
+                    Settle {
+                        from: "c1-before".into(),
+                        fork: false,
+                        name: None,
+                        at: None,
+                    },
+                ],
             },
             Kept {
                 id: None,
@@ -947,7 +1107,7 @@ mod tests {
                 since_ms: None,
                 fork: None,
                 sends: Vec::new(),
-                settle: None,
+                settle: Vec::new(),
             },
         ];
         write(home.path(), 3, &threads).unwrap();
@@ -1028,7 +1188,7 @@ mod tests {
             since_ms: None,
             fork: None,
             sends: Vec::new(),
-            settle: None,
+            settle: Vec::new(),
         };
         write(home.path(), 5, &[kept("s5-1")]).unwrap();
         let whole = fs::read_to_string(home.path().join(FILE)).unwrap();
@@ -1283,7 +1443,7 @@ mod tests {
             since_ms: None,
             fork: None,
             sends: Vec::new(),
-            settle: None,
+            settle: Vec::new(),
         };
         std::thread::scope(|scope| {
             for n in 0..8 {

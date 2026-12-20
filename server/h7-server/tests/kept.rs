@@ -268,7 +268,9 @@ async fn a_thread_whose_chat_or_folder_is_gone_is_not_held_again() {
         &mut server,
         json!([
             {"chat_id":"c-kept","cwd":here},
-            {"chat_id":"c-no-file","cwd":here},
+            // A turn of it ended (`accepted`): Claude wrote the chat, and
+            // removed it since. Not held again as a new thread.
+            {"chat_id":"c-no-file","cwd":here,"sends":[{"id":"x","state":"accepted"}]},
             {"chat_id":"c-moved","cwd":moved},
             {"chat_id":"c-deleted","cwd":deleted},
         ]),

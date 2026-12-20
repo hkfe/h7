@@ -105,7 +105,9 @@ client declares (`protocol/rust/src/caps.rs`).
   the message. Its reply is then `{send_id, state, duplicate}`: `state`
   is `sending`, `queued`, `accepted`, `interrupted` (the server stopped
   before its turn ended) or `unknown` (the server stopped while sending
-  it or while it was queued). The thread keeps the last 32 ids across
+  it, while it was queued, or before the agent saved a new thread's
+  first message: it may have reached the agent; send it again with a
+  new id). The thread keeps the last 32 ids across
   restarts, and an id it has is never sent again (`duplicate: true`). An
   empty `send_id`, or one over 128 bytes, is `bad_request`.
   `accepted` means written to the agent's input: if the agent stops

@@ -59,6 +59,8 @@ interface Session {
   queued: { text: string; sendId?: string }[]
   /** What became of each message sent with a `send_id`. */
   sends: Map<string, SendState>
+  /** The `send_id` of the message whose turn runs, if it had one. */
+  turnSend?: string
   /** The latest status and panel pieces, by kind and key, replayed on attach. */
   pieces: Map<string, UiPiece>
 }
@@ -320,12 +322,13 @@ export class MockServer {
         const state: SendState = session!.info.busy ? "queued" : "accepted"
         if (sendId !== undefined) {
           session!.sends.set(sendId, state)
-          // As the server does: the last 32 ids.
-          for (const old of session!.sends.keys()) {
+          if (state === "accepted") session!.turnSend = sendId
+          // As the server does: the last 32 ids, but never a queued one or the running turn's.
+          for (const [old, had] of [...session!.sends]) {
             if (session!.sends.size <= 32) break
-            session!.sends.delete(old)
+            if (had !== "queued" && old !== session!.turnSend) session!.sends.delete(old)
           }
-        }
+        } else if (!session!.info.busy) session!.turnSend = undefined
         this.ok(c, m.id, sendId === undefined ? {} : { send_id: sendId, state })
         // As the server does: a message sent during a turn waits for it to end.
         if (session!.info.busy) {
@@ -611,6 +614,7 @@ export class MockServer {
     this.status(s)
     // The next queued message, as the server sends it once a turn ends.
     const next = s.queued.shift()
+    s.turnSend = next?.sendId
     if (next === undefined) return
     // As the server does: a queued message the queue sends is accepted.
     if (next.sendId !== undefined && s.sends.has(next.sendId)) s.sends.set(next.sendId, "accepted")

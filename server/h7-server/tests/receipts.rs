@@ -269,14 +269,19 @@ async fn a_new_thread_keeps_its_first_receipt_before_it_has_a_chat() {
     let mut b = server.client().await;
     // It has no chat to go on with: not interrupted, and "continue"
     // would start a blank chat. The window is asked for the message
-    // again, and the same id goes (Claude never had it).
+    // again. Claude's stdin may have had it, so the same id is not sent
+    // again (`unknown`): it goes again with a new one.
     let listed = sessions(&mut b).await;
     let thread = listed.iter().find(|s| s["session_id"] == id).unwrap();
     assert!(thread.get("interrupted").is_none(), "{thread}");
     first_message_asked_again(&mut b, &id).await;
     let again = send(&mut b, &id, "hi", "n1").await;
-    assert_eq!(again["state"], "accepted", "{again}");
-    assert!(again.get("duplicate").is_none(), "{again}");
+    assert_eq!(
+        again,
+        json!({"send_id":"n1","state":"unknown","duplicate":true})
+    );
+    let fresh = send(&mut b, &id, "hi", "n1-again").await;
+    assert_eq!(fresh["state"], "accepted", "{fresh}");
 }
 
 /// The thread's transcript ends with a notice that asks for its first
@@ -323,8 +328,14 @@ async fn a_first_chat_id_claude_never_wrote_keeps_the_thread() {
     let thread = thread.unwrap_or_else(|| panic!("{listed:?}"));
     assert!(thread.get("interrupted").is_none(), "{thread}");
     first_message_asked_again(&mut b, &id).await;
+    // The agent may have had it: the same id is not sent again.
     let again = send(&mut b, &id, "hi", "n2").await;
-    assert_eq!(again["state"], "accepted", "{again}");
+    assert_eq!(
+        again,
+        json!({"send_id":"n2","state":"unknown","duplicate":true})
+    );
+    let fresh = send(&mut b, &id, "hi", "n3").await;
+    assert_eq!(fresh["state"], "accepted", "{fresh}");
     b.events_until("turn_ended").await;
     assert_eq!(users(&dir).len(), 1, "{:?}", users(&dir));
 }
@@ -336,12 +347,16 @@ async fn a_change_a_crash_cut_short_is_finished_at_start() {
     const OLD: &str = "11111111-1111-1111-1111-111111111111";
     const FORK: &str = "22222222-2222-2222-2222-222222222222";
     const RENAMED: &str = "33333333-3333-3333-3333-333333333333";
+    const FIRST: &str = "55555555-5555-5555-5555-555555555555";
+    const SECOND: &str = "66666666-6666-6666-6666-666666666666";
+    const THIRD: &str = "77777777-7777-7777-7777-777777777777";
     let mut server = Server::start();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir, CHAT);
     stored_chat(&server, &dir, OLD);
     stored_chat(&server, &dir, FORK);
     stored_chat(&server, &dir, RENAMED);
+    stored_chat(&server, &dir, THIRD);
     Client::connect(&server.endpoint).await.hello().await;
     server.kill();
     fs::write(
@@ -350,6 +365,7 @@ async fn a_change_a_crash_cut_short_is_finished_at_start() {
             OLD: {"name": "my work", "pinned": true,
                   "plugins": {"tagger": {"group": "work", "seen": 3, "__inherit": ["group"]}}},
             RENAMED: {"name": "renamed since"},
+            FIRST: {"name": "moved twice", "pinned": true},
         })
         .to_string(),
     )
@@ -362,11 +378,15 @@ async fn a_change_a_crash_cut_short_is_finished_at_start() {
         server.home.join("threads.json"),
         json!({"epoch": 1, "threads": [
             {"id": "s1-1", "chat_id": CHAT, "cwd": dir, "aliases": [OLD],
-             "settle": {"from": OLD}},
+             "settle": [{"from": OLD}]},
             {"id": "s1-2", "chat_id": FORK, "cwd": dir,
-             "settle": {"from": OLD, "fork": true, "name": "fork: my work"}},
+             "settle": [{"from": OLD, "fork": true, "name": "fork: my work"}]},
             {"id": "s1-3", "chat_id": RENAMED, "cwd": dir,
-             "settle": {"from": OLD, "fork": true, "name": "fork: my work"}},
+             "settle": [{"from": OLD, "fork": true, "name": "fork: my work"}]},
+            // Resumed under a new id twice before chats.json followed:
+            // both steps are done, in order.
+            {"id": "s1-4", "chat_id": THIRD, "cwd": dir, "aliases": [FIRST, SECOND],
+             "settle": [{"from": FIRST}, {"from": SECOND}]},
         ]})
         .to_string(),
     )
@@ -380,8 +400,13 @@ async fn a_change_a_crash_cut_short_is_finished_at_start() {
     assert_eq!(fork["name"], "fork: my work", "{fork}");
     let renamed = listed(&mut b, RENAMED).await;
     assert_eq!(renamed["name"], "renamed since", "{renamed}");
+    let twice = listed(&mut b, THIRD).await;
+    assert_eq!(twice["name"], "moved twice", "{twice}");
+    assert_eq!(twice["pinned"], true, "{twice}");
     let extras = chats(&server);
     assert!(extras.get(OLD).is_none(), "{extras}");
+    assert!(extras.get(FIRST).is_none(), "{extras}");
+    assert!(extras.get(SECOND).is_none(), "{extras}");
     assert_eq!(extras[FORK]["plugins"]["tagger"]["group"], "work");
     assert!(extras[FORK]["plugins"]["tagger"].get("seen").is_none());
     // Done: the next write leaves nothing to finish.
@@ -435,7 +460,8 @@ async fn a_fork_on_a_drive_not_mounted_is_held_again() {
 }
 
 // threads.json was written only a moment after the window heard a turn
-// end: a crash in between restarted it as interrupted.
+// end, or a new chat id: a crash in between restarted it as interrupted,
+// or lost what the window had seen.
 #[tokio::test]
 async fn a_turn_the_window_saw_end_is_kept_as_ended() {
     let server = Server::start();
@@ -448,9 +474,103 @@ async fn a_turn_the_window_saw_end_is_kept_as_ended() {
     let id = opened["session"]["session_id"].clone();
     let went = send(&mut a, &id, "hi", "e1").await;
     assert_eq!(went["state"], "accepted", "{went}");
+    // The chat's id was kept before the window heard of it, too.
+    let started = a.events_until("started").await;
+    let chat = started.last().unwrap()["event"]["session_id"].clone();
+    let chat = chat.as_str().unwrap().to_string();
+    let kept = threads(&server);
+    assert!(kept.contains(&chat), "{chat}: {kept}");
     a.events_until("turn_ended").await;
     // No wait: kept before the window heard it.
     let kept = threads(&server);
     assert!(kept.contains("e1"), "{kept}");
     assert!(!kept.contains("\"interrupted\""), "{kept}");
+}
+
+// A restart finished a step to a new chat id before it checked Claude had
+// that chat: the name moved to a chat that was not there, and the thread
+// was left blank (or dropped) while its old chat was still there.
+#[tokio::test]
+async fn a_new_id_claude_never_wrote_goes_back_to_the_chat_it_had() {
+    const OLD: &str = "11111111-1111-1111-1111-111111111111";
+    const UNWRITTEN: &str = "88888888-8888-8888-8888-888888888888";
+    const NO_FORK: &str = "99999999-9999-9999-9999-999999999999";
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, OLD);
+    Client::connect(&server.endpoint).await.hello().await;
+    server.kill();
+    fs::write(
+        server.home.join("chats.json"),
+        json!({OLD: {"name": "my work", "pinned": true}}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"epoch": 1, "threads": [
+            {"id": "s1-1", "chat_id": UNWRITTEN, "cwd": dir, "aliases": [OLD],
+             "interrupted": true, "sends": [{"id": "m1", "state": "accepted"}],
+             "settle": [{"from": OLD}]},
+            {"id": "s1-2", "chat_id": NO_FORK, "cwd": dir,
+             "settle": [{"from": OLD, "fork": true, "name": "fork: my work"}]},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut b = server.client().await;
+    // Back on the chat it had, with its name and pin.
+    let back = listed(&mut b, OLD).await;
+    assert_eq!(back["session_id"], "s1-1", "{back}");
+    assert_eq!(back["name"], "my work", "{back}");
+    assert_eq!(back["pinned"], true, "{back}");
+    // The fork is a fork not started yet again, with its name.
+    let all = sessions(&mut b).await;
+    let fork = all.iter().find(|s| s["session_id"] == "s1-2");
+    let fork = fork.unwrap_or_else(|| panic!("{all:?}"));
+    assert_eq!(fork["name"], "fork: my work", "{fork}");
+    assert!(fork.get("chat_id").is_none_or(Value::is_null), "{fork}");
+    let extras = chats(&server);
+    assert_eq!(extras[OLD]["name"], "my work", "{extras}");
+    assert!(extras.get(UNWRITTEN).is_none(), "{extras}");
+    assert!(extras.get(NO_FORK).is_none(), "{extras}");
+}
+
+// The notice that a crash cut a turn short was a published event: once
+// the thread slept, it was gone, though Enter still sent "continue".
+#[tokio::test]
+async fn an_interrupted_thread_says_so_after_it_sleeps() {
+    let mut server = Server::start_with(&[("H7_IDLE_TIMEOUT_MS", "300")]);
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    Client::connect(&server.endpoint).await.hello().await;
+    server.kill();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"epoch": 1, "threads": [
+            {"id": "s1-1", "chat_id": CHAT, "cwd": dir, "interrupted": true},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut b = server.client().await;
+    listed(&mut b, CHAT).await;
+    let says = |attached: &Value| {
+        let last = attached["transcript"].as_array().unwrap().last().unwrap();
+        last["kind"] == "notice" && last["text"].as_str().unwrap().contains("interrupted")
+    };
+    let open = json!({"type":"session.open","session_id":"s1-1","cwd":""});
+    let attached = b.request(open.clone()).await.unwrap();
+    assert!(says(&attached), "{attached}");
+    b.request(json!({"type":"session.detach","session_id":"s1-1"}))
+        .await
+        .unwrap();
+    let log = || fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
+    until("the thread sleeps", || {
+        log().contains("session s1-1: idle, dormant")
+    })
+    .await;
+    let attached = b.request(open).await.unwrap();
+    assert!(says(&attached), "{attached}");
 }
