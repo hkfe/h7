@@ -298,9 +298,7 @@ impl Hub {
             serving: false,
             failed: None,
         };
-        Arc::new_cyclic(|hub| {
-            let sweeper = hub.clone();
-            thread::spawn(move || sweep(sweeper, idle_timeout()));
+        let hub = Arc::new_cyclic(|hub| {
             let teller = hub.clone();
             thread::spawn(move || tell(teller, woken));
             let presence = crate::presence::start(&core);
@@ -324,7 +322,11 @@ impl Hub {
                 chats_failed: Mutex::default(),
                 config_failed: Mutex::default(),
             }
-        })
+        });
+        // Once the hub is whole: the sweeper looks at it at once.
+        let sweeper = Arc::downgrade(&hub);
+        thread::spawn(move || sweep(sweeper, idle_timeout()));
+        hub
     }
 
     /// Takes in a session and starts passing its events on. Its id.
@@ -737,8 +739,8 @@ impl Hub {
 
     /// Tells every window of the disk's changes it has not heard, in
     /// order, each once: a notice, and the status line. A window that
-    /// comes later hears what holds when it says hello (see
-    /// [`Hub::greet`]).
+    /// comes later hears what holds: the status line when it says hello
+    /// (see [`Hub::greet`]), the notice on its first thread.
     fn tell_disk(&self) {
         let news = {
             // The hub's lock first, as [`Hub::greet`] takes them.
@@ -749,8 +751,11 @@ impl Hub {
                 return;
             };
             let windows: Vec<&Conn> = state.conns.values().filter(|c| c.is_window()).collect();
+            // Not yet on a thread, a window would lose the notice with
+            // what it shows: it hears what holds then (see [`Hub::attach`]).
+            let on_thread = |conn: &&&Conn| state.attached.contains_key(&conn.id);
             for &full in &news {
-                for conn in &windows {
+                for conn in windows.iter().filter(on_thread) {
                     conn.send(health::disk_notice(full));
                 }
             }
@@ -801,12 +806,9 @@ impl Hub {
                 *failed = None;
                 true
             }
+            // The windows hear of it (see [`Hub::tell_dropped`]).
             Err(h7_core::config::ConfigError::Stale { .. }) => {
                 *failed = None;
-                log::write(
-                    "config.toml changed meanwhile: the settings change kept in memory \
-                     for lack of room was dropped",
-                );
                 true
             }
             Err(e) => {
@@ -817,6 +819,46 @@ impl Hub {
                 *failed = Some(why);
                 false
             }
+        }
+    }
+
+    /// Tells every window, and the log, of a change kept in memory for
+    /// lack of room that was dropped because its file changed on disk
+    /// meanwhile (by hand, or `h7-server config`): that later change
+    /// holds, and the user may want to make theirs again.
+    fn tell_dropped(&self) {
+        let home = self.core.h7_home();
+        let mut lost = Vec::new();
+        if h7_core::config::take_dropped(home) {
+            lost.push(health::dropped_text("config.toml", "a settings change"));
+        }
+        if self.core.take_dropped_chats() {
+            lost.push(health::dropped_text(
+                "chats.json",
+                "chat names, pins or plugin data",
+            ));
+        }
+        if lost.is_empty() {
+            return;
+        }
+        {
+            let state = self.state();
+            for conn in state.conns.values().filter(|c| c.is_window()) {
+                for text in &lost {
+                    conn.send(ServerMessage::Ui {
+                        ui_id: h7_lua::next_ui_id(),
+                        session_id: None,
+                        piece: UiPiece::Notice {
+                            text: text.clone(),
+                            level: h7_protocol::Level::Warn,
+                        },
+                    });
+                }
+            }
+        }
+        // Not under the lock: no file I/O there.
+        for text in lost {
+            log::write(text);
         }
     }
 
@@ -1086,6 +1128,7 @@ impl Hub {
             return Err((ErrorCode::NotFound, "the window is gone".into()));
         }
         let before = state.attached.insert(conn.id, session_id.clone());
+        let first = before.is_none();
         let again = before.as_deref() == Some(session_id.as_str());
         let left = match before {
             Some(before) if !again => leave(&mut state, &before, conn.id),
@@ -1124,6 +1167,14 @@ impl Hub {
         });
         for ui in live.ui.values() {
             conn.send(ui_message(&session_id, ui));
+        }
+        // A window's first thread, once the disk filled: it hears what the
+        // others heard, after the transcript that replaces what it shows
+        // (a notice sent before would be lost, so none was: see
+        // [`Hub::tell_disk`]). A change they have not heard yet, it hears
+        // with them.
+        if first && conn.is_window() && self.health().disk_full {
+            conn.send(health::disk_notice(true));
         }
         // The window cleared its status line for the thread.
         self.send_health(conn);
@@ -1247,11 +1298,8 @@ impl Hub {
                 },
             });
         }
-        // A window that came after the disk filled hears what the others
-        // heard; a change they have not heard yet, it hears with them.
-        if conn.is_window() && self.health().disk_full {
-            conn.send(health::disk_notice(true));
-        }
+        // The disk notice waits for the window's first thread (see
+        // [`Hub::attach`]): the thread's transcript replaces what it shows.
         self.send_health(conn);
         drop(state);
         self.plugins.client_event("client_joined", conn, None);
@@ -2185,6 +2233,7 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
         retry = !hub.save();
         retry |= !hub.write_chats();
         retry |= !hub.write_config();
+        hub.tell_dropped();
         // A one-shot write (a crash record, trusted.json) is not tried
         // again: once given up on, it no longer keeps the disk full, even
         // if no write follows. Looked at again soon while it does.
@@ -2307,17 +2356,25 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot) -> Option<Kept> {
 /// Drops idle sessions now and then, until the hub is gone.
 fn sweep(hub: Weak<Hub>, timeout: Duration) {
     let every = (timeout / 4).clamp(Duration::from_millis(10), Duration::from_secs(60));
+    let mut slept = Duration::ZERO;
+    // Memory first, at once: low from the start, it says so then.
     let mut memory_at: Option<Instant> = None;
     loop {
-        thread::sleep(every);
         let Some(hub) = hub.upgrade() else {
             return;
         };
-        hub.sleep_idle(timeout);
+        if slept >= every {
+            hub.sleep_idle(timeout);
+            slept = Duration::ZERO;
+        }
         if memory_at.is_none_or(|at| at.elapsed() >= MEMORY_EVERY) {
             hub.check_memory();
             memory_at = Some(Instant::now());
         }
+        drop(hub);
+        let nap = every.min(MEMORY_EVERY);
+        thread::sleep(nap);
+        slept += nap;
     }
 }
 

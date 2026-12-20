@@ -456,8 +456,8 @@ pub fn load_extras(home: &Path) -> AllExtras {
 
 fn read_extras_keeping(home: &Path, keep_bad: bool) -> io::Result<AllExtras> {
     let path = extras_path(home);
-    if let Some(waiting) = unwritten().get(&path) {
-        return Ok(waiting.clone());
+    if let Some(waiting) = kept_extras(&path) {
+        return Ok(waiting);
     }
     let raw = match fs::read_to_string(&path) {
         Ok(text) => text,
@@ -832,7 +832,15 @@ fn settle(
             Ok(())
         }
         Err(e) if keep && crate::atomic::is_disk_full(&e) => {
-            unwritten().insert(path, extras.clone());
+            let mut waiting = unwritten();
+            // What is on disk: the file read, unless a change still waits.
+            let on = match waiting.remove(&path) {
+                Some(before) => before.on,
+                None => on_disk(&path).ok().flatten(),
+            };
+            let extras = extras.clone();
+            waiting.insert(path, Unwritten { on, extras });
+            drop(waiting);
             // Tried again soon, even if the disk was full already.
             crate::atomic::nudge();
             Ok(())
@@ -869,7 +877,8 @@ fn write_unwritten_held(home: &Path, lock: &Mutex<()>) -> io::Result<()> {
             "another write of chats.json is still at work",
         ));
     };
-    let Some(extras) = unwritten().get(&path).cloned() else {
+    // Changed on disk meanwhile (by hand): that change wins.
+    let Some(extras) = kept_extras(&path) else {
         return Ok(());
     };
     let text = serde_json::to_string_pretty(&extras).map_err(io::Error::other)?;
@@ -888,13 +897,63 @@ fn write_extras(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 static KEEP_UNWRITTEN: AtomicBool = AtomicBool::new(false);
 
-/// chats.json files changed while the disk was full, by path: what they
-/// hold now.
-static UNWRITTEN: Mutex<BTreeMap<PathBuf, AllExtras>> = Mutex::new(BTreeMap::new());
+/// A chats.json changed while the disk was full: what it holds now, and
+/// the bytes on disk it replaces (none: no file, or none readable).
+#[derive(Clone)]
+struct Unwritten {
+    on: Option<Vec<u8>>,
+    extras: AllExtras,
+}
 
-fn unwritten() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, AllExtras>> {
+/// chats.json files changed while the disk was full, by path.
+static UNWRITTEN: Mutex<BTreeMap<PathBuf, Unwritten>> = Mutex::new(BTreeMap::new());
+
+fn unwritten() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Unwritten>> {
     UNWRITTEN.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// The bytes of `path` on disk: none when there is no file, an error
+/// when it cannot be read.
+fn on_disk(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// What chats.json at `path` holds in memory, if a change waits for room
+/// and the file on disk is still the one it replaces. One the file
+/// changed under (by hand) is dropped: that change wins, and the server
+/// tells the windows (see [`take_dropped_extras`]).
+fn kept_extras(path: &Path) -> Option<AllExtras> {
+    let waiting = unwritten().get(path)?.clone();
+    // Unreadable for a moment: not known to have changed.
+    if !on_disk(path).is_ok_and(|bytes| bytes != waiting.on) {
+        return Some(waiting.extras);
+    }
+    unwritten().remove(path);
+    DROPPED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(path.to_path_buf());
+    // No longer waits for room.
+    crate::atomic::note(path, &Ok(()));
+    crate::atomic::nudge();
+    None
+}
+
+/// Whether the change to `home`'s chats.json kept in memory was dropped
+/// since the last call, the file having changed on disk meanwhile.
+pub fn take_dropped_extras(home: &Path) -> bool {
+    DROPPED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&extras_path(home))
+}
+
+static DROPPED: Mutex<std::collections::BTreeSet<PathBuf>> =
+    Mutex::new(std::collections::BTreeSet::new());
 
 #[cfg(test)]
 mod tests {
@@ -939,6 +998,40 @@ mod tests {
     }
 
     #[test]
+    fn chats_kept_for_lack_of_room_give_way_to_a_change_made_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let path = extras_path(home);
+        fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
+        let mut extras = read_extras(home).unwrap();
+        extras.get_mut("c1").unwrap().name = Some("kept".into());
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        settle(path.clone(), &extras, full(), true).unwrap();
+        // A second change while full still replaces the same file.
+        extras.get_mut("c1").unwrap().pinned = true;
+        settle(path.clone(), &extras, full(), true).unwrap();
+        assert!(read_extras(home).unwrap()["c1"].pinned);
+        assert!(!take_dropped_extras(home));
+        // Renamed by hand meanwhile: the hand's name is read, the retry
+        // writes nothing over it, and that is news once.
+        fs::write(&path, r#"{"c1": {"name": "by hand"}}"#).unwrap();
+        assert_eq!(
+            read_extras(home).unwrap()["c1"].name.as_deref(),
+            Some("by hand")
+        );
+        write_unwritten_extras(home).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("by hand"));
+        assert!(take_dropped_extras(home));
+        assert!(!take_dropped_extras(home));
+        // Dropped at the retry too, when nothing read it first.
+        settle(path.clone(), &extras, full(), true).unwrap();
+        fs::write(&path, r#"{"c1": {"name": "again"}}"#).unwrap();
+        write_unwritten_extras(home).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("again"));
+        assert!(take_dropped_extras(home));
+    }
+
+    #[test]
     fn chats_kept_in_memory_never_wait_for_ever_on_a_stuck_writer() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
@@ -958,7 +1051,8 @@ mod tests {
         write_unwritten_held(home, &LOCK).unwrap();
         // Something waits: given up on in time, still kept.
         let extras = AllExtras::new();
-        unwritten().insert(path.clone(), extras);
+        let on = on_disk(&path).unwrap();
+        unwritten().insert(path.clone(), Unwritten { on, extras });
         let started = Instant::now();
         let error = write_unwritten_held(home, &LOCK).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);

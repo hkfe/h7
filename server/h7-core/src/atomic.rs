@@ -314,9 +314,7 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
     loop {
         match fs::rename(from, to) {
             Ok(()) => return Ok(()),
-            Err(e)
-                if cfg!(windows) && tries < 10 && e.kind() == io::ErrorKind::PermissionDenied =>
-            {
+            Err(e) if cfg!(windows) && tries < 10 && held_open(&e) => {
                 tries += 1;
                 std::thread::sleep(std::time::Duration::from_millis(20 * tries));
             }
@@ -325,11 +323,33 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether a rename failed on Windows because another program has the
+/// file open: access denied, or a sharing violation (which std does not
+/// name, and calls uncategorized).
+fn held_open(error: &io::Error) -> bool {
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+    const HELD: &[i32] = &[5, 32, 33];
+    error.kind() == io::ErrorKind::PermissionDenied
+        || error
+            .raw_os_error()
+            .is_some_and(|code| HELD.contains(&code))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_file_another_program_holds_open_is_tried_again() {
+        assert!(held_open(&io::ErrorKind::PermissionDenied.into()));
+        // The OS's own codes, as Windows gives them.
+        assert!(held_open(&io::Error::from_raw_os_error(32)));
+        assert!(held_open(&io::Error::from_raw_os_error(33)));
+        assert!(!held_open(&io::ErrorKind::NotFound.into()));
+        assert!(!held_open(&io::ErrorKind::StorageFull.into()));
+    }
 
     fn enospc() -> io::Error {
         #[cfg(windows)]

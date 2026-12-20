@@ -373,6 +373,13 @@ impl Core {
         home::write_unwritten_extras(&self.h7_home)
     }
 
+    /// Whether the change to chats.json kept in memory for lack of room
+    /// was dropped since the last call, the file having changed on disk
+    /// meanwhile (that change wins).
+    pub fn take_dropped_chats(&self) -> bool {
+        home::take_dropped_extras(&self.h7_home)
+    }
+
     /// From now on, a settings edit that finds the disk full is kept in
     /// memory, read from there, and written by
     /// [`Core::write_unwritten_config`]: for the server, which lives on.

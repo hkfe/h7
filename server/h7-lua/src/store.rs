@@ -103,9 +103,13 @@ struct Store {
     /// The last write failed. Retry on a change, flush or drain, so a
     /// persistent error cannot fill the server log every half second.
     retry: bool,
-    /// The last write failed for lack of room: retried on its own then
-    /// too, as freeing room changes nothing H7 sees.
+    /// The last write failed while the store was short of room: retried
+    /// on its own then too, as freeing room changes nothing H7 sees.
     retry_at: Option<Instant>,
+    /// A write failed for lack of room and none got through since: a
+    /// later failure of another kind (a file held open for a moment) is
+    /// retried on its own too.
+    short_of_room: bool,
     /// Each store gets one retry during shutdown, even if others stall.
     retried_on_drain: bool,
 }
@@ -121,6 +125,7 @@ impl Store {
             generation: None,
             retry: false,
             retry_at: None,
+            short_of_room: false,
             retried_on_drain: false,
         }
     }
@@ -390,6 +395,13 @@ fn purging(dir: &Path) -> PathBuf {
     dir.with_file_name(format!("{PURGING}{}", stable_hash(&name)))
 }
 
+/// `result`, of a purge of the store in `dir`, noted as any write's: a
+/// full disk shows, and the room after it.
+fn noted<T>(dir: &Path, result: io::Result<T>) -> io::Result<T> {
+    h7_core::atomic::note(dir, &result);
+    result
+}
+
 /// Persist the rename before deleting anything, even when resuming an
 /// interrupted purge whose directory sync may not have succeeded.
 fn remove_retired(retired: &Path) -> io::Result<()> {
@@ -526,9 +538,9 @@ impl StoreBook {
         let retired = purging(dir);
         if marked {
             if retired.try_exists()? {
-                remove_retired(&retired)?;
+                noted(dir, remove_retired(&retired))?;
             }
-            fs::rename(dir, &retired)?;
+            noted(dir, fs::rename(dir, &retired))?;
             *renames += 1;
         } else if !retired.try_exists()? {
             return Ok(());
@@ -541,7 +553,7 @@ impl StoreBook {
         {
             store.observe(id);
         }
-        remove_retired(&retired)
+        noted(dir, remove_retired(&retired))
     }
 
     fn with<T>(
@@ -791,7 +803,13 @@ impl StoreBook {
                 .into_iter()
                 .flatten()
                 .any(h7_core::atomic::is_disk_full);
-            store.retry_at = (store.retry && full).then(|| Instant::now() + FULL_RETRY);
+            if full {
+                store.short_of_room = true;
+            } else if cleanup.is_ok() && saved.is_ok() {
+                store.short_of_room = false;
+            }
+            store.retry_at =
+                (store.retry && store.short_of_room).then(|| Instant::now() + FULL_RETRY);
         }
         let operation = if cleanup.is_err() { "purge" } else { "save" };
         let result = cleanup.and(saved);
@@ -1397,6 +1415,31 @@ mod tests {
         book.begin_drain();
         assert!(!book.write_next(Duration::ZERO, Duration::ZERO, |_, _| panic!("saved")));
         assert!(book.finish_drain().is_empty());
+    }
+
+    #[test]
+    fn a_store_short_of_room_is_tried_again_on_its_own_after_another_error() {
+        let home = tempfile::tempdir().unwrap();
+        let book = StoreBook::new(home.path());
+        let p = plugin("p");
+        assert!(book.edit(&p, None, "k".into(), Some(Json::Null)).unwrap());
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+            Err(io::ErrorKind::StorageFull.into())
+        }));
+        // The timed retry meets a file held open for a moment.
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }));
+        // Still tried again on its own.
+        let mut written = false;
+        assert!(book.write_next(Duration::ZERO, Duration::ZERO, |_, _| {
+            written = true;
+            Ok(StoreWrite::Written)
+        }));
+        assert!(written);
+        let book = book.book();
+        let store = book.stores.values().next().unwrap();
+        assert!(!store.short_of_room && store.retry_at.is_none());
     }
 
     #[test]

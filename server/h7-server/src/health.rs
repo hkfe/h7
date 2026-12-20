@@ -87,6 +87,16 @@ pub fn disk_text(full: bool) -> &'static str {
     }
 }
 
+/// What H7 says when `what`, kept in memory for lack of room, was
+/// dropped because `file` changed on disk meanwhile.
+pub fn dropped_text(file: &str, what: &str) -> String {
+    format!(
+        "{file} changed on disk while H7 waited for room to save it: \
+         what H7 kept in memory ({what}) was dropped, and the file as it is now \
+         holds. Make the change again if you still want it."
+    )
+}
+
 /// What H7 says when memory runs low, or no longer does.
 pub fn memory_text(low: bool) -> &'static str {
     if low {

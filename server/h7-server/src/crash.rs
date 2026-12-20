@@ -174,17 +174,21 @@ fn civil(secs: u64) -> (String, String) {
 /// but the newest [`KEEP`] records.
 pub fn record(home: &Path, crash: &Crash) -> io::Result<PathBuf> {
     let dir = home.join(DIR);
-    std::fs::create_dir_all(&dir)?;
     let path = dir.join(file_name(crash));
     let text = serde_json::to_vec_pretty(crash).map_err(io::Error::other)?;
     // The name is taken first, empty (readers skip a record that does
-    // not parse), then the record written whole over it: a full disk
-    // leaves no half record.
+    // not parse, and [`prune`] removes one a killed writer left), then
+    // the record written whole over it: a full disk leaves no half
+    // record. A full disk here shows as for any write.
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    drop(options.open(&path)?);
+    let reserved = std::fs::create_dir_all(&dir).and_then(|()| options.open(&path));
+    if reserved.is_err() {
+        h7_core::atomic::note(&path, &reserved);
+    }
+    drop(reserved?);
     if let Err(e) = h7_core::atomic::write(&path, &text) {
         let _ = std::fs::remove_file(&path);
         return Err(e);
@@ -223,8 +227,18 @@ fn records(dir: &Path) -> Vec<(String, PathBuf)> {
     found
 }
 
+/// Deletes all but the newest `keep` records. An empty one is a name a
+/// writer killed before writing its record took: it is no record, and
+/// goes (a writer still at work renames its record over it all the same).
 fn prune(dir: &Path, keep: usize) {
-    let found = records(dir);
+    let mut found = records(dir);
+    found.retain(|(_, path)| {
+        let empty = std::fs::metadata(path).is_ok_and(|m| m.len() == 0);
+        if empty {
+            let _ = std::fs::remove_file(path);
+        }
+        !empty
+    });
     for (_, path) in &found[..found.len().saturating_sub(keep)] {
         let _ = std::fs::remove_file(path);
     }
@@ -405,6 +419,21 @@ mod tests {
         assert_eq!(kept.last().unwrap().message, format!("panic {}", KEEP + 4));
         let kept_ids: Vec<&str> = kept.iter().map(|c| c.id.as_str()).collect();
         assert!(!kept_ids.contains(&ids[0].as_str()));
+    }
+
+    #[test]
+    fn an_empty_record_a_killed_writer_left_goes_and_counts_for_nothing() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("server-20260101T000000Z-100000000-0000099999-000000.json");
+        std::fs::write(&empty, "").unwrap();
+        for i in 0..KEEP {
+            record(temp.path(), &new(Kind::Panic, format!("panic {i}"))).unwrap();
+        }
+        assert!(!empty.exists());
+        assert_eq!(all(temp.path()).len(), KEEP);
+        assert_eq!(all(temp.path())[0].message, "panic 0");
     }
 
     #[test]

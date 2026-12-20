@@ -265,17 +265,18 @@ async fn the_status_line_says_the_disk_is_full_on_every_window() {
     assert!(health_status(&mut first).await.contains("disk full"));
     // A window that comes later, as after a reconnect.
     let mut later = server.client().await;
+    assert!(health_status(&mut later).await.contains("disk full"));
+    // It moves to a thread, then to another. The disk notice comes after
+    // its first thread's transcript, which replaces what it showed.
+    later
+        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
+        .await
+        .unwrap();
     assert!(
         disk_notice(&mut later)
             .await
             .starts_with("The disk is full")
     );
-    assert!(health_status(&mut later).await.contains("disk full"));
-    // It moves to a thread, then to another.
-    later
-        .request(json!({"type":"session.open","session_id":id,"cwd":""}))
-        .await
-        .unwrap();
     assert!(health_status(&mut later).await.contains("disk full"));
     let other = server.folder("other", "text.jsonl");
     later
@@ -321,16 +322,14 @@ async fn a_full_disk_for_the_epoch_stops_the_start_until_it_clears() {
 }
 
 // Case 12: memory runs low (as the OS would say). Every window's status
-// line says so, and the log once.
+// line says so, and the log once. Low from the start, it says so at once
+// (the idle timeout left at its default: the sweeper waits a minute).
 #[tokio::test]
 async fn low_memory_shows_in_the_status_line() {
-    let server = Server::start_with(&[
-        ("H7_TEST_MEMORY", "low"),
-        // The sweeper, which looks at memory, runs every 100 ms.
-        ("H7_IDLE_TIMEOUT_MS", "400"),
-    ]);
+    let server = Server::start_with(&[("H7_TEST_MEMORY", "low")]);
     let mut client = server.client().await;
-    assert_eq!(health_status(&mut client).await, "! memory low");
+    let first = tokio::time::timeout(Duration::from_secs(10), health_status(&mut client));
+    assert_eq!(first.await.expect("not said at once"), "! memory low");
     let log = server.home.join("server.log");
     wait_for("low memory was not logged", || {
         fs::read_to_string(&log)

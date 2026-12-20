@@ -273,9 +273,29 @@ pub fn edit(
     based_on: Option<&Rev>,
     change: impl FnOnce(&mut DocumentMut) -> Result<(), ConfigError>,
 ) -> Result<Rev, ConfigError> {
+    let keep = KEEP_UNWRITTEN.load(Ordering::Relaxed);
+    edit_with(home, based_on, change, keep, lock_file)
+}
+
+/// [`edit`], keeping an edit that finds the disk full if `keep`, the
+/// lock file taken with `lock`.
+fn edit_with(
+    home: &Path,
+    based_on: Option<&Rev>,
+    change: impl FnOnce(&mut DocumentMut) -> Result<(), ConfigError>,
+    keep: bool,
+    lock: impl FnOnce(&Path) -> Result<fs::File, ConfigError>,
+) -> Result<Rev, ConfigError> {
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    fs::create_dir_all(home).map_err(ConfigError::Io)?;
-    let guard = lock_file(home)?;
+    // No room even for the lock file (made at the first edit): the edit
+    // is kept as one that found the disk full, written once there is
+    // room, the lock then taken. Nothing is written without it.
+    let locked = (fs::create_dir_all(home).map_err(ConfigError::Io)).and_then(|()| lock(home));
+    let (guard, no_room) = match locked {
+        Ok(guard) => (Some(guard), None),
+        Err(ConfigError::Io(e)) if keep && crate::atomic::is_disk_full(&e) => (None, Some(e)),
+        Err(e) => return Err(e),
+    };
     // An edit kept in memory that the file changed under gives way first:
     // this one builds on the file, never undoing that change.
     drop_stale(home)?;
@@ -312,18 +332,19 @@ pub fn edit(
     if bytes.starts_with("\u{feff}".as_bytes()) {
         out.insert(0, '\u{feff}');
     }
-    let written = crate::home::write_replacing(&path(home), out.as_bytes());
+    let written = match no_room {
+        None => crate::home::write_replacing(&path(home), out.as_bytes()),
+        Some(e) => {
+            let failed = Err(e);
+            crate::atomic::note(&path(home), &failed);
+            failed
+        }
+    };
     // What is on disk: the file read, unless it was an edit still waiting.
     let on = (unwritten().get(&path(home)))
         .map(|waiting| waiting.on.clone())
         .unwrap_or(current);
-    settle(
-        home,
-        out.as_bytes(),
-        on,
-        written,
-        KEEP_UNWRITTEN.load(Ordering::Relaxed),
-    )?;
+    settle(home, out.as_bytes(), on, written, keep)?;
     drop(guard);
     Ok(Rev::of(out.as_bytes()))
 }
@@ -402,9 +423,27 @@ fn drop_stale(home: &Path) -> Result<bool, ConfigError> {
         return Ok(false);
     }
     unwritten().remove(&path);
+    dropped().insert(path.clone());
     // No longer waits for room.
     crate::atomic::note(&path, &Ok(()));
+    // The server tells the windows (see [`take_dropped`]).
+    crate::atomic::nudge();
     Ok(true)
+}
+
+/// Whether an edit kept in memory for `home`'s config.toml was dropped
+/// since the last call, the file having changed on disk meanwhile: the
+/// server tells the windows, as the settings form had said it was saved.
+pub fn take_dropped(home: &Path) -> bool {
+    dropped().remove(&path(home))
+}
+
+/// The config.toml files whose kept edit was dropped (see [`drop_stale`]).
+static DROPPED: Mutex<std::collections::BTreeSet<PathBuf>> =
+    Mutex::new(std::collections::BTreeSet::new());
+
+fn dropped() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<PathBuf>> {
+    DROPPED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// [`WRITING`], waiting at most `wait`.
@@ -785,6 +824,45 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn an_edit_kept_for_lack_of_room_dropped_for_a_change_on_disk_is_told() {
+        let home = home("model = \"opus\"\n");
+        let on = rev(home.path()).unwrap();
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        settle(home.path(), b"model = \"sonnet\"\n", on, full(), true).unwrap();
+        assert!(!take_dropped(home.path()));
+        fs::write(home.path().join("config.toml"), "effort = \"high\"\n").unwrap();
+        // The next edit builds on the file: the kept one is dropped, and
+        // that is news once.
+        set(home.path(), &["theme"], Some("dark".into()), None).unwrap();
+        assert!(take_dropped(home.path()));
+        assert!(!take_dropped(home.path()));
+        assert!(!text(&home).contains("sonnet"));
+    }
+
+    #[test]
+    fn an_edit_with_no_room_for_the_lock_file_is_kept_and_written_later() {
+        let home = home("model = \"opus\"\n");
+        let no_room = |_: &Path| Err(ConfigError::Io(io::ErrorKind::StorageFull.into()));
+        let sonnet = |doc: &mut DocumentMut| {
+            doc["model"] = toml_edit::value("sonnet");
+            Ok(())
+        };
+        // A command is told.
+        let told = edit_with(home.path(), None, sonnet, false, no_room);
+        assert!(matches!(told, Err(ConfigError::Io(_))), "{told:?}");
+        // The server keeps it, writes nothing without the lock, and
+        // writes it once there is room.
+        edit_with(home.path(), None, sonnet, true, no_room).unwrap();
+        assert!(text(&home).contains("opus"));
+        assert_eq!(
+            get(home.path(), &["model"]).unwrap().unwrap().as_str(),
+            Some("sonnet")
+        );
+        write_unwritten(home.path()).unwrap();
+        assert_eq!(text(&home), "model = \"sonnet\"\n");
     }
 
     fn home(text: &str) -> tempfile::TempDir {
