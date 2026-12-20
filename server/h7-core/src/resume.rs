@@ -14,7 +14,7 @@
 //! then finishes fine. Closing the session ends a wait quietly too.
 //!
 //! Once it gives up or the user presses Esc, it holds: it starts no new
-//! wait, even when the turn ends refused, until the user sends a message.
+//! wait, even when the turn ends refused, until a new turn starts.
 //!
 //! [`Resume`] is pure: it reads the time only as the `now` (Unix ms) it is
 //! given, and only says what to do ([`Action`]). The session sends, shows
@@ -90,8 +90,8 @@ pub struct Resume {
     limit: Option<Option<u64>>,
     /// The wait started while its turn still ran.
     from_turn: bool,
-    /// It gave up or Esc stopped it: no new wait until the user sends a
-    /// message.
+    /// It gave up or Esc stopped it: no new wait until a new turn
+    /// starts.
     held: bool,
 }
 
@@ -162,6 +162,10 @@ impl Resume {
             | Event::Thinking { .. }
             | Event::Text { .. }
             | Event::ToolCall { .. } => {
+                // A turn Claude starts itself is a new turn too.
+                if !self.in_turn {
+                    self.held = false;
+                }
                 self.in_turn = true;
                 Vec::new()
             }
@@ -235,8 +239,11 @@ impl Resume {
     /// count as failed. The end of the stopped turn starts no new wait.
     pub fn cancel(&mut self) -> Vec<Action> {
         let was = self.state;
+        // Only a wait or a running turn has something to hold.
+        if was != State::Idle || self.in_turn {
+            self.held = true;
+        }
         self.reset();
-        self.held = true;
         match was {
             State::Waiting { .. } => vec![Action::Cancelled],
             _ => Vec::new(),
@@ -265,7 +272,14 @@ impl Resume {
     /// The plan is limited until `reset` (Unix ms, if known).
     fn limited(&mut self, reset: Option<u64>, now: u64) -> Vec<Action> {
         match self.state {
-            State::Running => self.failed(reset, now),
+            State::Running => {
+                let actions = self.failed(reset, now);
+                // The run goes on: if it then finishes fine, the wait ends.
+                if self.waiting() {
+                    self.from_turn = self.in_turn;
+                }
+                actions
+            }
             // A later reset moves the wait; a sooner one does not, so a
             // backoff is kept.
             State::Waiting { at_ms } => match reset.map(|ms| ms.saturating_add(GRACE_MS)) {
@@ -479,6 +493,53 @@ mod tests {
         assert!(resume.cancel().is_empty());
         assert!(resume.event(&ended(true), at).is_empty());
         assert_eq!(resume.due(), None);
+    }
+
+    #[test]
+    fn a_turn_claude_starts_after_esc_waits_again() {
+        let mut resume = hit();
+        resume.cancel();
+        assert!(resume.event(&text(), T0 + MIN).is_empty());
+        let later = T0 + 20 * MIN;
+        assert_eq!(
+            resume.event(&limited(Some(later)), T0 + MIN),
+            [Action::Waiting {
+                at_ms: later + GRACE_MS
+            }]
+        );
+    }
+
+    #[test]
+    fn esc_while_idle_holds_nothing() {
+        let mut resume = Resume::default();
+        resume.event(&user("fix it"), T0);
+        resume.event(&ended(true), T0);
+        // No wait and no turn: Esc has nothing to stop.
+        assert!(resume.cancel().is_empty());
+        // The limit told just after the failed turn still resumes it.
+        assert_eq!(
+            resume.event(&limited(Some(T0 + MIN)), T0),
+            [Action::Waiting {
+                at_ms: T0 + MIN + GRACE_MS
+            }]
+        );
+    }
+
+    #[test]
+    fn a_resumed_run_limited_then_finishing_fine_ends_the_wait() {
+        let mut resume = hit();
+        let at = resume.due().unwrap();
+        resume.tick(at);
+        resume.event(&user(CONTINUE), at);
+        resume.event(&limited(Some(at + 30 * MIN)), at);
+        assert!(resume.event(&ended(false), at).is_empty());
+        assert_eq!(resume.due(), None);
+        // The failure is gone too: three runs again on the next hit.
+        resume.event(&user("again"), at + 60 * MIN);
+        resume.event(&limited(Some(at + 70 * MIN)), at + 60 * MIN);
+        resume_run(&mut resume, false);
+        let (_, after) = resume_run(&mut resume, false);
+        assert!(matches!(after[..], [Action::Waiting { .. }]));
     }
 
     #[test]
