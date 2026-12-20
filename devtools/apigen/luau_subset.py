@@ -124,6 +124,8 @@ class Global:
 @dataclass
 class Module:
     path: str
+    # The file as read, for the bundles.
+    text: str = ""
     types: list[TypeDecl] = field(default_factory=list)
     classes: list[ClassDecl] = field(default_factory=list)
     globals: list[Global] = field(default_factory=list)
@@ -170,7 +172,7 @@ class _Parser:
     def __init__(self, text: str, path: str):
         self.lines = text.splitlines()
         self.path = path
-        self.module = Module(path)
+        self.module = Module(path, text)
 
     def fail(self, line: int, why: str) -> ParseError:
         return ParseError(f"{self.path}:{line}: {why}")

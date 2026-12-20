@@ -17,3 +17,21 @@ implies = ["read"]
 [params.hosts]
 type = "hosts"
 required = true
+
+[scopes.admin]
+plain = "Runs \"admin\" things"
+sensitivity = "powerful"
+implies = ["write"]
+eager = true
+tiers = ["official", "verified"]
+
+[params.files]
+type = "paths"
+required = false
+plain = "reads {files}"
+token_tiers = { "$home" = ["official"] }
+
+[params.mode]
+type = "enum-list"
+required = false
+values = ["fast", "slow"]

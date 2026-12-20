@@ -9,8 +9,18 @@ file) and writes what is generated from it (design spec 12.2).
 
 `--check` also fails when apis/ cannot be read: a bad service.toml, or a
 .d.luau statement outside the subset luau_subset.py reads. The emitters
-(EMITTERS) come with plan task M1.3; until then `--check` only loads.
-The deep layout checks stay in .github/scripts/apis_bundle.py.
+(EMITTERS, the emit_*.py files) write:
+
+    server/h7-api/src/gen/registry.rs       emit_registry
+    server/h7-manifest/src/gen/services.rs  emit_manifest
+    server/h7-api/types/h7.d.luau, h7-test.d.luau, and the GetService
+      overloads of apis/_shared/Global.d.luau  emit_bundle
+    protocol/rust/src/view/components.json,
+      clients/tui/src/view/components.ts    emit_components
+    docs/plugins/api/*.md                   emit_docs
+
+An output under apis/ is written to the --apis folder. The deep layout
+checks stay in .github/scripts/apis_bundle.py.
 
 Python 3.11 or newer, standard library only.
 """
@@ -31,6 +41,8 @@ from luau_subset import ClassDecl, Module, ParseError, TypeDecl, parse  # noqa: 
 
 ROOT = Path(__file__).resolve().parents[2]
 SUFFIX = ".d.luau"
+# Outputs whose path starts with this are written into the apis/ folder read.
+APIS_PREFIX = "apis/"
 REQUIRED = ["name", "key", "version", "set", "sensitivity", "plain", "primitive"]
 VERSION = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 # `## [2.1.0] - 2026-12-20` or `## [2.0.0] - unreleased`.
@@ -80,6 +92,8 @@ class Api:
     shared: list[Module]
     test: list[Module]
     services: list[Service] = field(default_factory=list)
+    # apis.toml [sensitivity]: level -> how the prompt shows it, in order.
+    sensitivity: dict[str, str] = field(default_factory=dict)
 
     def service(self, name: str) -> Service | None:
         return next((s for s in self.services if s.name == name), None)
@@ -179,6 +193,7 @@ def load(apis: Path) -> Api:
         sets={k: list(v) for k, v in sets.items()},
         shared=[_module(apis, rel) for rel in idx.get("shared", [])],
         test=[_module(apis, rel) for rel in idx.get("test", [])],
+        sensitivity={str(k): str(v) for k, v in idx.get("sensitivity", {}).items()},
     )
     for set_name, names in api.sets.items():
         for name in names:
@@ -187,10 +202,23 @@ def load(apis: Path) -> Api:
 
 
 # Each emitter maps the model to {path relative to the repo root: content}.
-# Plan task M1.3 adds them (registry.rs, services.rs, the bundles, the
-# component schema, the docs).
 Emitter = Callable[[Api], dict[str, str]]
-EMITTERS: list[Emitter] = []
+
+
+
+def default_emitters() -> list[Emitter]:
+    # Imported here: the emitters import this module.
+    import emit_bundle
+    import emit_components
+    import emit_docs
+    import emit_manifest
+    import emit_registry
+
+    return [emit_registry.emit, emit_manifest.emit, emit_bundle.emit, emit_components.emit, emit_docs.emit]
+
+
+# None runs default_emitters(); tests set a list.
+EMITTERS: list[Emitter] | None = None
 
 
 def outputs(api: Api, emitters: list[Emitter]) -> dict[str, str]:
@@ -215,15 +243,16 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     apis = args.apis or args.root / "apis"
     try:
-        files = outputs(load(apis), EMITTERS)
+        files = outputs(load(apis), default_emitters() if EMITTERS is None else EMITTERS)
     except ApiError as err:
         print(f"apigen: {err}")
         return 1
     stale = []
     for rel, text in sorted(files.items()):
-        path = args.root / rel
+        path = apis / rel[len(APIS_PREFIX):] if rel.startswith(APIS_PREFIX) else args.root / rel
         current = path.read_bytes() if path.is_file() else None
-        if current == text.encode("utf-8"):
+        # git may check files out with CRLF (core.autocrlf); it stores LF.
+        if current is not None and current.replace(b"\r\n", b"\n") == text.encode("utf-8"):
             continue
         if args.check:
             stale.append(rel)
@@ -236,4 +265,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    # Run as the module `gen`, the one the emitters and semver import, so
+    # there is one ApiError class.
+    import gen
+
+    sys.exit(gen.main(sys.argv[1:]))

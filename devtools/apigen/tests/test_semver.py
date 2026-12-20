@@ -117,9 +117,10 @@ class DiffTest(Gate):
             return got
         self.assertEqual(with_values('["a", "b"]', '["a"]'), [("major", "removed values of parameter hosts")])
         self.assertEqual(with_values('["a"]', '["a", "b"]'), [("minor", "added values to parameter hosts")])
-        self.edit("beta/service.toml", "required = true", "required = false")
+        hosts = 'type = "hosts"\nrequired = '
+        self.edit("beta/service.toml", hosts + "true", hosts + "false")
         base = gen.load(self.apis).service("Beta")
-        self.edit("beta/service.toml", "required = false", "required = true")
+        self.edit("beta/service.toml", hosts + "false", hosts + "true")
         self.assertEqual([(c.level, c.what) for c in semver.diff(base, gen.load(self.apis).service("Beta"))],
                          [("major", "parameter hosts made required")])
 

@@ -69,7 +69,7 @@ class LoadTest(unittest.TestCase):
         self.assertEqual(beta.version_text, "2.1.0")
         self.assertEqual(beta.sensitivity, "sensitive")
         self.assertEqual(beta.plain, "Reaches {hosts}")
-        self.assertEqual(sorted(beta.scopes), ["read", "write"])
+        self.assertEqual(sorted(beta.scopes), ["admin", "read", "write"])
         self.assertEqual(beta.scopes["write"]["implies"], ["read"])
         self.assertEqual(beta.params["hosts"]["type"], "hosts")
         self.assertEqual(beta.depends, [])
@@ -82,7 +82,7 @@ class LoadTest(unittest.TestCase):
         self.assertEqual([c.name for c in beta.classes], ["Beta"])
 
     def test_shared_and_test_files(self):
-        self.assertEqual([m.path for m in self.api.shared], ["_shared/Core.d.luau"])
+        self.assertEqual([m.path for m in self.api.shared], ["_shared/Core.d.luau", "_shared/Global.d.luau"])
         self.assertEqual([m.path for m in self.api.test], ["_test/Harness.d.luau"])
 
     def test_changelog_versions(self):
@@ -159,6 +159,12 @@ class CheckTest(Temp):
         self.edit("alpha/service.toml", 'name = "Alpha"', 'name = "Alpha"')
         (self.tmp / "out" / "names.txt").write_text("Alpha\n", encoding="utf-8")
         self.assertEqual(self.run_main("--check", emitters=[self.names])[0], 1)
+
+    def test_crlf_checkout_is_up_to_date(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / "names.txt").write_bytes(b"Alpha\r\nBeta\r\n")
+        self.assertEqual(self.run_main("--check", emitters=[self.names]), (0, ""))
 
     def test_two_emitters_cannot_write_one_file(self):
         code, out = self.run_main(emitters=[self.names, self.names])

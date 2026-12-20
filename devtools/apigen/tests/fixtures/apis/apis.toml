@@ -2,7 +2,7 @@
 # and a test harness.
 epoch = 2
 bundle = "server/h7-api/types/h7.d.luau"
-shared = ["_shared/Core.d.luau"]
+shared = ["_shared/Core.d.luau", "_shared/Global.d.luau"]
 test = ["_test/Harness.d.luau"]
 
 [sets]

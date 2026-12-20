@@ -99,8 +99,14 @@ GROUPS = {
         "devtools/docs/*",
         # `h7 dev` and its shims (tools/test_dev.py).
         "devtools/dev/*",
-        # apigen, the generator over apis/, and its tests.
+        # apigen, the generator over apis/, its tests, and what it writes
+        # (its tests check those are up to date).
         "devtools/apigen/*",
+        "server/h7-api/*",
+        "server/h7-manifest/src/gen/*",
+        "protocol/rust/src/view/components.json",
+        "clients/tui/src/view/components.ts",
+        "docs/plugins/api/*",
         "scripts/dev",
         "scripts/dev.cmd",
         # The plugin API v2 folder (tools/test_apis_bundle.py checks its layout),
