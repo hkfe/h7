@@ -19,6 +19,31 @@ export function answers(log: string): { behavior: string; requestId: string }[] 
   return out
 }
 
+/** The ids of the permission requests fake-claude sends (`fake-claude.jsonl` in the chat's folder), in order. */
+export function asked(fixture: string): string[] {
+  const out: string[] = []
+  for (const line of fixture.split("\n")) {
+    try {
+      const message = JSON.parse(line)
+      if (message?.type === "control_request") out.push(String(message.request_id))
+    } catch {}
+  }
+  return out
+}
+
+/** What fake-claude was told in the chat's folder, and the requests it sent. */
+export function told(cwd: string): { answers: { behavior: string; requestId: string }[]; asked: string[] } {
+  return {
+    answers: answers(readFileSync(join(cwd, "fake-claude.log"), "utf8")),
+    asked: asked(readFileSync(join(cwd, "fake-claude.jsonl"), "utf8")),
+  }
+}
+
+/** Waits until the status line shows `text` (a plugin's piece, which comes after the events of the same turn). */
+export async function statusSays(s: Stage, text: string) {
+  await s.until(() => JSON.stringify([...s.app.segments.values()]).includes(text), `the status line's ${text}`)
+}
+
 /**
  * Sends `text`, takes the pending card's frame (`<name>.pending.snap`), and
  * answers it: Enter (Yes) or Esc (No). Fails unless fake-claude was told
@@ -35,8 +60,10 @@ export async function answer(s: Stage, text: string, with_: "enter" | "escape") 
   const agent = card.agentId
   if (agent !== undefined) {
     await s.until(() => s.app.agents.get(agent)?.state === "waiting", "the agent's waiting")
-    await s.until(() => JSON.stringify([...s.app.segments.values()]).includes("waiting"), "the status line's waiting")
+    await statusSays(s, "waiting")
   }
+  // Every card: the status plugin's model, after the turn's first events.
+  await statusSays(s, "haiku 5.5")
   await s.snap("pending")
   // A card takes no answer for its first moment.
   s.advance(GUARD_MS)
@@ -44,7 +71,8 @@ export async function answer(s: Stage, text: string, with_: "enter" | "escape") 
   await s.until(() => s.app.cards.length === 0 && s.app.session?.busy === false, "the turn's end")
   // The title comes from a call of its own, after the turn.
   await s.until(() => s.app.title() === "Fake answer", "the chat's title")
-  const told = answers(readFileSync(join(s.world.cwd, "fake-claude.log"), "utf8"))
+  const got = told(s.world.cwd)
   const want = { behavior: with_ === "enter" ? "allow" : "deny", requestId: card.requestId }
-  if (JSON.stringify(told) !== JSON.stringify([want])) throw new Error(`fake-claude was told ${JSON.stringify(told)}, not ${JSON.stringify([want])}`)
+  if (JSON.stringify(got.answers) !== JSON.stringify([want])) throw new Error(`fake-claude was told ${JSON.stringify(got.answers)}, not ${JSON.stringify([want])}`)
+  if (!got.asked.includes(card.requestId)) throw new Error(`the card answers ${card.requestId}, which fake-claude never sent`)
 }

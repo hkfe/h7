@@ -23,8 +23,11 @@ H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --repeat 2          # 
   `write-deny.jsonl` with the approvals plugin's refusal as the result).
 - Each scenario waits for what it captures (a turn's end, the title that
   comes after it) with `expect` steps, not with time. A scenario whose
-  plugins read the clock sets `H7_TEST_CLOCK` in `[env]`, which only a
-  `testkit` server reads (h7-qa refuses any other).
+  plugins read the clock sets `H7_TEST_CLOCK` in `[env]`, and one whose
+  plugins draw random numbers `H7_TEST_SEED`; only a `testkit` server
+  reads them (h7-qa refuses any other). v1 seeds the one Lua VM all
+  plugins share; a v2 that seeds each plugin on its own draws other
+  numbers, so the saver's screen is an expected `DIFFERENCES.md` entry.
 - Both sides start the same: the scenario's config with
   `motion.reduced` on (unless it says), its `[env]` (the TUI's render
   needs a `testkit` server too), and its clients as the scene's windows:
@@ -88,4 +91,4 @@ once `v2` replays these, intended differences go in `DIFFERENCES.md`.
 | chats | `reopened` | a stored chat's transcript, then a turn |
 | chats | `fork` | `/fork` on a stored chat, the new thread opened |
 | windows | `two-repos` | two TUI windows, each on a repository of its own, each with a turn |
-| saver | `idle` | a chat open, the `idle` key after five quiet minutes, and the saver's screen (seeded, 60x20) |
+| saver | `idle` | a chat open, the `idle` key after five quiet minutes, and the saver's screen (`H7_TEST_SEED`, 60x20) |

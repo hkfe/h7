@@ -132,6 +132,8 @@ pub struct Capture {
     /// What H7 wrote to fake-claude (`fake-claude.log`) in `$WORK` and in
     /// each folder in it, by folder (`.`, `alpha`), sorted.
     pub claude_logs: Vec<(String, String)>,
+    /// What fake-claude replays (`fake-claude.jsonl`) in the same folders.
+    pub claude_fixtures: Vec<(String, String)>,
 }
 
 /// What one client got.
@@ -158,6 +160,7 @@ pub async fn capture(file: &Path, bins: &Bins, options: &Options) -> Capture {
         clients: Vec::new(),
         paths: Vec::new(),
         claude_logs: Vec::new(),
+        claude_fixtures: Vec::new(),
     };
     let scenario = match Scenario::load(file) {
         Ok(scenario) => scenario,
@@ -186,7 +189,8 @@ pub async fn capture(file: &Path, bins: &Bins, options: &Options) -> Capture {
             marks: std::mem::take(&mut w.marks),
         })
         .collect();
-    let claude_logs = claude_logs(&run.sandbox.work);
+    let claude_logs = claude_files(&run.sandbox.work, "fake-claude.log");
+    let claude_fixtures = claude_files(&run.sandbox.work, "fake-claude.jsonl");
     Capture {
         outcome: Outcome {
             name: scenario.name.clone(),
@@ -199,11 +203,13 @@ pub async fn capture(file: &Path, bins: &Bins, options: &Options) -> Capture {
         clients,
         paths,
         claude_logs,
+        claude_fixtures,
     }
 }
 
-/// Each `fake-claude.log` in `work` and in the folders in it, by folder.
-fn claude_logs(work: &Path) -> Vec<(String, String)> {
+/// Each file `name` (`fake-claude.log`) in `work` and in the folders in
+/// it, by folder.
+fn claude_files(work: &Path, name: &str) -> Vec<(String, String)> {
     let mut dirs = vec![(".".to_string(), work.to_path_buf())];
     for entry in fs::read_dir(work).into_iter().flatten().flatten() {
         if entry.path().is_dir() {
@@ -214,9 +220,7 @@ fn claude_logs(work: &Path) -> Vec<(String, String)> {
         }
     }
     let mut out: Vec<(String, String)> = (dirs.into_iter())
-        .filter_map(|(name, dir)| {
-            Some((name, fs::read_to_string(dir.join("fake-claude.log")).ok()?))
-        })
+        .filter_map(|(folder, dir)| Some((folder, fs::read_to_string(dir.join(name)).ok()?)))
         .collect();
     out.sort();
     out

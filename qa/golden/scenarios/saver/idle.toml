@@ -1,12 +1,12 @@
 # Idle into the saver: the TUI sends the `idle` key the saver binds after
-# five quiet minutes, and the saver draws its screen. A folder script seeds
-# Luau's random numbers first, so the screen is the same every time. As in
-# the TUI's scene: a chat open, a 60x20 window, motion reduced (every
-# golden capture's).
+# five quiet minutes, and the saver draws its screen. The testkit seed
+# starts Luau's random numbers, so the screen is the same every time (needs
+# a testkit server). As in the TUI's scene: a chat open, a 60x20 window,
+# motion reduced (every golden capture's).
 name = "golden-saver"
 
-[scripts]
-"seed.luau" = "math.randomseed(7)\n"
+[env]
+H7_TEST_SEED = "7"
 
 # The theme and keys the TUI loads before it opens a chat: `idle` is one.
 [[step]]

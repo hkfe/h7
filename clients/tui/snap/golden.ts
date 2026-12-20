@@ -76,15 +76,16 @@ export function checkScenario(scenario: Scenario, cwd = ""): void {
       folded.add(name.toLowerCase())
     }
   }
-  // A plugin folder too: `Widget/init.luau` and `widget/plugin.toml` are two folders on Linux, one elsewhere.
-  const folders = new Map<string, string>()
+  // A plugin folder too: `Widget/init.luau` and `widget/plugin.toml` are two folders on Linux, one elsewhere;
+  // `Widget.luau` and `widget.luau/init.luau` a file and a folder of one name.
+  const tops = new Map<string, string>()
   for (const name of Object.keys(scenario.scripts ?? {})) {
     const slash = name.indexOf("/")
-    if (slash < 0) continue
-    const folder = name.slice(0, slash)
-    const other = folders.get(folder.toLowerCase())
-    if (other !== undefined && other !== folder) throw new Error(`scripts: folder ${JSON.stringify(folder)} differs from ${JSON.stringify(other)} only in case`)
-    folders.set(folder.toLowerCase(), folder)
+    const top = slash < 0 ? `file ${JSON.stringify(name)}` : `folder ${JSON.stringify(name.slice(0, slash))}`
+    const key = (slash < 0 ? name : name.slice(0, slash)).toLowerCase()
+    const other = tops.get(key)
+    if (other !== undefined && other !== top) throw new Error(`scripts: ${top} and ${other} differ only in case, or not at all`)
+    tops.set(key, top)
   }
   for (const name of Object.keys(scenario.scripts ?? {})) {
     const parts = name.split("/")
@@ -239,18 +240,12 @@ async function loadGolden(): Promise<[string, Scene][]> {
 const snapPath = (id: string, suffix: string) => join(GOLDEN, "v1", `${id}${suffix}.snap`)
 
 /**
- * Whether `a` and `b` are one folder, however they are spelled
+ * Whether `a` is `b` or inside it, however they are spelled
  * (`qa/golden/V1` on Windows and macOS), there or not yet: each is resolved
  * from the deepest folder above it that is there, and the two are compared
  * in any case (one that differs from the other only in case is refused on
- * every system), as h7-qa's `same_dir`.
+ * every system), as h7-qa's `inside`.
  */
-export function sameDir(a: string, b: string): boolean {
-  const fold = (p: string) => resolved(p).replaceAll("\\", "/").toLowerCase()
-  return fold(a) === fold(b)
-}
-
-/** Whether `a` is `b` or inside it, spelled in any way (as `sameDir`; h7-qa's `inside`). */
 export function inside(a: string, b: string): boolean {
   const fold = (p: string) => `${resolved(p).replaceAll("\\", "/").toLowerCase().replace(/\/+$/, "")}/`
   return fold(a).startsWith(fold(b))
@@ -314,7 +309,7 @@ if (import.meta.main) {
     } else usage(`unknown argument ${a}`)
   }
   if (o.out && o.update) usage("--out goes with a check, not --update")
-  if (o.out && sameDir(o.out, join(GOLDEN, "v1"))) usage("--out is qa/golden/v1 itself; the check would write what it compares")
+  if (o.out && inside(o.out, join(GOLDEN, "v1"))) usage("--out is qa/golden/v1 or inside it; the check would write among what it compares")
   if (o.out && inside(o.out, join(GOLDEN, "scenarios"))) usage("--out is in qa/golden/scenarios; the check would write among their fixtures")
   const server = process.env.H7_SERVER
   if (!server) usage("set H7_SERVER to a built h7-server, with fake-claude next to it")

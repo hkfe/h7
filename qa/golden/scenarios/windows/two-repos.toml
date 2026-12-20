@@ -1,6 +1,7 @@
 # Two windows, each on a repository of its own: each opens a thread there
-# and sends a turn, and sees only its own thread. Both are TUI windows, as
-# in the scene: each thread has its one window attached.
+# and sends a turn. Each gets only its own thread's events, but both are
+# told of both threads (the thread list). Both are TUI windows, as in the
+# scene: each thread has its one window attached.
 name = "golden-two-repos"
 clients = ["a", "b"]
 

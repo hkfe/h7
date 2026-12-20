@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { GIT_CONFIG, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, inside, needsTestkit, sameDir, scenarioIds, sceneIds, toml } from "../snap/golden"
-import { answers } from "../snap/golden/approve"
-import { LABEL, STAGE_ENV, TESTKIT_ENV, inherited } from "../snap/stage"
+import { GIT_CONFIG, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, inside, needsTestkit, scenarioIds, sceneIds, toml } from "../snap/golden"
+import { answers, asked } from "../snap/golden/approve"
+import { LABEL, STAGE_ENV, TESTKIT_ENV, TUNING_ENV, inherited } from "../snap/stage"
 
 describe("golden world", () => {
   test("a scenario's config is TOML, tables after values", () => {
@@ -38,7 +38,7 @@ describe("golden world", () => {
   })
 
   test("the server gets no testkit or stage variable from the stage's own environment", () => {
-    const env = inherited({ PATH: "/bin", H7_TEST_CLOCK: "1", h7_chaos: "x", H7_HOME: "/home/me/.h7", tz: "Europe/Paris" })
+    const env = inherited({ PATH: "/bin", H7_TEST_CLOCK: "1", h7_chaos: "x", H7_HOME: "/home/me/.h7", tz: "Europe/Paris", H7_IDLE_TIMEOUT_MS: "100", H7_PLUGIN_BUDGET_MS: "1" })
     expect(env).toEqual({ PATH: "/bin" })
     expect([...TESTKIT_ENV].sort()).toEqual(["H7_CHAOS", "H7_TEST_CLOCK", "H7_TEST_SEED"])
   })
@@ -52,22 +52,30 @@ describe("golden world", () => {
 
   test("the stage keeps the same variables to itself as h7-qa", () => {
     const spawn = readFileSync(join(GOLDEN, "..", "..", "devtools", "h7-qa", "src", "spawn.rs"), "utf8")
-    const list = spawn.match(/const OWN_ENV: &\[&str\] = &\[([^\]]*)\]/)?.[1] ?? ""
-    const own = [...list.matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]!)
+    const listed = (name: string) => {
+      const list = spawn.match(new RegExp(`const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\]`))?.[1] ?? ""
+      return [...list.matchAll(/"([A-Z0-9_]+)"/g)].map((m) => m[1]!).sort()
+    }
+    const own = listed("OWN_ENV")
     expect(own.length).toBeGreaterThan(0)
-    expect([...STAGE_ENV].sort()).toEqual(own.sort())
+    expect([...STAGE_ENV].sort()).toEqual(own)
+    expect([...TUNING_ENV].sort()).toEqual(listed("TUNING_ENV"))
+    expect([...TESTKIT_ENV].sort()).toEqual(listed("TESTKIT_ENV"))
     for (const key of ["H7_TRACE_DIR", "H7_LOCK_DIR", "H7_DISCORD_IPC"]) expect(() => checkScenario({ env: { [key]: "x" } })).toThrow("the stage sets it")
   })
 
-  test("--out is v1 however it is spelled, before v1 is there too", () => {
+  test("--out is v1 or in it however it is spelled, before v1 is there too", () => {
     const temp = mkdtempSync(join(tmpdir(), "h7-golden-test-"))
     try {
       const v1 = join(temp, "v1")
       for (let i = 0; i < 2; i++) {
-        expect(sameDir(join(temp, "v1", "..", "v1"), v1)).toBe(true)
-        expect(sameDir(join(temp, "V1"), v1)).toBe(true)
-        expect(sameDir(join(temp, "kept"), v1)).toBe(false)
-        expect(sameDir(join(temp, "v1", "kept"), v1)).toBe(false)
+        expect(inside(join(temp, "v1", "..", "v1"), v1)).toBe(true)
+        expect(inside(join(temp, "V1"), v1)).toBe(true)
+        expect(inside(join(temp, "kept"), v1)).toBe(false)
+        expect(inside(join(temp, "v1-kept"), v1)).toBe(false)
+        // The check walks all of v1 for snaps with no scene.
+        expect(inside(join(temp, "v1", "kept"), v1)).toBe(true)
+        expect(inside(join(temp, "V1", "kept"), v1)).toBe(true)
         // Nor in the scenarios, whose fixtures it would write over.
         const scenarios = join(temp, "scenarios")
         expect(inside(join(temp, "Scenarios", "transcript"), scenarios)).toBe(true)
@@ -90,6 +98,11 @@ describe("golden world", () => {
       "",
     ].join("\n")
     expect(answers(log)).toEqual([{ behavior: "deny", requestId: "r2" }])
+  })
+
+  test("the requests fake-claude sends are read from its fixture", () => {
+    const fixture = readFileSync(join(GOLDEN, "scenarios", "approvals", "write-refused.jsonl"), "utf8")
+    expect(asked(fixture)).toEqual(["ab290d7b-95b7-4d0c-8b12-cdc18fa956f8"])
   })
 
   test("its fixture, chats, scripts and repositories are there", () => {
@@ -146,6 +159,9 @@ describe("golden world", () => {
       [{ scripts: { "a\\b.luau": "" } }, "plain file name"],
       [{ scripts: { "hi.luau": "", "HI.luau": "" } }, "only in case"],
       [{ scripts: { "Widget/init.luau": "", "widget/plugin.toml": "" } }, "only in case"],
+      // A file and a folder of one name (in any case).
+      [{ scripts: { "Widget.luau": "", "widget.luau/init.luau": "" } }, 'file "Widget.luau"'],
+      [{ scripts: { "w.luau": "", "w.luau/init.luau": "" } }, "only in case, or not at all"],
       [{ repos: { "../x": { branch: "main" } } }, "plain name"],
       [{ repos: { "C:": { branch: "main" } } }, "plain name"],
       [{ repos: { alpha: { branch: "main" }, Alpha: { branch: "main" } } }, "only in case"],

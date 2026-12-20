@@ -488,7 +488,8 @@ fn lasting(piece: &Value) -> Option<(String, String)> {
 }
 
 /// Whether a piece that lasts takes its place away (the TUI deletes its
-/// key): a status segment with no text, a panel with no lines.
+/// key): a status segment with no text, a panel with no lines, a label
+/// with no text.
 fn cleared(piece: &Value) -> bool {
     let empty = |field: &str| match &piece[field] {
         Value::Null => true,
@@ -499,6 +500,7 @@ fn cleared(piece: &Value) -> bool {
     match piece["kind"].as_str() {
         Some("status") => empty("spans") && empty("text"),
         Some("panel") => empty("lines"),
+        Some("label") => empty("text"),
         _ => false,
     }
 }
@@ -529,6 +531,40 @@ pub fn answers(
         }
     }
     out
+}
+
+/// An answer in `logs` to a request fake-claude never sent: the
+/// `request_id` of each `control_response` with a `behavior` must be one
+/// of the `control_request`s in the same folder's fixture (`fixtures`, by
+/// folder as `logs`). A request id that appears only in the answer gets a
+/// fresh `<id N>`, so the capture alone would not see a wrong one.
+pub fn unasked(logs: &[(String, String)], fixtures: &[(String, String)]) -> Option<String> {
+    let parsed = |text: &str| -> Vec<Value> {
+        (text.lines())
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    };
+    for (at, log) in logs {
+        let fixture = (fixtures.iter())
+            .find(|(folder, _)| folder == at)
+            .map_or("", |(_, text)| text.as_str());
+        let asked: BTreeSet<String> = (parsed(fixture).into_iter())
+            .filter(|m| m["type"] == "control_request")
+            .map(|m| m["request_id"].to_string())
+            .collect();
+        for message in parsed(log) {
+            let request = &message["response"]["request_id"];
+            if message["type"] == "control_response"
+                && message["response"]["response"].get("behavior").is_some()
+                && !asked.contains(&request.to_string())
+            {
+                return Some(format!(
+                    "H7 answered request {request} in {at}, which fake-claude never sent"
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// One line of the text render per captured line (one per event for a
@@ -728,8 +764,10 @@ pub async fn run(args: &[String]) -> ExitCode {
     };
     let scenarios = args.dir.join("scenarios");
     let v1 = args.dir.join("v1");
-    if (args.out.as_deref()).is_some_and(|out| same_dir(out, &v1)) {
-        eprintln!("h7-qa golden: --out is v1 itself; the check would write what it compares");
+    if (args.out.as_deref()).is_some_and(|out| inside(out, &v1)) {
+        eprintln!(
+            "h7-qa golden: --out is v1 or inside it; the check would write among what it compares"
+        );
         return ExitCode::from(2);
     }
     if (args.out.as_deref()).is_some_and(|out| inside(out, &scenarios)) {
@@ -789,17 +827,11 @@ pub async fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// Whether `a` and `b` are one folder, however they are spelled
+/// Whether `a` is `b` or inside it, however they are spelled
 /// (`qa/golden/V1` is `qa/golden/v1` on Windows and macOS), there or not
 /// yet: each is resolved from the deepest folder above it that is there,
 /// and the two are compared in any case (one that differs from the other
 /// only in case is refused on every system).
-fn same_dir(a: &Path, b: &Path) -> bool {
-    let fold = |p: PathBuf| p.to_string_lossy().replace('\\', "/").to_lowercase();
-    fold(resolved(a)) == fold(resolved(b))
-}
-
-/// Whether `a` is `b` or inside it, spelled in any way (as [`same_dir`]).
 fn inside(a: &Path, b: &Path) -> bool {
     let fold = |p: &Path| {
         let text = resolved(p)
@@ -953,6 +985,9 @@ async fn capture(file: &Path, bins: &Bins) -> Result<(String, String), String> {
     let mut lines: Vec<Value> = (capture.clients.iter())
         .flat_map(|got| client_lines(got, &paths, &mut names))
         .collect();
+    if let Some(why) = unasked(&capture.claude_logs, &capture.claude_fixtures) {
+        return Err(why);
+    }
     lines.extend(answers(&capture.claude_logs, &paths, &mut names));
     let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let text = render(&lines);
@@ -1431,6 +1466,35 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_to_a_request_never_sent_fails() {
+        let fixture = r#"{"type":"control_request","request_id":"ab290d7b-95b7-4d0c-8b12-cdc18fa956f8","request":{"subtype":"can_use_tool"}}"#;
+        let answer = |id: &str| {
+            json!({"type":"control_response","response":{"subtype":"success","request_id":id,
+                "response":{"behavior":"deny","message":"no"}}})
+            .to_string()
+        };
+        let fixtures = [(".".to_string(), fixture.to_string())];
+        let logs = |id: &str| [(".".to_string(), answer(id))];
+        assert_eq!(
+            unasked(&logs("ab290d7b-95b7-4d0c-8b12-cdc18fa956f8"), &fixtures),
+            None
+        );
+        // Another UUID would be `<id N>` all the same in the capture.
+        let wrong = unasked(&logs("0b290d7b-95b7-4d0c-8b12-cdc18fa956f8"), &fixtures);
+        assert!(wrong.unwrap().contains("never sent"));
+        // A folder's answer is checked against that folder's fixture.
+        let elsewhere = [(
+            "alpha".to_string(),
+            answer("ab290d7b-95b7-4d0c-8b12-cdc18fa956f8"),
+        )];
+        assert!(unasked(&elsewhere, &fixtures).is_some());
+        // A control response with no decision (a model or mode) is no answer.
+        let control =
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"r1"}}"#;
+        assert_eq!(unasked(&[(".".into(), control.into())], &fixtures), None);
+    }
+
+    #[test]
     fn the_render_has_a_line_per_capture_line() {
         let lines = [
             json!({"client":"a","type":"event","session_id":"<id 1>","seq":1,"event":{"kind":"text","text":"pong"}}),
@@ -1492,18 +1556,21 @@ mod tests {
     }
 
     #[test]
-    fn out_is_v1_however_it_is_spelled() {
+    fn out_is_v1_or_in_it_however_it_is_spelled() {
         let dir = std::env::temp_dir().join(format!("h7-qa-golden-same-{}", std::process::id()));
         let v1 = dir.join("v1");
         // Before v1 is there, and once it is.
         std::fs::create_dir_all(&dir).unwrap();
         for _ in 0..2 {
             let spelled = dir.join("v1").join("..").join("v1");
-            assert!(same_dir(&spelled, &v1));
-            assert!(same_dir(&dir.join("V1"), &v1));
-            assert!(same_dir(&dir.join(".").join("v1"), &v1));
-            assert!(!same_dir(&dir.join("kept"), &v1));
-            assert!(!same_dir(&dir.join("v1").join("kept"), &v1));
+            assert!(inside(&spelled, &v1));
+            assert!(inside(&dir.join("V1"), &v1));
+            assert!(inside(&dir.join(".").join("v1"), &v1));
+            assert!(!inside(&dir.join("kept"), &v1));
+            assert!(!inside(&dir.join("v1-kept"), &v1));
+            // The check walks all of v1 for captures with no scenario.
+            assert!(inside(&dir.join("v1").join("kept"), &v1));
+            assert!(inside(&dir.join("V1").join("kept"), &v1));
             std::fs::create_dir_all(&v1).unwrap();
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1703,6 +1770,23 @@ mod tests {
         super::arrange(vec![panel("a", "1")], &mut ui, &mut shown);
         let added = super::arrange(vec![panel("b", "1")], &mut ui, &mut shown);
         assert_eq!(added.len(), 1);
+    }
+
+    #[test]
+    fn a_label_cleared_and_shown_again_in_one_step_says_the_new_order() {
+        // As `remember` in hub.rs: a label with no text is gone.
+        let label = |target: &str, text: &str| {
+            json!({"type":"ui","ui_id":"u","session_id":"s1-1",
+                "piece":{"kind":"label","target":target,"text":text}})
+        };
+        let mut shown = Shown::new();
+        let mut ui = UiNames::default();
+        super::arrange(vec![label("a", "1"), label("b", "1")], &mut ui, &mut shown);
+        let moved = super::arrange(vec![label("a", ""), label("a", "2")], &mut ui, &mut shown);
+        assert_eq!(
+            moved[0],
+            json!({"type":"order","shown":[["s1-1","label","b"],["s1-1","label","a"]]})
+        );
     }
 
     #[test]

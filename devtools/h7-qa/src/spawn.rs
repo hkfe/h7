@@ -92,6 +92,26 @@ const OWN_ENV: &[&str] = &[
 /// h7-qa runs in.
 const TESTKIT_ENV: &[&str] = &["H7_TEST_CLOCK", "H7_TEST_SEED", "H7_CHAOS"];
 
+/// Variables that tune any server's timing or start (`hub.rs`,
+/// `conn.rs`, `plugins.rs`, `budget.rs`, h7-claude's `process.rs`). A
+/// scenario may set them; the server never gets them from the
+/// environment h7-qa runs in. The same list as the TUI's golden stage
+/// (`TUNING_ENV` in `clients/tui/snap/stage.tsx`).
+const TUNING_ENV: &[&str] = &[
+    "H7_IDLE_TIMEOUT_MS",
+    "H7_PLUGIN_BUDGET_MS",
+    "H7_PLUGIN_CALL_WAIT_MS",
+    "H7_OUTBOX_STALL_MS",
+    "H7_FOLDER_IDLE_SECS",
+    "H7_CLAUDE_INITIALIZE",
+];
+
+/// What the server never gets from the environment h7-qa runs in: only
+/// what the setup and the scenario say.
+fn not_inherited() -> impl Iterator<Item = &'static str> {
+    (OWN_ENV.iter().chain(TESTKIT_ENV).chain(TUNING_ENV)).copied()
+}
+
 /// Whether `env` sets a variable only a testkit server reads (by its
 /// name as the server reads it: [`setup`] refuses another spelling).
 pub fn needs_testkit(env: &BTreeMap<String, String>) -> Option<&str> {
@@ -274,9 +294,7 @@ impl Sandbox {
             .map_err(|e| e.to_string())?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
         let mut command = Command::new(&self.server);
-        // None of these from the environment h7-qa runs in: only what
-        // the setup and the scenario say.
-        for key in OWN_ENV.iter().chain(TESTKIT_ENV) {
+        for key in not_inherited() {
             command.env_remove(key);
         }
         command
@@ -439,6 +457,37 @@ mod tests {
         assert!(dir.join("alpha/fake-claude.jsonl").is_file());
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_file(&fixture);
+    }
+
+    #[test]
+    fn timing_overrides_come_only_from_the_scenario() {
+        let gone: Vec<&str> = not_inherited().collect();
+        for key in [
+            "H7_IDLE_TIMEOUT_MS",
+            "H7_PLUGIN_BUDGET_MS",
+            "H7_PLUGIN_CALL_WAIT_MS",
+            "H7_OUTBOX_STALL_MS",
+            "H7_FOLDER_IDLE_SECS",
+            "H7_TEST_SEED",
+            "H7_HOME",
+        ] {
+            assert!(gone.contains(&key), "{key} is inherited");
+        }
+        // A scenario may still set one.
+        let env = BTreeMap::from([("H7_IDLE_TIMEOUT_MS".to_string(), "500".to_string())]);
+        let setup = setup(
+            Path::new("/tmp/h7-qa-x"),
+            Path::new("/bin/fake-claude"),
+            None,
+            &env,
+        )
+        .unwrap();
+        assert!(
+            setup
+                .env
+                .iter()
+                .any(|(k, v)| k == "H7_IDLE_TIMEOUT_MS" && v == "500")
+        );
     }
 
     #[test]

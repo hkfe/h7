@@ -109,12 +109,15 @@ export const STAGE_ENV = [
 /** Variables only a testkit server reads (h7-qa's `TESTKIT_ENV`): only a scenario sets them, never the environment the stage runs in. */
 export const TESTKIT_ENV = ["H7_TEST_CLOCK", "H7_TEST_SEED", "H7_CHAOS"]
 
+/** Variables that tune any server's timing or start (h7-qa's `TUNING_ENV`): a scenario may set them, the stage's own environment never does. */
+export const TUNING_ENV = ["H7_IDLE_TIMEOUT_MS", "H7_PLUGIN_BUDGET_MS", "H7_PLUGIN_CALL_WAIT_MS", "H7_OUTBOX_STALL_MS", "H7_FOLDER_IDLE_SECS", "H7_CLAUDE_INITIALIZE"]
+
 /** A label for a frame taken on the way: not all digits, which name the other windows' frames (`.2`). */
 export const LABEL = /^(?![0-9]+$)[a-z0-9-]{1,20}$/
 
 /** `env` without the variables the stage keeps to itself or leaves to the scenario, in any case. */
 export function inherited(env: Record<string, string | undefined>): Record<string, string | undefined> {
-  const own = [...STAGE_ENV, ...TESTKIT_ENV]
+  const own = [...STAGE_ENV, ...TESTKIT_ENV, ...TUNING_ENV]
   return Object.fromEntries(Object.entries(env).filter(([k]) => !own.includes(k.toUpperCase())))
 }
 

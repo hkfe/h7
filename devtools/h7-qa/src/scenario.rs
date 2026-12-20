@@ -220,16 +220,23 @@ impl Scenario {
             }
         }
         // A plugin folder too: `Widget/init.luau` and `widget/plugin.toml`
-        // are two folders on Linux, one elsewhere.
-        let mut folders: BTreeMap<String, &str> = BTreeMap::new();
+        // are two folders on Linux, one elsewhere; `Widget.luau` and
+        // `widget.luau/init.luau` a file and a folder of one name.
+        let mut tops: BTreeMap<String, (&str, bool)> = BTreeMap::new();
         for name in self.scripts.keys() {
-            let Some((folder, _)) = name.split_once('/') else {
-                continue;
+            let top = match name.split_once('/') {
+                Some((folder, _)) => (folder, true),
+                None => (name.as_str(), false),
             };
-            match folders.insert(folder.to_ascii_lowercase(), folder) {
-                Some(other) if other != folder => {
+            match tops.insert(top.0.to_ascii_lowercase(), top) {
+                Some(other) if other != top => {
+                    let what = |(name, folder): (&str, bool)| {
+                        format!("{} {name:?}", if folder { "folder" } else { "file" })
+                    };
                     return Err(format!(
-                        "scripts: folder {folder:?} differs from {other:?} only in case"
+                        "scripts: {} and {} differ only in case, or not at all",
+                        what(top),
+                        what(other)
                     ));
                 }
                 _ => {}
@@ -616,6 +623,15 @@ await = "slow"
             (
                 "[scripts]\n\"Widget/init.luau\" = \"\"\n\"widget/plugin.toml\" = \"\"\n",
                 "only in case",
+            ),
+            // A file and a folder of one name (in any case).
+            (
+                "[scripts]\n\"Widget.luau\" = \"\"\n\"widget.luau/init.luau\" = \"\"\n",
+                "file \"Widget.luau\"",
+            ),
+            (
+                "[scripts]\n\"w.luau\" = \"\"\n\"w.luau/init.luau\" = \"\"\n",
+                "only in case, or not at all",
             ),
             ("[client.a]\nkind = \"toaster\"\n", "kind"),
             (
