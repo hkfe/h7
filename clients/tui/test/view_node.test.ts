@@ -209,8 +209,8 @@ test("a component the client did not declare falls back, even one this renderer 
   expect(renderView(tree, 8, { components: ["Row", "Text"] }).lines.map((l) => plain(l))).toEqual(["[box]   "])
 })
 
-test("Text: a plugin anim is kept field by field; a bad kind, a colour that is not a token or a wrong type is dropped", () => {
-  expect(textStyle({ anim: { kind: "boom", ms: 200 } })?.anim).toEqual({ ms: 200 })
+test("Text: a plugin anim is kept field by field; a colour that is not a token or a wrong type is dropped, a bad kind drops it all", () => {
+  expect(textStyle({ anim: { kind: "boom", ms: 200 } })?.anim).toBeUndefined()
   expect(textStyle({ anim: { kind: "pulse", to: "#ff0000", from: "gold" } })?.anim).toEqual({ kind: "pulse", from: "gold" })
   expect(textStyle({ anim: { ms: Number.NaN, loop: "yes", frames: ["a", 1], strength: 0.5 } })?.anim).toEqual({ strength: 0.5 })
   expect(textStyle({ anim: { frames: ["a\x1b[2J", "b"] } })?.anim).toEqual({ frames: ["a[2J", "b"] })
@@ -510,6 +510,25 @@ test("animated, a counted tween ends on the plugin's text; leading zeros stay wh
   expect(at("00:05", -5, 0)).toBe("00:05")
   expect(at("5", 1e15, 0)).toBe("9")
   expect(at("2.5 s", 100, 0)).toBe("9.9 s")
+  // More decimals than a count can show: the number stays as it is, and the frame still draws.
+  const long = `0.${"1".repeat(120)} s`
+  const { lines } = renderView(txt(long, tween(5)), 200, { rows: 1 })
+  const animator = new Animator()
+  for (const now of [0, 100]) {
+    animator.begin(now)
+    expect(plain(animator.lines(lines, "view", { ...FALLBACK_MOTION, reduced: false }, FALLBACK)[0]!).trimEnd()).toBe(long)
+  }
+})
+
+test("animated, a Text with an unknown preset or kind is drawn still", () => {
+  for (const anim of ["sparkle_text", "no_such", { preset: "no_such" }, { kind: "wobble", ms: 200 }, { kind: "wobble" }]) {
+    const { lines } = renderView(txt("build ok", { anim }), 20, { rows: 1 })
+    const animator = new Animator()
+    for (const now of [0, 100, 300]) {
+      animator.begin(now)
+      expect(plain(animator.lines(lines, "view", { ...FALLBACK_MOTION, reduced: false }, FALLBACK)[0]!).trimEnd()).toBe("build ok")
+    }
+  }
 })
 
 test("animated, without colour a Text only spins or counts, and gets no colour", () => {

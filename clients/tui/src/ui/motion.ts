@@ -123,12 +123,16 @@ export interface Resolved {
   width: number
   frames: string[]
   fromValue?: number
+  /** No kind of its own and no preset found: the text is drawn still. */
+  still: boolean
 }
 
 export function resolve(motion: Motion, anim: Anim): Resolved {
   const preset = anim.preset ? (own(motion.presets, anim.preset) ?? own(FALLBACK_MOTION.presets, anim.preset)) : undefined
   const a: Anim = { ...preset, ...strip(anim) }
   const kind = a.kind ?? "spin"
+  // Frames alone still spin; nothing to go on draws the text as it is.
+  const still = a.kind === undefined && !(a.frames && a.frames.length > 0)
   const spinner = motion.presets.spinner ?? FALLBACK_MOTION.presets.spinner!
   const defaults: Record<Resolved["kind"], { ms: number; ease: string; loop: boolean; to?: string; width: number }> = {
     spin: { ms: spinner.ms ?? token(motion, "step"), ease: "linear", loop: true, width: 1 },
@@ -150,6 +154,7 @@ export function resolve(motion: Motion, anim: Anim): Resolved {
     width: Math.max(1, a.width ?? d.width),
     frames: a.frames && a.frames.length > 0 ? a.frames : (spinner.frames ?? BRAILLE),
     fromValue: a.from_value,
+    still,
   }
 }
 
@@ -202,6 +207,7 @@ export function animate(s: Span, anim: Anim, now: number, start: number, motion:
   const own = fgOf(s.style, palette)
   // Without colour, a span only spins or counts.
   const mono = s.style?.mono === true
+  if (r.still) return { spans: [plainSpan(base)] }
   if (r.kind === "spin") {
     if (motion.reduced) return { spans: [plainSpan(base, fitFrame(r.frames[0]!, s.text))] }
     const step = Math.floor(now / r.ms)
@@ -273,12 +279,14 @@ function fitCount(count: string, text: string): string {
  * the way. A number written with leading zeros (`09`) keeps its digits.
  * The count takes no more room than the number it ends on: one that would
  * is held at the widest value that fits on its side, or at 0, so the rest
- * of the text is never cut.
+ * of the text is never cut. A number with more decimals than `toFixed`
+ * takes (past 20) is left as it is.
  */
 function counted(text: string, from: number, x: number): string {
   return text.replace(/-?\d+(?:\.\d+)?/, (n) => {
     const [int, frac] = n.replace("-", "").split(".")
     const digits = frac?.length ?? 0
+    if (digits > 20) return n
     const pad = int!.length >= 2 && int!.startsWith("0") ? int!.length : 0
     const show = (v: number) => {
       const s = v.toFixed(digits)

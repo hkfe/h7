@@ -227,13 +227,17 @@ export function textStyle(p: Props, color?: ViewColor): Style | undefined {
 
 const ANIM_KINDS: ReadonlySet<string> = new Set<AnimKind>(["spin", "pulse", "sweep", "fade", "tween"])
 
-/** An anim from a plugin, field by field: a field of the wrong type, an unknown kind or a colour that is not a token is dropped. */
+/** An anim from a plugin, field by field: a field of the wrong type or a colour that is not a token is dropped; an unknown kind drops the anim. */
 function animOf(v: unknown): Anim | undefined {
   if (typeof v === "string") return token(v) ? { preset: v } : undefined
   if (v === null || typeof v !== "object" || Array.isArray(v)) return undefined
   const a = v as Record<string, unknown>
   const out: Anim = {}
-  if (typeof a.kind === "string" && ANIM_KINDS.has(a.kind)) out.kind = a.kind as AnimKind
+  // A kind this client does not know drops the whole anim: the text is drawn still.
+  if (a.kind !== undefined && a.kind !== null) {
+    if (typeof a.kind !== "string" || !ANIM_KINDS.has(a.kind)) return undefined
+    out.kind = a.kind as AnimKind
+  }
   const preset = token(a.preset)
   if (preset) out.preset = preset
   const ease = token(a.ease)
