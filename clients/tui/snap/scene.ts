@@ -10,6 +10,11 @@ export interface Scene {
   name: string
   size: [cols: number, rows: number]
   world: "acme"
+  /**
+   * Faults for fake-claude (`fake-claude.chaos.json` in the project
+   * folder): `pause_after_lines` holds the turn running for the frame.
+   */
+  chaos?: Record<string, number>
   /** Cells left out of comparisons (an escape hatch, printed by h7-snap check). */
   mask?: Mask[]
   play(s: Stage): Promise<void>

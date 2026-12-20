@@ -6,7 +6,7 @@ import { Burst, type Input } from "../input/burst"
 import { clipboardImage, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft } from "../input/composer"
 import type { Key } from "../input/key"
-import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, SessionInfo, Transition, UiPiece } from "../protocol"
+import type { Agent, ApproveScope, Chat, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Reveal } from "../ui/reveal"
 import { Scroll } from "../ui/scroll"
 import { FALLBACK, type Palette, themeColors } from "../ui/theme"
@@ -195,6 +195,12 @@ export class App {
   editing: string | undefined
   /** What the input held before `e` put the approval's input in it; it comes back after. */
   private editDraft: Draft | undefined
+  /** The queued message picked over the composer (its id); its keys are the queue's. */
+  queuePick: string | undefined
+  /** Where the pick was, for the one after it when it goes. */
+  private queuePickAt = 0
+  /** The composer holds a queued message being edited: its id, and the rev it was read at. */
+  queueEdit: { item: string; rev: number } | undefined
   picker: PickerState | undefined
   /** Plugin pick-lists that came while another was open, oldest first: each opens when the one before it closes. */
   picks: Extract<PickerState, { kind: "pick" }>[] = []
@@ -614,7 +620,34 @@ export class App {
     if (known && (known.rev ?? 0) > (info.rev ?? 0)) return
     this.threads.set(info.session_id, info)
     const session = this.session
-    if (session?.session_id === info.session_id && (info.rev ?? 0) > (session.rev ?? -1)) this.session = { ...info }
+    if (session?.session_id === info.session_id && (info.rev ?? 0) > (session.rev ?? -1)) {
+      this.session = { ...info }
+      this.followQueue()
+    }
+  }
+
+  /** The shown thread's queued messages, first to go first. */
+  queued(): Queued[] {
+    return this.session?.queued ?? []
+  }
+
+  /**
+   * After the queue changed: a pick that went (sent, or withdrawn in any
+   * window) moves to the message in its place; an edit of a message that
+   * went keeps its text in the composer, as a draft.
+   */
+  private followQueue() {
+    const queued = this.queued()
+    if (this.queueEdit && !queued.some((q) => q.id === this.queueEdit!.item)) {
+      this.queueEdit = undefined
+      this.queuePick = undefined
+      this.showToast("That message was sent before your edit was saved: your text stays in the composer")
+      return
+    }
+    if (this.queuePick === undefined) return
+    const at = queued.findIndex((q) => q.id === this.queuePick)
+    if (at >= 0) this.queuePickAt = at
+    else this.queuePick = queued[Math.min(this.queuePickAt, queued.length - 1)]?.id
   }
 
   /**
@@ -964,7 +997,12 @@ export class App {
     const kept = new Map<string, Card>(rejoin ? this.cards.map((card) => [cardId(card), card] as const) : [])
     this.session = session
     this.gone.delete(session.session_id)
+    if (!rejoin) {
+      this.queuePick = undefined
+      this.queueEdit = undefined
+    }
     this.keepRecord(session)
+    this.followQueue()
     this.cards = []
     if (!rejoin) this.endEdit()
     // The server replays the session's status and panel pieces after the reply.
@@ -1574,6 +1612,7 @@ export class App {
     // Just back after a card or a popup: Enter waits here too, so the `/`
     // or `@` list or a recent chat does not take a second press.
     if (this.held && key.name === "enter" && !key.shift && !key.alt) return
+    if (this.queuePick !== undefined && this.queueEdit === undefined && this.queueKey(key)) return
     if (this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
@@ -1799,6 +1838,7 @@ export class App {
     else if (key.name === "enter") {
       if (!this.held) this.submit()
     } else if (key.name === "escape" && this.editing !== undefined) this.endEdit()
+    else if (key.name === "escape" && this.queueEdit !== undefined) this.endQueueEdit()
     else if (key.name === "escape" && this.session?.busy) this.interrupt()
     else if (c !== undefined && !key.ctrl && !key.alt) {
       this.composer.insert(c)
@@ -1814,6 +1854,7 @@ export class App {
     }
     else if (key.name === "left") this.composer.left()
     else if (key.name === "right") this.composer.right()
+    else if (key.name === "up" && this.canPickQueue()) this.pickQueue(this.queued().length - 1)
     else if (key.name === "up") this.composer.up()
     else if (key.name === "down") this.composer.down()
     else if (key.name === "home") this.composer.home()
@@ -2025,6 +2066,8 @@ export class App {
       this.closePicker()
       if (state.kind === "pick") this.reply(state.uiId, null)
     } else if (this.editing !== undefined) this.endEdit()
+    else if (this.queueEdit !== undefined) this.endQueueEdit()
+    else if (this.queuePick !== undefined) this.queuePick = undefined
     else if (this.session?.busy) this.interrupt()
     // A card hides the composer: its draft is not cleared, and Ctrl+C does
     // not quit with the card unanswered.
@@ -2039,6 +2082,135 @@ export class App {
     this.quitArmed = undefined
   }
 
+  /** Up on an empty composer, not recalling, with messages queued: Up picks one. */
+  private canPickQueue(): boolean {
+    return this.queued().length > 0 && this.composer.isEmpty() && !this.composer.recalling() && this.editing === undefined && this.queueEdit === undefined
+  }
+
+  private pickQueue(at: number) {
+    this.queuePickAt = at
+    this.queuePick = this.queued()[at]?.id
+  }
+
+  /**
+   * Keys while a queued message is picked: Up and Down choose (Up past the
+   * first goes on to the messages sent before, Down past the last back to
+   * the composer), Enter edits, `s` sends it now, Delete withdraws, shift
+   * with Up or Down moves it, Esc leaves. False for a key that is not the
+   * queue's: the pick ends and the composer takes it.
+   */
+  private queueKey(key: Key): boolean {
+    const queued = this.queued()
+    const at = queued.findIndex((q) => q.id === this.queuePick)
+    const item = queued[at]
+    if (!item) {
+      this.queuePick = undefined
+      return false
+    }
+    const plain = !key.ctrl && !key.alt
+    if (key.name === "up" && key.shift && plain) {
+      if (at > 0) this.queueOp(item, { kind: "move", to: at - 1 })
+    } else if (key.name === "down" && key.shift && plain) {
+      if (at < queued.length - 1) this.queueOp(item, { kind: "move", to: at + 1 })
+    } else if (key.name === "up" && plain) {
+      if (at > 0) this.pickQueue(at - 1)
+      else {
+        this.queuePick = undefined
+        this.composer.up()
+      }
+    } else if (key.name === "down" && plain) {
+      if (at < queued.length - 1) this.pickQueue(at + 1)
+      else this.queuePick = undefined
+    } else if (key.name === "enter" && !key.shift && plain) this.editQueued(item)
+    else if (key.name === "delete" || key.name === "backspace") this.queueOp(item, { kind: "withdraw" })
+    else if (key.name === "char" && key.char === "s" && plain) {
+      this.queuePick = undefined
+      this.queueOp(item, { kind: "send_now" })
+    } else if (key.name === "escape") this.queuePick = undefined
+    else {
+      this.queuePick = undefined
+      return false
+    }
+    return true
+  }
+
+  /** Sends `op` for `item` at the rev this window saw. */
+  private queueOp(item: Queued, op: QueueOp) {
+    const session = this.session
+    if (!session) return
+    if (this.reconnecting) return this.showToast("Reconnecting to h7-server: change the queue once it is back")
+    this.server
+      .request({ type: "session.queue", session_id: session.session_id, item: item.id, rev: item.rev, op })
+      .catch((error) => this.queueFailed(error, session.session_id))
+  }
+
+  /** A change the server refused: the message went, or another window changed it first. */
+  private async queueFailed(error: unknown, sessionId: string) {
+    const code = (error as { code?: string }).code
+    if (code === "not_found") return this.showToast("That message is no longer queued: it was sent or withdrawn")
+    if (code === "bad_request") return this.showToast("That message changed in another window: look again")
+    await this.failed("could not change the queue", error, sessionId)
+  }
+
+  /** Puts `item` in the composer to edit; a message the record lists cut is read whole first. */
+  private editQueued(item: Queued) {
+    const session = this.session
+    if (!session) return
+    const start = (rev: number, text: string) => {
+      // Something else was typed, or the pick moved on, meanwhile: leave it.
+      if (this.session?.session_id !== session.session_id || this.queuePick !== item.id || !this.composer.isEmpty()) return
+      this.queueEdit = { item: item.id, rev }
+      this.composer.set(text)
+      this.changed()
+    }
+    if (!item.cut) return start(item.rev, item.text)
+    this.server
+      .request({ type: "session.queue", session_id: session.session_id, item: item.id, rev: item.rev, op: { kind: "get" } })
+      .then((whole) => {
+        if ("text" in whole) start(whole.rev, whole.text)
+      })
+      .catch((error) => this.queueFailed(error, session.session_id))
+  }
+
+  /** Leaves editing a queued message: it stays as it was, and the composer empties. */
+  private endQueueEdit() {
+    if (this.queueEdit === undefined) return
+    this.queueEdit = undefined
+    this.composer.clear()
+  }
+
+  /**
+   * Saves the queued message being edited, in its place. One sent
+   * meanwhile keeps the text in the composer; one another window changed
+   * first keeps it too, and a second Enter saves it over theirs.
+   */
+  private saveQueueEdit() {
+    const edit = this.queueEdit
+    const session = this.session
+    if (!edit || !session) return
+    if (this.composer.message().images.length > 0) return this.showToast("A queued message keeps its own images: remove the new ones to save")
+    const draft = this.composer.save()
+    const text = this.composer.message().text.trimEnd()
+    this.queueEdit = undefined
+    this.queuePick = undefined
+    this.composer.clear()
+    this.server
+      .request({ type: "session.queue", session_id: session.session_id, item: edit.item, rev: edit.rev, op: { kind: "edit", text } })
+      .catch(async (error) => {
+        const code = (error as { code?: string }).code
+        const back = this.session?.session_id === session.session_id && this.composer.isEmpty()
+        if (back) this.composer.restore(draft)
+        const now = this.queued().find((q) => q.id === edit.item)
+        if (code === "bad_request" && back && now) {
+          this.queueEdit = { item: edit.item, rev: now.rev }
+          this.queuePick = edit.item
+          this.showToast("Another window changed that message first: Enter again saves yours over it")
+        } else if (code === "not_found") this.showToast("That message was sent before your edit was saved: your text stays in the composer")
+        else await this.failed("could not save the queued message", error, session.session_id)
+        this.changed()
+      })
+  }
+
   private interrupt() {
     const session = this.session
     if (!session) return
@@ -2051,6 +2223,7 @@ export class App {
     if (this.composer.text().trim().length === 0) return
     // The draft stays until the thread is open again.
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: send once it is back")
+    if (this.queueEdit) return this.saveQueueEdit()
     // One too large would never reach the server: it stays in the input.
     if (this.editing === undefined) {
       const message = this.composer.message()

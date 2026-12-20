@@ -3,7 +3,7 @@
 // fake-claude, in a fresh world (snap/world.ts) on a clock that only the
 // scene moves. Returns the frame as `.snap` text.
 
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
@@ -91,6 +91,7 @@ export async function play(serverPath: string, scene: Scene): Promise<string> {
   let client: Client | undefined
   try {
     const world = acme(temp, fake)
+    if (scene.chaos) writeFileSync(join(world.cwd, "fake-claude.chaos.json"), JSON.stringify(scene.chaos))
     client = await connectOrStart({
       address: serverAddress(world.home),
       server,

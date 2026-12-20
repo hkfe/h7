@@ -4,12 +4,21 @@
 // its top edge (fast and bright); while only subagents work, slow and faint.
 // While a picker is open it holds the picker's filter.
 //
+// Over it, the messages queued while a turn runs (the server's queue, the
+// same in every window on the thread): Up on an empty composer picks one,
+// to edit, move, send now or withdraw.
+//
+//   ╭─ queued 2 ─────────────────────────────────────────────╮
+//   │ › 1  then run the tests                                │
+//   │   2  commit and push                                   │
+//   ╰── enter edit · s send now · del withdraw · esc back ─╯
 //   ┌────────────────────────────────────────────────────────┐
 //   │ ❯ make hello.py take a name                            │
 //   └────────────────────────────────────────────────────────┘
 
 import type { App } from "../state/app"
-import { type Line, type Style, clip, fill, span, width as columnsOf } from "../view/text"
+import { type Line, type Style, clip, cutTo, fill, span, width as columnsOf } from "../view/text"
+import { box } from "./box"
 import { glow, resolve } from "./motion"
 import { hex, mix } from "./theme"
 
@@ -22,6 +31,48 @@ export const PROMPT = "❯"
 const BORDER: Style = { fg: "t4" }
 const ACCENT: Style = { fg: "accent" }
 const PLACEHOLDER = "ask h7 to change, explain or run something"
+
+/** The most queued messages listed at once; a count says how many more. */
+export const QUEUE_ROWS = 4
+
+/**
+ * The queued messages in a box `columns` wide, just over the composer, the
+ * picked one marked; none when nothing is queued. A long queue shows the
+ * rows around the pick.
+ */
+export function queueBox(app: App, columns: number): Line[] {
+  const queued = app.session?.queued ?? []
+  if (queued.length === 0) return []
+  const picked = queued.findIndex((q) => q.id === app.queuePick)
+  const start = Math.max(0, Math.min(picked - QUEUE_ROWS + 1, queued.length - QUEUE_ROWS))
+  const inner = Math.max(1, columns - 4)
+  const rows = queued.slice(start, start + QUEUE_ROWS).map((q, i): Line => {
+    const at = start + i
+    const mine = at === picked
+    const more: string[] = []
+    if (q.images) more.push(q.images === 1 ? "1 image" : `${q.images} images`)
+    if (app.queueEdit?.item === q.id) more.push("editing")
+    const tail = more.length > 0 ? `  ${more.join(" · ")}` : ""
+    const head = `${mine ? "›" : " "} ${at + 1}  `
+    const text = q.text.replace(/\s+/g, " ").trim() + (q.cut ? "…" : "")
+    const room = Math.max(1, inner - columnsOf(head) - columnsOf(tail))
+    return [
+      span(head, mine ? { fg: "accent", bold: true } : { fg: "t3" }),
+      span(cutTo(text, room), mine ? { fg: "t0", bold: true } : { fg: "t2" }),
+      span(tail, { fg: "t3" }),
+    ]
+  })
+  const waits = queued.some((q) => q.waits)
+  const title = [span("queued", { fg: "t1", bold: true }), span(` ${queued.length}`, { fg: "t1" }), ...(waits ? [span(" · waits", { fg: "accent" })] : [])]
+  const hidden = queued.length - rows.length
+  const note = hidden > 0 ? [span(`+${hidden} more`, { fg: "t3" })] : []
+  let hint: string
+  if (app.queueEdit) hint = "enter saves · esc drops the edit"
+  else if (picked >= 0) hint = columns >= 72 ? "enter edit · s send now · del withdraw · shift+↑↓ move · esc back" : "enter edit · s send · del · esc"
+  else hint = waits ? "↑ edit the queue · s sends one now" : "↑ edit the queue"
+  const border: Style = picked >= 0 ? ACCENT : BORDER
+  return box(rows, columns, { title, note, footer: [span(hint, { fg: "t3" })], border })
+}
 
 /** The composer's text rows for `width` columns of text, and the cursor in them. */
 export function composerLines(app: App, width: number, rows = MAX_INPUT_ROWS): { lines: Line[]; cursor: [number, number] } {
@@ -77,6 +128,14 @@ function topEdge(app: App, columns: number, now: number): Line {
   return line
 }
 
+/** The top edge while the composer holds a queued message: which one, in the accent. */
+function editEdge(app: App, columns: number): Line {
+  const at = (app.session?.queued ?? []).findIndex((q) => q.id === app.queueEdit?.item)
+  const label = ` editing queued ${at + 1} `
+  if (at < 0 || columnsOf(label) + 4 > columns) return [span(`┌${"─".repeat(columns - 2)}┐`, ACCENT)]
+  return [span("┌─", ACCENT), span(label, { fg: "accent", bold: true }), span(`${"─".repeat(columns - 4 - columnsOf(label))}─┐`, ACCENT)]
+}
+
 /**
  * The composer box `columns` wide, at most `rows` text rows; the cursor
  * relative to the box. `locked` while a box above it waits on the user.
@@ -85,7 +144,8 @@ export function inputBox(app: App, columns: number, rows = MAX_INPUT_ROWS, now =
   columns = Math.max(10, columns)
   const inner = columns - 7
   const input = composerLines(app, inner, Math.max(1, rows))
-  const border: Style = app.editing !== undefined ? ACCENT : BORDER
+  const editing = app.editing !== undefined || app.queueEdit !== undefined
+  const border: Style = editing ? ACCENT : BORDER
   const body = input.lines.map((row, i): Line => [
     span("│ ", border),
     span(i === 0 ? PROMPT : " ", locked ? { fg: "t4" } : ACCENT),
@@ -93,7 +153,7 @@ export function inputBox(app: App, columns: number, rows = MAX_INPUT_ROWS, now =
     ...fill(clip(row, inner), inner),
     span("  │", border),
   ])
-  const top = app.editing !== undefined ? [span(`┌${"─".repeat(columns - 2)}┐`, ACCENT)] : topEdge(app, columns, now)
+  const top = app.queueEdit ? editEdge(app, columns) : editing ? [span(`┌${"─".repeat(columns - 2)}┐`, ACCENT)] : topEdge(app, columns, now)
   const bottom = [span(`└${"─".repeat(columns - 2)}┘`, border)]
   return { lines: [top, ...body, bottom], cursor: [4 + input.cursor[0], 1 + input.cursor[1]] }
 }

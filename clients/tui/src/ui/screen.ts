@@ -3,6 +3,7 @@
 // pinned at the bottom with the status line under it. While the chat is
 // empty, the chat area is the home screen. While a turn runs, the working
 // line sits just over the composer and a light runs along its top edge.
+// Messages queued for the turn's end are listed in a box between them.
 // Nothing is painted but text.
 //
 //  h7.dev    make hello.py take a name                                   main
@@ -28,7 +29,7 @@ import { agoNext, counts } from "./list"
 import { pluginScreen, popupBox } from "./plugin"
 import { type Queue, approvalBox, questionBox } from "./cards"
 import { statusLine, topLine, workingLine } from "./chrome"
-import { inputBox, MAX_INPUT_ROWS } from "./composer"
+import { inputBox, MAX_INPUT_ROWS, queueBox } from "./composer"
 import { homeScreen } from "./home"
 import { MENU_ROWS, mentionRows, menuRows } from "./menu"
 import { pickerBox } from "./picker"
@@ -108,14 +109,16 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   // Over it: the working line while a turn runs.
   const working = app.picker ? undefined : workingLine(app, now, columns)
   const over: Line[] = working ? [working] : []
+  // Between it and the composer: the queued messages, unless a card has the composer's place.
+  const queued = ask ? [] : queueBox(app, columns)
 
   // Plugin panels, over the rest, as many as fit leaving the chat some rows.
   let panelRows = indent(panels(app, bw))
-  const fixed = top.length + input.lines.length + 1 + over.length
+  const fixed = top.length + input.lines.length + 1 + over.length + queued.length
   const keep = Math.max(0, rows - fixed - 6)
   if (panelRows.length > keep) panelRows = panelRows.slice(panelRows.length - keep)
 
-  let bottom = [...panelRows, ...over, ...input.lines, status]
+  let bottom = [...panelRows, ...over, ...queued, ...input.lines, status]
   // A window too short for all of it keeps the composer and what is under it.
   const cut = Math.max(0, bottom.length - (rows - top.length))
   bottom = bottom.slice(cut)
@@ -155,7 +158,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   }
   const owners = all.owners.slice(0, shown)
 
-  const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + over.length - cut)
+  const boxTop = top.length + chatHeight + Math.max(0, panelRows.length + over.length + queued.length - cut)
   let cursor: [number, number] | undefined
   const at = input.cursor
   if (at && app.recentSelected === undefined && cut === 0) cursor = [at[0], boxTop + at[1]]
@@ -202,7 +205,7 @@ const SHORTCUTS: [string, string][] = [
   ["/", "commands"],
   ["ctrl+r", "recent chats"],
   ["ctrl+n", "a thread that needs you"],
-  ["↑ ↓", "history"],
+  ["↑ ↓", "history, queue"],
   ["ctrl+o", "expand tools"],
   ["@", "a file"],
   [process.platform === "win32" ? "alt+v" : "ctrl+v", "paste an image"],
