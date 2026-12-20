@@ -202,6 +202,16 @@ export class App {
   private visits = 0
   /** Goes up each time the user or a script opens or closes an agent's view: a lookup on its way is then old. */
   private navs = 0
+  /** Goes up each time a move to a thread is asked for, before it waits its turn: an older one waiting then gives way. */
+  private asks = 0
+  /**
+   * Moves that waited behind another and are not done: the thread showing
+   * meanwhile is only on the way, so the chat takes no keys (a draft sent
+   * there would go to the wrong thread).
+   */
+  private transit = 0
+  /** Attaches waiting for the one on its way (see `attach`). */
+  private queued = 0
   /** The thread the server has this connection on, from its last attach reply. */
   private on: string | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
@@ -567,8 +577,9 @@ export class App {
 
   /** Shows subagent `id` full-screen; fetches its transcript when it did not all come live. */
   openAgent(id: string) {
-    if (!this.agents.has(id)) return
+    // Even an agent not known here is the newer choice: a lookup on its way is old.
     this.navs++
+    if (!this.agents.has(id)) return
     if (this.viewing !== id) {
       this.agentScroll = new Scroll()
       this.agentExpanded.clear()
@@ -580,38 +591,45 @@ export class App {
 
   /** Moves the window to thread `sessionId`, then shows its subagent `id`. */
   private async openAgentIn(sessionId: string, id: string, back?: string) {
-    // One attach at a time: a move already on its way lands first, so the
-    // window shows the thread the connection is on (a failed move after it
-    // leaves both there), and a second attach to the same thread is not
-    // sent (its reply has no transcript). Then the window moves, if it is
-    // not on the thread yet, and an agent not known yet is fetched whole.
-    // An agent opened or closed meanwhile (by the user, or a later
-    // open_agent) is the newer choice, and so is a switch sent meanwhile:
-    // this one stops, and a failure says nothing. The lookup belongs to
-    // this visit of the thread; its failure shows while its agent does.
+    // One attach at a time (see `attach`): a move already on its way lands
+    // first, so the window shows the thread the connection is on (a failed
+    // move after it leaves both there), and a second attach to the same
+    // thread is not sent (its reply has no transcript). Then the window
+    // moves, if it is not on the thread yet, and an agent not known yet is
+    // fetched whole. An agent opened or closed meanwhile (by the user, or a
+    // later open_agent) is the newer choice, and so is a move asked for
+    // meanwhile: this one stops, and a failure says nothing. The lookup
+    // belongs to this visit of the thread; its failure shows while its
+    // agent does.
     const nav = ++this.navs
-    let attach: number | undefined
+    const asked = this.asks
+    let ask: number | undefined
     let visit: number | undefined
     const same = () => this.visits === visit && this.session?.session_id === sessionId
+    // A thread shown on the way here takes no keys until this move is done.
+    const waits = this.heading !== undefined
+    if (waits) this.transit++
     try {
-      const pending = this.heading
-      if (pending) {
-        // Its failure is its sender's to report.
-        await pending.done.catch(() => undefined)
-        if (this.navs !== nav || this.attaches !== pending.n) return
-      }
-      // A thread closed meanwhile: opening it would start a new chat.
-      if (this.gone.has(sessionId)) return
-      if (this.session?.session_id !== sessionId) {
-        attach = this.attaches + 1
-        await this.openSession(sessionId)
+      try {
+        if (waits) {
+          // Its failure is its sender's to report.
+          await this.settle()
+          if (this.navs !== nav || this.asks !== asked) return
+        }
+        // A thread closed meanwhile: opening it would start a new chat.
+        if (this.gone.has(sessionId)) throw new Error("that thread was closed")
+        if (this.session?.session_id !== sessionId) {
+          ask = this.asks + 1
+          await this.openSession(sessionId)
+        }
+      } finally {
+        if (waits) this.untransit()
       }
       if (this.session?.session_id !== sessionId || this.navs !== nav) return
       if (!this.agents.has(id)) {
         visit = this.visits
         const whole = await this.fetchWhole(id, sessionId)
         if (!whole || !same() || this.navs !== nav) return
-        if (!this.agents.has(id)) throw new Error(`the server sent no agent ${id}`)
       }
       this.openAgent(id)
       this.viewBack = this.viewing === id ? back : undefined
@@ -620,8 +638,19 @@ export class App {
         if (same() && (this.navs === nav || this.viewing === id)) this.fail("could not open that agent", error)
         return
       }
-      if (this.navs === nav && this.attaches === attach) this.fail("could not open that agent", error)
+      if (this.navs === nav && this.asks === (ask ?? asked)) this.fail("could not open that agent", error)
     }
+  }
+
+  /** Waits until no attach is on its way. */
+  private async settle() {
+    while (this.heading) await this.heading.done.catch(() => undefined)
+  }
+
+  /** A move that waited is done: the shown thread takes keys again once none is left. */
+  private untransit() {
+    this.transit--
+    this.changed()
   }
 
   /**
@@ -653,6 +682,8 @@ export class App {
       const result = await this.server.request({ type: "session.agent", session_id: sessionId, agent_id: id })
       // A reply after a switch belongs to the chat left.
       if (this.session?.session_id !== sessionId) return false
+      // A reply with no agent is not kept: its transcript would pass for complete.
+      if (!result.agent) throw new Error(`the server sent no agent ${id}`)
       // One a later fetch or a switch away and back overtook changes nothing.
       // The agent's record goes in once the transcript is built: a held
       // event that cannot be shown throws after that, a bad reply before.
@@ -660,7 +691,7 @@ export class App {
       try {
         const record = () => {
           // An `agent` event that came during the fetch is newer than the reply.
-          if (this.agents.get(id) === before && result.agent) this.agents.set(id, result.agent)
+          if (this.agents.get(id) === before) this.agents.set(id, result.agent)
         }
         if (!done(result, record)) return false
       } catch (error) {
@@ -800,8 +831,33 @@ export class App {
    * taken in as soon as it is read, so nothing needs holding back or
    * dropping twice. Only the latest attach shows its thread: one a later
    * attach overtook is not shown, and neither are its events.
+   *
+   * A second attach to the thread the connection is on gets no
+   * transcript, so one that may go to the thread the attach on its way
+   * goes to (the same session, or a chat or session not known to differ)
+   * waits for it, and that one's reply shows: the thread it shows is only
+   * on the way, and takes no keys until the later one is done. A new chat,
+   * or another named thread, goes at once, unless one waits already.
    */
   private async attach(request: Extract<Request, { type: "session.open" }>) {
+    this.asks++
+    const heading = this.heading
+    const fresh = request.session_id === undefined && request.chat_id === undefined
+    const other = heading?.sessionId !== undefined && request.session_id !== undefined && heading.sessionId !== request.session_id
+    if (!heading || (this.queued === 0 && (fresh || other))) return this.send(request)
+    this.queued++
+    this.transit++
+    try {
+      await this.settle()
+      this.queued--
+      await this.send(request)
+    } finally {
+      this.untransit()
+    }
+  }
+
+  /** Sends one attach (see `attach`). */
+  private async send(request: Extract<Request, { type: "session.open" }>) {
     const n = ++this.attaches
     const done = this.server.request(request, (reply) => {
       const id = reply.session.session_id
@@ -1415,6 +1471,11 @@ export class App {
     // In a subagent's view: its scroll and fold keys once, the rest are the view's.
     if (this.viewing !== undefined) {
       if (!this.scrollKey(key)) this.viewKey(key)
+      return
+    }
+    // A thread shown on the way to another takes no keys: what they do would land on the wrong thread.
+    if (this.transit > 0) {
+      if (!this.scrollKey(key) && key.name === "enter") this.showToast("Opening another thread: send once it shows")
       return
     }
     // A key a script bound, which H7 does not use.

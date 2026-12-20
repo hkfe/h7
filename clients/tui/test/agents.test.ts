@@ -409,8 +409,8 @@ function holdAgentLookups(w: World) {
   }) as typeof server.request
   return {
     asked: (id: string) => waiting.has(id),
-    answer: (agent: { id: string }) => {
-      const reply = { agent, events: [], next: 0 }
+    answer: (agent: { id: string }, events: unknown[] = []) => {
+      const reply = { agent, events, next: events.length }
       answered.set(agent.id, reply)
       waiting.get(agent.id)!(reply)
     },
@@ -530,10 +530,16 @@ test("an agent picked with ] while open_agent's move elsewhere is on its way win
   await waitFor(() => moves.waiting() === 1, "the move to the other thread")
   press(w.app, { name: "char", char: "]" })
   expect(w.app.viewing).toBe(second!.id)
+  const lookups = holdAgentLookups(w)
   moves.release()
   await waitFor(() => moves.waiting() === 1, "the move back")
   moves.release()
   await waitFor(() => w!.app.session?.session_id === a && w!.app.viewing === second!.id, "the picked agent")
+  // The attach reply has no agent's own events (as on the server): the view fetches them.
+  await waitFor(() => lookups.asked(second!.id), "the agent's transcript")
+  expect(w.app.agentTranscript(second!.id).items).toEqual([])
+  lookups.answer(second!, [{ kind: "text", text: "Second at work." }])
+  await waitFor(() => shown(w!).some((r) => r.includes("Second at work.")), "the fetched transcript")
   expect(failedToOpen(w)).toBe(false)
 })
 
@@ -659,9 +665,11 @@ test("open_agent's lookup that comes back with no agent fails and leaves the lis
   w = await agents()
   const server = w.app.server
   const request = server.request.bind(server)
+  let asked = 0
   server.request = ((r: { type: string }, attached?: unknown) => {
     if (r.type !== "session.agent") return request(r as never, attached as never)
-    return Promise.resolve({ events: [], next: 0 })
+    if (asked++ === 0) return Promise.resolve({ events: [], next: 0 })
+    return Promise.resolve({ agent: agentSeven, events: [{ kind: "text", text: "Seventh at work." }], next: 1 })
   }) as typeof server.request
   const before = w.app.agentList().length
   w.server.ui({ kind: "action", name: "open_agent", arg: "a7" })
@@ -669,6 +677,12 @@ test("open_agent's lookup that comes back with no agent fails and leaves the lis
   expect(w.app.agents.has("a7")).toBe(false)
   expect(w.app.viewing).toBeUndefined()
   expect(w.app.agentList().length).toBe(before)
+  // The bad reply left nothing marked complete: once the agent is known, opening it fetches its transcript.
+  w.server.play(w.app.session!.session_id, { kind: "agent", agent: agentSeven } as never)
+  await waitFor(() => w!.app.agents.has("a7"), "agent 7")
+  w.app.openAgent("a7")
+  await waitFor(() => shown(w!).some((r) => r.includes("Seventh at work.")), "the agent's transcript")
+  expect(asked).toBe(2)
 })
 
 // Once the window was on the thread, an agent not known yet went to
@@ -760,6 +774,115 @@ test("open_agent's lookup that fails after a switch says nothing in the other ch
   expect(w.app.session!.session_id).toBe(fresh)
   expect(w.app.transcript.items.some((i) => i.kind === "notice" && i.text.includes("could not open that agent"))).toBe(false)
   expect(w.app.toastText() ?? "").not.toContain("could not open that agent")
+})
+
+// open_agent B then C from agent A's view: B's thread showed while the move
+// to C was on its way, and Enter sent the draft to B.
+test("a thread shown on the way to a later open_agent's thread takes no keys", async () => {
+  w = await agents()
+  const b = await keptThread(w)
+  const c = await keptThread(w)
+  w.app.openAgent(w.app.agentList()[0]!.id)
+  w.app.composer.set("meant for c")
+  const moves = holdMoves(w)
+  const server = w.app.server
+  const request = server.request.bind(server)
+  const sends: string[] = []
+  server.request = ((r: { type: string; session_id?: string }, attached?: unknown) => {
+    if (r.type === "session.send") sends.push(r.session_id!)
+    return request(r as never, attached as never)
+  }) as typeof server.request
+  w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: b })
+  await waitFor(() => moves.waiting() === 1, "the move to b")
+  w.server.ui({ kind: "action", name: "open_agent", arg: "a8", session_id: c })
+  await Bun.sleep(20)
+  moves.release()
+  await waitFor(() => moves.waiting() === 1, "the move to c")
+  expect(w.app.session!.session_id).toBe(b)
+  expect(w.app.viewing).toBeUndefined()
+  press(w.app, "enter")
+  type(w.app, "x")
+  expect(sends).toEqual([])
+  expect(w.app.composer.text()).toBe("meant for c")
+  moves.release()
+  await waitFor(() => w!.app.session?.session_id === c, "the thread of c")
+  await Bun.sleep(20)
+  expect(sends).toEqual([])
+  expect(w.app.composer.text()).toBe("meant for c")
+})
+
+// open_session to the thread open_agent was moving to sent a second attach,
+// whose reply (no transcript: the connection was there) showed the thread
+// without its history.
+test("open_session and open_agent for the same thread keep its history, in either order", async () => {
+  for (const first of ["open_agent", "open_session"] as const) {
+    w = await agents()
+    const b = await keptThread(w)
+    const lookups = holdAgentLookups(w)
+    const moves = holdMoves(w)
+    const agent = () => w!.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: b })
+    const session = () => w!.server.ui({ kind: "action", name: "open_session", arg: b })
+    if (first === "open_agent") agent()
+    else session()
+    await waitFor(() => moves.waiting() === 1, "the first move")
+    if (first === "open_agent") session()
+    else agent()
+    await Bun.sleep(20)
+    expect({ first, waiting: moves.waiting() }).toEqual({ first, waiting: 1 })
+    moves.release()
+    await waitFor(() => w!.app.session?.session_id === b, "the thread")
+    await waitFor(() => lookups.asked("a7"), "the lookup")
+    lookups.answer(agentSeven)
+    await Bun.sleep(20)
+    moves.release()
+    await Bun.sleep(20)
+    expect(w.app.session!.session_id).toBe(b)
+    expect(w.app.viewing).toBe("a7")
+    expect(w.app.transcript.items.some((i) => i.kind === "user" && i.text === "keep me")).toBe(true)
+    expect({ first, sent: moves.sent() }).toEqual({ first, sent: first === "open_agent" ? 2 : 1 })
+    await w.close()
+    w = undefined
+  }
+})
+
+// open_agent for a thread closed meanwhile did nothing and said nothing.
+test("open_agent for a closed thread sends no move and says it could not open the agent", async () => {
+  w = await agents()
+  const b = await keptThread(w)
+  const { Client } = await import("../src/connection/client")
+  const other = await Client.connect(w.address)
+  try {
+    await other.request({ type: "session.close", session_id: b })
+    await waitFor(() => !w!.app.threads.has(b), "the close")
+    const moves = holdMoves(w)
+    w.server.ui({ kind: "action", name: "open_agent", arg: "a7", session_id: b })
+    await waitFor(() => failedToOpen(w!), "the error")
+    expect(moves.sent()).toBe(0)
+  } finally {
+    other.close()
+  }
+})
+
+// An agent not known here, opened while a chat opened by id was on its way,
+// gave up before marking the choice: the older lookup still opened its agent.
+test("an open_agent for an unknown agent while a chat opens overtakes an older lookup", async () => {
+  w = await agents()
+  const chat = w.app.session!.chat_id!
+  const lookups = holdAgentLookups(w)
+  w.server.ui({ kind: "action", name: "open_agent", arg: "a7" })
+  await waitFor(() => lookups.asked("a7"), "the lookup")
+  const moves = holdMoves(w)
+  const opening = w.app.open(chat)
+  await waitFor(() => moves.waiting() === 1, "the chat")
+  w.server.ui({ kind: "action", name: "open_agent", arg: "a8" })
+  await Bun.sleep(20)
+  lookups.answer(agentSeven)
+  await Bun.sleep(20)
+  expect(w.app.viewing).toBeUndefined()
+  moves.release()
+  await opening
+  await Bun.sleep(20)
+  expect(w.app.viewing).toBeUndefined()
 })
 
 // An event the window already had (it came live, and again with the

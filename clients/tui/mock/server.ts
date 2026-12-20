@@ -389,7 +389,9 @@ export class MockServer {
     }
     // As the server does: the reply and the session's pieces leave together,
     // so a client reads them in one chunk.
-    const transcript = again ? [] : [...s.transcript]
+    // As the server does: a subagent's own events stay out of the log
+    // (`session.agent` fetches them).
+    const transcript = again ? [] : s.transcript.filter((e) => e.kind !== "agent_event")
     const lines: ServerMessage[] = [{ type: "ok", id, result: { session: s.info, transcript, more: false, seq: s.seq } }]
     if (!again) {
       for (const piece of s.pieces.values()) {
