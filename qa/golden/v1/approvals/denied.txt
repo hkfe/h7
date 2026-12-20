@@ -25,4 +25,4 @@ a  s1-1 #12  status  {"busy":false,"mode":"default","model":"claude-haiku-5-5"}
 a  s1-1 #12  session_updated  {"session":{"attached_clients":1,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"session_id":"s1-1","since_ms":0,"title":"Fake answer","waiting":false}}
 a  ui <ui 6>  status  {"key":"status/init.luau","spans":[{"style":{"fg":"t2"},"text":"haiku 5.5"},{"style":{"fg":"t4"},"text":" · "},{"style":{"fg":"meter_on"},"text":"─"},{"style":{"fg":"meter_off"},"text":"─────"},{"style":{"fg":"t2"},"text":" 4%"},{"style":{"fg":"t4"},"text":" · "},{"style":{"fg":"t2"},"text":"$0.00"}],"text":"haiku 5.5 · ────── 4% · $0.00"}
 a  threads  s1-1  {"attached_clients":1,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"since_ms":0,"title":"Fake answer","waiting":false}
-claude  answer .  deny  {"message":"The user said no and will say what to do instead."}
+claude  answer . <id 2>  deny  {"message":"The user said no and will say what to do instead."}

@@ -15,6 +15,6 @@ export default {
     // The plugin's refusal, with no card: fake-claude was told deny.
     if (s.app.cards.length > 0) throw new Error("a card was shown")
     const told = answers(readFileSync(join(s.world.cwd, "fake-claude.log"), "utf8"))
-    if (told.join() !== "deny") throw new Error(`fake-claude was told ${JSON.stringify(told)}, not deny`)
+    if (told.map((t) => t.behavior).join() !== "deny") throw new Error(`fake-claude was told ${JSON.stringify(told)}, not deny`)
   },
 } satisfies Scene

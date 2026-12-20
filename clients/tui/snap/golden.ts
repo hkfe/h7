@@ -24,7 +24,7 @@ import { basename, dirname, join, relative, resolve } from "node:path"
 
 import { canonicalHome } from "../src/connection/address"
 import type { Scene } from "./scene"
-import { type Frame, NAME, STAGE_ENV, playWindows } from "./stage"
+import { type Frame, NAME, STAGE_ENV, TESTKIT_ENV, playWindows } from "./stage"
 import type { World } from "./world"
 
 const ROOT = join(import.meta.dir, "..", "..", "..")
@@ -102,6 +102,8 @@ export function checkScenario(scenario: Scenario, cwd = ""): void {
   if (scenario.fake_claude !== undefined && !relativePath(scenario.fake_claude)) throw new Error(`fake_claude: ${JSON.stringify(scenario.fake_claude)} is not a relative path`)
   for (const [key, value] of Object.entries(scenario.env ?? {})) {
     if (STAGE_ENV.some((own) => own.toLowerCase() === key.toLowerCase())) throw new Error(`env may not set ${key}: the stage sets it`)
+    const testkit = TESTKIT_ENV.find((own) => own.toLowerCase() === key.toLowerCase() && own !== key)
+    if (testkit) throw new Error(`env sets ${key}: the server reads ${testkit}`)
     if (typeof value !== "string") throw new Error(`env.${key} is not a string`)
   }
   if (cwd !== "" && !plainName(cwd)) throw new Error(`the scene's cwd ${JSON.stringify(cwd)} is not a plain name`)
@@ -248,6 +250,12 @@ export function sameDir(a: string, b: string): boolean {
   return fold(a) === fold(b)
 }
 
+/** Whether `a` is `b` or inside it, spelled in any way (as `sameDir`; h7-qa's `inside`). */
+export function inside(a: string, b: string): boolean {
+  const fold = (p: string) => `${resolved(p).replaceAll("\\", "/").toLowerCase().replace(/\/+$/, "")}/`
+  return fold(a).startsWith(fold(b))
+}
+
 /** `path` made absolute, through the deepest folder above it that is there (its real path), with the rest of it put on by name. */
 function resolved(path: string): string {
   const absolute = resolve(path)
@@ -265,11 +273,8 @@ function resolved(path: string): string {
   }
 }
 
-/** Variables only a testkit server reads (h7-qa's `TESTKIT_ENV`). */
-const TESTKIT_ENV = ["H7_TEST_CLOCK", "H7_TEST_SEED", "H7_CHAOS"]
-
-/** The first variable of `env` only a testkit server reads. */
-export const needsTestkit = (env: Record<string, string> = {}) => Object.keys(env).find((k) => TESTKIT_ENV.includes(k.toUpperCase()))
+/** The first variable of `env` only a testkit server reads (by the name it reads: `checkScenario` refuses another case). */
+export const needsTestkit = (env: Record<string, string> = {}) => Object.keys(env).find((k) => TESTKIT_ENV.includes(k))
 
 /** Every `.snap` under `dir`, by path under qa/golden/v1. */
 function snaps(dir: string): string[] {
@@ -310,6 +315,7 @@ if (import.meta.main) {
   }
   if (o.out && o.update) usage("--out goes with a check, not --update")
   if (o.out && sameDir(o.out, join(GOLDEN, "v1"))) usage("--out is qa/golden/v1 itself; the check would write what it compares")
+  if (o.out && inside(o.out, join(GOLDEN, "scenarios"))) usage("--out is in qa/golden/scenarios; the check would write among their fixtures")
   const server = process.env.H7_SERVER
   if (!server) usage("set H7_SERVER to a built h7-server, with fake-claude next to it")
   let testkit: boolean | undefined

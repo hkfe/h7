@@ -72,8 +72,12 @@ GROUPS = {
     ],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
-    # The golden captures: clients/tui/test/golden.test.ts reads them.
-    "tui": ["clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/golden/*"],
+    # The golden captures: clients/tui/test/golden.test.ts reads them, and
+    # h7-qa's spawn.rs (its env list and repo config).
+    "tui": [
+        "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/golden/*",
+        "devtools/h7-qa/*",
+    ],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude), and it
     # seeds the default plugins.

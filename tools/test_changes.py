@@ -32,6 +32,8 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["qa/golden/v1/transcript/text.jsonl"]), {"rust", "tui", "e2e", "qa", "snap"})
         # The TUI's tests read the golden frames.
         self.assertIn("tui", runs(["qa/golden/v1/transcript/tool-kinds.snap"]))
+        # The TUI's golden test reads h7-qa's spawn.rs.
+        self.assertIn("tui", runs(["devtools/h7-qa/src/spawn.rs"]))
         # h7-qa checks the TUI's capabilities.
         self.assertIn("rust", runs(["clients/tui/src/connection/declare.ts"]))
         # Their TUI render is drawn in the snap job, which every TUI change runs.

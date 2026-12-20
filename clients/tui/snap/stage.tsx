@@ -106,6 +106,18 @@ export const STAGE_ENV = [
   "LANG",
 ]
 
+/** Variables only a testkit server reads (h7-qa's `TESTKIT_ENV`): only a scenario sets them, never the environment the stage runs in. */
+export const TESTKIT_ENV = ["H7_TEST_CLOCK", "H7_TEST_SEED", "H7_CHAOS"]
+
+/** A label for a frame taken on the way: not all digits, which name the other windows' frames (`.2`). */
+export const LABEL = /^(?![0-9]+$)[a-z0-9-]{1,20}$/
+
+/** `env` without the variables the stage keeps to itself or leaves to the scenario, in any case. */
+export function inherited(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const own = [...STAGE_ENV, ...TESTKIT_ENV]
+  return Object.fromEntries(Object.entries(env).filter(([k]) => !own.includes(k.toUpperCase())))
+}
+
 /**
  * Plays `scene` in the world `make` makes and returns the frames of each
  * window: the first, then those the scene opened, in order; then those
@@ -131,7 +143,7 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
           child = Bun.spawn([path], {
             // Nothing of the machine's own: its home, Claude folder, zone.
             env: {
-              ...process.env,
+              ...inherited(process.env),
               ...world.env,
               HOME: world.user,
               USERPROFILE: world.user,
@@ -176,7 +188,7 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
         if (m.event.kind === "turn_ended") turns++
       })
       const app = new App(client, { cwd, version: "0.0.0", home: world.user, now: () => clock })
-      await app.open(chat)
+      await within(app.open(chat), 15_000)
       apps.push(app)
       const stage: Stage = {
         app,
@@ -202,7 +214,7 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
         },
         window: (cwd) => open(cwd),
         snap: async (label) => {
-          if (!/^[a-z0-9-]{1,20}$/.test(label)) throw new Error(`a frame's label must match ^[a-z0-9-]{1,20}$: ${label}`)
+          if (!LABEL.test(label)) throw new Error(`a frame's label must match ${LABEL} (all digits name the other windows): ${label}`)
           if (app !== apps[0] || !snapFirst) throw new Error("only the first window's frame is taken on the way")
           await snapFirst(label)
         },

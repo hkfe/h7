@@ -671,4 +671,13 @@ await = "slow"
             Scenario::load(&file).unwrap();
         }
     }
+
+    #[test]
+    fn the_readme_example_parses() {
+        let readme = include_str!("../README.md");
+        let from = readme.find("## Scenarios").unwrap();
+        let block = readme[from..].split("```toml").nth(1).unwrap();
+        let example = block.split("```").next().unwrap();
+        Scenario::parse(example).unwrap();
+    }
 }

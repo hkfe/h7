@@ -135,12 +135,15 @@ epoch (not its id or proof).
 ```toml
 name = "open-send"
 fake_claude = "text.jsonl"   # replayed in $WORK; qa/fixtures or h7-claude's fixtures
-clients = ["a", "b"]         # default ["a"]; each connects and says hello first
+clients = ["a", "b", "w"]    # default ["a"]; each connects and says hello first
 
 [client.b]
 no_hello = true              # the scenario sends its own hello
 protocol = 6                 # the only protocol its hello speaks (default: this build's range)
+
+[client.w]
 kind = "tui"                 # the kind its hello says (default qa); tui, web, desktop, mobile are windows
+                             # (not with no_hello or protocol: it says this build's hello)
 
 [chats]                      # stored chats Claude has for $WORK
 "00000000-0000-0000-0000-000000000000" = "stored-chat.jsonl"

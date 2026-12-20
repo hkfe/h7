@@ -20,7 +20,8 @@
 //! and fails when two differ (capturing again, it then writes nothing).
 //! With `--check`, `--out DIR` keeps what the
 //! check captured there, as `v1/` would have it (a capture that differed
-//! from the first as `<name>.run<N>.jsonl`), to see or commit.
+//! from the first as `<name>.run<N>.jsonl`), to see or commit; it may not
+//! be `v1/` or in `scenarios/`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -38,9 +39,10 @@ const USAGE: &str =
 
 /// What a capture keeps of what a client got, each with the index of the
 /// message it stands at: events, UI pieces (a `ui.load` reply's too, as
-/// the TUI shows them), and transcripts (a `session.open` reply's, its
-/// pages put together as the TUI does: after a reply with `more`, the
-/// `transcript` messages with its id carry the earlier events).
+/// the TUI shows them), and transcripts (a `session.open` reply's, and a
+/// `session.agent` reply's with its `agent`; their pages put together as
+/// the TUI does: after a reply with `more`, the `transcript` messages
+/// with its id carry the earlier events).
 pub fn kept(messages: &[Value]) -> Vec<(usize, Value)> {
     let mut out: Vec<(usize, Value)> = Vec::new();
     // A reply with `more`, by request id: its line in `out`, and the
@@ -73,19 +75,25 @@ pub fn kept(messages: &[Value]) -> Vec<(usize, Value)> {
                         json!({"type": "ui", "ui_id": item["ui_id"], "piece": item["piece"]});
                     out.push((i, piece));
                 }
-                if let Some(events) = result["transcript"].as_array() {
-                    let more = result["more"] == true;
-                    if more {
-                        paged.insert(message["id"].to_string(), (out.len(), Vec::new()));
-                    }
-                    let line = json!({
+                let mut line = if let Some(events) = result["transcript"].as_array() {
+                    json!({
                         "type": "transcript",
                         "session_id": result["session"]["session_id"],
                         "events": events,
-                        "last": !more,
-                    });
-                    out.push((i, line));
+                    })
+                } else if let (Some(agent), Some(events)) =
+                    (result.get("agent"), result["events"].as_array())
+                {
+                    json!({"type": "transcript", "agent": agent, "events": events})
+                } else {
+                    continue;
+                };
+                let more = result["more"] == true;
+                if more {
+                    paged.insert(message["id"].to_string(), (out.len(), Vec::new()));
                 }
+                line["last"] = Value::Bool(!more);
+                out.push((i, line));
             }
             _ => {}
         }
@@ -105,6 +113,25 @@ impl Names {
         (self.seen.entry(id.to_string()))
             .or_insert_with(|| format!("<id {next}>"))
             .clone()
+    }
+}
+
+/// Stable names for UI ids (`<ui n>`), in the order they are written: one
+/// piece sent again (a replay) keeps its name, as the TUI knows it again.
+#[derive(Default)]
+pub struct UiNames {
+    seen: BTreeMap<String, String>,
+}
+
+impl UiNames {
+    fn of(&mut self, id: &Value) -> Value {
+        let next = self.seen.len() + 1;
+        let id = id.as_str().map_or_else(|| id.to_string(), str::to_string);
+        Value::from(
+            (self.seen.entry(id))
+                .or_insert_with(|| format!("<ui {next}>"))
+                .clone(),
+        )
     }
 }
 
@@ -247,20 +274,21 @@ fn is_uuid(s: &str) -> bool {
 }
 
 /// The thread list a client was told of (`sessions_changed`), folded as
-/// the TUI folds it: a `full` message replaces it, `removed` ids go, and
-/// each thread keeps the record with the highest `rev`.
+/// the TUI folds it (`sessionsChanged` in `clients/tui/src/state/app.ts`):
+/// a `full` message starts it again; each thread keeps the record with
+/// the highest `rev`; then the `removed` ids go, and a later record of
+/// one is refused.
 #[derive(Default)]
 struct Threads {
     records: BTreeMap<String, Value>,
+    gone: BTreeSet<String>,
 }
 
 impl Threads {
     fn fold(&mut self, message: &Value) {
         if message["full"] == true {
             self.records.clear();
-        }
-        for id in message["removed"].as_array().into_iter().flatten() {
-            self.records.remove(id.as_str().unwrap_or_default());
+            self.gone.clear();
         }
         for record in message["sessions"].as_array().into_iter().flatten() {
             let id = record["session_id"]
@@ -268,9 +296,16 @@ impl Threads {
                 .unwrap_or_default()
                 .to_string();
             let rev = |r: &Value| r["rev"].as_u64().unwrap_or_default();
-            if (self.records.get(&id)).is_none_or(|old| rev(old) <= rev(record)) {
+            if !self.gone.contains(&id)
+                && (self.records.get(&id)).is_none_or(|old| rev(old) <= rev(record))
+            {
                 self.records.insert(id, record.clone());
             }
+        }
+        for id in message["removed"].as_array().into_iter().flatten() {
+            let id = id.as_str().unwrap_or_default();
+            self.records.remove(id);
+            self.gone.insert(id.to_string());
         }
     }
 
@@ -300,10 +335,13 @@ pub fn client_lines(got: &Got, paths: &[(&str, String)], names: &mut Names) -> V
     let mut starts = vec![(0, 0)];
     starts.extend(got.marks.iter().copied());
     let mut out = Vec::new();
-    let mut ui = 0;
+    let mut ui = UiNames::default();
     let mut shown = Shown::new();
     let mut threads = Threads::default();
     let mut told = Value::Null;
+    // One set of names for every list compared: a chat id that changed
+    // is a change.
+    let mut compared = Names::default();
     for (k, &(step, start)) in starts.iter().enumerate() {
         let end = starts.get(k + 1).map_or(usize::MAX, |&(_, end)| end);
         let mine = (lines.iter())
@@ -322,7 +360,7 @@ pub fn client_lines(got: &Got, paths: &[(&str, String)], names: &mut Names) -> V
         // Compared with its clock readings zeroed: only a reading changed
         // is no change.
         let list = threads.line();
-        let seen = stable(&list, &[], &mut Names::default());
+        let seen = stable(&list, &[], &mut compared);
         if seen != told && !(told.is_null() && threads.records.is_empty()) {
             told = seen;
             arranged.push(list);
@@ -357,9 +395,12 @@ pub type Lasting = (String, String, String);
 /// came; then, for each thread and piece that lasts (see [`lasting`]), the
 /// last state it showed, in the order the TUI shows them (see [`Shown`]).
 /// Which states a plugin shows on the way to its last, and when, depend on
-/// timing; where it settles by the next step does not. UI ids are numbered
-/// on from `ui`, and `shown` is what the steps before showed.
-pub fn arrange(lines: Vec<Value>, ui: &mut usize, shown: &mut Shown) -> Vec<Value> {
+/// timing; where it settles by the next step does not. When pieces shown
+/// before and after the step now stand in another order (one cleared and
+/// shown again in it goes last), an `order` line says the new one. UI ids
+/// take their names from `ui` (an `answered` piece's reference too), and
+/// `shown` is what the steps before showed.
+pub fn arrange(lines: Vec<Value>, ui: &mut UiNames, shown: &mut Shown) -> Vec<Value> {
     let snapshot_of = |line: &Value| {
         (line["type"] == "event" && line["event"]["kind"] == "session_updated")
             .then(|| line["session_id"].as_str().unwrap_or_default().to_string())
@@ -375,6 +416,13 @@ pub fn arrange(lines: Vec<Value>, ui: &mut usize, shown: &mut Shown) -> Vec<Valu
             last_snapshot.insert(session, i);
         }
     }
+    let visible = |shown: &Shown| -> Vec<Lasting> {
+        (shown.iter())
+            .filter(|(_, gone)| !gone)
+            .map(|(key, _)| key.clone())
+            .collect()
+    };
+    let before = visible(shown);
     let mut keyed: BTreeMap<Lasting, Value> = BTreeMap::new();
     let mut out = Vec::new();
     for (i, mut line) in lines.into_iter().enumerate() {
@@ -395,15 +443,29 @@ pub fn arrange(lines: Vec<Value>, ui: &mut usize, shown: &mut Shown) -> Vec<Valu
             continue;
         }
         if line["type"] == "ui" {
-            *ui += 1;
-            line["ui_id"] = Value::from(format!("<ui {ui}>"));
+            line["ui_id"] = ui.of(&line["ui_id"]);
+            if line["piece"]["kind"] == "answered" {
+                line["piece"]["ui_id"] = ui.of(&line["piece"]["ui_id"]);
+            }
         }
         out.push(line);
     }
+    let after = visible(shown);
+    let both = |list: &[Lasting], other: &[Lasting]| -> Vec<Lasting> {
+        (list.iter())
+            .filter(|key| other.contains(key))
+            .cloned()
+            .collect()
+    };
+    if both(&before, &after) != both(&after, &before) {
+        let order: Vec<Value> = (after.iter())
+            .map(|(session, place, key)| json!([session, place, key]))
+            .collect();
+        out.push(json!({"type": "order", "shown": order}));
+    }
     for (key, _) in shown.iter() {
         if let Some(mut piece) = keyed.remove(key) {
-            *ui += 1;
-            piece["ui_id"] = Value::from(format!("<ui {ui}>"));
+            piece["ui_id"] = ui.of(&piece["ui_id"]);
             out.push(piece);
         }
     }
@@ -443,8 +505,8 @@ fn cleared(piece: &Value) -> bool {
 
 /// What H7 answered fake-claude's permission requests (the
 /// `control_response`s with a `behavior` in its `fake-claude.log`), in
-/// order, as `answer` lines of the client `claude`: the decision the
-/// thread's events do not carry. `logs` are by folder (see
+/// order, as `answer` lines of the client `claude`: the request answered
+/// and the decision the thread's events do not carry. `logs` are by folder (see
 /// `runner::Capture::claude_logs`).
 pub fn answers(
     logs: &[(String, String)],
@@ -459,8 +521,9 @@ pub fn answers(
             };
             let answer = &message["response"]["response"];
             if message["type"] == "control_response" && answer.get("behavior").is_some() {
-                let line =
-                    json!({"client": "claude", "type": "answer", "at": at, "answer": answer});
+                let request = &message["response"]["request_id"];
+                let line = json!({"client": "claude", "type": "answer", "at": at,
+                    "request_id": request, "answer": answer});
                 out.push(stable(&line, paths, names));
             }
         }
@@ -493,7 +556,11 @@ pub fn render(lines: &[Value]) -> String {
                 {
                     object.insert("kind".into(), behavior);
                 }
-                let at = format!("answer {}", line["at"].as_str().unwrap_or("?"));
+                let at = format!(
+                    "answer {} {}",
+                    line["at"].as_str().unwrap_or("?"),
+                    line["request_id"].as_str().unwrap_or("?")
+                );
                 out.push_str(&row(client, &at, &answer));
             }
             Some("threads") => {
@@ -509,8 +576,12 @@ pub fn render(lines: &[Value]) -> String {
                     out.push_str(&format!("{client}  threads  {id}  {record}\n"));
                 }
             }
+            Some("order") => out.push_str(&format!("{client}  order  {}\n", line["shown"])),
             Some("transcript") => {
-                let at = format!("{session} transcript");
+                let at = match line["agent"]["id"].as_str() {
+                    Some(agent) => format!("agent {agent} transcript"),
+                    None => format!("{session} transcript"),
+                };
                 for event in line["events"].as_array().into_iter().flatten() {
                     out.push_str(&row(client, &at, event));
                 }
@@ -661,6 +732,12 @@ pub async fn run(args: &[String]) -> ExitCode {
         eprintln!("h7-qa golden: --out is v1 itself; the check would write what it compares");
         return ExitCode::from(2);
     }
+    if (args.out.as_deref()).is_some_and(|out| inside(out, &scenarios)) {
+        eprintln!(
+            "h7-qa golden: --out is in the scenarios folder; the check would write over their fixtures"
+        );
+        return ExitCode::from(2);
+    }
     let setup = scenario::files(std::slice::from_ref(&scenarios))
         .and_then(|files| Ok((files, Bins::find(args.server.clone())?)));
     let (files, bins) = match setup {
@@ -720,6 +797,19 @@ pub async fn run(args: &[String]) -> ExitCode {
 fn same_dir(a: &Path, b: &Path) -> bool {
     let fold = |p: PathBuf| p.to_string_lossy().replace('\\', "/").to_lowercase();
     fold(resolved(a)) == fold(resolved(b))
+}
+
+/// Whether `a` is `b` or inside it, spelled in any way (as [`same_dir`]).
+fn inside(a: &Path, b: &Path) -> bool {
+    let fold = |p: &Path| {
+        let text = resolved(p)
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase();
+        format!("{}/", text.trim_end_matches('/'))
+    };
+    let (a, b) = (fold(a), fold(b));
+    a.starts_with(&b)
 }
 
 /// `path` made absolute, through the deepest folder above it that is
@@ -878,7 +968,7 @@ mod tests {
     use super::*;
 
     /// One step, with none before it.
-    fn arrange(lines: Vec<Value>, ui: &mut usize) -> Vec<Value> {
+    fn arrange(lines: Vec<Value>, ui: &mut UiNames) -> Vec<Value> {
         super::arrange(lines, ui, &mut Shown::new())
     }
 
@@ -1050,7 +1140,7 @@ mod tests {
             piece("u4", "status/init.luau", "y"),
             notice("u5", "two"),
         ];
-        let mut ui = 0;
+        let mut ui = UiNames::default();
         assert_eq!(
             arrange(lines, &mut ui),
             vec![
@@ -1062,7 +1152,7 @@ mod tests {
                 piece("<ui 4>", "agents/init.luau", "a"),
             ]
         );
-        assert_eq!(ui, 4);
+        assert_eq!(ui.seen.len(), 4);
     }
 
     #[test]
@@ -1091,7 +1181,7 @@ mod tests {
             status("u6", Some("top"), "fix/login"),
             label("u7", "a", "z"),
         ];
-        let kept = arrange(lines, &mut 0);
+        let kept = arrange(lines, &mut UiNames::default());
         let texts: Vec<String> = (kept.iter())
             .map(|l| format!("{}={}", l["piece"]["kind"], l["piece"]["text"]))
             .collect();
@@ -1124,8 +1214,14 @@ mod tests {
                 .collect()
         };
         // Two panels that came the other way round are another capture.
-        let one = arrange(vec![panel("b", "x"), panel("a", "y")], &mut 0);
-        let other = arrange(vec![panel("a", "y"), panel("b", "x")], &mut 0);
+        let one = arrange(
+            vec![panel("b", "x"), panel("a", "y")],
+            &mut UiNames::default(),
+        );
+        let other = arrange(
+            vec![panel("a", "y"), panel("b", "x")],
+            &mut UiNames::default(),
+        );
         assert_eq!(
             (keys(&one), keys(&other)),
             (vec!["b".into(), "a".into()], vec!["a".into(), "b".into()])
@@ -1133,8 +1229,9 @@ mod tests {
         // A new state keeps its place; one cleared and shown again goes
         // last, in a later step too.
         let mut shown = Shown::new();
-        let step =
-            |lines: Vec<Value>, shown: &mut Shown| keys(&super::arrange(lines, &mut 0, shown));
+        let step = |lines: Vec<Value>, shown: &mut Shown| {
+            keys(&super::arrange(lines, &mut UiNames::default(), shown))
+        };
         assert_eq!(
             step(vec![panel("a", "1"), panel("b", "1")], &mut shown),
             ["a", "b"]
@@ -1196,7 +1293,7 @@ mod tests {
     fn a_screen_and_its_close_stay_in_order() {
         let piece = |id: &str, kind: &str| json!({"type":"ui","ui_id":id,"piece":{"kind":kind,"key":"saver"}});
         let kinds = |lines: Vec<Value>| -> Vec<Value> {
-            (arrange(lines, &mut 0).iter())
+            (arrange(lines, &mut UiNames::default()).iter())
                 .map(|l| l["piece"]["kind"].clone())
                 .collect()
         };
@@ -1214,8 +1311,8 @@ mod tests {
     fn swapping_an_action_and_an_event_changes_the_capture() {
         let action = json!({"type":"ui","ui_id":"u1","piece":{"kind":"action","name":"open_session","arg":"s1-2"}});
         let event = json!({"type":"event","session_id":"s1-1","seq":1,"event":{"kind":"text"}});
-        let one = arrange(vec![action.clone(), event.clone()], &mut 0);
-        let other = arrange(vec![event, action], &mut 0);
+        let one = arrange(vec![action.clone(), event.clone()], &mut UiNames::default());
+        let other = arrange(vec![event, action], &mut UiNames::default());
         assert_ne!(one, other);
         assert_eq!(one[0]["type"], "ui");
         assert_eq!(other[0]["type"], "event");
@@ -1232,7 +1329,7 @@ mod tests {
             event(4),
         ];
         assert_eq!(
-            arrange(lines, &mut 0),
+            arrange(lines, &mut UiNames::default()),
             vec![event(2), snapshot(3, "Fake answer"), event(4)]
         );
     }
@@ -1322,12 +1419,14 @@ mod tests {
         let lines = answers(&[(".".into(), log)], &[], &mut Names::default());
         assert_eq!(
             lines,
-            vec![json!({"client":"claude","type":"answer","at":".",
-                "answer":{"behavior":"deny","message":"no"}})]
+            vec![
+                json!({"client":"claude","type":"answer","at":".","request_id":"<id 1>",
+                "answer":{"behavior":"deny","message":"no"}})
+            ]
         );
         assert_eq!(
             render(&lines),
-            "claude  answer .  deny  {\"message\":\"no\"}\n"
+            "claude  answer . <id 1>  deny  {\"message\":\"no\"}\n"
         );
     }
 
@@ -1527,5 +1626,143 @@ mod tests {
             }
         }
         assert!(seen > 0);
+    }
+
+    #[test]
+    fn a_chat_id_that_changes_is_a_change_of_the_thread_list() {
+        let changed = |chat: &str| {
+            json!({"type":"sessions_changed","full":false,"removed":[],
+            "sessions":[{"session_id":"s1-1","rev":1,"chat_id":chat}]})
+        };
+        let got = Got {
+            name: "a".into(),
+            messages: vec![
+                changed("96eca617-4572-4af3-8deb-2a2fec6e5c6b"),
+                changed("14ff1a9f-3ad8-4db9-ba46-b7bc9b5e7bdd"),
+            ],
+            marks: vec![(2, 1)],
+        };
+        let text = render(&client_lines(&got, &[], &mut Names::default()));
+        assert_eq!(
+            text,
+            "a  threads  s1-1  {\"chat_id\":\"<id 1>\"}\n\
+             a  step 2\n\
+             a  threads  s1-1  {\"chat_id\":\"<id 2>\"}\n"
+        );
+    }
+
+    #[test]
+    fn a_thread_that_went_takes_no_later_record() {
+        let changed = |sessions: Value, removed: Value| json!({"type":"sessions_changed","full":false,"sessions":sessions,"removed":removed});
+        let record = |id: &str, rev: u64| json!({"session_id":id,"rev":rev});
+        let mut threads = Threads::default();
+        threads.fold(&changed(json!([record("a", 1), record("b", 1)]), json!([])));
+        // A record and the thread's removal in one message: it goes.
+        threads.fold(&changed(json!([record("a", 2)]), json!(["a"])));
+        // A late record of a thread that went is refused.
+        threads.fold(&changed(json!([record("a", 3)]), json!([])));
+        assert_eq!(threads.records.keys().collect::<Vec<_>>(), ["b"]);
+        // A full list starts again.
+        threads.fold(&json!({"type":"sessions_changed","full":true,"sessions":[record("a", 4)]}));
+        assert_eq!(threads.records.keys().collect::<Vec<_>>(), ["a"]);
+    }
+
+    #[test]
+    fn a_panel_cleared_and_shown_again_in_one_step_says_the_new_order() {
+        let panel = |key: &str, text: &str| {
+            let lines = if text.is_empty() {
+                json!([])
+            } else {
+                json!([[{"text": text}]])
+            };
+            json!({"type":"ui","ui_id":"u","session_id":"s1-1",
+                "piece":{"kind":"panel","key":key,"lines":lines}})
+        };
+        let after = |second: Vec<Value>| {
+            let mut shown = Shown::new();
+            let mut ui = UiNames::default();
+            super::arrange(vec![panel("a", "1"), panel("b", "1")], &mut ui, &mut shown);
+            super::arrange(second, &mut ui, &mut shown)
+        };
+        let updated = after(vec![panel("a", "2")]);
+        let moved = after(vec![panel("a", ""), panel("a", "2")]);
+        assert_ne!(updated, moved);
+        assert_eq!(updated.len(), 1);
+        assert_eq!(
+            moved[0],
+            json!({"type":"order","shown":[["s1-1","panel","b"],["s1-1","panel","a"]]})
+        );
+        assert_eq!(moved[1]["piece"]["key"], "a");
+        assert_eq!(
+            render(&moved[..1]),
+            "?  order  [[\"s1-1\",\"panel\",\"b\"],[\"s1-1\",\"panel\",\"a\"]]\n"
+        );
+        // A new panel after the others is no new order.
+        let mut shown = Shown::new();
+        let mut ui = UiNames::default();
+        super::arrange(vec![panel("a", "1")], &mut ui, &mut shown);
+        let added = super::arrange(vec![panel("b", "1")], &mut ui, &mut shown);
+        assert_eq!(added.len(), 1);
+    }
+
+    #[test]
+    fn a_piece_sent_again_keeps_its_ui_name() {
+        let pick = |id: &str| json!({"type":"ui","ui_id":id,"piece":{"kind":"pick","title":"t","options":[]}});
+        let answered =
+            |id: &str| json!({"type":"ui","ui_id":"u9","piece":{"kind":"answered","ui_id":id}});
+        let ids = |lines: Vec<Value>| -> Vec<(Value, Value)> {
+            (arrange(lines, &mut UiNames::default()).iter())
+                .map(|l| (l["ui_id"].clone(), l["piece"]["ui_id"].clone()))
+                .collect()
+        };
+        let replay = ids(vec![pick("u1"), pick("u1"), answered("u1")]);
+        let two = ids(vec![pick("u1"), pick("u2"), answered("u1")]);
+        assert_ne!(replay, two);
+        assert_eq!(
+            replay,
+            [
+                (json!("<ui 1>"), Value::Null),
+                (json!("<ui 1>"), Value::Null),
+                (json!("<ui 2>"), json!("<ui 1>")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_subagents_paged_transcript_is_kept_with_the_agent() {
+        let event = |text: &str| json!({"kind":"text","text":text});
+        let messages = [
+            json!({"type":"ok","id":1004,"result":{"agent":{"id":"toolu_1","name":"audit"},
+                "events":[event("2")],"more":true,"next":3}}),
+            json!({"type":"transcript","id":1004,"session_id":"s1-1","events":[event("1")],"last":true}),
+        ];
+        let lines = only(kept(&messages));
+        assert_eq!(
+            lines,
+            vec![
+                json!({"type":"transcript","agent":{"id":"toolu_1","name":"audit"},
+                "events":[event("1"),event("2")],"last":true})
+            ]
+        );
+        assert_eq!(
+            render(&lines),
+            "?  agent toolu_1 transcript  text  \"1\"\n?  agent toolu_1 transcript  text  \"2\"\n"
+        );
+    }
+
+    #[test]
+    fn out_may_not_be_in_the_scenarios() {
+        let dir = std::env::temp_dir().join(format!("h7-qa-golden-over-{}", std::process::id()));
+        let scenarios = dir.join("scenarios");
+        std::fs::create_dir_all(&scenarios).unwrap();
+        let over = [
+            inside(&scenarios, &scenarios),
+            inside(&dir.join("Scenarios").join("transcript"), &scenarios),
+            inside(&dir, &scenarios),
+            inside(&dir.join("kept"), &scenarios),
+            inside(&dir.join("scenarios-kept"), &scenarios),
+        ];
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(over, [true, true, false, false, false]);
     }
 }

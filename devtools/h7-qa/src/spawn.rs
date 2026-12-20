@@ -70,8 +70,8 @@ impl Bins {
 
 /// Variables a scenario may not set: they are what keeps it apart. The
 /// same list as the TUI's golden stage (`STAGE_ENV` in
-/// `clients/tui/snap/stage.tsx`), which sets them all; a golden scenario
-/// plays on both.
+/// `clients/tui/snap/stage.tsx`); [`setup`] and the stage set them all,
+/// so a golden scenario plays the same on both.
 const OWN_ENV: &[&str] = &[
     "HOME",
     "USERPROFILE",
@@ -87,16 +87,15 @@ const OWN_ENV: &[&str] = &[
 ];
 
 /// Variables only a testkit build of the server reads (`h7_core::testkit`):
-/// any other build would run on, on the real clock, with no word.
+/// any other build would run on, on the real clock, with no word. Only a
+/// scenario sets them: the server never gets them from the environment
+/// h7-qa runs in.
 const TESTKIT_ENV: &[&str] = &["H7_TEST_CLOCK", "H7_TEST_SEED", "H7_CHAOS"];
 
-/// Whether `env` sets a variable only a testkit server reads.
+/// Whether `env` sets a variable only a testkit server reads (by its
+/// name as the server reads it: [`setup`] refuses another spelling).
 pub fn needs_testkit(env: &BTreeMap<String, String>) -> Option<&str> {
-    (env.keys()).find_map(|key| {
-        (TESTKIT_ENV.iter())
-            .any(|own| own.eq_ignore_ascii_case(key))
-            .then_some(key.as_str())
-    })
+    (env.keys()).find_map(|key| TESTKIT_ENV.contains(&key.as_str()).then_some(key.as_str()))
 }
 
 /// Whether `server` is a testkit build: its `--version` says `+testkit`.
@@ -120,7 +119,9 @@ pub struct Setup {
 }
 
 /// What a server in `root` runs with. Refuses a `config` that sets
-/// `claude` or `discord` and an `env` that sets one of [`OWN_ENV`].
+/// `claude` or `discord`, an `env` that sets one of [`OWN_ENV`], and a
+/// testkit variable spelled in another case (on Linux and macOS the
+/// server would not read it).
 pub fn setup(
     root: &Path,
     fake_claude: &Path,
@@ -144,10 +145,20 @@ pub fn setup(
         if OWN_ENV.iter().any(|own| own.eq_ignore_ascii_case(key)) {
             return Err(format!("env may not set {key}"));
         }
+        if let Some(own) =
+            (TESTKIT_ENV.iter()).find(|own| own.eq_ignore_ascii_case(key) && *own != key)
+        {
+            return Err(format!("env sets {key}: the server reads {own}"));
+        }
     }
     let path = |p: PathBuf| p.to_string_lossy().into_owned();
     let mut all: Vec<(String, String)> = env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     all.extend([
+        // Nothing of the machine's own: its home, zone and language.
+        ("HOME".to_string(), path(root.join("user"))),
+        ("USERPROFILE".to_string(), path(root.join("user"))),
+        ("TZ".to_string(), "UTC".to_string()),
+        ("LANG".to_string(), "C.UTF-8".to_string()),
         ("H7_HOME".to_string(), path(home.clone())),
         ("CLAUDE_CONFIG_DIR".to_string(), path(claude_dir.clone())),
         ("H7_LOCK_DIR".to_string(), path(root.join("locks"))),
@@ -230,6 +241,7 @@ impl Sandbox {
         let setup = setup_of(&root.path)?;
         let io = |e: std::io::Error| e.to_string();
         fs::create_dir_all(&setup.claude_dir).map_err(io)?;
+        fs::create_dir_all(root.path.join("user")).map_err(io)?;
         let home = transport::canonical_home(&setup.home).map_err(io)?;
         let mut setup = setup;
         for (key, value) in &mut setup.env {
@@ -262,6 +274,11 @@ impl Sandbox {
             .map_err(|e| e.to_string())?;
         let err = out.try_clone().map_err(|e| e.to_string())?;
         let mut command = Command::new(&self.server);
+        // None of these from the environment h7-qa runs in: only what
+        // the setup and the scenario say.
+        for key in OWN_ENV.iter().chain(TESTKIT_ENV) {
+            command.env_remove(key);
+        }
         command
             .envs(self.setup.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
@@ -436,7 +453,18 @@ mod tests {
         assert_eq!(parsed["model"].as_str(), Some("haiku"));
         assert!(!parsed.contains_key("discord"));
         let env: BTreeMap<_, _> = setup.env.iter().cloned().collect();
+        // All but H7_NOTIFY, which the sink outranks (and which the
+        // server never gets from h7-qa's own environment).
+        for key in OWN_ENV.iter().filter(|key| **key != "H7_NOTIFY") {
+            assert!(env.contains_key(*key), "{key} is not set");
+        }
+        assert_eq!(
+            (env["TZ"].as_str(), env["LANG"].as_str()),
+            ("UTC", "C.UTF-8")
+        );
         for key in [
+            "HOME",
+            "USERPROFILE",
             "H7_HOME",
             "CLAUDE_CONFIG_DIR",
             "H7_LOCK_DIR",
@@ -469,8 +497,12 @@ mod tests {
     fn a_test_clock_needs_a_testkit_server() {
         let env = |key: &str| BTreeMap::from([(key.to_string(), "1".to_string())]);
         assert_eq!(needs_testkit(&env("H7_TEST_CLOCK")), Some("H7_TEST_CLOCK"));
-        assert_eq!(needs_testkit(&env("h7_test_seed")), Some("h7_test_seed"));
         assert_eq!(needs_testkit(&env("H7_PLUGIN_BUDGET_MS")), None);
+        // Another case is refused: the server would not read it.
+        let fake = Path::new("/bin/fake-claude");
+        let why = setup(Path::new("/r"), fake, None, &env("h7_test_seed")).unwrap_err();
+        assert!(why.contains("H7_TEST_SEED"), "{why}");
+        assert!(setup(Path::new("/r"), fake, None, &env("H7_TEST_SEED")).is_ok());
     }
 
     #[test]

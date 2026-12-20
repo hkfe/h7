@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { GIT_CONFIG, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, needsTestkit, sameDir, scenarioIds, sceneIds, toml } from "../snap/golden"
+import { GIT_CONFIG, GOLDEN, checkScenario, checkSize, coverage, goldenWorld, inside, needsTestkit, sameDir, scenarioIds, sceneIds, toml } from "../snap/golden"
 import { answers } from "../snap/golden/approve"
-import { STAGE_ENV } from "../snap/stage"
+import { LABEL, STAGE_ENV, TESTKIT_ENV, inherited } from "../snap/stage"
 
 describe("golden world", () => {
   test("a scenario's config is TOML, tables after values", () => {
@@ -30,8 +30,24 @@ describe("golden world", () => {
       rmSync(temp, { recursive: true, force: true })
     }
     expect(() => checkScenario({ env: { h7_home: "/x" } })).toThrow("the stage sets it")
-    expect(needsTestkit({ h7_test_clock: "1" })).toBe("h7_test_clock")
+    expect(needsTestkit({ H7_TEST_CLOCK: "1" })).toBe("H7_TEST_CLOCK")
     expect(needsTestkit({ H7_PLUGIN_BUDGET_MS: "1" })).toBeUndefined()
+    // Another case would not reach the server on Linux and macOS.
+    expect(() => checkScenario({ env: { h7_test_clock: "1" } })).toThrow("the server reads H7_TEST_CLOCK")
+    expect(() => checkScenario({ env: { H7_TEST_CLOCK: "1" } })).not.toThrow()
+  })
+
+  test("the server gets no testkit or stage variable from the stage's own environment", () => {
+    const env = inherited({ PATH: "/bin", H7_TEST_CLOCK: "1", h7_chaos: "x", H7_HOME: "/home/me/.h7", tz: "Europe/Paris" })
+    expect(env).toEqual({ PATH: "/bin" })
+    expect([...TESTKIT_ENV].sort()).toEqual(["H7_CHAOS", "H7_TEST_CLOCK", "H7_TEST_SEED"])
+  })
+
+  test("a frame's label is never a window's number", () => {
+    expect(LABEL.test("pending")).toBe(true)
+    expect(LABEL.test("step-2")).toBe(true)
+    expect(LABEL.test("2")).toBe(false)
+    expect(LABEL.test("12")).toBe(false)
   })
 
   test("the stage keeps the same variables to itself as h7-qa", () => {
@@ -52,7 +68,14 @@ describe("golden world", () => {
         expect(sameDir(join(temp, "V1"), v1)).toBe(true)
         expect(sameDir(join(temp, "kept"), v1)).toBe(false)
         expect(sameDir(join(temp, "v1", "kept"), v1)).toBe(false)
+        // Nor in the scenarios, whose fixtures it would write over.
+        const scenarios = join(temp, "scenarios")
+        expect(inside(join(temp, "Scenarios", "transcript"), scenarios)).toBe(true)
+        expect(inside(scenarios, scenarios)).toBe(true)
+        expect(inside(join(temp, "scenarios-kept"), scenarios)).toBe(false)
+        expect(inside(temp, scenarios)).toBe(false)
         mkdirSync(v1, { recursive: true })
+        mkdirSync(scenarios, { recursive: true })
       }
     } finally {
       rmSync(temp, { recursive: true, force: true })
@@ -66,7 +89,7 @@ describe("golden world", () => {
       '{"type":"control_response","response":{"subtype":"success","request_id":"r2","response":{"behavior":"deny","message":"no"}}}',
       "",
     ].join("\n")
-    expect(answers(log)).toEqual(["deny"])
+    expect(answers(log)).toEqual([{ behavior: "deny", requestId: "r2" }])
   })
 
   test("its fixture, chats, scripts and repositories are there", () => {
