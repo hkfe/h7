@@ -79,9 +79,11 @@ export function toolView(name: string, view?: ToolView): ToolView {
   return view ?? { kind: "other", verb: name, target: "", summary: name }
 }
 
-/** The colour of a kind: any other tool looks like an MCP one. */
+const COLOURED = new Set<string>(["run", "look", "edit", "create", "web", "agent", "plan", "mcp"])
+
+/** The colour of a kind: any other tool, or a kind from a newer server, looks like an MCP one. */
 export function kindColour(kind: ToolKind): Exclude<ToolKind, "other"> {
-  return kind === "other" ? "mcp" : kind
+  return COLOURED.has(kind) ? (kind as Exclude<ToolKind, "other">) : "mcp"
 }
 
 /** What came of a tool, and the rows that open under it. */

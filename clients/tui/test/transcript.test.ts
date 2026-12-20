@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { withView } from "../mock/view"
-import type { Event } from "../src/protocol"
+import type { Event, ToolKind } from "../src/protocol"
 import { codeLine, inline, markdownLines } from "../src/view/markdown"
 import { clip, cutTo, graphemes, type Line, plain, span, width, wrap, wrapHanging } from "../src/view/text"
 import { cellsOf } from "../src/ui/blend"
@@ -374,6 +374,7 @@ describe("transcript", () => {
     expect(toolView("Odd", { kind: "other", verb: "Odd", target: "", summary: "Odd" })).toEqual({ kind: "other", verb: "Odd", target: "", summary: "Odd" })
     expect(kindColour("other")).toBe("mcp")
     expect(kindColour("look")).toBe("look")
+    expect(kindColour("teleport" as ToolKind)).toBe("mcp")
   })
 
   test("a tool without a view (an older server) reads as its name", () => {

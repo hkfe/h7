@@ -10,6 +10,10 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::Value;
 
+/// The longest target, in characters: a long command is cut, not carried
+/// whole a second time beside the input.
+const MAX_TARGET: usize = 500;
+
 /// What a tool does: it picks the colour clients show it in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +80,7 @@ impl ToolView {
             "Task" | "Agent" => (ToolKind::Agent, "Task", field(input, "description")),
             "Skill" => (ToolKind::Agent, "Skill", field(input, "skill")),
             "TodoWrite" => (ToolKind::Plan, "Todos", todo_count(input)),
+            "Patch" => patch(input, cwd),
             "AskUserQuestion" => {
                 let first = &input["questions"][0]["question"];
                 let question = first.as_str().unwrap_or_default().to_string();
@@ -84,6 +89,8 @@ impl ToolView {
             _ => {
                 let target = cut(&first_line(&compact(input)), 100);
                 return match name.strip_prefix("mcp__") {
+                    // TODO(H7 MCP task): spec 858 names H7's own tools
+                    // `<plugin>:<tool>`; this still shows `h7:<plugin>_<tool>`.
                     Some(rest) => {
                         let (server, tool) = rest.split_once("__").unwrap_or((rest, ""));
                         ToolView::new(ToolKind::Mcp, format!("{server}:{tool}"), target)
@@ -92,10 +99,17 @@ impl ToolView {
                 };
             }
         };
+        // An ACP agent's input may lack the keys above; its title says it.
+        let target = if target.is_empty() {
+            field(input, "title")
+        } else {
+            target
+        };
         ToolView::new(kind, verb.to_string(), target)
     }
 
     fn new(kind: ToolKind, verb: String, target: String) -> ToolView {
+        let target = cut(&target, MAX_TARGET);
         let summary = cut(&one_line(format!("{verb} {target}").trim()), 120);
         ToolView {
             kind,
@@ -104,6 +118,32 @@ impl ToolView {
             summary,
         }
     }
+}
+
+/// A Codex patch: `Write` when it only adds files, else `Edit`; its target
+/// is the first file, with ` +N more` for the rest.
+fn patch(input: &Value, cwd: &Path) -> (ToolKind, &'static str, String) {
+    let changes = input["changes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let added = |change: &Value| {
+        let kind = &change["kind"];
+        kind["type"] == "add" || kind == "add"
+    };
+    let (kind, verb) = if !changes.is_empty() && changes.iter().all(added) {
+        (ToolKind::Create, "Write")
+    } else {
+        (ToolKind::Edit, "Edit")
+    };
+    let mut target = changes
+        .first()
+        .map(|change| relative(&field(change, "path"), cwd))
+        .unwrap_or_default();
+    if changes.len() > 1 {
+        target.push_str(&format!(" +{} more", changes.len() - 1));
+    }
+    (kind, verb, target)
 }
 
 /// `path` relative to `cwd` when it is inside it; else `path` as it is.
@@ -279,7 +319,32 @@ mod tests {
             ),
             ("mcp__h7__a__b", json!({}), (Mcp, "h7:a__b", "")),
             ("ExitPlanMode", json!(null), (Other, "ExitPlanMode", "")),
-            ("Patch", json!({"x": 1}), (Other, "Patch", r#"{"x":1}"#)),
+            (
+                "Patch",
+                json!({"changes": [{"path": "/w/a.md", "kind": {"type": "add"}, "diff": "x"}]}),
+                (Create, "Write", "a.md"),
+            ),
+            (
+                "Patch",
+                json!({"changes": [
+                    {"path": "/w/a.rs", "kind": {"type": "update"}, "diff": "-a\n+b"},
+                    {"path": "/w/b.rs", "kind": {"type": "add"}, "diff": "b"},
+                    {"path": "/w/c.rs", "kind": {"type": "delete"}},
+                ]}),
+                (Edit, "Edit", "a.rs +2 more"),
+            ),
+            ("Patch", json!({"changes": []}), (Edit, "Edit", "")),
+            // ACP: input with none of Claude's keys falls back to its title.
+            (
+                "Bash",
+                json!({"input": "ls", "title": "ls -la"}),
+                (Run, "Run", "ls -la"),
+            ),
+            (
+                "Read",
+                json!({"input": 1, "title": "Read a.rs"}),
+                (Look, "Read", "Read a.rs"),
+            ),
         ];
         for (name, input, (kind, verb, target)) in cases {
             assert_eq!(
@@ -303,6 +368,13 @@ mod tests {
             json!({"questions": [{"question": "a\nb"}]}),
         );
         assert_eq!(asked.summary, "Asked a b");
+    }
+
+    #[test]
+    fn a_long_target_is_cut() {
+        let v = view("Bash", json!({ "command": "z".repeat(2000) }));
+        assert_eq!(v.target.chars().count(), MAX_TARGET);
+        assert!(v.target.ends_with('…'));
     }
 
     #[test]

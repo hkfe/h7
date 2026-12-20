@@ -137,7 +137,7 @@ end
 -- The file tools whose file show_action names (by its name alone).
 local FILE_TOOLS = { Read = true, Write = true, Edit = true }
 
--- A command's verb: `Run` (H7 0.4.x on) or `Bash` (older). Both show as
+-- A command's verb: `Run` (H7 0.5.0 on) or `Bash` (older). Both show as
 -- "Running Bash".
 local COMMANDS = { Run = true, Bash = true }
 

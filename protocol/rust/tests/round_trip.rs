@@ -1198,3 +1198,9 @@ fn unknown_fields_are_ignored_and_a_missing_reply_value_is_null() {
     );
     assert_eq!(message.id(), 1);
 }
+
+#[test]
+fn an_unknown_tool_kind_reads_as_other() {
+    let kind: ToolKind = serde_json::from_value(json!("teleport")).unwrap();
+    assert_eq!(kind, ToolKind::Other);
+}

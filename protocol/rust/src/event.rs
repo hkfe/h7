@@ -213,7 +213,8 @@ pub enum ToolKind {
     Agent,
     Plan,
     Mcp,
-    /// Any other tool.
+    /// Any other tool, or a kind this build does not know.
+    #[serde(other)]
     Other,
 }
 
