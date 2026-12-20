@@ -83,7 +83,8 @@ published as `<plugin>.<name>`. Only `doc` and `payload` are allowed.
 `[permissions]` gains `guard`, a reason string or `true`, like the other
 permissions. A plugin that declares it must load eagerly: `[load] lazy =
 true` together with it is an error, so a guard can never be missed because
-it was not loaded yet. `context`, `prompt`, `alter` and `steer` are not
+it was not loaded yet. (Narrowers need no permission and are not covered by
+this rule.) `context`, `prompt`, `alter` and `steer` are not
 permissions: nothing in H7 backed them, so a manifest that asks for one is
 refused. The planned v2 replacements are Prompt context chips and
 `Session:Steer`. This is a deliberate exception to the rule that breaking
@@ -92,4 +93,3 @@ granted a runtime capability (their only effect was to forbid `lazy =
 true`). If your plugin declares any of them, delete them from the manifest
 and from the script's `--! permissions:` header, or H7 warns with
 `h7/header_mismatch`.
-(Narrowers need no permission and are not covered by this rule.)
