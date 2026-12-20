@@ -23,6 +23,10 @@ pub enum Event {
     /// A message the user sent.
     User {
         text: String,
+        /// The `send_id` it was sent with, if any: the window that sent it
+        /// knows it reached Claude. Scripts never see it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        send_id: Option<String>,
     },
     TextDelta {
         text: String,

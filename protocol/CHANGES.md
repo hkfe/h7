@@ -117,6 +117,9 @@ client declares (`protocol/rust/src/caps.rs`).
   server stops first. One the queue dropped, or that the agent stopped
   before it was written, was not sent, and may be sent again (the reply
   is then an error).
+- The `user` event of a message sent with a `send_id` carries it
+  (`send_id`), so the window that sent it knows which message's turn
+  started. Scripts never see it.
 - `SessionInfo.interrupted`: the thread was held again after the server
   stopped mid-turn, and no turn ran since. Sending `continue` goes on.
   Every client gets it, protocol 6 included.

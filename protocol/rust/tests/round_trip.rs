@@ -525,7 +525,10 @@ fn server_messages() {
         S::Transcript {
             id: 4,
             session_id: "s1".into(),
-            events: vec![Event::User { text: "hi".into() }],
+            events: vec![Event::User {
+                text: "hi".into(),
+                send_id: None,
+            }],
             last: true,
         },
         json!({"type":"transcript","id":4,"session_id":"s1",
@@ -564,7 +567,10 @@ fn events() {
                "mcp_servers":[],"slash_commands":["review"]}),
     );
     check(
-        Event::User { text: "hi".into() },
+        Event::User {
+            text: "hi".into(),
+            send_id: None,
+        },
         json!({"kind":"user","text":"hi"}),
     );
     check(
@@ -1095,7 +1101,10 @@ fn shapes_and_results() {
     check(
         SessionResult {
             session: session.clone(),
-            transcript: vec![Event::User { text: "hi".into() }],
+            transcript: vec![Event::User {
+                text: "hi".into(),
+                send_id: None,
+            }],
             more: false,
             seq: 7,
         },

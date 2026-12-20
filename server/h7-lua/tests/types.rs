@@ -273,7 +273,10 @@ fn protocol_events() -> Vec<Event> {
             mcp_servers: vec![],
             slash_commands: vec![],
         },
-        Event::User { text: "hi".into() },
+        Event::User {
+            text: "hi".into(),
+            send_id: None,
+        },
         Event::TextDelta { text: "a".into() },
         Event::ThinkingDelta { text: "b".into() },
         Event::Text {

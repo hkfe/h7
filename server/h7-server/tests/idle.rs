@@ -417,6 +417,20 @@ async fn an_attach_racing_the_idle_sweep_always_gets_the_whole_transcript() {
 // the wake are one after the other, never interleaved.
 #[tokio::test]
 async fn a_send_during_sleep_never_clears_a_running_turns_log() {
+    send_during_sleep(false).await;
+}
+
+// R5 round 6: a thread with receipts keeps its turn before its clients
+// hear of it, on the thread that forwards its events: the same race, as
+// the TUI sends (with a `send_id`).
+#[tokio::test]
+async fn a_send_with_an_id_during_sleep_never_clears_a_running_turns_log() {
+    send_during_sleep(true).await;
+}
+
+/// Sends a message around the moment its thread goes to sleep, eight
+/// times; `tagged`: each with a `send_id`.
+async fn send_during_sleep(tagged: bool) {
     let server = idle_server();
     let dir = server.folder("chat", "resume.jsonl");
     stored_chat(&server, &dir);
@@ -437,9 +451,11 @@ async fn a_send_during_sleep_never_clears_a_running_turns_log() {
         // Around the moment it goes to sleep.
         tokio::time::sleep(Duration::from_millis(IDLE_MS + (n % 4) * 15 - 30)).await;
         let text = format!("message {n}");
-        a.request(json!({"type":"session.send","session_id":id,"text":text}))
-            .await
-            .unwrap();
+        let mut send = json!({"type":"session.send","session_id":id,"text":text});
+        if tagged {
+            send["send_id"] = json!(format!("m{n}"));
+        }
+        a.request(send).await.unwrap();
         let attached = a
             .request(json!({"type":"session.open","session_id":id,"cwd":""}))
             .await

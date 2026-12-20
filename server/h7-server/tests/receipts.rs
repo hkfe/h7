@@ -1039,3 +1039,130 @@ async fn only_a_window_sees_a_restart_warning() {
     })
     .await;
 }
+
+// R5 round 6: closing a thread kept only the steps not done yet. A move
+// done before Claude wrote the chat it went to was dropped: a crash then
+// left the name and pin on an id no chat has.
+#[tokio::test]
+async fn a_closed_threads_move_done_before_claude_wrote_the_chat_is_taken_back() {
+    const OLD: &str = "11111111-1111-1111-1111-111111111111";
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, OLD);
+    Client::connect(&server.endpoint).await.hello().await;
+    server.kill();
+    fs::write(
+        server.home.join("chats.json"),
+        json!({OLD: {"name": "my work", "pinned": true}}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"epoch": 1, "threads": [{"id": "s1-1", "chat_id": OLD, "cwd": dir}]}).to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut b = server.client().await;
+    listed(&mut b, OLD).await;
+    let went = send(&mut b, &json!("s1-1"), "go on", "m1").await;
+    assert_eq!(went["state"], "accepted", "{went}");
+    until("the move is done and kept", || {
+        let kept = threads(&server);
+        kept.contains(CHAT) && kept.contains("\"done\": true")
+    })
+    .await;
+    b.request(json!({"type":"session.close","session_id":"s1-1"}))
+        .await
+        .unwrap();
+    until("the closed chat's done step is kept", || {
+        let kept = threads(&server);
+        kept.contains("\"closed\"") && kept.contains("\"done\": true") && !kept.contains("s1-1")
+    })
+    .await;
+    server.kill();
+    server.restart();
+    let _b = server.client().await;
+    until("the name and pin go back", || {
+        let extras = chats(&server);
+        extras.get(CHAT).is_none() && extras[OLD]["name"] == "my work"
+    })
+    .await;
+    assert_eq!(chats(&server)[OLD]["pinned"], true);
+}
+
+// R5 round 6: a closed chat's move kept no alias: a fork of it made while
+// it had its old id inherited from that id, which the move had emptied.
+#[tokio::test]
+async fn a_fork_of_a_closed_chat_that_moved_inherits_from_its_new_id() {
+    const OLD: &str = "11111111-1111-1111-1111-111111111111";
+    const FORK: &str = "22222222-2222-2222-2222-222222222222";
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    stored_chat(&server, &dir, OLD);
+    stored_chat(&server, &dir, FORK);
+    Client::connect(&server.endpoint).await.hello().await;
+    server.kill();
+    fs::write(
+        server.home.join("chats.json"),
+        json!({OLD: {"name": "my work",
+                     "plugins": {"tagger": {"group": "work", "__inherit": ["group"]}}}})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"epoch": 1,
+               "threads": [
+                   {"id": "s1-2", "chat_id": FORK, "cwd": dir,
+                    "settle": [{"from": OLD, "fork": true, "name": "fork: my work"}]},
+               ],
+               "closed": [{"chat_id": CHAT, "settle": [{"from": OLD}]}]})
+        .to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut b = server.client().await;
+    let fork = listed(&mut b, FORK).await;
+    assert_eq!(fork["name"], "fork: my work", "{fork}");
+    let extras = chats(&server);
+    assert_eq!(extras[CHAT]["name"], "my work", "{extras}");
+    assert_eq!(
+        extras[FORK]["plugins"]["tagger"]["group"], "work",
+        "{extras}"
+    );
+}
+
+// R5 round 6: `interrupted` was cleared only when a read of the status saw
+// the next turn run with its message written: a turn that started and
+// ended between two reads left the thread interrupted for good.
+#[tokio::test]
+async fn a_turn_that_ends_clears_a_cut_turn() {
+    let mut server = Server::start();
+    let dir = server.folder("chat", "resume.jsonl");
+    stored_chat(&server, &dir, CHAT);
+    Client::connect(&server.endpoint).await.hello().await;
+    server.kill();
+    fs::write(
+        server.home.join("threads.json"),
+        json!({"epoch": 1, "threads": [
+            {"id": "s1-1", "chat_id": CHAT, "cwd": dir, "interrupted": true},
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    server.restart();
+    let mut b = server.client().await;
+    listed(&mut b, CHAT).await;
+    b.request(open("s1-1")).await.unwrap();
+    b.request(json!({"type":"session.send","session_id":"s1-1","text":"go on"}))
+        .await
+        .unwrap();
+    b.events_until("turn_ended").await;
+    until("the cut turn is no longer kept", || {
+        !threads(&server).contains("\"interrupted\": true")
+    })
+    .await;
+    let back = listed(&mut b, CHAT).await;
+    assert_ne!(back["interrupted"], true, "{back}");
+}

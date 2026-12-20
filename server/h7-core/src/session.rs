@@ -119,7 +119,8 @@ pub struct Snapshot {
     /// Goes up with every event the session sends; a later snapshot has a
     /// version at least as high.
     pub version: u64,
-    /// The tag of the message whose turn runs, until it ends.
+    /// The tag of the message whose turn runs, until it ends or the agent
+    /// stops.
     pub send: Option<String>,
     /// The message whose turn runs is written to the agent's input (true
     /// if no message's turn runs): until then the agent never had it.
@@ -183,7 +184,7 @@ struct State {
     /// before it ends, so one message is one turn and `busy` holds until
     /// the last one is answered. Never filled while idle.
     queued: VecDeque<(String, Vec<Image>, Option<String>)>,
-    /// The tag of the message whose turn runs, until it ends.
+    /// The tag of the message whose turn runs, until it ends or the agent stops.
     turn_send: Option<String>,
     /// The write of the message whose turn runs, until the turn ends.
     turn_written: Option<Arc<dyn Written>>,
@@ -682,7 +683,10 @@ impl Session {
         let written = claude.last_sent();
         state.turn_written = written;
         state.turn_send = tag.map(str::to_string);
-        state.broadcast(Event::UserMessage { text: text.into() });
+        state.broadcast(Event::UserMessage {
+            text: text.into(),
+            send_id: tag.map(str::to_string),
+        });
         state.status.busy = true;
         Ok(Sent::Now)
     }
@@ -1562,10 +1566,14 @@ impl State {
             Event::Ended { .. } => {
                 // A turn cut short: the agent may or may not have read its
                 // message, once its write began; else it never had it.
+                // No message's turn runs any more: kept now, its receipt is
+                // not taken as had (see `Snapshot::send`).
+                let tag = self.turn_send.take();
+                let written = self.turn_written.take();
                 if status.busy
-                    && let Some(tag) = self.turn_send.clone()
+                    && let Some(tag) = tag
                 {
-                    let begun = (self.turn_written.as_ref()).is_none_or(|w| w.begun());
+                    let begun = written.as_ref().is_none_or(|w| w.begun());
                     self.fates.push(match begun {
                         true => Fate::Cut(tag),
                         false => Fate::Dropped(tag),
@@ -1604,9 +1612,12 @@ impl State {
                 if let Some(tag) = &tag {
                     self.fates.push(Fate::Started(tag.clone()));
                 }
-                self.turn_send = tag;
+                self.turn_send = tag.clone();
                 self.turn_written = written;
-                self.broadcast(Event::UserMessage { text: text.clone() });
+                self.broadcast(Event::UserMessage {
+                    text: text.clone(),
+                    send_id: tag,
+                });
                 self.status.busy = true;
             }
             Err(error) => {
@@ -1795,7 +1806,13 @@ mod tests {
     #[test]
     fn resumed_chat_agents_keep_their_start_and_end_times() {
         let agents = reopened(vec![
-            (Some(1_000), Event::UserMessage { text: "go".into() }),
+            (
+                Some(1_000),
+                Event::UserMessage {
+                    text: "go".into(),
+                    send_id: None,
+                },
+            ),
             (Some(2_000), task("t1", "trace it")),
             // A line without a time: the one before's.
             (None, task("t2", "test it")),

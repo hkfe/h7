@@ -346,3 +346,60 @@ test("a message the dropped connection did not send waits in the input, images t
     await w.close()
   }
 })
+
+// R5 round 6: after a reconnect, a message on its way stayed followed
+// though the transcript showed its turn ended: a later `ended` gave back a
+// message that had gone.
+test("a rejoin stops following a message whose turn ended meanwhile", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    const id = w.app.session!.session_id
+    // Used: the thread outlives the drop.
+    type(w.app, "Reply with exactly: pong")
+    press(w.app, "enter")
+    await waitFor(() => !w.app.session!.busy && hasReply(w.app, "pong"), "the turn")
+    w.server().holdSends = 1
+    type(w.app, "hello there")
+    press(w.app, "enter")
+    const sends = () => w.server().received.filter((m) => m.type === "session.send")
+    await waitFor(() => sends().length === 2, "the send")
+    await Bun.sleep(30)
+    const send = sends()[1] as { send_id: string }
+    // The next hello takes a moment: what follows happens while it is away.
+    w.server().slow.set("hello", 100)
+    w.server().drop()
+    await waitFor(() => w.lost() === 1, "the drop")
+    w.server().play(id, { kind: "user", text: "hello there", send_id: send.send_id })
+    w.server().play(id, { kind: "turn_ended", cost_usd: 0, duration_ms: 1, context_used: 0, context_window: 0 } as never)
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.app.session!.session_id).toBe(id)
+    w.server().play(id, { kind: "ended", reason: "claude stopped" })
+    await Bun.sleep(50)
+    expect(w.app.composer.isEmpty()).toBe(true)
+  } finally {
+    await w.close()
+  }
+})
+
+// R5 round 6: a reconnect that landed on another thread dropped the
+// messages on their way in the one lost.
+test("a message on its way comes back in the thread that replaced its own", async () => {
+  const w = await linked()
+  try {
+    await w.app.open()
+    const id = w.app.session!.session_id
+    w.server().holdSends = 1
+    type(w.app, "hello there")
+    press(w.app, "enter")
+    await waitFor(() => w.server().received.some((m) => m.type === "session.send"), "the send")
+    await Bun.sleep(30)
+    await w.restart()
+    await waitFor(() => w.lost() === 1, "the drop")
+    await waitFor(() => !w.app.reconnecting, "the reconnect")
+    expect(w.app.session!.session_id).not.toBe(id)
+    await waitFor(() => w.app.composer.text() === "hello there", "the message back in the input")
+  } finally {
+    await w.close()
+  }
+})

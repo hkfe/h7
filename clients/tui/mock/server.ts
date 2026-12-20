@@ -92,6 +92,10 @@ export class MockServer {
   refuseSends = 0
   /** The next this many `session.send` requests with a `send_id` are not written to Claude yet when the server replies (`sending`): no turn starts. */
   holdSends = 0
+  /** The next this many `command.run` requests fail (`busy`). */
+  refuseCommands = 0
+  /** The next `session.send` reply goes out in one write with these events after it, as a socket may deliver them. */
+  withReply: Event[] = []
   /** Every request received, in order. */
   readonly received: ClientMessage[] = []
   private server: NetServer | undefined
@@ -326,7 +330,10 @@ export class MockServer {
         if (sendId !== undefined && this.holdSends > 0) {
           this.holdSends--
           session!.sends.set(sendId, "sending")
-          return this.ok(c, m.id, { send_id: sendId, state: "sending" })
+          const reply: ServerMessage = { type: "ok", id: m.id, result: { send_id: sendId, state: "sending" } }
+          const after = this.withReply.splice(0).map((event) => this.played(session!, event, c))
+          if (!c.socket.destroyed) c.socket.write([reply, ...after].map(encode).join(""))
+          return
         }
         const state: SendState = session!.info.busy ? "queued" : "accepted"
         if (sendId !== undefined) {
@@ -345,7 +352,7 @@ export class MockServer {
           this.emit(session!, { kind: "notice", text: "Queued: this message is sent when the current turn ends.", level: "info" })
           return
         }
-        return this.runTurn(session!, m.text)
+        return this.runTurn(session!, m.text, sendId)
       }
       case "session.approve":
       case "session.answer": {
@@ -385,6 +392,10 @@ export class MockServer {
       case "commands.list":
         return this.ok(c, m.id, { commands: [...BUILTINS, ...(this.script.commands ?? [])] })
       case "command.run":
+        if (this.refuseCommands > 0) {
+          this.refuseCommands--
+          return this.error(c, m.id, "busy", `/${m.name} got no answer from the plugins in time; try again`)
+        }
         if (this.script.busy?.includes(m.name)) return this.error(c, m.id, "busy", `/${m.name} got no answer from the plugins in time; try again`)
         return this.ok(c, m.id, { handled: await this.command(c, m.name, m.args, session) })
       case "ui.reply": {
@@ -549,10 +560,10 @@ export class MockServer {
     return turns.find((t) => t.match !== undefined && new RegExp(t.match, "i").test(text)) ?? turns.find((t) => t.match === undefined)
   }
 
-  private async runTurn(s: Session, text: string) {
+  private async runTurn(s: Session, text: string, sendId?: string) {
     const turn = ++s.turn
     s.info.busy = true
-    this.emit(s, { kind: "user", text })
+    this.emit(s, { kind: "user", text, ...(sendId !== undefined ? { send_id: sendId } : {}) })
     // As the server does: a turn ran, so the one a crash cut short is behind it.
     if (s.info.interrupted) this.update(s, { interrupted: undefined })
     // As the server does: before a name, the first message is the title.
@@ -627,7 +638,7 @@ export class MockServer {
     if (next === undefined) return
     // As the server does: a queued message the queue sends is accepted.
     if (next.sendId !== undefined && s.sends.has(next.sendId)) s.sends.set(next.sendId, "accepted")
-    void this.runTurn(s, next.text)
+    void this.runTurn(s, next.text, next.sendId)
   }
 }
 

@@ -156,7 +156,7 @@ fn convert_whole(event: &Core) -> Option<Event> {
             mcp_servers,
             slash_commands,
         },
-        Core::UserMessage { text } => Event::User { text },
+        Core::UserMessage { text, send_id } => Event::User { text, send_id },
         Core::TextDelta { text } => Event::TextDelta { text },
         Core::ThinkingDelta { text } => Event::ThinkingDelta { text },
         Core::Text { text } => Event::Text { text },
@@ -457,7 +457,10 @@ mod tests {
             blocks.follow(&usage(7)),
             Some(Event::Usage { output_tokens: 12 })
         );
-        blocks.follow(&Core::UserMessage { text: "x".into() });
+        blocks.follow(&Core::UserMessage {
+            text: "x".into(),
+            send_id: None,
+        });
         assert_eq!(
             blocks.follow(&usage(1)),
             Some(Event::Usage { output_tokens: 1 })
@@ -519,7 +522,10 @@ mod tests {
             effort: None,
             busy: false,
         };
-        let send = Core::UserMessage { text: "hi".into() };
+        let send = Core::UserMessage {
+            text: "hi".into(),
+            send_id: None,
+        };
         assert_eq!(
             status.follow(&send),
             Some(Event::Status {

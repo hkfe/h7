@@ -226,7 +226,10 @@ error("broken")"##,
             .any(|p| matches!(p, UiPiece::Theme { name, .. } if name.is_empty())),
         "{lasting:?}"
     );
-    let user = h7_protocol::Event::User { text: "hi".into() };
+    let user = h7_protocol::Event::User {
+        text: "hi".into(),
+        send_id: None,
+    };
     scripts.dispatch(&user, Some(&world.session));
     assert_eq!(pieces(&mut scripts), []);
 }
@@ -277,7 +280,8 @@ fn ctx_session_sends_through_the_core() {
     assert_eq!(
         events.recv_timeout(Duration::from_secs(10)).unwrap(),
         Event::UserMessage {
-            text: "question: why?".into()
+            text: "question: why?".into(),
+            send_id: None,
         }
     );
     assert!(world.session.status().running);

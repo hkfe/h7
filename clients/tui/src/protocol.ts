@@ -46,7 +46,7 @@ export type ServerMessage =
 
 export type Event =
   | { "kind": "started", session_id: string, model: string, cwd: string, tools: Array<string>, mcp_servers: Array<string>, slash_commands: Array<string> }
-  | { "kind": "user", text: string }
+  | { "kind": "user", text: string, send_id?: string }
   | { "kind": "text_delta", text: string }
   | { "kind": "thinking_delta", text: string }
   | { "kind": "text", text: string }

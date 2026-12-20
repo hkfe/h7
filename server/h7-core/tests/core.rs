@@ -133,7 +133,8 @@ fn a_new_chat_starts_claude_on_the_first_message() {
     assert_eq!(
         seen[0],
         Event::UserMessage {
-            text: "Reply with exactly: pong".into()
+            text: "Reply with exactly: pong".into(),
+            send_id: None,
         }
     );
     assert!(matches!(seen[1], Event::Started { .. }));
@@ -190,7 +191,8 @@ fn an_old_chat_shows_its_history_and_resumes_in_its_folder() {
         session.history(),
         vec![
             Event::UserMessage {
-                text: "earlier question".into()
+                text: "earlier question".into(),
+                send_id: None,
             },
             Event::Text {
                 text: "earlier answer".into()
@@ -320,6 +322,8 @@ fn a_turn_claude_cut_short_and_a_queue_it_dropped_are_told() {
     );
     fs::write(dir.join("fake-claude.go"), "").unwrap();
     until(&events, |e| matches!(e, Event::Ended { .. }));
+    // No message's turn runs: a save now never keeps c1 as had.
+    assert_eq!(session.snapshot().send, None);
     assert_eq!(
         session.take_fates(),
         [Fate::Cut("c1".into()), Fate::Dropped("c2".into())]
@@ -939,9 +943,9 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     session.approve(request_id, Approval::Allow).unwrap();
     let first = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
     assert!(
-        first
-            .iter()
-            .all(|e| !matches!(e, Event::UserMessage { text } if text == "also update the docs")),
+        first.iter().all(
+            |e| !matches!(e, Event::UserMessage { text, .. } if text == "also update the docs")
+        ),
         "{first:?}"
     );
     // The first turn ended; the queued message's turn starts at once.
@@ -949,7 +953,8 @@ fn a_message_sent_mid_turn_waits_for_the_turn_and_busy_holds_until_it_is_answere
     assert_eq!(
         next,
         Event::UserMessage {
-            text: "also update the docs".into()
+            text: "also update the docs".into(),
+            send_id: None,
         }
     );
     let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));

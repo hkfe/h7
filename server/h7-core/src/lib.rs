@@ -466,7 +466,10 @@ pub(crate) fn load_chat(claude_dir: &Path, id: &str) -> io::Result<Stored> {
 /// A stored transcript entry as the event a live session would have sent.
 fn entry_event(entry: Entry) -> Event {
     match entry {
-        Entry::User(text) => Event::UserMessage { text },
+        Entry::User(text) => Event::UserMessage {
+            text,
+            send_id: None,
+        },
         Entry::Text(text) => Event::Text { text },
         Entry::ToolCall { id, name, input } => Event::ToolCall { id, name, input },
         Entry::ToolResult {

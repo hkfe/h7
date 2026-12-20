@@ -1500,3 +1500,92 @@ test("when the scripts reload, the commands are listed again", async () => {
   w.server.ui({ kind: "keys", bindings: [] }, w.app.session!.session_id)
   await waitFor(() => w.app.commands.some((c) => c.name === "celebrate"), "the new command")
 })
+
+// R5 round 6: a message given back with its send_id lost it when the
+// command it is ran again failed: the next try went with a new id, though
+// the first may have reached Claude.
+test("a command given back keeps its send_id when running it again fails", async () => {
+  w = await world()
+  await waitFor(() => w.app.commands.length > 0, "the commands")
+  w.server.refuseSends = 1
+  type(w.app, "/nope do it")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "/nope do it", "the message back in the input")
+  w.server.refuseCommands = 1
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "command.run").length === 2, "the second try")
+  await waitFor(() => w.app.composer.text() === "/nope do it", "the message back again")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "the third try")
+  const ids = sent(w, "session.send").map((m) => (m as Send).send_id)
+  expect(ids[1]).toBe(ids[0])
+})
+
+// R5 round 6: the reply and an `ended` read in one chunk: `ended` was
+// handled first, before the message was followed, so it never came back.
+test("a message not with Claude yet comes back if Claude stops in the same read as the reply", async () => {
+  w = await world()
+  w.server.holdSends = 1
+  w.server.withReply = [{ kind: "ended", reason: "claude stopped" }]
+  type(w.app, "hello there")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "hello there", "the message back in the input")
+  const first = sent(w, "session.send")[0] as Send
+  w.server.receipt(w.app.session!.session_id, first.send_id!, undefined)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
+  expect((sent(w, "session.send")[1] as Send).send_id).toBe(first.send_id)
+})
+
+// R5 round 6: a first reply of `unknown` (Claude stopped as it went) did
+// nothing: no message back, no warning.
+test("a message Claude may not have had comes back with a warning", async () => {
+  w = await world()
+  const id = w.app.session!.session_id
+  type(w.app, "hello there")
+  const app = w.app as unknown as { server: { request: (r: unknown) => Promise<unknown> } }
+  const real = app.server.request.bind(app.server)
+  app.server.request = async (r: unknown) =>
+    (r as { type: string }).type === "session.send" ? { send_id: (r as Send).send_id, state: "unknown" } : real(r)
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "hello there", "the message back in the input")
+  expect(w.app.toastText()).toContain("may not have reached Claude")
+  expect(w.app.session!.session_id).toBe(id)
+})
+
+// R5 round 6: a message sent again and found queued was only toasted: if
+// Claude then stopped, it was lost.
+test("a message found queued again comes back if Claude stops", async () => {
+  w = await world()
+  const id = w.app.session!.session_id
+  w.server.refuseSends = 1
+  type(w.app, "hello there")
+  press(w.app, "enter")
+  await waitFor(() => w.app.composer.text() === "hello there", "the message back in the input")
+  const first = sent(w, "session.send")[0] as Send
+  w.server.receipt(id, first.send_id!, "queued")
+  press(w.app, "enter")
+  await waitFor(() => w.app.toastText()?.includes("queued") === true, "the reply")
+  expect(w.app.composer.isEmpty()).toBe(true)
+  w.server.play(id, { kind: "ended", reason: "claude stopped" })
+  await waitFor(() => w.app.composer.text() === "hello there", "the message back again")
+})
+
+// R5 round 6: a queued message was taken as with Claude when any message
+// of the same text started a turn, another window's too.
+test("a queued message is confirmed by its send_id, not its text", async () => {
+  w = await world()
+  const id = w.app.session!.session_id
+  w.server.record(id, { busy: true })
+  w.app.session!.busy = true
+  type(w.app, "hello there")
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.send").length === 1, "the send")
+  await Bun.sleep(30)
+  // Another window's message, of the same text.
+  w.server.play(id, { kind: "user", text: "hello there", send_id: "someone-else" })
+  w.server.play(id, { kind: "ended", reason: "claude stopped" })
+  await waitFor(() => w.app.composer.text() === "hello there", "the message back in the input")
+})

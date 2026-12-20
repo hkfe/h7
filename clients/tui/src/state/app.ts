@@ -183,6 +183,14 @@ type Unsent = { session: string; draft: Draft; sendId?: string }
 /** A message that did not go, back in the input (see `App.restore`): its text and images' data as given back. */
 type Restored = Unsent & { text: string; images: string[] }
 
+/**
+ * A message the server took that Claude may not have yet (see
+ * `App.unconfirmed`), from the moment it is sent: `pending` until the
+ * reply says `sending` or `queued`. `started`: its `user` event came (its
+ * turn started); `ended`: Claude stopped before the reply came.
+ */
+type Unconfirmed = Unsent & { sendId: string; state: "pending" | "sending" | "queued"; started?: boolean; ended?: boolean }
+
 export class App {
   readonly cwd: string
   readonly version: string
@@ -288,9 +296,13 @@ export class App {
    * Messages the server took but had not given to Claude when it replied
    * (`sending`, `queued`), each with its `send_id`: if Claude stops before
    * it has one (`ended`), it comes back to the input, and sent again the
-   * server says whether it went. Only the shown thread's are followed.
+   * server says whether it went. Only the shown thread's are followed,
+   * from the moment each is sent: an `ended` read in the same chunk as
+   * the reply is handled before the reply is.
    */
-  private unconfirmed: (Unsent & { sendId: string; text: string; state: "sending" | "queued" })[] = []
+  private unconfirmed: Unconfirmed[] = []
+  /** The thread left's `unconfirmed`: if that thread is replaced, they come back in the new one (see `replaced`). */
+  private left: Unconfirmed[] = []
   /** The interrupted thread a message went to: a second Enter before its turn shows sends no "continue". */
   private continuing: string | undefined
   /** The session's subagents, by id. */
@@ -991,7 +1003,9 @@ export class App {
     // empty; one of another thread, left as it came back, waits for it
     // (unless a reconnect lost that thread: it goes with the window).
     if (!rejoin) {
-      // Messages on their way in a thread left: their events no longer come.
+      // Messages on their way in a thread left: their events no longer
+      // come. They go with a thread that replaces it.
+      this.left = this.unconfirmed
       this.unconfirmed = []
       // The input the edit hid first: a draft of the thread left, given
       // back there, waits for it.
@@ -1020,6 +1034,7 @@ export class App {
     this.recent = []
     this.recentSelected = undefined
     for (const event of transcript) this.follow(event, false)
+    if (rejoin) this.reconcile(transcript)
     if (!session.busy) {
       // A subagent may still ask after the main turn ends, as on
       // `turn_ended`: its cards stay, and all of them while the server
@@ -1130,8 +1145,9 @@ export class App {
         break
       }
       case "turn_ended":
-        // The turn of a message sent while none ran ended: Claude had it.
-        if (live) this.unconfirmed = this.unconfirmed.filter((u) => u.state !== "sending")
+        // The turn of a message sent while none ran ended (or of one whose
+        // turn started before the reply came): Claude had it.
+        if (live) this.unconfirmed = this.unconfirmed.filter((u) => u.state !== "sending" && !(u.state === "pending" && u.started))
         // A subagent may still ask after the main turn ends.
         this.cards = this.cards.filter((card) => card.agentId !== undefined)
         // An edit of a subagent's card that still waits goes on.
@@ -1139,21 +1155,24 @@ export class App {
         this.context = { used: event.context_used, window: event.context_window }
         this.cost = event.cost_usd
         break
-      case "user":
-        // A queued message's turn starts: Claude has it.
-        if (live) {
-          const at = this.unconfirmed.findIndex((u) => u.state === "queued" && u.text === event.text)
-          if (at >= 0) this.unconfirmed.splice(at, 1)
-        }
+      case "user": {
+        // A queued message's turn starts: Claude has it. Known by its id,
+        // never by its text (another window's may be the same).
+        const u = live && event.send_id !== undefined ? this.unconfirmed.find((x) => x.sendId === event.send_id) : undefined
+        if (u?.state === "queued") this.unfollow(u.sendId)
+        else if (u) u.started = true
         break
+      }
       case "ended":
         this.cards = []
         this.endEdit()
         this.setBusy(false)
         // Messages Claude never had: back in the input, each with its id.
+        // One with no reply yet: the reply says (see `send`).
         if (live && session) {
-          const lost = this.unconfirmed
-          this.unconfirmed = []
+          const lost = this.unconfirmed.filter((u) => u.state !== "pending")
+          this.unconfirmed = this.unconfirmed.filter((u) => u.state === "pending")
+          for (const u of this.unconfirmed) u.ended = true
           for (const u of lost) this.giveBack({ session: u.session, draft: u.draft, sendId: u.sendId })
         }
         break
@@ -2157,7 +2176,9 @@ export class App {
     const data = images.map((image) => image.data)
     const same = (r: Restored) =>
       r.session === session.session_id && r.text === text && r.images.length === data.length && r.images.every((d, i) => d === data[i])
-    const sendId = (restored && same(restored) ? restored.sendId : undefined) ?? crypto.randomUUID()
+    // Its id, if it went with one: kept whatever becomes of this send.
+    const reused = restored && same(restored) ? restored.sendId : undefined
+    const sendId = reused ?? crypto.randomUUID()
     const unsent = { session: session.session_id, draft }
     let sending = false
     void (async () => {
@@ -2184,6 +2205,7 @@ export class App {
         }
         const attachments = images.map((image) => ({ kind: "image" as const, ...image }))
         sending = true
+        if (this.session?.session_id === session.session_id) this.unconfirmed.push({ ...unsent, sendId, state: "pending" })
         const result = await this.server.request({
           type: "session.send",
           session_id: session.session_id,
@@ -2191,29 +2213,40 @@ export class App {
           ...(attachments.length > 0 ? { attachments } : {}),
           send_id: sendId,
         })
-        if ("duplicate" in result && result.duplicate) {
-          // Nothing was sent now: no turn starts for it, and Enter on an
-          // empty input goes on with a cut turn again.
+        const followed = this.unfollow(sendId)
+        const duplicate = "duplicate" in result && result.duplicate === true
+        const state = "state" in result ? result.state : undefined
+        const later = (now: boolean) => (now ? "" : " (it comes back once you send what is in the input)")
+        if (duplicate || state === "unknown") {
+          // No turn starts for it now, and Enter on an empty input goes
+          // on with a cut turn again.
           this.sentAt = undefined
           this.stopContinuing(session.session_id)
-          const later = (now: boolean) => (now ? "" : " (it comes back once you send what is in the input)")
-          if (result.state === "unknown") {
-            // It may never have reached Claude: back in the input, it goes
-            // with a new id if sent again. The warning stays the toast.
-            const now = this.giveBack(unsent, true)
-            this.showToast(`Sent already, but it may not have reached Claude: check the transcript before sending it again${later(now)}`)
-          } else if (result.state === "sending") {
-            // Still on its way: if that send fails, the server forgets the
-            // id. Back in the input with it: sent again, the server says
-            // whether it went, and sends it if it did not.
-            const now = this.giveBack({ ...unsent, sendId }, true)
-            this.showToast(`Still being sent: send it again to see whether it went${later(now)}`)
-          } else this.showToast(`Sent already: it is ${result.state}`)
-        } else if ("state" in result && (result.state === "sending" || result.state === "queued")) {
-          // Not with Claude yet: it comes back if Claude stops first.
-          if (this.session?.session_id === session.session_id) this.unconfirmed.push({ ...unsent, sendId, text, state: result.state })
+        }
+        if (state === "unknown") {
+          // It may never have reached Claude (Claude stopped as it went):
+          // back in the input, it goes with a new id if sent again. The
+          // warning stays the toast.
+          const now = this.giveBack(unsent, true)
+          const what = duplicate ? "Sent already, but it" : "Claude stopped as it was sent: it"
+          this.showToast(`${what} may not have reached Claude: check the transcript before sending it again${later(now)}`)
+        } else if (duplicate && state === "sending") {
+          // Still on its way: if that send fails, the server forgets the
+          // id. Back in the input with it: sent again, the server says
+          // whether it went, and sends it if it did not.
+          const now = this.giveBack({ ...unsent, sendId }, true)
+          this.showToast(`Still being sent: send it again to see whether it went${later(now)}`)
+        } else {
+          if (duplicate) this.showToast(`Sent already: it is ${state}`)
+          // Not with Claude yet: it comes back if Claude stops first, or
+          // stopped before this reply.
+          if (followed && (state === "sending" || state === "queued")) {
+            if (followed.ended) this.giveBack({ ...unsent, sendId }, duplicate)
+            else this.unconfirmed.push({ ...followed, state: state === "queued" && followed.started ? "sending" : state })
+          }
         }
       } catch (error) {
+        this.unfollow(sendId)
         this.stopContinuing(session.session_id)
         // Not sent (a thread that is gone, a dropped connection): the
         // message, images too, waits in the input; if something else is
@@ -2221,8 +2254,9 @@ export class App {
         const movedOn = await this.failed("could not send", error, session.session_id)
         // Its thread is gone: it goes with the window to the new one.
         const owner = movedOn ? (this.session?.session_id ?? session.session_id) : session.session_id
-        // Sent again as it was, in its thread, it keeps its id.
-        const keep = sending && owner === session.session_id
+        // Sent again as it was, in its thread, it keeps its id: the one it
+        // was given back with, too (a send before may have gone).
+        const keep = (sending || reused !== undefined) && owner === session.session_id
         this.giveBack({ session: owner, draft, ...(keep ? { sendId } : {}) })
       }
     })()
@@ -2237,8 +2271,43 @@ export class App {
   private replaced(gone: string, now: string) {
     if (gone === now) return
     this.waiting = this.waiting.map((w) => (w.session === gone ? { session: now, draft: w.draft } : w))
+    // Messages on their way there: that thread's Claude is gone, and may
+    // not have had them. They wait too, each with a new id.
+    const lost = [...this.left, ...this.unconfirmed].filter((u) => u.session === gone)
+    this.left = this.left.filter((u) => u.session !== gone)
+    this.unconfirmed = this.unconfirmed.filter((u) => u.session !== gone)
+    this.waiting.push(...lost.map((u) => ({ session: now, draft: u.draft })))
+    if (lost.length > 0) this.showToast("A message on its way when its thread closed may not have reached Claude: check before sending it again")
     this.bringBack(now)
     this.changed()
+  }
+
+  /** Stops following the message sent with `sendId` (see `unconfirmed`); it, if it was followed. */
+  private unfollow(sendId: string): Unconfirmed | undefined {
+    const at = this.unconfirmed.findIndex((u) => u.sendId === sendId)
+    return at < 0 ? undefined : this.unconfirmed.splice(at, 1)[0]
+  }
+
+  /**
+   * Back on the same thread after a drop: what its transcript shows of
+   * each message on its way, as if heard live. One whose turn started
+   * and ended is with Claude, and so is one queued whose turn started;
+   * one whose turn Claude then stopped comes back, with its id. One the
+   * transcript does not show stays followed: sent again, the server says
+   * what became of it.
+   */
+  private reconcile(transcript: Event[]) {
+    for (const u of [...this.unconfirmed]) {
+      const at = transcript.findIndex((e) => e.kind === "user" && e.send_id === u.sendId)
+      if (at < 0) continue
+      const after = transcript.slice(at + 1).find((e) => e.kind === "turn_ended" || e.kind === "ended")
+      if (u.state === "queued" || after?.kind === "turn_ended") this.unfollow(u.sendId)
+      else if (after?.kind === "ended" && u.state === "pending") u.ended = true
+      else if (after?.kind === "ended") {
+        this.unfollow(u.sendId)
+        this.giveBack({ session: u.session, draft: u.draft, sendId: u.sendId })
+      } else u.started = true
+    }
   }
 
   /** A message to thread `session` started no turn: Enter on an empty input may go on with a cut turn again. */

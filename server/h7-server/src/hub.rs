@@ -103,7 +103,10 @@ pub struct Hub {
 
 /// What `chats.json` must still do for a thread that was closed (see
 /// [`Hub::end`]): done by [`Hub::settle_pending`], or by the next server
-/// (it is kept in `threads.json`, see [`kept::Closed`]).
+/// (it is kept in `threads.json`, see [`kept::Closed`]). Steps done stay,
+/// marked done, until Claude has written the chat they went to, as a held
+/// thread's do: a crash before that takes them back.
+#[derive(Clone)]
 struct ClosedSteps {
     session_id: String,
     chat: String,
@@ -614,10 +617,18 @@ impl Hub {
         // The closed threads' chats are settled with the threads held,
         // after them (`held`), and are not held again.
         let held = threads.len();
-        threads.extend(closed.into_iter().map(|c| Kept {
-            chat_id: c.chat_id,
-            settle: c.settle,
-            ..Kept::default()
+        // A closed chat that moved is found by the ids it had, as a held
+        // thread's: a fork of it inherits from where it is now.
+        threads.extend(closed.into_iter().map(|c| {
+            Kept {
+                aliases: (c.settle.iter())
+                    .filter(|s| !s.fork)
+                    .map(|s| s.from.clone())
+                    .collect(),
+                chat_id: c.chat_id,
+                settle: c.settle,
+                ..Kept::default()
+            }
         }));
         // A new chat id kept before Claude saved its chat is taken back
         // first: what would follow it in chats.json is not done.
@@ -727,13 +738,15 @@ impl Hub {
         if let Err(e) = self.core.kept_rules() {
             self.state().unopened.push(e.to_string());
         }
-        // Closed threads' chats with a step left: done later, and kept.
+        // Closed threads' chats with a step left, or one done whose chat
+        // Claude has not written (if its chats could not be listed): done
+        // later, and kept.
         let closed: Vec<ClosedSteps> = (threads.split_off(held).into_iter())
-            .filter(|t| t.settle.iter().any(|s| !s.done))
+            .filter(|t| !t.settle.is_empty())
             .map(|t| ClosedSteps {
                 session_id: "closed".into(),
                 chat: t.chat_id,
-                settle: t.settle.into_iter().filter(|s| !s.done).collect(),
+                settle: t.settle,
                 failed: Some(Instant::now()),
             })
             .collect();
@@ -1163,8 +1176,9 @@ impl Hub {
         // Its chat stays in Claude's files and the chat list: what
         // chats.json must still do for it is done all the same, and kept
         // in threads.json in its place (taken with the thread, so no write
-        // has neither).
-        let left: Vec<Settle> = (live.settle.iter()).filter(|s| !s.done).cloned().collect();
+        // has neither). Steps done go too: Claude may not have written
+        // the chat they went to yet, and a crash takes them back.
+        let left = live.settle.clone();
         if let (Some(chat), false) = (live.naming.chat_id.clone(), left.is_empty()) {
             self.closed_steps().push(ClosedSteps {
                 session_id: session_id.into(),
@@ -1840,12 +1854,12 @@ impl Hub {
                 Some((id.clone(), chat, live.settle.clone(), false))
             })
             .collect();
-        let closed = std::mem::take(&mut *self.closed_steps());
-        let (now, wait): (Vec<_>, Vec<_>) = (closed.into_iter()).partition(|c| retry(c.failed));
-        self.closed_steps().extend(wait);
-        let closed = now
-            .into_iter()
-            .map(|c| (c.session_id, c.chat, c.settle, true));
+        // Left in place while they run: a save meanwhile still keeps them.
+        let closed: Vec<ClosedSteps> = (self.closed_steps().iter())
+            .filter(|c| retry(c.failed))
+            .cloned()
+            .collect();
+        let closed = (closed.into_iter()).map(|c| (c.session_id, c.chat, c.settle, true));
         pending.extend(closed);
         let next_fork = |settle: &[Settle]| settle.iter().find(|s| !s.done).is_some_and(|s| s.fork);
         pending.sort_by_key(|(_, _, settle, _)| next_fork(settle));
@@ -1880,16 +1894,22 @@ impl Hub {
                 self.chat_changed(&chat);
             }
             if closed {
-                if !all {
-                    let settle = (settle.into_iter())
-                        .filter(|s| !s.done && !done.contains(s))
-                        .collect();
-                    self.closed_steps().push(ClosedSteps {
-                        session_id: id,
-                        chat,
-                        settle,
-                        failed: failed.then(Instant::now),
-                    });
+                // Gone once Claude wrote the chat they went to, as a held
+                // thread's; looked for again a while later until then.
+                let sure = all && self.core.has_chat(&chat);
+                let mut steps = self.closed_steps();
+                let at = (steps.iter()).position(|c| c.session_id == id && c.chat == chat);
+                if let Some(at) = at {
+                    if sure {
+                        steps.remove(at);
+                        changed = true;
+                    } else {
+                        let c = &mut steps[at];
+                        for step in (c.settle.iter_mut()).filter(|s| done.contains(s)) {
+                            step.done = true;
+                        }
+                        c.failed = (failed || all).then(Instant::now);
+                    }
                 }
                 continue;
             }
@@ -1957,6 +1977,19 @@ impl Hub {
             }
             if alias && let Some(id) = &live.naming.chat_id {
                 now = id.clone();
+            }
+        }
+        // A closed thread's chat, as its steps left say.
+        for closed in self.closed_steps().iter() {
+            let alias = (closed.settle.iter()).any(|s| !s.fork && s.from == chat_id);
+            if !alias && closed.chat != chat_id {
+                continue;
+            }
+            if closed.settle.iter().any(|s| !s.done) {
+                return None;
+            }
+            if alias {
+                now = closed.chat.clone();
             }
         }
         Some(now)
@@ -2654,13 +2687,23 @@ impl Hub {
             if out.iter().any(|e| matches!(e, Event::Started { .. })) {
                 self.read_status(session_id);
             }
-            // A turn starts or ends, or the agent stops: kept before any
-            // window hears of it, so a crash right after never finds a turn
-            // the window saw end still running (interrupted), nor one it
-            // saw start not running, nor a queued message that went (or was
-            // cut or dropped) still queued. Any thread's, receipts or not:
-            // a message without a `send_id` (a plugin's, say) is cut short
-            // by a crash all the same.
+            // A turn ended: the one a crash cut short is behind it, even if
+            // no read of the status saw it run (see `Hub::read_status`).
+            if out.iter().any(|e| matches!(e, Event::TurnEnded { .. }))
+                && let Some(live) = self.state().sessions.get_mut(session_id)
+            {
+                live.interrupted = false;
+            }
+            // A turn starts or ends, or the agent stops. A thread with
+            // receipts keeps it before any window hears of it, so a crash
+            // right after never finds a turn the window saw end still
+            // running (interrupted), nor one it saw start not running, nor
+            // a queued message that went (or was cut or dropped) still
+            // queued. Any other thread keeps it too (a message without a
+            // `send_id`, a plugin's say, is cut short by a crash all the
+            // same), but on the news thread a moment later, so its events
+            // never wait for a write: a crash in that moment may find a
+            // turn its window saw end still running.
             let turn = |e: &Event| {
                 matches!(
                     e,
@@ -2668,9 +2711,6 @@ impl Hub {
                 )
             };
             if out.iter().any(turn) {
-                // Written now only for a thread with receipts, so the
-                // events of others never wait for a write; theirs is kept
-                // by the news thread a moment later.
                 match self.has_receipts(session_id) {
                     true => self.keep_turn(session_id),
                     false => self.news.wake(),
@@ -2709,7 +2749,11 @@ impl Hub {
                 })
                 .collect();
             if let Some(session) = session {
-                for event in out {
+                for mut event in out {
+                    // The window's own: scripts never see a `send_id`.
+                    if let Event::User { send_id, .. } = &mut event {
+                        *send_id = None;
+                    }
                     let more = facts.follow(session_id, &event);
                     self.plugins
                         .event_with(session_id, session.clone(), event, more);
@@ -3113,7 +3157,7 @@ fn asks(event: &Event, id: &str) -> bool {
 /// The first user message's text, for a title.
 fn first_user(event: &Event) -> Option<String> {
     match event {
-        Event::User { text } => Some(h7_core::one_line(text)),
+        Event::User { text, .. } => Some(h7_core::one_line(text)),
         _ => None,
     }
 }
