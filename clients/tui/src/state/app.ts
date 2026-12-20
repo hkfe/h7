@@ -201,8 +201,8 @@ export class App {
   queuePick: string | undefined
   /** Where the pick was, for the one after it when it goes. */
   private queuePickAt = 0
-  /** The message this window withdrew (its id): only its going moves the pick on. */
-  private queueWithdrew: string | undefined
+  /** The message this window withdrew (its thread and id; ids repeat across threads): only its going moves the pick on. */
+  private queueWithdrew: { session: string; item: string } | undefined
   /** The composer holds a queued message being edited: its id, and the rev it was read at. */
   queueEdit: { item: string; rev: number } | undefined
   picker: PickerState | undefined
@@ -658,7 +658,7 @@ export class App {
       this.queuePickAt = at
       return
     }
-    const withdrew = this.queueWithdrew === this.queuePick
+    const withdrew = this.queueWithdrew?.session === this.session?.session_id && this.queueWithdrew?.item === this.queuePick
     this.queueWithdrew = undefined
     this.queuePick = withdrew ? queued[Math.min(this.queuePickAt, queued.length - 1)]?.id : undefined
   }
@@ -1016,6 +1016,7 @@ export class App {
       this.endEdit()
       this.endQueueEdit()
       this.queuePick = undefined
+      this.queueWithdrew = undefined
     }
     this.keepRecord(session)
     this.followQueue()
@@ -2161,11 +2162,12 @@ export class App {
     if (!session) return
     if (this.reconnecting) return this.showToast("Reconnecting to h7-server: change the queue once it is back")
     // A withdraw the server takes moves the pick on; one it refuses does not.
-    if (op.kind === "withdraw") this.queueWithdrew = item.id
+    const withdrew = { session: session.session_id, item: item.id }
+    if (op.kind === "withdraw") this.queueWithdrew = withdrew
     this.server
       .request({ type: "session.queue", session_id: session.session_id, item: item.id, rev: item.rev, op })
       .catch((error) => {
-        if (op.kind === "withdraw" && this.queueWithdrew === item.id) this.queueWithdrew = undefined
+        if (op.kind === "withdraw" && this.queueWithdrew === withdrew) this.queueWithdrew = undefined
         return this.queueFailed(error, session.session_id)
       })
   }
@@ -2227,11 +2229,13 @@ export class App {
         const back = this.session?.session_id === session.session_id && this.composer.isEmpty()
         if (back) this.composer.restore(draft)
         const now = this.queued().find((q) => q.id === edit.item)
-        if (code === "bad_request" && back && now) {
+        // Still queued: the edit goes on, so the next Enter saves it again, not sends it as a new message.
+        if (code !== "not_found" && back && now) {
           this.queueEdit = { item: edit.item, rev: now.rev }
           this.queuePick = edit.item
-          this.showToast("Another window changed that message first: Enter again saves yours over it")
-        } else if (code === "not_found") this.showToast("That message is no longer queued (sent or withdrawn): your text stays in the composer")
+        }
+        if (code === "bad_request" && back && now) this.showToast("Another window changed that message first: Enter again saves yours over it")
+        else if (code === "not_found") this.showToast("That message is no longer queued (sent or withdrawn): your text stays in the composer")
         else await this.failed("could not save the queued message", error, session.session_id)
         this.changed()
       })
