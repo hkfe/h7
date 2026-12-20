@@ -4,13 +4,56 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { GOLDEN, checkScenario, checkSize, coverage, goldenWorld, scenarioIds, sceneIds, toml } from "../snap/golden"
+import { GOLDEN, checkScenario, checkSize, coverage, goldenWorld, needsTestkit, sameDir, scenarioIds, sceneIds, toml } from "../snap/golden"
+import { answers } from "../snap/golden/approve"
 
 describe("golden world", () => {
   test("a scenario's config is TOML, tables after values", () => {
     expect(toml({ plugins: { approvals: { deny: ["Write"] }, status: { done_seconds: 3600 } }, motion: { reduced: true } })).toBe(
       '\n[plugins.approvals]\ndeny = ["Write"]\n\n[plugins.status]\ndone_seconds = 3600\n\n[motion]\nreduced = true\n',
     )
+  })
+
+  test("a key that is not bare is quoted, in a table header too", () => {
+    const text = toml({ plugins: { "my.plugin": { "a key": 1, plain_key: 2 } } })
+    expect(text).toBe('\n[plugins."my.plugin"]\n"a key" = 1\nplain_key = 2\n')
+    expect(Bun.TOML.parse(text)).toEqual({ plugins: { "my.plugin": { "a key": 1, plain_key: 2 } } })
+  })
+
+  test("the scenario's env reaches the server; what the stage sets is refused", () => {
+    const make = goldenWorld({ env: { H7_TEST_CLOCK: "1766100000000" } }, "/nowhere")
+    const temp = mkdtempSync(join(tmpdir(), "h7-golden-test-"))
+    try {
+      expect(make(temp, "/bin/fake-claude").env).toEqual({ H7_TEST_CLOCK: "1766100000000" })
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
+    }
+    expect(() => checkScenario({ env: { h7_home: "/x" } })).toThrow("the stage sets it")
+    expect(needsTestkit({ h7_test_clock: "1" })).toBe("h7_test_clock")
+    expect(needsTestkit({ H7_PLUGIN_BUDGET_MS: "1" })).toBeUndefined()
+  })
+
+  test("--out is v1 however it is spelled", () => {
+    const temp = mkdtempSync(join(tmpdir(), "h7-golden-test-"))
+    try {
+      const v1 = join(temp, "v1")
+      mkdirSync(v1)
+      expect(sameDir(join(temp, "v1", "..", "v1"), v1)).toBe(true)
+      if (process.platform === "win32") expect(sameDir(join(temp, "V1"), v1)).toBe(true)
+      expect(sameDir(join(temp, "kept"), v1)).toBe(false)
+    } finally {
+      rmSync(temp, { recursive: true, force: true })
+    }
+  })
+
+  test("what H7 answered fake-claude is read from its log", () => {
+    const log = [
+      '{"type":"user","message":{}}',
+      '{"type":"control_response","response":{"subtype":"success","request_id":"r1"}}',
+      '{"type":"control_response","response":{"subtype":"success","request_id":"r2","response":{"behavior":"deny","message":"no"}}}',
+      "",
+    ].join("\n")
+    expect(answers(log)).toEqual(["deny"])
   })
 
   test("its fixture, chats, scripts and repositories are there", () => {
@@ -111,6 +154,8 @@ describe("golden coverage", () => {
     const samples = [
       "● Read src/main.rs",
       "● Edit src/main.rs",
+      // MultiEdit: one row, its two edits under it.
+      "● Edit src/lib.rs",
       "● Write notes.md",
       "● Edit a.ipynb",
       "● Run cargo test -p h7-core",

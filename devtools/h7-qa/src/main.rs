@@ -123,6 +123,7 @@ async fn main() -> ExitCode {
         settle: std::time::Duration::from_millis(200),
         checkpoints: false,
         reduced_motion: false,
+        as_tui: false,
     };
     let mut failed = 0;
     let mut ran = 0;

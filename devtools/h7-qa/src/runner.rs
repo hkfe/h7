@@ -56,7 +56,22 @@ pub struct Options {
     /// For a golden capture: `motion.reduced` is on unless the scenario
     /// says, as in the TUI's render of it (`clients/tui/snap/golden.ts`).
     pub reduced_motion: bool,
+    /// For a golden capture: every client says hello as the TUI does
+    /// (kind `tui`, the TUI's capabilities: [`TUI_CAPS`]), so the server
+    /// treats it as the window the TUI's render has.
+    pub as_tui: bool,
 }
+
+/// The capabilities the TUI declares (`CAPS` in
+/// `clients/tui/src/connection/declare.ts`): no request lanes.
+pub const TUI_CAPS: &[&str] = &[
+    "ui.screen",
+    "ui.keys",
+    "ui.list",
+    "images",
+    "errors.v2",
+    "ui.form",
+];
 
 /// A client that has had nothing for this long is quiet.
 const QUIET: Duration = Duration::from_millis(300);
@@ -72,6 +87,8 @@ struct Window {
     protocol: Option<u32>,
     /// The kind its hello says (`qa` unless the scenario says).
     kind: ClientKind,
+    /// The capabilities its hello says; `None`: every one this build knows.
+    caps: Option<&'static [&'static str]>,
     client: Option<Client>,
     seen: Vec<Value>,
     /// With checkpoints: each step that sent, and how much the client had
@@ -112,6 +129,9 @@ pub struct Capture {
     /// `$WORK`, `$HOME7` and `$TEMP` (the sandbox), and the paths they
     /// stood for.
     pub paths: Vec<(&'static str, String)>,
+    /// What H7 wrote to fake-claude (`fake-claude.log`) in `$WORK` and in
+    /// each folder in it, by folder (`.`, `alpha`), sorted.
+    pub claude_logs: Vec<(String, String)>,
 }
 
 /// What one client got.
@@ -137,6 +157,7 @@ pub async fn capture(file: &Path, bins: &Bins, options: &Options) -> Capture {
         outcome,
         clients: Vec::new(),
         paths: Vec::new(),
+        claude_logs: Vec::new(),
     };
     let scenario = match Scenario::load(file) {
         Ok(scenario) => scenario,
@@ -165,6 +186,7 @@ pub async fn capture(file: &Path, bins: &Bins, options: &Options) -> Capture {
             marks: std::mem::take(&mut w.marks),
         })
         .collect();
+    let claude_logs = claude_logs(&run.sandbox.work);
     Capture {
         outcome: Outcome {
             name: scenario.name.clone(),
@@ -176,7 +198,28 @@ pub async fn capture(file: &Path, bins: &Bins, options: &Options) -> Capture {
         },
         clients,
         paths,
+        claude_logs,
     }
+}
+
+/// Each `fake-claude.log` in `work` and in the folders in it, by folder.
+fn claude_logs(work: &Path) -> Vec<(String, String)> {
+    let mut dirs = vec![(".".to_string(), work.to_path_buf())];
+    for entry in fs::read_dir(work).into_iter().flatten().flatten() {
+        if entry.path().is_dir() {
+            dirs.push((
+                entry.file_name().to_string_lossy().into_owned(),
+                entry.path(),
+            ));
+        }
+    }
+    let mut out: Vec<(String, String)> = (dirs.into_iter())
+        .filter_map(|(name, dir)| {
+            Some((name, fs::read_to_string(dir.join("fake-claude.log")).ok()?))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 fn failed(name: &str, file: &str, begun: Instant, step: usize, why: String) -> Outcome {
@@ -219,6 +262,9 @@ impl<'a> Run<'a> {
         let mut sandbox = Sandbox::start(bins, |root| {
             spawn::setup(root, &bins.fake_claude, config.as_ref(), &scenario.env)
         })?;
+        if options.as_tui {
+            as_tui(scenario)?;
+        }
         let fixture = scenario.fake_claude.as_deref().unwrap_or("text.jsonl");
         let fixture = spawn::fixture(fixture, file)?;
         fs::copy(&fixture, sandbox.work.join("fake-claude.jsonl")).map_err(|e| e.to_string())?;
@@ -257,7 +303,12 @@ impl<'a> Run<'a> {
                     name: name.clone(),
                     no_hello: spec.no_hello,
                     protocol: spec.protocol,
-                    kind: spec.kind.unwrap_or(ClientKind::Qa),
+                    kind: (spec.kind).unwrap_or(if options.as_tui {
+                        ClientKind::Tui
+                    } else {
+                        ClientKind::Qa
+                    }),
+                    caps: options.as_tui.then_some(TUI_CAPS),
                     client: None,
                     seen: Vec::new(),
                     marks: Vec::new(),
@@ -301,6 +352,9 @@ impl<'a> Run<'a> {
                 .label(&window.name);
             if let Some(protocol) = window.protocol {
                 opts = opts.only(protocol);
+            }
+            if let (Some(caps), Some(declaration)) = (window.caps, &mut opts.declaration) {
+                declaration.caps = caps.iter().map(|c| c.to_string()).collect();
             }
             opts.key = Some(key);
             client
@@ -667,6 +721,26 @@ impl<'a> Run<'a> {
     }
 }
 
+/// Refuses a client the TUI could not be: one with no hello, an older
+/// protocol, or a kind other than `tui`. A golden capture's clients are the
+/// TUI's windows: the server counts only windows among a thread's
+/// `attached_clients`, and gives only a window its start-up warnings.
+fn as_tui(scenario: &Scenario) -> Result<(), String> {
+    for (name, spec) in &scenario.client {
+        if spec.no_hello || spec.protocol.is_some() {
+            return Err(format!(
+                "client.{name}: a golden capture's client says hello as the TUI does"
+            ));
+        }
+        if spec.kind.is_some_and(|kind| kind != ClientKind::Tui) {
+            return Err(format!(
+                "client.{name}: a golden capture's client is a TUI window (kind tui)"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `config` with `motion.reduced = true` unless it sets `motion.reduced`.
 fn with_reduced_motion(config: Option<&toml::Table>) -> toml::Table {
     let mut config = config.cloned().unwrap_or_default();
@@ -745,6 +819,7 @@ mod tests {
             no_hello: true,
             protocol: None,
             kind: ClientKind::Qa,
+            caps: None,
             client: Some(Client::over(Box::new(ours))),
             seen: Vec::new(),
             marks: Vec::new(),
@@ -825,6 +900,31 @@ mod tests {
         .await
         .unwrap_err();
         assert!(why.starts_with("client b:"), "{why}");
+    }
+
+    #[test]
+    fn a_golden_client_is_a_tui_window_with_the_tuis_caps() {
+        let scenario = |client: &str| {
+            Scenario::parse(&format!("name = \"x\"\nclients = [\"a\"]\n{client}")).unwrap()
+        };
+        assert!(as_tui(&scenario("")).is_ok());
+        assert!(as_tui(&scenario("[client.a]\nkind = \"tui\"\n")).is_ok());
+        for refused in [
+            "[client.a]\nkind = \"qa\"\n",
+            "[client.a]\nno_hello = true\n",
+            "[client.a]\nprotocol = 6\n",
+        ] {
+            assert!(as_tui(&scenario(refused)).is_err(), "{refused}");
+        }
+        // The same list as the TUI's `CAPS`.
+        let declare = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../clients/tui/src/connection/declare.ts");
+        let text = fs::read_to_string(declare).unwrap();
+        let line = (text.lines())
+            .find_map(|l| l.strip_prefix("export const CAPS = "))
+            .unwrap();
+        let caps: Vec<String> = serde_json::from_str(line).unwrap();
+        assert_eq!(caps, TUI_CAPS);
     }
 
     #[test]

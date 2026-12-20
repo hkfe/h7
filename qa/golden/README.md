@@ -25,25 +25,35 @@ H7_SERVER=../../target/debug/h7-server bun snap/golden.ts --repeat 2          # 
   plugins read the clock sets `H7_TEST_CLOCK` in `[env]`, which only a
   `testkit` server reads (h7-qa refuses any other).
 - Both sides start the same: the scenario's config with
-  `motion.reduced` on (unless it says), and its clients as the scene's
-  windows: a window's client says `kind = "tui"` (`[client.<name>]`),
-  a `ui.key` says the scene's size. Each scenario has its scene and each
-  scene its scenario (`clients/tui/test/golden.test.ts`).
+  `motion.reduced` on (unless it says), its `[env]` (the TUI's render
+  needs a `testkit` server too), and its clients as the scene's windows:
+  every client says hello as the TUI does (kind `tui`, the TUI's
+  capabilities, so no request lanes; h7-qa refuses another kind, an old
+  protocol or `no_hello`), a scenario that opens a stored chat is a
+  scene whose first window opens it (`chat`), and a `ui.key` says the
+  scene's size. Each scenario has its scene and each scene its scenario
+  (`clients/tui/test/golden.test.ts`).
 - `v1/<area>/<name>.jsonl` is what each client got, client by client
   and step by step: before each step that sends, the capture waits for
   every client to be quiet for one 300 ms window they share (a capture
   that is not quiet in 10 s fails), and what came before that step is
-  the steps' before it. Within a step: its events and transcripts in order (a paged
-  transcript put together), each thread's last `session_updated`, then
-  the UI pieces (a `ui.load` reply's too; notices and actions in order,
-  and the last state of each piece that lasts, by thread and where the
-  server keeps it: a status segment by slot and key, a panel by key, a
-  label by target).
+  the steps' before it. Within a step: its events, transcripts (a paged
+  transcript put together) and the UI pieces that do not last (notices,
+  actions, screens; a `ui.load` reply's too) in the order they came,
+  each thread's `session_updated` only where its last one came; then the
+  last state of each piece that lasts, by thread and where the server
+  keeps it (a status segment by slot and key, a panel by key, a label by
+  target). Last, the `claude` lines: what H7 answered fake-claude's
+  permission requests (`allow` or `deny`, from its `fake-claude.log`),
+  which no event carries.
 - `v1/<area>/<name>.txt` renders the same lines as text, one per event.
 - `v1/<area>/<name>.snap` is the TUI's render: the scene
   `clients/tui/snap/golden/<area>/<name>.scene.ts` plays the same
   scenario (its fixture, config, chats, scripts and repositories) in the
-  real TUI with `h7-snap`'s stage; a second window is `<name>.2.snap`.
+  real TUI with `h7-snap`'s stage; a second window is `<name>.2.snap`,
+  and a frame taken on the way is `<name>.<label>.snap` (an approval
+  scene's pending card: `<name>.pending.snap`). An approval scene also
+  fails unless fake-claude was told the answer it gave.
 
 Paths become `$WORK`, `$HOME7` and `$TEMP`, UUIDs `<id N>`, UI ids
 `<ui N>`, and clock readings (`since_ms`, `started_at`, `ended_at`,

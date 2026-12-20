@@ -13,15 +13,18 @@
 // or a scenario with no scene. --repeat N plays each scene N times and
 // fails if the frames differ. --out DIR keeps the frames the check drew
 // there, as qa/golden/v1 would have them (a play that differed from the
-// first as <name>.play<N>.snap).
+// first as <name>.play<N>.snap). A frame a scene takes on the way
+// (Stage.snap) is <name>.<label>.snap. The server gets the scenario's
+// [env] too; one that sets a testkit variable (H7_TEST_CLOCK) needs a
+// testkit build of H7_SERVER, as h7-qa does.
 // Exit 0: same (or written); 1: a difference or a failed scene; 2: setup error.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
-import { dirname, join, relative, resolve } from "node:path"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
+import { dirname, join, relative } from "node:path"
 
 import { canonicalHome } from "../src/connection/address"
 import type { Scene } from "./scene"
-import { NAME, playWindows } from "./stage"
+import { type Frame, NAME, STAGE_ENV, playWindows } from "./stage"
 import type { World } from "./world"
 
 const ROOT = join(import.meta.dir, "..", "..", "..")
@@ -35,6 +38,7 @@ export interface Scenario {
   config?: Record<string, unknown>
   scripts?: Record<string, string>
   repos?: Record<string, { branch: string; fake_claude?: string }>
+  env?: Record<string, string>
   step?: { send?: Record<string, unknown> }[]
 }
 
@@ -86,6 +90,10 @@ export function checkScenario(scenario: Scenario, cwd = ""): void {
     if (!relativePath(fixture)) throw new Error(`chats.${id}: ${JSON.stringify(fixture)} is not a relative path`)
   }
   if (scenario.fake_claude !== undefined && !relativePath(scenario.fake_claude)) throw new Error(`fake_claude: ${JSON.stringify(scenario.fake_claude)} is not a relative path`)
+  for (const [key, value] of Object.entries(scenario.env ?? {})) {
+    if (STAGE_ENV.some((own) => own.toLowerCase() === key.toLowerCase())) throw new Error(`env may not set ${key}: the stage sets it`)
+    if (typeof value !== "string") throw new Error(`env.${key} is not a string`)
+  }
   if (cwd !== "" && !plainName(cwd)) throw new Error(`the scene's cwd ${JSON.stringify(cwd)} is not a plain name`)
 }
 
@@ -117,12 +125,15 @@ function tomlValue(value: unknown): string {
   throw new Error(`config: ${JSON.stringify(value)} is not a plain value`)
 }
 
+/** A TOML key: bare when it can be, else quoted (a dot or a space would make another table, or no TOML). */
+const tomlKey = (key: string) => (/^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key))
+
 /** `table` as TOML under `[path]`, its tables after its values. */
 export function toml(table: Record<string, unknown>, path: string[] = []): string {
   const plain = (v: unknown) => typeof v !== "object" || v === null || Array.isArray(v)
   const entries = Object.entries(table)
-  let out = path.length && entries.some(([, v]) => plain(v)) ? `\n[${path.join(".")}]\n` : ""
-  for (const [k, v] of entries) if (plain(v)) out += `${k} = ${tomlValue(v)}\n`
+  let out = path.length && entries.some(([, v]) => plain(v)) ? `\n[${path.map(tomlKey).join(".")}]\n` : ""
+  for (const [k, v] of entries) if (plain(v)) out += `${tomlKey(k)} = ${tomlValue(v)}\n`
   for (const [k, v] of entries) if (!plain(v)) out += toml(v as Record<string, unknown>, [...path, k])
   return out
 }
@@ -165,7 +176,7 @@ export function goldenWorld(scenario: Scenario, scenarioDir: string, cwd = "") {
       mkdirSync(dirname(path), { recursive: true })
       writeFileSync(path, code)
     }
-    return { user, home, claudeDir, cwd: join(work, cwd) }
+    return { user, home, claudeDir, cwd: join(work, cwd), env: { ...(scenario.env ?? {}) } }
   }
 }
 
@@ -207,8 +218,23 @@ async function loadGolden(): Promise<[string, Scene][]> {
   return out
 }
 
-/** The `.snap` files of `id`: the first window's, then the others'. */
-const snapPath = (id: string, n: number) => join(GOLDEN, "v1", `${id}${n === 0 ? "" : `.${n + 1}`}.snap`)
+/** A `.snap` file of `id`: `suffix` is a frame's (see `Frame`). */
+const snapPath = (id: string, suffix: string) => join(GOLDEN, "v1", `${id}${suffix}.snap`)
+
+/** Whether `a` and `b` are one folder on disk, however they are spelled (`qa/golden/V1` on Windows and macOS). One that is not there is no other. */
+export function sameDir(a: string, b: string): boolean {
+  try {
+    return realpathSync.native(a) === realpathSync.native(b)
+  } catch {
+    return false
+  }
+}
+
+/** Variables only a testkit server reads (h7-qa's `TESTKIT_ENV`). */
+const TESTKIT_ENV = ["H7_TEST_CLOCK", "H7_TEST_SEED", "H7_CHAOS"]
+
+/** The first variable of `env` only a testkit server reads. */
+export const needsTestkit = (env: Record<string, string> = {}) => Object.keys(env).find((k) => TESTKIT_ENV.includes(k.toUpperCase()))
 
 /** Every `.snap` under `dir`, by path under qa/golden/v1. */
 function snaps(dir: string): string[] {
@@ -248,9 +274,11 @@ if (import.meta.main) {
     } else usage(`unknown argument ${a}`)
   }
   if (o.out && o.update) usage("--out goes with a check, not --update")
-  if (o.out && resolve(o.out) === resolve(GOLDEN, "v1")) usage("--out is qa/golden/v1 itself; the check would write what it compares")
+  if (o.out && sameDir(o.out, join(GOLDEN, "v1"))) usage("--out is qa/golden/v1 itself; the check would write what it compares")
   const server = process.env.H7_SERVER
   if (!server) usage("set H7_SERVER to a built h7-server, with fake-claude next to it")
+  let testkit: boolean | undefined
+  const isTestkit = () => (testkit ??= Bun.spawnSync([server, "--version"], { windowsHide: true }).stdout.toString().includes("+testkit"))
   const all = await loadGolden().catch((e) => usage(String(e)))
   const chosen = o.scene ? all.filter(([id]) => new Bun.Glob(o.scene!).match(id)) : all
   if (!chosen.length) usage(`no golden scene matches ${o.scene}`)
@@ -263,36 +291,38 @@ if (import.meta.main) {
       if (!existsSync(file)) throw new Error(`no scenario ${relative(ROOT, file)}`)
       const scenario = Bun.TOML.parse(readFileSync(file, "utf8")) as Scenario
       checkSize(scenario, scene.size)
+      const key = needsTestkit(scenario.env)
+      if (key && !isTestkit()) throw new Error(`env sets ${key}, which only a testkit server reads: build it with \`cargo build -p h7-server --features testkit\``)
       const make = goldenWorld(scenario, dir, scene.cwd)
-      const plays: string[][] = []
+      const plays: Frame[][] = []
       for (let i = 0; i < o.repeat; i++) plays.push(await playWindows(server, scene, make))
       const first = plays[0]!
-      const keep = (frames: string[], name: string) => {
-        if (!o.out) return
-        for (const [n, frame] of frames.entries()) {
-          const path = join(o.out, relative(join(GOLDEN, "v1"), snapPath(name, n)))
-          mkdirSync(dirname(path), { recursive: true })
-          writeFileSync(path, frame)
-        }
-      }
-      keep(first, id)
-      const other = plays.findIndex((p) => p.join("\n") !== first.join("\n"))
-      if (other > 0) {
-        keep(plays[other]!, `${id}.play${other + 1}`)
-        throw new Error(`play ${other + 1} of ${o.repeat} drew another frame`)
-      }
-      for (const [n, frame] of first.entries()) {
-        const path = snapPath(id, n)
+      const flat = (frames: Frame[]) => frames.map((f) => `${f.suffix}\n${f.text}`).join("\n")
+      const other = plays.findIndex((p) => flat(p) !== flat(first))
+      // Every baseline is read before anything is kept in --out.
+      let why: string | undefined
+      for (const frame of first) {
+        const path = snapPath(id, frame.suffix)
         written.add(relative(join(GOLDEN, "v1"), path).replaceAll("\\", "/"))
-        if (o.update) {
-          mkdirSync(dirname(path), { recursive: true })
-          writeFileSync(path, frame)
-          continue
-        }
+        if (o.update) continue
         const was = existsSync(path) ? readFileSync(path, "utf8").replaceAll("\r\n", "\n") : ""
-        const why = difference(was, frame)
-        if (why) throw new Error(`${relative(ROOT, path)} differs at ${why}`)
+        const at = difference(was, frame.text)
+        if (at && !why) why = `${relative(ROOT, path)} differs at ${at}`
       }
+      const keep = (frames: Frame[], name: string, dir: string) => {
+        for (const frame of frames) {
+          const path = join(dir, relative(join(GOLDEN, "v1"), snapPath(name, frame.suffix)))
+          mkdirSync(dirname(path), { recursive: true })
+          writeFileSync(path, frame.text)
+        }
+      }
+      if (o.out) {
+        keep(first, id, o.out)
+        if (other > 0) keep(plays[other]!, `${id}.play${other + 1}`, o.out)
+      }
+      if (other > 0) throw new Error(`play ${other + 1} of ${o.repeat} drew another frame`)
+      if (why) throw new Error(why)
+      if (o.update) keep(first, id, join(GOLDEN, "v1"))
       console.log(`${o.update ? "wrote" : "same "} ${id}`)
     } catch (e) {
       bad++

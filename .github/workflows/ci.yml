@@ -422,11 +422,13 @@ jobs:
           fi
 
   # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
-  # with their baselines. In `ci.needs`, but only the ubuntu leg can fail
-  # it (the others continue on error). The ubuntu leg is the reference: on a pull request it also draws the pictures of what
+  # with their baselines. In `ci.needs`. Only the ubuntu leg's scene steps
+  # can fail it (the others' continue on error): the ubuntu leg is the
+  # reference, and on a pull request it also draws the pictures of what
   # changed since the base (`snap-report`, which snap-comment.yml posts).
   # The other systems compare without failing, so a difference between
-  # systems shows in their summaries.
+  # systems shows in their summaries. The golden captures' renders must
+  # match on every system.
   snap:
     name: snap (${{ matrix.os }})
     needs: changes
@@ -436,7 +438,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       # Same as the rust job, so its cache key matches.
@@ -452,13 +453,16 @@ jobs:
         with:
           shared-key: rust
           save-if: false
-      - run: cargo build --locked -p h7-server -p fake-claude -p h7-snap
+      # testkit: a golden scenario's [env] sets H7_TEST_CLOCK (as in the qa
+      # job); with none of its variables set, the server is any other build.
+      - run: cargo build --locked -p h7-server -p fake-claude -p h7-snap --features h7-server/testkit
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm ci
         working-directory: clients/tui
       - name: Draw the scenes
+        continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
         working-directory: clients/tui
         env:
           H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
@@ -538,6 +542,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       - name: The scenes match their baselines
+        continue-on-error: ${{ matrix.os != 'ubuntu-latest' }}
         env:
           CODE: ${{ steps.check.outputs.code }}
         run: test "$CODE" = 0

@@ -6,8 +6,8 @@ export default {
   name: "golden-chats-fork",
   size: [100, 30],
   world: "golden",
+  chat: "00000000-0000-0000-0000-000000000000",
   async play(s) {
-    await s.app.open("00000000-0000-0000-0000-000000000000")
     const stored = s.app.session?.session_id
     s.type("/fork try2")
     s.press(key("enter"))

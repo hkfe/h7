@@ -14,6 +14,8 @@ export interface Scene {
   world: "acme" | "golden"
   /** A golden scene's first window opens in this folder of the work folder. */
   cwd?: string
+  /** The stored chat the first window opens (default: a new chat), as its scenario's `session.open` with `chat_id`. */
+  chat?: string
   /** Cells left out of comparisons (an escape hatch, printed by h7-snap check). */
   mask?: Mask[]
   play(s: Stage): Promise<void>
@@ -33,4 +35,6 @@ export interface Stage {
   world: World
   /** Another window on the same server, in `cwd`; its frame is taken too, after this one's. */
   window(cwd: string): Promise<Stage>
+  /** Takes the first window's frame now, as `<name>.<label>.snap` (a golden scene's moment on the way: a pending card). */
+  snap(label: string): Promise<void>
 }

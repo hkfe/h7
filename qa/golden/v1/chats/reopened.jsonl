@@ -15,5 +15,5 @@
 {"client":"a","event":{"kind":"usage","output_tokens":5},"seq":9,"session_id":"s1-1","type":"event"}
 {"client":"a","event":{"context_used":35484,"context_window":0,"cost_usd":0.0,"duration_ms":0,"kind":"turn_ended","usage":null},"seq":10,"session_id":"s1-1","type":"event"}
 {"client":"a","event":{"busy":false,"kind":"status","mode":"default","model":"claude-haiku-5-5"},"seq":11,"session_id":"s1-1","type":"event"}
-{"client":"a","event":{"kind":"session_updated","session":{"attached_clients":0,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"session_id":"s1-1","since_ms":0,"title":"Fake answer","waiting":false}},"seq":11,"session_id":"s1-1","type":"event"}
+{"client":"a","event":{"kind":"session_updated","session":{"attached_clients":1,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"session_id":"s1-1","since_ms":0,"title":"Fake answer","waiting":false}},"seq":11,"session_id":"s1-1","type":"event"}
 {"client":"a","piece":{"key":"status/init.luau","kind":"status","spans":[{"style":{"fg":"t2"},"text":"haiku 5.5"},{"style":{"fg":"t4"},"text":" · "},{"style":{"fg":"t2"},"text":"35k context"}],"text":"haiku 5.5 · 35k context"},"session_id":"s1-1","type":"ui","ui_id":"<ui 5>"}

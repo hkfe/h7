@@ -29,7 +29,11 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["qa/scenarios/smoke/open-send.toml"]), {"rust", "e2e", "qa", "snap"})
         self.assertEqual(runs(["protocol/conformance/hello-v6.toml"]), {"rust", "e2e", "qa", "snap"})
         # The golden captures: h7-qa parses their scenarios and checks them.
-        self.assertEqual(runs(["qa/golden/v1/transcript/text.jsonl"]), {"rust", "e2e", "qa", "snap"})
+        self.assertEqual(runs(["qa/golden/v1/transcript/text.jsonl"]), {"rust", "tui", "e2e", "qa", "snap"})
+        # The TUI's tests read the golden frames.
+        self.assertIn("tui", runs(["qa/golden/v1/transcript/tool-kinds.snap"]))
+        # h7-qa checks the TUI's capabilities.
+        self.assertIn("rust", runs(["clients/tui/src/connection/declare.ts"]))
         # Their TUI render is drawn in the snap job, which every TUI change runs.
         self.assertIn("snap", runs(["clients/tui/snap/golden/chats/fork.scene.ts"]))
         self.assertIn("snap", runs(["qa/golden/v1/chats/fork.snap"]))

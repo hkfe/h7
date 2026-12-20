@@ -184,18 +184,37 @@ fn with_placeholders(text: &str, paths: &[(&str, String)]) -> String {
 }
 
 /// Where a path that goes on at `from` ends: at a quote, a bracket or
-/// other white space, or at a space unless the word after it has a `\`
-/// (a folder with a space in its name: `My Folder\a.txt`).
+/// other white space, or at a space unless one of the next few words has a
+/// `\` (a folder with spaces in its name: `My Nice Folder\a.txt`). A word
+/// that starts a path of its own (`C:\x`, `\x`) ends the look.
 fn path_end(text: &str, from: usize) -> usize {
+    /// The most words a folder name with spaces may have after its first.
+    const WORDS: usize = 4;
     let stop = |c: char| c.is_whitespace() || "\"'`<>|()[]{}".contains(c);
     let word = |at: usize| text[at..].find(stop).map_or(text.len(), |n| at + n);
+    let starts_path = |w: &str| {
+        let b = w.as_bytes();
+        w.starts_with(['\\', '/']) || (b.len() > 2 && b[1] == b':' && b[0].is_ascii_alphabetic())
+    };
     let mut end = word(from);
-    while text[end..].starts_with(' ') {
-        let next = word(end + 1);
-        if !text[end + 1..next].contains('\\') {
-            break;
+    'more: loop {
+        let mut at = end;
+        for _ in 0..WORDS {
+            if !text[at..].starts_with(' ') {
+                break 'more;
+            }
+            let next = word(at + 1);
+            let w = &text[at + 1..next];
+            if w.is_empty() || starts_path(w) {
+                break 'more;
+            }
+            at = next;
+            if w.contains('\\') {
+                end = at;
+                continue 'more;
+            }
         }
-        end = next;
+        break;
     }
     end
 }
@@ -259,39 +278,46 @@ pub fn client_lines(got: &Got, paths: &[(&str, String)], names: &mut Names) -> V
     out
 }
 
-/// One step's lines in a stable order: its events and transcripts as they
-/// came; then each thread's last snapshot (`session_updated`); then the
-/// pieces that do not last (notices, actions), in order; then, for each
-/// thread and piece that lasts (see [`lasting`]), the last state it
-/// showed. Whether a piece or an event comes first, and which states a
-/// plugin shows on the way, depend on timing; where it settles by the
-/// next step does not. UI ids are numbered on from `ui`.
+/// One step's lines in a stable order: its events, transcripts and the
+/// pieces that do not last (notices, actions, screens) where they came,
+/// each thread's snapshot (`session_updated`) only where its last one
+/// came; then, for each thread and piece that lasts (see [`lasting`]), the
+/// last state it showed. Which states a plugin shows on the way to its
+/// last, and when, depend on timing; where it settles by the next step
+/// does not. UI ids are numbered on from `ui`.
 pub fn arrange(lines: Vec<Value>, ui: &mut usize) -> Vec<Value> {
-    let (pieces, events): (Vec<Value>, Vec<Value>) =
-        lines.into_iter().partition(|l| l["type"] == "ui");
-    let mut snapshots: BTreeMap<String, Value> = BTreeMap::new();
-    let mut out = Vec::new();
-    for line in events {
-        if line["event"]["kind"] == "session_updated" {
-            let session = line["session_id"].as_str().unwrap_or_default();
-            snapshots.insert(session.to_string(), line);
-        } else {
-            out.push(line);
+    let snapshot_of = |line: &Value| {
+        (line["type"] == "event" && line["event"]["kind"] == "session_updated")
+            .then(|| line["session_id"].as_str().unwrap_or_default().to_string())
+    };
+    let lasting_of = |line: &Value| {
+        let (place, key) = lasting(&line["piece"]).filter(|_| line["type"] == "ui")?;
+        let session = line["session_id"].as_str().unwrap_or_default().to_string();
+        Some((session, place, key))
+    };
+    let mut last_snapshot: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(session) = snapshot_of(line) {
+            last_snapshot.insert(session, i);
         }
     }
-    out.extend(snapshots.into_values());
     let mut keyed: BTreeMap<(String, String, String), Value> = BTreeMap::new();
-    let mut loose = Vec::new();
-    for piece in pieces {
-        match lasting(&piece["piece"]) {
-            Some((place, key)) => {
-                let session = piece["session_id"].as_str().unwrap_or_default();
-                keyed.insert((session.to_string(), place, key), piece);
-            }
-            None => loose.push(piece),
+    let mut out = Vec::new();
+    for (i, mut line) in lines.into_iter().enumerate() {
+        if let Some(key) = lasting_of(&line) {
+            keyed.insert(key, line);
+            continue;
         }
+        if snapshot_of(&line).is_some_and(|session| last_snapshot[&session] != i) {
+            continue;
+        }
+        if line["type"] == "ui" {
+            *ui += 1;
+            line["ui_id"] = Value::from(format!("<ui {ui}>"));
+        }
+        out.push(line);
     }
-    for mut piece in loose.into_iter().chain(keyed.into_values()) {
+    for mut piece in keyed.into_values() {
         *ui += 1;
         piece["ui_id"] = Value::from(format!("<ui {ui}>"));
         out.push(piece);
@@ -314,6 +340,33 @@ fn lasting(piece: &Value) -> Option<(String, String)> {
     }
 }
 
+/// What H7 answered fake-claude's permission requests (the
+/// `control_response`s with a `behavior` in its `fake-claude.log`), in
+/// order, as `answer` lines of the client `claude`: the decision the
+/// thread's events do not carry. `logs` are by folder (see
+/// `runner::Capture::claude_logs`).
+pub fn answers(
+    logs: &[(String, String)],
+    paths: &[(&str, String)],
+    names: &mut Names,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (at, log) in logs {
+        for line in log.lines() {
+            let Ok(message) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let answer = &message["response"]["response"];
+            if message["type"] == "control_response" && answer.get("behavior").is_some() {
+                let line =
+                    json!({"client": "claude", "type": "answer", "at": at, "answer": answer});
+                out.push(stable(&line, paths, names));
+            }
+        }
+    }
+    out
+}
+
 /// One line of the text render per captured line (one per event for a
 /// transcript).
 pub fn render(lines: &[Value]) -> String {
@@ -330,6 +383,17 @@ pub fn render(lines: &[Value]) -> String {
             Some("ui") => {
                 let at = format!("ui {}", line["ui_id"].as_str().unwrap_or("?"));
                 out.push_str(&row(client, &at, &line["piece"]));
+            }
+            Some("answer") => {
+                // `behavior` (allow, deny) as the kind.
+                let mut answer = line["answer"].clone();
+                if let Some(object) = answer.as_object_mut()
+                    && let Some(behavior) = object.remove("behavior")
+                {
+                    object.insert("kind".into(), behavior);
+                }
+                let at = format!("answer {}", line["at"].as_str().unwrap_or("?"));
+                out.push_str(&row(client, &at, &answer));
             }
             Some("transcript") => {
                 let at = format!("{session} transcript");
@@ -473,8 +537,7 @@ pub async fn run(args: &[String]) -> ExitCode {
     };
     let scenarios = args.dir.join("scenarios");
     let v1 = args.dir.join("v1");
-    let absolute = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    if (args.out.as_deref()).is_some_and(|out| absolute(out) == absolute(&v1)) {
+    if (args.out.as_deref()).is_some_and(|out| same_dir(out, &v1)) {
         eprintln!("h7-qa golden: --out is v1 itself; the check would write what it compares");
         return ExitCode::from(2);
     }
@@ -522,6 +585,16 @@ pub async fn run(args: &[String]) -> ExitCode {
     }
 }
 
+/// Whether `a` and `b` are one folder on disk, however they are spelled
+/// (`qa/golden/V1` is `qa/golden/v1` on Windows and macOS). A folder that
+/// is not there is no other.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Runs one scenario (`--repeat` times) and writes, or checks, its
 /// `.jsonl` and `.txt` in `v1`.
 async fn capture_one(
@@ -531,39 +604,61 @@ async fn capture_one(
     bins: &Bins,
     args: &Args,
 ) -> Result<(), String> {
-    let mut first: Option<(String, String)> = None;
-    for n in 1..=args.repeat {
+    let mut runs: Vec<(String, String)> = Vec::new();
+    for _ in 0..args.repeat {
         let now = capture(file, bins).await?;
-        if let Some((jsonl, _)) = &first {
-            if let Some(why) = first_difference(jsonl, &now.0) {
-                if let Some(out) = &args.out {
-                    write_capture(out, &format!("{name}.run{n}"), &now)?;
-                }
-                return Err(format!("capture {n} differs from capture 1 at {why}"));
-            }
-            continue;
+        let differs = runs.first().is_some_and(|first| first.0 != now.0);
+        runs.push(now);
+        if differs {
+            break;
         }
-        if let Some(out) = &args.out {
-            write_capture(out, name, &now)?;
-        }
-        first = Some(now);
     }
-    let Some((jsonl, text)) = first else {
+    if !args.check {
+        return write_capture(v1, name, &runs[0]);
+    }
+    check(v1, args.out.as_deref(), name, &runs)
+}
+
+/// Compares the first of `runs` with its capture in `v1`, and only then
+/// keeps the runs in `out` (the first as `name`, a later one that differed
+/// from it as `<name>.run<N>`): whatever `out` is, what was compared was
+/// read before anything was written.
+fn check(
+    v1: &Path,
+    out: Option<&Path>,
+    name: &str,
+    runs: &[(String, String)],
+) -> Result<(), String> {
+    let Some(first) = runs.first() else {
         return Err("no capture".into());
     };
-    if !args.check {
-        return write_capture(v1, name, &(jsonl, text));
-    }
-    for (extension, now) in [("jsonl", &jsonl), ("txt", &text)] {
+    let mut verdict = Ok(());
+    for (extension, now) in [("jsonl", &first.0), ("txt", &first.1)] {
         let path = output(v1, name, extension);
-        let was = std::fs::read_to_string(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?
-            .replace("\r\n", "\n");
+        let was = match std::fs::read_to_string(&path) {
+            Ok(was) => was.replace("\r\n", "\n"),
+            Err(e) => {
+                verdict = Err(format!("{}: {e}", path.display()));
+                break;
+            }
+        };
         if let Some(why) = first_difference(&was, now) {
-            return Err(format!("{} differs at {why}", path.display()));
+            verdict = Err(format!("{} differs at {why}", path.display()));
+            break;
         }
     }
-    Ok(())
+    let other = (runs.iter().enumerate().skip(1)).find(|(_, run)| run.0 != first.0);
+    if let Some((i, run)) = other {
+        let why = first_difference(&first.0, &run.0).unwrap_or_default();
+        verdict = Err(format!("capture {} differs from capture 1 at {why}", i + 1));
+    }
+    if let Some(out) = out {
+        write_capture(out, name, first)?;
+        if let Some((i, run)) = other {
+            write_capture(out, &format!("{name}.run{}", i + 1), run)?;
+        }
+    }
+    verdict
 }
 
 /// Writes a capture's `.jsonl` and `.txt` as `name` under `dir`.
@@ -585,6 +680,7 @@ async fn capture(file: &Path, bins: &Bins) -> Result<(String, String), String> {
         settle: Duration::ZERO,
         checkpoints: true,
         reduced_motion: true,
+        as_tui: true,
     };
     let capture = runner::capture(file, bins, &options).await;
     if let Some(failure) = &capture.outcome.failure {
@@ -596,9 +692,10 @@ async fn capture(file: &Path, bins: &Bins) -> Result<(String, String), String> {
     }
     let paths: Vec<(&str, String)> = capture.paths.clone();
     let mut names = Names::default();
-    let lines: Vec<Value> = (capture.clients.iter())
+    let mut lines: Vec<Value> = (capture.clients.iter())
         .flat_map(|got| client_lines(got, &paths, &mut names))
         .collect();
+    lines.extend(answers(&capture.claude_logs, &paths, &mut names));
     let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
     let text = render(&lines);
     Ok((jsonl, text))
@@ -748,7 +845,16 @@ mod tests {
             stable("wrote C:\\tmp\\work\\My Folder\\a.txt and more"),
             "wrote $WORK/My Folder/a.txt and more"
         );
+        assert_eq!(
+            stable("in C:\\tmp\\work\\My Nice Folder\\a.txt"),
+            "in $WORK/My Nice Folder/a.txt"
+        );
+        assert_eq!(
+            stable("C:\\tmp\\work\\b and then the rest"),
+            "$WORK/b and then the rest"
+        );
         assert_eq!(stable("C:\\tmp\\work\\b and C:\\x"), "$WORK/b and C:\\x");
+        assert_eq!(stable("C:\\tmp\\work\\b and \\x\\y"), "$WORK/b and \\x\\y");
         assert_eq!(stable("\"\\\\?\\C:\\tmp\\work\\c.txt\""), "\"$WORK/c.txt\"");
         let unc = [("$WORK", "\\\\srv\\share\\work".to_string())];
         assert_eq!(
@@ -758,7 +864,7 @@ mod tests {
     }
 
     #[test]
-    fn pieces_follow_the_events_and_a_keyed_piece_keeps_its_last_state() {
+    fn notices_stay_among_the_events_and_a_keyed_piece_keeps_its_last_state() {
         let piece = |id: &str, key: &str, text: &str| json!({"type":"ui","ui_id":id,"session_id":"s1-1","piece":{"kind":"status","key":key,"text":text}});
         let notice = |id: &str, text: &str| json!({"type":"ui","ui_id":id,"piece":{"kind":"notice","text":text}});
         let event = |seq: u64| json!({"type":"event","session_id":"s1-1","seq":seq,"event":{"kind":"text"}});
@@ -776,8 +882,8 @@ mod tests {
             arrange(lines, &mut ui),
             vec![
                 event(1),
-                event(2),
                 notice("<ui 1>", "one"),
+                event(2),
                 notice("<ui 2>", "two"),
                 piece("<ui 3>", "agents/init.luau", "a"),
                 piece("<ui 4>", "status/init.luau", "y"),
@@ -847,7 +953,18 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_keeps_its_last_snapshot_after_its_events() {
+    fn swapping_an_action_and_an_event_changes_the_capture() {
+        let action = json!({"type":"ui","ui_id":"u1","piece":{"kind":"action","name":"open_session","arg":"s1-2"}});
+        let event = json!({"type":"event","session_id":"s1-1","seq":1,"event":{"kind":"text"}});
+        let one = arrange(vec![action.clone(), event.clone()], &mut 0);
+        let other = arrange(vec![event, action], &mut 0);
+        assert_ne!(one, other);
+        assert_eq!(one[0]["type"], "ui");
+        assert_eq!(other[0]["type"], "event");
+    }
+
+    #[test]
+    fn a_thread_keeps_its_last_snapshot_where_it_came() {
         let snapshot = |seq: u64, title: &str| json!({"type":"event","session_id":"s1-1","seq":seq,"event":{"kind":"session_updated","session":{"title":title}}});
         let event = |seq: u64| json!({"type":"event","session_id":"s1-1","seq":seq,"event":{"kind":"text"}});
         let lines = vec![
@@ -858,7 +975,7 @@ mod tests {
         ];
         assert_eq!(
             arrange(lines, &mut 0),
-            vec![event(2), event(4), snapshot(3, "Fake answer")]
+            vec![event(2), snapshot(3, "Fake answer"), event(4)]
         );
     }
 
@@ -936,6 +1053,27 @@ mod tests {
     }
 
     #[test]
+    fn what_h7_answered_fake_claude_is_kept() {
+        let log = [
+            r#"{"type":"user","message":{"role":"user","content":"write it"}}"#,
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"r1"}}"#,
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"ab290d7b-95b7-4d0c-8b12-cdc18fa956f8","response":{"behavior":"deny","message":"no"}}}"#,
+            "not json",
+        ]
+        .join("\n");
+        let lines = answers(&[(".".into(), log)], &[], &mut Names::default());
+        assert_eq!(
+            lines,
+            vec![json!({"client":"claude","type":"answer","at":".",
+                "answer":{"behavior":"deny","message":"no"}})]
+        );
+        assert_eq!(
+            render(&lines),
+            "claude  answer .  deny  {\"message\":\"no\"}\n"
+        );
+    }
+
+    #[test]
     fn the_render_has_a_line_per_capture_line() {
         let lines = [
             json!({"client":"a","type":"event","session_id":"<id 1>","seq":1,"event":{"kind":"text","text":"pong"}}),
@@ -997,6 +1135,37 @@ mod tests {
     }
 
     #[test]
+    fn out_is_v1_however_it_is_spelled() {
+        let dir = std::env::temp_dir().join(format!("h7-qa-golden-same-{}", std::process::id()));
+        let v1 = dir.join("v1");
+        std::fs::create_dir_all(&v1).unwrap();
+        let spelled = dir.join("v1").join("..").join("v1");
+        assert!(same_dir(&spelled, &v1));
+        if cfg!(windows) {
+            assert!(same_dir(&dir.join("V1"), &v1));
+        }
+        assert!(!same_dir(&dir.join("kept"), &v1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_check_reads_its_baseline_before_it_keeps_what_it_captured() {
+        let v1 = std::env::temp_dir().join(format!("h7-qa-golden-check-{}", std::process::id()));
+        let baseline = ("{\"was\":1}\n".to_string(), "was\n".to_string());
+        write_capture(&v1, "a/b", &baseline).unwrap();
+        let now = ("{\"now\":1}\n".to_string(), "now\n".to_string());
+        // `--out` is v1 itself: the check still fails, on what was there.
+        let why = check(&v1, Some(&v1), "a/b", std::slice::from_ref(&now)).unwrap_err();
+        assert!(why.contains("differs at line 1"), "{why}");
+        // The same capture passes, and a second run that differed fails.
+        let same = check(&v1, None, "a/b", std::slice::from_ref(&now));
+        let twice = check(&v1, None, "a/b", &[now.clone(), baseline.clone()]);
+        let _ = std::fs::remove_dir_all(&v1);
+        assert!(same.is_ok(), "{same:?}");
+        assert!(twice.unwrap_err().contains("capture 2 differs"));
+    }
+
+    #[test]
     fn a_capture_is_written_as_v1_has_it() {
         let dir = std::env::temp_dir().join(format!("h7-qa-golden-out-{}", std::process::id()));
         let capture = ("{}\n".to_string(), "a  step 1\n".to_string());
@@ -1041,5 +1210,34 @@ mod tests {
                 assert!(path.is_file(), "{} has no capture", path.display());
             }
         }
+    }
+
+    #[test]
+    fn every_golden_thread_has_its_window_attached() {
+        // The TUI's thread counts its window; a capture's must too.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa/golden/v1");
+        let mut dirs = vec![dir];
+        let mut seen = 0;
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "jsonl") {
+                    continue;
+                }
+                for line in std::fs::read_to_string(&path).unwrap().lines() {
+                    let line: Value = serde_json::from_str(line).unwrap();
+                    let attached = &line["event"]["session"]["attached_clients"];
+                    if line["event"]["kind"] == "session_updated" && !attached.is_null() {
+                        seen += 1;
+                        assert!(attached.as_u64() >= Some(1), "{}: {line}", path.display());
+                    }
+                }
+            }
+        }
+        assert!(seen > 0);
     }
 }

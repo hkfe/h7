@@ -82,14 +82,24 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 /** Plays `scene` with `server` (fake-claude next to it) and returns its `.snap` text. */
 export async function play(serverPath: string, scene: Scene): Promise<string> {
   const [frame] = await playWindows(serverPath, scene, acme)
-  return frame!
+  return frame!.text
 }
 
+/** A frame a scene drew: `suffix` is `` for the first window's last frame, `.2` on for the other windows', `.<label>` for one taken on the way. */
+export interface Frame {
+  suffix: string
+  text: string
+}
+
+/** What a scene's world may not set in the server's environment: the stage sets it. */
+export const STAGE_ENV = ["HOME", "USERPROFILE", "H7_HOME", "CLAUDE_CONFIG_DIR", "H7_NOTIFY_SINK", "H7_NOTIFY", "TZ", "LANG"]
+
 /**
- * Plays `scene` in the world `make` makes and returns the `.snap` text of
- * each window: the first, then those the scene opened, in order.
+ * Plays `scene` in the world `make` makes and returns the frames of each
+ * window: the first, then those the scene opened, in order; then those
+ * the scene took on the way (`Stage.snap`).
  */
-export async function playWindows(serverPath: string, scene: Scene, make: (temp: string, fakeClaude: string) => World): Promise<string[]> {
+export async function playWindows(serverPath: string, scene: Scene, make: (temp: string, fakeClaude: string) => World): Promise<Frame[]> {
   const exe = process.platform === "win32" ? ".exe" : ""
   // Absolute: the server works in its home, not here.
   const server = resolve(serverPath)
@@ -110,6 +120,7 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
             // Nothing of the machine's own: its home, Claude folder, zone.
             env: {
               ...process.env,
+              ...world.env,
               HOME: world.user,
               USERPROFILE: world.user,
               H7_HOME: world.home,
@@ -138,15 +149,17 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
       }
     }
     const apps: App[] = []
-    /** A window in `cwd`: its app, opened, and a stage for it. */
-    const open = async (cwd: string): Promise<Stage> => {
+    const taken: Frame[] = []
+    let snapFirst: ((label: string) => Promise<void>) | undefined
+    /** A window in `cwd` (opening `chat`, else a new chat): its app, opened, and a stage for it. */
+    const open = async (cwd: string, chat?: string): Promise<Stage> => {
       const client = await connect()
       let turns = 0
       client.onEvent((m) => {
         if (m.event.kind === "turn_ended") turns++
       })
       const app = new App(client, { cwd, version: "0.0.0", home: world.user, now: () => clock })
-      await app.open()
+      await app.open(chat)
       apps.push(app)
       const stage: Stage = {
         app,
@@ -170,30 +183,39 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
           clock += ms
           for (const a of apps) a.changed()
         },
-        window: open,
+        window: (cwd) => open(cwd),
+        snap: async (label) => {
+          if (!/^[a-z0-9-]{1,20}$/.test(label)) throw new Error(`a frame's label must match ^[a-z0-9-]{1,20}$: ${label}`)
+          if (app !== apps[0] || !snapFirst) throw new Error("only the first window's frame is taken on the way")
+          await snapFirst(label)
+        },
       }
       return stage
     }
-    const first = await open(world.cwd)
+    const first = await open(world.cwd, scene.chat)
     const [cols, rows] = scene.size
-    const frames: string[] = []
+    const frames: Frame[] = []
     const setup = await testRender(() => <Window app={first.app} />, { width: cols, height: rows })
+    snapFirst = async (label) => {
+      if (taken.some((f) => f.suffix === `.${label}`)) throw new Error(`two frames labelled ${label}`)
+      taken.push({ suffix: `.${label}`, text: writeSnap(scene.name, posixSeparators(await settle(setup, first.app)), scene.mask ?? []) })
+    }
     try {
       await scene.play(first)
-      frames.push(writeSnap(scene.name, posixSeparators(await settle(setup, first.app)), scene.mask ?? []))
+      frames.push({ suffix: "", text: writeSnap(scene.name, posixSeparators(await settle(setup, first.app)), scene.mask ?? []) })
     } finally {
       setup.renderer.destroy()
     }
     // The other windows, one at a time.
-    for (const app of apps.slice(1)) {
+    for (const [i, app] of apps.slice(1).entries()) {
       const other = await testRender(() => <Window app={app} />, { width: cols, height: rows })
       try {
-        frames.push(writeSnap(scene.name, posixSeparators(await settle(other, app)), scene.mask ?? []))
+        frames.push({ suffix: `.${i + 2}`, text: writeSnap(scene.name, posixSeparators(await settle(other, app)), scene.mask ?? []) })
       } finally {
         other.renderer.destroy()
       }
     }
-    return frames
+    return [...frames, ...taken]
   } finally {
     // Each step bounded, and the folder goes whatever happened before.
     try {
