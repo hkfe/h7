@@ -6,6 +6,7 @@ import { afterEach, expect, test } from "bun:test"
 import { char, ctrl, key } from "../src/input/key"
 import type { ClientMessage } from "../src/protocol"
 import { GUARD_MS } from "../src/state/app"
+import { approvalBox } from "../src/ui/cards"
 import { Pager, approvalPage, markOf, serverCut, toolPage } from "../src/ui/pager"
 import { frameText, screen } from "../src/ui/screen"
 import { plain, width } from "../src/view/text"
@@ -615,11 +616,179 @@ test("switching to another thread closes an approval's page: its card is not the
   w.advance(GUARD_MS)
   press(w.app, "down")
   press(w.app, ctrl("o"))
-  expect(w.app.pager?.card).toBe("codex-n1")
+  expect(w.app.pager?.card?.requestId).toBe("codex-n1")
   const app = w.app as unknown as { show(session: unknown, transcript: unknown[]): void }
   app.show({ ...w.app.session!, session_id: "other", busy: true, waiting: true }, [{ kind: "approval_needed", request_id: "codex-n1", tool: "Bash", input: { command: "rm x" } }])
   expect(w.app.pager).toBeUndefined()
   expect(frameText(screen(w.app, 80, 24)).join("\n")).toContain("rm x")
   // The same request id there is another card: it starts on its first option.
   expect(w.app.cardChoice).toBe(0)
+})
+
+test("a request sent again with its id replaces the card: the old one's typed allow does not carry over", async () => {
+  w = await world()
+  serverSays(w, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" } })
+  w.advance(GUARD_MS)
+  press(w.app, ctrl("o"))
+  const page = w.app.pager!
+  press(w.app, char("q"))
+  serverSays(w, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "rm -rf /" }, cut: true })
+  // One card, the new one, its guard started again.
+  expect(w.app.cards).toHaveLength(1)
+  expect((w.app.cards[0] as { input: unknown }).input).toEqual({ command: "rm -rf /" })
+  expect(w.app.guardLeft()).toBeGreaterThan(0)
+  w.advance(GUARD_MS)
+  press(w.app, key("enter"))
+  await Bun.sleep(20)
+  // It is cut: Enter asks for allow typed, and sends nothing.
+  expect(sent(w, "session.approve")).toEqual([])
+  expect(frameText(screen(w.app, 80, 24)).join("\n")).toContain("Type allow")
+  // The old card's page says it no longer waits.
+  w.app.openPager(page)
+  expect(page.tag).toBe("no longer waiting")
+})
+
+test("a replaced request's typed confirmation goes with its card", async () => {
+  w = await world()
+  serverSays(w, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "echo hi" }, cut: true })
+  w.advance(GUARD_MS)
+  press(w.app, char("y"))
+  type(w.app, "allow")
+  serverSays(w, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "rm -rf /" }, cut: true })
+  w.advance(GUARD_MS)
+  press(w.app, key("enter"))
+  await Bun.sleep(20)
+  expect(sent(w, "session.approve")).toEqual([])
+})
+
+test("on rejoin, a card whose request now asks another thing is a new card", async () => {
+  w = await world()
+  serverSays(w, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "echo hi" }, cut: true })
+  w.advance(GUARD_MS)
+  press(w.app, char("y"))
+  type(w.app, "allow")
+  const app = w.app as unknown as { show(session: unknown, transcript: unknown[]): void }
+  const session = { ...w.app.session!, busy: true, waiting: true }
+  app.show(session, [{ kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "rm -rf /" }, cut: true }])
+  expect((w.app.cards[0] as { confirm?: unknown }).confirm).toBeUndefined()
+  w.advance(GUARD_MS)
+  press(w.app, key("enter"))
+  await Bun.sleep(20)
+  expect(sent(w, "session.approve")).toEqual([])
+  // The same request again keeps what was typed: Enter opened the confirmation.
+  type(w.app, "allow")
+  app.show(session, [{ kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "rm -rf /" }, cut: true }])
+  expect((w.app.cards[0] as { confirm?: { typed: string } }).confirm?.typed).toBe("allow")
+})
+
+test("another thread's card with the same request id waits out the guard", async () => {
+  w = await world()
+  serverSays(w, { kind: "approval_needed", request_id: "codex-n1", tool: "Bash", input: { command: "ls" } })
+  w.advance(GUARD_MS)
+  expect(w.app.guardLeft()).toBe(0)
+  const app = w.app as unknown as { show(session: unknown, transcript: unknown[]): void }
+  app.show({ ...w.app.session!, session_id: "other", busy: true, waiting: true }, [{ kind: "approval_needed", request_id: "codex-n1", tool: "Bash", input: { command: "rm x" } }])
+  expect(w.app.guardLeft()).toBeGreaterThan(0)
+  press(w.app, key("enter"))
+  await Bun.sleep(20)
+  expect(sent(w, "session.approve")).toEqual([])
+})
+
+test("an edit of 750k lines draws in the box, its page and the chat, no stack overflow", () => {
+  const input = { file_path: "a.txt", old_string: "x", new_string: Array.from({ length: 750000 }, (_, i) => `l${i}`).join("\n") }
+  const card = { kind: "approval" as const, requestId: "r", tool: "Edit", input }
+  expect(approvalBox(card, 0, 80).length).toBeGreaterThan(0)
+  expect(approvalPage(card, "").view(80, 24)).toHaveLength(24)
+  const tool: Tool = { id: "t", name: "Edit", input, result: { output: "ok", isError: false }, ended: true }
+  expect(toolRows(tool, "", 80, true).length).toBeGreaterThan(0)
+})
+
+test("in a short window the typed allow shows over the next ask's line", async () => {
+  w = await world()
+  const scopes: ("session" | "folder" | "global")[] = ["session", "folder", "global"]
+  serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "first" }, cut: true, always: "first", always_scopes: scopes })
+  serverSays(w, { kind: "approval_needed", request_id: "p2", tool: "Bash", input: { command: "second" } })
+  w.advance(GUARD_MS)
+  press(w.app, char("4"))
+  type(w.app, "allow")
+  const shown = frameText(screen(w.app, 80, 10)).join("\n")
+  expect(shown).toContain("❯ allow")
+  expect(shown).toContain("everywhere")
+  // The top edge still says another waits.
+  expect(shown).toContain("1 of 2")
+})
+
+test("an approval's page draws a lone CR, tabs, bidi and zero-width characters as escapes", () => {
+  const card = { kind: "approval" as const, requestId: "r", tool: "Bash", input: { command: "echo a\rb \u202Eevil\u200B\tx" } }
+  const page = approvalPage(card, "")
+  const rows = view(page, 80, 12)
+  expect(rows.join("\n")).toContain("echo a\\rb <U+202E>evil<U+200B>\\tx")
+  // A row first says how many.
+  expect(rows.join("\n")).toContain("4 characters that do not show")
+  // A CRLF is the line's ending, which a note says; not an escape.
+  const crlf = approvalPage({ ...card, input: { command: "a\r\nb" } }, "")
+  expect(view(crlf, 80, 12).join("\n")).not.toContain("\\r")
+  // A tool's own page draws them as before.
+  expect(view(toolPage({ id: "t", name: "Bash", input: { command: "a\tb" }, ended: false }, ""), 80, 12).join("\n")).toContain("a    b")
+})
+
+test("a space where a row breaks starts the next row: none is lost", () => {
+  const p = new Pager("t", [{ text: `${"a".repeat(10)} ${"b".repeat(5)}` }])
+  // Ten columns of text: the gutter takes five.
+  const rows = view(p, 15, 6).slice(1, -1).map((r) => r.slice(5))
+  expect(rows.slice(0, 2).join("")).toBe(`${"a".repeat(10)} ${"b".repeat(5)}`)
+})
+
+test("backspace in the search takes the last character whole, an emoji too", () => {
+  const p = new Pager("t", [{ text: "x" }])
+  p.key(char("/"))
+  p.key(char("a"))
+  p.key(char("😀"))
+  p.key(key("backspace"))
+  expect(p.typing).toBe("a")
+})
+
+test("a hit on screen stays on screen when the window narrows", () => {
+  const long = `${"word ".repeat(200)}needle`
+  const p = new Pager("t", [...numbered(3).split("\n").map((text) => ({ text })), { text: long }, ...numbered(40).split("\n").map((text) => ({ text }))])
+  view(p, 200, 12)
+  for (const k of [char("/"), ...[..."needle"].map((c) => char(c)), key("enter")]) p.key(k, 10)
+  expect(view(p, 200, 12).join("\n")).toContain("needle")
+  expect(view(p, 40, 12).join("\n")).toContain("needle")
+})
+
+test("each row's hits are found once per query, not once per row drawn", () => {
+  const p = new Pager("t", Array.from({ length: 10000 }, (_, i) => ({ text: `row ${i}` })))
+  p.query = "x".repeat(2000)
+  const start = performance.now()
+  p.view(80, 24)
+  expect(p.hits()).toEqual([])
+  expect(performance.now() - start).toBeLessThan(1000)
+})
+
+test("live output the server cut ends in its note, marked as H7's, and the next output starts a new row", async () => {
+  w = await world()
+  serverSays(w, { kind: "tool_call", id: "t1", name: "Bash", input: { command: "make" } })
+  serverSays(w, { kind: "tool_output", id: "t1", text: serverCutOf("building") })
+  serverSays(w, { kind: "tool_output", id: "t1", text: "next\n" })
+  press(w.app, char("o", { alt: true }))
+  const rows = w.app.pager!.rows
+  expect(rows.find((r) => r.text === "[300 more bytes cut]")?.mark).toBe("h7")
+  expect(rows.at(-1)?.text).toBe("next")
+  // Printed by a tool, the same text is not H7's.
+  serverSays(w, { kind: "tool_output", id: "t1", text: "[5 more bytes cut]\n" })
+  expect(w.app.pager!.rows.at(-1)?.mark).toBeUndefined()
+})
+
+test("back in the same thread, a subagent's tool page closes: the main chat's tool with its id is another", async () => {
+  w = await world()
+  serverSays(w, { kind: "tool_call", id: "t1", name: "Bash", input: { command: "echo main" } })
+  serverSays(w, { kind: "agent", agent: { id: "a1", n: 1, name: "helper", kind: "task", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [] } })
+  serverSays(w, { kind: "agent_event", agent_id: "a1", index: 0, event: { kind: "tool_call", id: "t1", name: "Bash", input: { command: "echo agent" } } })
+  w.app.openAgent("a1")
+  press(w.app, char("o", { alt: true }))
+  expect(w.app.pager?.text()).toContain("echo agent")
+  const app = w.app as unknown as { show(session: unknown, transcript: unknown[]): void }
+  app.show({ ...w.app.session!, busy: true }, [{ kind: "tool_call", id: "t1", name: "Bash", input: { command: "echo main" } }])
+  expect(w.app.pager).toBeUndefined()
 })

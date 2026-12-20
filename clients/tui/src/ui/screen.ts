@@ -78,7 +78,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   if (app.pager) {
     const toast = rows > 3 ? app.toastText() : undefined
     const shown = app.pager.card
-    const waiting = app.cards.filter((c) => (c.kind === "approval" ? c.requestId : c.questions.requestId) !== shown).length
+    const waiting = app.cards.filter((c) => c !== shown).length
     const bottom: Line[] = toast
       ? [statusLine(app, columns)]
       : waiting > 0 && rows > 3

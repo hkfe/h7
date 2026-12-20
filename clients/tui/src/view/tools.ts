@@ -17,7 +17,7 @@
 import { readFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 
-import { type Line, type Style, clip, cut, cutTo, fill, plain, span, width, wrap } from "./text"
+import { type Line, type Style, append, clip, cut, cutTo, fill, plain, span, width, wrap } from "./text"
 
 /** The most lines an open tool shows; the pager shows all of them. */
 const OPEN_LINES = 200
@@ -30,6 +30,24 @@ export const seesAll = (row: Line) => row.some((s) => s.style?.action === "see-a
 
 /** Who cut the text a row stands for: H7, or the CLI before it. */
 export type Mark = "h7" | "upstream"
+
+/** The sizes, in bytes, the server cuts a long text to: its `KEEP`, then harder (events.rs). */
+const KEEPS = [64 * 1024, 4 * 1024, 256]
+export const CUT_NOTE = /\n\[(\d+) more bytes cut\]$/
+
+/**
+ * True when `text` is a string the server cut: its start, cut where the
+ * server cuts (back to a character's start), then its note. Text that only
+ * ends in a note like it is not.
+ */
+export function serverCut(text: unknown): boolean {
+  if (typeof text !== "string") return false
+  const note = CUT_NOTE.exec(text)
+  if (!note || Number(note[1]) === 0) return false
+  const kept = new TextEncoder().encode(text.slice(0, note.index)).length
+  // Cut back to a character's start, and only where the whole was longer.
+  return KEEPS.some((keep) => kept <= keep && kept > keep - 4 && kept + Number(note[1]) > keep)
+}
 
 /** A row that says text was cut, and by whom; undefined for any other row. */
 export function markOf(line: string): Mark | undefined {
@@ -67,6 +85,8 @@ export interface Tool {
   live?: string[]
   /** How many earlier lines of `live` were not kept. */
   liveCut?: number
+  /** Which lines of `live` are the server's note that it cut the output there. */
+  liveNotes?: boolean[]
   /** The last line of `live` has not ended yet: more of it may come. */
   liveOpen?: boolean
   /** An Edit's or MultiEdit's first line, per edit: found once, when its result came. */
@@ -197,7 +217,7 @@ function testCount(output: string): Line | undefined {
     passed = all(/(\d+) passed/g, output).pop()?.toString()
     const fails = all(/(\d+) failed/g, output)
     const last = fails[fails.length - 1]
-    failed = last !== undefined && last > 0 ? String(last) : fails.some((n) => n > 0) ? String(Math.max(...fails)) : last?.toString()
+    failed = last !== undefined && last > 0 ? String(last) : fails.some((n) => n > 0) ? String(fails.reduce((a, b) => Math.max(a, b), 0)) : last?.toString()
   }
   if (failed && Number(failed) > 0) return [span(`${failed} failed${passed ? `, ${passed} passed` : ""}`, ERR)]
   if (passed) return [span(`${passed} passed`, { fg: "ok" })]
@@ -277,7 +297,7 @@ export function outcome(tool: Tool, cwd: string, columns: number): Outcome {
         removed += lines(edit.old_string).length
         // Never a file read while drawing: the start found when the result came, else the output's.
         const start = tool.starts?.[i] ?? startLine("", field(edit, "new_string"), output)
-        diff.push(...diffRows(edit.old_string, edit.new_string, start, columns))
+        append(diff, diffRows(edit.old_string, edit.new_string, start, columns))
       }
       const right: Line = [span(`+${added}`, { fg: "add_fg" }), span(" ", T1), span(`−${removed}`, { fg: "del_fg" })]
       if (name === "Edit" && input.replace_all === true) right.push(span(" · ", T4), span("replace all", T2))

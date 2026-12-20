@@ -19,10 +19,10 @@
 
 import type { Key } from "../input/key"
 import type { Card } from "../state/app"
-import { type Line, type Style, cutTo, fill, graphemes, span, width, wrap } from "../view/text"
-import { type Mark, type Tool, absolute, markOf, running, startLine, stripAnsi, toolVerb } from "../view/tools"
+import { type Line, type Style, append, cutTo, fill, graphemes, span, width, wrapKeep } from "../view/text"
+import { CUT_NOTE, type Mark, type Tool, absolute, markOf, running, serverCut, startLine, stripAnsi, toolVerb } from "../view/tools"
 
-export { type Mark, markOf }
+export { type Mark, markOf, serverCut }
 
 type Approval = Extract<Card, { kind: "approval" }>
 type Input = Record<string, unknown>
@@ -53,30 +53,30 @@ export interface PageRow {
 const lines = (value: unknown): string[] =>
   typeof value === "string" && value.length > 0 ? value.replace(/\r/g, "").replace(/\n$/, "").split("\n") : []
 
-/** The sizes, in bytes, the server cuts a long text to: its `KEEP`, then harder (events.rs). */
-const KEEPS = [64 * 1024, 4 * 1024, 256]
-const CUT_NOTE = /\n\[(\d+) more bytes cut\]$/
+/** An approval's lines: a CR that ends a line is its CRLF (a note says so); any other stays, to be shown. */
+const linesKeepCr = (value: unknown): string[] =>
+  typeof value === "string" && value.length > 0 ? value.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n") : []
 
 /**
- * True when `text` is a string the server cut: its start, cut where the
- * server cuts (back to a character's start), then its note. Text that only
- * ends in a note like it is not.
+ * Characters that draw as nothing, or as something they are not: tabs and
+ * other controls, bidi controls, zero-width and other format characters,
+ * line and paragraph separators. An approval's page draws each as an escape.
  */
-export function serverCut(text: unknown): boolean {
-  if (typeof text !== "string") return false
-  const note = CUT_NOTE.exec(text)
-  if (!note || Number(note[1]) === 0) return false
-  const kept = new TextEncoder().encode(text.slice(0, note.index)).length
-  // Cut back to a character's start, and only where the whole was longer.
-  return KEEPS.some((keep) => kept <= keep && kept > keep - 4 && kept + Number(note[1]) > keep)
-}
+const UNSEEN = /[\p{Cc}\p{Cf}\u2028\u2029]/gu
+
+/** How an approval's page draws an unseen character: `\t`, `\r`, `<U+202E>`. */
+const escapeOf = (c: string) =>
+  c === "\t" ? "\\t" : c === "\r" ? "\\r" : `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`
+
+const ESCAPE: Style = { fg: "t3" }
+
 
 /** `text` without the server's note when it cut it: what is left of the text itself. */
 const uncut = (text: string) => (serverCut(text) ? text.slice(0, text.search(CUT_NOTE)) : text)
 
 /** Its rows, none marked but, when `marks` and the server cut it, its last: the server's note. */
 const rowsOf = (text: string, style: Style = T2, marks = false): PageRow[] => {
-  const rows: PageRow[] = lines(text).map((t) => ({ text: t, style, mark: undefined }))
+  const rows: PageRow[] = linesKeepCr(text).map((t) => ({ text: t, style, mark: undefined }))
   if (marks && serverCut(text) && rows.length > 0) rows[rows.length - 1]!.mark = "h7"
   return rows
 }
@@ -172,8 +172,8 @@ export class Pager {
   /** What is searched for, and the hit shown; `typing` while `/` is open. */
   query = ""
   typing: string | undefined
-  /** An approval's page: the request it shows, so the app can say when it is gone. */
-  card: string | undefined
+  /** An approval's page: the card it shows, so the app can say when it is gone or replaced. */
+  card: Approval | undefined
   /** After the title, never cut off by it: `approval`, `no longer waiting`. */
   tag: string | undefined
   private hit = -1
@@ -182,7 +182,10 @@ export class Pager {
   /** The size it was last drawn at: the keys page and stop by it. */
   private size = { columns: 80, rows: 24 }
   private layout: Layout | undefined
-  private found: { query: string; hits: Hit[] } | undefined
+  /** The hits of the query, and each row's as ranges of its text: found once, drawn from. */
+  private found: { query: string; hits: Hit[]; ranges: Map<number, [number, number][]> } | undefined
+  /** An approval's page: what draws as nothing, or as something else, is drawn as an escape. */
+  reveal = false
 
   readonly rows: PageRow[]
 
@@ -203,11 +206,26 @@ export class Pager {
   /** Every place the query is, two in one row apart. */
   hits(): Hit[] {
     // Found once per query: the footer asks on every frame.
+    return this.search().hits
+  }
+
+  /** The query's hits, found once per query: the footer asks on every frame, and each row is drawn from them. */
+  private search(): NonNullable<Pager["found"]> {
     if (this.found?.query !== this.query) {
+      // The query folded once, not once per row.
       const q = fold(this.query).lower
-      this.found = { query: this.query, hits: this.rows.flatMap((r, row) => find(r.text, q).map(([at]) => ({ row, at }))) }
+      const found: NonNullable<Pager["found"]> = { query: this.query, hits: [], ranges: new Map() }
+      if (q) {
+        this.rows.forEach((r, row) => {
+          const ranges = find(r.text, q)
+          if (ranges.length === 0) return
+          found.ranges.set(row, ranges)
+          for (const [at] of ranges) found.hits.push({ row, at })
+        })
+      }
+      this.found = found
     }
-    return this.found.hits
+    return this.found
   }
 
   /** What `view` shows from here on, as `old` showed it: where it was and what it searched for. */
@@ -235,7 +253,7 @@ export class Pager {
         this.typing = undefined
         this.hit = -1
         this.next(1)
-      } else if (k.name === "backspace") this.typing = this.typing.slice(0, -1)
+      } else if (k.name === "backspace") this.typing = graphemes(this.typing).slice(0, -1).join("")
       else if (k.name === "char" && !k.ctrl && !k.alt && k.char) this.typing += k.char
       return undefined
     }
@@ -276,22 +294,37 @@ export class Pager {
       const at = hits.findIndex((h) => h.row >= top)
       this.hit = step === 1 ? (at < 0 ? 0 : at) : (at <= 0 ? hits.length : at) - 1
     } else this.hit = (this.hit + step + hits.length) % hits.length
-    // The screen row the hit is on, though a long row wraps it far down,
-    // a second hit in the row further than the first.
-    const row = hits[this.hit]!.row
+    this.showHit(layout)
+  }
+
+  /**
+   * The screen row the hit shown is on, though a long row wraps it far
+   * down, a second hit in the row further than the first; undefined when
+   * none is shown.
+   */
+  private hitLine(layout: Layout): number | undefined {
+    if (this.hit < 0 || layout.query !== this.query) return undefined
+    const hit = this.hits()[this.hit]
+    if (!hit) return undefined
     const lit = layout.lit[this.hit]
-    const from = layout.first[row]!
-    const to = layout.first[row + 1] ?? layout.lines.length
-    let at = from
-    for (let i = from; i < to; i++) {
-      if (layout.lines[i]!.some((s) => s.style === lit)) {
-        at = i
-        break
-      }
-    }
-    // A row or two above it, while that leaves it on screen.
+    const from = layout.first[hit.row]!
+    const to = layout.first[hit.row + 1] ?? layout.lines.length
+    for (let i = from; i < to; i++) if (layout.lines[i]!.some((s) => s.style === lit)) return i
+    return from
+  }
+
+  /** Scrolls to the hit shown: a row or two above it, while that leaves it on screen. */
+  private showHit(layout: Layout) {
+    const at = this.hitLine(layout)
+    if (at === undefined) return
     const height = Math.max(1, this.size.rows - 2)
     this.scrollTo(Math.max(0, at - Math.min(2, Math.floor((height - 1) / 2))))
+  }
+
+  /** True when the hit shown is on screen. */
+  private hitOnScreen(): boolean {
+    const at = this.layout ? this.hitLine(this.layout) : undefined
+    return at !== undefined && at >= this.top && at < this.top + Math.max(1, this.size.rows - 2)
   }
 
   /** The text column's width, and the gutter's: together never wider than the window. */
@@ -300,12 +333,13 @@ export class Pager {
     return { gutter, text: Math.max(1, columns - gutter - 2) }
   }
 
-  /** Row `i` as screen rows: numbered, its mark first, wrapped. */
-  private draw(i: number, columns: number, lit: Style[]): Line[] {
+  /** Row `i` as screen rows: numbered, its mark first, wrapped; `found`, where its hits are. */
+  private draw(i: number, columns: number, lit: Style[], found: [number, number][]): Line[] {
     const row = this.rows[i]!
     const { gutter, text } = this.widths(columns)
-    const body: Line = [...(row.mark ? [span(MARK_LABEL[row.mark], MARK_STYLE[row.mark])] : []), ...this.highlight(row, lit)]
-    const wrapped = wrap(body, text)
+    const body: Line = [...(row.mark ? [span(MARK_LABEL[row.mark], MARK_STYLE[row.mark])] : []), ...this.highlight(row, lit, found)]
+    // Every space kept where a row breaks: none of the text is lost.
+    const wrapped = wrapKeep(body, text)
     return (wrapped.length > 0 ? wrapped : [[]]).map((r, n) => [span(n === 0 ? String(i + 1).padStart(gutter) : " ".repeat(gutter), LNUM), span("  "), ...r])
   }
 
@@ -320,7 +354,7 @@ export class Pager {
     const layout: Layout = { columns, query: this.query, lines: [], owner: [], first: [], lit: [] }
     for (let i = 0; i < this.rows.length; i++) {
       layout.first.push(layout.lines.length)
-      for (const line of this.draw(i, columns, layout.lit)) {
+      for (const line of this.draw(i, columns, layout.lit, this.search().ranges.get(i) ?? [])) {
         layout.lines.push(line)
         layout.owner.push(i)
       }
@@ -333,22 +367,36 @@ export class Pager {
     return layout
   }
 
-  /** The row's text, with what is searched for lit: each hit a style of its own, added to `lit`. */
-  private highlight(row: PageRow, lit: Style[]): Line {
+  /** The row's text, with its hits (`found`) lit: each hit a style of its own, added to `lit`. */
+  private highlight(row: PageRow, lit: Style[], found: [number, number][]): Line {
     const style = row.mark ? (row.mark === "h7" ? ACC : T2) : (row.style ?? T2)
-    const found = find(row.text, fold(this.query).lower)
-    if (found.length === 0) return [span(row.text.replace(/\t/g, "    "), style)]
     const out: Line = []
     let from = 0
     for (const [at, to] of found) {
-      if (at > from) out.push(span(row.text.slice(from, at), style))
+      if (at > from) this.piece(out, row.text.slice(from, at), style)
       const hit = { ...HIT }
       lit.push(hit)
-      out.push(span(row.text.slice(at, to), hit))
+      this.piece(out, row.text.slice(at, to), hit, hit)
       from = to
     }
-    if (from < row.text.length) out.push(span(row.text.slice(from), style))
+    if (from < row.text.length) this.piece(out, row.text.slice(from), style)
     return out
+  }
+
+  /**
+   * `text` drawn in `style` onto `out`. On an approval's page what draws as
+   * nothing, or as something else, is drawn as an escape (in `escape`); on
+   * any other a tab is four spaces.
+   */
+  private piece(out: Line, text: string, style: Style, escape: Style = ESCAPE) {
+    if (!this.reveal) return void out.push(span(text.replace(/\t/g, "    "), style))
+    let from = 0
+    for (const m of text.matchAll(UNSEEN)) {
+      if (m.index > from) out.push(span(text.slice(from, m.index), style))
+      out.push(span(escapeOf(m[0]), escape))
+      from = m.index + m[0].length
+    }
+    if (from < text.length) out.push(span(text.slice(from), style))
   }
 
   /** The highest `top` that still fills the screen: the last screen row at the bottom. */
@@ -365,8 +413,15 @@ export class Pager {
 
   /** The whole window, `columns` by `rows`: the title, the rows, the keys. */
   view(columns: number, rows: number): Line[] {
+    // A hit on screen stays on screen when the window changes size, though its row wraps anew.
+    const resized = columns !== this.size.columns || rows !== this.size.rows
+    const keepHit = resized && this.hitOnScreen()
     this.size = { columns, rows }
     const layout = this.lay()
+    if (keepHit && !this.hitOnScreen()) {
+      this.atEnd = false
+      this.showHit(layout)
+    }
     const max = this.maxTop()
     this.top = this.atEnd ? max : Math.max(0, Math.min(this.top, max))
     const height = Math.max(1, rows - 2)
@@ -500,7 +555,7 @@ function diff(edits: unknown[], path: string, starts: number[] | "file", each: b
   edits.forEach((edit, i) => {
     if (i > 0) out.push({ text: "" })
     if (!isObject(edit)) {
-      out.push(...jsonRows(edit, T1, marks))
+      append(out, jsonRows(edit, T1, marks))
       return
     }
     const old = str(edit, "old_string")
@@ -508,9 +563,10 @@ function diff(edits: unknown[], path: string, starts: number[] | "file", each: b
     const start = starts === "file" ? (path ? startLine(path, old) : 1) : starts[i]
     const all = each && edit.replace_all === true ? "   (replace all)" : ""
     out.push({ text: `@@ ${start === undefined ? "line not known" : `line ${start}`}${all}`, style: HEAD })
-    out.push(...endings(old, fresh))
-    out.push(...signed(old, "-", { fg: "del_fg" }), ...signed(fresh, "+", { fg: "add_fg" }))
-    if (each) out.push(...others(edit, drawnKeys(edit, { old_string: "string", new_string: "string", replace_all: "boolean" }), [], marks))
+    append(out, endings(old, fresh))
+    append(out, signed(old, "-", { fg: "del_fg" }))
+    append(out, signed(fresh, "+", { fg: "add_fg" }))
+    if (each) append(out, others(edit, drawnKeys(edit, { old_string: "string", new_string: "string", replace_all: "boolean" }), [], marks))
   })
   return out
 }
@@ -592,8 +648,14 @@ export function approvalPage(card: Approval, cwd: string): Pager {
     ? [{ text: "this input was too large to send whole: what follows is not all of it. The agent gets the whole input if you allow it.", mark: "h7" }, { text: "" }]
     : []
   const input = inputRows(card.tool, card.input, cwd, "file", card.cut ? { notes: true, stub: true } : NO_MARKS)
-  const pager = new Pager(titleOf(card.tool, card.input, cwd), [...head, ...input])
-  pager.card = card.requestId
+  // What draws as nothing, or as something else, is drawn as an escape: a row first says how many.
+  let unseen = 0
+  for (const row of input) unseen += row.text.match(UNSEEN)?.length ?? 0
+  const what = unseen === 1 ? "1 character that does not show (a tab, control, bidi or zero-width character) is" : `${unseen} characters that do not show (tabs, controls, bidi or zero-width characters) are`
+  const told: PageRow[] = unseen > 0 ? [note(`${what} drawn as escapes like \\t, \\r, <U+202E>`), { text: "" }] : []
+  const pager = new Pager(titleOf(card.tool, card.input, cwd), [...head, ...told, ...input])
+  pager.reveal = true
+  pager.card = card
   pager.tag = "approval"
   return pager
 }
@@ -622,14 +684,17 @@ export function toolPage(tool: Tool, cwd: string, steps = false): Pager {
     { text: "" },
     { text: tool.result?.isError ? "output (failed)" : tool.result ? "output" : "output so far", style: HEAD },
     ...dropped,
-    ...outputRows(tool.result ? lines(output) : (tool.live ?? []).map(stripAnsi), tool.result?.isError ? { fg: "err" } : T2, serverCut(tool.result?.output)),
+    ...outputRows(tool.result ? lines(output) : (tool.live ?? []).map(stripAnsi), tool.result?.isError ? { fg: "err" } : T2, serverCut(tool.result?.output), tool.result ? undefined : tool.liveNotes),
   ]
   return new Pager(titleOf(tool.name, tool.input, cwd), rows, steps)
 }
 
-/** Output rows: the CLI's cut notes marked as its, and the last the server's when it cut the output. */
-function outputRows(output: string[], style: Style, cut: boolean): PageRow[] {
-  const rows: PageRow[] = output.map((text) => ({ text, style, mark: markOf(text) === "upstream" ? "upstream" : undefined }))
+/**
+ * Output rows: the CLI's cut notes marked as its, and the server's as
+ * H7's: the last when it cut the output, and while it runs each of `notes`.
+ */
+function outputRows(output: string[], style: Style, cut: boolean, notes?: boolean[]): PageRow[] {
+  const rows: PageRow[] = output.map((text, i) => ({ text, style, mark: notes?.[i] ? "h7" : markOf(text) === "upstream" ? "upstream" : undefined }))
   if (cut && rows.length > 0) rows[rows.length - 1]!.mark = "h7"
   return rows
 }

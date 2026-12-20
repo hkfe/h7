@@ -35,6 +35,15 @@ export type Line = Span[]
 
 export const span = (text: string, style?: Style): Span => (style ? { text, style } : { text })
 
+/**
+ * `items` added to the end of `out`, one at a time: `push(...items)` passes
+ * each as an argument, and a huge list (a 750k-line edit) overflows the stack.
+ */
+export function append<T>(out: T[], items: readonly T[]): T[] {
+  for (const item of items) out.push(item)
+  return out
+}
+
 export const DIM: Style = { dim: true }
 export const BOLD: Style = { bold: true }
 export const ACCENT: Style = { fg: "accent" }
@@ -138,13 +147,18 @@ export function wrap(line: Line, columns: number): Line[] {
   return wrapIndented(line, columns, 0)
 }
 
+/** Like `wrap`, but a space where a row breaks starts the next row: none is lost. */
+export function wrapKeep(line: Line, columns: number): Line[] {
+  return wrapIndented(line, columns, 0, true)
+}
+
 /** Like `wrap`, but rows after the first line up after the gutter span. */
 export function wrapHanging(line: Line, columns: number): Line[] {
   const hang = line.length >= 2 ? Math.min(width(line[0]!.text), Math.floor(columns / 2)) : 0
   return wrapIndented(line, columns, hang)
 }
 
-function wrapIndented(line: Line, columns: number, hang: number): Line[] {
+function wrapIndented(line: Line, columns: number, hang: number, keep = false): Line[] {
   columns = Math.max(1, columns)
   const cells: Cell[] = []
   for (const s of line) {
@@ -170,7 +184,7 @@ function wrapIndented(line: Line, columns: number, hang: number): Line[] {
     }
     let next = end
     if (end < cells.length && cells[end]!.c === " ") {
-      next = end + 1
+      next = keep ? end : end + 1
     } else if (end < cells.length && lastSpace > start) {
       end = lastSpace + 1
       next = end

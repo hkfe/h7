@@ -12,7 +12,7 @@ import { Scroll } from "../ui/scroll"
 import { FALLBACK, type Palette, themeColors } from "../ui/theme"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../ui/motion"
 import { Blends } from "../ui/blend"
-import { type Line, type Style, pluginStyle, span } from "../view/text"
+import { type Line, type Style, graphemes, pluginStyle, span } from "../view/text"
 import { type ListView, adopt, move as moveList } from "../ui/list"
 import { type FormView, adoptForm, formKey, formPaste } from "../ui/form"
 import { running, toolVerb } from "../view/tools"
@@ -103,6 +103,22 @@ const byPin = (chats: Chat[]) => [...chats].sort((a, b) => Number(b.pinned) - Nu
 
 /** The request a card answers. */
 const cardId = (card: Card) => (card.kind === "approval" ? card.requestId : card.questions.requestId)
+
+/**
+ * Each card's own number: a card that replaces another with the same
+ * request id, or another thread's card with it, is another card, and
+ * comes into sight as one.
+ */
+const serials = new WeakMap<Card, number>()
+let serial = 0
+const cardKey = (card: Card) => {
+  let n = serials.get(card)
+  if (n === undefined) serials.set(card, (n = ++serial))
+  return `${cardId(card)}#${n}`
+}
+
+/** What each card asks, as the server sent it: a request sent again with the same id may ask another thing. */
+const asked = new WeakMap<Card, string>()
 
 /** A card, a popup or a script's pick-list in front waits out the guard before it takes its keys. */
 const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:")
@@ -246,7 +262,7 @@ export class App {
    * The tool the pager shows, by id and which of the tools with that id
    * (a CLI may use one twice): left and right step from it.
    */
-  private pagerTool: { id: string; nth: number } | undefined
+  private pagerTool: { id: string; nth: number; agent: string | undefined } | undefined
   /** What the tool's page was made from: when its output grows or its result comes, the page is made again. */
   private pagerFrom: { result: unknown; live: unknown; ended: boolean } | undefined
   /** Until when a second Ctrl+C quits. */
@@ -287,6 +303,7 @@ export class App {
   quit = false
   /** What takes the keys (see `front`), and the card on top, as last seen. */
   private frontKey = ""
+  /** The card on top, by `cardKey`. */
   private topCard: string | undefined
   /** When the card or popup in front was drawn; when the user last typed. */
   private guardFrom = 0
@@ -367,8 +384,9 @@ export class App {
 
   changed() {
     // An approval's page whose card is gone, answered elsewhere or withdrawn, says so.
+    // A card that replaced it with the same request id is another card.
     const pager = this.pager
-    if (pager?.card !== undefined && !this.cards.some((c) => cardId(c) === pager.card)) {
+    if (pager?.card !== undefined && !this.cards.includes(pager.card)) {
       pager.card = undefined
       pager.tag = "no longer waiting"
     }
@@ -392,7 +410,7 @@ export class App {
     if (this.picker) return this.picker.kind === "pick" ? `pick:${this.picker.uiId}` : "picker"
     if (this.editing !== undefined) return "edit"
     const card = this.cards[0]
-    return card ? `card:${cardId(card)}` : "input"
+    return card ? `card:${this.session?.session_id ?? ""}:${cardKey(card)}` : "input"
   }
 
   /**
@@ -404,7 +422,7 @@ export class App {
    */
   private noteFront() {
     const top = this.cards[0]
-    const id = top ? cardId(top) : undefined
+    const id = top ? cardKey(top) : undefined
     if (id !== this.topCard) {
       this.topCard = id
       this.cardChoice = 0
@@ -1006,12 +1024,13 @@ export class App {
     this.cards = []
     if (!rejoin) this.endEdit()
     // The pager shows the chat it was opened on: another thread's card or tool is not the one it shows.
-    if (!rejoin) {
+    // Back in the same thread, a subagent's tool closes too: the subagent's chat is loaded again, and its view is closed.
+    if (!rejoin || this.pagerTool?.agent !== undefined) {
       this.pager = undefined
       this.pagerTool = undefined
-      // A card with the same request id there is another card: it starts on its first option.
-      this.topCard = undefined
     }
+    // A card with the same request id in another thread is another card: it starts on its first option.
+    if (!rejoin) this.topCard = undefined
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.corner.clear()
@@ -1037,9 +1056,14 @@ export class App {
       if (!session.waiting) this.cards = this.cards.filter((card) => card.agentId !== undefined)
       this.transcript.close()
     }
-    this.cards = this.cards.map((card) => kept.get(cardId(card)) ?? card)
-    // The approval being edited is gone: the composer gets its draft back.
-    if (this.editing !== undefined && !this.cards.some((card) => cardId(card) === this.editing)) this.endEdit()
+    // Only a card that still asks the same: a request sent again with its id but asking another thing is a new card.
+    this.cards = this.cards.map((card) => {
+      const old = kept.get(cardId(card))
+      return old && asked.get(old) === asked.get(card) ? old : card
+    })
+    // The approval being edited is gone, or asks another thing: the composer gets its draft back.
+    const editing = this.editing
+    if (editing !== undefined && !this.cards.some((card) => card === kept.get(editing))) this.endEdit()
     // Another thread's turn has its own clock: a busy one starts a fresh one.
     if (before?.session_id !== session.session_id) {
       this.turnStarted = undefined
@@ -1092,33 +1116,54 @@ export class App {
     this.changed()
   }
 
+  /**
+   * A card for a request. One with the id of a card still waiting
+   * replaces it, as the server replaced the request: in its place, but a
+   * new card, with nothing of the old one's answer, edit or page.
+   */
+  private addCard(card: Card, event: Event) {
+    const { kind: _, ...request } = event as Record<string, unknown>
+    asked.set(card, JSON.stringify(request))
+    const id = cardId(card)
+    const at = this.cards.findIndex((c) => cardId(c) === id)
+    if (at < 0) return void this.cards.push(card)
+    this.cards[at] = card
+    if (this.editing === id) this.endEdit()
+  }
+
   private follow(event: Event, live = true) {
     const session = this.session
     switch (event.kind) {
       case "approval_needed":
         if (live) this.closeIdleScreen()
-        this.cards.push({
-          kind: "approval",
-          at: this.now(),
-          requestId: event.request_id,
-          tool: event.tool,
-          input: event.input,
-          always: event.always,
-          scopes: event.always_scopes,
-          agentId: event.agent_id,
-          toolUseId: event.tool_use_id,
-          cut: event.cut,
-        })
+        this.addCard(
+          {
+            kind: "approval",
+            at: this.now(),
+            requestId: event.request_id,
+            tool: event.tool,
+            input: event.input,
+            always: event.always,
+            scopes: event.always_scopes,
+            agentId: event.agent_id,
+            toolUseId: event.tool_use_id,
+            cut: event.cut,
+          },
+          event,
+        )
         break
       case "question":
         if (live) this.closeIdleScreen()
-        this.cards.push({
-          kind: "questions",
-          at: this.now(),
-          questions: new Questions(event.request_id, event.questions, event.cut === true),
-          agentId: event.agent_id,
-          toolUseId: event.tool_use_id,
-        })
+        this.addCard(
+          {
+            kind: "questions",
+            at: this.now(),
+            questions: new Questions(event.request_id, event.questions, event.cut === true),
+            agentId: event.agent_id,
+            toolUseId: event.tool_use_id,
+          },
+          event,
+        )
         break
       // Withdrawn by Claude, or answered (here or in another window).
       case "approval_cancelled":
@@ -1946,7 +1991,7 @@ export class App {
   private confirmKey(key: Key, card: Extract<Card, { kind: "approval" }>) {
     const confirm = card.confirm!
     if (key.name === "escape") card.confirm = undefined
-    else if (key.name === "backspace") confirm.typed = confirm.typed.slice(0, -1)
+    else if (key.name === "backspace") confirm.typed = graphemes(confirm.typed).slice(0, -1).join("")
     else if (key.name === "char" && !key.ctrl && !key.alt && key.char) confirm.typed = (confirm.typed + key.char).slice(0, 20)
     else if (key.name === "enter") {
       if (confirm.typed.trim().toLowerCase() !== "allow") return this.showToast("Type allow to allow it, or esc to go back")
@@ -2105,24 +2150,31 @@ export class App {
 
   /**
    * Tool `index` (the newest when none is given) in the pager, whole;
-   * left and right then step to the tools before and after it.
+   * left and right then step to the tools before and after it. `agent`:
+   * the subagent whose chat it is in, the one in view when none is given.
    */
-  openTool(index?: number) {
-    const transcript = this.shownTranscript()
+  openTool(index?: number, agent = this.viewing) {
+    const transcript = agent !== undefined ? this.agentTranscript(agent) : this.transcript
     const at = index ?? transcript.items.findLastIndex((item) => item.kind === "tool")
     const item = transcript.items[at]
     if (item?.kind !== "tool") return this.showToast("No tool to show yet")
     const id = item.tool.id
     this.pager = toolPage(item.tool, transcript.cwd, true)
-    this.pagerTool = { id, nth: transcript.items.slice(0, at).filter((i) => i.kind === "tool" && i.tool.id === id).length }
+    this.pagerTool = { id, nth: transcript.items.slice(0, at).filter((i) => i.kind === "tool" && i.tool.id === id).length, agent }
     this.pagerFrom = { result: item.tool.result, live: item.tool.live, ended: item.tool.ended }
     this.changed()
+  }
+
+  /** The chat of the tool the pager shows: the subagent's it was opened in, or the main one. */
+  private pagerTranscript(): Transcript {
+    const agent = this.pagerTool?.agent
+    return agent !== undefined ? this.agentTranscript(agent) : this.transcript
   }
 
   /** The tool the pager shows, made again where it was when its output grew or its result came. */
   private followTool() {
     if (!this.pager || this.pagerTool === undefined) return
-    const transcript = this.shownTranscript()
+    const transcript = this.pagerTranscript()
     const item = transcript.items[this.pagerToolAt(transcript.items)]
     const from = this.pagerFrom
     if (item?.kind !== "tool" || (item.tool.result === from?.result && item.tool.live === from?.live && item.tool.ended === from?.ended)) return
@@ -2149,12 +2201,12 @@ export class App {
 
   /** From the tool the pager shows to the one before (`step` -1) or after. */
   private stepTool(step: 1 | -1) {
-    const items = this.shownTranscript().items
+    const items = this.pagerTranscript().items
     // By id: the chat may have been loaded again since it opened.
     const from = this.pagerToolAt(items)
     if (from < 0) return this.showToast("That tool is no longer in the chat")
     for (let i = from + step; i >= 0 && i < items.length; i += step) {
-      if (items[i]!.kind === "tool") return this.openTool(i)
+      if (items[i]!.kind === "tool") return this.openTool(i, this.pagerTool?.agent)
     }
     this.showToast(step < 0 ? "This is the first tool" : "This is the newest tool")
   }

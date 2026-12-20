@@ -198,3 +198,16 @@ test("ctrl+o is offered when the box leaves out a key of the input", () => {
   expect(hint("Bash", { command: "ls", description: "List files" })).not.toContain("see all")
   expect(hint("MultiEdit", { file_path: "/w/a.py", edits: [{ old_string: "a", new_string: "b" }] })).not.toContain("see all")
 })
+
+test("a known tool without what it works on shows its input, not a made-up target", () => {
+  const rows = box("Grep", { title: "search reports" })
+  const text = rows.join("\n")
+  expect(text).not.toContain("''")
+  expect(text).toContain('"title": "search reports"')
+  // A search with its pattern and path draws both: nothing is left out.
+  const found = box("Grep", { pattern: "todo", path: "src" })
+  expect(found.join("\n")).toContain("'todo' in src")
+  expect(found.at(-1)).not.toContain("see all")
+  // Another key is left out: ctrl+o sees all.
+  expect(box("Grep", { pattern: "todo", glob: "*.ts" }).at(-1)).toContain("ctrl+o see all")
+})

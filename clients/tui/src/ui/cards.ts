@@ -27,7 +27,7 @@
 import type { Agent, ApproveScope } from "../protocol"
 import type { Card } from "../state/app"
 import type { Questions } from "../state/questions"
-import { type Line, type Style, clip, fill, plain, span, width, wrap, wrapHanging } from "../view/text"
+import { type Line, type Style, append, clip, fill, plain, span, width, wrap, wrapHanging } from "../view/text"
 import { absolute, diffRows, occurrences, relative, startLine, toolVerb } from "../view/tools"
 
 type Approval = Extract<Card, { kind: "approval" }>
@@ -106,9 +106,16 @@ function inside(row: Line, columns: number): Line {
   return [span("│ ", BORDER), ...fill(clip(row, inner), inner), span("│", BORDER)]
 }
 
+/**
+ * True when the next ask's line shows under the card: only while the
+ * card's own rows all fit, as the options and a typed `allow` come first
+ * (the top edge still says `1 of 2`).
+ */
+const queued = (rows: Line[], max: number, queue: Queue) => queue.next !== undefined && rows.length + 2 <= Math.max(1, max - 2)
+
 /** The rows `emberBox` draws between its edges: the last that fit in `max`. */
 function boxRows(rows: Line[], max: number, queue: Queue): Line[] {
-  const all = queue.next ? [...rows, [], queue.next] : rows
+  const all = queued(rows, max, queue) ? [...rows, [], queue.next!] : rows
   const keep = Math.max(1, max - 2)
   return all.length > keep ? all.slice(all.length - keep) : all
 }
@@ -119,7 +126,7 @@ function boxRows(rows: Line[], max: number, queue: Queue): Line[] {
  */
 function clipped(rows: Line[], from: number, input: Line[], columns: number, max: number, queue: Queue): boolean {
   const inner = Math.max(12, columns) - 3
-  const gone = rows.length + (queue.next ? 2 : 0) - boxRows(rows, max, queue).length
+  const gone = rows.length + (queued(rows, max, queue) ? 2 : 0) - boxRows(rows, max, queue).length
   return (input.length > 0 && gone > from) || input.some((r) => width(plain(r)) > inner)
 }
 
@@ -176,6 +183,23 @@ function leftOut(input: unknown, kinds: Record<string, Kind>): boolean {
   if (typeof input !== "object" || Array.isArray(input)) return true
   return Object.entries(input).some(([k, v]) => kinds[k] === undefined || (Array.isArray(v) ? "array" : typeof v) !== kinds[k])
 }
+
+/** The keys a tool's target is drawn from, the one it needs first. */
+const TARGET_KEYS: Record<string, string[]> = {
+  Read: ["file_path"],
+  Grep: ["pattern", "path"],
+  Glob: ["pattern"],
+  WebFetch: ["url"],
+  WebSearch: ["query"],
+  Task: ["description"],
+  Agent: ["description"],
+  Skill: ["skill"],
+  TodoWrite: ["todos"],
+  AskUserQuestion: ["questions"],
+}
+
+/** A value that says something: a string or list that is not empty. */
+const isGiven = (value: unknown) => (typeof value === "string" || Array.isArray(value)) && value.length > 0
 
 /** At most `max` rows, then how many more. */
 function cap(rows: Line[], max: number): Line[] {
@@ -250,10 +274,11 @@ export function approvalBox(
       added += fresh ? fresh.replace(/\n$/, "").split("\n").length : 0
       removed += old ? old.replace(/\n$/, "").split("\n").length : 0
       const diffColumns = Math.max(8, columns - 7)
-      const longest = Math.max(0, ...[...old.split("\n"), ...fresh.split("\n")].map((l) => width(l.replace(/\t/g, "    "))))
+      let longest = 0
+      for (const l of [old.split("\n"), fresh.split("\n")].flat()) longest = Math.max(longest, width(l.replace(/\t/g, "    ")))
       // A row is the line number, the sign and two spaces (seven columns), then the line.
       if (7 + longest > diffColumns) hidden = true
-      diff.push(...diffRows(old, fresh, startLine(absolute(str(input, "file_path"), cwd), old), diffColumns))
+      append(diff, diffRows(old, fresh, startLine(absolute(str(input, "file_path"), cwd), old), diffColumns))
     }
     if (times) {
       added *= times
@@ -302,15 +327,18 @@ export function approvalBox(
     body = fit((plan || tool).split("\n").flatMap((row) => wrap([span(`  ${row}`, T1)], inner)), room)
   } else {
     const t = toolVerb(tool, input, cwd)
-    if (t.kind === "mcp" && input !== null && typeof input === "object" && Object.keys(input).length > 0) {
-      // An MCP or unknown tool: all of its input, not a cut first line.
+    const given = input !== null && typeof input === "object" ? Object.keys(input) : []
+    // What it works on, when the input has it: `''` made up for a Grep with no pattern is not.
+    const keys = TARGET_KEYS[tool]
+    const found = keys !== undefined && isGiven((input as Input | null)?.[keys[0]!])
+    if ((t.kind === "mcp" || !found) && given.length > 0) {
+      // An MCP or unknown tool, or one without what it works on: all of its input, not a cut first line.
       const json = JSON.stringify(input, null, 2)
       body = fit(json.split("\n").flatMap((row) => wrap([span(`  ${row}`, T0B)], inner)), room)
     } else {
-      body = fit(wrap([span(`  ${t.target || tool}`, T0B)], inner), room)
-      // Only what it works on is drawn: any other key, or one it did not find a target in, is left out.
-      const keys = input !== null && typeof input === "object" ? Object.keys(input).length : 0
-      extra = keys > 1 || (keys > 0 && !t.target)
+      body = fit(wrap([span(`  ${(found && t.target) || tool}`, T0B)], inner), room)
+      // Only what it works on is drawn: any other key is left out.
+      extra = given.some((k) => !keys?.includes(k))
     }
   }
   // H7 cut the input to send it: what shows is not all of it.
@@ -459,6 +487,6 @@ export function questionBox(
   const lines = emberBox([span(title, ACCB)], fromAgent(agent), hint, content, columns, rows, queue)
   // The cursor sits one row down for the top edge, less the rows cut from
   // the top (counted as emberBox counts them: with the next ask under).
-  const cut = Math.max(0, content.length + (queue?.next ? 2 : 0) - Math.max(1, rows - 2))
+  const cut = Math.max(0, content.length + (queued(content, rows, queue ?? {}) ? 2 : 0) - Math.max(1, rows - 2))
   return { lines, cursor: cursor ? [cursor[0], cursor[1] - cut] : undefined }
 }

@@ -20,8 +20,8 @@
 
 import type { Event } from "../protocol"
 import { markdownLines } from "./markdown"
-import { type Line, type Style, clip, fill, span, wrap, wrapHanging } from "./text"
-import { type Tool, dur, editStarts, outcome, running, toolLine, toolRows } from "./tools"
+import { type Line, type Style, append, clip, fill, span, wrap, wrapHanging } from "./text"
+import { type Tool, dur, editStarts, outcome, running, serverCut, toolLine, toolRows } from "./tools"
 
 export type Item =
   | { kind: "user"; text: string }
@@ -167,12 +167,20 @@ export class Transcript {
           if (!open) parts.pop()
           const live = [...(tool.live ?? [])]
           if (tool.liveOpen && live.length > 0 && parts.length > 0) live[live.length - 1] += parts.shift()!
-          live.push(...parts)
+          append(live, parts)
+          // The server cut this delta: its last line is the server's note, a line of its own.
+          const cut = serverCut(event.text)
+          const notes = tool.liveNotes || cut ? [...(tool.liveNotes ?? [])] : undefined
+          if (notes) {
+            while (notes.length < live.length) notes.push(false)
+            if (cut) notes[live.length - 1] = true
+          }
           // A line that never ends is ended at 64K, as each line kept is bounded.
-          if (text) tool.liveOpen = open && (live[live.length - 1]?.length ?? 0) < 64 * 1024
+          if (text) tool.liveOpen = !cut && open && (live[live.length - 1]?.length ?? 0) < 64 * 1024
           // Only the last 20 lines are kept while it runs: the pager says how many went.
           if (live.length > 20) tool.liveCut = (tool.liveCut ?? 0) + live.length - 20
           tool.live = live.slice(-20)
+          tool.liveNotes = notes?.slice(-20)
         }
         break
       }
