@@ -198,6 +198,13 @@ export class App {
   private attaches = 0
   /** The thread the server has this connection on, from its last attach reply. */
   private on: string | undefined
+  /**
+   * The thread the connection is on while the window shows another, or
+   * missed its events (an overtaken attach put it there): its transcript
+   * and the events after it, to show when a later attach to it comes with
+   * none, or the latest one fails.
+   */
+  private onThread: { session: SessionInfo; transcript: Event[] } | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
   reconnecting = false
   /** It dropped because the server was stopped on purpose (`h7 stop`): the window waits for one to appear. */
@@ -451,6 +458,7 @@ export class App {
     for (const id of message.removed ?? []) {
       this.threads.delete(id)
       this.gone.add(id)
+      if (id === this.onThread?.session.session_id) this.onThread = undefined
     }
     // The shown thread was closed (from another window, or a plugin). Not
     // one the window already left for a thread it is about to show.
@@ -743,31 +751,36 @@ export class App {
    * attach overtook is not shown, and neither are its events.
    *
    * A reply for the thread the connection is on already has no
-   * transcript. If the window does not show that thread (an overtaken
-   * attach put the connection there), it leaves the thread and attaches
-   * once more, so the reply brings the whole transcript.
+   * transcript. When an overtaken attach put the connection there, the
+   * window shows what it kept of that attach (`onThread`). The window never
+   * leaves a thread on its own: a detach could end one nobody else is on.
+   * A latest attach that fails leaves the window on the thread the
+   * connection is on.
    */
-  private async attach(request: Extract<Request, { type: "session.open" }>, retry = true) {
+  private async attach(request: Extract<Request, { type: "session.open" }>) {
     const n = ++this.attaches
-    let blind: string | undefined
-    await this.server.request(request, (reply) => {
-      const id = reply.session.session_id
-      const again = id === this.on
-      this.on = id
-      if (n !== this.attaches) return
-      // The thread it is on already (opened again): nothing it shows changes.
-      if (again && id === this.session?.session_id) return this.kept(reply.session)
-      if (again && retry) {
-        blind = id
-        return
+    try {
+      await this.server.request(request, (reply) => {
+        const id = reply.session.session_id
+        const again = id === this.on
+        this.on = id
+        if (!again) this.onThread = { session: reply.session, transcript: [...reply.transcript] }
+        else if (this.onThread) this.onThread.session = reply.session
+        if (n !== this.attaches) return
+        const held = this.onThread
+        this.onThread = undefined
+        // The shown thread, never left: nothing it shows changes.
+        if (again && held === undefined && id === this.session?.session_id) return this.kept(reply.session)
+        this.show(reply.session, again ? (held?.transcript ?? []) : reply.transcript)
+      })
+    } catch (error) {
+      const held = this.onThread
+      if (n === this.attaches && held) {
+        this.onThread = undefined
+        this.show(held.session, held.transcript)
       }
-      this.show(reply.session, reply.transcript)
-    })
-    if (blind === undefined || n !== this.attaches) return
-    await this.server.request({ type: "session.detach", session_id: blind })
-    if (this.on === blind) this.on = undefined
-    if (n !== this.attaches) return
-    await this.attach({ type: "session.open", session_id: blind, cwd: request.cwd }, false)
+      throw error
+    }
   }
 
   /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */
@@ -776,6 +789,7 @@ export class App {
     this.reconnecting = true
     this.serverStopped = stopped
     this.on = undefined
+    this.onThread = undefined
     this.changed()
   }
 
@@ -927,6 +941,7 @@ export class App {
   }
 
   private event(message: EventMessage) {
+    if (message.session_id === this.onThread?.session.session_id) this.onThread.transcript.push(message.event)
     // Another thread's: one this window left, or one an attach overtaken
     // by a later one opened.
     if (message.session_id !== this.session?.session_id) return

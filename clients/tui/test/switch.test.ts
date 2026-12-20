@@ -123,7 +123,7 @@ test("rapid switches end on the last thread, and the window never sends detach o
 function held(now = () => 1_000_000) {
   let toEvent: (m: EventMessage) => void = () => {}
   let toUi: (m: UiMessage) => void = () => {}
-  const replies: ((result: SessionResult) => void)[] = []
+  const replies: { answer: (result: SessionResult) => void; refuse: (error: Error) => void }[] = []
   const requests: Record<string, unknown>[] = []
   const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "commands.list": { commands: [] }, "chats.list": { chats: [] } }
   const server: Server = {
@@ -131,10 +131,13 @@ function held(now = () => 1_000_000) {
       requests.push(r)
       if (r.type === "session.open") {
         // As the client does: the reply is taken in as it is read, then the promise settles.
-        return new Promise((resolve) =>
-          replies.push((result) => {
-            attached?.(result)
-            resolve(result as never)
+        return new Promise((resolve, reject) =>
+          replies.push({
+            answer: (result) => {
+              attached?.(result)
+              resolve(result as never)
+            },
+            refuse: reject,
           }),
         )
       }
@@ -150,9 +153,14 @@ function held(now = () => 1_000_000) {
   /** Answers the oldest open or attach still waiting. */
   const reply = async (id: string, transcript: Event[], seq: number, change: Partial<SessionInfo> = {}) => {
     while (replies.length === 0) await Bun.sleep(1)
-    replies.shift()!({ session: info(id, change), transcript, more: false, seq })
+    replies.shift()!.answer({ session: info(id, change), transcript, more: false, seq })
   }
-  return { app, event, piece, reply, requests, answers, info }
+  /** Fails the oldest open or attach still waiting. */
+  const refuse = async (message: string) => {
+    while (replies.length === 0) await Bun.sleep(1)
+    replies.shift()!.refuse(new Error(message))
+  }
+  return { app, event, piece, reply, refuse, requests, answers, info }
 }
 
 const user = (text: string): Event => ({ kind: "user", text })
@@ -196,6 +204,74 @@ test("a stale reply is ignored and its events are not shown", async () => {
   expect(texts(h.app)).toEqual(["three"])
   expect(h.app.segments.has("two")).toBe(false)
   expect(h.requests.filter((r) => r.type === "session.close" || r.type === "session.detach")).toEqual([])
+})
+
+const ask = (id: string): Event => ({ kind: "approval_needed", request_id: id, tool: "Bash", input: { command: "ls" } })
+const asks = (app: App) => app.cards.map((c) => (c.kind === "approval" ? c.requestId : c.questions.requestId))
+const leaves = (h: ReturnType<typeof held>) => h.requests.filter((r) => r.type === "session.close" || r.type === "session.detach")
+
+// Round 16: B twice from A, the first reply overtaken. The window left B
+// with detach and opened it again: a detach ends a thread no other window
+// is on, so the second open made a new chat.
+test("the same thread twice from another shows it from the first reply, and never leaves it", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const moves = [h.app.openSession("s2"), h.app.openSession("s2")]
+  await h.reply("s2", [user("two"), ask("r1")], 2)
+  h.event("s2", 3, user("two more"))
+  // The connection is on s2 already: no transcript.
+  await h.reply("s2", [], 3)
+  await Promise.all(moves)
+  expect(h.app.session!.session_id).toBe("s2")
+  expect(texts(h.app)).toEqual(["two", "two more"])
+  expect(asks(h.app)).toEqual(["r1"])
+  expect(leaves(h)).toEqual([])
+  expect(h.requests.filter((r) => r.type === "session.open")).toHaveLength(3)
+})
+
+// Round 16: B, B, then a chat that cannot open. The window stayed on A
+// while the connection was on B: A's events never came.
+test("a failed switch after overtaken ones shows the thread the connection is on", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const moves = [h.app.openSession("s2"), h.app.openSession("s2"), h.app.open("nope")]
+  await h.reply("s2", [user("two")], 1)
+  await h.reply("s2", [], 1)
+  h.event("s2", 2, ask("r1"))
+  await h.refuse("no chat nope")
+  const results = await Promise.allSettled(moves)
+  expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled", "rejected"])
+  expect(h.app.session!.session_id).toBe("s2")
+  expect(texts(h.app)).toEqual(["two"])
+  expect(asks(h.app)).toEqual(["r1"])
+  // Its events go on showing.
+  h.event("s2", 3, user("later"))
+  expect(texts(h.app)).toEqual(["two", "later"])
+  expect(leaves(h)).toEqual([])
+})
+
+// Round 16: from A, B then A twice. The full reply for A (with an approval
+// raised while the connection was on B) was overtaken, and the last one,
+// with no transcript, kept A as it was: the card never showed.
+test("going back to the shown thread through another shows what it missed", async () => {
+  const h = held()
+  const first = h.app.openSession("s1")
+  await h.reply("s1", [user("one")], 1)
+  await first
+  const moves = [h.app.openSession("s2"), h.app.openSession("s1"), h.app.openSession("s1")]
+  await h.reply("s2", [user("two")], 1)
+  await h.reply("s1", [user("one"), ask("r1")], 2)
+  h.event("s1", 3, ask("r2"))
+  await h.reply("s1", [], 3)
+  await Promise.all(moves)
+  expect(h.app.session!.session_id).toBe("s1")
+  expect(texts(h.app)).toEqual(["one"])
+  expect(asks(h.app)).toEqual(["r1", "r2"])
+  expect(leaves(h)).toEqual([])
 })
 
 // F5-1: a thread whose main turn had ended, with a subagent still asking,
