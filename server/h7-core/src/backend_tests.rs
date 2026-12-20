@@ -616,6 +616,33 @@ fn a_failed_turn_pauses_the_queue() {
     assert!(session.snapshot().queue_paused);
 }
 
+// A "send now" given during a turn that then failed sent nothing: the
+// failure paused the queue over it.
+#[test]
+fn a_message_sent_now_during_a_failed_turn_still_goes() {
+    let fake = FakeBackend::new("fake");
+    let session = on(&fake, None);
+    let events = session.subscribe();
+    session.send("go").unwrap();
+    session.send("later").unwrap();
+    session.send("now").unwrap();
+    session.send_queued_now("q2", 1).unwrap();
+    let handle = fake.handles()[0].clone();
+    handle.emit(turn_ended_with(true));
+    until(
+        &events,
+        |e| matches!(e, Event::Notice { text } if text.starts_with("After the failed turn")),
+    );
+    // Taken once the session is done with the turn's end.
+    let _ = session.snapshot();
+    assert_eq!(sends(&handle), ["go", "now"]);
+    assert_eq!(queued_texts(&session), ["later"]);
+    handle.emit(turn_ended());
+    ended(&events, &session);
+    assert_eq!(sends(&handle), ["go", "now"]);
+    assert!(session.snapshot().queue_paused);
+}
+
 // A turn's end took a queued message for a relaunch, then Claude started
 // a turn of its own, which failed: its end still sent the message.
 #[test]

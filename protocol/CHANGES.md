@@ -116,7 +116,8 @@ client declares (`protocol/rust/src/caps.rs`).
   `session.queue` (`session_id`, `item`, `rev`, `op`) edits one (`edit`
   with `text`; read a `cut` one whole first), takes it back
   (`withdraw`), moves it (`move` with `to`, 0 going next), sends it
-  (`send_now`: at once while idle, else it goes next) or reads it whole
+  (`send_now`: at once while idle, else it goes next, even if the turn
+  fails) or reads it whole
   (`get`: `rev`, `text`, `attachments`). A change against an old `rev`
   is `bad_request`; an item already sent or withdrawn is `not_found`.
   A change, or a message queued, is kept before it is answered and

@@ -176,6 +176,10 @@ struct State {
     /// The user stopped the running turn ([`Session::interrupt`]): the
     /// queue paused then, and the turn's end is no failure of its own.
     interrupted: bool,
+    /// The queued message sent now during the running turn
+    /// ([`Session::send_queued_now`]): it goes when the turn ends, even
+    /// one that failed. Cleared at each turn's end.
+    next_now: Option<String>,
     /// The queued message on its way: out of the queue, but kept first in
     /// [`Snapshot::queued`] (and so in what the server keeps) until the
     /// backend takes it, so a crash meanwhile does not lose it. Listed
@@ -306,6 +310,7 @@ impl Session {
             queued: Queue::default(),
             queue_held: false,
             interrupted: false,
+            next_now: None,
             sending: None,
             sending_taken: false,
             closing: false,
@@ -559,14 +564,20 @@ impl Session {
             None => to,
         };
         state.queued.move_to(id, rev, to)?;
+        // Another put first, or this one moved away: no longer next.
+        let now = state.next_now.as_deref() == Some(id);
+        if (to == 0) != now {
+            state.next_now = None;
+        }
         state.version += 1;
         Ok(())
     }
 
     /// Sends queued message `id` now: at once if no turn runs; else it
     /// goes next, when the running turn ends (writing it into a running
-    /// turn needs the backend to take it, which is not proven yet). A
-    /// paused queue goes on: the others follow, one per turn.
+    /// turn needs the backend to take it, which is not proven yet), even
+    /// if that turn fails (the others then wait). A paused queue goes on:
+    /// the others follow, one per turn.
     pub fn send_queued_now(&self, id: &str, rev: u64) -> Result<(), QueueError> {
         // Held from the check to the send: no other window's message
         // starts a turn in between, and this one goes first. The server
@@ -583,6 +594,7 @@ impl Session {
             if state.turn_runs() {
                 state.queued.move_to(id, rev, 0)?;
                 state.queued.resume();
+                state.next_now = Some(id.into());
                 state.broadcast(Event::Notice {
                     text: "It goes next: Claude cannot take a message in the middle of \
                            a turn, so it is sent when this turn ends."
@@ -1293,6 +1305,7 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     if turn_ended {
         // A failed turn pauses the queue; a stopped one paused it already.
         let stopped = std::mem::take(&mut state.interrupted);
+        let now = state.next_now.take();
         if failed && !stopped {
             // One an earlier turn's end took, not sent yet (it waited for
             // this turn, which Claude started itself): first in line again.
@@ -1301,8 +1314,21 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
             {
                 state.queued.put_front(item);
             }
-            // The turn's own notice said it failed already.
-            state.pause_queue("After the failed turn");
+            // The turn's own notice said it failed already. One the user
+            // sent now during the turn still goes.
+            let kept = match now {
+                Some(id) if !state.queue_held => state.queued.pause_but(&id),
+                _ => false,
+            };
+            if !kept {
+                state.pause_queue("After the failed turn");
+            } else if state.queued.is_paused() {
+                state.broadcast(Event::Notice {
+                    text: "After the failed turn: the message sent now still goes; the \
+                           other queued messages wait. Send one now to go on."
+                        .into(),
+                });
+            }
         }
         // A new setting waits: the next message restarts `claude` with
         // it, which waits for the old one to exit, off this thread.
@@ -1905,6 +1931,7 @@ impl State {
                     self.queued.put_front(item);
                 }
                 self.interrupted = false;
+                self.next_now = None;
                 // Kept, paused: a new `claude` starts only when asked.
                 self.pause_queue("Claude stopped");
             }

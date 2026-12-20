@@ -170,6 +170,20 @@ impl Queue {
         self.paused = !self.items.is_empty();
     }
 
+    /// Pauses (see [`Queue::pause`]), but item `id`, if still queued,
+    /// goes all the same, first in line: whether it is.
+    pub fn pause_but(&mut self, id: &str) -> bool {
+        self.pause();
+        let Some(at) = self.items.iter().position(|item| item.id == id) else {
+            return false;
+        };
+        let item = self.items.remove(at).unwrap_or_else(|| unreachable!());
+        self.going.insert(item.id.clone());
+        self.items.push_front(item);
+        self.settle();
+        true
+    }
+
     /// Sends again at each turn's end.
     pub fn resume(&mut self) {
         self.going.clear();
