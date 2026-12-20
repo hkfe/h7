@@ -61,9 +61,23 @@ from h7pkg import core  # noqa: E402
 KEYS = {"name", "version", "description", "author", "requires", "min_h7"}
 # Keys a manifest may leave out.
 OPTIONAL = {"schema", "permissions", "run", "default"}
+
+
+def schema_1_permissions(services_rs: Path) -> set[str]:
+    """What a schema-1 plugin may ask the user for: the service registry's
+    keys (server/h7-manifest/src/services.rs), less those declared with
+    hosts, which need a schema-2 plugin.toml."""
+    text = services_rs.read_text(encoding="utf-8")
+    keys = set(re.findall(r'\breason\("([a-z_]+)"\)', text))
+    for key, form in re.findall(r'key:\s*"([a-z_]+)",\s*form:\s*Form::(\w+)', text):
+        if form != "Hosts":
+            keys.add(key)
+    return keys
+
+
 # What a plugin may ask the user for; H7 reads them from init.luau's
 # `--! permissions: model` line, so the two must agree.
-PERMISSIONS = {"model", "presence", "run", "agents", "bypass", "sessions", "notify", "history", "index", "manage"}
+PERMISSIONS = schema_1_permissions(ROOT / "server/h7-manifest/src/services.rs")
 EMBED = re.compile(r'include_(?:str|bytes)!\(\s*"([^"]*(?:\.luau|plugin\.toml))"')
 HEADER = re.compile(r"^\s*--!\s*permissions:(.*)$", re.MULTILINE)
 # The programs a plugin with the `run` permission runs: `--! run: gh, git`.

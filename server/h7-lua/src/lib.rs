@@ -792,8 +792,9 @@ pub fn declared_runs(code: &str) -> BTreeSet<String> {
 /// The permissions module `name` of plugin `id` declares, and the
 /// programs it runs. A plugin with a schema-2 manifest declares them in
 /// its `[permissions]`; its `--!` lines are read only to say when they
-/// disagree (`h7/header_mismatch`). A project folder's plugin never gets
-/// `manage`.
+/// disagree (`h7/header_mismatch`). A schema-1 plugin's `--!` names the
+/// service registry does not back are left out, with a warning. A project
+/// folder's plugin never gets `manage`.
 fn permissions_of(
     r: &mut Registry,
     id: &PluginId,
@@ -805,7 +806,21 @@ fn permissions_of(
         .filter(|(m, _)| m.schema >= 2)
         .map(|(m, _)| Rc::clone(m));
     let (mut wanted, runs) = match &manifest {
-        None => (header, header_runs),
+        // Schema 1: the header, less what the service registry does not back.
+        None => {
+            let mut header = header;
+            header.retain(|p| match h7_manifest::services::schema_1_problem(p) {
+                None => true,
+                Some(problem) => {
+                    r.show(UiPiece::Notice {
+                        text: format!("{}: {problem} (left out)", id.label()),
+                        level: Level::Warn,
+                    });
+                    false
+                }
+            });
+            (header, header_runs)
+        }
         Some(m) => {
             let wanted: BTreeSet<String> = m.permissions.names().into_iter().collect();
             let runs: BTreeSet<String> = (m.permissions.run.iter())

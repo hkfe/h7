@@ -95,7 +95,8 @@ fn schema_1_warns_for_names_outside_the_registry() {
             .any(|w| w.starts_with("index is not a permission"))
     );
     assert!(warned.iter().any(|w| w.contains("schema-2 plugin.toml")));
-    assert!(m.permissions.names().contains(&"model".to_string()));
+    // What it warns about is left out.
+    assert_eq!(m.permissions.names(), ["model"]);
 
     let v1 = "name = \"probe\"\nversion = \"0.1.0\"\npermissions = [\"model\", \"index\"]\n";
     let m = parse(v1, "plugin.toml").unwrap_or_else(|p| panic!("{p:?}"));
@@ -103,6 +104,49 @@ fn schema_1_warns_for_names_outside_the_registry() {
         m.warnings
             .iter()
             .any(|p| p.message.starts_with("index is not a permission")),
+        "{:?}",
+        m.warnings
+    );
+    assert_eq!(m.permissions.names(), ["model"]);
+}
+
+// A schema-1 folder's permissions are its `--!` headers: plugin.toml's
+// list, and its warnings, give way to them.
+#[test]
+fn a_schema_1_folder_warns_once_from_its_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("probe");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.toml"),
+        "name = \"probe\"\nversion = \"0.1.0\"\npermissions = [\"model\", \"index\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join("init.luau"),
+        "--! permissions: model, index\nreturn {}\n",
+    )
+    .unwrap();
+    let m = h7_manifest::parse_dir(&plugin).unwrap_or_else(|p| panic!("{p:?}"));
+    let warned: Vec<&str> = m.warnings.iter().map(|p| p.message.as_str()).collect();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(
+        warned[0].starts_with("index is not a permission"),
+        "{warned:?}"
+    );
+    assert_eq!(m.permissions.names(), ["model"]);
+
+    // A list of the wrong shape is still said.
+    std::fs::write(
+        plugin.join("plugin.toml"),
+        "name = \"probe\"\nversion = \"0.1.0\"\npermissions = [42]\n",
+    )
+    .unwrap();
+    let m = h7_manifest::parse_dir(&plugin).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(
+        m.warnings
+            .iter()
+            .any(|p| p.message == "permissions must be a list of text"),
         "{:?}",
         m.warnings
     );

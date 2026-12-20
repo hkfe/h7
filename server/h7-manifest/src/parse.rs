@@ -532,37 +532,24 @@ fn v1(ck: &mut Ck<'_>) -> Option<Manifest> {
     Some(m)
 }
 
-/// Adds schema-1 permission `name`; returns a warning when the registry
-/// ([`services`]) does not back it.
+/// Adds schema-1 permission `name`, or returns why it is not taken when
+/// the registry ([`services`]) does not back it.
 fn add_v1_permission(perms: &mut Permissions, name: &str, programs: &[String]) -> Option<String> {
-    match name {
-        "run" => {
-            let run = perms.run.get_or_insert(Listed {
-                items: Vec::new(),
-                why: None,
-            });
-            for p in programs {
-                if !run.items.contains(p) {
-                    run.items.push(p.clone());
-                }
+    if let Some(problem) = services::schema_1_problem(name) {
+        return Some(problem);
+    }
+    if name == "run" {
+        let run = perms.run.get_or_insert(Listed {
+            items: Vec::new(),
+            why: None,
+        });
+        for p in programs {
+            if !run.items.contains(p) {
+                run.items.push(p.clone());
             }
         }
-        "network" => {
-            return Some(
-                "network needs a schema-2 plugin.toml: `network = { hosts = [...] }` under [permissions]"
-                    .to_string(),
-            );
-        }
-        other => {
-            perms.simple.insert(other.to_string(), None);
-            if services::get(other).is_none() {
-                let known: Vec<&str> = services::keys().collect();
-                return Some(format!(
-                    "{other} is not a permission (they are {})",
-                    known.join(", ")
-                ));
-            }
-        }
+    } else {
+        perms.simple.insert(name.to_string(), None);
     }
     None
 }
@@ -1448,7 +1435,14 @@ pub fn parse_dir(dir: &Path) -> Result<Manifest, Vec<Problem>> {
             }
         }
         let runs: Vec<String> = runs.into_iter().collect();
+        // The headers replace plugin.toml's list, and its warnings about
+        // names with it (not those about its shape).
         m.permissions = Permissions::default();
+        m.warnings.retain(|w| {
+            let name = w.message.split(' ').next().unwrap_or_default();
+            w.key.first().is_none_or(|k| k != "permissions")
+                || services::schema_1_problem(name).as_deref() != Some(w.message.as_str())
+        });
         for perm in &perms {
             if let Some(message) = add_v1_permission(&mut m.permissions, perm, &runs) {
                 m.warnings.push(v1_warning(&m.name, message));

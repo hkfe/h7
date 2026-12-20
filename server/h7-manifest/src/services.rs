@@ -77,6 +77,25 @@ pub fn keys() -> impl Iterator<Item = &'static str> {
     SERVICES.iter().map(|s| s.key)
 }
 
+/// Why schema-1 permission `name` (a `--! permissions:` line or a
+/// schema-1 `permissions = [...]`) is not taken, if it is not: it names no
+/// service, or it is `network`, which needs its hosts.
+pub fn schema_1_problem(name: &str) -> Option<String> {
+    match get(name) {
+        Some(s) if s.form == Form::Hosts => Some(format!(
+            "{name} needs a schema-2 plugin.toml: `{name} = {{ hosts = [...] }}` under [permissions]"
+        )),
+        Some(_) => None,
+        None => {
+            let known: Vec<&str> = keys().collect();
+            Some(format!(
+                "{name} is not a permission (they are {})",
+                known.join(", ")
+            ))
+        }
+    }
+}
+
 /// The keys of the services declared with a reason (or `true`).
 pub fn with_reason() -> impl Iterator<Item = &'static str> {
     SERVICES

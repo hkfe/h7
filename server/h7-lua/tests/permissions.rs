@@ -1,6 +1,7 @@
 //! A schema-2 plugin's permissions come from its `plugin.toml`: the
 //! prompt shows why it asks, its `--!` lines are only checked against the
-//! manifest, and a project folder's plugin never gets `manage`.
+//! manifest, and a project folder's plugin never gets `manage`. A
+//! schema-1 plugin's `--!` names outside the service registry are left out.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -213,4 +214,67 @@ fn a_long_reason_is_cut_to_one_short_line() {
         title.ends_with(&format!("(why: {}...)", "a".repeat(80))),
         "{title}"
     );
+}
+
+/// Loads `dir` and returns the notices it showed and the plugin's
+/// permissions line in its health checks.
+fn schema_1(dir: &Path, name: &str) -> (Vec<String>, Vec<String>) {
+    let (mut scripts, _) = load(Setup {
+        dirs: vec![dir.to_path_buf()],
+        ..Setup::default()
+    });
+    let notices = (pieces(&mut scripts).into_iter())
+        .filter_map(|p| match p {
+            UiPiece::Notice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    let permissions = (scripts.health(name).unwrap().iter())
+        .map(h7_lua::Check::line)
+        .filter(|l| l.contains("permissions:"))
+        .collect();
+    (notices, permissions)
+}
+
+fn left_out(notices: &[String]) {
+    assert_eq!(notices.len(), 2, "{notices:?}");
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.starts_with("prober: index is not a permission")),
+        "{notices:?}"
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.starts_with("prober: network needs a schema-2 plugin.toml")),
+        "{notices:?}"
+    );
+}
+
+const PROBER: &str = "--! permissions: presence, index, network\nreturn {}\n";
+
+#[test]
+fn a_loose_scripts_unknown_permissions_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("prober.luau"), PROBER).unwrap();
+    let (notices, permissions) = schema_1(dir.path(), "prober");
+    left_out(&notices);
+    assert_eq!(permissions, ["ok    permissions: presence"]);
+}
+
+#[test]
+fn a_schema_1_folders_unknown_permissions_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("prober");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        "name = \"prober\"\nversion = \"0.1.0\"\ndescription = \"x\"\nauthor = \"x\"\nrequires = []\nmin_h7 = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(plugin.join("init.luau"), PROBER).unwrap();
+    let (notices, permissions) = schema_1(dir.path(), "prober");
+    left_out(&notices);
+    assert_eq!(permissions, ["ok    permissions: presence"]);
 }
