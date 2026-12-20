@@ -212,6 +212,8 @@ export class App {
   private transit = 0
   /** Attaches waiting for the one on its way (see `attach`). */
   private queued = 0
+  /** The end of the latest attach sent. */
+  private lastSent: Promise<unknown> = Promise.resolve()
   /** The thread the server has this connection on, from its last attach reply. */
   private on: string | undefined
   /** The connection dropped and is not back, or the thread is not open again yet. */
@@ -224,6 +226,8 @@ export class App {
   private drops = 0
   /** The shown thread went (closed elsewhere): a new chat is being opened. */
   private movingOn = false
+  /** The shown thread was closed while a move was on its way: the window waits for it before moving on. */
+  private leaving = false
   private listeners: (() => void)[] = []
   readonly now: () => number
 
@@ -472,6 +476,16 @@ export class App {
    * the window opens a new chat in its folder and says why.
    */
   private async moveOn(sessionId: string) {
+    if (this.session?.session_id !== sessionId || this.reconnecting || this.movingOn || this.leaving) return
+    // A move on its way decides first: the window leaves only if it is still on the closed thread after it.
+    if (this.heading || this.queued > 0) {
+      this.leaving = true
+      try {
+        await this.settle()
+      } finally {
+        this.leaving = false
+      }
+    }
     const session = this.session
     if (session?.session_id !== sessionId || this.reconnecting || this.movingOn) return
     this.movingOn = true
@@ -602,12 +616,13 @@ export class App {
     // belongs to this visit of the thread; its failure shows while its
     // agent does.
     const nav = ++this.navs
-    const asked = this.asks
+    // A move asked for: an older one still waiting gives way to it.
+    const asked = ++this.asks
     let ask: number | undefined
     let visit: number | undefined
     const same = () => this.visits === visit && this.session?.session_id === sessionId
     // A thread shown on the way here takes no keys until this move is done.
-    const waits = this.heading !== undefined
+    const waits = this.heading !== undefined || this.queued > 0
     if (waits) this.transit++
     try {
       try {
@@ -642,9 +657,10 @@ export class App {
     }
   }
 
-  /** Waits until no attach is on its way. */
+  /** Waits until no attach is on its way or waiting to go. */
   private async settle() {
-    while (this.heading) await this.heading.done.catch(() => undefined)
+    // Its reply clears `heading` before its end: waiters still wake on that end.
+    while (this.heading || this.queued > 0) await (this.heading?.done ?? this.lastSent).catch(() => undefined)
   }
 
   /** A move that waited is done: the shown thread takes keys again once none is left. */
@@ -838,20 +854,29 @@ export class App {
    * waits for it, and that one's reply shows: the thread it shows is only
    * on the way, and takes no keys until the later one is done. A new chat,
    * or another named thread, goes at once, unless one waits already.
+   *
+   * The latest move asked for decides: a waiting one that a newer one
+   * overtook (it went at once, or waits too) is not sent. Waiters wake
+   * together, so each checks, in the step it sends in, that nothing is on
+   * its way: one attach is on its way at a time.
    */
   private async attach(request: Extract<Request, { type: "session.open" }>) {
-    this.asks++
+    const ask = ++this.asks
     const heading = this.heading
     const fresh = request.session_id === undefined && request.chat_id === undefined
     const other = heading?.sessionId !== undefined && request.session_id !== undefined && heading.sessionId !== request.session_id
     if (!heading || (this.queued === 0 && (fresh || other))) return this.send(request)
     this.queued++
     this.transit++
+    let waiting = true
     try {
-      await this.settle()
+      while (this.heading) await this.heading.done.catch(() => undefined)
+      waiting = false
       this.queued--
+      if (this.asks !== ask) return
       await this.send(request)
     } finally {
+      if (waiting) this.queued--
       this.untransit()
     }
   }
@@ -870,6 +895,7 @@ export class App {
       this.show(reply.session, reply.transcript)
     })
     this.heading = { sessionId: request.session_id, n, done }
+    this.lastSent = done
     try {
       await done
     } finally {
@@ -1356,6 +1382,8 @@ export class App {
     const form = top === undefined ? undefined : this.screens.get(top)?.form
     if (form && formPaste(form, text)) return this.changed()
     if (top !== undefined || this.viewing !== undefined) return
+    // A thread shown on the way to another takes no paste either (see `key`).
+    if (this.transit > 0) return
     // Fast typing comes as a paste: a pick-list in its guard takes none of it.
     if (this.picker?.kind === "pick" && this.guardLeft() > 0) return this.typed()
     if (this.picker) {
@@ -1474,7 +1502,13 @@ export class App {
       return
     }
     // A thread shown on the way to another takes no keys: what they do would land on the wrong thread.
+    // Ctrl+C and Ctrl+D still stop and quit, so a slow move never traps the user.
     if (this.transit > 0) {
+      if (ctrlC) return this.cancel()
+      if (key.ctrl && key.name === "char" && key.char === "d") {
+        if (this.composer.isEmpty()) this.quit = true
+        return
+      }
       if (!this.scrollKey(key) && key.name === "enter") this.showToast("Opening another thread: send once it shows")
       return
     }
