@@ -683,6 +683,10 @@ struct Registry {
     presence_owner: Option<String>,
     /// The programs each plugin declared it runs (`--! run: gh, git`).
     runs_declared: BTreeMap<String, BTreeSet<String>>,
+    /// The `--!` names each schema-1 plugin had left out, by its label,
+    /// and how many of them were said one by one: each is said once per
+    /// plugin, however many of its files repeat it.
+    left_out: BTreeMap<String, (BTreeSet<String>, usize)>,
     /// Runs under way: id to the callback.
     runs: BTreeMap<u64, Pick>,
     /// `h7.plugins.health` calls waiting for the host: the plugin each is
@@ -768,10 +772,9 @@ fn plugin_of(file: &str) -> &str {
 /// The permissions a script declares: `--! permissions: model, run`.
 pub fn declared(code: &str) -> BTreeSet<String> {
     (code.lines())
-        .filter_map(|l| l.trim().strip_prefix("--!"))
-        .filter_map(|l| l.trim().strip_prefix("permissions:"))
-        .flat_map(|l| l.split([',', ' ']))
-        .map(str::trim)
+        .filter_map(|l| l.trim_start().strip_prefix("--!"))
+        .filter_map(|l| l.trim_start().strip_prefix("permissions:"))
+        .flat_map(|l| l.split(h7_manifest::header_separator))
         .filter(|p| !p.is_empty())
         .map(String::from)
         .collect()
@@ -789,25 +792,54 @@ pub fn declared_runs(code: &str) -> BTreeSet<String> {
 /// Every name on a script's `--! run:` lines, bare program names or not.
 fn header_runs(code: &str) -> BTreeSet<String> {
     (code.lines())
-        .filter_map(|l| l.trim().strip_prefix("--!"))
-        .filter_map(|l| l.trim().strip_prefix("run:"))
-        .flat_map(|l| l.split([',', ' ']))
-        .map(str::trim)
+        .filter_map(|l| l.trim_start().strip_prefix("--!"))
+        .filter_map(|l| l.trim_start().strip_prefix("run:"))
+        .flat_map(|l| l.split(h7_manifest::header_separator))
         .filter(|p| !p.is_empty())
         .map(String::from)
         .collect()
 }
 
-/// At most this many "left out" notices for one script's `--!` lines;
-/// one more says how many others there were.
+/// At most this many "left out" notices for one plugin's `--!` lines;
+/// one more for each file says how many others it had.
 const MAX_LEFT_OUT: usize = 5;
+
+/// Says what of plugin `id`'s `--!` lines was left out (`problems`), each
+/// once per plugin and at most [`MAX_LEFT_OUT`] one by one.
+fn left_out(r: &mut Registry, id: &PluginId, problems: Vec<String>) {
+    let label = id.label();
+    let (seen, said) = r.left_out.entry(label.clone()).or_default();
+    let mut texts = Vec::new();
+    let mut more = 0;
+    for problem in problems {
+        if !seen.insert(problem.clone()) {
+            continue;
+        }
+        if *said < MAX_LEFT_OUT {
+            *said += 1;
+            texts.push(format!("{label}: {problem} (left out)"));
+        } else {
+            more += 1;
+        }
+    }
+    if more > 0 {
+        texts.push(format!("{label}: {more} more --! names left out"));
+    }
+    for text in texts {
+        r.show(UiPiece::Notice {
+            text,
+            level: Level::Warn,
+        });
+    }
+}
 
 /// The permissions module `name` of plugin `id` declares, and the
 /// programs it runs. A plugin with a schema-2 manifest declares them in
 /// its `[permissions]`; its `--!` lines are read only to say when they
 /// disagree (`h7/header_mismatch`). A schema-1 plugin's `--!` names the
-/// service registry does not back are left out, with a warning. A project
-/// folder's plugin never gets `manage`.
+/// service registry does not back, and its `--! run:` names that are not
+/// bare program names, are left out, with a warning. A project folder's
+/// plugin never gets `manage`.
 fn permissions_of(
     r: &mut Registry,
     id: &PluginId,
@@ -830,18 +862,14 @@ fn permissions_of(
                     false
                 }
             });
-            for problem in problems.iter().take(MAX_LEFT_OUT) {
-                r.show(UiPiece::Notice {
-                    text: format!("{}: {problem} (left out)", id.label()),
-                    level: Level::Warn,
-                });
+            for program in header_runs(code) {
+                if !h7_manifest::program_name(&program) {
+                    problems.push(format!(
+                        "run: {program:?} is not a program name: a bare name that starts with a letter, digit or _"
+                    ));
+                }
             }
-            if let Some(more) = problems.len().checked_sub(MAX_LEFT_OUT).filter(|n| *n > 0) {
-                r.show(UiPiece::Notice {
-                    text: format!("{}: {more} more --! permissions left out", id.label()),
-                    level: Level::Warn,
-                });
-            }
+            left_out(r, id, problems);
             (header, declared_runs(code))
         }
         Some(m) => {

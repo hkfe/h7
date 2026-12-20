@@ -31,7 +31,8 @@ use std::path::{Path, PathBuf};
 
 pub use json::{index_entry, to_json};
 pub use parse::{
-    interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name, valid_name,
+    header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name,
+    valid_name,
 };
 pub use problem::{Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, valid_local_code};
 pub use set::{SetCheck, check_set};
@@ -42,9 +43,9 @@ pub use settings::{
 /// The newest manifest schema.
 pub const SCHEMA: u32 = 2;
 
-/// Names no plugin may take: H7's own config tables and words. h7-core's
-/// `config::reserved` adds the other top-level keys of `config.toml`;
-/// `tools/h7pkg/scaffold.py` keeps a copy that `tests/fixtures.rs` checks.
+/// Names no plugin may take: H7's own config tables and words. h7-core
+/// keeps a copy (`config::PLUGIN_RESERVED`) that h7-server's tests check;
+/// `tools/h7pkg/scaffold.py` keeps one that `tests/fixtures.rs` checks.
 pub const RESERVED: &[&str] = &[
     "allowed",
     "disabled",

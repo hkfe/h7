@@ -1,0 +1,86 @@
+{
+ "about": "Shared --! header cases: the names after `--! permissions:` or `--! run:`. h7-manifest (parse.rs headers), h7-lua (declared, declared_runs) and scripts/registry.py must all read every line the same: names are split on commas and ASCII whitespace only. cases: [text after the colon, names].",
+ "cases": [
+  [
+   " gh git",
+   [
+    "gh",
+    "git"
+   ]
+  ],
+  [
+   " gh,git",
+   [
+    "gh",
+    "git"
+   ]
+  ],
+  [
+   "gh , git,,",
+   [
+    "gh",
+    "git"
+   ]
+  ],
+  [
+   " gh\tgit",
+   [
+    "gh",
+    "git"
+   ]
+  ],
+  [
+   "\tgh,\t git",
+   [
+    "gh",
+    "git"
+   ]
+  ],
+  [
+   " gh\u000bgit\fjq",
+   [
+    "gh",
+    "git",
+    "jq"
+   ]
+  ],
+  [
+   " gh\r",
+   [
+    "gh"
+   ]
+  ],
+  [
+   " gh\u00a0git",
+   [
+    "gh\u00a0git"
+   ]
+  ],
+  [
+   " gh\u3000",
+   [
+    "gh\u3000"
+   ]
+  ],
+  [
+   " gh\u0085git",
+   [
+    "gh\u0085git"
+   ]
+  ],
+  [
+   " gh\u001fgit",
+   [
+    "gh\u001fgit"
+   ]
+  ],
+  [
+   "",
+   []
+  ],
+  [
+   " ,\t ,",
+   []
+  ]
+ ]
+}

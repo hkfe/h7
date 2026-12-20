@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Schema-1 plugins: names H7 does not take are left out, and said so.**
+  A `--! permissions:` name the service registry does not back (`index`,
+  `network`) and a `--! run:` name that is not a bare program name (one
+  that starts with `-`, such as `-helper`) are left out, with a notice
+  when the plugin loads. Header names are split on commas and any ASCII
+  whitespace, tabs too. See
+  [Program names](docs/plugins/contract.md#program-names).
+
 - **Homebrew and Scoop install from hkfe/h7.** The formula is
   `HomebrewFormula/h7.rb` and the Scoop manifest
   `packaging/scoop/h7.json`, next to the winget manifests in

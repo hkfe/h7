@@ -556,7 +556,8 @@ fn v1(ck: &mut Ck<'_>) -> Option<Manifest> {
 }
 
 /// Adds schema-1 permission `name`, or returns why it is not taken when
-/// the registry ([`services`]) does not back it.
+/// the registry ([`services`]) does not back it. `programs` are distinct
+/// (and `run` comes once), so they are pushed as they are.
 fn add_v1_permission(perms: &mut Permissions, name: &str, programs: &[String]) -> Option<String> {
     if let Some(problem) = services::schema_1_problem(name) {
         return Some(problem);
@@ -566,11 +567,7 @@ fn add_v1_permission(perms: &mut Permissions, name: &str, programs: &[String]) -
             items: Vec::new(),
             why: None,
         });
-        for p in programs {
-            if !run.items.contains(p) {
-                run.items.push(p.clone());
-            }
-        }
+        run.items.extend(programs.iter().cloned());
     } else {
         perms.simple.insert(name.to_string(), None);
     }
@@ -1353,6 +1350,13 @@ fn check_range(ck: &mut Ck<'_>, p: &[String], what: &str, min: Option<u32>, max:
     }
 }
 
+/// Whether `c` separates the names on a `--!` header line: a comma or
+/// ASCII whitespace, as `scripts/registry.py` splits them. Any other
+/// character, Unicode spaces too, is part of a name.
+pub fn header_separator(c: char) -> bool {
+    matches!(c, ',' | ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
+}
+
 /// A name on a `--!` header line, and where in its file: line and column
 /// (from 1).
 struct Named {
@@ -1383,11 +1387,9 @@ fn headers(code: &str) -> (Vec<Named>, Vec<Named>) {
         // `rest` ends `line`; `column` is the character column (from 0) of
         // each piece's start. Each separator is one character.
         let mut column = line[..line.len() - rest.len()].chars().count();
-        for piece in rest.split([',', ' ']) {
-            let word = piece.trim_start();
-            let start = column + piece[..piece.len() - word.len()].chars().count();
-            column += piece.chars().count() + 1;
-            let word = word.trim_end();
+        for word in rest.split(header_separator) {
+            let start = column;
+            column += word.chars().count() + 1;
             if word.is_empty() {
                 continue;
             }

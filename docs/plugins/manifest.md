@@ -238,6 +238,15 @@ the `--! permissions:` and `--! run:` header lines of every `.luau` file
 in the folder. A folder without `plugin.toml` is read the same way, named
 after the folder.
 
+The names on a header line are separated by commas and ASCII whitespace
+(spaces, tabs). A name H7 does not take is left out, with a warning from
+`h7 plugin check` and a notice when the plugin loads: a permission the
+service registry does not back (`index`, or `network`, which needs a
+schema-2 `plugin.toml` with its hosts), and a `--! run:` name that is not
+a bare program name (it must start with a letter, digit or `_`, so
+`-helper` or `.tool` is left out). Earlier versions ran a program whose
+name starts with `-`; see the [contract](contract.md#program-names).
+
 ## Together
 
 The plugins of one runtime are checked together: each needs the plugin

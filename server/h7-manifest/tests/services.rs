@@ -279,3 +279,35 @@ fn a_schema_1_run_list_leaves_out_what_is_not_a_program() {
     assert_eq!(h.permissions.run.as_ref().unwrap().items, ["git"]);
     assert_eq!(h.warnings[0].message, *w);
 }
+
+// Each program was looked for among those already kept: many distinct
+// names took quadratic time.
+#[test]
+fn many_distinct_programs_read_in_linear_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("probe.luau");
+    let names: Vec<String> = (0..100_000).map(|i| format!("p{i}")).collect();
+    let code = format!("--! permissions: run\n--! run: {}\n", names.join(", "));
+    std::fs::write(&file, code).unwrap();
+    let started = std::time::Instant::now();
+    let m = h7_manifest::parse_loose(&file).unwrap_or_else(|p| panic!("{p:?}"));
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    let run = &m.permissions.run.as_ref().unwrap().items;
+    assert_eq!(run.len(), names.len());
+    assert_eq!(run.iter().collect::<BTreeSet<_>>().len(), names.len());
+}
+
+// network is no schema-1 permission, so it is not offered as one.
+#[test]
+fn schema_1_diagnostics_list_only_schema_1_keys() {
+    let problem = services::schema_1_problem("nope").unwrap();
+    let listed = problem
+        .split("(they are ")
+        .nth(1)
+        .unwrap()
+        .trim_end_matches(')');
+    let listed: Vec<&str> = listed.split(", ").collect();
+    let keys: Vec<&str> = services::schema_1_keys().collect();
+    assert_eq!(listed, keys);
+    assert!(!listed.contains(&"network"), "{problem}");
+}

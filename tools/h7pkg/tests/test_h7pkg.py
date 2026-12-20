@@ -1163,6 +1163,15 @@ class RegistryScriptTest(Base):
             {"model", "presence", "run", "agents", "bypass", "sessions", "notify", "history", "manage", "guard"},
         )
 
+    def test_header_words_match_h7_manifest(self):
+        cases = json.loads((REPO / "qa/fixtures/header-words.json").read_text(encoding="utf-8"))
+        for rest, words in cases["cases"]:
+            with self.subTest(rest=rest):
+                for header, prefix in ((registry_script.HEADER, "permissions:"), (registry_script.RUN_HEADER, "run:")):
+                    code = f"--! {prefix}{rest}\nreturn nil\n"
+                    got = [w for line in header.findall(code) for w in registry_script.header_words(line)]
+                    self.assertEqual(got, words)
+
     def test_schema_1_permissions_fail_rather_than_drop_a_key(self):
         table = (
             "// reason(\"commented\"),\n"

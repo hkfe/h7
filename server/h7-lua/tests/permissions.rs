@@ -318,7 +318,7 @@ fn capped(notices: &[String]) {
         notices[..5].iter().all(|n| n.ends_with("(left out)")),
         "{notices:?}"
     );
-    assert_eq!(notices[5], "prober: 295 more --! permissions left out");
+    assert_eq!(notices[5], "prober: 295 more --! names left out");
 }
 
 #[test]
@@ -344,4 +344,73 @@ fn a_schema_1_folders_left_out_notices_are_capped() {
     let (notices, permissions) = schema_1(dir.path(), "prober");
     capped(&notices);
     assert_eq!(permissions, ["ok    permissions: presence"]);
+}
+
+/// The `--!` header cases h7-manifest and scripts/registry.py check too.
+#[test]
+fn header_words_match_the_manifest_reader() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa/fixtures/header-words.json");
+    let cases: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    for case in cases["cases"].as_array().unwrap() {
+        let rest = case[0].as_str().unwrap();
+        let words: std::collections::BTreeSet<String> = (case[1].as_array().unwrap().iter())
+            .map(|w| w.as_str().unwrap().to_string())
+            .collect();
+        let permissions = h7_lua::declared(&format!("--! permissions:{rest}\nreturn {{}}\n"));
+        assert_eq!(permissions, words, "{rest:?}");
+        let runs = h7_lua::declared_runs(&format!("--! run:{rest}\nreturn {{}}\n"));
+        let programs = (words.iter())
+            .filter(|w| h7_manifest::program_name(w))
+            .cloned()
+            .collect();
+        assert_eq!(runs, programs, "{rest:?}");
+    }
+}
+
+/// A schema-1 folder whose two files repeat the same bad names.
+fn two_modules(dir: &Path, header: &str) {
+    let plugin = dir.join("prober");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("init.luau"),
+        format!("{header}local words = h7.require(\"prober/words\")\nreturn {{}}\n"),
+    )
+    .unwrap();
+    fs::write(plugin.join("words.luau"), format!("{header}return {{}}\n")).unwrap();
+}
+
+#[test]
+fn left_out_notices_are_said_once_per_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    two_modules(dir.path(), "--! permissions: presence, index, network\n");
+    let (notices, permissions) = schema_1(dir.path(), "prober");
+    left_out(&notices);
+    assert_eq!(permissions, ["ok    permissions: presence"]);
+}
+
+#[test]
+fn left_out_notices_are_capped_per_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    two_modules(dir.path(), &many_bad().replace("return {}\n", ""));
+    let (notices, _) = schema_1(dir.path(), "prober");
+    capped(&notices);
+}
+
+// `-helper` was taken before: now it is left out, and said so.
+#[test]
+fn a_run_name_that_is_not_a_program_is_left_out_with_a_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("prober.luau"),
+        "--! permissions: run\n--! run: git, -helper\nreturn {}\n",
+    )
+    .unwrap();
+    let (notices, _) = schema_1(dir.path(), "prober");
+    assert_eq!(
+        notices,
+        [
+            "prober: run: \"-helper\" is not a program name: a bare name that starts with a letter, digit or _ (left out)"
+        ]
+    );
 }

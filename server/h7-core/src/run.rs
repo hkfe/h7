@@ -47,9 +47,16 @@ const AFTER_EXIT: Duration = Duration::from_secs(2);
 
 /// Whether `cmd` is a bare program name: no path, no shell syntax, and not
 /// starting with `-` or `.` (it could pass for an option or be hidden).
-/// The same rule as a manifest's `run` programs and `plugin allow run:<program>`.
+/// The same rule as `h7_manifest::program_name` (a manifest's `run`
+/// programs, `plugin allow run:<program>`); h7-server's plugins.rs
+/// tests check they agree (h7-core depends on no manifest crate).
 pub fn bare(cmd: &str) -> bool {
-    h7_manifest::program_name(cmd)
+    let b = cmd.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_alphanumeric() || b[0] == b'_')
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
 }
 
 /// The executable `cmd` names on `path`: on Windows only an `.exe` (a

@@ -1273,7 +1273,7 @@ fn h7_run_runs_only_declared_programs_once_the_user_lets_it() {
             .contains("runner may run only gh, git (its --! run line), not curl")
     );
     assert!(scripts.run_command("try", "../gh", None));
-    assert!(error_text(&mut scripts).contains("cmd is a program's name, like gh"));
+    assert!(error_text(&mut scripts).contains("cmd is a bare program name"));
     assert!(run.started.lock().unwrap().is_empty());
 
     assert!(scripts.run_command("gh", "list", Some(&world.session)));

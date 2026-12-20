@@ -115,6 +115,14 @@ HEADER = re.compile(r"^\s*--!\s*permissions:(.*)$", re.MULTILINE)
 # The programs a plugin with the `run` permission runs: `--! run: gh, git`.
 RUN_HEADER = re.compile(r"^\s*--!\s*run:(.*)$", re.MULTILINE)
 PROGRAM = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+# What separates the names on a `--!` line: commas and ASCII whitespace,
+# as h7-manifest's `header_separator` (qa/fixtures/header-words.json).
+HEADER_SEPARATOR = re.compile(r"[,\s]+", re.ASCII)
+
+
+def header_words(text: str) -> list[str]:
+    """The names in what follows ``--! permissions:`` or ``--! run:``."""
+    return [p for p in HEADER_SEPARATOR.split(text) if p]
 
 
 def manifest_tool(root: Path) -> Path | None:
@@ -323,7 +331,7 @@ def permission_problems(folder: Path, wanted: object, where: str) -> list[str]:
         code = (folder / "init.luau").read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return problems
-    header = {p for line in HEADER.findall(code) for p in re.split(r"[,\s]+", line) if p}
+    header = {p for line in HEADER.findall(code) for p in header_words(line)}
     if header != set(wanted):
         problems.append(
             f"{where}: plugin.toml's permissions {sorted(wanted)} do not match"
@@ -348,7 +356,7 @@ def run_problems(folder: Path, manifest: dict, where: str) -> list[str]:
         code = (folder / "init.luau").read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return problems
-    header = {p for line in RUN_HEADER.findall(code) for p in re.split(r"[,\s]+", line) if p}
+    header = {p for line in RUN_HEADER.findall(code) for p in header_words(line)}
     if header != set(wanted):
         problems.append(
             f"{where}: plugin.toml's run {sorted(wanted)} does not match init.luau's --! run line {sorted(header)}"

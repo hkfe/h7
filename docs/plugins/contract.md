@@ -90,3 +90,14 @@ refused. The planned v2 replacements are Prompt context chips and
 removals wait for 2.0: v0.4.0 accepted these four names, but they never
 did anything. If your manifest declares any of them, delete those lines.
 (Narrowers need no permission and are not covered by this rule.)
+
+### Program names
+
+A program `h7.run` may run, in `--! run:`, a schema-1 `run = [...]` or
+`[permissions] run`, is a bare name that starts with a letter, digit or
+`_`. v0.4.0 also took a name that starts with `-` (such as `-helper`),
+which a program can read as an option. This is a deliberate exception to
+the rule that breaking removals wait for 2.0: such a name is now left
+out, with a warning from `h7 plugin check` and a notice when the plugin
+loads, and `h7.run` refuses it. Rename the program, or run it through a
+wrapper with a bare name.

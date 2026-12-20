@@ -87,7 +87,7 @@ pub fn schema_1_problem(name: &str) -> Option<String> {
         )),
         Some(_) => None,
         None => {
-            let known: Vec<&str> = keys().collect();
+            let known: Vec<&str> = schema_1_keys().collect();
             Some(format!(
                 "{name} is not a permission (they are {})",
                 known.join(", ")
