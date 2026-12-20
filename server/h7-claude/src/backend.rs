@@ -39,16 +39,20 @@ impl ClaudeBackend {
 
     /// A backend that asks for subagents' text (when `on` and this
     /// `claude --help` lists the flag) whatever the environment says.
-    /// When on, it starts the `--help` probe now, so the first chat is
-    /// not launched before the answer; off, `--help` never runs.
+    /// Building one runs nothing: see [`ClaudeBackend::start_probe`].
     pub fn forwarding_subagent_text(program: impl Into<PathBuf>, on: bool) -> ClaudeBackend {
-        let program = program.into();
-        if on {
-            let _ = crate::process::help_has_later(&program, FORWARD_SUBAGENT_TEXT);
-        }
         ClaudeBackend {
-            program,
+            program: program.into(),
             forward_subagent_text: on,
+        }
+    }
+
+    /// When on, starts the `--help` probe for the flag on a thread of its
+    /// own, so that chats started after its answer get it. The server
+    /// calls this once at startup; off, `--help` never runs.
+    pub fn start_probe(&self) {
+        if self.forward_subagent_text {
+            let _ = crate::process::help_has_later(&self.program, FORWARD_SUBAGENT_TEXT);
         }
     }
 
@@ -76,9 +80,10 @@ impl ClaudeBackend {
 
     /// Whether a launch now passes `--forward-subagent-text`: only when on
     /// and this `claude --help` lists it. It never waits for `--help` (a
-    /// launch can run under a session's lock). Building the backend starts
-    /// the probe, once per program in the process, on a thread of its own;
-    /// launches until it has answered go without the flag.
+    /// launch can run under a session's lock): the probe runs once per
+    /// program in the process, on a thread of its own, started by
+    /// [`ClaudeBackend::start_probe`] or else by the first launch. A launch
+    /// before it has answered goes without the flag.
     fn forwards_subagent_text(&self) -> bool {
         self.forward_subagent_text
             && crate::process::help_has_later(&self.program, FORWARD_SUBAGENT_TEXT) == Some(true)

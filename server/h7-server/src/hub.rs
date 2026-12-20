@@ -499,7 +499,9 @@ impl Hub {
     /// gone is not held again (one that cannot be reached now is).
     pub fn reopen(self: &Arc<Self>, threads: Vec<Kept>) {
         // Asked now, off every other thread: a plugin's fork at a message
-        // then never waits for `claude --help`.
+        // then never waits for `claude --help`, and chats get the flags
+        // this `claude` lists.
+        self.core.start_claude_probe();
         let prober = Arc::downgrade(self);
         thread::spawn(move || {
             if let Some(hub) = prober.upgrade() {

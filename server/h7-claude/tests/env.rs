@@ -92,7 +92,9 @@ fn children_never_see_a_parent_sessions_variables() {
         ("CLAUDE_CODE_MESSAGING_SOCKET", "/tmp/s.sock"),
         ("CLAUDE_CODE_MESSAGING_TOKEN", "secret"),
         ("CLAUDE_CODE_BRIDGE_SESSION_ID", "b"),
+        ("CLAUDE_CODE_REMOTE", "true"),
         ("CLAUDE_CODE_REMOTE_SESSION_ID", "r"),
+        ("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT", "1"),
         ("CLAUDE_CODE_CHILD_NOTES_DIR", "/tmp/notes"),
         ("CLAUDE_CODE_EXECPATH", "/bin/claude"),
         ("CLAUDE_CODE_SESSION_ATTENDED", "1"),
@@ -200,23 +202,103 @@ fn subagent_text_is_not_asked_of_a_cli_without_the_flag() {
     assert!(!forwards(&ClaudeBackend::new(fake_claude())));
 }
 
-// Switched on, building the backend asks --help: in a fresh process the
-// first chat already gets the flag, with nothing else starting the probe.
+// A CLI that lists the flag does not get it unless the switch is 1: not
+// when it is unset, nor when it is 0.
 #[test]
-fn the_first_chat_gets_subagent_text() {
+fn subagent_text_is_off_by_default() {
+    let vars = [("FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT", "1")];
+    if !rerun("subagent_text_is_off_by_default", &vars) {
+        return;
+    }
+    assert!(help_has(&fake_claude(), "--forward-subagent-text"));
+    assert!(!forwards(&ClaudeBackend::new(fake_claude())));
+}
+
+#[test]
+fn subagent_text_is_off_when_switched_to_0() {
+    let vars = [
+        ("FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT", "1"),
+        ("H7_CLAUDE_FORWARD_SUBAGENT_TEXT", "0"),
+    ];
+    if !rerun("subagent_text_is_off_when_switched_to_0", &vars) {
+        return;
+    }
+    assert!(help_has(&fake_claude(), "--forward-subagent-text"));
+    assert!(!forwards(&ClaudeBackend::new(fake_claude())));
+}
+
+/// Waits up to 10 seconds for the probe of `program` to answer.
+fn answered(program: &Path) -> bool {
+    let start = Instant::now();
+    loop {
+        if let Some(has) = help_answer(program, "--forward-subagent-text") {
+            return has;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no probe answer");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// Switched on, building the backend runs nothing; the server's startup
+// probe does, and a chat after its answer gets the flag.
+#[test]
+fn a_chat_after_the_startup_probe_gets_subagent_text() {
     let vars = [
         ("FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT", "1"),
         ("H7_CLAUDE_FORWARD_SUBAGENT_TEXT", "1"),
     ];
-    if !rerun("the_first_chat_gets_subagent_text", &vars) {
+    if !rerun("a_chat_after_the_startup_probe_gets_subagent_text", &vars) {
         return;
     }
     let program = fake_claude();
     let backend = ClaudeBackend::new(&program);
-    let start = Instant::now();
-    while help_answer(&program, "--forward-subagent-text").is_none() {
-        assert!(start.elapsed() < Duration::from_secs(10), "no probe");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    // A fake-claude --help answers well within this when it is run.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(help_answer(&program, "--forward-subagent-text"), None);
+    backend.start_probe();
+    assert!(answered(&program));
     assert!(backend.launch(&h7_launch()).forward_subagent_text);
+}
+
+// A chat launched before a slow --help answers goes without the flag
+// (a launch never waits for it); the next one, after the answer, has it.
+#[test]
+fn a_chat_before_the_probe_answers_goes_without_subagent_text() {
+    let vars = [
+        ("FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT", "1"),
+        ("FAKE_CLAUDE_HELP_DELAY_MS", "1500"),
+        ("H7_CLAUDE_FORWARD_SUBAGENT_TEXT", "1"),
+    ];
+    if !rerun(
+        "a_chat_before_the_probe_answers_goes_without_subagent_text",
+        &vars,
+    ) {
+        return;
+    }
+    let program = fake_claude();
+    let backend = ClaudeBackend::new(&program);
+    backend.start_probe();
+    assert!(!backend.launch(&h7_launch()).forward_subagent_text);
+    assert!(answered(&program));
+    assert!(backend.launch(&h7_launch()).forward_subagent_text);
+}
+
+// A --help that prints its text but then fails is no answer: nothing it
+// printed is believed, so nothing is kept as known.
+#[test]
+fn a_help_that_fails_is_no_answer() {
+    let vars = [
+        ("FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT", "1"),
+        ("FAKE_CLAUDE_HELP_FAILS", "1"),
+    ];
+    if !rerun("a_help_that_fails_is_no_answer", &vars) {
+        return;
+    }
+    let program = fake_claude();
+    assert!(!help_has(&program, "--forward-subagent-text"));
+    assert!(!help_has(&program, "--fork-session"));
+    assert_eq!(help_has_later(&program, "--forward-subagent-text"), None);
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(help_has_later(&program, "--forward-subagent-text"), None);
+    assert_eq!(help_answer(&program, "--forward-subagent-text"), None);
 }

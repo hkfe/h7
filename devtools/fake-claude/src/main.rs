@@ -48,7 +48,10 @@
 //! Its `--help` also lists `--forward-subagent-text` when
 //! `FAKE_CLAUDE_FORWARD_SUBAGENT_TEXT=1`, and the names of the `CLAUDE*`
 //! variables it was given (as `env <name>` lines). Other launches write
-//! those names, one per line, to `fake-claude.env`.
+//! those names, one per line, to `fake-claude.env`. With
+//! `FAKE_CLAUDE_HELP_DELAY_MS=<n>` its `--help` waits that long before it
+//! answers, and with `FAKE_CLAUDE_HELP_FAILS=1` it prints its help and
+//! then exits with status 1.
 //!
 //! With `--fork-session` its `init` line reports the `--resume` id plus
 //! `-fork` as the chat's id. `--resume-session-at` is refused as an unknown
@@ -328,6 +331,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Asked what it can do: it answers, and writes nothing.
     if args == ["--help"] {
+        let delay = std::env::var("FAKE_CLAUDE_HELP_DELAY_MS").ok();
+        if let Some(ms) = delay.and_then(|ms| ms.parse().ok()) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         let at = std::env::var_os("FAKE_CLAUDE_FORK_AT").is_some_and(|v| v == "1");
         println!("Usage: claude [options]\n  --resume <id>\n  --fork-session");
         if at {
@@ -338,6 +345,10 @@ fn main() {
         }
         for name in claude_vars() {
             println!("env {name}");
+        }
+        if std::env::var_os("FAKE_CLAUDE_HELP_FAILS").is_some_and(|v| v == "1") {
+            let _ = std::io::stdout().flush();
+            std::process::exit(1);
         }
         return;
     }

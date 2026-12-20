@@ -612,8 +612,8 @@ pub fn help_has(program: &Path, flag: &str) -> bool {
     help_text(program).is_some_and(|text| help_lists(&text, flag))
 }
 
-/// What `program --help` prints; `None` if it cannot be run, or prints
-/// nothing in 10 seconds.
+/// What `program --help` prints; `None` if it cannot be run, prints
+/// nothing, or does not read through and exit with success in 10 seconds.
 fn help_text(program: &Path) -> Option<String> {
     let mut command = Command::new(program);
     command
@@ -628,23 +628,34 @@ fn help_text(program: &Path) -> Option<String> {
     let mut child = command.spawn().ok()?;
     // A `.cmd` shim's node, and whatever it starts, go with it.
     let tree = Tree::of(&child);
-    let Some(mut stdout) = child.stdout.take() else {
-        tree.kill();
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    };
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        let _ = tx.send(text);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let text = child.stdout.take().and_then(|mut stdout| {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut text = String::new();
+            let _ = tx.send(stdout.read_to_string(&mut text).map(|_| text));
+        });
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()?
+            .ok()
     });
-    let text = rx.recv_timeout(Duration::from_secs(10)).ok();
+    // Only a run that exits with success answers: text from one that
+    // failed may be an error, or cut short.
+    let mut succeeded = false;
+    while text.is_some() && Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                succeeded = status.success();
+                break;
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(_) => break,
+        }
+    }
     tree.kill();
     let _ = child.kill();
     let _ = child.wait();
-    text.filter(|text| !text.trim().is_empty())
+    text.filter(|text| succeeded && !text.trim().is_empty())
 }
 
 /// Whether `--help` output `text` names `flag` as a whole word.
@@ -666,6 +677,7 @@ const MARKERS: &[&str] = &[
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_REMOTE",
     "CLAUDE_CODE_REMOTE_SESSION_ID",
     "CLAUDE_CODE_MESSAGING_SOCKET",
     "CLAUDE_CODE_MESSAGING_TOKEN",
@@ -675,6 +687,9 @@ const MARKERS: &[&str] = &[
     "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
     "CLAUDE_PID",
     "CLAUDE_EFFORT",
+    // A parent session's own switch: H7 asks for subagents' text only
+    // when `H7_CLAUDE_FORWARD_SUBAGENT_TEXT=1` says so.
+    "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
 ];
 
 /// Leaves a parent Claude Code session's [`MARKERS`] out of `command`'s
@@ -934,11 +949,13 @@ mod tests {
             "CLAUDE_CODE_MESSAGING_SOCKET",
             "Claude_Code_Messaging_Token",
             "CLAUDE_CODE_BRIDGE_SESSION_ID",
+            "CLAUDE_CODE_REMOTE",
             "CLAUDE_CODE_REMOTE_SESSION_ID",
             "CLAUDE_CODE_CHILD_NOTES_DIR",
             "CLAUDE_CODE_EXECPATH",
             "CLAUDE_CODE_SESSION_ATTENDED",
             "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+            "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
             "CLAUDE_PID",
             "claude_effort",
             "CLAUDE_CONFIG_DIR",
@@ -955,7 +972,9 @@ mod tests {
                 "CLAUDE_CODE_CHILD_SESSION",
                 "CLAUDE_CODE_ENTRYPOINT",
                 "CLAUDE_CODE_EXECPATH",
+                "CLAUDE_CODE_FORWARD_SUBAGENT_TEXT",
                 "CLAUDE_CODE_MESSAGING_SOCKET",
+                "CLAUDE_CODE_REMOTE",
                 "CLAUDE_CODE_REMOTE_SESSION_ID",
                 "CLAUDE_CODE_SESSION_ATTENDED",
                 "CLAUDE_CODE_SESSION_ID",

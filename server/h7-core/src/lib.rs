@@ -148,6 +148,13 @@ impl Core {
         self.config.claude.clone().unwrap_or_else(default_claude)
     }
 
+    /// Starts asking `claude --help` what launches may add, off this
+    /// thread (see [`h7_claude::ClaudeBackend::start_probe`]). Called once
+    /// at startup: building a backend never runs a program.
+    pub fn start_claude_probe(&self) {
+        h7_claude::ClaudeBackend::new(self.claude_program()).start_probe();
+    }
+
     /// Chats, pinned first, then this folder's, newest first. A name given
     /// in H7 replaces the title.
     pub fn list_chats(&self, scope: Scope) -> Vec<ChatSummary> {
