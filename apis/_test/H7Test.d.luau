@@ -97,13 +97,28 @@ export type ModelMock = {
 
 --- @since 2.0
 export type ExecMock = {
-	Stub: (self: ExecMock, program: string, args: { string }?, result: RunResult) -> (),
+	--- What Run returns for program (and args, if given; nil matches any).
+	--- An H7Error makes Run fail with it (h7/exec_not_found,
+	--- h7/exec_timeout...). An unstubbed program fails with
+	--- h7/exec_not_found. Exec:Has is true only for a stubbed program
+	--- whose stub is not h7/exec_not_found.
+	Stub: (self: ExecMock, program: string, args: { string }?, result: RunResult | H7Error) -> (),
 	Calls: { RunSpec },
 }
 
 --- @since 2.0
 export type NetMock = {
-	Stub: (self: NetMock, url: string, response: { Status: number, Body: string }) -> (),
+	--- What a request to url returns: Headers default to {} (give names in
+	--- lowercase, as H7 does), Url to url. method (default: any) lets a GET
+	--- and a POST to one url answer differently. An H7Error makes the
+	--- request fail with it (h7/net_timeout, h7/net_failed...). An unstubbed
+	--- url fails with h7/net_failed.
+	Stub: (
+		self: NetMock,
+		url: string,
+		response: { Status: number, Body: string, Headers: { [string]: string }? } | H7Error,
+		method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE")?
+	) -> (),
 	Calls: { Request },
 }
 
@@ -164,13 +179,16 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	function Store(self, name: string): { [string]: any }
 	--- Grant a scope the manifest declares ("fs.write", "net.hosts"), as
-	--- the user's consent would. Every declared scope starts granted.
-	--- A scope the manifest does not declare raises an error naming it.
+	--- the user's consent would. A bare service key ("net") means the
+	--- service itself and every scope of it the manifest declares. Every
+	--- declared scope starts granted. A scope the manifest does not declare
+	--- raises an error naming it.
 	--- @since 2.0
 	function Grant(self, scope: string): ()
 	--- Refuse a declared scope, as a user who declined it: what needs it
 	--- fails as it would in H7 (h7/fs_denied, h7/exec_denied...), and a
-	--- service that needs it alone is refused at GetService.
+	--- service that needs it alone is refused at GetService. A bare service
+	--- key ("net") refuses the whole service, as a user who declined it.
 	--- @since 2.0
 	function Deny(self, scope: string): ()
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core

@@ -1495,6 +1495,67 @@ class BundleTest(unittest.TestCase):
         ):
             self.assertIn(signature, members)
 
+    def test_tool_names_and_limits_are_stated(self):
+        # Claude refuses tool names that are not ^[a-zA-Z0-9_-]{1,64}$, and
+        # tools/list goes to every thread (spec 10.1).
+        text = (APIS / "tools" / "Tools.d.luau").read_text(encoding="utf-8")
+        header = " ".join(line.removeprefix("--").strip() for line in text.splitlines() if line.startswith("-- "))
+        for words in ("<name> matches ^[a-z][a-z0-9_]*$",
+                      'the whole "mcp__h7__<plugin>_<name>" is at most 64 characters',
+                      "A plugin name can be 40 characters, which leaves 14 for <name>.",
+                      "`h7 plugin check` refuses a name that breaks either rule, and so does H7 when it loads the manifest",
+                      "at most 32 tools per plugin", "each input schema at most 16 KiB as JSON",
+                      "a result over 256 KiB of text is cut, with a note saying so"):
+            self.assertIn(words, header)
+        # 40 is the plugin name limit in h7-manifest; 64 - len("mcp__h7__") - 40 - 1 = 14.
+        self.assertEqual(64 - len("mcp__h7__") - 40 - len("_"), 14)
+        manifest = (ROOT / "server" / "h7-manifest" / "src" / "parse.rs").read_text(encoding="utf-8")
+        self.assertIn("b.len() <= 40", manifest)
+
+    def test_net_states_what_http_rs_does(self):
+        rust = (ROOT / "server" / "h7-lua" / "src" / "http.rs").read_text(encoding="utf-8")
+        for words in ("DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);",
+                      "MAX_TIMEOUT: Duration = Duration::from_secs(60);",
+                      "DEFAULT_MAX_BYTES: u64 = 8 << 20;", "MAX_BYTES: u64 = 32 << 20;",
+                      "/// Lowercase names.", 'table.set("url", response.url)?;', '.get::<Option<f64>>("max_bytes")?'):
+            self.assertIn(words, rust)
+        request = " ".join(line.strip().removeprefix("--- ") for line in block("net/Net.d.luau", "export type Request = {"))
+        for words in ("Default 30000; at most 60000", "TimeoutMs: number?,",
+                      "Default 8 MiB; at most 32 MiB. A larger body fails the request with h7/net_too_large.",
+                      "MaxBytes: number?,"):
+            self.assertIn(words, request)
+        response = [line.strip() for line in block("net/Net.d.luau", "export type Response = {")]
+        self.assertIn('--- Names are lowercase: read Headers["content-type"], not "Content-Type".', response)
+        self.assertIn("--- The URL that answered, after redirects.", response)
+        self.assertIn("Url: string,", response)
+        self.assertIn("h7/net_too_large", " ".join(block("net/Net.d.luau", "declare extern type Net with")))
+
+    def test_mocks_can_stub_failures(self):
+        # A plugin must handle a missing gh or a dead host; tests must be
+        # able to drive those paths.
+        text = (APIS / "_test" / "H7Test.d.luau").read_text(encoding="utf-8")
+        flat = " ".join(line.strip().removeprefix("--- ") for line in text.splitlines())
+        for words in ("Stub: (self: ExecMock, program: string, args: { string }?, result: RunResult | H7Error) -> (),",
+                      "An unstubbed program fails with h7/exec_not_found.",
+                      "Exec:Has is true only for a stubbed program whose stub is not h7/exec_not_found.",
+                      "response: { Status: number, Body: string, Headers: { [string]: string }? } | H7Error,",
+                      'method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE")?',
+                      "An unstubbed url fails with h7/net_failed."):
+            self.assertIn(words, flat)
+
+    def test_index_documents_every_service_toml_key(self):
+        # apigen reads the apis.toml comment as the service.toml schema.
+        text = (APIS / "apis.toml").read_text(encoding="utf-8")
+        start = text.index("#   [params.<name>]")
+        params = text[start:text.index("# The prompt line", start)]
+        for key in apis_bundle.PARAM_KEYS:
+            self.assertIn(key, params, key)
+        # The probe denies a bare service key; the harness documents it.
+        self.assertIn('harness:Deny("net")', apis_bundle.probe_test())
+        harness = " ".join(line.strip().removeprefix("--- ") for line in block("_test/H7Test.d.luau", "declare extern type H7TestHarness with"))
+        self.assertIn('A bare service key ("net") refuses the whole service', harness)
+        self.assertIn('A bare service key ("net") means the service itself and every scope of it the manifest declares', harness)
+
     def test_each_test_only_name_is_probed(self):
         # A leaked describe would pass a probe that only looks for H7Test.
         probes = dict(apis_bundle.test_only_probes(APIS))

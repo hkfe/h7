@@ -11,20 +11,29 @@ export type Request = {
 	Headers: { read [string]: string | Secret }?,
 	--- A string is sent as is; a table (an object or an array) as JSON.
 	Body: (string | JsonObject | JsonArray)?,
+	--- For the whole request, redirects included. Default 30000; at most
+	--- 60000 (a larger value is cut to it).
 	TimeoutMs: number?,
+	--- The largest body to accept, after decoding. Default 8 MiB; at most
+	--- 32 MiB. A larger body fails the request with h7/net_too_large.
+	MaxBytes: number?,
 }
 
 --- @since 2.0
 export type Response = {
 	Status: number,
+	--- Names are lowercase: read Headers["content-type"], not "Content-Type".
 	Headers: { [string]: string },
 	Body: string,
+	--- The URL that answered, after redirects.
+	Url: string,
 	--- The body parsed as JSON, or nil and h7/json.
 	Json: (self: Response) -> (any, H7Error?),
 }
 
 declare extern type Net with
-	--- Errors: h7/net_host_denied, h7/net_timeout, h7/net_failed, h7/unavailable.
+	--- Errors: h7/net_host_denied, h7/net_timeout, h7/net_too_large, h7/net_failed,
+	--- h7/unavailable.
 	--- @scope hosts
 	--- @since 2.0
 	function Request(self, req: Request): Future<Response>

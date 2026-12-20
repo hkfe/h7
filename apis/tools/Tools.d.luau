@@ -14,6 +14,17 @@
 --
 -- The agent sees "mcp__h7__<plugin>_<name>". Every call goes through H7's
 -- approval gate; approvals narrowers see it like any tool.
+--
+-- Names: <name> matches ^[a-z][a-z0-9_]*$, and the whole
+-- "mcp__h7__<plugin>_<name>" is at most 64 characters (Claude refuses
+-- longer tool names). A plugin name can be 40 characters, which leaves 14
+-- for <name>. `h7 plugin check` refuses a name that breaks either rule, and
+-- so does H7 when it loads the manifest: tools/list goes to every thread,
+-- so one bad name would break them all.
+--
+-- Limits (spec 10.1): at most 32 tools per plugin; each input schema at
+-- most 16 KiB as JSON; a result over 256 KiB of text is cut, with a note
+-- saying so.
 
 --- A JSON Schema object for the tool's input (draft 2020-12 subset:
 --- type, properties, required, items, enum, description, default).

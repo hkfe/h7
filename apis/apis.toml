@@ -34,6 +34,8 @@ extra = ["Tools", "Prompt", "Workspace", "Git", "Backends", "Windows"]
 #   [scopes.<name>]  plain (required), sensitivity, implies, eager = true,
 #                    tiers = [<"official" | "verified" | "community" | "unverified">]
 #   [params.<name>]  type, required (both required), values, plain
+#                    token_tiers = { "$home" = [<tiers>] }  (paths parameters
+#                    only: for each path token, the tiers that may use it)
 # The prompt line is the service's plain, then, for each parameter the
 # plugin declares that has its own plain, ": " and those joined by "; "
 # ("Uses files on your computer: reads $workspace; writes $data"). The

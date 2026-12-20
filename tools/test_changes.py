@@ -59,6 +59,7 @@ class PlanTest(unittest.TestCase):
         self.assertIn("python", runs(["plugin-registry/approvals/init.luau"]))
         self.assertEqual(runs(["CONTRIBUTING.md"]), {"python"})
         self.assertEqual(runs(["server/h7-lua/src/settings_form.rs"]), {"rust", "e2e", "qa", "snap", "python"})
+        self.assertEqual(runs(["server/h7-lua/src/http.rs"]), {"rust", "e2e", "qa", "snap", "python"})
         self.assertIn("python", runs(["plugin-registry/discord/plugin.toml"]))
 
     def test_every_file_the_apis_test_reads_plans_python(self):
@@ -89,7 +90,9 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(runs([f"server/h7-claude/tests/fixtures/{name}"]), {"rust", "e2e", "qa", "snap", "python"})
 
     def test_the_manifest_checker_runs_the_index_job(self):
-        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "qa", "snap", "index"})
+        self.assertEqual(runs(["server/h7-manifest/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "index"})
+        # test_apis_bundle.py also reads parse.rs (the plugin name limit).
+        self.assertEqual(runs(["server/h7-manifest/src/parse.rs"]), {"rust", "e2e", "qa", "snap", "index", "python"})
 
     def test_workflows_run_actionlint(self):
         self.assertEqual(runs([".github/workflows/site.yml"]), {"actionlint"})
