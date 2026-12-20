@@ -2712,7 +2712,12 @@ impl Host {
 /// `plugins.disabled` in config.toml (empty without the file or the key);
 /// `None` while the file cannot be read or parsed (being saved, a typo).
 fn disabled_plugins(core: &Core) -> Option<Vec<String>> {
-    let text = match std::fs::read_to_string(core.h7_home().join("config.toml")) {
+    disabled_in(core.h7_home())
+}
+
+/// [`disabled_plugins`] for the H7 home `home`.
+pub(crate) fn disabled_in(home: &Path) -> Option<Vec<String>> {
+    let text = match std::fs::read_to_string(home.join("config.toml")) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
         Err(_) => return None,

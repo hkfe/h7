@@ -89,30 +89,39 @@ pub const OLD_DISCORD: &str = "the discord plugin is older than 0.3.1 and does n
      pass its client_id: if you set one, H7's own app shows instead; update the plugin \
      (h7 plugin update discord)";
 
-/// Said when a loose `scripts/discord.luau` loads: it replaces the
-/// updated plugin folder, so updating the plugin does not help.
+/// Said when a loose `scripts/discord.luau` loads while a `discord/`
+/// plugin folder is there too: the file replaces the folder, so updating
+/// the plugin does not change what loads.
 pub const LOOSE_DISCORD: &str = "a loose scripts/discord.luau loads instead of the \
-     discord plugin and does not pass its client_id: if you set one, H7's own app shows \
-     instead; remove that file so the discord plugin loads";
+     discord plugin folder, so updating the plugin does not change what loads; remove \
+     that file if you want the discord plugin to load";
 
-/// What to tell the user when the discord plugin that loads from
-/// `<home>/scripts` is older than 0.3.1: [`OLD_DISCORD`], or
-/// [`LOOSE_DISCORD`] for a loose `discord.luau`, which replaces a
-/// `discord/` folder as the loader does. Names match exactly, as the
-/// loader's do, even where the file system ignores case.
+/// What to tell the user about the discord plugin that loads from
+/// `<home>/scripts`: [`OLD_DISCORD`] when it is older than 0.3.1, or
+/// [`LOOSE_DISCORD`] when a loose `discord.luau` replaces a `discord/`
+/// folder, as the loader does. Nothing while `plugins.disabled` turns it
+/// off. Names match exactly, as the loader's do, even where the file
+/// system ignores case.
 pub fn old_discord(home: &Path) -> Option<&'static str> {
+    // `dir/name`, named exactly so.
+    let named = |dir: &Path, name: &str| {
+        (std::fs::read_dir(dir).into_iter().flatten())
+            .filter_map(Result::ok)
+            .find(|e| e.file_name() == name)
+            .map(|e| e.path())
+    };
     let scripts = home.join("scripts");
-    let names: Vec<std::ffi::OsString> = (std::fs::read_dir(&scripts).into_iter().flatten())
-        .filter_map(|e| e.ok().map(|e| e.file_name()))
-        .collect();
-    let has = |name: &str| names.iter().any(|n| n == name);
-    if has("discord.luau") && scripts.join("discord.luau").is_file() {
-        return Some(LOOSE_DISCORD);
-    }
-    if !has("discord") || !scripts.join("discord/init.luau").is_file() {
+    // The loader takes a folder only with an entry named init.luau.
+    let folder = named(&scripts, "discord")
+        .filter(|f| named(f, "init.luau").is_some_and(|p| p.is_file()))?;
+    let disabled = crate::plugins::disabled_in(home).unwrap_or_default();
+    if disabled.iter().any(|n| n == "discord") {
         return None;
     }
-    let old = match h7_manifest::parse_dir(&scripts.join("discord")) {
+    if named(&scripts, "discord.luau").is_some_and(|p| p.is_file()) {
+        return Some(LOOSE_DISCORD);
+    }
+    let old = match h7_manifest::parse_dir(&folder) {
         Ok(m) if m.schema >= 2 => (m.version.major, m.version.minor, m.version.patch) < (0, 3, 1),
         // A plugin without plugin.toml is older still.
         _ => true,
@@ -464,7 +473,24 @@ end)"#,
             Some(LOOSE_DISCORD),
             "the loose script loads"
         );
+        // Turned off: nothing to say.
+        let config = home.join("config.toml");
+        std::fs::write(&config, "[plugins]\ndisabled = [\"discord\"]\n").unwrap();
+        assert_eq!(old_discord(&home), None, "disabled");
+        std::fs::remove_file(&config).unwrap();
+        // Without a discord/ folder the loose script is the only one: no
+        // advice to remove it.
+        let aside = home.join("scripts/aside");
+        std::fs::rename(&plugin, &aside).unwrap();
+        assert_eq!(old_discord(&home), None, "no folder to load instead");
+        std::fs::rename(&aside, &plugin).unwrap();
         std::fs::remove_file(&loose).unwrap();
+        // The loader takes only init.luau exactly as the entry: a folder
+        // with INIT.LUAU never loads, even where the file system ignores
+        // case.
+        std::fs::rename(plugin.join("init.luau"), plugin.join("INIT.LUAU")).unwrap();
+        assert_eq!(old_discord(&home), None, "INIT.LUAU does not load");
+        std::fs::rename(plugin.join("INIT.LUAU"), plugin.join("init.luau")).unwrap();
         // The loader takes only `.luau` exactly: discord.LUAU never loads,
         // even where the file system ignores case.
         let upper = home.join("scripts/discord.LUAU");

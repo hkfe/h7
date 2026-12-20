@@ -521,6 +521,11 @@ fn run(options: &Options, shared: &(Mutex<Shared>, Condvar)) {
                     }
                 }
                 if conn.is_none() && wanted && now >= due {
+                    // Cleared while the app id was asked: nothing to
+                    // connect for. The next round says so.
+                    if locked().wanted.is_none() {
+                        continue;
+                    }
                     tried = Some(id.clone());
                     last_try = Some(now);
                     refused = false;

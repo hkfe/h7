@@ -792,6 +792,36 @@ fn a_malformed_fallback_app_id_counts_as_none() {
     assert!(discord.frames().is_empty());
 }
 
+// A clear that lands while the fallback app id is asked leaves nothing
+// to show: no connection is made for it.
+#[test]
+fn a_clear_while_the_app_id_is_asked_does_not_connect() {
+    let at = endpoint();
+    let discord = FakeDiscord::start(&at, Answer::Ready);
+    let (asking, asked) = std::sync::mpsc::channel();
+    let (answer, answered) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(Some((asking, answered)));
+    let presence = Presence::start(Options {
+        client_id: Arc::new(move || {
+            // The first ask waits until the test has cleared.
+            if let Some((asking, answered)) = gate.lock().unwrap().take() {
+                asking.send(()).unwrap();
+                answered.recv().unwrap();
+            }
+            "1234".into()
+        }),
+        ..options(vec![at], "")
+    });
+    presence.set(working("one"));
+    asked.recv_timeout(Duration::from_secs(10)).unwrap();
+    presence.clear();
+    answer.send(()).unwrap();
+    // Several `retry`s (100 ms).
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(discord.frames().is_empty(), "{:?}", discord.frames());
+    assert_eq!(presence.status(), Status::Stopped);
+}
+
 // The fallback app id is asked without the presence's lock held: a
 // callback that calls into the presence must not deadlock.
 #[test]
