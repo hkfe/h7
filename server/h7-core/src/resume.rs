@@ -224,6 +224,11 @@ impl Resume {
                 }
                 match self.state {
                     State::Running => self.failed(self.reset_at(now), now),
+                    // A wait that fell due while the turn ran sends now.
+                    State::Waiting { .. } => {
+                        self.from_turn = false;
+                        self.tick(now)
+                    }
                     _ => Vec::new(),
                 }
             }
@@ -581,6 +586,24 @@ mod tests {
         let at = resume.due().unwrap();
         resume.event(&text(), at - 2);
         assert!(resume.event(&ended(false), at - 1).is_empty());
+        assert_eq!(resume.due(), Some(at));
+    }
+
+    #[test]
+    fn a_wait_due_while_claude_runs_a_turn_sends_when_claude_exits() {
+        let mut resume = hit();
+        let at = resume.due().unwrap();
+        resume.event(&text(), at - 1);
+        assert!(resume.tick(at).is_empty());
+        let gone = Event::Ended {
+            reason: "exit".into(),
+        };
+        assert_eq!(resume.event(&gone, at + 1), [Action::Send]);
+        // Exited before the due time, it waits on.
+        let mut resume = hit();
+        let at = resume.due().unwrap();
+        resume.event(&text(), at - 2);
+        assert!(resume.event(&gone, at - 1).is_empty());
         assert_eq!(resume.due(), Some(at));
     }
 
