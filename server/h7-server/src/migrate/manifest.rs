@@ -1,6 +1,7 @@
 //! A v1 `plugin.toml` (schema 1 or 2) written as schema 3: `[services]`
 //! from the permissions and the API calls found, the commands and keys
-//! the code declares, the settings and other tables kept as written.
+//! the code declares, the settings and other keys carried over. The
+//! result is parsed before it is returned.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -9,19 +10,33 @@ use toml::{Table, Value};
 
 use super::luau::{Found, SERVICES, TODO};
 
-/// Top-level tables this module writes itself; every other table of a
-/// schema 2 manifest is copied as it was written.
-const REWRITTEN: &[&str] = &[
+/// Top-level keys this module reads and writes itself; every other key
+/// of the v1 manifest is carried over as it was.
+const HANDLED: &[&str] = &[
+    "schema",
+    "name",
+    "version",
+    "description",
+    "authors",
+    "author",
+    "license",
+    "repository",
+    "keywords",
+    "default",
     "h7",
+    "min_h7",
+    "requires",
     "dependencies",
     "permissions",
+    "run",
     "load",
     "commands",
     "keys",
 ];
 
-/// The schema 3 manifest. `table` is the v1 manifest, `src` its text.
-pub fn rewrite(src: &str, table: &Table, found: &Found) -> String {
+/// The schema 3 manifest from the v1 one, `table`. The error says why
+/// the result would not be valid TOML; nothing is written then.
+pub fn rewrite(table: &Table, found: &Found) -> Result<String, String> {
     let mut out = String::from("schema = 3\n");
     let str_of = |key: &str| table.get(key).and_then(Value::as_str);
     let mut todos: Vec<String> = Vec::new();
@@ -54,6 +69,18 @@ pub fn rewrite(src: &str, table: &Table, found: &Found) -> String {
     }
     if let Some(v) = table.get("default") {
         let _ = writeln!(out, "default = {v}");
+    }
+    // The other keys: plain values here, tables at the end.
+    let mut kept = Table::new();
+    for (k, v) in table {
+        if HANDLED.contains(&k.as_str()) {
+            continue;
+        }
+        if is_table(v) {
+            kept.insert(k.clone(), v.clone());
+        } else {
+            let _ = writeln!(out, "{} = {v}", key(k));
+        }
     }
     for todo in todos {
         let _ = writeln!(out, "# {TODO} {todo}");
@@ -116,43 +143,111 @@ pub fn rewrite(src: &str, table: &Table, found: &Found) -> String {
         );
     }
     if found.store {
-        let _ = write!(
-            out,
-            "\n[storage.stores.default]\nscope = \"global\"\n# {TODO} add a schema: the v1 store held any value\nschema = \"any\"\n"
-        );
+        let schema_todo = format!("# {TODO} add a schema: the v1 store held any value\n");
+        match kept.get_mut("storage") {
+            Some(Value::Table(storage)) => {
+                let stores = storage
+                    .entry("stores")
+                    .or_insert_with(|| Value::Table(Table::new()));
+                if let Value::Table(stores) = stores
+                    && !stores.contains_key("default")
+                {
+                    let mut default = Table::new();
+                    default.insert("scope".into(), Value::from("global"));
+                    default.insert("schema".into(), Value::from("any"));
+                    stores.insert("default".into(), Value::Table(default));
+                    out.push('\n');
+                    out.push_str(&schema_todo);
+                }
+            }
+            _ => {
+                let _ = write!(
+                    out,
+                    "\n[storage.stores.default]\nscope = \"global\"\n{schema_todo}schema = \"any\"\n"
+                );
+            }
+        }
     }
-    let kept = kept_tables(src);
     if !kept.is_empty() {
+        let text = toml::to_string(&kept).map_err(|e| format!("plugin.toml: {e}"))?;
         out.push('\n');
-        out.push_str(kept.trim_end());
+        out.push_str(text.trim());
         out.push('\n');
+    }
+    out.parse::<Table>()
+        .map_err(|e| format!("the migrated plugin.toml is not valid TOML: {e}"))?;
+    Ok(out)
+}
+
+/// A table, or an array of tables: written after the plain keys.
+fn is_table(v: &Value) -> bool {
+    match v {
+        Value::Table(_) => true,
+        Value::Array(items) => !items.is_empty() && items.iter().all(Value::is_table),
+        _ => false,
+    }
+}
+
+/// A v1 permission: its reason and the items it lists (`run`'s programs,
+/// `network`'s hosts).
+#[derive(Default)]
+struct Permission {
+    why: Option<String>,
+    items: Vec<String>,
+}
+
+/// The declared permissions. Schema 2's `[permissions]` table is the only
+/// source, as h7-lua reads it; schema 1 adds the `--!` header lines.
+fn permissions(table: &Table, found: &Found) -> BTreeMap<String, Permission> {
+    let strings = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut out: BTreeMap<String, Permission> = BTreeMap::new();
+    let schema = table.get("schema").and_then(Value::as_integer).unwrap_or(1);
+    if schema >= 2 {
+        if let Some(Value::Table(t)) = table.get("permissions") {
+            for (k, v) in t {
+                let p = out.entry(k.clone()).or_default();
+                match v {
+                    Value::String(why) => p.why = Some(why.clone()),
+                    Value::Table(listed) => {
+                        p.why = listed.get("why").and_then(Value::as_str).map(String::from);
+                        let items = if k == "run" { "programs" } else { "hosts" };
+                        p.items = strings(listed.get(items));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return out;
+    }
+    for p in strings(table.get("permissions"))
+        .into_iter()
+        .chain(found.permissions.iter().cloned())
+    {
+        out.entry(p).or_default();
+    }
+    let programs: BTreeSet<String> = strings(table.get("run"))
+        .into_iter()
+        .chain(found.programs.iter().cloned())
+        .collect();
+    if let Some(run) = out.get_mut("run") {
+        run.items = programs.into_iter().collect();
     }
     out
 }
 
-/// `[services]`: from the declared permissions, the header's, and the
-/// services the code calls.
+/// `[services]`: from the declared permissions and the services the code
+/// calls.
 fn services(out: &mut String, table: &Table, found: &Found) {
-    let mut permissions: BTreeSet<String> = found.permissions.iter().cloned().collect();
-    let mut why: BTreeMap<String, String> = BTreeMap::new();
-    match table.get("permissions") {
-        Some(Value::Array(list)) => {
-            permissions.extend(list.iter().filter_map(Value::as_str).map(String::from));
-        }
-        Some(Value::Table(t)) => {
-            for (k, v) in t {
-                permissions.insert(k.clone());
-                if let Some(reason) = v.as_str() {
-                    why.insert(k.clone(), reason.to_string());
-                }
-            }
-        }
-        _ => {}
-    }
-    let mut programs: BTreeSet<String> = found.programs.iter().cloned().collect();
-    if let Some(Value::Array(run)) = table.get("run") {
-        programs.extend(run.iter().filter_map(Value::as_str).map(String::from));
-    }
+    let permissions = permissions(table, found);
 
     // service -> (scopes, why, extra parameters, TODO).
     #[derive(Default)]
@@ -166,8 +261,13 @@ fn services(out: &mut String, table: &Table, found: &Found) {
     for s in &found.services {
         entries.entry(s).or_default();
     }
+    for (s, scopes) in &found.scopes {
+        entries.entry(s).or_default().scopes.extend(scopes);
+    }
     let mut unknown = Vec::new();
-    for p in &permissions {
+    let mut programs = Vec::new();
+    let mut hosts = Vec::new();
+    for (p, declared) in &permissions {
         let (service, scope) = match p.as_str() {
             "model" => ("model", None),
             "presence" => ("presence", None),
@@ -176,40 +276,56 @@ fn services(out: &mut String, table: &Table, found: &Found) {
             "bypass" => ("sessions", Some("bypass")),
             "sessions" => ("sessions", Some("read")),
             "notify" => ("notify", None),
-            "history" | "index" => ("history", None),
+            "history" => ("history", Some("usage")),
             "manage" => ("plugins", Some("manage")),
             "network" => ("net", None),
+            "index" => {
+                unknown.push("the v1 permission \"index\" (the search index) is removed in 0.5: drop the code that used it".to_string());
+                continue;
+            }
             other => {
-                unknown.push(other.to_string());
+                unknown.push(format!("the v1 permission \"{other}\" has no service: see the v2 API reference (Approvals for hooks)"));
                 continue;
             }
         };
+        match p.as_str() {
+            "run" => programs.extend(declared.items.iter().cloned()),
+            "network" => hosts.extend(declared.items.iter().cloned()),
+            _ => {}
+        }
         let entry = entries.entry(service).or_default();
         entry.scopes.extend(scope);
-        if let Some(reason) = why.get(p) {
+        if let Some(reason) = &declared.why {
             entry.why = Some(reason.clone());
         }
     }
-    if let Some(e) = entries.get_mut("sessions")
-        && e.scopes.is_empty()
-    {
-        e.scopes.insert("read");
+    for (service, scope) in [
+        ("sessions", "read"),
+        ("agents", "start"),
+        ("history", "usage"),
+    ] {
+        if let Some(e) = entries.get_mut(service)
+            && e.scopes.is_empty()
+        {
+            e.scopes.insert(scope);
+        }
     }
-    if let Some(e) = entries.get_mut("agents")
-        && e.scopes.is_empty()
-    {
-        e.scopes.insert("start");
-    }
+    let list =
+        |items: &[String]| Value::Array(items.iter().map(|i| Value::from(i.as_str())).collect());
     if let Some(e) = entries.get_mut("exec") {
-        let list = programs.iter().map(|p| Value::from(p.as_str())).collect();
-        e.params.push(("programs", Value::Array(list)));
+        e.params.push(("programs", list(&programs)));
         if programs.is_empty() {
             e.todo = Some("list the programs it runs".into());
         }
     }
     if let Some(e) = entries.get_mut("net") {
-        e.params.push(("hosts", Value::Array(Vec::new())));
-        e.todo = Some("list the hosts it calls".into());
+        e.params.push(("hosts", list(&hosts)));
+        if hosts.is_empty() {
+            e.todo = Some("list the hosts it calls".into());
+        }
+    }
+    if let Some(e) = entries.get_mut("presence") {
+        e.params.push(("providers", list(&["discord".to_string()])));
     }
     if let Some(e) = entries.get_mut("fs") {
         e.params
@@ -242,38 +358,9 @@ fn services(out: &mut String, table: &Table, found: &Found) {
         }
         let _ = writeln!(out, "{key} = {{ {} }}", parts.join(", "));
     }
-    for p in unknown {
-        let _ = writeln!(
-            out,
-            "# {TODO} the v1 permission \"{p}\" has no service: see the v2 API reference (Approvals for hooks)"
-        );
+    for text in unknown {
+        let _ = writeln!(out, "# {TODO} {text}");
     }
-}
-
-/// The text of every table not in [`REWRITTEN`], as written.
-fn kept_tables(src: &str) -> String {
-    let mut out = String::new();
-    let mut keep = false;
-    for line in src.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('[') {
-            let name = trimmed
-                .trim_start_matches('[')
-                .split(['.', ']'])
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_matches('"');
-            keep = !REWRITTEN.contains(&name);
-        }
-        if keep {
-            out.push_str(line);
-        }
-    }
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out
 }
 
 /// A bare key when it can be one, else quoted.
@@ -325,7 +412,7 @@ mod tests {
         let src = "name = \"demo\"\nversion = \"0.4.0\"\ndescription = \"d\"\nauthor = \"h7\"\n\
                    requires = [\"motion\"]\npermissions = [\"bypass\"]\nmin_h7 = \"0.4.0\"\ndefault = true\n";
         let table: Table = src.parse().unwrap();
-        let out = rewrite(src, &table, &found());
+        let out = rewrite(&table, &found()).unwrap();
         assert_eq!(
             out,
             "schema = 3\nname = \"demo\"\nversion = \"0.5.0\"\ndescription = \"d\"\nauthors = [\"h7\"]\ndefault = true\n\
@@ -346,14 +433,79 @@ mod tests {
                    [h7]\napi = \"^1.0\"\n[permissions]\npresence = \"shows it\"\n\
                    [settings.show]\ntype = \"bool\"\ndefault = false\n";
         let table: Table = src.parse().unwrap();
-        let out = rewrite(src, &table, &Found::default());
+        let out = rewrite(&table, &Found::default()).unwrap();
         assert!(out.contains("version = \"2.0.0\""));
-        assert!(out.contains("presence = { version = \"^2.0\", why = \"shows it\" }"));
         assert!(
-            out.ends_with("[settings.show]\ntype = \"bool\"\ndefault = false\n"),
+            out.contains(
+                "presence = { version = \"^2.0\", providers = [\"discord\"], why = \"shows it\" }"
+            ),
             "{out}"
         );
+        let parsed: Table = out.parse().unwrap();
+        assert_eq!(parsed["settings"]["show"]["type"].as_str(), Some("bool"));
         assert!(!out.contains("api ="));
-        out.parse::<Table>().unwrap();
+    }
+
+    #[test]
+    fn schema_2_permission_parameters_are_kept_and_headers_ignored() {
+        let src = "schema = 2\nname = \"d\"\nversion = \"0.1.0\"\nauthors = [\"h7\"]\n\
+                   [permissions]\nrun = { programs = [\"gh\", \"git\"], why = \"files issues\" }\n\
+                   network = { hosts = [\"api.example.com\"], why = \"reads it\" }\nhistory = true\n";
+        let table: Table = src.parse().unwrap();
+        let found = Found {
+            permissions: vec!["model".into()],
+            programs: vec!["curl".into()],
+            ..Found::default()
+        };
+        let out = rewrite(&table, &found).unwrap();
+        assert!(
+            out.contains(
+                "exec = { version = \"^2.0\", programs = [\"gh\", \"git\"], why = \"files issues\" }"
+            ),
+            "{out}"
+        );
+        assert!(out.contains(
+            "net = { version = \"^2.0\", hosts = [\"api.example.com\"], why = \"reads it\" }"
+        ));
+        assert!(out.contains("history = { version = \"^2.0\", scopes = [\"usage\"] }"));
+        assert!(!out.contains("model") && !out.contains("curl"), "{out}");
+        assert!(!out.contains("TODO(migrate): exec") && !out.contains("TODO(migrate): net"));
+    }
+
+    #[test]
+    fn index_is_removed_and_code_scopes_are_declared() {
+        let src = "name = \"d\"\npermissions = [\"index\", \"history\"]\n";
+        let table: Table = src.parse().unwrap();
+        let found = Found {
+            scopes: [("windows", ["drive"].into()), ("chat", ["write"].into())].into(),
+            services: ["chat"].into(),
+            ..Found::default()
+        };
+        let out = rewrite(&table, &found).unwrap();
+        assert!(out.contains("chat = { version = \"^2.0\", scopes = [\"write\"] }"));
+        assert!(out.contains("windows = { version = \"^2.0\", scopes = [\"drive\"] }"));
+        assert!(out.contains("history = { version = \"^2.0\", scopes = [\"usage\"] }"));
+        assert!(out.contains("\"index\" (the search index) is removed in 0.5"));
+    }
+
+    #[test]
+    fn quoted_and_dotted_keys_give_valid_toml() {
+        let src = "schema = 2\nname = \"d\"\nversion = \"0.1.0\"\nauthors = [\"h7\"]\n\
+                   settings.root.type = \"bool\"\nsettings.root.default = true\n\
+                   ['h7']\napi = \"^1.0\"\n[\"storage\".stores.cache]\nscope = \"global\"\nschema = \"any\"\n";
+        let table: Table = src.parse().unwrap();
+        let found = Found {
+            store: true,
+            ..Found::default()
+        };
+        let out = rewrite(&table, &found).unwrap();
+        let parsed: Table = out.parse().unwrap();
+        assert_eq!(parsed["h7"]["min"].as_str(), Some("0.5.0"));
+        assert!(parsed["h7"].get("api").is_none());
+        assert_eq!(parsed["settings"]["root"]["type"].as_str(), Some("bool"));
+        let stores = &parsed["storage"]["stores"];
+        assert_eq!(stores["cache"]["scope"].as_str(), Some("global"));
+        assert_eq!(stores["default"]["schema"].as_str(), Some("any"));
+        assert!(out.contains("TODO(migrate): add a schema"));
     }
 }

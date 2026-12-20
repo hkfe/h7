@@ -1,10 +1,11 @@
 //! What `h7 plugin migrate` needs from a parsed v1 source: every `a.b.c`
-//! chain (called or not), every bare name, every string. Byte offsets
-//! into the source, so the rewrite edits text and keeps comments and
-//! layout as they were.
+//! chain (called or not), every bare name, every string, and every name
+//! a function, `local` or `for` binds. Byte offsets into the source, so
+//! the rewrite edits text and keeps comments and layout as they were.
 
 use full_moon::ast::{
-    Ast, Call, Expression, FunctionArgs, FunctionCall, Index, Parameter, Prefix, Suffix, Var,
+    Ast, Block, Call, Expression, Field, FunctionArgs, FunctionBody, FunctionCall, GenericFor,
+    Index, LocalAssignment, LocalFunction, NumericFor, Parameter, Prefix, Suffix, Var,
     VarExpression,
 };
 use full_moon::node::Node;
@@ -25,14 +26,19 @@ pub struct Chain {
     /// What follows the fields: a call with parentheses, another kind of
     /// call or index, or nothing.
     pub next: Next,
+    /// After a call with parentheses, the `.name` read from its result:
+    /// the name, where it starts and where it ends.
+    pub after: Option<(String, usize, usize)>,
 }
 
 #[derive(Debug)]
 pub enum Next {
     Nothing,
     Call(CallArgs),
-    /// A method call, `h7.x:y()`, a `["key"]` index, or a call without
-    /// parentheses (`f "x"`, `f {}`).
+    /// A method call, `x.y:name(...)`: the name, and the arguments when
+    /// they are in parentheses.
+    Method(String, Option<CallArgs>),
+    /// A `["key"]` index, or a call without parentheses (`f "x"`, `f {}`).
     Other,
 }
 
@@ -58,7 +64,19 @@ pub enum ArgKind {
     Str(String),
     /// `function(params) body end`.
     Func(Func),
+    /// `{ ... }`: its fields in order.
+    Table(Vec<TableField>),
     Other,
+}
+
+/// One field of a table constructor.
+#[derive(Debug)]
+pub struct TableField {
+    /// `name = ...`: the name, where it starts and where it ends.
+    pub key: Option<(String, usize, usize)>,
+    /// `[expr] = ...`.
+    pub computed: bool,
+    pub value: Arg,
 }
 
 #[derive(Debug)]
@@ -70,6 +88,15 @@ pub struct Func {
     pub params_close: usize,
     /// From after the parameter list to the `end`.
     pub body: (usize, usize),
+}
+
+/// A name a function parameter, a `local` or a `for` binds, and the range
+/// of source it is visible in.
+#[derive(Debug)]
+pub struct Binder {
+    pub name: String,
+    pub from: usize,
+    pub to: usize,
 }
 
 /// A name used as a value on its own: `x` in `f(x)` or `x = 1`.
@@ -86,6 +113,10 @@ pub struct Scan {
     pub names: Vec<Name>,
     /// String literals: where, and their text.
     pub strings: Vec<(usize, String)>,
+    /// Every name bound in the file, with where it is visible.
+    pub binders: Vec<Binder>,
+    /// Where the blocks being visited end.
+    blocks: Vec<usize>,
 }
 
 pub fn scan(ast: &Ast) -> Scan {
@@ -119,8 +150,49 @@ fn string(token: &TokenReference) -> Option<String> {
     }
 }
 
+fn call_args(args: &FunctionArgs) -> Option<CallArgs> {
+    match args {
+        FunctionArgs::Parentheses {
+            parentheses,
+            arguments,
+        } => {
+            let (open, close) = parentheses.tokens();
+            Some(CallArgs {
+                open: start(open),
+                close: start(close),
+                args: arguments.iter().map(arg).collect(),
+            })
+        }
+        _ => None,
+    }
+}
+
 fn arg(expression: &Expression) -> Arg {
     let kind = match expression {
+        Expression::TableConstructor(table) => ArgKind::Table(
+            table
+                .fields()
+                .iter()
+                .filter_map(|field| match field {
+                    Field::NameKey { key, value, .. } => Some(TableField {
+                        key: identifier(key).map(|k| (k, start(key), end(key))),
+                        computed: false,
+                        value: arg(value),
+                    }),
+                    Field::ExpressionKey { value, .. } => Some(TableField {
+                        key: None,
+                        computed: true,
+                        value: arg(value),
+                    }),
+                    Field::NoKey(value) => Some(TableField {
+                        key: None,
+                        computed: false,
+                        value: arg(value),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+        ),
         Expression::String(token) => string(token).map_or(ArgKind::Other, ArgKind::Str),
         Expression::Function(function) => {
             let body = function.body();
@@ -164,7 +236,9 @@ impl Scan {
         };
         let mut fields = Vec::new();
         let mut next = Next::Nothing;
-        for suffix in suffixes {
+        let mut after = None;
+        let mut suffixes = suffixes;
+        for suffix in suffixes.by_ref() {
             match suffix {
                 Suffix::Index(Index::Dot { name, .. }) => match identifier(name) {
                     Some(field) => fields.push((field, end(name))),
@@ -174,19 +248,13 @@ impl Scan {
                     }
                 },
                 Suffix::Call(Call::AnonymousCall(args)) => {
-                    next = match args.as_ref() {
-                        FunctionArgs::Parentheses {
-                            parentheses,
-                            arguments,
-                        } => {
-                            let (open, close) = parentheses.tokens();
-                            Next::Call(CallArgs {
-                                open: start(open),
-                                close: start(close),
-                                args: arguments.iter().map(arg).collect(),
-                            })
-                        }
-                        _ => Next::Other,
+                    next = call_args(args).map_or(Next::Other, Next::Call);
+                    break;
+                }
+                Suffix::Call(Call::MethodCall(method)) => {
+                    next = match identifier(method.name()) {
+                        Some(name) => Next::Method(name, call_args(method.args())),
+                        None => Next::Other,
                     };
                     break;
                 }
@@ -196,11 +264,16 @@ impl Scan {
                 }
             }
         }
+        if let Next::Call(_) = next
+            && let Some(Suffix::Index(Index::Dot { name, .. })) = suffixes.next()
+        {
+            after = identifier(name).map(|n| (n, start(name), end(name)));
+        }
         // A chain ends where its call ends; otherwise at its last field.
         let end_at = match &next {
             Next::Call(call) => call.close + 1,
             Next::Nothing => fields.last().map_or(end(head_token), |f| f.1),
-            Next::Other => end_at,
+            Next::Method(..) | Next::Other => end_at,
         };
         self.chains.push(Chain {
             start: start(head_token),
@@ -209,7 +282,19 @@ impl Scan {
             head_end: end(head_token),
             fields,
             next,
+            after,
         });
+    }
+
+    fn bind(&mut self, name: &TokenReference, from: usize, to: usize) {
+        if let Some(name) = identifier(name) {
+            self.binders.push(Binder { name, from, to });
+        }
+    }
+
+    /// Where the innermost block being visited ends.
+    fn block_end(&self) -> usize {
+        self.blocks.last().copied().unwrap_or(usize::MAX)
     }
 }
 
@@ -232,6 +317,46 @@ impl Visitor for Scan {
                 name,
             });
         }
+    }
+
+    fn visit_block(&mut self, node: &Block) {
+        self.blocks.push(end(node));
+    }
+
+    fn visit_block_end(&mut self, _node: &Block) {
+        self.blocks.pop();
+    }
+
+    fn visit_function_body(&mut self, node: &FunctionBody) {
+        let (_, close) = node.parameters_parentheses().tokens();
+        let body = (end(close), start(node.end_token()));
+        for p in node.parameters() {
+            if let Parameter::Name(token) = p {
+                self.bind(token, body.0, body.1);
+            }
+        }
+    }
+
+    fn visit_local_assignment(&mut self, node: &LocalAssignment) {
+        let (from, to) = (end(node), self.block_end());
+        for name in node.names() {
+            self.bind(name, from, to);
+        }
+    }
+
+    fn visit_local_function(&mut self, node: &LocalFunction) {
+        let to = self.block_end();
+        self.bind(node.name(), start(node), to);
+    }
+
+    fn visit_generic_for(&mut self, node: &GenericFor) {
+        for name in node.names() {
+            self.bind(name, end(node.do_token()), end(node));
+        }
+    }
+
+    fn visit_numeric_for(&mut self, node: &NumericFor) {
+        self.bind(node.index_variable(), end(node.do_token()), end(node));
     }
 
     fn visit_expression(&mut self, node: &Expression) {

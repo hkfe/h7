@@ -9,7 +9,8 @@
 //! until the TODOs are done.
 //!
 //! Without `--out` the folder is changed in place: the root `.luau` files
-//! move under `src/`. With `--out` the v1 folder is left alone.
+//! move under `src/`, and a failure puts back what was there. With
+//! `--out` the v1 folder is left alone.
 
 mod luau;
 mod manifest;
@@ -113,45 +114,52 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{}: no name", manifest_path.display()))?
         .to_string();
-    if !dir.join("init.luau").is_file() {
-        return Err(format!("{} has no init.luau at its root", dir.display()));
-    }
 
-    // The root modules, in a stable order.
-    let mut sources: BTreeMap<String, String> = BTreeMap::new();
+    // The root modules, in a stable order, with their files.
+    let mut sources: BTreeMap<String, (PathBuf, String)> = BTreeMap::new();
     for entry in fs::read_dir(dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
         if path.is_file()
-            && path.extension().is_some_and(|e| e == "luau")
+            && is_luau(&path)
             && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
         {
             let src = fs::read_to_string(&path)
                 .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-            sources.insert(stem.to_string(), src);
+            let stem = if stem.eq_ignore_ascii_case("init") {
+                "init"
+            } else {
+                stem
+            };
+            if sources.contains_key(stem) {
+                return Err(format!(
+                    "{} has two {stem} modules: keep one",
+                    dir.display()
+                ));
+            }
+            sources.insert(stem.to_string(), (path, src));
         }
     }
-    let plugin = luau::Plugin {
+    if !sources.contains_key("init") {
+        return Err(format!("{} has no init.luau at its root", dir.display()));
+    }
+    let mut plugin = luau::Plugin {
         name: name.clone(),
         modules: sources.keys().filter(|m| *m != "init").cloned().collect(),
         settings: settings(&table),
+        taken: Default::default(),
     };
 
     let mut found = luau::Found::default();
     let mut files: BTreeMap<String, String> = BTreeMap::new();
-    for (module, src) in &sources {
+    for (module, (_, src)) in &sources {
         let (text, f) = luau::rewrite(src, &plugin).map_err(|e| format!("{module}.luau: {e}"))?;
-        found.services.extend(f.services);
-        found.commands.extend(f.commands);
-        found.keys.extend(f.keys);
-        found.dependencies.extend(f.dependencies);
-        found.store |= f.store;
-        found.permissions.extend(f.permissions);
-        found.programs.extend(f.programs);
+        plugin.taken.extend(f.keys.keys().cloned());
+        found.merge(f);
         files.insert(format!("src/{module}.luau"), text);
     }
     found.dependencies.remove(&name);
-    let manifest = manifest::rewrite(&manifest_src, &table, &found);
+    let manifest = manifest::rewrite(&table, &found)?;
     let version = manifest
         .parse::<Table>()
         .ok()
@@ -160,7 +168,23 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
     files.insert("plugin.toml".into(), manifest);
 
     let target = out.map_or_else(|| dir.to_path_buf(), Path::to_path_buf);
+    let mut notes = Vec::new();
+    let mut undo = Undo::default();
     if out.is_some() {
+        let up = std::path::absolute(&target)
+            .unwrap_or_else(|_| target.clone())
+            .components()
+            .any(|c| c == std::path::Component::ParentDir);
+        if up {
+            return Err(format!("{}: give --out without ..", target.display()));
+        }
+        if canonical(&target).starts_with(canonical(dir)) {
+            return Err(format!(
+                "{} is inside {}: pick a folder outside the plugin",
+                target.display(),
+                dir.display()
+            ));
+        }
         if target.exists()
             && fs::read_dir(&target)
                 .map(|mut d| d.next().is_some())
@@ -168,38 +192,60 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
         {
             return Err(format!("{} is not empty", target.display()));
         }
-        copy_other_files(dir, &target)?;
+        undo.out = Some((target.clone(), target.exists()));
+        let copied = copy_other_files(dir, &target, true);
+        if let Err(e) = copied {
+            undo.roll_back();
+            return Err(e);
+        }
     } else if dir.join("src").exists() {
         return Err(format!("{} already has a src folder", dir.display()));
     }
-    let existing = |file: &str| fs::read_to_string(target.join(file)).ok();
-    files.insert(
-        "CHANGELOG.md".into(),
-        changelog(existing("CHANGELOG.md").as_deref(), &name, &version),
-    );
-    if existing("README.md").is_none() {
+    // A doc that is there but cannot be read (not UTF-8) is left alone.
+    let existing = |file: &str| match fs::read_to_string(target.join(file)) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    match existing("CHANGELOG.md") {
+        Ok(text) => {
+            files.insert(
+                "CHANGELOG.md".into(),
+                changelog(text.as_deref(), &name, &version),
+            );
+        }
+        Err(e) => notes.push(Todo {
+            file: "CHANGELOG.md".into(),
+            line: 1,
+            text: format!("cannot read it ({e}): add the {version} entry by hand"),
+        }),
+    }
+    if let Ok(None) = existing("README.md") {
         files.insert("README.md".into(), readme(&name, &table, &found));
     }
     if !target.join("tests").exists() {
         files.insert("tests/basic.spec.luau".into(), SPEC_STUB.into());
     }
 
-    for (file, text) in &files {
-        let path = target.join(file);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    // plugin.toml last: it is what marks the folder as migrated. Any
+    // failure puts back what was there.
+    let written = (|| {
+        for (file, text) in files.iter().filter(|(f, _)| *f != "plugin.toml") {
+            undo.write(&target.join(file), text)?;
         }
-        fs::write(&path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    }
-    if out.is_none() {
-        for module in sources.keys() {
-            let old = dir.join(format!("{module}.luau"));
-            fs::remove_file(&old).map_err(|e| format!("cannot remove {}: {e}", old.display()))?;
+        if out.is_none() {
+            for (path, _) in sources.values() {
+                undo.remove(path)?;
+            }
         }
+        undo.write(&target.join("plugin.toml"), &files["plugin.toml"])
+    })();
+    if let Err(e) = written {
+        undo.roll_back();
+        return Err(e);
     }
 
-    let todos = files
+    let mut todos: Vec<Todo> = files
         .iter()
         .flat_map(|(file, text)| {
             text.lines().enumerate().filter_map(move |(i, line)| {
@@ -212,6 +258,7 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
             })
         })
         .collect();
+    todos.extend(notes);
     Ok(Report {
         name,
         out: target,
@@ -219,31 +266,133 @@ pub fn migrate(dir: &Path, out: Option<&Path>) -> Result<Report, String> {
     })
 }
 
-/// Declared settings and their types.
-fn settings(table: &Table) -> BTreeMap<String, String> {
+fn is_luau(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("luau"))
+}
+
+/// `path` with its symlinks and `..` resolved, as far as it exists.
+fn canonical(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut rest = Vec::new();
+    let mut at = path.as_path();
+    loop {
+        if let Ok(found) = at.canonicalize() {
+            return rest.iter().rev().fold(found, |p, part| p.join(part));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                at = parent;
+            }
+            _ => return path,
+        }
+    }
+}
+
+/// What a migration wrote or removed, to put back on failure.
+#[derive(Default)]
+struct Undo {
+    /// Files written or removed, with what was there before.
+    files: Vec<(PathBuf, Option<Vec<u8>>)>,
+    /// Folders made, outermost first.
+    dirs: Vec<PathBuf>,
+    /// With `--out`: the target, and whether it was there (empty) before.
+    out: Option<(PathBuf, bool)>,
+}
+
+impl Undo {
+    fn write(&mut self, path: &Path, text: &str) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            let mut made = Vec::new();
+            let mut at = Some(parent);
+            while let Some(p) = at.filter(|p| !p.exists()) {
+                made.push(p.to_path_buf());
+                at = p.parent();
+            }
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            self.dirs.extend(made.into_iter().rev());
+        }
+        let before = match fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
+        self.files.push((path.to_path_buf(), before));
+        fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+
+    fn remove(&mut self, path: &Path) -> Result<(), String> {
+        let before = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        self.files.push((path.to_path_buf(), Some(before)));
+        fs::remove_file(path).map_err(|e| format!("cannot remove {}: {e}", path.display()))
+    }
+
+    /// Best effort: each step is tried even when one fails.
+    fn roll_back(&mut self) {
+        for (path, before) in self.files.drain(..).rev() {
+            let _ = match before {
+                Some(bytes) => fs::write(&path, bytes),
+                None => fs::remove_file(&path),
+            };
+        }
+        for dir in self.dirs.drain(..).rev() {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        match self.out.take() {
+            Some((target, true)) => {
+                for entry in fs::read_dir(&target).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    let _ = if path.is_dir() {
+                        fs::remove_dir_all(&path)
+                    } else {
+                        fs::remove_file(&path)
+                    };
+                }
+            }
+            Some((target, false)) => {
+                let _ = fs::remove_dir_all(&target);
+            }
+            None => {}
+        }
+    }
+}
+
+/// Declared settings: their types, and whether they are secret or
+/// optional.
+fn settings(table: &Table) -> BTreeMap<String, luau::Setting> {
     let Some(Value::Table(settings)) = table.get("settings") else {
         return BTreeMap::new();
     };
+    let flag = |v: &Value, key: &str| v.get(key).and_then(Value::as_bool).unwrap_or(false);
     settings
         .iter()
         .map(|(k, v)| {
             let kind = v.get("type").and_then(Value::as_str).unwrap_or("string");
-            (k.clone(), kind.to_string())
+            let setting = luau::Setting {
+                kind: kind.to_string(),
+                secret: flag(v, "secret"),
+                optional: flag(v, "optional"),
+            };
+            (k.clone(), setting)
         })
         .collect()
 }
 
 /// With `--out`: what is not code or the manifest goes along unchanged.
-fn copy_other_files(dir: &Path, target: &Path) -> Result<(), String> {
+/// Only the root's `.luau` files and `plugin.toml` are rewritten; nested
+/// ones (tests, assets) are copied.
+fn copy_other_files(dir: &Path, target: &Path, root: bool) -> Result<(), String> {
     fs::create_dir_all(target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         let name = path.file_name().unwrap_or_default();
-        if path.extension().is_some_and(|e| e == "luau") || name == "plugin.toml" {
+        if root && path.is_file() && (is_luau(&path) || name == "plugin.toml") {
             continue;
         }
         if path.is_dir() {
-            copy_other_files(&path, &target.join(name))?;
+            copy_other_files(&path, &target.join(name), false)?;
         } else {
             fs::copy(&path, target.join(name))
                 .map_err(|e| format!("cannot copy {}: {e}", path.display()))?;

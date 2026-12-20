@@ -223,3 +223,109 @@ fn code_that_does_not_parse_is_refused_and_nothing_is_written() {
     assert!(dir.join("init.luau").is_file());
     assert!(!dir.join("src").exists());
 }
+
+/// A v1 plugin folder `name` under `root` with an init.luau.
+fn v1_plugin(root: &Path, name: &str, init: &str) -> PathBuf {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("plugin.toml"),
+        format!("name = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"d\"\nauthor = \"me\"\n"),
+    )
+    .unwrap();
+    fs::write(dir.join(init), "local x = 1\n").unwrap();
+    dir
+}
+
+#[test]
+fn out_keeps_nested_luau_files_and_existing_tests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = v1_plugin(tmp.path(), "demo", "init.luau");
+    fs::create_dir_all(dir.join("tests")).unwrap();
+    fs::write(dir.join("tests/a.spec.luau"), "-- spec\n").unwrap();
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    fs::write(dir.join("lib/plugin.toml"), "x = 1\n").unwrap();
+    let out = tmp.path().join("out");
+    let done = migrate(tmp.path(), &[Path::new("--out"), &out, &dir]);
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let files = files(&out);
+    assert!(files.contains_key("tests/a.spec.luau"), "{files:?}");
+    assert!(files.contains_key("lib/plugin.toml"));
+    assert!(!files.contains_key("tests/basic.spec.luau"));
+    assert!(files.contains_key("src/init.luau"));
+}
+
+#[test]
+fn out_inside_the_plugin_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = v1_plugin(tmp.path(), "demo", "init.luau");
+    let done = migrate(tmp.path(), &[Path::new("--out"), &dir.join("v2"), &dir]);
+    assert!(!done.status.success());
+    assert!(String::from_utf8_lossy(&done.stderr).contains("is inside"));
+    assert!(!dir.join("v2").exists());
+}
+
+#[test]
+#[allow(clippy::permissions_set_readonly_false)]
+fn a_failed_in_place_migration_puts_everything_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = v1_plugin(tmp.path(), "demo", "init.luau");
+    let before = files(&dir);
+    // plugin.toml is written last; read-only, it fails.
+    let manifest = dir.join("plugin.toml");
+    let mut perms = fs::metadata(&manifest).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&manifest, perms.clone()).unwrap();
+    if fs::OpenOptions::new().append(true).open(&manifest).is_ok() {
+        // Root writes read-only files: nothing to show here.
+        return;
+    }
+    let done = migrate(&dir, &[]);
+    assert!(!done.status.success());
+    perms.set_readonly(false);
+    fs::set_permissions(&manifest, perms).unwrap();
+    assert_eq!(files(&dir), before, "the folder is as it was");
+
+    let again = migrate(&dir, &[]);
+    assert!(
+        again.status.success(),
+        "{}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+}
+
+#[test]
+fn docs_that_are_not_utf8_are_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = v1_plugin(tmp.path(), "demo", "init.luau");
+    let bytes = [0xff, 0xfe, b'x'];
+    fs::write(dir.join("README.md"), bytes).unwrap();
+    fs::write(dir.join("CHANGELOG.md"), bytes).unwrap();
+    let done = migrate(&dir, &[]);
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    assert_eq!(fs::read(dir.join("README.md")).unwrap(), bytes);
+    assert_eq!(fs::read(dir.join("CHANGELOG.md")).unwrap(), bytes);
+    assert!(String::from_utf8_lossy(&done.stdout).contains("CHANGELOG.md:1: cannot read it"));
+}
+
+#[test]
+fn an_upper_case_extension_is_migrated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = v1_plugin(tmp.path(), "demo", "init.LUAU");
+    let done = migrate(&dir, &[]);
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    assert!(dir.join("src/init.luau").is_file());
+    assert!(!dir.join("init.LUAU").exists());
+}
