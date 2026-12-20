@@ -1003,13 +1003,14 @@ export class App {
     this.gone.delete(session.session_id)
     if (!rejoin) {
       // An edit of the other thread's queued message must not go here as a new one.
+      // An approval's input edited over it holds that message: it gives it back first, and then it goes.
+      this.endEdit()
       this.endQueueEdit()
       this.queuePick = undefined
     }
     this.keepRecord(session)
     this.followQueue()
     this.cards = []
-    if (!rejoin) this.endEdit()
     // The server replays the session's status and panel pieces after the reply.
     this.segments.clear()
     this.corner.clear()
@@ -1617,7 +1618,7 @@ export class App {
     // Just back after a card or a popup: Enter waits here too, so the `/`
     // or `@` list or a recent chat does not take a second press.
     if (this.held && key.name === "enter" && !key.shift && !key.alt) return
-    if (this.queuePick !== undefined && this.queueEdit === undefined && this.queueKey(key)) return
+    if (this.queuePick !== undefined && this.queueEdit === undefined && this.editing === undefined && this.queueKey(key)) return
     if (this.composer.isEmpty()) this.pickedForClaude = undefined
     const entries = this.menu()
     if (entries && this.menuKey(key, entries)) return
@@ -1934,6 +1935,8 @@ export class App {
       this.editDraft = this.composer.save()
       this.composer.set(JSON.stringify(card.input ?? {}, null, 2))
       this.editing = card.requestId
+      // The keys now go to the input, not to a picked queued message.
+      this.queuePick = undefined
     }
   }
 

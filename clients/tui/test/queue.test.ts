@@ -135,6 +135,51 @@ test("an approval edited while a queued message is edited: Enter answers the app
   expect(frame(w.app).join("\n")).toContain("editing queued 1")
 })
 
+// A pick left in place took the keys of an approval's edited input: Delete withdrew the message.
+test("an approval edited while a queued message is picked: the keys go to the input, and Enter answers it", async () => {
+  w = await world()
+  await waiting(w, ["one", "two"])
+  press(w.app, "up")
+  expect(w.app.queuePick).toBeDefined()
+  const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
+  app.event({ type: "event", session_id: w.app.session!.session_id, seq: 1_000_000, event: { kind: "approval_needed", request_id: "a", tool: "Bash", input: { command: "ls" } } })
+  w.advance(5 * GUARD_MS)
+  press(w.app, char("e"))
+  expect(w.app.editing).toBe("a")
+  expect(w.app.queuePick).toBeUndefined()
+  press(w.app, "delete")
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  await waitFor(() => sent(w, "session.approve").length > 0, "the answer")
+  expect(sent(w, "session.approve")[0]).toMatchObject({ request_id: "a", decision: "allow", input: { command: "ls" } })
+  await Bun.sleep(100)
+  expect(queueOps(w)).toEqual([])
+  expect(texts(w.app)).toEqual(["one", "two"])
+})
+
+// The approval's input held the queued text to give back: a switch gave it to the new thread.
+test("switching threads while an approval's input is edited over a queue edit leaves the composer empty", async () => {
+  w = await world()
+  await waiting(w, ["one"])
+  press(w.app, "up")
+  press(w.app, "enter")
+  type(w.app, " more")
+  const app = w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }
+  app.event({ type: "event", session_id: w.app.session!.session_id, seq: 1_000_000, event: { kind: "approval_needed", request_id: "a", tool: "Bash", input: { command: "ls" } } })
+  w.advance(5 * GUARD_MS)
+  press(w.app, char("e"))
+  expect(w.app.editing).toBe("a")
+  await w.app.open()
+  expect(w.app.editing).toBeUndefined()
+  expect(w.app.queueEdit).toBeUndefined()
+  expect(w.app.composer.isEmpty()).toBe(true)
+  w.advance(5 * GUARD_MS)
+  press(w.app, "enter")
+  await Bun.sleep(100)
+  expect(sent(w, "session.send").length).toBe(2)
+  expect(queueOps(w)).toEqual([])
+})
+
 test("Esc leaves the queue, and Esc while editing drops the edit", async () => {
   w = await world()
   await waiting(w, ["one"])
